@@ -3,6 +3,7 @@
 use super::store_common::{space_property, view};
 use super::{Builtin, blocking, returns_object};
 use crate::doctor::{Check, CheckStatus};
+use crate::plugins::LoadedPlugins;
 use crate::store::{Hub, codes};
 use crate::workspace::Workspace;
 use afd::{
@@ -12,7 +13,7 @@ use afd::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use umbel_store::{CheckFinding, CheckSeverity, DocumentStore, ReaderFilter};
 
 /// A change newer than this has not necessarily had its journal entry appended yet: the entry is
@@ -27,6 +28,7 @@ pub(crate) const STORE_OPEN_SUGGESTION: &str = "Restore state/spaces from a back
 struct Handler {
     workspace: Arc<Workspace>,
     stores: Hub,
+    loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
 }
 
 /// Trace ids held by the retained journal segments, plus the retention floor timestamp if
@@ -151,11 +153,14 @@ fn finding_to_check(finding: CheckFinding) -> Check {
     }
 }
 
+/// `store-check` for `space`. `loaded` is the host's loaded plugins (`None` before they load),
+/// which decide what `store.revisions` compares with the head ([`revisions_check`]).
 pub(crate) fn run(
     workspace: &Workspace,
     stores: &Hub,
     space: &str,
     now_ms: i64,
+    loaded: Option<&LoadedPlugins>,
 ) -> Result<Vec<Check>, CommandError> {
     let opened = match stores.space(space) {
         Ok(opened) => opened,
@@ -167,7 +172,58 @@ pub(crate) fn run(
             )]);
         }
     };
-    run_opened(workspace, &opened, space, now_ms)
+    run_opened(workspace, &opened, space, now_ms, loaded)
+}
+
+/// `store.revisions` from the store's own finding, judged again by the host, which knows what
+/// builds the space's index and graph (#4319). A warning that either is behind is compared again
+/// with [`super::store_doctor::revisions_behind`]. A failure (ahead of the head, or unreadable)
+/// stands, with a suggestion naming only what the workspace has
+/// ([`super::store_doctor::rebuild_suggestion`]). A pass stands as it is.
+fn revisions_check(
+    workspace: &Workspace,
+    opened: &crate::store::SpaceStores,
+    space: &str,
+    loaded: Option<&LoadedPlugins>,
+    finding: CheckFinding,
+) -> Check {
+    let rebuild = || super::store_doctor::rebuild_suggestion(workspace, loaded, space);
+    let unmaintained =
+        || format!("No loaded plugin indexes `{space}`, so nothing rebuilds its index or graph.");
+    match finding.severity {
+        CheckSeverity::Pass => finding_to_check(finding),
+        CheckSeverity::Fail => {
+            let suggestion = match rebuild() {
+                Some(rebuild) => {
+                    format!("{rebuild} If it persists, restore the space from a store-backup.")
+                }
+                None => format!(
+                    "No loaded plugin indexes `{space}`, so nothing rebuilds its index or graph: restore the space from a store-backup."
+                ),
+            };
+            Check::fail(&finding.id, finding.message, &suggestion)
+        }
+        CheckSeverity::Warn => {
+            // The index and graph first, the head last: a writer that moves between the reads
+            // can only raise the head, so a lag read this way is never smaller than a real one.
+            let index = opened.index.applied();
+            let graph = opened.graph.applied();
+            let head = opened.documents.head();
+            match (head, index, graph) {
+                (Ok(head), Ok(index), Ok(graph)) => super::store_doctor::revisions_behind(
+                    workspace,
+                    loaded,
+                    space,
+                    (head, index, graph),
+                ),
+                _ => Check::warn(
+                    &finding.id,
+                    finding.message,
+                    &rebuild().unwrap_or_else(unmaintained),
+                ),
+            }
+        }
+    }
 }
 
 /// The check for a `StoreAdmin::check` that answered an error. It always fails, since nothing
@@ -205,6 +261,7 @@ pub(crate) fn run_opened(
     opened: &crate::store::SpaceStores,
     space: &str,
     now_ms: i64,
+    loaded: Option<&LoadedPlugins>,
 ) -> Result<Vec<Check>, CommandError> {
     let mut checks = Vec::new();
     let journaled = journaled_traces(workspace);
@@ -223,6 +280,8 @@ pub(crate) fn run_opened(
         }
         if finding.id.starts_with("store.memory") {
             memory_checks.push(finding_to_check(finding));
+        } else if finding.id == "store.revisions" {
+            checks.push(revisions_check(workspace, opened, space, loaded, finding));
         } else {
             checks.push(finding_to_check(finding));
         }
@@ -291,11 +350,13 @@ impl CommandHandler for Handler {
         };
         let workspace = Arc::clone(&self.workspace);
         let stores = Arc::clone(&self.stores);
+        let loaded = self.loaded.get().cloned();
         let now = context.clock().now();
         let space = space.to_string();
-        let checked =
-            blocking(move || run(&workspace, &stores, &space, now).map(|checks| (space, checks)))
-                .await;
+        let checked = blocking(move || {
+            run(&workspace, &stores, &space, now, loaded.as_deref()).map(|checks| (space, checks))
+        })
+        .await;
         let (space, checks) = match checked {
             Ok(done) => done,
             Err(error) => return failure(error),
@@ -340,12 +401,20 @@ impl CommandHandler for Handler {
 }
 
 /// `store-check`.
-pub(crate) fn store_check(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
+pub(crate) fn store_check(
+    workspace: Arc<Workspace>,
+    stores: Hub,
+    loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
+) -> Builtin {
     let definition = CommandDefinition::new(
         "store-check",
         "Check a space's stores: SQLite's integrity, the index's checksums, the access tables, the revisions, the journal cross-check, and the memory store with its key file",
         vec![],
-        Handler { workspace, stores },
+        Handler {
+            workspace,
+            stores,
+            loaded,
+        },
     )
     .with_category("store")
     .with_returns(returns_object("space, healthy and the checks"))

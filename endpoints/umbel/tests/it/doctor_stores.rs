@@ -220,6 +220,187 @@ async fn lag_names_the_instance_that_indexes_and_skips_a_space_nothing_indexes()
     );
 }
 
+/// `store-check` judges `store.revisions` as `stores.lag` does (#4319): the store's own check
+/// cannot see the plugins, so the host compares only what a loaded instance builds, and suggests
+/// only commands the workspace has.
+#[tokio::test]
+async fn store_check_compares_only_what_a_loaded_plugin_builds() {
+    async fn revisions(host: &Host) -> (Value, Value) {
+        let outcome = call(host, agent("a"), "store-check", json!({"space": "main"})).await;
+        assert!(outcome.success, "{outcome:?}");
+        let data = outcome.data.clone().unwrap();
+        let check = data["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "store.revisions")
+            .unwrap()
+            .clone();
+        (check, serde_json::to_value(&outcome.warnings).unwrap())
+    }
+    // `sp` builds the index and graph of `main`: behind is a warning naming `sp`'s commands,
+    // never `knowledge-index`, which this workspace does not have.
+    let dir = support::workspace(&config("", "", ALLOW_ALL));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    let probe = host(dir.path());
+    assert!(
+        call(&probe, agent("a"), "sp-write", put("notes/a"))
+            .await
+            .success
+    );
+    let (check, warnings) = revisions(&probe).await;
+    assert_eq!(check["status"], "warn", "{check}");
+    let suggestion = check["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("Run umbel plugin show plugin=sp "),
+        "{suggestion}"
+    );
+    assert!(!suggestion.contains("knowledge-index"), "{suggestion}");
+    assert!(
+        warnings.to_string().contains("STORE_CHECK_REVISIONS"),
+        "{warnings}"
+    );
+    drop(probe);
+
+    // Nothing builds `main`'s index or graph, as with Ideas on a workspace without Knowledge: no
+    // warning, and the pass says they were not compared.
+    let documents_only = ALLOW_ALL
+        .replace(
+            "index_write]
+allow = [\"main\", \"beta\"]",
+            "index_write]
+allow = [\"beta\"]",
+        )
+        .replace(
+            "graph_write]
+allow = [\"main\", \"beta\"]",
+            "graph_write]
+allow = [\"beta\"]",
+        );
+    assert_ne!(documents_only, ALLOW_ALL);
+    let dir = support::workspace(&config("", "", &documents_only));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    std::fs::create_dir_all(dir.path().join("spaces/beta/notes")).unwrap();
+    let probe = host(dir.path());
+    assert!(
+        call(&probe, agent("a"), "sp-write", put("notes/a"))
+            .await
+            .success
+    );
+    let (check, warnings) = revisions(&probe).await;
+    assert_eq!(check["status"], "pass", "{check}");
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .contains("no loaded plugin indexes `main`"),
+        "{check}"
+    );
+    assert!(
+        !warnings.to_string().contains("STORE_CHECK_REVISIONS"),
+        "{warnings}"
+    );
+}
+
+/// A `store.revisions` failure keeps failing, and its suggestion too names only commands the
+/// workspace has (#4319): an index ahead of the head, on a workspace whose index `sp` builds.
+#[tokio::test]
+async fn a_revisions_failure_suggests_only_what_the_workspace_has() {
+    let dir = support::workspace(&config("", "", ALLOW_ALL));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    let probe = host(dir.path());
+    assert!(
+        call(&probe, agent("a"), "sp-write", put("notes/a"))
+            .await
+            .success
+    );
+    let ahead =
+        json!({"op": "index-replace", "args": {"id": "notes/a", "text": "x", "applied": 5}});
+    assert!(call(&probe, agent("a"), "sp-write", ahead).await.success);
+    let outcome = call(&probe, agent("a"), "store-check", json!({"space": "main"})).await;
+    assert!(
+        !outcome.success,
+        "an index ahead of the head fails: {outcome:?}"
+    );
+    let error = outcome.error.unwrap();
+    let details = serde_json::to_value(error.details.clone().unwrap()).unwrap();
+    let check = details["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "store.revisions")
+        .unwrap()
+        .clone();
+    assert_eq!(check["status"], "fail", "{check}");
+    let suggestion = check["suggestion"].as_str().unwrap();
+    assert!(
+        suggestion.contains("Run umbel plugin show plugin=sp "),
+        "{suggestion}"
+    );
+    assert!(!suggestion.contains("knowledge-index"), "{suggestion}");
+}
+
+/// `store-restore` judges `store.revisions` with the loaded plugins as `store-check` does
+/// (#4319): an archive of a space nothing indexes restores with no warning that its index is
+/// behind, and with no instruction to run `knowledge-index`, which this workspace lacks.
+#[tokio::test]
+async fn store_restore_on_a_space_nothing_indexes_warns_of_no_lag() {
+    let documents_only = ALLOW_ALL
+        .replace(
+            "index_write]\nallow = [\"main\", \"beta\"]",
+            "index_write]\nallow = [\"beta\"]",
+        )
+        .replace(
+            "graph_write]\nallow = [\"main\", \"beta\"]",
+            "graph_write]\nallow = [\"beta\"]",
+        );
+    assert_ne!(documents_only, ALLOW_ALL);
+    let dir = support::workspace(&config("", "", &documents_only));
+    std::fs::create_dir_all(dir.path().join("spaces/main/notes")).unwrap();
+    std::fs::create_dir_all(dir.path().join("spaces/beta/notes")).unwrap();
+    {
+        let probe = host(dir.path());
+        assert!(
+            call(&probe, agent("a"), "sp-write", put("notes/a"))
+                .await
+                .success
+        );
+    }
+    let cli = |args: &'static [&'static str]| {
+        let root = dir.path().to_path_buf();
+        async move {
+            support::cli_with(&root, args, support::Scripted::no_terminal(), |b| {
+                b.with_compiled(sdk(StoreProbe::new()))
+            })
+            .await
+        }
+    };
+    let backup = cli(&["call", "store-backup", "space=main", "path=backups/one"]).await;
+    assert_eq!(backup.code, 0, "{}", backup.stdout);
+    let space = dir.path().join("state/spaces/main");
+    std::fs::remove_dir_all(space.join("store")).unwrap();
+    if space.join("index").exists() {
+        std::fs::remove_dir_all(space.join("index")).unwrap();
+    }
+    let restored = cli(&["call", "store-restore", "space=main", "path=backups/one"]).await;
+    assert_eq!(restored.code, 0, "{}", restored.stdout);
+    let body = restored.json();
+    let warnings = body["warnings"].to_string();
+    assert!(!warnings.contains("store.revisions"), "{body}");
+    assert!(
+        !warnings.contains("run `umbel call knowledge-index"),
+        "{body}"
+    );
+    let revisions = body["data"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "store.revisions")
+        .unwrap()
+        .clone();
+    assert_eq!(revisions["status"], "pass", "{revisions}");
+}
+
 #[tokio::test]
 async fn a_document_with_no_access_token_fails_stores_access() {
     let dir = support::workspace(&config("", "", ALLOW_ALL));

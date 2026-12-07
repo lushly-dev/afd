@@ -560,6 +560,7 @@ impl HostBuilder {
             builtins.push(commands::store_check(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
+                Arc::clone(&loaded_cell),
             ));
             builtins.push(commands::store_records_reindex(
                 Arc::clone(&workspace),
@@ -585,6 +586,7 @@ impl HostBuilder {
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
                 Arc::downgrade(&registry),
+                Arc::clone(&loaded_cell),
             ));
         }
         #[cfg(feature = "store-embedded")]
@@ -596,6 +598,7 @@ impl HostBuilder {
             builtins.push(commands::workspace_restore(
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
+                Arc::clone(&loaded_cell),
             ));
         }
         builtins.push(commands::store_init(Arc::clone(&workspace)));

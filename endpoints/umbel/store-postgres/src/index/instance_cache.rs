@@ -101,7 +101,12 @@ impl Drop for InstanceCacheRoot {
             let _ = self.owner_lock.take();
         }
         let _ = self.backend_dir.remove_child_tree(&self.inst_name);
-        let _ = self.owner_lock.take();
+        // Unlocked, not only closed, for the reason the sweep gives (#4296): if the removal
+        // failed before `.owner.lock` went, a forked child's copy would otherwise keep this
+        // instance looking live to the next sweep.
+        if let Some(lock) = self.owner_lock.take() {
+            let _ = lock.unlock();
+        }
     }
 }
 
@@ -191,7 +196,14 @@ fn sweep_dead_instances(backend_dir: &CacheDirHandle) -> Result<(), StoreError> 
                 match lock_file.try_lock() {
                     Ok(()) => {
                         drop(child);
-                        backend_dir.remove_child_tree(&name)?;
+                        let removed = backend_dir.remove_child_tree(&name);
+                        // Unlock explicitly rather than by closing. A child process forked by
+                        // another thread while this descriptor was open shares its open file
+                        // description, and so its `flock`, until it execs. Closing only our copy
+                        // would leave the sibling locked for that window, and the next sweep
+                        // would skip it as live (#4296). Unlocking releases it for every copy.
+                        let _ = lock_file.unlock();
+                        removed?;
                     }
                     Err(std::fs::TryLockError::WouldBlock) => {}
                     Err(std::fs::TryLockError::Error(err)) => {

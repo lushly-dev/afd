@@ -341,6 +341,10 @@ pub struct DiskUsage {
     pub machine_bytes: Option<u64>,
     /// Why the machine's own measure failed, when it did: the data disk is still read.
     pub machine_error: Option<String>,
+    /// The kinds of object the runtime gave no size for and the host could not measure another
+    /// way, which `used_bytes` leaves out: it is then a lower bound. Docker 29.10 answers `-1B`
+    /// for a kind it did not size (#4447). Empty when every kind was measured.
+    pub unmeasured: Vec<String>,
 }
 
 /// What a machine's memory control group reports: how many times its processes were killed for

@@ -10,6 +10,7 @@ use super::store_common::{space_property, view};
 use super::{Builtin, blocking, returns_object};
 #[cfg(feature = "store-embedded")]
 use crate::doctor::CheckStatus;
+use crate::plugins::LoadedPlugins;
 #[cfg(feature = "store-embedded")]
 use crate::store::command_error;
 use crate::store::{Hub, codes};
@@ -26,7 +27,7 @@ use std::io::Read;
 use std::path::Path;
 #[cfg(feature = "store-embedded")]
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 #[cfg(feature = "store-embedded")]
 use umbel_store_embedded::{INDEX_SCHEMA_DIR, KEYS_FILE, MEMORY_FILE};
 
@@ -37,6 +38,7 @@ struct Handler {
     workspace: Arc<Workspace>,
     stores: Hub,
     registry: Weak<CommandRegistry>,
+    loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
 }
 
 /// The D214 physical backups this build restores: `store-backup`'s physical manifest version 1.
@@ -247,6 +249,7 @@ pub(crate) fn refuse_if_embedded_move_json(
 }
 
 /// Restore a D214 physical embedded backup (`store-backup.v1.json`) into an embedded space only.
+#[allow(clippy::too_many_arguments)]
 fn run_physical(
     workspace: &Workspace,
     stores: &Hub,
@@ -255,6 +258,7 @@ fn run_physical(
     backup: &Path,
     manifest: &Value,
     now_ms: i64,
+    loaded: Option<&LoadedPlugins>,
 ) -> Result<Value, CommandError> {
     if workspace.config().backends.backend_of(space) != crate::workspace::EMBEDDED_BACKEND {
         return Err(crate::archive::restore_invalid(
@@ -344,7 +348,8 @@ fn run_physical(
             };
             (bytes, opened)
         };
-        let checks = super::store_check::run_opened(workspace, &opened, space.as_str(), now_ms)?;
+        let checks =
+            super::store_check::run_opened(workspace, &opened, space.as_str(), now_ms, loaded)?;
         let keys = space_dir.join("store").join(KEYS_FILE);
         Ok(json!({
             "space": space.as_str(),
@@ -361,7 +366,7 @@ fn run_physical(
     }
     #[cfg(not(feature = "store-embedded"))]
     {
-        let _ = (stores, path, backup, manifest, now_ms);
+        let _ = (stores, path, backup, manifest, now_ms, loaded);
         Err(crate::archive::restore_invalid(
             "physical store-backup.v1 restore requires a build with the `store-embedded` feature",
             Some("manifest.json"),
@@ -412,7 +417,7 @@ pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
     if data["indexRetired"].as_u64().unwrap_or(0) > 0 {
         warnings.push(Warning::new(
             codes::STORE_RESTORE_INDEX_RETIRED,
-            "the backup's index is of a retired schema and was left out: run knowledge-index rebuild=true to write the current one",
+            "the backup's index is of a retired schema and was left out: the plugin that indexes the space writes the current one when it rebuilds (knowledge-index rebuild=true where Knowledge is loaded; umbel plugin list names the plugin)",
         ));
     }
     if let Some(err) = data["indexRebuildError"].as_str()
@@ -431,7 +436,7 @@ pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
     {
         warnings.push(Warning::new(
             codes::STORE_INDEX_NOT_REBUILT,
-            "the archive was committed to the store, but `knowledge-index` was not registered so the search index and graph were not rebuilt: run `umbel call knowledge-index rebuild=true` to finish indexing",
+            "the archive was committed to the store, but `knowledge-index` is not registered here, so the search index and graph were not rebuilt; if a plugin indexes this space, umbel plugin list names it, and its own command rebuilds them",
         ));
     }
     let has_missing_epochs = data["missingEpochs"]
@@ -519,6 +524,7 @@ impl CommandHandler for Handler {
                 Arc::clone(&self.workspace),
                 Arc::clone(&self.stores),
                 Weak::clone(&self.registry),
+                self.loaded.get().cloned(),
                 space,
                 path,
                 backup_dir,
@@ -537,6 +543,7 @@ impl CommandHandler for Handler {
             }
             let workspace = Arc::clone(&self.workspace);
             let stores = Arc::clone(&self.stores);
+            let loaded = self.loaded.get().cloned();
             let now = context.clock().now();
             blocking(move || {
                 run_physical(
@@ -547,6 +554,7 @@ impl CommandHandler for Handler {
                     &backup_dir,
                     &manifest,
                     now,
+                    loaded.as_deref(),
                 )
             })
             .await
@@ -571,6 +579,7 @@ pub(crate) fn store_restore(
     workspace: Arc<Workspace>,
     stores: Hub,
     registry: Weak<CommandRegistry>,
+    loaded: Arc<OnceLock<Arc<LoadedPlugins>>>,
 ) -> Builtin {
     let definition = CommandDefinition::new(
         "store-restore",
@@ -580,6 +589,7 @@ pub(crate) fn store_restore(
             workspace,
             stores,
             registry,
+            loaded,
         },
     )
     .with_category("store")
@@ -667,6 +677,7 @@ mod tests {
             &backup_dir,
             &manifest,
             1_700_000_000_000,
+            None,
         )
         .expect_err("physical store-restore must refuse space with retired move.json");
         assert_eq!(err.code, codes::STORE_RESTORE_NOT_EMPTY);

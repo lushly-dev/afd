@@ -114,6 +114,13 @@ pub(crate) fn host_status(
         Some(Ok(Some(measured))) => Some(gb(measured.disk.usage.used_bytes)),
         _ => None,
     };
+    // Kinds the runtime gave no size for, which `usedGb` leaves out (#4447).
+    let unmeasured = match &measured {
+        Some(Ok(Some(measured))) if !measured.disk.usage.unmeasured.is_empty() => {
+            Some(measured.disk.usage.unmeasured.join(", "))
+        }
+        _ => None,
+    };
     // The machines are counted from the records whether or not the workspace's id can be had;
     // what is unlisted cannot be told without it, and `unlisted.error` says so.
     let listed = listed(config, records, host.as_ref().ok().map(String::as_str));
@@ -235,6 +242,13 @@ pub(crate) fn host_status(
             &format!("the runtime did not say how much of its disk is used: {error}"),
         ),
         _ => outcome,
+    };
+    let outcome = match unmeasured {
+        Some(kinds) => outcome.with_warning(
+            "DISK_PARTIAL",
+            &format!("the runtime gave no size for {kinds}, so capacity.usedGb leaves them out and is a lower bound"),
+        ),
+        None => outcome,
     };
     match listed {
         Ok(_) => outcome,

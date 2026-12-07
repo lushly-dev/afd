@@ -929,6 +929,59 @@ async fn host_full_and_host_status_count_the_runtimes_whole_disk() {
     assert_eq!(refused.error.unwrap().code, "HOST_FULL");
 }
 
+/// A kind of object the runtime gave no size for (#4447) is left out of `usedGb`, which is then a
+/// lower bound: `host-status` and `machine-create` say so with `DISK_PARTIAL`, and the disk check
+/// still runs on what was measured.
+#[tokio::test]
+async fn a_kind_the_runtime_did_not_size_is_said_and_the_disk_check_still_runs() {
+    let warnings =
+        |result: &CommandResult<Value>| serde_json::to_value(&result.warnings).unwrap().to_string();
+    let seeded = seeded();
+    seeded.runtime.set_disk(Some(400 * GB), Some(10 * GB));
+    seeded.runtime.leave_disk_unmeasured(&["Containers"]);
+    let status = call(&seeded.host, "host-status", json!({})).await;
+    assert!(status.success, "{status:?}");
+    assert_eq!(status.data.as_ref().unwrap()["capacity"]["usedGb"], 10.0);
+    let said = warnings(&status);
+    assert!(
+        said.contains("DISK_PARTIAL") && said.contains("Containers"),
+        "{said}"
+    );
+    assert!(!said.contains("DISK_UNMEASURED"), "{said}");
+    let made = call(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/a" }),
+    )
+    .await;
+    assert!(made.success, "{made:?}");
+    assert!(
+        warnings(&made).contains("DISK_PARTIAL"),
+        "{}",
+        warnings(&made)
+    );
+
+    // What was measured is still checked, and the refusal says the free space is a bound.
+    let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
+    seeded.runtime.set_disk(Some(400 * GB), Some(385 * GB));
+    seeded.runtime.leave_disk_unmeasured(&["Containers"]);
+    let refused = call(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "example-repo", "for": "fix/a" }),
+    )
+    .await;
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, "HOST_FULL");
+    assert!(
+        error.message.contains("at most") && error.message.contains("Containers"),
+        "{}",
+        error.message
+    );
+    let details = serde_json::to_value(&error.details).unwrap();
+    assert_eq!(details["unmeasured"], json!(["Containers"]), "{details}");
+}
+
 #[tokio::test]
 async fn a_destroy_trims_the_runtimes_disk_and_does_not_wait_for_it() {
     struct ReleaseTrims<'a>(&'a FakeRuntime);
