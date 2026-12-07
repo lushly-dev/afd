@@ -48,6 +48,7 @@ import { canonicalOrUndefined } from './approval-crypto.js';
 import { hostState, withHostState } from './host-state.js';
 import { createIdempotencyStep, type IdempotencyOptions } from './idempotency-step.js';
 import {
+	IDEMPOTENCY_STORE_FULL,
 	type IdempotencyReservationRequest,
 	type IdempotencySettlement,
 	type IdempotencyStore,
@@ -312,7 +313,10 @@ describe('idempotency.json', () => {
 
 		/** The harness's store: the default one, with hooks to seed it, hold a reservation and see settles. */
 		class HarnessStore implements IdempotencyStore {
-			readonly inner = new InMemoryIdempotencyStore();
+			readonly inner: InMemoryIdempotencyStore;
+			constructor(maxEntries?: number) {
+				this.inner = new InMemoryIdempotencyStore({ maxEntries });
+			}
 			holdReserve: { entered: Deferred; release: Promise<void> } | undefined;
 			/** Whether the next `reserve` throws, as a failing store's does (`reserveFails`, S12). */
 			failReserve = false;
@@ -371,11 +375,11 @@ describe('idempotency.json', () => {
 			reported: string[];
 		}
 
-		function makeHarness(): Harness {
+		function makeHarness(maxEntries?: number): Harness {
 			return {
 				now: 0,
 				starts: 0,
-				store: new HarnessStore(),
+				store: new HarnessStore(maxEntries),
 				approved: false,
 				hold: undefined,
 				flakyFailed: false,
@@ -568,7 +572,7 @@ describe('idempotency.json', () => {
 		});
 		for (const { case: c, skip, title } of stepCases) {
 			it.skipIf(skip !== undefined)(title, async () => {
-				const h = makeHarness();
+				const h = makeHarness(c.storeMaxEntries);
 				if (c.seed?.reservation) await seed(h, c.seed.reservation);
 
 				/** Make one call on the case's surface and return its result. */
@@ -727,6 +731,9 @@ describe('idempotency.json', () => {
 					check(await call(spec), spec.expect, where);
 					if (spec.expect.storeErrorReported) {
 						expect(h.reported.splice(0), where).toEqual(['the store is unavailable']);
+					}
+					if (spec.expect.storeFullReported) {
+						expect(h.reported.splice(0), where).toEqual([IDEMPOTENCY_STORE_FULL]);
 					}
 				}
 				if (held) {

@@ -204,6 +204,11 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
   reservation or reports what is held, and returns the reservation's identity; `complete` and
   `release` take that identity and do nothing when the reservation is no longer the scope's;
   `get` reads. Each is atomic. The default keeps everything in memory, for this process only.
+  A host may give it a cap on the records it holds that have not expired (`maxEntries`, spelled
+  as the language spells options; none by default). Once it holds that many, it refuses a new
+  key, with the error text `the idempotency store is full`, as a store that cannot make a
+  reservation (below), and goes on answering the keys it holds: a cap that dropped a live key
+  would let a repeat run twice. An expired record does not count against the cap.
 
   A store that cannot make a reservation (it throws, returns an error or reports a failure, as
   the language's interface lets it) holds nothing for the call. The call then fails before the
@@ -288,7 +293,7 @@ result depends on state outside the journal.
 
 [`vectors/idempotency.json`](./vectors/idempotency.json) pins the rules its sections name. It
 leaves to each language's own tests the surfaces of D3 beyond the tool's `_meta`, D4, D5, K1's
-rule against HTTP headers, the store's interface (S12) apart from a failed reservation, S13 and R4. The retry middleware's first half is implemented in all four languages: it does not repeat a
+rule against HTTP headers, the store's interface (S12) apart from a failed reservation and the default store's cap, S13 and R4. The retry middleware's first half is implemented in all four languages: it does not repeat a
 command with `mutation: true` without the host's `retryMutations` option
 ([#2673](https://github.com/lushly-dev/afd/issues/2673)). R1's whole order, `natural` and `keyed`
 included, is every language's.

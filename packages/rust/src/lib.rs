@@ -218,7 +218,8 @@ pub use idempotency::{
     IdempotencyRecordState, IdempotencyRequestKind, IdempotencyReservation,
     IdempotencyReserveOutcome, IdempotencySettlement, IdempotencyStore, IdempotencyStoreError,
     IdempotencySupport, InMemoryIdempotencyStore, AFD_IDEMPOTENCY_KEY_META_KEY,
-    DEFAULT_IDEMPOTENCY_LEASE_MS, DEFAULT_IDEMPOTENCY_TTL_MS, IDEMPOTENT_REPLAY_KEY,
+    DEFAULT_IDEMPOTENCY_LEASE_MS, DEFAULT_IDEMPOTENCY_TTL_MS, IDEMPOTENCY_STORE_FULL,
+    IDEMPOTENT_REPLAY_KEY,
 };
 pub use meta_keys::{check_meta_entry, MCP_APPS_META_KEY};
 pub use middleware::MiddlewareError;

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import threading
 from typing import Any
 
 import pytest
@@ -37,6 +39,7 @@ from afd.server import (  # noqa: E402
     IdempotencyOptions,
     IdempotencyReservationRequest,
     IdempotencySettlement,
+    IdempotencyStoreFullError,
     InMemoryIdempotencyStore,
     create_idempotency_step,
     create_retry_middleware,
@@ -185,6 +188,69 @@ def test_the_store_sweeps_expired_records_when_it_grows():
     assert store.size == 1
     with pytest.raises(ValueError, match="sweep_at"):
         InMemoryIdempotencyStore(sweep_at=0)
+
+
+def test_the_store_refuses_a_new_key_once_it_holds_max_entries_live_records():
+    store = InMemoryIdempotencyStore(max_entries=2)
+    first = store.reserve("a", _request(0), 0)
+    store.reserve("b", _request(100), 100)  # expires at 200
+    with pytest.raises(IdempotencyStoreFullError, match="the idempotency store is full"):
+        store.reserve("c", _request(50), 50)
+    assert store.size == 2
+    # A held key is still reported, so a repeat is answered rather than run.
+    assert store.reserve("a", _request(0), 50).record is not None
+    # Releasing frees a place.
+    store.release("a", first.reservation)
+    assert store.reserve("c", _request(200), 50).reserved  # expires at 300
+    # An expired record does not count: "b" expires at 200.
+    assert store.reserve("d", _request(201), 201).reserved
+    assert store.size == 2
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="max_entries"):
+            InMemoryIdempotencyStore(max_entries=bad)
+
+
+def test_a_full_store_frees_a_place_as_soon_as_a_record_expires_on_a_fractional_clock():
+    store = InMemoryIdempotencyStore(max_entries=1)
+    store.reserve("a", _request(0), 0)  # expires at 100
+    with pytest.raises(IdempotencyStoreFullError):
+        store.reserve("b", _request(50), 50)
+    assert store.reserve("b", _request(100.5), 100.5).reserved
+
+
+def _reserve_at_once(store: InMemoryIdempotencyStore, threads: int) -> list[str]:
+    """Reserve one new key from each of ``threads`` threads released together."""
+    barrier = threading.Barrier(threads)
+    outcomes: list[str] = []
+
+    def reserve(index: int) -> None:
+        barrier.wait()
+        try:
+            store.reserve(f"k{index}", _request(0), 0)
+            outcomes.append("reserved")
+        except IdempotencyStoreFullError:
+            outcomes.append("full")
+
+    started = [threading.Thread(target=reserve, args=(index,)) for index in range(threads)]
+    for thread in started:
+        thread.start()
+    for thread in started:
+        thread.join()
+    return outcomes
+
+
+def test_a_capped_store_holds_its_cap_when_threads_reserve_at_once():
+    # A tiny switch interval makes the interpreter change threads between the store's size check
+    # and its insert, so a store without a lock goes over its cap in nearly every round.
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(20):
+            store = InMemoryIdempotencyStore(max_entries=1)
+            assert _reserve_at_once(store, 16).count("reserved") == 1
+            assert store.size == 1
+    finally:
+        sys.setswitchinterval(interval)
 
 
 class AsyncStore:

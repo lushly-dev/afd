@@ -313,6 +313,7 @@ export interface HumanRelay {
 	approvedContext?(decisionId: string, call: RelayCall): Promise<Record<string, unknown>> | Record<string, unknown>;
 	pendingList?(call: RelayCall): Promise<PendingListOutcome | undefined> | PendingListOutcome | undefined;
 }
+export const IDEMPOTENCY_STORE_FULL: 'the idempotency store is full';
 export interface IdempotencyOptions {
 	store?: IdempotencyStore;
 	ttlMs?: number;
@@ -370,6 +371,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 }
 export interface InMemoryIdempotencyStoreOptions {
 	sweepAt?: number;
+	maxEntries?: number;
 }
 export class InMemoryTaskStore implements TaskStore {
 	constructor(options?: InMemoryTaskStoreOptions);
@@ -1509,6 +1511,7 @@ export interface ExposeOptions {
 	cli?: boolean;
 	apps?: boolean;
 }
+export const IDEMPOTENCY_STORE_FULL: 'the idempotency store is full';
 export interface IdempotencyOptions {
 	store?: IdempotencyStore;
 	ttlMs?: number;
@@ -1566,6 +1569,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 }
 export interface InMemoryIdempotencyStoreOptions {
 	sweepAt?: number;
+	maxEntries?: number;
 }
 export const JOURNAL_RESULT_UNSERIALIZABLE: 'JOURNAL_RESULT_UNSERIALIZABLE';
 export interface JournalEntry {

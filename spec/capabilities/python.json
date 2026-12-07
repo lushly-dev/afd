@@ -375,7 +375,7 @@
 		},
 		"middleware.idempotency-step": {
 			"status": "yes",
-			"note": ": `idempotency=IdempotencyOptions(store, ttl_ms, lease_ms)` on the MCP server, `create_idempotency_step` for a core or simple registry; the engine cancels the handler at the deadline (S7, `cancels`)",
+			"note": ": `idempotency=IdempotencyOptions(store, ttl_ms, lease_ms)` on the MCP server, `create_idempotency_step` for a core or simple registry; `InMemoryIdempotencyStore(max_entries=)` caps live keys (S12); the engine cancels the handler at the deadline (S7, `cancels`)",
 			"views": {
 				"status": ""
 			},
@@ -646,6 +646,11 @@
 				"python/tests/test_task_input_review_regressions.py",
 				"python/tests/test_tasks_client.py"
 			]
+		},
+		"mcp.tasks.inline-gated": {
+			"status": "na",
+			"note": "a server is built with its commands, so a host declares such a command `never` where its store keeps no input",
+			"evidence": ["python/tests/test_task_input_review_regressions.py"]
 		},
 		"mcp.auth.cli-client": {
 			"status": "yes",

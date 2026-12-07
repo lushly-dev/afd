@@ -347,6 +347,8 @@ that case and says so.
     `the store is unavailable` and without reserving anything, the way the language's store
     interface reports a failure: it throws, returns an error, or (C++) returns
     `IdempotencyReserveOutcome::store_failed` (S12).
+  - A case's `storeMaxEntries` gives the default store that cap on live records (S12), which
+    then refuses a new key with the text `the idempotency store is full`.
   - `asTask` makes the call as an MCP task and reads the task's result.
   - `inputNotCanonical` gives an input the language's canonical JSON refuses.
   - `connection` names which of two connections the call arrives on.
@@ -367,6 +369,7 @@ that case and says so.
     `internalError` means the call fails as M8's internal error, with a message that names no
     one; `items` are a batch's item results, in order; `storeErrorReported` means the store's
     error text, `the store is unavailable`, reached the host's error hook or log exactly once.
+    `storeFullReported` means the same of the full store's text, `the idempotency store is full`.
   - A case's `handlerRuns` is how many times any handler started in the whole case.
 - **`step.options`** (S8): a server given these `ttlMs` and `leaseMs`, whose default deadline is
   `defaultTimeoutMs`, is built (`valid: true`) or refuses its configuration.

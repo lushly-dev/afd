@@ -352,7 +352,7 @@
 		},
 		"middleware.idempotency-step": {
 			"status": "yes",
-			"note": ": `CommandRegistry::set_idempotency` with `IdempotencyOptions` and an `IdempotencyStore`, without any feature; the engine drops the call at its deadline (S7, `drops`)",
+			"note": ": `CommandRegistry::set_idempotency` with `IdempotencyOptions` and an `IdempotencyStore`, without any feature; `InMemoryIdempotencyStore::with_max_entries` caps live keys (S12); the engine drops the call at its deadline (S7, `drops`)",
 			"views": {
 				"status": ""
 			},
@@ -587,6 +587,14 @@
 			"note": "([#2507](https://github.com/lushly-dev/afd/issues/2507)): `TaskOptions::with_allow_input` (unset: on when `TaskStore::keeps_input`, which `InMemoryTaskStore` returns true), `TaskState::InputRequired` and `tasks/update`; all 27 `spec/task-cases.json` cases",
 			"evidence": [
 				"packages/rust/tests/server_task_input_cases.rs",
+				"packages/rust/tests/server_task_input_review.rs"
+			]
+		},
+		"mcp.tasks.inline-gated": {
+			"status": "yes",
+			"note": "([#4050](https://github.com/lushly-dev/afd/issues/4050)): `McpServer::with_inline_gated_tasks`, which Umbel names its gated plugin tasks to",
+			"evidence": [
+				"packages/rust/src/server/inline_tasks.rs",
 				"packages/rust/tests/server_task_input_review.rs"
 			]
 		},

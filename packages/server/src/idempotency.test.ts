@@ -18,7 +18,11 @@ import { z } from 'zod';
 import { createDirectRegistry } from './direct-registry.js';
 import { createDirectToolSurface } from './direct-tool-surface.js';
 import { createIdempotencyStep } from './idempotency-step.js';
-import { type IdempotencyStore, InMemoryIdempotencyStore } from './idempotency-store.js';
+import {
+	IDEMPOTENCY_STORE_FULL,
+	type IdempotencyStore,
+	InMemoryIdempotencyStore,
+} from './idempotency-store.js';
 import { serveModernStdio } from './mcp-modern.js';
 import { createRetryMiddleware } from './middleware.js';
 import { defineCommand } from './schema.js';
@@ -240,6 +244,35 @@ describe('the store (S12)', () => {
 		expect(store.size).toBe(4);
 		store.reserve('e', { ...request, reservedAt: 200, expiresAt: 300 }, 200);
 		expect(store.size).toBe(2);
+	});
+
+	it('refuses a new key once it holds maxEntries live records, and answers the ones it holds', () => {
+		const store = new InMemoryIdempotencyStore({ maxEntries: 2 });
+		const first = store.reserve('a', request, 0);
+		store.reserve('b', { ...request, expiresAt: 200 }, 0);
+		expect(() => store.reserve('c', request, 50)).toThrow(IDEMPOTENCY_STORE_FULL);
+		expect(store.size).toBe(2);
+		// A held key is still reported, so a repeat is answered rather than run.
+		expect(store.reserve('a', request, 50)).toEqual({ reserved: false, record: expect.anything() });
+		// Releasing frees a place.
+		if (!first.reserved) throw new Error('unreachable');
+		store.release('a', first.reservation);
+		expect(store.reserve('c', { ...request, expiresAt: 300 }, 50).reserved).toBe(true);
+		// An expired record does not count: 'b' expires at 200.
+		expect(store.reserve('d', request, 201).reserved).toBe(true);
+		expect(store.size).toBe(2);
+	});
+
+	it('frees a place as soon as a record expires, on a fractional clock', () => {
+		const store = new InMemoryIdempotencyStore({ maxEntries: 1 });
+		store.reserve('a', request, 0); // expires at 100
+		expect(() => store.reserve('b', request, 50)).toThrow(IDEMPOTENCY_STORE_FULL);
+		expect(store.reserve('b', { ...request, expiresAt: 200 }, 100.5).reserved).toBe(true);
+	});
+
+	it('refuses maxEntries that is not a positive integer', () => {
+		expect(() => new InMemoryIdempotencyStore({ maxEntries: 0 })).toThrow(/maxEntries/);
+		expect(() => new InMemoryIdempotencyStore({ maxEntries: 1.5 })).toThrow(/maxEntries/);
 	});
 
 	it('keeps a JSON copy of a result structuredClone cannot copy', () => {

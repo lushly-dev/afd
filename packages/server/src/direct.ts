@@ -98,6 +98,7 @@ export {
 	type IdempotencyStepDeps,
 } from './idempotency-step.js';
 export {
+	IDEMPOTENCY_STORE_FULL,
 	type IdempotencyRecord,
 	type IdempotencyReservationRequest,
 	type IdempotencyReserveOutcome,

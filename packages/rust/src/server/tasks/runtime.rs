@@ -232,7 +232,7 @@ impl McpServer {
             .registry
             .list()
             .iter()
-            .any(|command| command.expose.mcp && command.task_support().allows_task())
+            .any(|command| command.expose.mcp && self.task_support(command).allows_task())
     }
 
     /// Whether `command` is gated by confirmation, approval, or host-verified relay.

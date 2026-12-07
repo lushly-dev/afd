@@ -208,6 +208,10 @@ pub(crate) struct LoadedPlugins {
     pub suggestions: Vec<String>,
     /// The loaded instances' instructions paragraphs (section 8.7, D211).
     pub instructions: Vec<crate::surfaces::mcp::InstructionsPart>,
+    /// The gated commands that declare a task (manifest version 8, D241), in instance order and
+    /// manifest order: a server whose task store keeps no input serves them inline, also when
+    /// the store is supplied after seal (`McpServer::with_inline_gated_tasks`, #4050).
+    pub gated_tasks: Vec<String>,
     /// Every skill of every loaded instance, in `plugins.enabled` order and manifest order.
     pub skills: Vec<LoadedSkill>,
     /// Every loaded compiled instance, whose space overrides the doctor's `plugins.pack_checks`
@@ -463,6 +467,14 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
         loaded.gate.extend(prepared.gate);
         loaded.contexts.extend(prepared.contexts);
         loaded.suggestions.extend(prepared.suggestions);
+        loaded.gated_tasks.extend(
+            prepared
+                .manifest
+                .commands
+                .iter()
+                .filter(|command| command.is_gated_task())
+                .map(|command| command.name.clone()),
+        );
         crate::surfaces::mcp::InstructionsPart::add(
             &mut loaded.instructions,
             &id,

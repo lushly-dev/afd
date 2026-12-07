@@ -397,7 +397,7 @@
 		},
 		"middleware.idempotency-step": {
 			"status": "yes",
-			"note": ": `CommandRegistryOptions::idempotency` (`store`, `ttl_ms`, `lease_ms`); the engine waits for the handler, so its result is settled before the caller gets `TIMEOUT` (S7, `waits`)",
+			"note": ": `CommandRegistryOptions::idempotency` (`store`, `ttl_ms`, `lease_ms`); `InMemoryIdempotencyStoreOptions::max_entries` caps live keys (S12); the engine waits for the handler, so its result is settled before the caller gets `TIMEOUT` (S7, `waits`)",
 			"views": {
 				"status": ""
 			},
@@ -630,6 +630,11 @@
 			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
 		},
 		"mcp.tasks.input": {
+			"status": "na",
+			"note": "not planned for C++: C++ serves no tasks",
+			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
+		},
+		"mcp.tasks.inline-gated": {
 			"status": "na",
 			"note": "not planned for C++: C++ serves no tasks",
 			"evidence": ["docs/features/complete/mcp-tasks/mcp-tasks.proposal.md"]
