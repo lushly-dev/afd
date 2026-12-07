@@ -799,6 +799,23 @@ describe('violet-import-tree command', () => {
 		);
 		expect(explicitRoot.success).toBe(false);
 		expect(explicitRoot.error?.code).toBe('OPERATION_NOT_ALLOWED');
+
+		// A parent in another branch reads exactly as a missing one, as every command refuses it
+		await registry.execute('violet-node-create', { id: 'client-b', name: 'Client B' }, rootCtx);
+		for (const parent of ['client-b', 'nowhere']) {
+			const outside = await registry.execute(
+				'violet-import-tree',
+				{ files: [file('client-a.x.json', {}, { parent })] },
+				boundCtx,
+			);
+			expect(outside.success).toBe(false);
+			expect(outside.error).toEqual({
+				code: 'NODE_NOT_FOUND',
+				message: `Node '${parent}' not found`,
+				suggestion: "Use 'violet-node-list' to see available nodes",
+				retryable: false,
+			});
+		}
 	});
 
 	it('imports a bound tree through a context whose store is a getter (#4459)', async () => {
@@ -836,5 +853,44 @@ describe('violet-import-tree command', () => {
 		expect(imported.success, JSON.stringify(imported.error)).toBe(true);
 		expect((await localDb.getNode('client-a.web-dark'))?.parentId).toBe('client-a.web');
 		expect(await localDb.getOperations('client-a.web-dark')).toHaveLength(1);
+	});
+
+	it("draws ids and times from a host's clock and random methods, keeping their receiver", async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-a', name: 'Client A' },
+			{ db: localDb, actor: 'root', scope: { key: 'root', node: null, scopes: ['*'] } },
+		);
+
+		// A seeded generator and a fixed clock held in private fields, as a host class keeps them
+		class HostContext {
+			readonly db = localDb;
+			readonly actor = 'key-a';
+			readonly scope = { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] };
+			#seed = 1;
+			readonly #millis = Date.UTC(2026, 0, 2);
+			random() {
+				this.#seed = (this.#seed * 48271) % 2147483647;
+				return this.#seed / 2147483647;
+			}
+			now() {
+				return this.#millis;
+			}
+		}
+		// The handler directly, as a host that runs commands without the registry would call it
+		const imported = await importTreeCommand.handler(
+			{
+				files: [
+					file('client-a.web.json', { color: { bg: { $value: '#102030', $type: 'color' } } }),
+				],
+			},
+			new HostContext(),
+		);
+		expect(imported.success, JSON.stringify(imported.error)).toBe(true);
+		expect(await localDb.getOperations('client-a.web')).toHaveLength(1);
+		expect((await localDb.getNode('client-a.web'))?.createdAt).toBe('2026-01-02T00:00:00.000Z');
 	});
 });
