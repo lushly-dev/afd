@@ -1,11 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 
 import "../option/violet-option.define";
 import "./violet-combobox.define";
 import type { VioletCombobox } from "./violet-combobox";
 
 // Options that arrive after a script's choice (#4224): kept apart from violet-combobox.spec.ts
-// so the review finding it answers has its own test file to prove.
+// so the review finding it answers has its own test file to prove. Options that change with no
+// choice made leave a person's uncommitted edit to be committed (#4576).
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -46,5 +48,34 @@ describe("violet-combobox with late options", () => {
     getInput(combobox).dispatchEvent(new Event("change", { bubbles: true }));
 
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("still commits a person's cleared text after the options change (#4576)", async () => {
+    document.body.innerHTML = "";
+    const combobox = document.createElement("violet-combobox") as VioletCombobox;
+    combobox.label = "Seed source";
+    combobox.append(createOption("Regional catalog", "regional"));
+    const outside = document.createElement("button");
+    outside.textContent = "Elsewhere";
+    document.body.append(outside, combobox);
+    await nextFrame();
+    await userEvent.click(getInput(combobox));
+    await userEvent.keyboard("ab{Enter}");
+    expect(combobox.value).toBe("ab");
+    await userEvent.keyboard("{Backspace}{Backspace}");
+    combobox.hide(false);
+    const changes: unknown[] = [];
+    const listening = new AbortController();
+    onTestFinished(() => listening.abort());
+    combobox.addEventListener("change", (event) => changes.push((event as CustomEvent).detail), {
+      signal: listening.signal,
+    });
+
+    combobox.append(createOption("Local co-op", "coop"));
+    await nextFrame();
+    outside.focus();
+    await nextFrame();
+
+    expect(changes).toEqual([{ value: "" }]);
   });
 });

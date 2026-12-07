@@ -322,6 +322,10 @@ export class VioletCombobox extends FASTElement {
   #syncingSelection = false;
   /** The text and choice the last `change` carried, so a commit that changes neither is quiet. */
   #lastCommitted = "";
+  /** A native `change` that focus leaving fired with the list open, left for `focusout` to settle. */
+  #commitOnFocusOut = false;
+  /** The input has focus, from its `focus` to its `focusout`, so its losing focus can be seen. */
+  #inputFocused = false;
 
   readonly #handleViewportChange = () => {
     if (this.open) {
@@ -444,6 +448,9 @@ export class VioletCombobox extends FASTElement {
     this.ownerDocument.removeEventListener("pointerdown", this.#handleDocumentPointerDown, true);
     window.removeEventListener("resize", this.#handleViewportChange);
     window.removeEventListener("scroll", this.#handleViewportChange, true);
+    // Firefox and WebKit fire no focusout for a focused element that is removed.
+    this.#inputFocused = false;
+    this.#commitOnFocusOut = false;
     super.disconnectedCallback();
   }
 
@@ -607,8 +614,11 @@ export class VioletCombobox extends FASTElement {
       this.#committedValue !== null ||
       (!this.open && !this.value)
     ) {
+      const before = this.#committedKey();
       this.#setSelectedOption(null);
-      if (!this.open) {
+      // Options dropping the choice is not a person's edit; a person's uncommitted text stays
+      // theirs to commit, so the last commit moves only with what this change itself altered.
+      if (!this.open && this.#committedKey() !== before) {
         this.#lastCommitted = this.#committedKey();
       }
     }
@@ -631,6 +641,8 @@ export class VioletCombobox extends FASTElement {
   }
 
   public handleInputFocus(): void {
+    this.#inputFocused = true;
+    this.#commitOnFocusOut = false;
     if (!this.effectiveDisabled && this.openOnFocus) {
       this.show();
     }
@@ -646,8 +658,17 @@ export class VioletCombobox extends FASTElement {
 
   public handleFocusOut(event: FocusEvent): boolean {
     const next = event.relatedTarget as Node | null;
-    if (this.open && next && !this.contains(next) && !this.shadowRoot?.contains(next)) {
-      this.#dismiss();
+    const commit = this.#commitOnFocusOut;
+    this.#commitOnFocusOut = false;
+    this.#inputFocused = false;
+    const dismissed =
+      this.open && next && !this.contains(next) && !this.shadowRoot?.contains(next)
+        ? this.#dismiss()
+        : false;
+    // A close that puts the text back announces it; one that leaves the text as it was leaves
+    // the person's edit for this commit.
+    if (commit && !dismissed) {
+      this.#commitText();
     }
     return true;
   }
@@ -686,8 +707,22 @@ export class VioletCombobox extends FASTElement {
     const control = event.currentTarget as HTMLInputElement | null;
     this.value = control?.value ?? "";
     this.#syncFormState();
-    // Commits the typed text since the last `change`; a choice is announced as it is made, so
-    // the commit names only `value`, and a commit that changes nothing is quiet.
+    // Focus leaving fires the native `change` before `focusout`. With the list open, focus moving
+    // out of the combobox closes it and puts its text back, so `focusout` settles the commit:
+    // committing here first would announce text about to be discarded (#4576).
+    // `:focus` also needs the window to have system focus, so ask the shadow root instead.
+    if (this.open && this.#inputFocused && control && this.shadowRoot?.activeElement !== control) {
+      this.#commitOnFocusOut = true;
+      return;
+    }
+    this.#commitText();
+  }
+
+  /**
+   * Commits the typed text since the last `change`; a choice is announced as it is made, so the
+   * commit names only `value`, and a commit that changes nothing is quiet.
+   */
+  #commitText(): void {
     if (this.#committedKey() !== this.#lastCommitted) {
       this.#announceCommit("change", { value: this.value });
     }
@@ -893,13 +928,15 @@ export class VioletCombobox extends FASTElement {
    * the chosen option's label, or clears text no option matched, which is a person's edit of
    * `value`, so a text it changes is announced and committed.
    */
-  #dismiss(): void {
+  #dismiss(): boolean {
     const before = this.value;
     this.hide(true);
-    if (this.value !== before) {
-      this.$emit("input", { value: this.value });
-      this.#announceCommit("change", { value: this.value });
+    if (this.value === before) {
+      return false;
     }
+    this.$emit("input", { value: this.value });
+    this.#announceCommit("change", { value: this.value });
+    return true;
   }
 
   public selectValue(nextValue: string): void {
