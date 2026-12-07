@@ -1493,9 +1493,14 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   `token owner`. The owner issues or rotates one with its `--issue` or `--rotate`, from a terminal
   of their own: shown there once, never on standard output, in a log or in a file, and revoked
   unless acknowledged with Enter. `lane-host-probe` lists any `owner.token*` left in that
-  directory among what the machine lacks. The runbook's owner-route calls take a token file given for that call. Not live until
-  the gateway is reinstalled from `main`. A file already on a host stays until the owner
-  deletes it, and the probe names it until then.
+  directory among what the machine lacks. The runbook's owner-route calls take a token file
+  given for that call. ~~Not live until the gateway is reinstalled from `main`.~~ (superseded
+  2026-12-06: merged as [#4419](https://github.com/lushly-dev/afd/pull/4419) and reinstalled on
+  the gateway host from `main` the same day). A file already on a host stays until the owner
+  deletes it, and the probe names it until then. After the reinstall the owner rotated the token
+  from their own terminal (the first live run of the handover through `sudo -u`), the
+  `owner.token` still on the host was deleted, and `lane-host-probe` reported the host ready
+  with nothing missing.
 
 ## Follow-ups not yet issues
 
