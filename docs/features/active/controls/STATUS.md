@@ -74,6 +74,8 @@ is not, so an agent never has to scan the code to learn what is current.
   [#4333](https://github.com/lushly-dev/afd/issues/4333) closes six gaps review of C1 found
   (the specification's section 4.4): child events that leak, siblings one action changes, the
   pair's detail, the `guides` gate, unknown held tags and the recorder's install order.
+  [#4328](https://github.com/lushly-dev/afd/issues/4328) closes two more: the contract run
+  settles state members a plugin deferred, and the state checks leave protected fields out.
   **C2 (#4223), fields and toggles,** merged in #4352:
   text-field, text-area, time-picker, chat-composer, slider, range-slider, radio, checkbox,
   switch, radio-group and segmented-control declare their state and are held at `"error"`;
@@ -429,3 +431,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-05 | Phase C1 (#4222) | Built Specimen's part of the state contract: the guide fields and their checks, `person()` and `script()`, the `state` channel and the nine codes at `"warning"`, with a fixture per code seen to fail before its code held. No `violet-elements` component changed |
 | 2026-12-05 | C1's review gaps (#4333) | Closed the six gaps review of C1 found, each with a test seen to fail without it: every tag's events watched (fixture `s-leaks-child`), sibling properties read in a `person` window (fixture `s-range`), the `input`/`change` pair's detail compared whole, the state rules gated on the `guides` key, an unknown tag in `contract.state.error` refused, and the recorder installed in `resolve` before a story loads (fixture `s-form-patched`). Review (Astra high, Opus high) added that an event another entry declares is that entry's announcement, a sibling's commit ends its pending edits, an inherited name is no tag, and C3 moves the option's `request-select` stops off the host |
 | 2026-12-05 | Phase C2 (#4223) | Claimed C2 once C1 merged. Declared the state of the eleven fields and toggles, fixed the five that broke a rule (checkbox, switch, radio-group, segmented-control, chat-composer), gave each a `State` story and held all eleven at `"error"` |
+| 2026-12-06 | State check gaps (#4328), merged in #4478 | Settled state members a plugin deferred in the contract run, against the schema a story of the tag reports in the page (the manifest's when none does), with what is still missing a `GUIDE_UNKNOWN_MEMBER` error; left protected fields out of the state checks and `MISSING_STATE_DECLARATION`. Each case seen to fail before the fix. No `violet-elements` component changed |

@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { type LoadedGuides, loadGuides } from './guides.js';
 import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { type JobValidationResult, validateJobEntries } from './jobs.js';
-import { readManifest, readManifestMethods } from './manifest.js';
+import { readManifest, readManifestMethods, readManifestProtectedFields } from './manifest.js';
 import { attachCopies, themeStylesheetText } from './pattern-copies.js';
 import {
 	type SynthesizedGateCase,
@@ -48,6 +48,8 @@ export interface LoadedConfig {
 	manifestDigest?: string | null;
 	/** The directory a schema's `module` is relative to. */
 	manifestDirectory: string | null;
+	/** Each tag's protected fields, which its schema lists as properties; the state checks skip them. */
+	protectedFields?: Record<string, string[]>;
 	/** Directories served at the page's origin, as absolute paths and URL prefixes. */
 	staticDirs: { from: string; to: string }[];
 	/** The performance baselines file, which recording may create. */
@@ -144,6 +146,7 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 		plugins.push(inside(root, await realpath(resolve(dirname(file), plugin)), plugin));
 	let schemas: Record<string, ComponentSchema> = {};
 	let methods: Record<string, string[]> = {};
+	let protectedFields: Record<string, string[]> = {};
 	let manifestFile: string | null = null;
 	let manifestDigest: string | null = null;
 	let manifestDirectory: string | null = null;
@@ -157,6 +160,7 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 		const parsed = JSON.parse(manifestText);
 		schemas = Object.fromEntries(readManifest(parsed));
 		methods = Object.fromEntries(readManifestMethods(parsed));
+		protectedFields = Object.fromEntries(readManifestProtectedFields(parsed));
 		manifestFile = manifest;
 		manifestDigest = digest(manifestText);
 		manifestDirectory = dirname(manifest);
@@ -178,7 +182,8 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 					schemas,
 					plugins.length > 0,
 					guideSources,
-					methods
+					methods,
+					protectedFields
 				)
 			: undefined;
 	const nativeCandidates: { id: string; file: string; exportName: string }[] = [];
@@ -313,6 +318,7 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 		manifestFile,
 		manifestDigest,
 		manifestDirectory,
+		protectedFields,
 		staticDirs,
 		jobSourceModules,
 		...(stories ? { stories } : {}),

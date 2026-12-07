@@ -6131,6 +6131,7 @@ declare interface LoadedConfig {
 	manifestFile?: string | null;
 	manifestDigest?: string | null;
 	manifestDirectory: string | null;
+	protectedFields?: Record<string, string[]>;
 	staticDirs: { from: string; to: string; }[];
 	baselines?: string;
 	guides?: LoadedGuides;
