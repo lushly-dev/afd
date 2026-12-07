@@ -391,7 +391,7 @@ impl Call<'_> {
     fn unidentified_keyed_call(&self, command: &CommandDefinition) -> Option<CommandError> {
         let unidentified = self.base.server().idempotency_caller
             == Some(crate::idempotency::step::IdempotencyCaller::Http { identified: false });
-        let inline = match command.task_support() {
+        let inline = match self.server.task_support(command) {
             TaskSupport::Optional => {
                 !tasks::declares_tasks(self.context)
                     || !self
@@ -434,7 +434,7 @@ impl Call<'_> {
         if let Some(error) = self.unidentified_keyed_call(command) {
             return refused(error);
         }
-        let support = command.task_support();
+        let support = self.server.task_support(command);
         if support.allows_task() {
             // No task without an owner that tells callers apart: an `optional` command runs
             // inline, and a `required` one, which cannot, is refused before anything runs.
@@ -524,7 +524,7 @@ impl Call<'_> {
         for step in steps {
             let required = self
                 .exposed(&step.command)
-                .is_some_and(|command| command.task_support() == TaskSupport::Required);
+                .is_some_and(|command| self.server.task_support(&command) == TaskSupport::Required);
             if required && !names.contains(&step.command) {
                 names.push(step.command.clone());
             }
@@ -727,7 +727,18 @@ impl Call<'_> {
                         (command, tool)
                     })
                     .collect();
-                command_result(&meta_tools::detail(&commands, &args, self.known.as_ref()))
+                let mut result = meta_tools::detail(&commands, &args, self.known.as_ref());
+                // What this server does with each command's `task` (`with_inline_gated_tasks`).
+                for entry in result.data.iter_mut().filter_map(Value::as_array_mut).flatten() {
+                    let overridden = commands.iter().any(|(command, _)| {
+                        entry["name"] == command.name.as_str()
+                            && self.server.task_support(command) != command.task_support()
+                    });
+                    if overridden {
+                        entry["task"] = serde_json::json!(TaskSupport::Never);
+                    }
+                }
+                command_result(&result)
             }
             Err(error) => refused(*error),
         }

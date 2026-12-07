@@ -394,7 +394,7 @@
 		},
 		"middleware.idempotency-step": {
 			"status": "yes",
-			"note": ": `idempotency: { store, ttlMs, leaseMs }` on the MCP server, `createIdempotencyStep` for a direct registry; the chain keeps running after `TIMEOUT` (S7, `continues`)",
+			"note": ": `idempotency: { store, ttlMs, leaseMs }` on the MCP server, `createIdempotencyStep` for a direct registry; `InMemoryIdempotencyStore`'s `maxEntries` caps live keys (S12); the chain keeps running after `TIMEOUT` (S7, `continues`)",
 			"views": {
 				"status": ""
 			},
@@ -639,6 +639,11 @@
 				"packages/server/src/task-input-review.test.ts",
 				"packages/server/src/tasks-client.test.ts"
 			]
+		},
+		"mcp.tasks.inline-gated": {
+			"status": "na",
+			"note": "a server is built with its commands, so a host declares such a command `never` where its store keeps no input",
+			"evidence": ["packages/server/src/task-input-review.test.ts"]
 		},
 		"mcp.auth.cli-client": {
 			"status": "yes",

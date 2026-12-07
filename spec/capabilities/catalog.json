@@ -363,6 +363,10 @@
 			"label": "A gated task asks its person through `input_required` and `tasks/update` ([asking a person in a task](../spec/tasks.md#asking-a-person-in-a-task), `tasks` 1.1; [#2507](https://github.com/lushly-dev/afd/issues/2507)): on by default when the task store keeps a task's input, `spec/task-cases.json`"
 		},
 		{
+			"id": "mcp.tasks.inline-gated",
+			"label": "A per-server override that serves named gated `optional` task commands inline while the server does not ask a person in a task, for a registry shared by servers on different task stores ([#4050](https://github.com/lushly-dev/afd/issues/4050))"
+		},
+		{
 			"id": "mcp.auth.tasks",
 			"label": "`tasks/*` and task owners ([M6, other methods](#other-methods); M8; [tasks](./tasks.md))"
 		},
@@ -812,6 +816,9 @@
 				},
 				{
 					"capability": "mcp.tasks.input"
+				},
+				{
+					"capability": "mcp.tasks.inline-gated"
 				},
 				{
 					"capability": "mcp.tool-strategies"

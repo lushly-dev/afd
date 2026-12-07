@@ -181,11 +181,30 @@ pub(crate) fn next_reservation() -> String {
     }
 }
 
+/// The text of the refusal of a full [`InMemoryIdempotencyStore`] (S12).
+pub const IDEMPOTENCY_STORE_FULL: &str = "the idempotency store is full";
+
 /// The records of [`InMemoryIdempotencyStore`], with the size of its next sweep.
-#[derive(Default)]
 struct Records {
     by_scope: HashMap<String, IdempotencyRecord>,
     next_sweep_at: usize,
+    /// No record held expires before this time (S8: a record has expired once `now` is past its
+    /// `expires_at`): while `now` is not past it, a sweep would remove nothing, so a full store
+    /// refuses without scanning its records.
+    earliest_expiry: i64,
+}
+
+impl Records {
+    /// Remove every record that has expired at `now`.
+    fn sweep(&mut self, now: i64) {
+        self.by_scope.retain(|_, record| now <= record.expires_at);
+        self.earliest_expiry = self
+            .by_scope
+            .values()
+            .map(|record| record.expires_at)
+            .min()
+            .unwrap_or(i64::MAX);
+    }
 }
 
 /// The default store: in memory, for this process only. A restart forgets every key, and a
@@ -194,10 +213,11 @@ struct Records {
 ///
 /// Expired records are swept on a reservation once the store holds `sweep_at` scopes (default
 /// 10,000), and then when it holds twice as many as the last sweep left. It sets no cap on live
-/// records.
+/// records unless given one with [`Self::with_max_entries`].
 pub struct InMemoryIdempotencyStore {
     records: Mutex<Records>,
     sweep_at: usize,
+    max_entries: Option<usize>,
 }
 
 impl Default for InMemoryIdempotencyStore {
@@ -227,9 +247,22 @@ impl InMemoryIdempotencyStore {
             records: Mutex::new(Records {
                 by_scope: HashMap::new(),
                 next_sweep_at: sweep_at,
+                earliest_expiry: i64::MIN,
             }),
             sweep_at,
+            max_entries: None,
         }
+    }
+
+    /// This store, holding at most `max_entries` records that have not expired (at least 1).
+    /// Once it holds that many, [`IdempotencyStore::reserve`] refuses a new key with
+    /// [`IdempotencyStoreError::Other`] carrying [`IDEMPOTENCY_STORE_FULL`], which fails the call
+    /// before its handler with a retryable `INTERNAL_ERROR` (S12); the keys it holds still answer
+    /// their repeats.
+    #[must_use]
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = Some(max_entries.max(1));
+        self
     }
 
     /// How many scopes the store holds, expired ones included until a sweep.
@@ -271,14 +304,23 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         if let Some(held) = Self::live(&mut records, scope, now) {
             return Ok(IdempotencyReserveOutcome::Held(Box::new(held.clone())));
         }
+        if let Some(max_entries) = self.max_entries {
+            if records.by_scope.len() >= max_entries {
+                if now > records.earliest_expiry {
+                    records.sweep(now);
+                }
+                if records.by_scope.len() >= max_entries {
+                    return Err(IdempotencyStoreError::other(IDEMPOTENCY_STORE_FULL));
+                }
+            }
+        }
         if records.by_scope.len() >= records.next_sweep_at {
-            records
-                .by_scope
-                .retain(|_, record| now <= record.expires_at);
+            records.sweep(now);
             // Amortized: a store full of live keys does not scan them on every reservation.
             records.next_sweep_at = self.sweep_at.max(2 * records.by_scope.len());
         }
         let reservation = next_reservation();
+        records.earliest_expiry = records.earliest_expiry.min(request.expires_at);
         records
             .by_scope
             .insert(scope.to_owned(), request.into_record(reservation.clone()));
@@ -327,5 +369,58 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
     ) -> Result<Option<IdempotencyRecord>, IdempotencyStoreError> {
         let mut records = self.lock();
         Ok(Self::live(&mut records, scope, now).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(reserved_at: i64, expires_at: i64) -> IdempotencyReservation {
+        IdempotencyReservation {
+            digest: "d".to_owned(),
+            reserved_at,
+            expires_at,
+            lease_ends_at: reserved_at + 10,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_capped_store_refuses_a_new_key_and_answers_the_ones_it_holds() {
+        let store = InMemoryIdempotencyStore::new().with_max_entries(2);
+        let Ok(IdempotencyReserveOutcome::Reserved(first)) =
+            store.reserve("a", request(0, 100), 0).await
+        else {
+            panic!("the first key is reserved");
+        };
+        assert!(store.reserve("b", request(0, 200), 0).await.is_ok());
+        assert_eq!(
+            store.reserve("c", request(50, 150), 50).await,
+            Err(IdempotencyStoreError::other(IDEMPOTENCY_STORE_FULL))
+        );
+        assert_eq!(store.len(), 2);
+        // A held key is still reported, so a repeat is answered rather than run.
+        assert!(matches!(
+            store.reserve("a", request(50, 150), 50).await,
+            Ok(IdempotencyReserveOutcome::Held(_))
+        ));
+        // Releasing frees a place.
+        store.release("a", &first).await.unwrap();
+        assert!(matches!(
+            store.reserve("c", request(50, 300), 50).await,
+            Ok(IdempotencyReserveOutcome::Reserved(_))
+        ));
+        // An expired record does not count: "b" expires at 200.
+        assert!(matches!(
+            store.reserve("d", request(201, 301), 201).await,
+            Ok(IdempotencyReserveOutcome::Reserved(_))
+        ));
+        assert_eq!(store.len(), 2);
+    }
+
+    #[test]
+    fn a_cap_of_zero_is_one() {
+        let store = InMemoryIdempotencyStore::new().with_max_entries(0);
+        assert_eq!(store.max_entries, Some(1));
     }
 }

@@ -216,11 +216,13 @@ from afd.server.idempotency_step import (
     create_idempotency_step,
 )
 from afd.server.idempotency_store import (
+    IDEMPOTENCY_STORE_FULL,
     IdempotencyRecord,
     IdempotencyReservationRequest,
     IdempotencyReserveOutcome,
     IdempotencySettlement,
     IdempotencyStore,
+    IdempotencyStoreFullError,
     InMemoryIdempotencyStore,
 )
 from afd.server.instance_state import ServerInstances
@@ -365,6 +367,7 @@ __all__ = [
     # Idempotency keys (spec/idempotency.md)
     "DEFAULT_IDEMPOTENCY_LEASE_MS",
     "DEFAULT_IDEMPOTENCY_TTL_MS",
+    "IDEMPOTENCY_STORE_FULL",
     "IdempotencyOptions",
     "IdempotencyRecord",
     "IdempotencyReservationRequest",
@@ -372,6 +375,7 @@ __all__ = [
     "IdempotencySettlement",
     "IdempotencyStep",
     "IdempotencyStore",
+    "IdempotencyStoreFullError",
     "InMemoryIdempotencyStore",
     "create_idempotency_step",
     # Middleware

@@ -1102,3 +1102,213 @@ async fn stdio_task_journal_append_retains_lifecycle_guard_across_cancellation()
         "journal append must have finished before stdio serve exited"
     );
 }
+
+/// A v8 plugin's gated `optional` task on a task store supplied after seal that keeps no input
+/// (the stdio store seam): the server starts and serves it inline, reporting `task: "never"`,
+/// where AFD would otherwise refuse to build it (D241, #4050).
+#[tokio::test]
+async fn stdio_on_a_store_that_keeps_no_input_serves_a_plugin_s_gated_task_inline() {
+    struct EchoHandler;
+    #[async_trait::async_trait]
+    impl afd::CommandHandler for EchoHandler {
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: afd::CommandContext,
+        ) -> afd::CommandResult<serde_json::Value> {
+            afd::success(serde_json::json!({ "ok": true }))
+        }
+    }
+    struct GatedPlugin;
+    impl crate::plugins::CompiledPlugin for GatedPlugin {
+        fn manifest(&self) -> &str {
+            r#"manifest_version = 8
+protocol = 1
+
+[plugin]
+id = "gated"
+title = "Gated"
+version = "1.0.0"
+description = "A plugin whose gated command may run as a task."
+kind = "compiled"
+domains = ["gated"]
+
+[[commands]]
+name = "gated-run"
+description = "Run once the person confirms."
+effects = ["plugin-state"]
+input_schema = { type = "object", properties = { space = { type = "string" } }, additionalProperties = false }
+confirm_prompt = "Run it?"
+task = "optional"
+"#
+        }
+
+        fn commands(
+            &self,
+            _services: crate::plugins::Services,
+        ) -> Result<Vec<crate::plugins::PluginCommand>, crate::plugins::PluginError> {
+            Ok(vec![crate::plugins::PluginCommand::Handler {
+                name: "gated-run".into(),
+                handler: Arc::new(EchoHandler),
+            }])
+        }
+    }
+    /// The in-memory store, saying it keeps no input, as a `tasks` 1.0 store does.
+    struct KeepsNoInput(afd::server::InMemoryTaskStore);
+    #[async_trait::async_trait]
+    impl afd::server::TaskStore for KeepsNoInput {
+        fn keeps_input(&self) -> bool {
+            false
+        }
+        async fn create(
+            &self,
+            record: afd::server::TaskRecord,
+        ) -> Result<(), afd::server::TaskStoreError> {
+            self.0.create(record).await
+        }
+        async fn get(
+            &self,
+            id: &str,
+            owner: &afd::server::TaskOwner,
+        ) -> Result<Option<afd::server::TaskRecord>, afd::server::TaskStoreError> {
+            self.0.get(id, owner).await
+        }
+        async fn update(
+            &self,
+            id: &str,
+            owner: &afd::server::TaskOwner,
+            change: afd::server::TaskChange,
+        ) -> Result<(), afd::server::TaskStoreError> {
+            self.0.update(id, owner, change).await
+        }
+        async fn apply_update(
+            &self,
+            id: &str,
+            owner: &afd::server::TaskOwner,
+            change: afd::server::TaskChange,
+        ) -> Result<Option<bool>, afd::server::TaskStoreError> {
+            self.0.apply_update(id, owner, change).await
+        }
+        async fn expire(&self, now: i64) -> Result<u64, afd::server::TaskStoreError> {
+            self.0.expire(now).await
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let _ = crate::workspace::Workspace::init(dir.path(), Some("stdio-gated-task")).unwrap();
+    let toml_path = dir.path().join("umbel.toml");
+    let mut toml = std::fs::read_to_string(&toml_path).unwrap();
+    toml.push_str(
+        "\n[plugins]\nenabled = [\"gated\"]\n\n[plugins.gated]\nsource = \"compiled:gated\"\n",
+    );
+    std::fs::write(&toml_path, toml).unwrap();
+    let ws = crate::workspace::Workspace::open(dir.path()).unwrap();
+    let host = Arc::new(
+        crate::HostBuilder::from_workspace(ws)
+            .with_compiled(GatedPlugin)
+            .seal()
+            .unwrap(),
+    );
+    // Seal decided with the workspace's own store, which keeps input: the registry keeps the
+    // manifest's task.
+    assert_eq!(
+        host.registry().get("gated-run").unwrap().task_support(),
+        afd::TaskSupport::Optional
+    );
+    // An embedder's store on `mcp_server` gets the same: the server is built.
+    host.mcp_server()
+        .with_task_store(KeepsNoInput(afd::server::InMemoryTaskStore::new()))
+        .validate()
+        .unwrap();
+
+    let (client_io, server_io) = tokio::io::duplex(16_384);
+    let h = Arc::clone(&host);
+    let serve_task = tokio::spawn(async move {
+        h.serve_stdio_on_transport_with_store(
+            server_io,
+            KeepsNoInput(afd::server::InMemoryTaskStore::new()),
+            std::future::pending(),
+        )
+        .await
+    });
+    let tasks_meta = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": { "io.modelcontextprotocol/tasks": {} }
+        }
+    });
+    let requests = [
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2026-07-28",
+                "capabilities": { "extensions": { "io.modelcontextprotocol/tasks": {} } },
+                "clientInfo": { "name": "test", "version": "1.0" }
+            }
+        }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "afd-detail",
+                "arguments": { "command": "gated-run" },
+                "_meta": tasks_meta.clone()
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "afd-call",
+                "arguments": { "command": "gated-run", "input": {} },
+                "_meta": tasks_meta
+            }
+        }),
+    ];
+    let (read_half, mut write_half) = tokio::io::split(client_io);
+    let mut reader = tokio::io::BufReader::new(read_half);
+    let mut responses: Vec<serde_json::Value> = Vec::new();
+    for request in &requests {
+        let mut line = serde_json::to_string(request).unwrap();
+        line.push('\n');
+        write_half.write_all(line.as_bytes()).await.unwrap();
+        write_half.flush().await.unwrap();
+        if request.get("id").is_some() {
+            let mut response = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                reader.read_line(&mut response),
+            )
+            .await
+            .expect("the server answers: it started")
+            .unwrap();
+            responses.push(serde_json::from_str(&response).unwrap());
+        }
+    }
+    drop(write_half);
+    drop(reader);
+    let served = tokio::time::timeout(std::time::Duration::from_secs(5), serve_task)
+        .await
+        .expect("the session ends when the client closes")
+        .expect("join the session");
+    assert!(served.is_ok(), "the server started and served: {served:?}");
+
+    let detail = &responses[1];
+    assert_eq!(
+        detail["result"]["structuredContent"]["data"][0]["task"], "never",
+        "{detail}"
+    );
+    let called = &responses[2];
+    // Served inline, the gate asks for confirmation in the call's own answer,
+    // as it does for a command declared `never`; no task is created.
+    assert_eq!(called["result"]["resultType"], "complete", "{called}");
+    assert_eq!(
+        called["result"]["structuredContent"]["error"]["code"], "CONFIRMATION_REQUIRED",
+        "{called}"
+    );
+}

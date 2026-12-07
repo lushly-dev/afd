@@ -629,6 +629,30 @@ TEST_CASE("the in-memory store sweeps expired records once it holds sweep_at of 
     CHECK(store.size() == 1);
 }
 
+TEST_CASE("a capped in-memory store refuses a new key and answers the ones it holds") {
+    afd::InMemoryIdempotencyStore store({.max_entries = 2});
+    const auto reserve = [&](const char* scope, std::int64_t at, std::int64_t expires_at) {
+        return store.reserve(
+            scope,
+            {.digest = "d", .reserved_at = at, .expires_at = expires_at, .lease_ends_at = at}, at);
+    };
+    const auto first = reserve("a", 0, 100);
+    REQUIRE(first.reserved);
+    REQUIRE(reserve("b", 0, 200).reserved);
+    const auto full = reserve("c", 50, 150);
+    CHECK_FALSE(full.reserved);
+    CHECK(full.failure == std::string(afd::idempotency_store_full));
+    CHECK(store.size() == 2);
+    // A held key is still reported, so a repeat is answered rather than run.
+    CHECK(reserve("a", 50, 150).record);
+    // Releasing frees a place.
+    store.release("a", first.reservation);
+    CHECK(reserve("c", 50, 300).reserved);
+    // An expired record does not count: "b" expires at 200.
+    CHECK(reserve("d", 201, 301).reserved);
+    CHECK(store.size() == 2);
+}
+
 TEST_CASE("a registry refuses idempotency options S8 refuses") {
     const auto refused =
         afd::CommandRegistry::create({.idempotency = afd::IdempotencyOptions{

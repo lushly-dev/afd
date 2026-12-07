@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -190,7 +191,16 @@ struct InMemoryIdempotencyStoreOptions {
     /// at least 1). A sweep removes only expired records, so the store can hold more live ones;
     /// the next sweep then waits until it holds twice as many as the last one left.
     std::size_t sweep_at = 10'000;
+    /// The most records that have not expired the store holds (at least 1; none when unset).
+    /// Once it holds that many, `reserve` refuses a new key with
+    /// `IdempotencyReserveOutcome::store_failed(idempotency_store_full)`, which fails the call
+    /// before its handler with a retryable `INTERNAL_ERROR` (S12); the keys it holds still answer
+    /// their repeats.
+    std::optional<std::size_t> max_entries;
 };
+
+/// The text of the refusal of a full `InMemoryIdempotencyStore` (S12).
+inline constexpr std::string_view idempotency_store_full = "the idempotency store is full";
 
 /// The default store: in memory, for this process only, behind one mutex. A restart forgets
 /// every key, and a repeat that reaches another process finds nothing there (S13). A host that
@@ -212,8 +222,14 @@ private:
     std::optional<IdempotencyRecord> live(const std::string& scope, std::int64_t now);
     mutable std::mutex mutex_;
     std::map<std::string, IdempotencyRecord, std::less<>> records_;
+    void sweep(std::int64_t now);
     std::size_t sweep_at_;
     std::size_t next_sweep_at_;
+    std::optional<std::size_t> max_entries_;
+    /// No record held expires before this time (S8: a record has expired once `now` is past its
+    /// `expires_at`): while `now` is not past it, a sweep would remove nothing, so a full store
+    /// refuses without scanning its records.
+    std::int64_t earliest_expiry_ = (std::numeric_limits<std::int64_t>::min)();
     std::uint64_t reservations_ = 0;
 };
 

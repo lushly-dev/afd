@@ -14,7 +14,7 @@ use afd::server::auth::Authorization;
 use afd::server::{
     ConfirmationMode, HttpOptions, HumanRelay, InMemoryTaskStore, McpServer, RelayCall,
     RelayOutcome, RelayPrompt, TaskChange, TaskOptions, TaskOwner, TaskRecord, TaskState,
-    TaskStore, TaskStoreError, DEFAULT_TASK_FORM_TIMEOUT_MS, TASKS_EXTENSION_ID,
+    TaskStore, TaskStoreError, ToolStrategy, DEFAULT_TASK_FORM_TIMEOUT_MS, TASKS_EXTENSION_ID,
 };
 use afd::{
     create_approval_middleware, error_codes, failure, fixed_clock, success, Actor, ActorKind,
@@ -2515,4 +2515,165 @@ async fn delayed_handler_started_ack_past_confirmation_expiry_never_runs_handler
         0,
         "handler must never run when confirmation expires during HandlerStarted store await"
     );
+}
+
+/// A server that names a gated `optional` command in `with_inline_gated_tasks` serves it inline
+/// while its task store keeps no input, set before or after, and says so; the registry keeps its
+/// declaration, and a server that asks a person in a task serves it as a task (#4050).
+#[tokio::test]
+async fn inline_gated_tasks_serve_a_gated_optional_command_inline_over_a_one_zero_store() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let reg = gated_registry(&runs);
+    reg.register(exposed(
+        CommandDefinition::new(
+            "job-plain",
+            "Plain",
+            vec![],
+            CountHandler(Arc::clone(&runs)),
+        )
+        .with_task(TaskSupport::Optional),
+    ))
+    .unwrap();
+    let names = ["job-gated", "job-plain", "no-such-command"];
+
+    // Without the override the server refuses to build; with it, it builds, whichever comes
+    // first.
+    assert!(hooked(Arc::clone(&reg), TaskOptions::new())
+        .with_task_store(SayingStore::one_zero())
+        .validate()
+        .is_err());
+    hooked(Arc::clone(&reg), TaskOptions::new())
+        .with_inline_gated_tasks(names)
+        .with_task_store(SayingStore::one_zero())
+        .validate()
+        .unwrap();
+    let store = SayingStore::one_zero();
+    let server = hooked(Arc::clone(&reg), TaskOptions::new())
+        .with_task_store(Arc::clone(&store))
+        .with_inline_gated_tasks(names);
+    server.validate().unwrap();
+
+    // It reports the gated command as `never`; the ungated one, named too, as declared.
+    let tasks_listed = |server: McpServer| async move {
+        let listed = send_http(
+            &server,
+            None,
+            "tools/list",
+            json!({}),
+            Caps::TASKS_ONLY,
+            &[("x-actor", "alice")],
+        )
+        .await;
+        let task_of = |name: &str| {
+            listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .map(|tool| tool["_meta"]["task"].clone())
+        };
+        (task_of("job-gated"), task_of("job-plain"))
+    };
+    assert_eq!(
+        tasks_listed(server.clone()).await,
+        (Some(json!("never")), Some(json!("optional")))
+    );
+    // Grouped, each action entry says so; hybrid, each first-class tool does.
+    let grouped = send_http(
+        &server.clone().with_tool_strategy(ToolStrategy::Grouped),
+        None,
+        "tools/list",
+        json!({}),
+        Caps::TASKS_ONLY,
+        &[("x-actor", "alice")],
+    )
+    .await;
+    let action_task = |name: &str| {
+        grouped["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["_meta"]["actions"].as_array())
+            .flatten()
+            .find(|action| action["command"] == name)
+            .map(|action| action.get("task").cloned())
+    };
+    assert_eq!(
+        action_task("job-gated"),
+        Some(Some(json!("never"))),
+        "{grouped}"
+    );
+    assert_eq!(
+        action_task("job-plain"),
+        Some(Some(json!("optional"))),
+        "{grouped}"
+    );
+    assert_eq!(
+        tasks_listed(
+            server
+                .clone()
+                .with_tool_strategy(ToolStrategy::Hybrid)
+                .with_first_class_tools(["job-gated", "job-plain"])
+        )
+        .await,
+        (Some(json!("never")), Some(json!("optional")))
+    );
+
+    let detail = send_http(
+        &server,
+        None,
+        "tools/call",
+        json!({ "name": "afd-detail", "arguments": { "command": ["job-gated", "job-plain"] } }),
+        Caps::TASKS_ONLY,
+        &[("x-actor", "alice")],
+    )
+    .await;
+    let entries = &detail["result"]["structuredContent"]["data"];
+    assert_eq!(entries[0]["task"], json!("never"), "{detail}");
+    assert_eq!(entries[1]["task"], json!("optional"), "{detail}");
+
+    // A call that declares the tasks extension runs inline: no task is created.
+    let called = send_http(
+        &server,
+        None,
+        "tools/call",
+        json!({ "name": "job-gated", "arguments": {} }),
+        Caps::TASKS_ONLY,
+        &[("x-actor", "alice")],
+    )
+    .await;
+    assert_ne!(called["result"]["resultType"], json!("task"), "{called}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "{called}");
+    assert!(!store.saw_handler_started());
+
+    // A server that asks a person in a task serves the command as it declares.
+    assert_eq!(
+        tasks_listed(
+            hooked(Arc::clone(&reg), TaskOptions::new())
+                .with_inline_gated_tasks(names)
+                .with_task_store(SayingStore::keeping())
+        )
+        .await,
+        (Some(json!("optional")), Some(json!("optional")))
+    );
+    // One that turns input off explicitly, on a store that keeps it, serves it inline.
+    assert_eq!(
+        tasks_listed(
+            hooked(Arc::clone(&reg), TaskOptions::new().with_allow_input(false))
+                .with_inline_gated_tasks(names)
+                .with_task_store(SayingStore::keeping())
+        )
+        .await,
+        (Some(json!("never")), Some(json!("optional")))
+    );
+
+    // The registry keeps the declaration: another server on it still refuses to build.
+    assert_eq!(
+        reg.get("job-gated").unwrap().task_support(),
+        TaskSupport::Optional
+    );
+    assert!(hooked(reg, TaskOptions::new())
+        .with_task_store(SayingStore::one_zero())
+        .validate()
+        .is_err());
 }

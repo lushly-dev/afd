@@ -251,6 +251,8 @@ pub(crate) struct Listed {
     pub(crate) tool: Option<Value>,
     /// Under `Enforce`, whether its tool advertises the `confirm` acknowledgement.
     pub(crate) accepts_confirm: bool,
+    /// What the server does with the command's `task` (`McpServer::with_inline_gated_tasks`).
+    pub(crate) task: crate::TaskSupport,
 }
 
 fn grouped_tool(group: &str, members: &[&Listed]) -> Value {
@@ -270,6 +272,9 @@ fn grouped_tool(group: &str, members: &[&Listed]) -> Value {
             entry.insert("description".into(), json!(member.command.description));
             entry.insert("inputSchema".into(), object_schema(member.tool.as_ref()));
             entry.extend(command_tool_meta(&member.command));
+            if member.task != member.command.task_support() {
+                entry.insert("task".into(), json!(member.task));
+            }
             Value::Object(entry)
         })
         .collect();

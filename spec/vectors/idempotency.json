@@ -334,7 +334,7 @@
 			},
 			"input": "Every command takes { \"sku\": string, \"count\"?: integer } and its schema keeps both members.",
 			"contextFields": "One declared context field, `project`, a string, not required. A call's `context` gives its values.",
-			"store": "The step's store is the default in-memory one, which the harness can watch. A call with `reserveFails` has the store's `reserve` fail for that call alone, with the error text `the store is unavailable`: it throws, returns an error, or reports a failure, as the language's store interface does (S12). The host's error hook or log is the harness's, so it can see what reached it."
+			"store": "The step's store is the default in-memory one, which the harness can watch. A call with `reserveFails` has the store's `reserve` fail for that call alone, with the error text `the store is unavailable`: it throws, returns an error, or reports a failure, as the language's store interface does (S12). A case with `storeMaxEntries` gives the default store that cap on live records (S12): it then refuses a new key with the error text `the idempotency store is full`. The host's error hook or log is the harness's, so it can see what reached it."
 		},
 		"cases": [
 			{
@@ -1323,6 +1323,77 @@
 					}
 				],
 				"handlerRuns": 1
+			},
+			{
+				"description": "a default store given a cap refuses a new key while it holds that many live records, as one that cannot reserve, and still answers the keys it holds",
+				"rule": "S12",
+				"storeMaxEntries": 1,
+				"calls": [
+					{
+						"command": "order-place",
+						"input": {
+							"sku": "a"
+						},
+						"key": "k1",
+						"expect": {
+							"success": true,
+							"data": {
+								"placed": 1
+							},
+							"replay": false
+						}
+					},
+					{
+						"command": "order-place",
+						"input": {
+							"sku": "b"
+						},
+						"key": "k2",
+						"expect": {
+							"success": false,
+							"code": "INTERNAL_ERROR",
+							"retryable": true,
+							"recovery": {
+								"kind": "retry",
+								"afterMs": 1000
+							},
+							"detailsMeta": "dev.afd/idempotencyKey",
+							"message": "The idempotency store could not reserve the key",
+							"suggestion": "Nothing ran and the key is not held. Repeat the call shortly with the same idempotency key.",
+							"storeFullReported": true
+						}
+					},
+					{
+						"command": "order-place",
+						"input": {
+							"sku": "a"
+						},
+						"key": "k1",
+						"expect": {
+							"success": true,
+							"data": {
+								"placed": 1
+							},
+							"replay": true
+						}
+					},
+					{
+						"command": "order-place",
+						"input": {
+							"sku": "b"
+						},
+						"key": "k2",
+						"at": 86400001,
+						"expect": {
+							"success": true,
+							"data": {
+								"placed": 2
+							},
+							"replay": false
+						}
+					}
+				],
+				"handlerRuns": 2
 			},
 			{
 				"description": "an engine that keeps the chain running settles the reservation when the handler returns",

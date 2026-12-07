@@ -3287,8 +3287,13 @@ changes which PostgreSQL primary the keyring trusts, never a running server's ta
    keeps input (`TaskStore::keeps_input`); where it does not, as a shared deployment's PostgreSQL
    `@state` does not, it registers such a command with `task` `never` on every surface, so it runs
    inline and AFD does not refuse the server. A store supplied later to one server (a test's stdio
-   store, or one set on `Host::mcp_server()`) is not consulted, and AFD refuses that server: it
-   fails closed, and serving inline there is [#4050](https://github.com/lushly-dev/afd/issues/4050).
+   store, or one set on `Host::mcp_server()`) cannot change what the shared registry holds, so the
+   host also names every such command to its server with AFD's `McpServer::with_inline_gated_tasks`,
+   which carries to every clone: a server whose task store keeps no input, however late it gets
+   it, reports the command as `task: "never"` and runs it inline, and one whose store keeps input
+   serves the command as seal registered it: the task the manifest declares when the seal-time
+   store kept input, inline when it did not ([#4050](https://github.com/lushly-dev/afd/issues/4050);
+   until then such a server failed closed).
    A compiled plugin's definition may not carry its own confirmation mode: the host sets
    `host-verified` from the manifest alone. `confirm = "require-human"`,
    `person` and `authority_prompt` stay refused beside `task`, as do a mounted tool and a component

@@ -95,7 +95,17 @@ export interface InMemoryIdempotencyStoreOptions {
 	 * sweep then waits until it holds twice as many as the last one left.
 	 */
 	sweepAt?: number;
+	/**
+	 * The most records that have not expired the store holds (a positive integer; none by default).
+	 * Once it holds that many, `reserve` refuses a new key by throwing `the idempotency store is
+	 * full`, which fails the call before its handler with a retryable `INTERNAL_ERROR` (S12); the
+	 * keys it holds still answer their repeats.
+	 */
+	maxEntries?: number;
 }
+
+/** The text of the refusal of a full {@link InMemoryIdempotencyStore} (S12). */
+export const IDEMPOTENCY_STORE_FULL = 'the idempotency store is full';
 
 let reservations = 0;
 
@@ -133,16 +143,27 @@ function kept(result: CommandResult): CommandResult {
 export class InMemoryIdempotencyStore implements IdempotencyStore {
 	private readonly records = new Map<string, IdempotencyRecord>();
 	private readonly sweepAt: number;
+	private readonly maxEntries: number | undefined;
 	/** The size at which the next reservation sweeps. */
 	private nextSweepAt: number;
+	/**
+	 * No record held expires before this time (S8: a record has expired once `now` is past its
+	 * `expiresAt`): while `now` is not past it, a sweep would remove nothing, so a full store
+	 * refuses without scanning its records.
+	 */
+	private earliestExpiry = Number.NEGATIVE_INFINITY;
 
 	constructor(options: InMemoryIdempotencyStoreOptions = {}) {
-		const { sweepAt = 10_000 } = options;
+		const { sweepAt = 10_000, maxEntries } = options;
 		if (!Number.isSafeInteger(sweepAt) || sweepAt < 1) {
 			throw new RangeError('sweepAt must be a positive integer');
 		}
+		if (maxEntries !== undefined && (!Number.isSafeInteger(maxEntries) || maxEntries < 1)) {
+			throw new RangeError('maxEntries must be a positive integer');
+		}
 		this.sweepAt = sweepAt;
 		this.nextSweepAt = sweepAt;
+		this.maxEntries = maxEntries;
 	}
 
 	/** How many scopes the store holds, expired ones included until a sweep. */
@@ -157,6 +178,10 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 	): IdempotencyReserveOutcome {
 		const held = this.get(scope, now);
 		if (held) return { reserved: false, record: held };
+		if (this.maxEntries !== undefined && this.records.size >= this.maxEntries) {
+			if (now > this.earliestExpiry) this.sweep(now);
+			if (this.records.size >= this.maxEntries) throw new Error(IDEMPOTENCY_STORE_FULL);
+		}
 		if (this.records.size >= this.nextSweepAt) {
 			this.sweep(now);
 			// Amortized: a store full of live keys does not scan them on every reservation.
@@ -164,6 +189,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 		}
 		const reservation = nextReservation();
 		this.records.set(scope, { ...request, reservation, state: 'reserved' });
+		this.earliestExpiry = Math.min(this.earliestExpiry, request.expiresAt);
 		return { reserved: true, reservation };
 	}
 
@@ -196,8 +222,11 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 
 	/** Remove every record that has expired at `now`. */
 	private sweep(now: number): void {
+		let earliestExpiry = Number.POSITIVE_INFINITY;
 		for (const [scope, record] of this.records) {
 			if (now > record.expiresAt) this.records.delete(scope);
+			else earliestExpiry = Math.min(earliestExpiry, record.expiresAt);
 		}
+		this.earliestExpiry = earliestExpiry;
 	}
 }

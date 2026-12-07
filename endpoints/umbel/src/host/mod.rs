@@ -729,6 +729,10 @@ impl HostBuilder {
             &self.server_identity,
         )?;
         let server = serve_skills(server, &loaded)?;
+        // A gated plugin task is inline on any task store that keeps no input, also one supplied
+        // after seal (the testkit's stdio seam, an embedder's store on `mcp_server`): the
+        // registry keeps what seal decided, and the server decides by the store it has (#4050).
+        let server = server.with_inline_gated_tasks(loaded.gated_tasks.iter().cloned());
         let stash = Arc::new(crate::positions::Stash::default());
         // Metrics per command and the call line (D217), outside every other layer, so a call's
         // duration and outcome are what its caller got; one series per command sealed so far,

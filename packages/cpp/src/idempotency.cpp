@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -26,7 +27,22 @@ inline namespace v0_3 {
 // --- the store ----------------------------------------------------------------------------
 
 InMemoryIdempotencyStore::InMemoryIdempotencyStore(InMemoryIdempotencyStoreOptions options)
-    : sweep_at_((std::max)(options.sweep_at, std::size_t{1})), next_sweep_at_(sweep_at_) {}
+    : sweep_at_((std::max)(options.sweep_at, std::size_t{1})), next_sweep_at_(sweep_at_),
+      max_entries_(options.max_entries ? std::optional<std::size_t>(
+                                             (std::max)(*options.max_entries, std::size_t{1}))
+                                       : std::nullopt) {}
+
+void InMemoryIdempotencyStore::sweep(std::int64_t now) {
+    earliest_expiry_ = (std::numeric_limits<std::int64_t>::max)();
+    for (auto it = records_.begin(); it != records_.end();) {
+        if (now > it->second.expires_at) {
+            it = records_.erase(it);
+        } else {
+            earliest_expiry_ = (std::min)(earliest_expiry_, it->second.expires_at);
+            ++it;
+        }
+    }
+}
 
 std::optional<IdempotencyRecord> InMemoryIdempotencyStore::live(const std::string& scope,
                                                                 std::int64_t now) {
@@ -48,15 +64,22 @@ InMemoryIdempotencyStore::reserve(const std::string& scope,
     if (auto held = live(scope, now)) {
         return {.reserved = false, .reservation = {}, .record = std::move(held)};
     }
-    if (records_.size() >= next_sweep_at_) {
-        for (auto it = records_.begin(); it != records_.end();) {
-            it = now > it->second.expires_at ? records_.erase(it) : std::next(it);
+    if (max_entries_ && records_.size() >= *max_entries_) {
+        if (now > earliest_expiry_) {
+            sweep(now);
         }
+        if (records_.size() >= *max_entries_) {
+            return IdempotencyReserveOutcome::store_failed(std::string(idempotency_store_full));
+        }
+    }
+    if (records_.size() >= next_sweep_at_) {
+        sweep(now);
         // Amortized: a store full of live keys does not scan them on every reservation.
         next_sweep_at_ = (std::max)(sweep_at_, 2 * records_.size());
     }
     // Unique within this store, which is the only one its `complete` and `release` reach.
     const std::string reservation = std::to_string(++reservations_);
+    earliest_expiry_ = (std::min)(earliest_expiry_, request.expires_at);
     records_[scope] = IdempotencyRecord{.reservation = reservation,
                                         .digest = request.digest,
                                         .reserved_at = request.reserved_at,

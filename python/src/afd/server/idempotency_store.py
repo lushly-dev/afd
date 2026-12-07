@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import secrets
+import threading
 from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -108,6 +109,19 @@ class IdempotencyStore(Protocol):
         ...
 
 
+IDEMPOTENCY_STORE_FULL = "the idempotency store is full"
+"""The text of the refusal of a full :class:`InMemoryIdempotencyStore` (S12)."""
+
+
+class IdempotencyStoreFullError(RuntimeError):
+    """Raised by :meth:`InMemoryIdempotencyStore.reserve` when the store holds ``max_entries``
+    records that have not expired (S12): the call fails before its handler with a retryable
+    ``INTERNAL_ERROR``, and the key is not held."""
+
+    def __init__(self) -> None:
+        super().__init__(IDEMPOTENCY_STORE_FULL)
+
+
 _COUNTER = itertools.count(1)
 
 
@@ -130,21 +144,37 @@ class InMemoryIdempotencyStore:
     across restarts or processes supplies a store that gives it.
 
     Its methods are plain, not ``async``: the step settles a reservation in the same step of the
-    event loop as the handler's return or cancellation (S7, ``cancels``).
+    event loop as the handler's return or cancellation (S7, ``cancels``). Each holds one lock for
+    its whole decision, so each is atomic also when threads share the store.
 
     Args:
         sweep_at: Scopes held before expired records are swept on the next reservation (default
             10,000). A sweep removes only expired records, so the store can hold more live ones
             than this; the next sweep then waits until it holds twice as many as the last one
             left.
+        max_entries: The most records that have not expired the store holds (a positive
+            integer; none by default). Once it holds that many, ``reserve`` refuses a new key by
+            raising :class:`IdempotencyStoreFullError`, which fails the call before its handler
+            with a retryable ``INTERNAL_ERROR`` (S12); the keys it holds still answer their
+            repeats.
     """
 
-    def __init__(self, *, sweep_at: int = 10_000) -> None:
+    def __init__(self, *, sweep_at: int = 10_000, max_entries: int | None = None) -> None:
         if isinstance(sweep_at, bool) or not isinstance(sweep_at, int) or sweep_at < 1:
             raise ValueError("sweep_at must be a positive integer")
+        if max_entries is not None and (
+            isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1
+        ):
+            raise ValueError("max_entries must be a positive integer")
         self._records: dict[str, IdempotencyRecord] = {}
+        self._lock = threading.RLock()
         self._sweep_at = sweep_at
         self._next_sweep_at = sweep_at
+        self._max_entries = max_entries
+        # No record held expires before this time (S8: a record has expired once ``now`` is past
+        # its ``expires_at``): while ``now`` is not past it, a sweep would remove nothing, so a
+        # full store refuses without scanning its records.
+        self._earliest_expiry = float("-inf")
 
     @property
     def size(self) -> int:
@@ -154,9 +184,20 @@ class InMemoryIdempotencyStore:
     def reserve(
         self, scope: str, request: IdempotencyReservationRequest, now: float
     ) -> IdempotencyReserveOutcome:
+        with self._lock:
+            return self._reserve(scope, request, now)
+
+    def _reserve(
+        self, scope: str, request: IdempotencyReservationRequest, now: float
+    ) -> IdempotencyReserveOutcome:
         held = self.get(scope, now)
         if held is not None:
             return IdempotencyReserveOutcome(reserved=False, record=held)
+        if self._max_entries is not None and len(self._records) >= self._max_entries:
+            if now > self._earliest_expiry:
+                self._sweep(now)
+            if len(self._records) >= self._max_entries:
+                raise IdempotencyStoreFullError()
         if len(self._records) >= self._next_sweep_at:
             self._sweep(now)
             # Amortized: a store full of live keys does not scan them on every reservation.
@@ -170,44 +211,55 @@ class InMemoryIdempotencyStore:
             lease_ends_at=request.lease_ends_at,
             state="reserved",
         )
+        self._earliest_expiry = min(self._earliest_expiry, request.expires_at)
         return IdempotencyReserveOutcome(reserved=True, reservation=reservation)
 
     def complete(self, scope: str, reservation: str, settlement: IdempotencySettlement) -> None:
-        record = self._records.get(scope)
-        if record is None or record.reservation != reservation:
-            return
-        if settlement.kind == "result" and settlement.result is not None:
-            self._records[scope] = replace(record, state="stored", result=_kept(settlement.result))
-        else:
-            self._records[scope] = replace(record, state="unknown", result=None)
+        with self._lock:
+            record = self._records.get(scope)
+            if record is None or record.reservation != reservation:
+                return
+            if settlement.kind == "result" and settlement.result is not None:
+                self._records[scope] = replace(
+                    record, state="stored", result=_kept(settlement.result)
+                )
+            else:
+                self._records[scope] = replace(record, state="unknown", result=None)
 
     def release(self, scope: str, reservation: str) -> None:
-        record = self._records.get(scope)
-        if record is not None and record.reservation == reservation:
-            del self._records[scope]
+        with self._lock:
+            record = self._records.get(scope)
+            if record is not None and record.reservation == reservation:
+                del self._records[scope]
 
     def get(self, scope: str, now: float) -> IdempotencyRecord | None:
-        record = self._records.get(scope)
-        if record is None:
-            return None
-        if now > record.expires_at:
-            del self._records[scope]
-            return None
-        if record.state == "stored" and record.result is not None:
-            return replace(record, result=_kept(record.result))
-        return record
+        with self._lock:
+            record = self._records.get(scope)
+            if record is None:
+                return None
+            if now > record.expires_at:
+                del self._records[scope]
+                return None
+            if record.state == "stored" and record.result is not None:
+                return replace(record, result=_kept(record.result))
+            return record
 
     def _sweep(self, now: float) -> None:
         for scope in [key for key, record in self._records.items() if now > record.expires_at]:
             del self._records[scope]
+        self._earliest_expiry = min(
+            (record.expires_at for record in self._records.values()), default=float("inf")
+        )
 
 
 __all__ = [
+    "IDEMPOTENCY_STORE_FULL",
     "IdempotencyRecord",
     "IdempotencyReservationRequest",
     "IdempotencyReserveOutcome",
     "IdempotencySettlement",
     "IdempotencyState",
     "IdempotencyStore",
+    "IdempotencyStoreFullError",
     "InMemoryIdempotencyStore",
 ]

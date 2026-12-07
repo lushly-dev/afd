@@ -86,6 +86,7 @@
 //! # }
 //! ```
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Re-export of the `rmcp` crate that [`McpServer`]'s `rmcp::ServerHandler` implementation is
@@ -129,6 +130,7 @@ pub mod context_hook;
 mod encoding;
 mod handler;
 pub mod human_relay;
+mod inline_tasks;
 mod instance_state;
 mod meta_argument;
 pub mod meta_tools;
@@ -215,6 +217,9 @@ struct Inner {
     /// Server-level default per-command deadline in milliseconds (`spec/execution-controls.md`).
     /// Default: `Some(30_000)`; `None` disables the default deadline.
     default_timeout_ms: Option<u64>,
+    /// Gated `optional` commands this server runs inline while it does not ask a person in a
+    /// task (`McpServer::with_inline_gated_tasks`).
+    inline_tasks: Arc<HashSet<String>>,
 }
 
 type TaskGuardFactory = Arc<dyn Fn() -> Option<Box<dyn std::any::Any + Send + Sync>> + Send + Sync>;
@@ -310,6 +315,7 @@ impl McpServer {
                 request_guards: Vec::new(),
                 serve_guards: Vec::new(),
                 default_timeout_ms: Some(crate::DEFAULT_COMMAND_TIMEOUT_MS),
+                inline_tasks: Arc::default(),
             }),
             session: Some(ContextStack::new()),
             connection: new_connection_id(),
@@ -348,6 +354,7 @@ impl McpServer {
             request_guards: shared.request_guards.clone(),
             serve_guards: shared.serve_guards.clone(),
             default_timeout_ms: shared.default_timeout_ms,
+            inline_tasks: Arc::clone(&shared.inline_tasks),
         });
         change(&mut inner);
         Self {
@@ -463,10 +470,13 @@ impl McpServer {
             )))
         };
         for command in self.inner.registry.list() {
+            if !self.task_support(&command).allows_task() {
+                continue;
+            }
             if let Some(gate) = crate::commands::person_gate(&command) {
                 return Err(refuse(&command, gate));
             }
-            if command.task_support().allows_task() && listed.contains(&command.name) {
+            if listed.contains(&command.name) {
                 return Err(refuse(
                     &command,
                     "an approval policy other than not-required",
@@ -1037,6 +1047,7 @@ impl McpServer {
             .as_ref()
             .and_then(|tools| tools.iter().find(|tool| tool["name"] == name).cloned())
             .or_else(|| self.inner.registry.get_tool(name))
+            .map(|tool| self.with_served_task(tool))
     }
 
     /// The listed tools with no active context (see [`McpServer::with_tool_strategy`]).
@@ -1131,6 +1142,7 @@ impl McpServer {
             tools.extend(
                 listed
                     .into_iter()
+                    .map(|tool| self.with_served_task(tool))
                     .map(|tool| self.with_confirm_argument(tool))
                     .map(|tool| self.with_output_schema(tool)),
             );
@@ -1146,6 +1158,7 @@ impl McpServer {
                     && !command.is_host_verified()
                     && !confirmations::declares_confirm(tool.as_ref());
                 strategy::Listed {
+                    task: self.task_support(&command),
                     command,
                     tool,
                     accepts_confirm,

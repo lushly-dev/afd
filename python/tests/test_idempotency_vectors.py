@@ -40,6 +40,7 @@ from afd.core.idempotency import derive_idempotency_key, is_idempotency_key  # n
 from afd.core.journal import canonical_json  # noqa: E402
 from afd.core.result import ResultMetadata  # noqa: E402
 from afd.server import (  # noqa: E402
+    IDEMPOTENCY_STORE_FULL,
     ContextField,
     IdempotencyOptions,
     InMemoryIdempotencyStore,
@@ -241,8 +242,8 @@ ORDER_SCHEMA = {
 class HarnessStore:
     """The default store, with hooks to hold a reservation, fail one and see settles."""
 
-    def __init__(self) -> None:
-        self.inner = InMemoryIdempotencyStore()
+    def __init__(self, max_entries: int | None = None) -> None:
+        self.inner = InMemoryIdempotencyStore(max_entries=max_entries)
         self.hold_reserve: tuple[asyncio.Event, asyncio.Event] | None = None
         #: Whether the next ``reserve`` raises, as a failing store's does (``reserveFails``, S12).
         self.fail_reserve = False
@@ -297,10 +298,10 @@ class HarnessStore:
 
 
 class Harness:
-    def __init__(self) -> None:
+    def __init__(self, max_entries: int | None = None) -> None:
         self.now = 0.0
         self.starts = 0
-        self.store = HarnessStore()
+        self.store = HarnessStore(max_entries)
         self.approved = False
         self.hold: tuple[asyncio.Event, asyncio.Event] | None = None
         self.outlive: asyncio.Event | None = None
@@ -577,7 +578,14 @@ async def _run_step_case(case: dict[str, Any], call: Any, h: Harness) -> None:
                 outlive, h.outlive = h.outlive, None
                 outlive.set()
             continue
-        if spec["expect"].get("storeErrorReported"):
+        reported = (
+            "the store is unavailable"
+            if spec["expect"].get("storeErrorReported")
+            else IDEMPOTENCY_STORE_FULL
+            if spec["expect"].get("storeFullReported")
+            else None
+        )
+        if reported is not None:
             # The store's error reaches the host's log (the `afd.server` logger), not the caller.
             logged = _Captured()
             logging.getLogger("afd.server").addHandler(logged)
@@ -585,7 +593,7 @@ async def _run_step_case(case: dict[str, Any], call: Any, h: Harness) -> None:
                 _check(await call(spec), spec["expect"], where)
             finally:
                 logging.getLogger("afd.server").removeHandler(logged)
-            assert [str(e) for e in logged.errors] == ["the store is unavailable"], where
+            assert [str(e) for e in logged.errors] == [reported], where
             continue
         _check(await call(spec), spec["expect"], where)
     if held is not None:
@@ -598,7 +606,7 @@ async def _run_step_case(case: dict[str, Any], call: Any, h: Harness) -> None:
 
 @pytest.mark.parametrize("case", STEP_CASES)
 async def test_step(case):
-    h = Harness()
+    h = Harness(case.get("storeMaxEntries"))
     if "seed" in case:
         _seed(h, case["seed"]["reservation"])
     surface = case.get("surface")

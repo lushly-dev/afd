@@ -312,6 +312,11 @@ struct World {
 const APPROVAL_SECRET: &str = "a-test-secret-of-at-least-32-bytes-long!";
 
 fn step_world(vectors: &Value, with_step: bool) -> World {
+    step_world_capped(vectors, with_step, None)
+}
+
+/// [`step_world`] whose default store holds at most `max_entries` live records (`storeMaxEntries`).
+fn step_world_capped(vectors: &Value, with_step: bool, max_entries: Option<usize>) -> World {
     let setup = &vectors["step"]["setup"];
     let state = Arc::new(CaseState::default());
     let registry = Arc::new(CommandRegistry::new());
@@ -366,7 +371,11 @@ fn step_world(vectors: &Value, with_step: bool) -> World {
         .unwrap(),
     );
     let clock = ManualClock::default();
-    let store = Arc::new(HarnessStore::default());
+    let mut store = HarnessStore::default();
+    if let Some(max_entries) = max_entries {
+        store.inner = InMemoryIdempotencyStore::new().with_max_entries(max_entries);
+    }
+    let store = Arc::new(store);
     if with_step {
         let options = &setup["options"];
         registry
@@ -772,7 +781,10 @@ async fn step() {
             spec_vectors::skip("step", case, "needs the approval feature");
             continue;
         }
-        let world = step_world(&vectors, true);
+        let max_entries = case["storeMaxEntries"]
+            .as_u64()
+            .map(|max| usize::try_from(max).unwrap());
+        let world = step_world_capped(&vectors, true, max_entries);
         if needs_server {
             #[cfg(feature = "server")]
             server::step_case(&vectors, &world, case).await;
@@ -863,6 +875,14 @@ async fn run_step_case(vectors: &Value, world: &World, case: &Value) {
                 reported,
                 vec!["the store is unavailable".to_owned()],
                 "{at}, call {index}: the store's error reaches the host's hook"
+            );
+        }
+        if call["expect"]["storeFullReported"] == true {
+            let reported = std::mem::take(&mut *world.store.reported.lock().unwrap());
+            assert_eq!(
+                reported,
+                vec![afd::IDEMPOTENCY_STORE_FULL.to_owned()],
+                "{at}, call {index}: the full store's refusal reaches the host's hook"
             );
         }
     }

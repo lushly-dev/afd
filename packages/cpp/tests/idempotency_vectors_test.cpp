@@ -281,6 +281,7 @@ namespace {
 /// to fail a reservation.
 class HarnessStore final : public afd::IdempotencyStore {
 public:
+    explicit HarnessStore(afd::InMemoryIdempotencyStoreOptions options = {}) : inner(options) {}
     afd::InMemoryIdempotencyStore inner;
     /// Fired by the next `reserve`, before it reserves (`cancelledDuringReserve`).
     afd::CancellationSource* cancel_on_reserve = nullptr;
@@ -623,6 +624,11 @@ TEST_CASE("idempotency.json: step") {
             continue;
         }
         Harness h;
+        if (c.contains("storeMaxEntries")) {
+            // The default store with a cap on live records (S12).
+            h.store = std::make_shared<HarnessStore>(afd::InMemoryIdempotencyStoreOptions{
+                .max_entries = c.at("storeMaxEntries").get<std::size_t>()});
+        }
         build_registry(h);
         if (c.contains("seed") && c.at("seed").contains("reservation")) {
             seed(h, c.at("seed").at("reservation"));
@@ -710,6 +716,11 @@ TEST_CASE("idempotency.json: step") {
             check_call(call(spec, nullptr), spec.at("expect"), where);
             if (spec.at("expect").value("storeErrorReported", false)) {
                 CHECK(h.reported == std::vector<std::string>{"the store is unavailable"});
+                h.reported.clear();
+            }
+            if (spec.at("expect").value("storeFullReported", false)) {
+                CHECK(h.reported ==
+                      std::vector<std::string>{std::string(afd::idempotency_store_full)});
                 h.reported.clear();
             }
         }
