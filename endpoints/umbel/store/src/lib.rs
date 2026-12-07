@@ -11,6 +11,8 @@
 //! suite every backend runs.
 
 mod access;
+#[cfg(windows)]
+use std::collections::HashMap;
 pub mod admin;
 pub mod archive;
 pub mod backend;
