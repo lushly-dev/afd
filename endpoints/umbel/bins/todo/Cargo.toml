@@ -13,8 +13,7 @@ name = "umbel-todo"
 path = "src/main.rs"
 
 [dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
-# The command line (`umbel::cli::run`) and the compiled-plugin contract; no loader, so no wasmtime.
+# The command line (`umbel::cli::run_main`) and the compiled-plugin contract; no loader, so no wasmtime.
 umbel = { path = "../..", default-features = false, features = ["cli"] }
 # The reference plugin joins `umbel-todo`'s catalog, so one binary can serve both for the external
 # clients' checks (`afd validate --surface`); it loads only when a workspace enables it.

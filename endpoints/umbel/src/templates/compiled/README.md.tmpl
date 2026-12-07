@@ -11,8 +11,9 @@ umbel plugin check path=.       # the manifest, grants, schemas, packs and skill
 `Cargo.toml` names two path or git dependencies, `umbel-sdk` and `umbel`. Point them at your
 checkout of `endpoints/umbel` if you work from one.
 
-To run it, link it into a binary: call `umbel::cli::run` with a `configure` hook that adds
-`umbel::plugins::sdk({{lib}}::plugin())` through `HostBuilder::with_compiled`, then enable it in
+To run it, link it into a binary: from a plain `fn main`, call `umbel::cli::run_main` with a
+`configure` hook that adds `umbel::plugins::sdk({{lib}}::plugin())` through
+`HostBuilder::with_compiled`, then enable it in
 `umbel.toml` with `plugins.enabled = ["{{id}}"]` and `plugins.{{id}}.source = "compiled:{{id}}"`.
 
 A compiled plugin runs with the host's own permissions. The grants in `umbel-plugin.toml` say what

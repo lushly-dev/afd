@@ -409,7 +409,7 @@ fn boot(
                     &format!(
                         "A compiled plugin boots only in a binary that links it, and this binary has no compiled:{id}."
                     ),
-                    "Link the plugin into a binary through umbel::cli::run's configure hook, or call it from tests/plugin.rs with TestHost::compiled.",
+                    "Link the plugin into a binary through umbel::cli::run_main's configure hook, or call it from tests/plugin.rs with TestHost::compiled.",
                 );
             }
         }
