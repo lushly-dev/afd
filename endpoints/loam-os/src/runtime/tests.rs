@@ -586,7 +586,9 @@ fn step_inspect(container: &str) -> String {
 
 /// What Docker answers [`step_inspect`] for a container made from an image with the wrapper.
 const WRAPPED: &str = r#"1|agent|["CAP_SETUID","CAP_SETGID"]|/home/agent"#;
-const WRAPPED_CMD: &str = r#"1^|agent^|[\"CAP_SETUID\",\"CAP_SETGID\"]^|/home/agent"#;
+/// The same for cmd.exe, whose `echo` prints `\"` as it is: the quotes stay bare, and since they
+/// pair up, the `^|` outside them still escapes (#4496).
+const WRAPPED_CMD: &str = r#"1^|agent^|["CAP_SETUID","CAP_SETGID"]^|/home/agent"#;
 
 #[test]
 fn a_step_runs_through_the_wrapper_as_root_in_the_root_directory_with_its_own_as_arguments() {
