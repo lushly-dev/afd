@@ -33,6 +33,15 @@ export const WORKFLOW_UNITS = {
 	'loam-desktop.yml': { dirs: ['endpoints/loam/packages/desktop'] },
 	'loam-plugins.yml': { dirs: ['endpoints/loam/plugins'] },
 	'python.yml': { dirs: ['python'] },
+	'site.yml': {
+		dirs: [
+			'site',
+			'scripts/check-site.mjs',
+			'scripts/check-site-width.mjs',
+			'scripts/check-site-width.browser.test.mjs',
+			'scripts/factory-site-server.mjs',
+		],
+	},
 	'rust.yml': { dirs: ['packages/rust'] },
 	'specimen.yml': {
 		dirs: [

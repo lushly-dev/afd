@@ -36,6 +36,7 @@ export const testFiles = [
 	'scripts/maturity.test.mjs',
 	'scripts/site-indexing.test.mjs',
 	'scripts/check-site.test.mjs',
+	'scripts/check-site-width.test.mjs',
 	'scripts/gate-discipline.test.mjs',
 	'scripts/check-coverage-ratchets.test.mjs',
 	'scripts/health-history.test.mjs',

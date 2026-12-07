@@ -33,7 +33,12 @@ Run this before committing a site design change.
 - [ ] Hero headline is two lines at 1440×900 and larger than section headlines at 375px.
 - [ ] No horizontal overflow at 375, 500, 620, 900 and 1440px:
       `document.documentElement.scrollWidth - innerWidth` is 0 at each. Check the widths
-      between breakpoints too; one bug lived only from 441 to 620px.
+      between breakpoints too; one bug lived only from 441 to 620px. The Site workflow
+      (`site.yml`) fails a public page or 404.html that, as loaded, is wider than a 320 or
+      375px phone in either scheme, and names what reaches past the edge; run it with
+      `node scripts/check-site-width.mjs` (Specimen's Chromium:
+      `pnpm -F @lushly-dev/specimen exec playwright install chromium`). The other widths, and
+      what a page shows only after a click (a tab, a menu, a demo's output), are yours to check.
 - [ ] A tool's name fits its column at 1100, 1440 and 1920px (`.area-name--long` for
       eight letters or more).
 - [ ] No one-word last line in running text at 1440px. A thin headline line that wraps

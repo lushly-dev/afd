@@ -348,6 +348,20 @@ export const WORKFLOW_GRAPH = {
 		groups: ['rust', 'specNonMarkdown', 'cargoConfig'],
 		extra: ['scripts/rust-semver-release-type.py'],
 	},
+	'site.yml': {
+		usesSetupAction: true,
+		groups: ['playwrightAction'],
+		extra: [
+			'site/**',
+			'scripts/check-site-width.mjs',
+			'scripts/check-site-width.browser.test.mjs',
+			// check-site-width.mjs imports its page rules and its server.
+			'scripts/check-site.mjs',
+			'scripts/factory-site-server.mjs',
+			// The check runs Specimen's Playwright, pinned exactly there.
+			'foundations/specimen/package.json',
+		],
+	},
 	'specimen.yml': {
 		usesSetupAction: true,
 		groups: [

@@ -303,6 +303,17 @@ const SUITE_CONFIG = [
 		},
 	},
 	{
+		workflow: 'site.yml',
+		tools: ['chromium'],
+		extract(wf) {
+			const fixtures = findStep(wf, 'width', (s) =>
+				s.run.includes('check-site-width.browser.test.mjs')
+			);
+			const check = findStep(wf, 'width', (s) => s.run === 'node scripts/check-site-width.mjs');
+			return [local(fixtures), local(check)];
+		},
+	},
+	{
 		workflow: 'hosted-fixtures.yml',
 		tools: ['chromium', 'openssl'],
 		extract(wf) {
