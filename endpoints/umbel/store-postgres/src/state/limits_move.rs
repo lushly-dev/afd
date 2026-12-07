@@ -94,7 +94,7 @@ impl PgLimitStore {
             .await
         });
         if res.is_ok() {
-            self.hits_cache.clear();
+            self.caches.clear_hits();
         }
         res.map_err(|e| map_store_to_state(STORE, e))
     }
@@ -184,7 +184,7 @@ impl PgLimitStore {
             .await
         });
         if res.is_ok() {
-            self.bytes_cache.clear();
+            self.caches.clear_bytes();
         }
         res.map_err(|e| map_store_to_state(STORE, e))
     }
@@ -341,8 +341,8 @@ impl PgLimitStore {
             .await
         });
         if res.is_ok() {
-            self.hits_cache.clear();
-            self.bytes_cache.clear();
+            self.caches.clear_hits();
+            self.caches.clear_bytes();
         }
         res.map_err(|e| map_store_to_state(STORE, e))
     }

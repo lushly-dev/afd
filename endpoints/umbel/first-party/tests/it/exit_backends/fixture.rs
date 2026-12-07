@@ -245,6 +245,55 @@ pub fn run_first_party_json(
     (output, parsed)
 }
 
+/// Run `umbel-first-party` and parse its JSON stdout, as [`run_first_party_json`], but never put
+/// its raw output in a panic message: `store-certify`'s output carries the signed report's MAC.
+pub fn run_first_party_json_redacted(
+    workspace: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> (Output, Value) {
+    let output = run_first_party_raw(workspace, args, extra_env);
+    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "umbel-first-party {args:?} did not emit valid JSON ({err}); status: {}; output withheld: it may carry the report MAC",
+            output.status
+        )
+    });
+    (output, parsed)
+}
+
+/// Describe a `store-certify` result without its signed report or MAC: the exit status, the error
+/// code and the group and case of each failed or skipped conformance case.
+pub fn conformance_failure_summary(output: &Output, value: &Value) -> String {
+    let error = &value["error"];
+    let cases = |key: &str| -> Vec<String> {
+        error["details"][key]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{}/{}",
+                            item["group"].as_str().unwrap_or("?"),
+                            item["case"].as_str().unwrap_or("?")
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // The MAC sits only in `details` (src/backends/cert.rs); the message never carries it.
+    let message = error["message"].as_str().unwrap_or("");
+    format!(
+        "status: {}; error.code: {}; message: {message}; failures: {:?}; skipped: {:?}",
+        output.status,
+        error["code"],
+        cases("failures"),
+        cases("skipped")
+    )
+}
+
 /// Assert none of `secrets` appear anywhere in `output`'s stdout or stderr.
 pub fn assert_no_secrets_leaked(output: &Output, secrets: &[&str]) {
     let stdout = String::from_utf8_lossy(&output.stdout);

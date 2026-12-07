@@ -2,7 +2,7 @@
 
 - Date: 2026-12-04
 - Area: phase 6, backends
-- Pull requests: [#4172](https://github.com/lushly-dev/afd/pull/4172) (`t3/umbel-pg-preflight-and-rtt`), [#4190](https://github.com/lushly-dev/afd/pull/4190) (`t3/umbel-pg-limits-cache`), [#4194](https://github.com/lushly-dev/afd/pull/4194) (`t3/umbel-pg-journal-batch`), and PR (d) on `t3/umbel-phase6-exit-backends` ([#3320](https://github.com/lushly-dev/afd/issues/3320))
+- Pull requests: [#4172](https://github.com/lushly-dev/afd/pull/4172) (`t3/umbel-pg-preflight-and-rtt`), [#4190](https://github.com/lushly-dev/afd/pull/4190) (`t3/umbel-pg-limits-cache`), [#4207](https://github.com/lushly-dev/afd/pull/4207) (`t3/umbel-pg-journal-batch`), and PR (d) on `t3/umbel-phase6-exit-backends` ([#3320](https://github.com/lushly-dev/afd/issues/3320))
 
 Implements the phase 6 backends exit criterion (section 9 of the
 [phase 6 specification](../phases/6-backends/spec.md)) and lands the PostgreSQL shared-deployment
@@ -20,7 +20,7 @@ and [D243](../decisions.md)):
    `clock_timestamp()` around the `REPEATABLE READ` snapshot) and exact `before == after` admission
    checks so warm calls skip redundant per-row AEAD without weakening cross-instance limits or
    retry-delay accuracy (`tests/it/state_hardening.rs`).
-3. **PR (c) [#4194](https://github.com/lushly-dev/afd/pull/4194) — Journal group commit (D242).**
+3. **PR (c) [#4207](https://github.com/lushly-dev/afd/pull/4207) — Journal group commit (D242).**
    Adds per-instance, per-space journal group commit (`store-postgres/src/state/events_batch.rs`,
    up to 64 entries per batch, bulk `unnest` inserts in 16 MiB chunks, bounded `lock_timeout_ms`
    queue waits with atomic cancellation, transaction-local `synchronous_commit >= local`, strict

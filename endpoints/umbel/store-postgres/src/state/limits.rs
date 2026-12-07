@@ -14,11 +14,7 @@ use umbel_store::state::{Admission, LimitStore, StateResult};
 
 use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, PaddingBucket, encode_hex};
-#[cfg(not(feature = "testkit"))]
-use crate::tx::begin_read_tx_with_tx_clock_ms;
-#[cfg(feature = "testkit")]
-use crate::tx::begin_read_tx_with_tx_clock_ms_hooked;
-use crate::tx::{TxAccess, TxMode, begin_write_tx};
+use crate::tx::{TxAccess, TxMode, begin_limit_read_tx, begin_limit_write_tx};
 
 use super::limits_batch::{
     AdmitCoalescer, BytesAddItem, BytesAddQueue, BytesAddWait, LimitInsertCols, PurgedRows,
@@ -30,6 +26,7 @@ use super::limits_cache::{
     BucketDeleteGens, FastPathRead, PgSnapshot, VerifiedRow, VerifiedWindowCache,
     candidate_buckets, compute_row_sig, parse_xid_text,
 };
+use super::limits_commit::MarkerCaches;
 use super::mirrors::{LimitByteMirror, LimitHitMirror};
 use super::{
     PgStateContext, StateClockMode, effective_now_tx, map_store_to_state, seal_state_row,
@@ -72,6 +69,18 @@ struct WindowVerifyCounters {
     reconcile_fallbacks: AtomicUsize,
     fast_path_delta_rows: AtomicUsize,
     reconcile_rows_scanned: AtomicUsize,
+    /// `synchronous_commit` in effect in the last rate-limit write transaction (D244).
+    last_sync_commit: std::sync::Mutex<Option<String>>,
+}
+
+#[cfg(feature = "testkit")]
+impl WindowVerifyCounters {
+    fn record_sync_commit(&self, setting: String) {
+        *self
+            .last_sync_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(setting);
+    }
 }
 
 struct LoadedWindow<T> {
@@ -90,12 +99,11 @@ struct LoadedWindow<T> {
 #[derive(Clone)]
 pub struct PgLimitStore {
     pub(super) ctx: PgStateContext,
-    /// Per-key verified row cache for `limit_hits`, bound to trigger-stamped `write_xid`,
-    /// `pg_current_snapshot()`, `limit_delete_gen`, and the live keyring reconciliation stamp.
-    pub(super) hits_cache: VerifiedWindowCache<()>,
-    /// Per-key verified row cache for `limit_bytes`, bound to trigger-stamped `write_xid`,
-    /// `pg_current_snapshot()`, `limit_delete_gen`, and the live keyring reconciliation stamp.
-    pub(super) bytes_cache: VerifiedWindowCache<u64>,
+    /// Per-key verified row caches for `limit_hits` and `limit_bytes`, bound to trigger-stamped
+    /// `write_xid`, `pg_current_snapshot()`, `limit_delete_gen`, the live keyring reconciliation
+    /// stamp and the server start marker they were filled under (D244). Each transaction takes
+    /// its handles from [`MarkerCaches::for_marker`] with the marker its setup query read.
+    pub(super) caches: MarkerCaches,
     /// Starvation-free 1-batch-per-drainer queue for `bytes_add` writes.
     bytes_queue: BytesAddQueue,
     /// 2-phase linearizable round coalescer for `bytes_admit` in `StateClockMode::Database`.
@@ -124,8 +132,7 @@ impl PgLimitStore {
     pub fn new(ctx: PgStateContext) -> Self {
         Self {
             ctx,
-            hits_cache: VerifiedWindowCache::default(),
-            bytes_cache: VerifiedWindowCache::default(),
+            caches: MarkerCaches::default(),
             bytes_queue: BytesAddQueue::default(),
             admit_coalescer: AdmitCoalescer::default(),
             #[cfg(feature = "testkit")]
@@ -165,6 +172,18 @@ impl PgLimitStore {
     pub fn with_after_hit_commit_hook(mut self, hook: AfterHitCommitHook) -> Self {
         self.after_hit_commit_hook = Some(hook);
         self
+    }
+
+    /// Testkit observability: the `synchronous_commit` in effect in the last `limit_hits` or
+    /// `limit_bytes` write transaction (D244 sets it to `off` for that transaction only).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn last_synchronous_commit(&self) -> Option<String> {
+        self.counters
+            .last_sync_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Testkit observability: `(verify_rows, fast_path_hits, reconcile_fallbacks)`.
@@ -611,7 +630,9 @@ impl PgLimitStore {
 
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
-        let bytes_cache = self.bytes_cache.clone();
+        let caches = self.caches.clone();
+        #[cfg(feature = "testkit")]
+        let counters = Arc::clone(&self.counters);
 
         // `limit_bytes` writes are append-only samples (unlike `limit_hits`, which must read and
         // decide admission atomically under a per-key advisory lock). Omitting a per-key advisory
@@ -619,7 +640,12 @@ impl PgLimitStore {
         // out-of-order commit is caught directly by `pg_current_snapshot()`'s `xip` delta query.
         let res: Result<(), StoreError> = self.ctx.pool().runtime().block_on(async move {
             let mut client = ctx_bg.checkout_client().await?;
-            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let (tx, sync_commit, marker) = begin_limit_write_tx(&mut client, TxMode::Admin).await?;
+            let (_, bytes_cache) = caches.for_marker(&marker);
+            #[cfg(feature = "testkit")]
+            counters.record_sync_commit(sync_commit);
+            #[cfg(not(feature = "testkit"))]
+            let _ = sync_commit;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
             let epoch = head.current_epoch;
             let epoch_i64 = i64::try_from(epoch)
@@ -878,7 +904,8 @@ impl PgLimitStore {
             match commit_res {
                 Ok(purged) => {
                     // Atomically fold local writes, purged IDs, and exact post-trigger `delete_gen`
-                    // advancements ONLY after durable COMMIT.
+                    // advancements ONLY after COMMIT (D244: not waiting for its flush) into this
+                    // transaction's marker-scoped cache.
                     bytes_cache.apply_local_commit(
                         &to_cache,
                         &expected_delete_gens,
@@ -1038,7 +1065,7 @@ impl PgLimitStore {
 
         let s = self.ctx.schema().as_str().to_owned();
         let ctx_bg = self.ctx.clone();
-        let hits_cache = self.hits_cache.clone();
+        let caches = self.caches.clone();
         #[cfg(feature = "testkit")]
         let after_hit_commit_hook = self.after_hit_commit_hook.clone();
         #[cfg(feature = "testkit")]
@@ -1047,7 +1074,13 @@ impl PgLimitStore {
 
         self.ctx.pool().runtime().block_on(async move {
             let mut client = ctx_bg.checkout_client().await?;
-            let tx = begin_write_tx(&mut client, TxMode::Admin).await?;
+            let (tx, sync_commit, marker) =
+                begin_limit_write_tx(&mut client, TxMode::Admin).await?;
+            let (hits_cache, _) = caches.for_marker(&marker);
+            #[cfg(feature = "testkit")]
+            counters.record_sync_commit(sync_commit);
+            #[cfg(not(feature = "testkit"))]
+            let _ = sync_commit;
             let head = share_state_head(&tx, ctx_bg.schema()).await?;
             let epoch = head.current_epoch;
             let epoch_i64 = i64::try_from(epoch)
@@ -1204,7 +1237,8 @@ impl PgLimitStore {
                         .into_iter()
                         .filter(|k| !out.committed_by_key.contains_key(k))
                         .collect();
-                    // Update local verified cache atomically ONLY after durable COMMIT.
+                    // Fold into this transaction's marker-scoped verified cache atomically ONLY
+                    // after COMMIT (D244: not waiting for its flush).
                     hits_cache.apply_local_commit(
                         &out.committed_by_key,
                         &loaded_delete_gens,
@@ -1237,7 +1271,7 @@ impl PgLimitStore {
         now_ms: i64,
     ) -> StateResult<Admission> {
         let ctx_bg = self.ctx.clone();
-        let bytes_cache = self.bytes_cache.clone();
+        let caches = self.caches.clone();
         let key_owned = key.to_owned();
         #[cfg(feature = "testkit")]
         let after_begin_hook = self.read_tx_after_begin_hook.clone();
@@ -1258,18 +1292,15 @@ impl PgLimitStore {
                 // with stale lookup keys.
                 let (gen_before, stamp_before, cur_lk, prev_lk) =
                     ctx_bg.state_lookup_keys_consistent_with_stamp()?;
-                #[cfg(feature = "testkit")]
-                let (tx, clock_before_ms, clock_after_ms) = begin_read_tx_with_tx_clock_ms_hooked(
+                let (tx, clock_before_ms, clock_after_ms, marker) = begin_limit_read_tx(
                     &mut client,
                     &TxAccess::Admin,
                     true,
+                    #[cfg(feature = "testkit")]
                     after_begin_hook.clone(),
                 )
                 .await?;
-                #[cfg(not(feature = "testkit"))]
-                let (tx, clock_before_ms, clock_after_ms) =
-                    begin_read_tx_with_tx_clock_ms(&mut client, &TxAccess::Admin, true).await?;
-
+                let (_, bytes_cache) = caches.for_marker(&marker);
                 let mut should_retry = ctx_bg.clock_mode() == StateClockMode::Database
                     && clock_before_ms > clock_after_ms;
                 if !should_retry {
