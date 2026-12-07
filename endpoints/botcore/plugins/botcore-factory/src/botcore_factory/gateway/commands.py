@@ -635,6 +635,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         branch: Name,
         head: Sha,
         lanes: Annotated[list[ReviewLane], Field(min_length=1)],
+        base: Sha | None = None,
     ) -> CommandResult[Any]:
         """Record review lanes' verdicts for a head; recording the same head replaces it.
 
@@ -643,9 +644,11 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             branch: The reviewed branch.
             head: The full SHA the lanes reviewed.
             lanes: Each lane's verdict.
+            base: The full SHA the reviewed diff began at (git diff base head), kept and returned
+                by review-get so a reader need not trust a base it is handed.
         """
         rows = [lane.model_dump() for lane in lanes]
-        return await write(lambda: records.review_record(get(), repo, branch, head, rows))
+        return await write(lambda: records.review_record(get(), repo, branch, head, rows, base))
 
     async def review_get(repo: Repo, head: Sha) -> CommandResult[Any]:
         """Read the review recorded for an exact head.

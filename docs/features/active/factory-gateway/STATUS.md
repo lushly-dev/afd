@@ -1502,6 +1502,18 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   `owner.token` still on the host was deleted, and `lane-host-probe` reported the host ready
   with nothing missing.
 
+- 2026-12-07: `review-record` keeps the reviewed base
+  ([#4456](https://github.com/lushly-dev/afd/issues/4456), from lushly#3786; in
+  [#4550](https://github.com/lushly-dev/afd/pull/4550)). It takes an optional `base` (a full SHA, not the head:
+  `VALIDATION_ERROR`), stores it on the record and returns it from `review-record` and
+  `review-get`; records without one stay valid. Lushly's `review-record.mjs` then passes the
+  branch's merge-base with `origin/main`, and `check-review-lanes.mjs --verify-handoff --head`
+  refuses a narrower caller-supplied `--base` once `record.base` is present. The gateway does not
+  check that `base` is an ancestor of the head (it may not hold the objects before the push), so
+  the base is the recorder's word, bound to the head like the verdicts.
+  - **Checks:** `tests/test_gateway_reviews.py` (kept and returned, absent stays valid, a base
+    equal to the head or not a full SHA refused).
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |

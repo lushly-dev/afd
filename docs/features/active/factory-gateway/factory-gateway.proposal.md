@@ -425,8 +425,8 @@ lane's loop can hold without its queued branches' code being able to merge).
 | `pr-revert` | F L O | `numbers[]`, `reason` | `revertPrs[] { reverts, number, created }` | `NOT_MERGED`, `NOT_FOUND`, `SECRET_IN_BODY` | G1 |
 | `variable-set` | F O | `name`, `value` | `name`, `value`, `previous` | `VARIABLE_NOT_ALLOWED`, `SECRET_IN_BODY` | G1 |
 | `gateway-audit` | F O | `issue?`, `pr?`, `since?`, `actor?`, `limit?`, `cursor?` | `entries[] { seq, timestamp, command, actor, target, success }`, `outside[] { at, kind, target, by, label? }`, `nextCursor?` | — | G1 |
-| `review-record` | C S O | `repo`, `branch`, `head`, `lanes[] { lane, model, effort, verdict, fixed, deferred }` | `record { head, verdict, lanes }`, kept per repository; recording the same head again replaces it | `LANE_REPEATED` (a lane named twice, trimmed and in any case), `REVIEW_NOT_INDEPENDENT` (a passing self-review alone), `SECRET_IN_BODY` | G2 |
-| `review-get` | C S F L O | `head` | `verdict`, `lanes[]`, `recordedAt` | `NOT_FOUND` | G2 |
+| `review-record` | C S O | `repo`, `branch`, `head`, `lanes[] { lane, model, effort, verdict, fixed, deferred }`, `base?` (the full SHA the reviewed diff began at, #4456) | `record { head, base?, verdict, lanes }`, kept per repository; recording the same head again replaces it | `VALIDATION_ERROR` (a `base` equal to the head), `LANE_REPEATED` (a lane named twice, trimmed and in any case), `REVIEW_NOT_INDEPENDENT` (a passing self-review alone), `SECRET_IN_BODY` | G2 |
+| `review-get` | C S F L O | `head` | `head`, `base?`, `verdict`, `lanes[]`, `recordedAt` | `NOT_FOUND` | G2 |
 | `lane-heartbeat` | L O H | `host`, `running`, `queued`, `last_merge_at?` | `lane` (as `gateway-status` lists it) | `VALIDATION_ERROR` (a time without its zone), `SECRET_IN_BODY` | G1 |
 | `gateway-wait` | F L O | `consumer`, `kinds[]?`, `timeout_ms?` | `events[] { id, kind, target, at, sharedAccount?, detail? }`, or `{ events: [], timedOut: true }` | — | G3 |
 
