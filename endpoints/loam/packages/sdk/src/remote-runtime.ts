@@ -95,10 +95,8 @@ export interface WorkerContextV1 {
 	on(listener: (context: WorkerHostContextV1) => void): () => void;
 }
 
-/** A worker app's store (3.7): its own namespace, through the call's port. `set` and `put` are one operation. */
-export interface WorkerStoreV1 extends AppStoreV1 {
-	set(key: string, value: unknown): Promise<void>;
-}
+/** A worker app's store (3.7): its own namespace, through the call's port. Its write is `put` alone (4.7). */
+export type WorkerStoreV1 = AppStoreV1;
 
 /** What the `documents` grant gives a handler: the shell's reads, each answering a `CommandResult`. */
 export interface WorkerDocumentsV1 {
@@ -426,11 +424,18 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 		return out;
 	};
 
-	/** Replaces what waits with a resync of the whole tree; method calls still waiting follow it, in order. */
+	/**
+	 * Replaces what waits with a resync of the whole tree. Method calls still waiting answer `null`, not sent: a call
+	 * keeps no place among the operations through a resync (4.4: the owner's decision of 2026-12-06 for a backlog's
+	 * resync, applied after a refused batch too).
+	 */
 	const startResync = () => {
-		const calls = [...outbox.flatMap((pending) => pending.ops), ...ops].filter(
-			(op) => op[0] === 'm'
-		);
+		for (const op of [...outbox.flatMap((pending) => pending.ops), ...ops])
+			if (op[0] === 'm') {
+				const waiting = methodCalls.get(op[1] as number);
+				methodCalls.delete(op[1] as number);
+				waiting?.resolve(null);
+			}
 		ops = [];
 		const tree = snapshot();
 		const size = REMOTE_LIMITS.batchOperations;
@@ -440,8 +445,6 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			part: index + 1,
 			parts,
 		}));
-		for (let index = 0; index < calls.length; index += size)
-			outbox.push({ ops: calls.slice(index, index + size) });
 	};
 
 	/** Posts what waits, in order, at most 64 batches in any second. */
@@ -720,7 +723,7 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			...(granted.has('random') && randomSeed !== undefined
 				? { random: mulberry32(randomSeed) }
 				: {}),
-			...(granted.has('store') ? { store: { ...store, set: store.put } } : {}),
+			...(granted.has('store') ? { store } : {}),
 			...(granted.has('documents')
 				? {
 						documents: {

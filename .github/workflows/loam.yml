@@ -162,6 +162,10 @@ jobs:
       # Verbose, so each test's title is in the log for the exit check (scripts/loam-exit-check.mjs).
       - name: Unit suites with coverage
         run: pnpm -F "./endpoints/loam/packages/*" -F "./endpoints/loam/apps/*" -F "!@lushly-dev/loam-host" test --coverage --reporter=verbose --reporter=github-actions
+      # Phase 7's P7-A5: app-check of a 2 MiB draft within its bound, which the step above cannot hold, since V8's
+      # coverage slows the check several times over (#4489). One test, coverage off; the script fails unless it ran.
+      - name: P7-A5's timing, uninstrumented
+        run: pnpm -F @lushly-dev/loam-kernel test:p7-a5-timing
       # E2's and E11's AFD side, whose titles ci.yml's log cannot show: lefthook prints only a summary.
       - name: AFD's lean path
         run: |

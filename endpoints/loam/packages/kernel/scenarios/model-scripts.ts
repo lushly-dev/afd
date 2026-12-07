@@ -169,7 +169,7 @@ export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.fre
 								"\tasync 'item-add'(input, ctx) {",
 								"\t\tconst items = (await ctx.store.get('items')) ?? [];",
 								'\t\titems.push({ name: input.name });',
-								"\t\tawait ctx.store.set('items', items);",
+								"\t\tawait ctx.store.put('items', items);",
 								'\t\treturn { success: true, data: { item: { name: input.name } } };',
 								'\t},',
 								"\tasync 'item-list'(_input, ctx) {",

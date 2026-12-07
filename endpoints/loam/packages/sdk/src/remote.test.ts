@@ -275,7 +275,7 @@ describe('P7-A3: a worker view’s batches are ordered with no gap (4.1, D203)',
 		);
 	});
 
-	it('P7-A3: a backlog over 1,000 operations is sent as a resync, in parts of at most 1,000 with consecutive seqs, that builds the same tree', async () => {
+	it('P7-A3: a backlog over 1,000 operations is sent as a resync, in parts of at most 1,000 with consecutive seqs, that builds the same tree; the method calls waiting answer null (4.4)', async () => {
 		const t = harness();
 		t.startView();
 		const list = t.remote.h('section', { title: 'small' });
@@ -290,12 +290,15 @@ describe('P7-A3: a worker view’s batches are ordered with no gap (4.1, D203)',
 		// Held past the second: 1,500 operations, over a batch's limit.
 		const replaced = t.remote.h('p', null, 'gone');
 		list.append(replaced);
+		const removedCall = replaced.call('checkValidity');
 		for (let index = 0; index < 750; index += 1) list.append(t.remote.h('violet-badge', null));
 		replaced.remove();
 		const check = t.remote.h('violet-checkbox', null);
 		check.setChecked(true);
 		check.on('change', () => {});
 		list.append(check);
+		// A call on an element the resync keeps answers null too, and is never sent (the owner's decision of 2026-12-06).
+		const keptCall = check.call('checkValidity');
 		await settle();
 		const all = [...t.batches()];
 		expect(all).toHaveLength(64);
@@ -312,6 +315,9 @@ describe('P7-A3: a worker view’s batches are ordered with no gap (4.1, D203)',
 		expect(rebuilt).not.toContain('"gone"');
 		expect(rebuilt).toContain('<violet-checkbox .checked=true @change></>');
 		expect(rebuilt.startsWith('<root><section title="small">')).toBe(true);
+		expect(await removedCall).toBeNull();
+		expect(await keptCall).toBeNull();
+		expect(resync.flatMap((batch) => batch.ops).filter((op) => op[0] === 'm')).toEqual([]);
 		// After the resync, batches go on from the next seq.
 		list.setAttribute('title', 'large');
 		await t.advance(1000);
@@ -321,7 +327,7 @@ describe('P7-A3: a worker view’s batches are ordered with no gap (4.1, D203)',
 		});
 	});
 
-	it('P7-A3: a batch the renderer refuses is answered by one resync of the whole tree, its method calls answer null, and an older refusal changes nothing', async () => {
+	it('P7-A3: a batch the renderer refuses is answered by one resync of the whole tree, its method calls and those still waiting answer null, and an older refusal changes nothing', async () => {
 		const t = harness();
 		t.startView();
 		const select = t.remote.h('violet-select', { open: true });
@@ -336,8 +342,11 @@ describe('P7-A3: a worker view’s batches are ordered with no gap (4.1, D203)',
 		// Two refusals in one task, one resync.
 		t.tree.deliver(['x', 'rate', { seq: 2 }]);
 		t.tree.deliver(['x', 'rate', { seq: 2 }]);
+		// Made after the refusal, before the resync: it waits, so the resync answers it null and never sends it (4.4).
+		const waiting = select.call('hide');
 		expect(await shown).toBeNull();
 		await settle();
+		expect(await waiting).toBeNull();
 		expect(t.batches()).toHaveLength(3);
 		expect(t.batches()[2]).toEqual({
 			seq: 3,
@@ -781,7 +790,7 @@ describe('P7-A3: a handler worker keeps phase 1’s handler protocol, each call 
 		shell.close();
 	});
 
-	it('P7-A3: ctx.now() and ctx.random() are synchronous, read the call’s message and come only with their grants; the shell’s refusal passes through with its code', async () => {
+	it('P7-A3: ctx.now() and ctx.random() are synchronous, read the call’s message and come only with their grants; the shell’s refusal passes through with its code; the store writes by `put` alone', async () => {
 		const t = harness();
 		const shell = handlerShell(t);
 		t.remote.serveWorkerHandlers({
@@ -800,6 +809,10 @@ describe('P7-A3: a handler worker keeps phase 1’s handler protocol, each call 
 				return { success: true };
 			},
 			documents: async (_input, ctx) => (await ctx.documents?.list({ limit: 1 })) as CommandResult,
+			'store-keys': (_input, ctx) => ({
+				success: true,
+				data: Object.keys(ctx.store ?? {}).sort(),
+			}),
 		});
 		const granted = await shell.call(
 			'when',
@@ -865,6 +878,13 @@ describe('P7-A3: a handler worker keeps phase 1’s handler protocol, each call 
 				arguments: { limit: 1 },
 				_meta: { 'dev.loam/call': 'call-5' },
 			},
+		]);
+		// The store's write is `put` alone (4.7, the owner's decision of 2026-12-06): no `set` beside it.
+		expect((await shell.call('store-keys', {}, { grants: ['store'] })).data).toEqual([
+			'delete',
+			'get',
+			'list',
+			'put',
 		]);
 		shell.close();
 	});

@@ -186,6 +186,13 @@ const SUITE_CONFIG = [
 					run: stripCiReporter(unit.run).replace(/^pnpm -F /, 'pnpm --no-bail -F '),
 				})
 			);
+			// Phase 7's P7-A5 timing, uninstrumented beside the covered units (#4489).
+			steps.push(
+				local(
+					find('loam', (s) => s.run.includes('test:p7-a5-timing')),
+					{ gate: 'run' }
+				)
+			);
 			for (const name of ["AFD's lean path", "AFD's identity path"]) {
 				const step = find('loam', (s) => s.name === name);
 				for (const line of splitCommands(step.run)) {

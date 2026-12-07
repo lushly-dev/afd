@@ -312,6 +312,15 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
+				"run": "pnpm -F @lushly-dev/loam-kernel test:p7-a5-timing",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "P7-A5's timing, uninstrumented"
+				}
+			},
+			{
+				"gate": "run",
 				"run": "pnpm -F @lushly-dev/afd-server exec vitest run src/entry-points.test.ts --reporter=verbose",
 				"origin": {
 					"job": "Build, unit and Chromium",
