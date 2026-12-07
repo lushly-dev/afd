@@ -434,6 +434,7 @@ in them. [The example](factory-gateway/gateway.example.json) shows the fields in
 |---|---|
 | `owner`, `ownerEmails` | The owner's GitHub login and every address his commits use. A push that adds a commit by any other author is refused (`COMMIT_AUTHOR_NOT_OWNER`) |
 | `repositories` | The repositories the gateway serves; the App must be installed on each |
+| `trustedAuthors` | Each repository's trusted-author list, a path the gateway reads from the default branch (`{"lushly-dev/afd": "scripts/policy/trusted-authors.json"}`). `issue-claim`, and `issue-label` adding `status:planned` or `status:in-progress`, then refuse an issue from an account off it that the owner has not accepted (`NOT_DISPATCHABLE`). A list missing from the default branch, not a file, over 1 MB, not UTF-8 or misshapen trusts no one, so only an issue the owner has accepted goes ahead. A repository not named has no author rule ([outside trust](../features/active/outside-trust/STATUS.md)) |
 | `mergeMethods` | How `pr-merge` merges in each repository: `rebase`, `squash` or `merge` (the default). See [Merges and credit](#merges-and-credit) |
 | `githubApp` | The App's ID and its installation's ID. The example holds `0` for both; the real values are in the host's `gateway.json`, on the App's settings page and in the owner's private operations repository |
 | `allowedVariables` | The repository variables `variable-set` may write; `FACTORY_LANE_HOST` when left out |
@@ -627,6 +628,9 @@ configuration change. A Linux install has had `etc/listen` from its first run.
 3. **Stage** with the first block of [Update the code](#update-the-code).
 4. **The configuration.** Copy [the example](factory-gateway/gateway.example.json) to
    `"$STAGE/gateway.json"` and fill in the owner, his commit addresses and the App's two IDs.
+   Keep `trustedAuthors` for each repository that has a trusted-author list: without it,
+   `issue-claim` and `issue-label` apply no author rule there. An existing installation adds it
+   to its `gateway.json` by hand.
    `git log --format=%ae | sort -u` in each repository lists every author's address: keep only
    the owner's own.
 5. **The address.** The service binds one address, the host's on the tailnet
@@ -893,6 +897,7 @@ merge queue remains the only writer to `main`.
 | `lane-host-probe` lists "the owner token off disk (`~/.config/factory-gateway/owner.token` holds one)" | An install or import from before [#4175](https://github.com/lushly-dev/afd/issues/4175) wrote the owner's token there, or someone saved it there | Save the token in your password manager, delete each file it names, then probe again. If an agent may have read the file, [rotate the token](#callers-and-tokens) |
 | `FORBIDDEN`: "This token opens /cell, not /lane" | A token used on another route | Use the token's own route, or issue one for the route |
 | `FORBIDDEN`: "Only the owner adds intake:accepted" | `issue-label` or `issue-create` asked to add `intake:accepted` on a route other than `owner`. The label is the owner's acceptance of an issue from an account outside `scripts/policy/trusted-authors.json`, without which intake holds the issue back ([outside trust](../features/active/outside-trust/outside-trust.proposal.md)) | Defer the issue with `needs:decision`, assigned to the owner; the owner adds the label if they accept it. Removing it is allowed on any route |
+| `NOT_DISPATCHABLE` on `issue-claim` or `issue-label` | The issue is from an account off the repository's trusted-author list (`trustedAuthors`) and the owner has not accepted it, accepted it before its last title or body edit, or someone other than the owner or the App added `intake:accepted` last. `issue-label` refuses this only when it adds `status:planned` or `status:in-progress`. `details.trustedAuthors.problem` says when the list itself could not be used: missing from the default branch, not a file, over 1 MB, not UTF-8 or misshapen | Defer the issue with `needs:decision`, assigned to the owner, and claim another; the owner adds the label again after reading the issue |
 | `GITHUB_UNAVAILABLE` | GitHub did not answer, or one of the App's rate limits is spent | Retry when the answer says `retryable`; an `issue-create` or `issue-comment` without a `dedupe_key` says not to, because GitHub may have made it, so look for it first. `gateway-status` shows both GitHub's REST (`rateLimit`) and GraphQL (`rateLimit.graphql`) budgets and when each resets |
 | `GITHUB_REFUSED` | GitHub refused the write; the message is GitHub's own | Fix what it names: a permission the App lacks, a rule on the branch |
 | `gateway-status` shows a lane with `running: false` | With `stale: true`, the lane's loop stopped, hangs, or cannot reach the gateway; `reportedAt` is its last report (`null`: it never reported). With `stale: false`, the lane reported itself stopped | Check the lane on the host it names (its own status command there) and start it again |

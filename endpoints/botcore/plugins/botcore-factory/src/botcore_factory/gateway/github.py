@@ -48,6 +48,11 @@ class GitHubRefused(Exception):
         self.message = message
 
 
+class UnusableFile(ValueError):
+    """GitHub has the file, but its content cannot be read as text: not a file, over the size
+    GitHub returns content for, or not UTF-8. Unlike an outage, retrying will not help."""
+
+
 class AlreadyMergeable(Exception):
     """GitHub refused auto-merge because the pull request can merge now ("clean status")."""
 
@@ -80,6 +85,11 @@ class GitHub(Protocol):
     def pull(self, repo: str, number: int) -> dict[str, Any] | None: ...
     def pulls(self, repo: str) -> list[dict[str, Any]]: ...
     def repo_labels(self, repo: str) -> list[str]: ...
+    def file(self, repo: str, path: str) -> str | None:
+        """A file's text on the repository's default branch, or None when it has no such file
+        (or the App cannot read it). UnusableFile for content that cannot be read as text."""
+        ...
+
     def set_labels(self, repo: str, number: int, labels: list[str]) -> None: ...
     # One label at a time, so a label changed on GitHub since the last read is left as it is.
     def add_labels(self, repo: str, number: int, labels: list[str]) -> None: ...
@@ -222,6 +232,7 @@ GITHUB_KEYS = {
     "ages",
     "issueTypes",
     "githubUnavailable",
+    "files",
 }
 
 
@@ -370,6 +381,12 @@ class FakeGitHub:
 
     def repo_labels(self, repo: str) -> list[str]:
         return list(self._check(repo).get("labels", []))
+
+    def file(self, repo: str, path: str) -> str | None:
+        text = (self._check(repo).get("files") or {}).get(path)
+        if text is None or isinstance(text, str):
+            return text
+        raise UnusableFile(f"{path} is not UTF-8 text")  # A fixture's stand-in for bad bytes.
 
     def comments(self, repo: str, number: int) -> list[dict[str, Any]]:
         data = self._check(repo)

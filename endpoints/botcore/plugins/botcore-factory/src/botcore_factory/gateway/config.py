@@ -109,14 +109,30 @@ class GatewayConfig(_Model):
     wait_max_ms: int = Field(300_000, alias="waitMaxMs")
     cache: Cache = Field(default_factory=lambda: Cache())
     journal: Journal = Field(default_factory=lambda: Journal())
+    #: Each repository's trusted-author list (#4343), a path the gateway reads from the
+    #: repository's default branch, never a branch's copy: issue-claim holds an issue from an
+    #: account not on it until the owner adds intake:accepted. A repository it does not name has
+    #: no author rule, as one whose factory adapter names no list.
+    trusted_authors: dict[str, str] = Field(default_factory=dict, alias="trustedAuthors")
 
     @model_validator(mode="after")
     def _merge_methods_name_served_repositories(self) -> GatewayConfig:
-        unknown = sorted(set(self.merge_methods) - set(self.repositories))
-        if unknown:
-            raise ValueError(
-                f"mergeMethods names repositories the gateway does not serve: {', '.join(unknown)}"
-            )
+        for key, named in (
+            ("mergeMethods", self.merge_methods),
+            ("trustedAuthors", self.trusted_authors),
+        ):
+            unknown = sorted(set(named) - set(self.repositories))
+            if unknown:
+                raise ValueError(
+                    f"{key} names repositories the gateway does not serve: {', '.join(unknown)}"
+                )
+        for repo, path in self.trusted_authors.items():
+            parts = path.split("/")
+            if not path or path.startswith("/") or "\\" in path or ".." in parts or "" in parts:
+                raise ValueError(
+                    f"trustedAuthors for {repo} must be a relative path inside the repository, "
+                    f"such as scripts/policy/trusted-authors.json, not {path!r}"
+                )
         return self
 
     def merge_method(self, repo: str) -> str:

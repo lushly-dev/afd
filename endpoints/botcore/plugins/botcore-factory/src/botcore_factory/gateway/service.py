@@ -37,10 +37,11 @@ from botcore_factory.gateway.github import (
     HeadMoved,
     comment_url,
 )
+from botcore_factory.gateway.intake import read_trust, unaccepted
 from botcore_factory.gateway.reviews import review_key, review_refusal
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
 from botcore_factory.gateway.state import GatewayState, journal_size
-from botcore_factory.labels import ACCEPTED
+from botcore_factory.labels import ACCEPTED, Trust
 
 DEDUPE = "factory-gateway:dedupe"
 VERIFICATION = "factory/verification"
@@ -283,6 +284,26 @@ class Gateway:
                 "to the owner, and the owner reads it and adds the label if they accept it",
                 label=ACCEPTED,
                 route=self.route,
+            )
+
+    def outside_or_refuse(
+        self, issue: dict[str, Any], trust: Trust | None, done: str = "claimed"
+    ) -> None:
+        """Refuse outside work the owner has not accepted (#4343), before any write."""
+        reason = unaccepted(issue, trust)
+        if reason is not None:
+            raise refuse(
+                "NOT_DISPATCHABLE",
+                f"Issue {issue['number']} is {reason}; nothing was {done}",
+                f"Leave it to the owner: only the owner adds {ACCEPTED}, after reading the issue "
+                "as it now stands. Defer it with needs:decision, assigned to the owner, and "
+                "take another issue",
+                number=issue["number"],
+                **(
+                    {"trustedAuthors": {"problem": trust.problem}}
+                    if trust and trust.problem
+                    else {}
+                ),
             )
 
     def claim_lost(self, repo: str, closes: list[int], branch: str | None) -> None:
@@ -618,6 +639,7 @@ class Gateway:
         self.repo(repo)
         self.text(**{f"holder.{key}": value for key, value in holder.items()})
         now = self.now()
+        trust = read_trust(self.github, self.config, repo)
         plan = []
         for number in dict.fromkeys(numbers):
             issue = self.issue_or_refuse(repo, number)
@@ -628,6 +650,7 @@ class Gateway:
                     "Call issue-get to check each issue's state, and claim the open ones",
                     number=number,
                 )
+            self.outside_or_refuse(issue, trust)
             standing, _, _ = claim_rules.read_claims(
                 number,
                 self.github.comments(repo, number),
@@ -860,12 +883,20 @@ class Gateway:
     ) -> CommandResult[Any]:
         self.repo(repo)
         self.owner_accepts(add)
-        issue = self.github.issue(repo, number) or self.pull_or_refuse(repo, number)
+        found = self.github.issue(repo, number)
+        issue = found or self.pull_or_refuse(repo, number)
         self.labels_known(repo, [*add, *remove])
         previous = list(issue.get("labels", []))
         labels = [label for label in previous if label not in remove]
         labels += [label for label in add if label not in labels]
         changed = labels != previous
+        # Planning or starting an issue meets the author rule claims do (#4343), judged on the
+        # labels it would have. The owner newly adding the label in the same call accepts it; one
+        # already there is judged as it stands, since adding it again writes no new event.
+        accepting = ACCEPTED in add and ACCEPTED not in previous
+        if found and not accepting and {PLANNED, IN_PROGRESS} & set(add) - set(previous):
+            trust = read_trust(self.github, self.config, repo)
+            self.outside_or_refuse({**issue, "labels": labels}, trust, "labelled")
         if changed:
             self.spend("issue-label")
             # One label at a time: a label changed on GitHub since the read stays as it is.

@@ -149,6 +149,7 @@ def _github(
         installation_id=config.github_app.installation_id,
         private_key=private_key,
         bot=config.bot,
+        owner=config.owner,
         data_dir=data_dir,
         key_mtime=key_mtime,
         read_only_token_mtime=read_only_token_mtime,

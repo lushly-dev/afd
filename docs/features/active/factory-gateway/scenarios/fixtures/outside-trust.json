@@ -1,0 +1,9 @@
+{
+	"$comment": "#4343: the gateway reads the trusted-author list from main, so issue-claim holds an outside account's issue as cell-register does.",
+	"trustedAuthors": {
+		"example-org/example-repo": "scripts/policy/trusted-authors.json"
+	},
+	"files": {
+		"scripts/policy/trusted-authors.json": "{\"schemaVersion\": 1, \"issues\": [{\"kind\": \"user\", \"login\": \"example-owner\"}]}"
+	}
+}

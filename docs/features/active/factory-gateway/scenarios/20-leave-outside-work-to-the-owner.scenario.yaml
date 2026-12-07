@@ -5,13 +5,14 @@
 name: Leave an outside account's issue to the owner
 description: >-
   When an account outside the trusted-author list files an issue, I want the foreman refused the
-  owner's acceptance label, on a label write and on a filing alike, and shown how to defer the
-  issue to the owner instead, so that no agent can turn an outsider's request into planned work
+  owner's acceptance label, on a label write and on a filing alike, refused a claim on the issue
+  while the owner has not accepted it, and shown how to defer the issue to the owner instead, so that no agent can turn an outsider's request into planned work
   that a cell builds and the lane merges.
 job: leave-outside-work-to-the-owner
 tags: [mvp]
 fixture:
-  file: fixtures/gateway.json
+  file: fixtures/outside-trust.json
+  base: gateway.json
 steps:
   - description: The issue's author is read as a fact, apart from its text
     command: issue-get
@@ -42,6 +43,26 @@ steps:
       success: false
       error:
         code: FORBIDDEN
+  - description: Claiming it is refused before any write, as cell-register refuses it
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [103]
+      holder: { branch: fix/parser-speed, machine: workstation }
+    expect:
+      success: false
+      error:
+        code: NOT_DISPATCHABLE
+        message: Issue 103 is from outside account user example-stranger
+        suggestion: { contains: needs:decision }
+  - description: A trusted author's issue is still claimed as before
+    command: issue-claim
+    input:
+      repo: example-org/example-repo
+      numbers: [101]
+      holder: { branch: fix/parser-speed, machine: workstation }
+    expect:
+      success: true
   - description: Deferring it to the owner is allowed, and takes it out of triage
     command: issue-label
     input:

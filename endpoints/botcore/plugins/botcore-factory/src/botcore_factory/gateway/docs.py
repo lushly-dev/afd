@@ -93,6 +93,12 @@ holds). A claim made under the host name renews and releases only under that nam
 lease runs out.
 Claiming again as the same holder renews; a lapsed claim is taken over and previousHolder
 says whose it was. issue-release by the holder; a retry succeeds with changed: false.
+Where the configuration names the repository's trusted-author list (trustedAuthors, read from
+the default branch), issue-claim refuses an issue from an account off it that the owner has
+not accepted: no intake:accepted, one older than the last edit or undated, or one added last
+by anyone but the owner or the App (NOT_DISPATCHABLE), before any write. issue-label refuses
+the same when it adds status:planned or status:in-progress, unless the owner adds
+intake:accepted in the same call to an issue that did not have it.
 pr-open and pr-merge refuse CLAIM_LOST when an issue in closes[] is held by another branch:
 stop, and let the foreman lane-drop the branch.
 
@@ -122,7 +128,8 @@ issue-get gives type and parent when set, and subIssues {total}. Two levels (epi
 is triage's rule, not the gateway's. Its author is {login, type, association}, type being
 GitHub's actor type (User, Bot, Mannequin, ...). With intake:accepted on the issue it adds
 accepted {at, editedAt}: when the label was last added and when the title or body was last
-edited, each null when GitHub's answer does not show it; an acceptance older than the last
+edited, each null when GitHub's answer does not show it, and at null when the owner or the
+gateway's App did not add the label last; an acceptance older than the last
 edit, or undated, does not count. issue-label writes only the labels it adds and removes,
 never the whole set, so a label someone else changed meanwhile stays as they left it; the
 labels it answers are GitHub's after its write (the read's set when nothing changed).
