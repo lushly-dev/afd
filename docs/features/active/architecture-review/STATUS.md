@@ -165,7 +165,7 @@ These keep their own work; this review only cross-references them.
 
 ### Foundations, integrations and their tools
 
-- [#1781](https://github.com/lushly-dev/afd/issues/1781) violet-afd: commands on defineCommand with domain-action names, and the domain moved into violet-core
+- [#1781](https://github.com/lushly-dev/afd/issues/1781) violet-afd: commands on defineCommand with domain-action names, and the domain moved into violet-core; merged in #4593 (the last of its four steps)
 
 - [#1782](https://github.com/lushly-dev/afd/issues/1782) boundaries: build-time edges, sub-layers in the endpoint families, examples in scope, stale entries out; merged in #2296
 
