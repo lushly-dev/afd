@@ -221,10 +221,21 @@ fn the_wrapper_refuses_what_the_host_would_not_send_and_a_root_step() {
         assert_eq!(out.status.code(), Some(125), "{out:?}");
     }
     assert_eq!(wrapped.kept("r-1"), None);
-    // A program that is not there exits as the runtime's `exec` does, as the step's code.
+    // A program that is not there exits as the shell's `exec` does, as the step's code. The image
+    // is Linux, whose `/bin/sh` exits 127; macOS's (bash 3.2 as `sh`) exits 126 with "cannot
+    // execute" (#4529). The wrapper takes the code from the shell, so elsewhere only a refusal
+    // code from the shell is expected, kept as the step's.
     let out = wrapped.run(&["r-1", "missing", u, "60000", "/", "--", "/no/such/program"]);
-    assert_eq!(out.status.code(), Some(127), "{out:?}");
-    assert_eq!(wrapped.kept("r-1").as_deref(), Some("missing\t127\n"));
+    let code = out.status.code();
+    if cfg!(target_os = "linux") {
+        assert_eq!(code, Some(127), "{out:?}");
+    } else {
+        assert!(matches!(code, Some(126 | 127)), "{out:?}");
+    }
+    assert_eq!(
+        wrapped.kept("r-1"),
+        Some(format!("missing\t{}\n", code.unwrap()))
+    );
 }
 
 #[test]

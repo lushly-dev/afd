@@ -64,7 +64,8 @@ on:
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
   # The macOS leg, the MSRV check and the Windows stores job run daily and on demand; Windows
-  # clippy runs on every run that reaches the host.
+  # clippy runs on every run that reaches the host, and the Loam OS host's Windows job on every
+  # run that reaches the Loam OS host.
   schedule:
     - cron: '53 7 * * *'
   workflow_dispatch:
@@ -216,6 +217,44 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --no-fail-fast --locked
+
+  # loam-os on Windows, on every run that reaches the Loam OS host (#4521): a Windows-only break
+  # in the `loam-os` binary, as its stack overflow on `loam-os call` (#4523), was found only by a
+  # hand run on Windows (#4130). Clippy, then the test that serves and calls through the binary;
+  # the rest of the suite is not yet run on Windows. The binary's stack bound is held by the Unix
+  # test `forward::the_binary_serves_and_calls_within_half_a_mib_of_stack`, since this job runs
+  # with whatever stack the linker gives.
+  loam-os-windows:
+    name: Loam OS host (Windows)
+    needs: scope
+    if: needs.scope.outputs.loamos == 'true'
+    runs-on: windows-latest
+    # Not yet run hosted; Umbel's Windows clippy job, which builds most of the same crates, is
+    # given 45 for a cold cache.
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: endpoints/loam-os
+    env:
+      # aws-lc-sys's prebuilt NASM objects, so the runner needs no NASM.
+      AWS_LC_SYS_PREBUILT_NASM: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/loam-os
+          key: windows
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test (the binary's forwarded call)
+        run: cargo test --locked --test it forward::the_binary_sends_its_calls_to_its_own_serve -- --exact
 
   msrv:
     name: Umbel (MSRV 1.97)

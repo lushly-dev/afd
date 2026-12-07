@@ -22,7 +22,12 @@ async fn main() {
     let mut stdout = std::io::stdout();
     let code = if is_serve(args.iter().cloned()) {
         match loam_os_host::serve::parse(&args) {
-            Ok(serve) => loam_os_host::serve::serve(serve, &environment, &mut stdout).await,
+            // Boxed, as the forwarding work below is: inline, the server's future made `main`'s
+            // own hundreds of KiB, and `block_on` keeps it on the main thread's stack, past
+            // MSVC's default 1 MiB in a debug build (#4523).
+            Ok(serve) => {
+                Box::pin(loam_os_host::serve::serve(serve, &environment, &mut stdout)).await
+            }
             Err(message) => {
                 let result = afd::failure::<()>(
                     afd::CommandError::new("INVALID_INPUT", message)
