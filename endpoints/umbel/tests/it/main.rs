@@ -101,6 +101,7 @@ mod manifest_v6;
 mod manifest_v7;
 mod manifest_v8;
 mod memory_grants;
+mod migrate_fixtures;
 mod mount_naming;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod moves;

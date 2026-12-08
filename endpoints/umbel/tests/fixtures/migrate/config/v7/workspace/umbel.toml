@@ -1,0 +1,15 @@
+config_version = 7
+
+[person]
+decision_ttl_s = 3600
+
+[person.local]
+bind = "127.0.0.1:7421"
+enabled = true
+
+[principal]
+on_behalf_of = "local"
+
+[spaces.garden]
+person = "human:local"
+verified_levels = ["terminal", "verified", "local"]

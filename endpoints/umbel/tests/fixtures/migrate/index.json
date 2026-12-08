@@ -1,0 +1,185 @@
+{
+	"previews": [
+		{
+			"fixture": "preview-0.1.0-preview.0/workspace",
+			"made": "make-preview.sh with the released umbel-first-party 0.1.0-preview.0 (x86_64 Linux)",
+			"release": "umbel-v0.1.0-preview.0"
+		}
+	],
+	"shapes": {
+		"cursor": {
+			"0": {
+				"fixture": "shapes/cursors.json",
+				"made": "a string of each version for `human:local` after event 2, sealed under the shapes workspace's key for version 1"
+			},
+			"1": {
+				"fixture": "shapes/cursors.json",
+				"made": "a string of each version for `human:local` after event 2, sealed under the shapes workspace's key for version 1"
+			}
+		},
+		"event": {
+			"0": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "journal lines stamped with each event version, projected by this host"
+			},
+			"1": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "journal lines stamped with each event version, projected by this host"
+			},
+			"2": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "journal lines stamped with each event version, projected by this host"
+			},
+			"3": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "journal lines stamped with each event version, projected by this host"
+			},
+			"4": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "journal lines stamped with each event version, projected by this host"
+			}
+		},
+		"locator": {
+			"1": {
+				"fixture": "wire/locator.v1.json",
+				"made": "schemas/examples/locator.v1.json; on the wire only, never stored"
+			},
+			"2": {
+				"fixture": "wire/locator.v2.json",
+				"made": "schemas/examples/locator.v2.json; on the wire only, never stored"
+			}
+		},
+		"memory-record": {
+			"1": {
+				"fixture": "shapes/workspace/state/spaces/main/store/memory.sqlite3",
+				"made": "written through the store; record 1's stored envelope then rewritten to version 2 by hand"
+			},
+			"2": {
+				"fixture": "shapes/workspace/state/spaces/main/store/memory.sqlite3",
+				"made": "written through the store; record 1's stored envelope then rewritten to version 2 by hand"
+			}
+		},
+		"plugin-manifest": {
+			"1": {
+				"fixture": "manifest/v1/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v1.json as TOML"
+			},
+			"2": {
+				"fixture": "manifest/v2/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v2.json as TOML"
+			},
+			"3": {
+				"fixture": "manifest/v3/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v3.json as TOML"
+			},
+			"4": {
+				"fixture": "manifest/v4/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v4.json as TOML"
+			},
+			"5": {
+				"fixture": "manifest/v5/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v5.json as TOML"
+			},
+			"6": {
+				"fixture": "manifest/v6/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v6.json as TOML"
+			},
+			"7": {
+				"fixture": "manifest/v7/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v7.json as TOML"
+			},
+			"8": {
+				"fixture": "manifest/v8/umbel-plugin.toml",
+				"made": "schemas/examples/plugin-manifest.v8.json as TOML"
+			}
+		},
+		"principal": {
+			"0": {
+				"fixture": "wire/principal.v0.json",
+				"made": "schemas/examples/principal.v0.json; on the wire only, never stored"
+			},
+			"1": {
+				"fixture": "wire/principal.v1.json",
+				"made": "schemas/examples/principal.v1.json; on the wire only, never stored"
+			}
+		},
+		"proposal": {
+			"1": {
+				"fixture": "shapes/workspace/state/spaces/main/store/store.sqlite3",
+				"made": "schemas/examples/proposal.v1.json, stored through the store"
+			},
+			"2": {
+				"fixture": "shapes/workspace/state/spaces/main/store/store.sqlite3",
+				"made": "schemas/examples/proposal.v2.json, stored through the store"
+			},
+			"3": {
+				"fixture": "shapes/workspace/state/spaces/main/store/store.sqlite3",
+				"made": "schemas/examples/proposal.v3.json, stored through the store"
+			},
+			"4": {
+				"fixture": "shapes/workspace/state/spaces/main/store/store.sqlite3",
+				"made": "schemas/examples/proposal.v4.declared.json, stored through the store"
+			}
+		},
+		"provenance-envelope": {
+			"0": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "the envelope of each event version as this host projects it, 4 for a declared confirmation; 1 to 3 also in store.sqlite3, 2 to 4 in memory.sqlite3"
+			},
+			"1": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "the envelope of each event version as this host projects it, 4 for a declared confirmation; 1 to 3 also in store.sqlite3, 2 to 4 in memory.sqlite3"
+			},
+			"2": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "the envelope of each event version as this host projects it, 4 for a declared confirmation; 1 to 3 also in store.sqlite3, 2 to 4 in memory.sqlite3"
+			},
+			"3": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "the envelope of each event version as this host projects it, 4 for a declared confirmation; 1 to 3 also in store.sqlite3, 2 to 4 in memory.sqlite3"
+			},
+			"4": {
+				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",
+				"made": "the envelope of each event version as this host projects it, 4 for a declared confirmation; 1 to 3 also in store.sqlite3, 2 to 4 in memory.sqlite3"
+			}
+		},
+		"workspace-config": {
+			"1": {
+				"fixture": "config/v1/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v1.full.json as TOML"
+			},
+			"2": {
+				"fixture": "config/v2/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v2.full.json as TOML"
+			},
+			"3": {
+				"fixture": "config/v3/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v3.full.json as TOML"
+			},
+			"4": {
+				"fixture": "config/v4/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v4.full.json as TOML"
+			},
+			"5": {
+				"fixture": "config/v5/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v5.full.json as TOML"
+			},
+			"6": {
+				"fixture": "config/v6/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v6.records.json as TOML"
+			},
+			"7": {
+				"fixture": "config/v7/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v7.local.json as TOML"
+			},
+			"8": {
+				"fixture": "config/v8/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v8.quota.json as TOML"
+			},
+			"9": {
+				"fixture": "config/v9/workspace/umbel.toml",
+				"made": "schemas/examples/workspace-config.v9.backends.json as TOML"
+			}
+		}
+	}
+}

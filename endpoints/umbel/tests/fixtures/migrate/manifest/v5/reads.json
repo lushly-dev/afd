@@ -1,0 +1,12 @@
+{
+  "commands": [
+    "review-approve",
+    "review-reject",
+    "review-preview",
+    "review-scan",
+    "review-count",
+    "review-refresh"
+  ],
+  "id": "review",
+  "manifestVersion": 5
+}

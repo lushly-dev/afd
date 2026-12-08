@@ -1,0 +1,5 @@
+# A fixture is committed bytes; what SQLite or a host leaves beside them while reading is not.
+*-shm
+*-wal
+*.lock
+lock

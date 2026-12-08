@@ -1,0 +1,135 @@
+{
+  "data": {
+    "access": {
+      "exact": [
+        "library"
+      ],
+      "principals": "unverified"
+    },
+    "defaultSpace": "main",
+    "deployment": {
+      "instances": "single",
+      "state": null
+    },
+    "host": {
+      "afdContract": "1.0",
+      "name": "umbel",
+      "version": "0.1.0"
+    },
+    "name": "preview",
+    "plugins": [
+      {
+        "id": "ideas",
+        "kind": "compiled",
+        "status": "loaded",
+        "version": "0.1.0"
+      },
+      {
+        "id": "knowledge",
+        "kind": "compiled",
+        "status": "loaded",
+        "version": "0.1.0"
+      }
+    ],
+    "profile": "team",
+    "spaces": [
+      {
+        "backend": "embedded",
+        "backendKind": "embedded",
+        "id": "main",
+        "title": "main"
+      }
+    ],
+    "surfaces": {
+      "firstClassTools": [
+        "workspace-show",
+        "event-list",
+        "ideas-capture",
+        "ideas-ask",
+        "ideas-guide",
+        "knowledge-search",
+        "knowledge-open"
+      ],
+      "toolStrategy": "hybrid"
+    },
+    "versions": {
+      "archive": 1,
+      "bundle": 1,
+      "capture": 1,
+      "certification": 1,
+      "config": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "curator": 1,
+      "cursor": [
+        0,
+        1
+      ],
+      "document": 1,
+      "envelope": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "event": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "locator": [
+        1,
+        2
+      ],
+      "manifest": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "memory": [
+        1,
+        2
+      ],
+      "memoryKeys": 1,
+      "move": 1,
+      "pack": 1,
+      "person": 2,
+      "principal": [
+        0,
+        1
+      ],
+      "proposal": [
+        1,
+        2,
+        3
+      ],
+      "protocol": 1,
+      "provenance": 3,
+      "store": 4,
+      "task": 2,
+      "usage": 1,
+      "wit": "umbel:plugin/plugin@1.1.0"
+    },
+    "workspace": "<workspace>"
+  },
+  "metadata": {
+    "actorKind": "human"
+  },
+  "success": true
+}

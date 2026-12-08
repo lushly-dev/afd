@@ -1,0 +1,66 @@
+config_version = 2
+default_space = "main"
+name = "my-team"
+profile = "team"
+
+[http]
+allowed_hosts = ["umbel.local:7410"]
+allowed_origins = ["https://example.test"]
+bind = "127.0.0.1:7410"
+max_body_bytes = 1048576
+path = "/mcp"
+
+[journal]
+lock_timeout_ms = 10000
+record_failures = true
+
+[log]
+format = "text"
+level = "info"
+
+[mcp]
+confirmations = "enforce"
+first_class_tools = ["workspace-show", "event-list"]
+instructions = ""
+tools_list_ttl_ms = 300000
+
+[plugins]
+enabled = ["hello", "tickets"]
+
+[plugins.hello]
+deny = ["events"]
+required = true
+source = "compiled:hello"
+spaces = ["main"]
+
+[plugins.hello.config]
+default_name = "team"
+
+[plugins.hello.limits]
+fuel = 2000000000
+memory_bytes = 33554432
+table_elements = 20000
+timeout_ms = 2000
+
+[plugins.tickets]
+bearer_env = "TICKETS_TOKEN"
+connect_timeout_ms = 10000
+max_result_bytes = 1048576
+prefix = "tickets"
+required = false
+source = "plugins/tickets"
+timeout_ms = 30000
+url = "https://tickets.example.com/mcp"
+
+[plugins.tickets.env]
+TICKETS_REGION = "eu"
+
+[principal]
+local_id = "local"
+on_behalf_of = "ada"
+
+[spaces.main]
+title = "Main"
+
+[spaces.research]
+title = "Research"

@@ -1,0 +1,233 @@
+{
+  "data": {
+    "acknowledged": "v0:main:2",
+    "consumer": "default",
+    "cursor": "v0:main:4",
+    "events": [
+      {
+        "actor": {
+          "id": "local",
+          "kind": "human"
+        },
+        "changes": {
+          "count": 4,
+          "fromRev": 1,
+          "toRev": 4
+        },
+        "command": "ideas-capture",
+        "cursor": "v0:main:1",
+        "id": "main:1",
+        "journalSeq": 1,
+        "provenance": {
+          "access": [
+            "principal:human:local"
+          ],
+          "agent": null,
+          "authority": null,
+          "confidence": null,
+          "confirmation": null,
+          "constraints": null,
+          "contentHash": null,
+          "delegationChain": [],
+          "derivedFrom": null,
+          "generated": null,
+          "observedAt": "2026-12-08T00:26:47.199Z",
+          "origin": "unspecified",
+          "plugin": "ideas",
+          "principal": "human:local",
+          "redactions": null,
+          "sensitivity": "internal",
+          "session": null,
+          "sources": null,
+          "space": "main",
+          "traceId": "dd3ee5243d85ca012c61128fe6e046a7",
+          "validFrom": null,
+          "validUntil": null,
+          "version": 3
+        },
+        "record": null,
+        "seq": 1,
+        "space": "main",
+        "timestamp": "2026-12-08T00:26:47.199Z",
+        "traceId": "dd3ee5243d85ca012c61128fe6e046a7",
+        "version": 4
+      },
+      {
+        "actor": {
+          "id": "local",
+          "kind": "human"
+        },
+        "changes": {
+          "count": 1,
+          "fromRev": 5,
+          "toRev": 5
+        },
+        "command": "knowledge-propose",
+        "cursor": "v0:main:2",
+        "id": "main:2",
+        "journalSeq": 2,
+        "provenance": {
+          "access": [
+            "space"
+          ],
+          "agent": null,
+          "authority": null,
+          "confidence": null,
+          "confirmation": null,
+          "constraints": null,
+          "contentHash": "sha256:54802966f2a64405af69f172e67ba3ff490f3b08cc7f9bc5b72952d25b7bdf77",
+          "delegationChain": [],
+          "derivedFrom": null,
+          "generated": null,
+          "observedAt": "2026-12-08T00:26:47.908Z",
+          "origin": "user-stated",
+          "plugin": "knowledge",
+          "principal": "human:local",
+          "redactions": null,
+          "sensitivity": "internal",
+          "session": null,
+          "sources": [
+            {
+              "resource": "/handbook/hello"
+            }
+          ],
+          "space": "main",
+          "traceId": "a6defed8b789a1db1c904c699c048d1a",
+          "validFrom": null,
+          "validUntil": null,
+          "version": 3
+        },
+        "record": {
+          "id": "p-eab9d2c7fd80553c528b",
+          "kind": "proposal",
+          "version": 5
+        },
+        "seq": 2,
+        "space": "main",
+        "timestamp": "2026-12-08T00:26:47.908Z",
+        "traceId": "a6defed8b789a1db1c904c699c048d1a",
+        "version": 4
+      },
+      {
+        "actor": {
+          "id": "local",
+          "kind": "human"
+        },
+        "changes": {
+          "count": 3,
+          "fromRev": 6,
+          "toRev": 8
+        },
+        "command": "knowledge-approve",
+        "cursor": "v0:main:3",
+        "id": "main:3",
+        "journalSeq": 5,
+        "provenance": {
+          "access": [
+            "space"
+          ],
+          "agent": null,
+          "authority": null,
+          "confidence": null,
+          "confirmation": null,
+          "constraints": null,
+          "contentHash": "sha256:1436fd46e5fde5db71cb0f677ae16c1e45bcfd2c744582c29d03014e697c748c",
+          "delegationChain": [],
+          "derivedFrom": null,
+          "generated": null,
+          "observedAt": "2026-12-08T00:26:52.170Z",
+          "origin": "user-stated",
+          "plugin": "knowledge",
+          "principal": "human:local",
+          "redactions": null,
+          "sensitivity": "internal",
+          "session": null,
+          "sources": [
+            {
+              "resource": "/handbook/hello"
+            }
+          ],
+          "space": "main",
+          "traceId": "120ef513ae5eeae40fa6c5a74e88657d",
+          "validFrom": null,
+          "validUntil": null,
+          "version": 3
+        },
+        "record": {
+          "id": "p-eab9d2c7fd80553c528b",
+          "kind": "proposal",
+          "version": 8
+        },
+        "seq": 3,
+        "space": "main",
+        "timestamp": "2026-12-08T00:26:52.170Z",
+        "traceId": "120ef513ae5eeae40fa6c5a74e88657d",
+        "version": 4
+      },
+      {
+        "actor": {
+          "id": "local",
+          "kind": "human"
+        },
+        "changes": {
+          "count": 1,
+          "fromRev": 9,
+          "toRev": 9
+        },
+        "command": "knowledge-propose",
+        "cursor": "v0:main:4",
+        "id": "main:4",
+        "journalSeq": 6,
+        "provenance": {
+          "access": [
+            "space"
+          ],
+          "agent": null,
+          "authority": null,
+          "confidence": null,
+          "confirmation": null,
+          "constraints": null,
+          "contentHash": "sha256:5216b0186a25050e4223818824a1d85fe5f94a710ac3b7f8b30f1c509d499887",
+          "delegationChain": [],
+          "derivedFrom": null,
+          "generated": null,
+          "observedAt": "2026-12-08T00:26:54.611Z",
+          "origin": "user-stated",
+          "plugin": "knowledge",
+          "principal": "human:local",
+          "redactions": null,
+          "sensitivity": "internal",
+          "session": null,
+          "sources": [
+            {
+              "resource": "/handbook/pending"
+            }
+          ],
+          "space": "main",
+          "traceId": "e4de74813339744a36b390534370f7b4",
+          "validFrom": null,
+          "validUntil": null,
+          "version": 3
+        },
+        "record": {
+          "id": "p-3cad9655e0bac9253add",
+          "kind": "proposal",
+          "version": 9
+        },
+        "seq": 4,
+        "space": "main",
+        "timestamp": "2026-12-08T00:26:54.611Z",
+        "traceId": "e4de74813339744a36b390534370f7b4",
+        "version": 4
+      }
+    ],
+    "hasMore": false,
+    "head": "v0:main:4",
+    "space": "main"
+  },
+  "metadata": {
+    "actorKind": "human",
+    "dev.umbel/space": "main"
+  },
+  "success": true
+}

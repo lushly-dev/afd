@@ -1,0 +1,41 @@
+{
+	"pluginsLeftOut": [],
+	"space-list": {
+		"spaces": [
+			{
+				"default": true,
+				"events": 0,
+				"head": "v0:main:0",
+				"id": "main",
+				"title": "main"
+			}
+		]
+	},
+	"workspace-show": {
+		"access": {
+			"exact": ["library"],
+			"principals": "unverified"
+		},
+		"defaultSpace": "main",
+		"deployment": {
+			"instances": "single",
+			"state": null
+		},
+		"name": "workspace",
+		"plugins": [],
+		"profile": "team",
+		"spaces": [
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "main",
+				"title": "main"
+			}
+		],
+		"surfaces": {
+			"firstClassTools": ["workspace-show", "event-list"],
+			"toolStrategy": "hybrid"
+		},
+		"workspace": "<workspace>"
+	}
+}

@@ -1,0 +1,9 @@
+{
+  "commands": [
+    "memory-remember",
+    "memory-recall",
+    "memory-status"
+  ],
+  "id": "memory",
+  "manifestVersion": 3
+}

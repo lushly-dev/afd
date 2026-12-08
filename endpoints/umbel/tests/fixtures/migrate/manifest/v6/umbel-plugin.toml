@@ -1,0 +1,100 @@
+manifest_version = 6
+protocol = 1
+
+[[commands]]
+description = "Keep a note about the garden."
+effects = ["store-write"]
+name = "notes-capture"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["statement"]
+type = "object"
+
+[commands.input_schema.properties.bed]
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.input_schema.properties.statement]
+minLength = 1
+type = "string"
+
+[commands.journal]
+keep = ["space", "bed"]
+mode = "digest"
+
+[[commands]]
+description = "Find notes by their words."
+effects = ["inspect"]
+name = "notes-find"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["query"]
+type = "object"
+
+[commands.input_schema.properties.query]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space"]
+mode = "digest"
+
+[[grants]]
+name = "records"
+reason = "Reads the notes."
+
+[[grants]]
+name = "records_write"
+reason = "Writes the notes."
+
+[[pipelines]]
+description = "Find notes in one call."
+effects = ["inspect"]
+name = "notes-lookup"
+
+[pipelines.input_schema]
+additionalProperties = false
+required = ["query"]
+type = "object"
+
+[pipelines.input_schema.properties.query]
+minLength = 1
+type = "string"
+
+[pipelines.input_schema.properties.space]
+type = "string"
+
+[pipelines.journal]
+mode = "digest"
+
+[[pipelines.steps]]
+command = "notes-find"
+
+[pipelines.steps.input]
+query = "$input.query"
+
+[plugin]
+description = "Short notes about a garden, held as standing records the host indexes."
+domains = ["notes"]
+id = "notes"
+kind = "compiled"
+title = "Garden notes"
+version = "0.1.0"
+
+[[records]]
+keys = ["/bed", "/tags", "/source"]
+kind = "note"
+match = "/statement"
+standing = true
+text = ["/statement"]
+
+[[records]]
+keys = ["/aspect"]
+kind = "bed"

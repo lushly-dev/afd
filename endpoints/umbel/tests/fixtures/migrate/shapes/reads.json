@@ -1,0 +1,1265 @@
+{
+	"cursors": {
+		"0": {
+			"cursor": "v0:main:2",
+			"seq": 2
+		},
+		"1": {
+			"cursor": "v1.qB9s2A2jsMVRcobKzHupQxIqeaQPlN5fj-wvsOLLps-zLJWR7vSIfyb6LViVPSCF",
+			"seq": 2
+		}
+	},
+	"event-list": {
+		"acknowledged": "v0:main:2",
+		"consumer": "default",
+		"cursor": "v0:main:8",
+		"events": [
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:1",
+				"id": "main:1",
+				"journalSeq": 1,
+				"provenance": {
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"observedAt": "2026-11-02T10:15:01.000Z",
+					"origin": "unspecified",
+					"principal": "local",
+					"session": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 0
+				},
+				"record": null,
+				"seq": 1,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:01.000Z",
+				"version": 0
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:2",
+				"id": "main:2",
+				"journalSeq": 2,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"contentHash": null,
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:02.000Z",
+					"origin": "user-stated",
+					"plugin": null,
+					"principal": "human:local",
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 1
+				},
+				"record": null,
+				"seq": 2,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:02.000Z",
+				"version": 1
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:3",
+				"id": "main:3",
+				"journalSeq": 3,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:03.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 2
+				},
+				"record": null,
+				"seq": 3,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:03.000Z",
+				"version": 2
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:4",
+				"id": "main:4",
+				"journalSeq": 4,
+				"provenance": {
+					"access": ["principal:human:local"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:04.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 4,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:04.000Z",
+				"version": 3
+			},
+			{
+				"actor": {
+					"id": "bob",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:6",
+				"id": "main:6",
+				"journalSeq": 6,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:06.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:bob",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 6,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:06.000Z",
+				"version": 4
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:8",
+				"id": "main:8",
+				"journalSeq": 8,
+				"provenance": {
+					"access": ["principal:human:local"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": {
+						"assurance": {
+							"acr": "c1",
+							"authTime": "2026-12-02T09:03:41Z",
+							"evidence": {
+								"acrClaim": "acrs",
+								"amr": ["fido", "mfa"],
+								"rule": "entra-passkey"
+							},
+							"level": "declared",
+							"method": "person-page",
+							"namespace": "work"
+						},
+						"at": "2026-11-02T10:15:08.000Z",
+						"by": "human:local",
+						"priorAuthority": "agent"
+					},
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:08.000Z",
+					"origin": "user-stated",
+					"plugin": "memory",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 4
+				},
+				"record": null,
+				"seq": 8,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:08.000Z",
+				"version": 4
+			}
+		],
+		"hasMore": false,
+		"head": "v0:main:8",
+		"space": "main"
+	},
+	"event-list-acknowledged": {
+		"acknowledged": "v0:main:2",
+		"consumer": "default",
+		"cursor": "v0:main:8",
+		"events": [
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:3",
+				"id": "main:3",
+				"journalSeq": 3,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:03.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 2
+				},
+				"record": null,
+				"seq": 3,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:03.000Z",
+				"version": 2
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:4",
+				"id": "main:4",
+				"journalSeq": 4,
+				"provenance": {
+					"access": ["principal:human:local"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:04.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 4,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:04.000Z",
+				"version": 3
+			},
+			{
+				"actor": {
+					"id": "bob",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:6",
+				"id": "main:6",
+				"journalSeq": 6,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:06.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:bob",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 6,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:06.000Z",
+				"version": 4
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:8",
+				"id": "main:8",
+				"journalSeq": 8,
+				"provenance": {
+					"access": ["principal:human:local"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": {
+						"assurance": {
+							"acr": "c1",
+							"authTime": "2026-12-02T09:03:41Z",
+							"evidence": {
+								"acrClaim": "acrs",
+								"amr": ["fido", "mfa"],
+								"rule": "entra-passkey"
+							},
+							"level": "declared",
+							"method": "person-page",
+							"namespace": "work"
+						},
+						"at": "2026-11-02T10:15:08.000Z",
+						"by": "human:local",
+						"priorAuthority": "agent"
+					},
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:08.000Z",
+					"origin": "user-stated",
+					"plugin": "memory",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 4
+				},
+				"record": null,
+				"seq": 8,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:08.000Z",
+				"version": 4
+			}
+		],
+		"hasMore": false,
+		"head": "v0:main:8",
+		"space": "main"
+	},
+	"event-list-bob": {
+		"acknowledged": "v0:main:0",
+		"consumer": "default",
+		"cursor": "v0:main:8",
+		"events": [
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:1",
+				"id": "main:1",
+				"journalSeq": 1,
+				"provenance": {
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"observedAt": "2026-11-02T10:15:01.000Z",
+					"origin": "unspecified",
+					"principal": "local",
+					"session": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 0
+				},
+				"record": null,
+				"seq": 1,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:01.000Z",
+				"version": 0
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:2",
+				"id": "main:2",
+				"journalSeq": 2,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"contentHash": null,
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:02.000Z",
+					"origin": "user-stated",
+					"plugin": null,
+					"principal": "human:local",
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 1
+				},
+				"record": null,
+				"seq": 2,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:02.000Z",
+				"version": 1
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:3",
+				"id": "main:3",
+				"journalSeq": 3,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:03.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 2
+				},
+				"record": null,
+				"seq": 3,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:03.000Z",
+				"version": 2
+			},
+			{
+				"actor": {
+					"id": "bob",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:5",
+				"id": "main:5",
+				"journalSeq": 5,
+				"provenance": {
+					"access": ["principal:human:bob"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:05.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:bob",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 5,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:05.000Z",
+				"version": 3
+			},
+			{
+				"actor": {
+					"id": "bob",
+					"kind": "human"
+				},
+				"command": "note-remember",
+				"cursor": "v0:main:6",
+				"id": "main:6",
+				"journalSeq": 6,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:06.000Z",
+					"origin": "user-stated",
+					"plugin": "notes",
+					"principal": "human:bob",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": null,
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 6,
+				"space": "main",
+				"timestamp": "2026-11-02T10:15:06.000Z",
+				"version": 4
+			}
+		],
+		"hasMore": false,
+		"head": "v0:main:8",
+		"space": "main"
+	},
+	"memory": [
+		{
+			"access": ["principal:human:local"],
+			"class": "semantic",
+			"contentHash": "sha256:902bc89c997a696f6ad4d3d360e9a5a8411786f8849f4fe42af1d0d60273ed68",
+			"expiresAt": "2027-05-01T10:00:00.000Z",
+			"flags": [],
+			"id": "mem-000000000000000000000001",
+			"invalidation": null,
+			"observations": {
+				"count": 1,
+				"first": "2026-11-02T10:00:00.000Z",
+				"last": "2026-11-02T10:00:00.000Z",
+				"sessions": 0
+			},
+			"provenance": {
+				"access": ["principal:human:local"],
+				"agent": null,
+				"authority": "agent",
+				"confidence": null,
+				"confirmation": null,
+				"constraints": null,
+				"contentHash": null,
+				"derivedFrom": null,
+				"generated": null,
+				"observedAt": "2026-11-02T10:00:00.000Z",
+				"origin": "agent-inferred",
+				"plugin": "suite",
+				"principal": "human:local",
+				"redactions": null,
+				"sensitivity": "internal",
+				"session": null,
+				"sources": null,
+				"space": "main",
+				"traceId": "suite",
+				"validFrom": "2026-11-02T10:00:00.000Z",
+				"validUntil": null,
+				"version": 2
+			},
+			"recordVersion": 1,
+			"recordedAt": "2026-11-02T10:00:00.000Z",
+			"recordedUntil": null,
+			"scope": {
+				"agent": null,
+				"principal": "human:local",
+				"project": null,
+				"session": null,
+				"space": "main"
+			},
+			"sensitivity": "internal",
+			"subject": "note 1",
+			"supersededBy": null,
+			"supersedes": [],
+			"tags": [],
+			"text": "remembered words number 1",
+			"trust": "content",
+			"validFrom": "2026-11-02T10:00:00.000Z",
+			"validUntil": null,
+			"verification": "unverified",
+			"version": 1
+		},
+		{
+			"access": ["principal:human:local"],
+			"class": "semantic",
+			"contentHash": "sha256:aad0039c34281af80091eef760d345ce5b8a89590dbb33817f2a2d904e2b8fd1",
+			"expiresAt": "2027-05-01T10:00:00.000Z",
+			"flags": [],
+			"id": "mem-000000000000000000000002",
+			"invalidation": null,
+			"observations": {
+				"count": 1,
+				"first": "2026-11-02T10:00:00.000Z",
+				"last": "2026-11-02T10:00:00.000Z",
+				"sessions": 0
+			},
+			"provenance": {
+				"access": ["principal:human:local"],
+				"agent": null,
+				"authority": "agent",
+				"confidence": null,
+				"confirmation": null,
+				"constraints": null,
+				"contentHash": null,
+				"delegationChain": [],
+				"derivedFrom": null,
+				"generated": null,
+				"observedAt": "2026-11-02T10:00:00.000Z",
+				"origin": "agent-inferred",
+				"plugin": "suite",
+				"principal": "human:local",
+				"redactions": null,
+				"sensitivity": "internal",
+				"session": null,
+				"sources": null,
+				"space": "main",
+				"traceId": "suite",
+				"validFrom": "2026-11-02T10:00:00.000Z",
+				"validUntil": null,
+				"version": 3
+			},
+			"recordVersion": 1,
+			"recordedAt": "2026-11-02T10:00:00.000Z",
+			"recordedUntil": null,
+			"scope": {
+				"agent": null,
+				"principal": "human:local",
+				"project": null,
+				"session": null,
+				"space": "main"
+			},
+			"sensitivity": "internal",
+			"subject": "note 2",
+			"supersededBy": null,
+			"supersedes": [],
+			"tags": [],
+			"text": "remembered words number 2",
+			"trust": "content",
+			"validFrom": "2026-11-02T10:00:00.000Z",
+			"validUntil": null,
+			"verification": "unverified",
+			"version": 2
+		},
+		{
+			"access": ["principal:human:local"],
+			"class": "semantic",
+			"contentHash": "sha256:40e05f4f7fec23dae795e87ccb9f057aae75b81b03c0b4c1dcd421f69ed146f9",
+			"expiresAt": "2027-05-01T10:00:00.000Z",
+			"flags": [],
+			"id": "mem-000000000000000000000003",
+			"invalidation": null,
+			"observations": {
+				"count": 1,
+				"first": "2026-11-02T10:00:00.000Z",
+				"last": "2026-11-02T10:00:00.000Z",
+				"sessions": 0
+			},
+			"provenance": {
+				"access": ["principal:human:local"],
+				"agent": null,
+				"authority": "person",
+				"confidence": null,
+				"confirmation": {
+					"assurance": {
+						"acr": "c1",
+						"authTime": "2026-12-02T09:03:41Z",
+						"evidence": {
+							"acrClaim": "acrs",
+							"amr": ["fido", "mfa"],
+							"rule": "entra-passkey"
+						},
+						"level": "declared",
+						"method": "person-page",
+						"namespace": "work"
+					},
+					"at": "2026-11-02T10:00:00.002Z",
+					"by": "human:local",
+					"priorAuthority": "agent"
+				},
+				"constraints": null,
+				"contentHash": null,
+				"delegationChain": [],
+				"derivedFrom": null,
+				"generated": null,
+				"observedAt": "2026-11-02T10:00:00.002Z",
+				"origin": "agent-inferred",
+				"plugin": "suite",
+				"principal": "human:local",
+				"redactions": null,
+				"sensitivity": "internal",
+				"session": null,
+				"sources": null,
+				"space": "main",
+				"traceId": null,
+				"validFrom": "2026-11-02T10:00:00.000Z",
+				"validUntil": null,
+				"version": 4
+			},
+			"recordVersion": 2,
+			"recordedAt": "2026-11-02T10:00:00.002Z",
+			"recordedUntil": null,
+			"scope": {
+				"agent": null,
+				"principal": "human:local",
+				"project": null,
+				"session": null,
+				"space": "main"
+			},
+			"sensitivity": "internal",
+			"subject": "note 3",
+			"supersededBy": null,
+			"supersedes": [],
+			"tags": [],
+			"text": "remembered words number 3",
+			"trust": "content",
+			"validFrom": "2026-11-02T10:00:00.000Z",
+			"validUntil": null,
+			"verification": "unverified",
+			"version": 2
+		}
+	],
+	"proposals": [
+		{
+			"body": {
+				"area": "handbook",
+				"change": {
+					"baseHash": "sha256:9f2c1a7b0d3e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+					"content": "---\ntype: runbook\ntitle: Rolling back\n---\nRoll back with the previous release tag.\n",
+					"doc": "handbook/deploy/rollback",
+					"op": "update"
+				},
+				"changeHash": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+				"confidence": 0.7,
+				"createdAt": "2026-11-02T10:15:00.000Z",
+				"decision": null,
+				"diff": "--- a/deploy/rollback.md\n+++ b/deploy/rollback.md\n@@ -1,3 +1,4 @@\n type: runbook\n",
+				"evidence": [
+					{
+						"contentHash": "sha256:efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+						"excerpt": "Tags are cut from main.",
+						"kind": "document",
+						"ref": "handbook/deploy/releases"
+					},
+					{
+						"kind": "text",
+						"ref": "chat 2026-10-29"
+					}
+				],
+				"exception": null,
+				"flags": [],
+				"id": "p-00000000000000000001",
+				"idempotencyKey": "run-17/step-2",
+				"policy": {
+					"area": "handbook",
+					"rule": "person",
+					"version": "sha256:1212121212121212121212121212121212121212121212121212121212121212"
+				},
+				"proposer": {
+					"actor": {
+						"id": "ada",
+						"kind": "agent"
+					},
+					"principal": "human:ada",
+					"run": "run-17"
+				},
+				"provenance": {
+					"access": ["space"],
+					"agent": {
+						"id": "ada",
+						"kind": "agent"
+					},
+					"authority": "handbook",
+					"confidence": 0.7,
+					"contentHash": "sha256:9f2c1a7b0d3e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-11-02T10:15:00.000Z",
+					"origin": "agent-inferred",
+					"plugin": "knowledge",
+					"principal": "human:ada",
+					"sensitivity": "internal",
+					"session": "run-17",
+					"sources": [
+						{
+							"resource": "/handbook/deploy/rollback"
+						}
+					],
+					"space": "main",
+					"traceId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+					"validFrom": "2026-11-01T00:00:00.000Z",
+					"validUntil": null,
+					"version": 1
+				},
+				"rationale": "The release tag procedure changed in October.",
+				"result": null,
+				"space": "main",
+				"state": "pending",
+				"updatedAt": "2026-11-02T10:15:00.000Z",
+				"version": 1
+			},
+			"envelopeVersion": 1
+		},
+		{
+			"body": {
+				"area": "notes",
+				"change": {
+					"baseHash": null,
+					"content": "---\ntitle: \"Staging rollbacks use the canary flag\"\ntype: \"fact\"\ntags: [\"deploy\"]\ngenerated:\n  by: \"umbel:curator/curator\"\n  at: \"2026-11-08T09:00:00.000Z\"\n---\nRollbacks in staging go through the canary flag, not the deploy script.\n\n## Holds only\n\n- \"staging only\"\n",
+					"doc": "notes/learned/c-4a1b2c3d4e5f60718293",
+					"op": "create"
+				},
+				"changeHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"confidence": null,
+				"conflictSet": null,
+				"createdAt": "2026-11-08T09:00:00.000Z",
+				"decision": null,
+				"diff": "--- /dev/null\n+++ b/learned/c-4a1b2c3d4e5f60718293.md\n@@ -0,0 +1,13 @@\n+---\n",
+				"drafter": {
+					"candidate": "c-4a1b2c3d4e5f60718293",
+					"instance": "curator",
+					"mode": "scheduled",
+					"pipeline": "curator-run",
+					"plugin": "curator",
+					"run": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7"
+				},
+				"evidence": [
+					{
+						"access": ["space"],
+						"authority": "person",
+						"class": "semantic",
+						"confirmation": null,
+						"constraints": ["staging only"],
+						"contentHash": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+						"excerpt": "Rollbacks in staging go through the canary flag, not the deploy script.",
+						"kind": "memory",
+						"observations": {
+							"principals": 1,
+							"sessions": 2
+						},
+						"origin": "user-stated",
+						"principal": "human:ada",
+						"ref": "mem-3f9a1c0d7b2e4a6f8c1d5e90@2",
+						"sensitivity": "internal"
+					}
+				],
+				"exception": null,
+				"flags": [],
+				"id": "p-00000000000000000002",
+				"idempotencyKey": "curator/c-4a1b2c3d4e5f60718293/0",
+				"policy": {
+					"area": "notes",
+					"rule": "person",
+					"version": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+				},
+				"proposer": {
+					"actor": {
+						"id": "local",
+						"kind": "human"
+					},
+					"principal": "human:local"
+				},
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					"derivedFrom": [
+						{
+							"contentHash": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+							"id": "mem-3f9a1c0d7b2e4a6f8c1d5e90",
+							"kind": "memory"
+						}
+					],
+					"generated": null,
+					"observedAt": "2026-11-08T09:00:00.000Z",
+					"origin": "agent-inferred",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/notes/learned/c-4a1b2c3d4e5f60718293"
+						}
+					],
+					"space": "main",
+					"traceId": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 2
+				},
+				"rationale": "A semantic record of authority person, observed in 2 sessions by 1 principal, settled at 2026-11-08T09:00:00.000Z.",
+				"redacted": null,
+				"result": null,
+				"space": "main",
+				"state": "pending",
+				"updatedAt": "2026-11-08T09:00:00.000Z",
+				"version": 2,
+				"withdrawal": null
+			},
+			"envelopeVersion": 2
+		},
+		{
+			"body": {
+				"area": "notes",
+				"change": {
+					"baseHash": null,
+					"content": "---\ntitle: \"Staging rollbacks use the canary flag\"\ntype: \"fact\"\ntags: [\"deploy\"]\ngenerated:\n  by: \"umbel:curator/curator\"\n  at: \"2026-11-08T09:00:00.000Z\"\n---\nRollbacks in staging go through the canary flag, not the deploy script.\n\n## Holds only\n\n- \"staging only\"\n",
+					"doc": "notes/learned/c-4a1b2c3d4e5f60718293",
+					"op": "create"
+				},
+				"changeHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"confidence": null,
+				"conflictSet": null,
+				"createdAt": "2026-11-08T09:00:00.000Z",
+				"decision": null,
+				"diff": "--- /dev/null\n+++ b/learned/c-4a1b2c3d4e5f60718293.md\n@@ -0,0 +1,13 @@\n+---\n",
+				"drafter": {
+					"candidate": "c-4a1b2c3d4e5f60718293",
+					"instance": "curator",
+					"mode": "scheduled",
+					"pipeline": "curator-run",
+					"plugin": "curator",
+					"run": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7"
+				},
+				"evidence": [
+					{
+						"access": ["space"],
+						"authority": "person",
+						"class": "semantic",
+						"confirmation": null,
+						"constraints": ["staging only"],
+						"contentHash": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+						"excerpt": "Rollbacks in staging go through the canary flag, not the deploy script.",
+						"kind": "memory",
+						"observations": {
+							"principals": 1,
+							"sessions": 2
+						},
+						"origin": "user-stated",
+						"principal": "human:ada",
+						"ref": "mem-3f9a1c0d7b2e4a6f8c1d5e90@2",
+						"sensitivity": "internal"
+					}
+				],
+				"exception": null,
+				"flags": [],
+				"id": "p-00000000000000000003",
+				"idempotencyKey": "curator/c-4a1b2c3d4e5f60718293/0",
+				"policy": {
+					"area": "notes",
+					"rule": "person",
+					"version": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+				},
+				"proposer": {
+					"actor": {
+						"id": "local",
+						"kind": "human"
+					},
+					"principal": "human:local"
+				},
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					"delegationChain": [],
+					"derivedFrom": [
+						{
+							"contentHash": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+							"id": "mem-3f9a1c0d7b2e4a6f8c1d5e90",
+							"kind": "memory"
+						}
+					],
+					"generated": null,
+					"observedAt": "2026-11-08T09:00:00.000Z",
+					"origin": "agent-inferred",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/notes/learned/c-4a1b2c3d4e5f60718293"
+						}
+					],
+					"space": "main",
+					"traceId": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"rationale": "A semantic record of authority person, observed in 2 sessions by 1 principal, settled at 2026-11-08T09:00:00.000Z.",
+				"redacted": null,
+				"result": null,
+				"space": "main",
+				"state": "pending",
+				"updatedAt": "2026-11-08T09:00:00.000Z",
+				"version": 3,
+				"withdrawal": null
+			},
+			"envelopeVersion": 3
+		},
+		{
+			"body": {
+				"area": "notes",
+				"change": {
+					"baseHash": null,
+					"content": "---\ntitle: \"Staging rollbacks use the canary flag\"\ntype: \"fact\"\ntags: [\"deploy\"]\ngenerated:\n  by: \"umbel:curator/curator\"\n  at: \"2026-11-08T09:00:00.000Z\"\n---\nRollbacks in staging go through the canary flag, not the deploy script.\n\n## Holds only\n\n- \"staging only\"\n",
+					"doc": "notes/learned/c-4a1b2c3d4e5f60718293",
+					"op": "create"
+				},
+				"changeHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"confidence": null,
+				"conflictSet": null,
+				"createdAt": "2026-11-08T09:00:00.000Z",
+				"decision": {
+					"assurance": {
+						"acr": "c1",
+						"authTime": "2026-11-08T09:58:12Z",
+						"evidence": {
+							"acrClaim": "acrs",
+							"amr": ["fido", "mfa"],
+							"rule": "entra-passkey"
+						},
+						"level": "declared",
+						"method": "person-page",
+						"namespace": "corp"
+					},
+					"at": "2026-11-08T10:00:00.000Z",
+					"by": {
+						"id": "corp/U019488227",
+						"kind": "human"
+					},
+					"channel": "mcp-elicitation",
+					"principal": "human:corp/U019488227",
+					"proposerKind": "human",
+					"reason": "Matches the runbook.",
+					"reasonSource": "client",
+					"traceId": "7a8b9c0d1e2f30415263748596a7b8c9"
+				},
+				"diff": "--- /dev/null\n+++ b/learned/c-4a1b2c3d4e5f60718293.md\n@@ -0,0 +1,13 @@\n+---\n",
+				"drafter": {
+					"candidate": "c-4a1b2c3d4e5f60718293",
+					"instance": "curator",
+					"mode": "scheduled",
+					"pipeline": "curator-run",
+					"plugin": "curator",
+					"run": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7"
+				},
+				"evidence": [
+					{
+						"access": ["space"],
+						"authority": "person",
+						"class": "semantic",
+						"confirmation": null,
+						"constraints": ["staging only"],
+						"contentHash": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+						"excerpt": "Rollbacks in staging go through the canary flag, not the deploy script.",
+						"kind": "memory",
+						"observations": {
+							"principals": 1,
+							"sessions": 2
+						},
+						"origin": "user-stated",
+						"principal": "human:ada",
+						"ref": "mem-3f9a1c0d7b2e4a6f8c1d5e90@2",
+						"sensitivity": "internal"
+					}
+				],
+				"exception": null,
+				"flags": [],
+				"id": "p-00000000000000000004",
+				"idempotencyKey": "curator/c-4a1b2c3d4e5f60718293/0",
+				"policy": {
+					"area": "notes",
+					"rule": "person",
+					"version": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+				},
+				"proposer": {
+					"actor": {
+						"id": "local",
+						"kind": "human"
+					},
+					"principal": "human:local"
+				},
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					"delegationChain": [],
+					"derivedFrom": [
+						{
+							"contentHash": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+							"id": "mem-3f9a1c0d7b2e4a6f8c1d5e90",
+							"kind": "memory"
+						}
+					],
+					"generated": null,
+					"observedAt": "2026-11-08T09:00:00.000Z",
+					"origin": "agent-inferred",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/notes/learned/c-4a1b2c3d4e5f60718293"
+						}
+					],
+					"space": "main",
+					"traceId": "5e1f0a2b3c4d5e6f708192a3b4c5d6e7",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"rationale": "A semantic record of authority person, observed in 2 sessions by 1 principal, settled at 2026-11-08T09:00:00.000Z.",
+				"redacted": null,
+				"result": {
+					"contentHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+					"path": "learned/c-4a1b2c3d4e5f60718293.md",
+					"rev": 2210
+				},
+				"space": "main",
+				"state": "applied",
+				"updatedAt": "2026-11-08T10:00:00.000Z",
+				"version": 4,
+				"withdrawal": null
+			},
+			"envelopeVersion": 3
+		}
+	]
+}

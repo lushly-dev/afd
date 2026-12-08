@@ -1,0 +1,59 @@
+{
+  "data": {
+    "count": 2,
+    "nextAfter": null,
+    "proposals": [
+      {
+        "area": "handbook",
+        "changeHash": "sha256:de828190b114b0dff51bf51aab2ee3a2342287678f9c404f978da57edff4a8cf",
+        "createdAt": "2026-12-08T00:26:54.619Z",
+        "decidedBy": null,
+        "doc": "handbook/pending",
+        "exception": null,
+        "flags": [],
+        "id": "p-3cad9655e0bac9253add",
+        "op": "create",
+        "proposer": {
+          "kind": "human",
+          "principal": "human:local"
+        },
+        "space": "main",
+        "state": "pending",
+        "updatedAt": "2026-12-08T00:26:54.619Z"
+      },
+      {
+        "area": "handbook",
+        "changeHash": "sha256:8e2e182dca005da9303db7c30333ccab92791da505001901bdb1aa39306c2b7a",
+        "createdAt": "2026-12-08T00:26:47.923Z",
+        "decidedBy": "human:local",
+        "doc": "handbook/hello",
+        "exception": "self-approval",
+        "flags": [],
+        "id": "p-eab9d2c7fd80553c528b",
+        "op": "create",
+        "proposer": {
+          "kind": "human",
+          "principal": "human:local"
+        },
+        "space": "main",
+        "state": "applied",
+        "updatedAt": "2026-12-08T00:26:52.173Z"
+      }
+    ],
+    "space": "main"
+  },
+  "metadata": {
+    "actorKind": "human",
+    "dev.afd/outputBudget": {
+      "limitBytes": 16000,
+      "usedBytes": 871
+    },
+    "dev.umbel/plugin": {
+      "id": "knowledge",
+      "kind": "compiled"
+    },
+    "dev.umbel/replay": "recorded",
+    "dev.umbel/space": "main"
+  },
+  "success": true
+}

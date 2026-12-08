@@ -1,0 +1,27 @@
+config_version = 9
+default_space = "main"
+
+[backends.main]
+admin_user = "umbel_admin"
+database = "umbel"
+kind = "postgres"
+socket = "/run/postgresql"
+user = "umbel_runtime"
+
+[backends.main.epochs]
+recovery_days = 14
+rotate_hours = 12
+
+[keyring]
+kind = "files"
+
+[principal]
+on_behalf_of = "local"
+
+[spaces.alpha]
+backend = "main"
+
+[spaces.main]
+
+[store]
+max_freeze_minutes = 30

@@ -1,0 +1,44 @@
+{
+  "data": {
+    "contentHash": "sha256:1436fd46e5fde5db71cb0f677ae16c1e45bcfd2c744582c29d03014e697c748c",
+    "doc": "handbook/hello",
+    "headingPath": [],
+    "locator": "umbel:main/handbook/hello#L1-L5@1436fd46e5fd",
+    "nextFromLine": null,
+    "prevFromLine": null,
+    "space": "main",
+    "status": "stable",
+    "text": "---\ntitle: Hello\n---\n\nA first note.",
+    "title": "Hello",
+    "totalLines": 5,
+    "trust": "content",
+    "verification": "unverified",
+    "window": {
+      "end": 5,
+      "start": 1
+    }
+  },
+  "metadata": {
+    "actorKind": "human",
+    "dev.afd/outputBudget": {
+      "limitBytes": 32000,
+      "usedBytes": 532
+    },
+    "dev.umbel/plugin": {
+      "id": "knowledge",
+      "kind": "compiled"
+    },
+    "dev.umbel/replay": "recorded",
+    "dev.umbel/space": "main",
+    "dev.umbel/trust": "content"
+  },
+  "sources": [
+    {
+      "id": "main:handbook/hello",
+      "location": "L1-L5",
+      "title": "Hello",
+      "type": "document"
+    }
+  ],
+  "success": true
+}

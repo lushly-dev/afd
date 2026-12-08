@@ -1,0 +1,54 @@
+{
+	"pluginsLeftOut": ["notes"],
+	"space-list": {
+		"spaces": [
+			{
+				"default": true,
+				"events": 0,
+				"head": "v0:garden:0",
+				"id": "garden",
+				"title": "Garden"
+			},
+			{
+				"default": false,
+				"events": 0,
+				"head": "v0:orchard:0",
+				"id": "orchard",
+				"title": "Orchard"
+			}
+		]
+	},
+	"workspace-show": {
+		"access": {
+			"exact": ["library"],
+			"principals": "unverified"
+		},
+		"defaultSpace": "garden",
+		"deployment": {
+			"instances": "single",
+			"state": null
+		},
+		"name": "garden-notes",
+		"plugins": [],
+		"profile": "team",
+		"spaces": [
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "garden",
+				"title": "Garden"
+			},
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "orchard",
+				"title": "Orchard"
+			}
+		],
+		"surfaces": {
+			"firstClassTools": ["workspace-show", "event-list"],
+			"toolStrategy": "hybrid"
+		},
+		"workspace": "<workspace>"
+	}
+}

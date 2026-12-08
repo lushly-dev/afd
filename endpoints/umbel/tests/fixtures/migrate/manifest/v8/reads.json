@@ -1,0 +1,9 @@
+{
+  "commands": [
+    "orders-cancel",
+    "orders-refund",
+    "orders-archive"
+  ],
+  "id": "orders",
+  "manifestVersion": 8
+}

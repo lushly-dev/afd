@@ -25,6 +25,7 @@ mod init_plugins;
 mod knowledge_process;
 mod leak_probes;
 mod memory_process;
+mod migrate_preview;
 mod poisoning;
 mod setup_skill;
 mod version;
