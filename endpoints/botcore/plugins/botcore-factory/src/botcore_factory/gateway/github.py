@@ -84,6 +84,11 @@ class GitHub(Protocol):
     def issues(self, repo: str) -> list[dict[str, Any]]: ...
     def pull(self, repo: str, number: int) -> dict[str, Any] | None: ...
     def pulls(self, repo: str) -> list[dict[str, Any]]: ...
+    def branch_pulls(self, repo: str, branch: str) -> list[dict[str, Any]]:
+        """Every pull request whose head is ``branch`` of this repository, open, closed or
+        merged, however long ago; never a fork's branch of the same name."""
+        ...
+
     def repo_labels(self, repo: str) -> list[str]: ...
     def file(self, repo: str, path: str) -> str | None:
         """A file's text on the repository's default branch, or None when it has no such file
@@ -378,6 +383,9 @@ class FakeGitHub:
     def pulls(self, repo: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = copy.deepcopy(self._check(repo).get("pullRequests", []))
         return items
+
+    def branch_pulls(self, repo: str, branch: str) -> list[dict[str, Any]]:
+        return [p for p in self.pulls(repo) if p.get("branch") == branch]
 
     def repo_labels(self, repo: str) -> list[str]:
         return list(self._check(repo).get("labels", []))

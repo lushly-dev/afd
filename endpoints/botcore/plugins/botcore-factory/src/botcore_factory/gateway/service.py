@@ -1071,17 +1071,22 @@ class Gateway:
             and current == expected_head
             and owned_for_lease
         )
+        replaced_abandoned: str | None = None
         if (
             ref.startswith(HEADS_PREFIX)
             and current not in (None, head)
             and not leased_replace
             and not self._fast_forward(repo, upload, current, head)
         ):
-            raise refuse(
-                "NOT_FAST_FORWARD",
-                f"{ref} is at {current}, which {head} does not contain",
-                "Merge main into the branch, validate again and push the new head",
-            )
+            abandoned = self._abandoned_pull(repo, branch_name, current)
+            if abandoned is None:
+                raise refuse(
+                    "NOT_FAST_FORWARD",
+                    f"{ref} is at {current}, which {head} does not contain",
+                    f"Merge main and the branch's tip {current} (fetch {ref}) into it, "
+                    "validate again and push the new head; or push under a new branch name",
+                )
+            replaced_abandoned = current
         changed = current != head
         published = []
         if changed:
@@ -1110,8 +1115,39 @@ class Gateway:
                 "changed": changed,
                 "by": self.config.bot,
                 "checksPublished": published,
+                **({"replacedAbandoned": replaced_abandoned} if replaced_abandoned else {}),
             },
-            reasoning=f"{ref} {'is now' if changed else 'was already'} {head[:12]}",
+            reasoning=f"{ref} {'is now' if changed else 'was already'} {head[:12]}"
+            + (
+                f", replacing the closed pull request's head {replaced_abandoned[:12]}"
+                if replaced_abandoned
+                else ""
+            ),
+        )
+
+    def _abandoned_pull(self, repo: str, branch: str, current: str) -> dict[str, Any] | None:
+        """The closed or merged pull request whose head ``branch`` still holds at ``current``,
+        when no pull request on ``branch`` is open; None otherwise.
+
+        Such a branch is what a closed attempt left behind. The lane may replace it with a
+        validated head that does not contain it (lushly-dev/afd#4626): GitHub keeps the closed
+        pull request's head under ``refs/pull/<n>/head``, so nothing is lost. Only the lane and
+        the owner may, the push is still leased on ``current``, and a branch with an open pull
+        request, or one that moved past the closed head, is never replaced this way.
+        """
+        if self.route not in ("lane", "owner"):
+            return None
+        # Read by branch, not from the repository's recent pull requests: a leftover branch
+        # is often older than the most recent closed ones.
+        on_branch = self.github.branch_pulls(repo, branch)
+        if any(self.pull_state(p) == "open" for p in on_branch):
+            return None
+        # Only the factory's or the owner's own attempt: another person's closed pull request
+        # could not be reopened once its branch moved.
+        authors = (self.config.bot, self.config.owner)
+        return next(
+            (p for p in on_branch if p.get("head") == current and p.get("author") in authors),
+            None,
         )
 
     def _update_ref_with_pending(  # noqa: PLR0913 - ref update state from branch_push

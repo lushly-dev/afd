@@ -289,7 +289,12 @@ acted on, a failed connection or a rate limit, stays retryable)
 the caller's own route, returning an id that lasts an hour; an MCP result cannot carry the bytes),
 and pushes one ref from it through a bare mirror of the repository on the gateway host. It refuses `main`
 and protected refs, a head the bundle does not contain, and a non-fast-forward to a branch people
-see (`NOT_FAST_FORWARD`, whose suggestion is to merge `main` in and validate again). On the cell's
+see (`NOT_FAST_FORWARD`, whose suggestion is to merge `main` in and validate again). The one
+exception is a branch a closed attempt left behind: on the lane's and owner's routes, a branch whose
+tip is a closed or merged pull request's head, opened by the factory or the owner, with no pull
+request open on it, is replaced and the
+old head reported as `replacedAbandoned`, since GitHub keeps it under `refs/pull/<n>/head`
+(#4626). On the cell's
 and session's routes it pushes only to `refs/factory/queue/<branch>`, which is what the factory's `lane-enqueue`
 does today from the cell's worktree, so cells need no push credential from G1. The upload route and
 the bundle steps are in the `factory` docs topic and in `branch-push`'s description.

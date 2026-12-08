@@ -372,6 +372,24 @@ def test_a_fork_s_branch_matches_no_branch_and_reverts_only_the_bot_s(github):
     assert "revertOf" not in human
 
 
+def test_a_branch_s_pull_requests_are_read_by_branch_across_every_page(github):
+    """#4626: a branch's closed pull requests are found however old, never a fork's."""
+    app, mock, _ = github
+    mock.graphql += [
+        _page("pullRequests", [_pull(3687, state="CLOSED", headRefName="fleet/1747")], True),
+        _page(
+            "pullRequests",
+            [_pull(3700, headRefName="fleet/1747", isCrossRepository=True)],
+        ),
+    ]
+    (closed,) = app.branch_pulls(REPO, "fleet/1747")
+    assert (closed["number"], closed["state"], closed["branch"]) == (3687, "closed", "fleet/1747")
+    asked = [json.loads(r.content) for r in mock.requests if r.url.path == "/graphql"]
+    assert [a["variables"]["branch"] for a in asked] == ["fleet/1747", "fleet/1747"]
+    assert asked[1]["variables"]["cursor"] == "c1"
+    assert "headRefName: $branch" in asked[0]["query"]
+
+
 def test_a_refused_installation_token_is_the_operator_s_to_fix(github):
     app, mock, _ = github
 

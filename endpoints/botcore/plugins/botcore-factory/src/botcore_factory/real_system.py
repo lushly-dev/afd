@@ -9,13 +9,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -510,13 +511,16 @@ class OsProcesses:
             options["start_new_session"] = True
         return _spawn(args, cwd, log, options).pid
 
-    def terminate(self, pid: int, started_at: float | None) -> bool:
+    def terminate(self, pid: int, started_at: float | None, *, grace: float = 0.0) -> bool:
         if started_at is None:
             return False  # Unverifiable: never kill what might be another process.
         actual = self.start_time(pid)
         if actual is None or abs(actual - started_at) >= 2:
             return False
-        kill_tree(pid)
+        if grace > 0 and sys.platform != "win32":
+            _term_then_kill(pid, started_at, grace, self.start_time)
+        else:
+            kill_tree(pid)
         return True
 
     def record_verify_failures(
@@ -562,6 +566,12 @@ def kill_tree(pid: int) -> None:
         return
     # Job steps get their own session so each timeout can kill its step's group. Capture
     # their parentage before killing the wrapper; a group-only kill would orphan them.
+    for child in _descendants(pid):
+        _kill_one(child)
+
+
+def _descendants(pid: int) -> list[int]:
+    """``pid`` and every process under it, by parentage, ``pid`` first (POSIX)."""
     table = run_process(["ps", "-A", "-o", "pid=,ppid="])
     if table.returncode:
         raise WorldError(f"Cannot read the process tree for {pid}: {table.stderr}")
@@ -575,12 +585,64 @@ def kill_tree(pid: int) -> None:
         descendants.extend(
             child for child, ppid in parents.items() if ppid == parent and child not in descendants
         )
-    for child in descendants:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            if os.getpgid(child) == child:
-                os.killpg(child, 9)
-            else:
-                os.kill(child, 9)
+    return descendants
+
+
+def _kill_one(pid: int) -> None:
+    """SIGKILL ``pid``'s group when it leads one, else ``pid`` alone (POSIX)."""
+    if sys.platform == "win32":
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGKILL)
+
+
+def _term_then_kill(
+    pid: int, started: float, grace: float, start_time: Callable[[int], float | None]
+) -> None:
+    """Ask ``pid`` to end with SIGTERM, then kill whatever of its tree is left after ``grace``
+    seconds. A service manager reads a main process that ended on SIGTERM as a clean stop and
+    one that ended on SIGKILL as a failure (lushly-dev/afd#4627).
+
+    The tree is read before the signal and again at the deadline, and every process in either
+    read is killed only while it is still the process that was read (pid and start time): a
+    child reparented away during the grace is still found, and a pid reused meanwhile is never
+    killed. A process whose start time cannot be read is left alone."""
+    if sys.platform == "win32":
+        kill_tree(pid)
+        return
+    tree = {child: start_time(child) for child in _descendants(pid)}
+    tree[pid] = started  # Verified by the caller.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while True:
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)  # Reaps it when this process started it.
+        if not _same_process(pid, started, start_time):
+            break
+        if time.monotonic() >= deadline:
+            # It ignored SIGTERM or did not end in time: add what it started since.
+            with contextlib.suppress(WorldError):
+                for child in _descendants(pid):
+                    tree.setdefault(child, start_time(child))
+            break
+        time.sleep(0.1)
+    for child, child_started in tree.items():
+        if _same_process(child, child_started, start_time):
+            _kill_one(child)
+
+
+def _same_process(
+    pid: int, started: float | None, start_time: Callable[[int], float | None]
+) -> bool:
+    """Whether ``pid`` is still the process that started at ``started``."""
+    if started is None or not _exists(pid):
+        return False
+    now = start_time(pid)
+    return now is not None and abs(now - started) < 2
 
 
 def kill_session(leader: int) -> None:
