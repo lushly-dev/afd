@@ -29,6 +29,33 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### A failed queue final another PR broke no longer ejects the lane's entry, 2026-12-08
+
+Issue [#4362](https://github.com/lushly-dev/afd/issues/4362), the shared follow-up to
+lushly-dev/lushly#3537. A session's pull request queued ahead of the lane's is in the commit GitHub
+builds for the lane's entry, so a final it broke ejected the lane's entry as `ci-failed`, which
+counts toward `cells.maxEjections`. The adapter now takes `attribution`, an argument list the lane
+runs from its review slot at the base when the queue removes its entry with a failed check, with
+lushly's flags (`--report`, `--logs`, `--entries`) and verdict (`{action, culprit, matched,
+evidence}`); the report is the lane's own (`lane_attribution.py`), since lushly's CLI reads lushly's
+final report. The lane hands it the failed runs on the queue's commit with their failed jobs and
+steps, those jobs' logs (32 MB together, the cut ones named in `truncatedLogs`; a log it cannot
+read asks no one), and the own change of its PR and of the PRs ahead of it in that group (a cut diff
+marked `truncated`), as the lane read the queue once per group while its entry waited
+(`mergeQueue.ahead`, `aheadFor`, with the entry's own position from the same read), never a read
+made after the removal. A culprit among those, still queued at the head it was judged at, is taken
+out through the gateway's `pr-dequeue`, now on the lane route and bound to that head (`dequeued`
+honoured; `pr-merge` with `cancel` on an older gateway), while this machine is the lane host, and
+is told why in a comment whose evidence is one capped line each in a code block. The lane's entry
+goes back to `merging` and is queued again once its required check reads green: once per entry, by
+the owner's decision of 2026-12-08 (relayed through Focus); a second such final ejects it as
+`merge-failed`, which does not count. One dequeue is made until an entry lands. The lane's own PR
+named, no one named, a PR it was not given, or a verdict of another shape ejects as before. A
+`Co-authored-by:` line in the queue's commit no longer skips the hook: in a repository that accepts
+such lines it is not why the final failed, so the hook judges and the line stays in the detail. Each
+run of the hook is a `queue-attribution` record (`SCHEMA` 8), not an event, so it wakes no one. AFD
+sets no hook yet: its finals write no report, and its own extractor is #4661.
+
 #### lane-prioritize puts one branch first without dropping anyone, 2026-12-05
 
 Pull request [#4330](https://github.com/lushly-dev/afd/pull/4330).

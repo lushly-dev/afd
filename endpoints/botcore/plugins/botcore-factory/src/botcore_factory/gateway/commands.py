@@ -67,7 +67,8 @@ READS = ("gateway-status", "issue-get", "comment-list", "claim-list", "pr-status
 CLAIMS = ("issue-claim", "issue-release")
 #: What each route serves. The foreman has no push, merge or validation, only pr-dequeue to take
 #: a pull request out of the merge queue (#4047); a cell pushes only its queue ref, records its
-#: review and files its follow-up issues (#4043).
+#: review and files its follow-up issues (#4043). The lane also has pr-dequeue, to take out the
+#: pull request a repository's attribution hook names, bound to the head it judged (#4362).
 ROUTES: dict[str, tuple[str, ...]] = {
     "cell": (
         *READS,
@@ -116,6 +117,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "pr-open",
         "verification-record",
         "pr-merge",
+        "pr-dequeue",
         "pr-revert",
         "workflow-rerun",
         "gateway-wait",

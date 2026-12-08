@@ -85,7 +85,9 @@ merge queue, on the commit the queue built for it: `detail` names that commit, a
 that rebases, or one a squashing queue adds for every commit author who is not the pull
 request's), `merge-failed` (GitHub
 refused the merge, or the pull request left the merge queue unmerged for another reason, which
-`detail` gives when GitHub does), `review-unverified`, `body-invalid` (the base's
+`detail` gives when GitHub does, or the adapter's `attribution` hook traced a failed final to
+another queued pull request a second time: the first time the lane takes that one out of the
+queue, comments why and queues its own entry again), `review-unverified`, `body-invalid` (the base's
 `body_check` refused the body the lane was about to post, or it held a closing keyword the
 gateway's `pr-open` would refuse; nothing was pushed: correct the body file and enqueue
 again), `node-missing` (the branch's own

@@ -24,7 +24,9 @@ from botcore_factory.world import (
     GatewayError,
     Issue,
     MergeProgress,
+    PrChange,
     PullRequest,
+    QueueEntry,
     WorldError,
 )
 
@@ -591,6 +593,119 @@ class GhGitHub(GitHubRerunMixin):
         path = f"repos/{self.repository()}/commits/{commit}"
         data = parse_json(self.run(["gh", "api", path]), "gh api commit")
         return str((data.get("commit") or {}).get("message") or "")
+
+    def queue_entries(self, base: str) -> list[QueueEntry]:
+        """Read-only GraphQL: the base's merge queue, whoever queued each entry."""
+        owner, name = self.repository().split("/", 1)
+        query = (
+            "query($owner: String!, $name: String!, $branch: String!) { repository(owner: "
+            "$owner, name: $name) { mergeQueue(branch: $branch) { entries(first: 100) { "
+            "pageInfo { hasNextPage } nodes { position enqueuedAt pullRequest { number "
+            "headRefOid } } } } } }"
+        )
+        data = parse_json(
+            self.run(
+                [
+                    "gh",
+                    "api",
+                    "graphql",
+                    "-f",
+                    f"query={query}",
+                    "-f",
+                    f"owner={owner}",
+                    "-f",
+                    f"name={name}",
+                    "-f",
+                    f"branch={base}",
+                ]
+            ),
+            "gh api graphql mergeQueue",
+        )
+        queue = (((data.get("data") or {}).get("repository") or {}).get("mergeQueue")) or {}
+        found = queue.get("entries") or {}
+        if (found.get("pageInfo") or {}).get("hasNextPage"):
+            raise WorldError(f"The merge queue on {base} holds more than 100 entries")
+        nodes = found.get("nodes") or []
+        entries = []
+        for node in nodes:
+            pull = node.get("pullRequest") or {}
+            if not isinstance(pull.get("number"), int):
+                continue
+            entries.append(
+                QueueEntry(
+                    pr=pull["number"],
+                    position=node.get("position"),
+                    enqueued_at=str(node.get("enqueuedAt") or ""),
+                    head=str(pull.get("headRefOid") or ""),
+                )
+            )
+        return sorted(entries, key=lambda e: (e.position is None, e.position or 0))
+
+    def pr_change(self, pr: int) -> PrChange:
+        repository = self.repository()
+        files = (
+            parse_json(
+                self.run(["gh", "pr", "view", str(pr), "-R", repository, "--json", "files"]),
+                "gh pr view files",
+            ).get("files")
+            or []
+        )
+        diff = self.run(["gh", "pr", "diff", str(pr), "-R", repository])
+        return PrChange(tuple(str(f.get("path") or "") for f in files if f.get("path")), diff)
+
+    def failed_runs(self, commit: str) -> list[dict[str, Any]]:
+        repository = self.repository()
+        runs = self._pages(f"repos/{repository}/actions/runs?head_sha={commit}", "workflow_runs")
+        failed = []
+        for run in runs:
+            if run.get("conclusion") not in ("failure", "timed_out"):
+                continue
+            jobs = self._pages(f"repos/{repository}/actions/runs/{run['id']}/jobs", "jobs")
+            failed.append(
+                {
+                    "id": run.get("id"),
+                    "name": run.get("name", ""),
+                    "url": run.get("html_url", ""),
+                    "conclusion": run.get("conclusion"),
+                    "jobs": [
+                        {
+                            "id": job.get("id"),
+                            "name": job.get("name", ""),
+                            "conclusion": job.get("conclusion"),
+                            "steps": [
+                                step.get("name", "")
+                                for step in job.get("steps") or []
+                                if step.get("conclusion") in ("failure", "timed_out")
+                            ],
+                        }
+                        for job in jobs
+                        if job.get("conclusion") in ("failure", "timed_out")
+                    ],
+                }
+            )
+        return failed
+
+    def job_log(self, job: int) -> str:
+        return self.run(["gh", "api", f"repos/{self.repository()}/actions/jobs/{int(job)}/logs"])
+
+    def dequeue_pr(self, pr: int, head: str) -> bool:
+        """Gateway ``pr-dequeue``, bound to ``head``: it refuses HEAD_MOVED for any other head
+        and can never merge or queue. Its ``dequeued`` says whether GitHub took the pull
+        request out of the queue; a STILL_QUEUED refusal after a dequeue (GitHub queued it
+        again) still counts as one, so the lane does not take out a second PR. A gateway older
+        than the lane route's ``pr-dequeue`` (COMMAND_NOT_FOUND) gets ``pr-merge`` with
+        ``cancel``, which the lane calls only after reading the PR queued at ``head``."""
+        arguments = {"repo": self.repository(), "number": int(pr), "head": head}
+        try:
+            data = self._gateway.call("pr-dequeue", arguments)
+        except GatewayError as exc:
+            if exc.code == "COMMAND_NOT_FOUND":
+                data = self._gateway.call("pr-merge", {**arguments, "cancel": True})
+                return bool(data.get("dequeued"))
+            if exc.code == "STILL_QUEUED" and exc.details.get("dequeued") is True:
+                return True
+            raise
+        return bool(data.get("dequeued"))
 
     def lane_heartbeat(
         self,

@@ -238,6 +238,24 @@ class CasOutcome:
 
 
 @dataclass(frozen=True)
+class QueueEntry:
+    """A pull request in GitHub's merge queue on the base, whoever queued it."""
+
+    pr: int
+    position: int | None = None
+    enqueued_at: str = ""
+    head: str = ""
+
+
+@dataclass(frozen=True)
+class PrChange:
+    """A pull request's own change: the files it touches and its diff."""
+
+    files: tuple[str, ...] = ()
+    diff: str = ""
+
+
+@dataclass(frozen=True)
 class MergeProgress:
     """Where a pull request stands, read after the lane asked GitHub to merge it.
 
@@ -462,6 +480,30 @@ class GitHub(Protocol):
 
     def commit_message(self, commit: str) -> str:
         """The full message of ``commit`` (the commit a merge queue built)."""
+        ...
+
+    def queue_entries(self, base: str) -> list[QueueEntry]:
+        """Every pull request in ``base``'s merge queue now, in queue order. Raises WorldError
+        when the queue cannot be read."""
+        ...
+
+    def pr_change(self, pr: int) -> PrChange:
+        """The files ``pr`` changes and its diff against its base."""
+        ...
+
+    def failed_runs(self, commit: str) -> list[dict[str, Any]]:
+        """The workflow runs on ``commit`` that failed: ``{id, name, url, conclusion, jobs}``,
+        each job ``{id, name, conclusion, steps}`` with the names of its failed steps."""
+        ...
+
+    def job_log(self, job: int) -> str:
+        """A workflow job's log as text."""
+        ...
+
+    def dequeue_pr(self, pr: int, head: str) -> bool:
+        """Take ``pr`` out of the merge queue at ``head`` (gateway ``pr-dequeue``): it stays
+        open and is never merged by this. False when GitHub found it out of the queue already
+        (merged, or removed). Raises WorldError when GitHub refuses."""
         ...
 
     def lane_heartbeat(

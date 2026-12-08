@@ -12,7 +12,9 @@ read the factory gateway's ``review-get`` for the head instead), ``body_check``
 ``body_check.py``) and ``gate_paths``. When the base moves under a
 validated branch, the lane reads ``units``, ``shared_paths`` and ``gate_paths`` to decide whether
 it may advance the branch without validating it again (``revalidate_paths`` past
-``lane.maxBaseReruns``), and ``main_checks`` to watch main after such a merge. The other keys
+``lane.maxBaseReruns``), and ``main_checks`` to watch main after such a merge. When the merge
+queue removes the lane's entry with a failed check, the lane runs ``attribution``
+(``lane_attribution.py``). The other keys
 are parsed and validated now so the lane's later commands find them checked.
 """
 
@@ -236,6 +238,22 @@ class FactoryConfig(BaseModel):
         """Whether the lane checks a head's review at all: from the gateway, or by a command."""
         return self.review_source == "gateway" or bool(self.review_evidence)
 
+    attribution: Argv | None = Field(
+        default=None,
+        description=(
+            "Names the queued pull request whose change broke a merge-queue final: run from the"
+            " lane's review slot at the base with --report <report.json> --logs <dir> --entries"
+            " <entries.json> appended (the lane's own report: lane_attribution.py), it prints"
+            " {action: dequeue|none, culprit, matched, evidence}. Unset, a failed final ejects"
+            " the lane's entry as before"
+        ),
+    )
+    attribution_timeout_minutes: int = Field(
+        default=10,
+        ge=1,
+        le=60,
+        description="How long the attribution hook may run; the lane waits on it meanwhile",
+    )
     body_check: Argv | None = Field(
         default=None,
         description=(
@@ -448,6 +466,7 @@ class FactoryConfig(BaseModel):
         "coverage",
         "install",
         "review_evidence",
+        "attribution",
         "body_check",
         "test_changes",
         "receipt",

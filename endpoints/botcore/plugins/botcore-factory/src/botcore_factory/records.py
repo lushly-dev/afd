@@ -104,6 +104,11 @@ kind                    required fields                                     writ
 ``run-started``         host                                                lane-start, lane-run
 ``run-stopped``         reason (stopped | forced | died)                    the lane, lane-stop
 ``wake``                consumer, events (a lane-wait that returned some)   lane-wait
+``queue-attribution``   branch, attempt, pr, group, outcome (named | none):  the lane loop
+                        the adapter's ``attribution`` hook on a failed
+                        merge-queue final (``lane_attribution.py``);
+                        optional culprit, evidence, matched, dequeued,
+                        detail (why no one was named)
 ======================  ==================================================  =====================
 
 Optional on any record: ``holdReason`` (``queue-full``; time held for the owner is told apart
@@ -115,7 +120,7 @@ from __future__ import annotations
 
 from typing import Any
 
-SCHEMA = 7
+SCHEMA = 8
 REQUIRED: dict[str, tuple[str, ...]] = {
     "cell-registered": ("branch", "issues", "plan", "route", "profile"),
     "enqueued": (
@@ -157,6 +162,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "run-started": ("host",),
     "run-stopped": ("reason",),
     "wake": ("consumer", "events"),
+    "queue-attribution": ("branch", "attempt", "pr", "group", "outcome"),
 }
 #: Why the lane ejects a branch (the proposal's list).
 EJECT_CAUSES = (
