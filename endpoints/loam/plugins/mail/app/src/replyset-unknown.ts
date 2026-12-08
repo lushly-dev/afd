@@ -55,20 +55,30 @@ function named(fields: Field[]): string {
 	return `${all.charAt(0).toUpperCase()}${all.slice(1)}`;
 }
 
-/** One outcome's key: the set it was submitted to and the field (finding 315). */
-const keyOf = (replyset: number, field: Field) => `${replyset}:${field}`;
+/** One outcome's key: the set it was submitted to, the copy it was typed on and the field (315; #4453, finding 64). */
+const keyOf = (replyset: number, createdAt: number | null, field: Field) =>
+	`${replyset}:${createdAt}:${field}`;
 
 /** The lost Saves' outcomes, one per set and field, checked against `current`, a set's draft of a field or null. */
 export class UnknownSaves {
 	readonly #outcomes = new Map<string, Outcome>();
 	#order = 0;
+	/** The copy of the set the editor shows (`slot`): an outcome of a Save typed on another is not said (#4453, 40). */
+	#shown: number | undefined;
 	/**
 	 * The editor's notice: each still-said outcome, newest first, after the fields it speaks for ("Reply 2: Loam didn't
 	 * get a usable answer from Mail at 10:00. Whether this was saved is not known…"), dated by each Save's answer.
 	 */
 	readonly notice: Explained;
 
-	constructor(readonly current: (replyset: number, field: Field) => FieldDraft | null) {
+	constructor(
+		readonly current: (
+			replyset: number,
+			field: Field,
+			createdAt: number | null,
+			value?: string
+		) => FieldDraft | null
+	) {
 		const groups = () => this.groups();
 		this.notice = {
 			get code() {
@@ -89,7 +99,7 @@ export class UnknownSaves {
 
 	/** Whether its set's draft of its field is still what its lost Save submitted, on the same base and copy. */
 	#live(outcome: Outcome): boolean {
-		const now = this.current(outcome.replyset, outcome.field);
+		const now = this.current(outcome.replyset, outcome.field, outcome.createdAt, outcome.value);
 		return (
 			now !== null &&
 			now.value === outcome.value &&
@@ -101,9 +111,11 @@ export class UnknownSaves {
 	/**
 	 * What the editor's notice slot holds, `notice` in it, with the editor open on the outcomes' set (`here`) or not: while
 	 * a field is still as submitted, this notice fills the slot when empty or holding one older than its newest outcome,
-	 * and goes once none is or another set is shown (findings 304, 311 and 316).
+	 * and goes once none is or another set is shown (findings 304, 311 and 316). `copy` is the copy of the set shown: only
+	 * the outcomes of Saves typed on it are said (#4453, finding 40).
 	 */
-	slot(notice: Explained | null, here: boolean): Explained | null {
+	slot(notice: Explained | null, here: boolean, copy?: number): Explained | null {
+		this.#shown = copy;
 		const live = here && this.any;
 		if (notice === this.notice) return live ? notice : null;
 		const older =
@@ -111,15 +123,27 @@ export class UnknownSaves {
 		return live && older ? this.notice : notice;
 	}
 
+	/** Whether `outcome` is said: live, and of a Save typed on the copy shown, when both are known (#4453, 40). */
+	#said(outcome: Outcome): boolean {
+		const { createdAt } = outcome;
+		const here = createdAt === null || this.#shown === undefined || createdAt === this.#shown;
+		return here && this.#live(outcome);
+	}
+
 	/** Whether any outcome is still said. */
 	get any(): boolean {
-		return [...this.#outcomes.values()].some((outcome) => this.#live(outcome));
+		return [...this.#outcomes.values()].some((outcome) => this.#said(outcome));
+	}
+
+	/** Each outcome whose field's draft is still as its lost Save submitted, of whichever copy (the guard's, #4338). */
+	live(): Array<Pick<Outcome, 'field' | 'value' | 'createdAt'>> {
+		return [...this.#outcomes.values()].filter((outcome) => this.#live(outcome));
 	}
 
 	/** The outcomes still said, by the Save whose answer each was, newest first. */
 	groups(): Array<{ fields: Field[]; said: Explained }> {
 		const live = [...this.#outcomes.values()]
-			.filter((outcome) => this.#live(outcome))
+			.filter((outcome) => this.#said(outcome))
 			.sort((a, b) => b.order - a.order);
 		const groups: Array<{ fields: Field[]; said: Explained }> = [];
 		for (const outcome of live) {
@@ -139,7 +163,7 @@ export class UnknownSaves {
 		const replyset = input.replyset as number;
 		const base = input.revision as number;
 		for (const [field, value] of submitted(input))
-			this.#outcomes.set(keyOf(replyset, field), {
+			this.#outcomes.set(keyOf(replyset, createdAt, field), {
 				replyset,
 				field,
 				value,
@@ -150,10 +174,14 @@ export class UnknownSaves {
 			});
 	}
 
-	/** A Save of `input` had an outcome of its own, saved or a conflict: its fields' earlier outcomes go (305, 315). */
-	known(input: Record<string, unknown>): void {
+	/**
+	 * A Save of `input`, typed on the copy at `createdAt`, had an outcome of its own, saved or a conflict: its fields'
+	 * earlier outcomes on that copy go, and those of another copy stay (305, 315; #4453, finding 64).
+	 */
+	known(input: Record<string, unknown>, createdAt: number | null): void {
 		const replyset = input.replyset as number;
-		for (const [field] of submitted(input)) this.#outcomes.delete(keyOf(replyset, field));
+		for (const [field] of submitted(input))
+			this.#outcomes.delete(keyOf(replyset, createdAt, field));
 	}
 
 	/**
@@ -163,7 +191,18 @@ export class UnknownSaves {
 	carry(move: () => void): void {
 		const live = [...this.#outcomes.values()].filter((outcome) => this.#live(outcome));
 		move();
-		for (const outcome of live) outcome.base = this.current(outcome.replyset, outcome.field)?.base;
+		for (const outcome of live)
+			outcome.base = this.current(
+				outcome.replyset,
+				outcome.field,
+				outcome.createdAt,
+				outcome.value
+			)?.base;
+	}
+
+	/** The drafts of `fields` typed on the copy at `createdAt` of `replyset` moved to another copy: their outcomes go. */
+	forget(replyset: number, createdAt: number | null, fields: Field[]): void {
+		for (const field of fields) this.#outcomes.delete(keyOf(replyset, createdAt, field));
 	}
 
 	clear(): void {

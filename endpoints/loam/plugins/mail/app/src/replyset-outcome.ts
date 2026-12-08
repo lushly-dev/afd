@@ -85,20 +85,20 @@ export function earlierUnknown(result: Pick<CommandResult<unknown>, 'error'>): b
 
 /**
  * The refusals given for a part send only before any reply is handed over, so the send did not run (the contract, 4).
- * The engine's are returned before `replysets_send.rs` arms its in-flight guard (line 333) and marks a reply `sending`
- * (`store/replysets_send.rs:227`), the store's coming from `begin_replyset_part_send` (`store/replysets_send.rs:135` to
- * 188), mapped to codes in `replysets.rs:323` to 352. Loam's own refusals come before the call runs at all. Every other
- * failure, `STORE_FAILED` (`replysets_send.rs:380`, after deliveries), the provider's (`replysets_send.rs:525` to 537,
+ * The engine's are returned before `replysets_send.rs` arms its in-flight guard (line 364) and marks a reply `sending`
+ * (`store/replysets_send.rs:240`), the store's coming from `begin_replyset_part_send` (`store/replysets_send.rs:139` to
+ * 205), mapped to codes in `replysets.rs:392` to 425. Loam's own refusals come before the call runs at all. Every other
+ * failure, `STORE_FAILED` (`replysets_send.rs:412`, after deliveries), the provider's (`replysets_send.rs:558` to 568,
  * after deliveries) and any code not named here, says nothing of what went.
  */
 const ZERO_DELIVERY: ReadonlySet<string> = new Set([
-	'PERSON_REQUIRED', // replysets_send.rs:283, before the send begins
-	'INVALID_INPUT', // replysets_send.rs:296; store Sent and NothingToSend (store/replysets_send.rs:149, :82), NotUnsent (:75)
-	'REPLYSET_NOT_FOUND', // store/replysets_send.rs:143
-	'WORK_RUNNING', // store/replysets_send.rs:146 (already sending)
-	'PREVIEW_CHANGED', // store/replysets_send.rs:156 and :185 (revision moved)
+	'PERSON_REQUIRED', // replysets_send.rs:309, before the send begins
+	'INVALID_INPUT', // replysets_send.rs:323; store Sent and NothingToSend (store/replysets_send.rs:161, :82), NotUnsent (:75)
+	'REPLYSET_NOT_FOUND', // store/replysets_send.rs:148
+	'WORK_RUNNING', // store/replysets_send.rs:158 (already sending)
+	'PREVIEW_CHANGED', // store/replysets_send.rs:168 and :198 (revision moved), :153 (another set under the id, #4453)
 	'REPLYSET_INCOMPLETE', // store/replysets_send.rs:79
-	'ACCOUNT_NOT_FOUND', // store/replysets_send.rs:177
+	'ACCOUNT_NOT_FOUND', // store/replysets_send.rs:189
 	'CALL_NOT_GRANTED', // Loam's gate, before the call runs
 	'MOUNT_PREVIEW_CHANGED', // Loam's gate: the preview changed before the call ran
 	'MOUNT_APPROVAL_UNAVAILABLE', // Loam's gate: the preview could not be shown, so nothing was asked
@@ -111,7 +111,7 @@ const ZERO_DELIVERY: ReadonlySet<string> = new Set([
 /** Whether a failed part send's `result` is a refusal given before anything of it ran (the contract, 4). */
 export function provesNoneSent(result: Pick<CommandResult<unknown>, 'success' | 'error'>): boolean {
 	if (result.success) return false;
-	// Refused for an earlier attempt of unknown outcome, before anything is sent (store/replysets_send.rs:72 and :151).
+	// Refused for an earlier attempt of unknown outcome, before anything is sent (store/replysets_send.rs:72 and :163).
 	return earlierUnknown(result) || ZERO_DELIVERY.has(result.error?.code ?? '');
 }
 
@@ -466,4 +466,27 @@ export function explainSet(
 			? `Loam couldn't do that${message ? `: ${message}` : ''}`
 			: `The answer was ${code}${message ? `: ${message}` : ''}`;
 	return { ...said, text };
+}
+
+/** Why a send was refused when another set has the id, as after a restore of Mail's data (#4453, finding 36). */
+export const REPLACED_WHY =
+	"another set now has this one's place, as after Mail's data was restored";
+
+/** Why a preview was refused when another set has the id, said of the preview (#4453, finding 56). */
+export const REPLACED_PREVIEW = `A${REPLACED_WHY.slice(1)}: check it, then choose what to send again`;
+
+/**
+ * A send's refusal in the person's words: for an earlier attempt of unknown outcome, it and its reply as `set` has it
+ * (79); for another set under the id (`replaced`), that set (#4453, finding 36).
+ */
+export function sendRefusal(
+	result: CommandResult<unknown>,
+	attempt: number | null,
+	set: Parameters<typeof attemptReply>[0] = { replies: [] },
+	replaced = false
+): Explained {
+	if (replaced) return { ...explainSet(result, 'send'), text: REPLACED_WHY };
+	if (!earlierUnknown(result)) return explainSet(result, 'send');
+	const text = earlierWords(attempt, attemptReply(set, attempt));
+	return { code: result.error?.code ?? '', text, offer: 'outbound' };
 }

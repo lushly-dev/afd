@@ -412,6 +412,13 @@ pub enum ReplySetRefusal {
         /// Current revision.
         revision: i64,
     },
+    /// The set under this id was made at another time than the caller read:
+    /// a different set took the id, as after Mail's database file was
+    /// replaced from outside (#4453).
+    Replaced {
+        /// When the set now under this id was made (ms).
+        created_at: i64,
+    },
     /// The set is currently being sent.
     Sending,
     /// The set has already been sent.
@@ -448,6 +455,13 @@ pub enum ReplySetSendRefusal {
     Changed {
         /// Current revision.
         revision: i64,
+    },
+    /// The set under this id was made at another time than the one
+    /// previewed: a different set took the id, as after Mail's database file
+    /// was replaced from outside (`PREVIEW_CHANGED`, #4453).
+    Replaced {
+        /// When the set now under this id was made (ms).
+        created_at: i64,
     },
     /// One or more replies have no text yet (`REPLYSET_INCOMPLETE`).
     Incomplete {
@@ -1142,14 +1156,20 @@ impl Store {
     }
 
     /// Updates a reply set at `expected_revision` (shared text, answers, and/or
-    /// editing a reply's text). Checks `check_preview` before committing.
+    /// editing a reply's text). With `expected_created_at`, the set must also
+    /// be the one made then, checked in the same transaction as the revision
+    /// (`Replaced`): a set that took the id after Mail's database file was
+    /// replaced can be at the very revision the caller read (#4453). Checks
+    /// `check_preview` before committing.
     ///
     /// # Errors
     /// When the database refuses.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_replyset(
         &mut self,
         id: i64,
         expected_revision: i64,
+        expected_created_at: Option<i64>,
         change: &ReplySetChange,
         editor: &Proposer,
         now: i64,
@@ -1159,6 +1179,13 @@ impl Store {
         let Some(current) = load_replyset_on(&transaction, id)? else {
             return Ok(Err(ReplySetRefusal::NotFound));
         };
+        // Another set under the id is refused as that first, whatever its state:
+        // the caller read none of it.
+        if expected_created_at.is_some_and(|made| made != current.set.created_at) {
+            return Ok(Err(ReplySetRefusal::Replaced {
+                created_at: current.set.created_at,
+            }));
+        }
         match current.set.state {
             ReplySetState::Sending => return Ok(Err(ReplySetRefusal::Sending)),
             ReplySetState::Sent => return Ok(Err(ReplySetRefusal::Sent)),
@@ -1264,8 +1291,9 @@ impl Store {
 
         let updated = transaction.execute(
             "UPDATE replyset SET revision = revision + 1, updated_at = ?3
-             WHERE id = ?1 AND revision = ?2 AND state IN ('open', 'partial')",
-            params![id, expected_revision, now],
+             WHERE id = ?1 AND revision = ?2 AND state IN ('open', 'partial')
+               AND (?4 IS NULL OR created_at = ?4)",
+            params![id, expected_revision, now, expected_created_at],
         )?;
         if updated != 1 {
             return Ok(Err(ReplySetRefusal::Changed {

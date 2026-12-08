@@ -17,7 +17,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated, undatedClaims } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -288,6 +288,7 @@ describe('V9: Cancel with an unsaved edit (F7k re-check 30)', () => {
 		expect(named('mail-replyset-update')[0]?.input).toEqual({
 			replyset: 1,
 			revision: 4,
+			createdAt: MADE,
 			sharedText: '',
 		});
 		expect(view.replies[1]?.text).toBe('Changed.');

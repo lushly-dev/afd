@@ -30,6 +30,8 @@ export interface ReplySetFields {
 	replysetUnsentNote: string;
 	/** Whether the writing kept apart was typed on an earlier copy of the set, to use or discard (finding 268). */
 	replysetEarlier: boolean;
+	/** Whether that writing can be used on a set read now: never with none read (#4453, finding 31). */
+	replysetCanUseEarlier: boolean;
 	/** Whether a successful read showed the list empty (finding 271). */
 	replysetEmpty: boolean;
 	replysetChosenLine: string;
@@ -61,6 +63,7 @@ export const REPLYSET_FIELDS: ReadonlyArray<keyof ReplySetFields> = [
 	'replysetUnsent',
 	'replysetUnsentNote',
 	'replysetEarlier',
+	'replysetCanUseEarlier',
 	'replysetEmpty',
 	'replysetChosenLine',
 	'replysetMost',
@@ -91,6 +94,7 @@ export function resetReplysets(host: ReplySetFields): void {
 	host.replysetUnsent = [];
 	host.replysetUnsentNote = '';
 	host.replysetEarlier = false;
+	host.replysetCanUseEarlier = false;
 	host.replysetEmpty = false;
 	host.replysetChosenLine = '';
 	host.replysetMost = 0;
@@ -132,6 +136,7 @@ export function syncReplysets(host: ReplySetFields, view: ReplySetsView, shape: 
 	host.replysetUnsent = view.unsent;
 	host.replysetUnsentNote = view.unsentNote;
 	host.replysetEarlier = view.earlier;
+	host.replysetCanUseEarlier = view.canUseEarlier;
 	host.replysetEmpty = view.empty;
 	host.replysetMost = view.most;
 	host.replysetChosenLine = view.chosenLine;

@@ -17,6 +17,12 @@ export interface CommandSaid {
 	reason: Explained | null;
 	/** A Cancel's: the revision and copy it was asked on, so a read showing another lets it go (finding 312). */
 	of?: AskedOn;
+	/**
+	 * A send's: the copy of the set it is said of, the one Mail's refusal names when another set holds the id, else the
+	 * one asked on; a Cancel's or a Save's is that of `of`. Shown another copy, V9 lets it go; shown this one, it stays,
+	 * said once (`#toCopy`; #4453, finding 23).
+	 */
+	copy?: number;
 }
 
 /** The revision and copy of a set a command was asked on. */

@@ -17,8 +17,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::{
-    PART_SEND, SEND, invalid, named_replies, part_preview_too_large, preview_changed, preview_fits,
-    replies_parameter, replyset_json, replyset_not_found, send_provider_failure, send_refusal,
+    PART_SEND, SEND, created_at_parameter, fence_refusal, invalid, named_replies,
+    part_preview_too_large, preview_fits, replies_parameter, replyset_json, replyset_not_found,
+    send_provider_failure, send_refusal,
 };
 use crate::commands::{released_exposure, store_failure};
 use crate::engine::Engine;
@@ -82,6 +83,10 @@ fn check_before_hold(engine: &Engine, input: &Value, part: bool) -> Option<Comma
         }
         Err(error) => return Some(*error),
     };
+    let expected_created_at = match integer(input, "createdAt") {
+        Ok(made) => made,
+        Err(error) => return Some(*error),
+    };
     let (detail, account) = match engine.with_store(|store| {
         let Some(detail) = store.replyset(id)? else {
             return Ok(None);
@@ -98,14 +103,31 @@ fn check_before_hold(engine: &Engine, input: &Value, part: bool) -> Option<Comma
         id,
         &detail,
         account.as_ref(),
-        Some(expected_revision),
+        Fence {
+            revision: Some(expected_revision),
+            created_at: expected_created_at,
+            read: false,
+        },
         named.as_deref(),
     )
 }
 
+/// What a send or its preview names of the set it was previewed on: its
+/// `revision` and, when given, its `createdAt` (#4453). Either is checked only
+/// when given.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Fence {
+    pub(super) revision: Option<i64>,
+    pub(super) created_at: Option<i64>,
+    /// Whether a preview asks, which sends nothing: its refusal for another
+    /// set under the id says so (#4453).
+    pub(super) read: bool,
+}
+
 /// Why `mail-replyset-send` would refuse this set before any hold, or `None`
-/// when it would send: its state, `revision` (when `expected` is given), a
-/// reply of unknown outcome, a named reply that is not an unsent reply of the
+/// when it would send: another set under the id (when `expected` names a
+/// `createdAt`), its state, `revision` (when `expected` names one), a reply
+/// of unknown outcome, a named reply that is not an unsent reply of the
 /// set (with `named`), a reply to send with no text, nothing left to send, a
 /// removed account, or a preview too large to show. Shared with
 /// `mail-replyset-preview`, so Loam never asks for a send the engine refuses.
@@ -113,9 +135,15 @@ pub(super) fn unsendable(
     id: i64,
     detail: &ReplySetDetail,
     account: Option<&AccountRow>,
-    expected: Option<i64>,
+    expected: Fence,
     named: Option<&[i64]>,
 ) -> Option<CommandError> {
+    // Another set under the id is said as that first, whatever its state, as
+    // the send's transaction refuses it.
+    if let Some(replaced) = fence_refusal(id, &detail.set, None, expected.created_at, expected.read)
+    {
+        return Some(replaced);
+    }
     match detail.set.state {
         ReplySetState::Sending => return Some(send_refusal(id, ReplySetSendRefusal::Sending)),
         // A part send of a set sent whole is checked against its revision
@@ -132,10 +160,8 @@ pub(super) fn unsendable(
         }
         ReplySetState::Open | ReplySetState::Partial | ReplySetState::Sent => {}
     }
-    if let Some(expected) = expected
-        && detail.set.revision != expected
-    {
-        return Some(preview_changed(detail.set.revision));
+    if let Some(changed) = fence_refusal(id, &detail.set, expected.revision, None, expected.read) {
+        return Some(changed);
     }
     if let Some(why) = detail.send_refusal(named) {
         return Some(send_refusal(id, why));
@@ -250,9 +276,9 @@ impl Drop for InFlightReplySet {
     }
 }
 
-/// A send's set, the revision it was previewed at, and the replies a part
-/// send names (`None` for the whole set).
-type SendTarget = (i64, i64, Option<Vec<i64>>);
+/// A send's set, the revision it was previewed at, the `createdAt` it names
+/// (#4453), and the replies a part send names (`None` for the whole set).
+type SendTarget = (i64, i64, Option<i64>, Option<Vec<i64>>);
 
 struct SendReplySet {
     engine: Arc<Engine>,
@@ -304,14 +330,15 @@ impl SendReplySet {
                     "Pass the revision mail-replyset-preview or mail-replyset-show gave, so only what was previewed is sent.",
                 )
             })?;
+            let created_at = integer(&input, "createdAt")?;
             let named = if self.part {
                 Some(named_replies(&input)?)
             } else {
                 None
             };
-            Ok((id, revision, named))
+            Ok((id, revision, created_at, named))
         })();
-        let (set_id, expected_revision, named) = match parsed {
+        let (set_id, expected_revision, expected_created_at, named) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => return failure(*error),
         };
@@ -327,7 +354,12 @@ impl SendReplySet {
         };
 
         let begun = self.engine.with_store(|store| {
-            store.begin_replyset_part_send(set_id, expected_revision, named.as_deref())
+            store.begin_replyset_part_send(
+                set_id,
+                expected_revision,
+                expected_created_at,
+                named.as_deref(),
+            )
         });
         let (detail, account) = match begun {
             Ok(Ok(begun)) => begun,
@@ -725,6 +757,7 @@ pub fn send(engine: Arc<Engine>) -> CommandDefinition {
                 "The revision previewed with mail-replyset-preview or mail-replyset-show",
                 true,
             ),
+            created_at_parameter(),
         ],
         SendReplySet {
             engine,
@@ -761,6 +794,7 @@ pub fn part_send(engine: Arc<Engine>) -> CommandDefinition {
                 "The revision previewed with mail-replyset-part-preview",
                 true,
             ),
+            created_at_parameter(),
             replies_parameter(
                 "The unsent replies of the set to send, by id, as mail-replyset-part-preview showed them (1 to 50, each once)",
             ),

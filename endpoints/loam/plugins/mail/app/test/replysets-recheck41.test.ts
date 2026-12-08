@@ -12,7 +12,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { type ReplySetFields, resetReplysets, syncReplysets } from '../src/replysets-element.js';
 import { Updates } from '../src/updates.js';
 import { LOST, undated } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const DAY = 24 * 60 * 60_000;
@@ -122,7 +122,7 @@ describe('V9: drafts on a set made anew under its id (F7k re-check 41)', () => {
 		expect(view.shared).toBe('Friday instead.');
 		expect(await view.saveSet()).toBe(true);
 		expect(named('mail-replyset-update').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 5, sharedText: 'Friday instead.' },
+			{ replyset: 1, revision: 5, createdAt: MADE + DAY, sharedText: 'Friday instead.' },
 		]);
 	});
 });

@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView, replySetRowOf, writerWords } from '../src/replysets.js';
 import { pathOf, routeOf } from '../src/routes.js';
 import { undated, undatedAll } from './replyset-dates.js';
-import { replysetData, written } from './replyset-fixtures.js';
+import { MADE, replysetData, written } from './replyset-fixtures.js';
 import { failed, ok, scripted } from './scripted.js';
 
 const listed = (id: number, extra: Record<string, unknown> = {}) => ({
@@ -215,6 +215,7 @@ describe('V9: answers and edits, by the revision read', () => {
 			{
 				replyset: 1,
 				revision: 4,
+				createdAt: MADE,
 				sharedText: 'Hi',
 				answers: [{ question: 9, answer: 'Thursday' }],
 			},
@@ -240,6 +241,7 @@ describe('V9: answers and edits, by the revision read', () => {
 		expect(named('mail-replyset-update')[0]?.input).toEqual({
 			replyset: 1,
 			revision: 4,
+			createdAt: MADE,
 			reply: 1,
 			text: 'Thursday works.',
 		});

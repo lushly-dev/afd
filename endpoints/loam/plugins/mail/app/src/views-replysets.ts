@@ -34,7 +34,8 @@ const questionTemplate = html<QuestionRow, MailReply>`
 			class="replyset-answer"
 			label="${(q) => `Your answer to question ${q.question}`}"
 			rows="3"
-			?readonly="${(_, c) => c.parent.replysetBusy || c.parent.replysetState === 'sent'}"
+			?readonly="${(_, c) =>
+				c.parent.replysetBusy || c.parent.replysetState === 'sent' || c.parent.replysetEarlier}"
 			:value="${(q) => q.answer}"
 			@input="${(q, c) => c.parent.typeReplysetAnswer(q.question, typedValue(c.event))}"
 		></violet-text-area>
@@ -251,7 +252,7 @@ const unsentTemplate = html<MailReply>`${when(
 					<p class="message-body" dir="auto">${(u) => u.text}</p>`
 			)}
 			${when(
-				(x) => x.replysetEarlier,
+				(x) => x.replysetCanUseEarlier,
 				html<MailReply>`<violet-button
 					class="use-earlier"
 					appearance="secondary"
@@ -293,7 +294,7 @@ const replySetTemplate = html<MailReply>`
 				label="Your shared answer"
 				supporting-text="What every reply should say; a reply that says otherwise is marked as differing"
 				rows="4"
-				?readonly="${(x) => x.replysetBusy || x.replysetState === 'sent'}"
+				?readonly="${(x) => x.replysetBusy || x.replysetState === 'sent' || x.replysetEarlier}"
 				:value="${(x) => x.replysetShared}"
 				@input="${(x, c) => x.typeReplysetShared(typedValue(c.event))}"
 			></violet-text-area>

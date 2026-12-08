@@ -522,7 +522,11 @@ went by dated reads, the contract at the top of `replyset-sending.ts` (the owner
 2. **The newest accepted read wins**, by revision, then by when it began, the set's own read and the
    list's alike. A read of a set made anew under the same id (another `createdAt`, as after a restore
    of Mail's database) replaces what was kept of the old one. Revisions are compared only within one
-   copy: across copies, the read begun later wins.
+   copy: across copies, the read begun later wins, by the latest start of any read of each copy, so a
+   higher revision of a copy begun earlier does not hand an older copy's read the win. A read that
+   loses is never shown, even with no read of the set kept. A list row takes its account, story and
+   date from the same read as its counts (#4453). A refusal naming another copy (`details.createdAt`)
+   counts as a read of that copy begun when its command began.
 3. **Refreshing is best effort.** V9 reads what is on screen, the set or the list, again on each of its
    own commands, Mail's send events, Loam's answer events, a gap in the events' stream, focus and a
    change in Mail's status, and, after its own Send or Cancel, again at about 2, 10 and 30 seconds.
@@ -575,7 +579,10 @@ went by dated reads, the contract at the top of `replyset-sending.ts` (the owner
 5. **A waiting question** is said only as "A send is waiting for your answer in Loam. It goes only if
    this set hasn't changed". V9 does not look it up: it keeps each question it raised until Loam's
    answer event names it, the events' head among them, a read shows its set past the revision it was
-   asked at, or the `expiresAt` Loam gave with it passes, seen on the status tick or Check again.
+   asked at or another copy of it (another `createdAt`), or Mail refuses a Save, Cancel, preview or
+   send as made on another copy than the one asked on, since the held send names the `createdAt` it previewed and
+   Mail refuses it on any other (#4453), or the `expiresAt` Loam gave with it passes, seen on the
+   status tick or Check again.
 6. **Cancel this send** (`mail-replyset-update` with the shared text as saved, which raises the
    revision with no edit) is offered while V9 holds such a question, the newest read shows the set at
    its revision, and no reply in that read is `sending` or `unknown`. The engine stays the guard. A lost
@@ -635,10 +642,60 @@ comes only from a Save's own successful answer, and goes once that field changes
 Save meets is kept against its draft (`replyset-drafts.ts`) until the person is shown it, whatever they
 opened meanwhile. The writing kept apart is the group "Your writing kept here". Drafts are bound to
 the copy of the set they were typed on (its `createdAt`): on a set made anew under the same id they
-are kept apart, applied to nothing and with Save off, until the person uses them on the set as it is
-now or discards them. A failed reply says
-"Select this reply to try again" in its row: only a send that names it tries it again. After a reload
-V9 cannot know of a question Loam still asks in the inbox: it would need the question's notification
+are kept apart, applied to nothing and with Save off and the shared answer and questions read-only,
+until the person uses them on the set as it is now or discards them. Used, writing for a question or
+reply that copy lacks stays apart, labelled, to copy or discard; Discard removes only the earlier
+writing shown, and a draft on a reply the copy shows sent moves apart only once the person uses it.
+Every Save, Cancel, preview and send names the `createdAt` of the copy it was made on, which Mail
+checks with the revision, in the same transaction for a change or a send (#4453): a send held in Loam
+for one copy is refused on any other, so its question goes once Mail refuses a Save or Cancel as
+made on another copy or a read shows another, with no second Cancel. A Save refused for another copy
+is no change to Save over: read again, its writing waits as typed on an earlier copy; not read again,
+Mail's refusal is said until a read settles it.
+
+**The copy rule** (#4453). Every piece of V9's state of a set belongs to one copy of it, its
+`createdAt`: the notes ("Saved", "Send cancelled", progress words), the notices, a command's own result
+and the read that settles it, the questions V9 holds, the replies chosen, the preview and its refusal,
+the earlier attempt a refusal named, a lost Save's outcome, a conflict and each draft. Which copy is
+current changes only by Mail's word, ordered by when each read or command began: a read of the set
+(opening it, a refresh, Check again, the read again after each command), a read of the list, and a
+refusal naming another copy, which counts as a read of that copy begun when its command began. Across
+copies the one begun later wins, so a read begun before a refusal named another copy, landing after it,
+shows and settles nothing. Each command's own result, the earlier attempt a refusal named and the
+preview's ceiling record the copy they are of as they are said (`CopySaid`); other notices record none.
+Every showing of the set, at any copy, lets go each of those three recorded of another set or copy, with
+the notice that was one of them, and opening another set lets all three go. When the copy shown changes,
+at any revision, or the set is reopened on another copy, whether or not that read succeeds, one place
+(`#toCopy`) also lets go, by comparison alone, what was chosen and previewed, every note but the running
+action's progress words, and every notice but a failed read's and those three. Those recorded of the
+copy now shown stay, said once: a refusal for another copy names the copy it is of, so the person is
+told once why the Send or preview they pressed did nothing, never shown "Nothing sent yet" alone.
+
+A preview's or a Send's answer follows one rule. Of the copy it was asked on, it is said only while
+the editor still shows that copy, a preview only at the revision it was asked at, as an answer for an
+older revision is moot, a Send's own result at any (the contract, 4). Naming another copy, it is said
+while V9 is open on the set and Mail's newest word is that copy, whatever copy is shown when it lands,
+one read in between included, and the set is read again. Such a refusal says that another set has the
+id, never that the set changed, and "This changed since you looked" is said only of the copy asked on.
+A send refused for another copy names none of that copy's replies, so none of them settles it.
+
+What arrives late for another copy is refused where it lands: a question Loam raised on a copy other
+than the one Mail last showed is never held, nor one asked at a revision the newest read of its copy,
+the set's or the list's, has passed, and Cancel is offered only for a question asked on the copy read.
+An earlier attempt a send's or preview's refusal names is judged at once against the newest read of its
+copy, so one that read already shows settled is not said unsettled. A Send's own result is still said at
+any revision of the copy it is of: the one asked on, or the one Mail's refusal names. Drafts, their conflicts and lost Saves stay with the copy they
+were typed on, kept apart as from an earlier copy with neither notice said over that writing, until the
+person uses it on a set read, the only place it is offered, or discards it. A lost Save's notice is said
+only on the copy it was typed on, and a Save on another copy never lets it go. Writing kept apart for a
+reply Mail showed sent is kept by copy, reply and text, labelled as from an earlier copy on any other, and a
+Save lets go only the writing kept from its own copy. Writing used on a copy that has no place for it is
+said to have none only on that copy. Reopening a set keeps no copy the list has replaced since, and with
+no set read, writing is judged against the copy Mail's newest read showed, so a list that shows another
+copy sent never says the earlier writing was sent.
+
+A failed reply says "Select this reply to try again" in its row: only a send that names it tries it
+again. After a reload V9 cannot know of a question Loam still asks in the inbox: it would need the question's notification
 id, and a native surface has no store to keep it (N5), nor a command that lists an app's
 confirmations. So it offers no Cancel for that question and says no Save warning for it; Mail's engine
 still refuses the question once the set moves. That is left to Loam (F7k re-check 16, finding 109;
@@ -776,7 +833,7 @@ E8 and E9 only narrow what a change or a selection touches and change no exposur
 | N2 | **Phase 5's 7.2 list gains `mail-sender-screen-batch`** (Q1 (c)), and its "Not listed" line says the person's decisions on senders stay at the terminal one at a time | A text amendment; the kernel releases any held command with a declared preview, so no code changes. **Built by F7f** ([#4058](https://github.com/lushly-dev/afd/issues/4058)) | F7f |
 | N3 | A way for a native app to give the person a file | No (no such member in `AppContextV1`) | Not in this plan; attachments stay at the terminal (3.1) |
 | N5 | **A store for a native surface:** `AppContextV1.store`, or app-callable store commands, journaled as any app write is | No: `AppPort.store` is "never given to an app's surface" (`kernel/src/types.ts`), and the app store reaches only a command handler (`AppCallContextV1`) | M46. Not blocking: the stories' cursor uses `localStorage` until N5 lands. F7k's finding 109 needs it too: V9 would keep each inbox question's notification id under its set and revision, so after a reload it could still hold the question and offer Cancel and the Save warning |
-| N6 | **A preview's input that leaves out a key the held call omits:** `previewInput` drops a listed key the call does not carry, rather than reading no preview, for keys the entry marks optional (for example `preview = { command = "mail-replyset-preview", input = ["replyset", "revision", "replies"], optional = ["replies"] }`) | **Built by Loam N6** ([#4218](https://github.com/lushly-dev/afd/issues/4218)), in its own pull request before F7j: a named entry's `preview` takes `optional`, keys of its `input` a held call may leave out; `previewInput` (`kernel/src/apps/mounted-release.ts`) then leaves each out of the preview's input, and still reads nothing when a key `optional` does not name is absent. Every reader, the projection's and the desktop's installed manifest's included, refuses an `optional` key not in `input`, one listed twice, or a list of every key of `input`, naming it (`DEPLOYMENT_PREVIEW_INVALID`), and the kernel names no preview for such a declaration. Mail does not use it: F7j made E2's part send its own apps-only pair of commands, so `mail-replyset-send`'s preview keeps its input. `loam-plugin.v1.json`, `deployment.v4.json`, `deployment.v5.json` and `projection.v2.json` to `projection.v5.json` admit it in place, and the desktop's reader and consent read it | Planned for E2's `replies` in the preview's input; mail no longer needs it (F7j) |
+| N6 | **A preview's input that leaves out a key the held call omits:** `previewInput` drops a listed key the call does not carry, rather than reading no preview, for keys the entry marks optional (for example `preview = { command = "mail-replyset-preview", input = ["replyset", "revision", "replies"], optional = ["replies"] }`) | **Built by Loam N6** ([#4218](https://github.com/lushly-dev/afd/issues/4218)), in its own pull request before F7j: a named entry's `preview` takes `optional`, keys of its `input` a held call may leave out; `previewInput` (`kernel/src/apps/mounted-release.ts`) then leaves each out of the preview's input, and still reads nothing when a key `optional` does not name is absent. Every reader, the projection's and the desktop's installed manifest's included, refuses an `optional` key not in `input`, one listed twice, or a list of every key of `input`, naming it (`DEPLOYMENT_PREVIEW_INVALID`), and the kernel names no preview for such a declaration. F7j made E2's part send its own apps-only pair of commands instead; #4453 then marks `createdAt` optional on both reply-set sends' previews, so a call naming it, as V9's does, reads the preview of that copy alone, and one without it, as the copilot's, is asked as before. `loam-plugin.v1.json`, `deployment.v4.json`, `deployment.v5.json` and `projection.v2.json` to `projection.v5.json` admit it in place, and the desktop's reader and consent read it | Planned for E2's `replies` in the preview's input, which F7j no longer needed; used by #4453 for `createdAt` |
 | N4 | Nothing else. L3 (long-running commands) and L4 (batch review), both open in Loam's status, are not needed: the app reads an operation's progress with `mail-operation-show`, and every held call is one confirmation. The reserved `mount-notified` event is not needed: M45 reads `mail-status` instead | | |
 
 **Loam follow-ups, open, that the app meets:** an inactive app's confirmation is answered in the

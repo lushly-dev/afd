@@ -122,13 +122,17 @@ impl Store {
         set_id: i64,
         expected_revision: i64,
     ) -> Result<Result<(ReplySetDetail, AccountRow), ReplySetSendRefusal>, StoreError> {
-        self.begin_replyset_part_send(set_id, expected_revision, None)
+        self.begin_replyset_part_send(set_id, expected_revision, None, None)
     }
 
     /// [`Store::begin_replyset_send`] for the replies `named` alone when
     /// given (the app's amendment, E2): each must be an unsent reply of the
     /// set and have text, checked in the same transaction that marks the set
     /// `'sending'`. Without `named`, the same as a send of the whole set.
+    /// With `expected_created_at`, the set must also be the one made then,
+    /// checked in the same transaction as the revision (`Replaced`): a set
+    /// that took the id after Mail's database file was replaced can be at
+    /// the very revision previewed (#4453).
     ///
     /// # Errors
     /// When the database refuses.
@@ -136,12 +140,20 @@ impl Store {
         &mut self,
         set_id: i64,
         expected_revision: i64,
+        expected_created_at: Option<i64>,
         named: Option<&[i64]>,
     ) -> Result<Result<(ReplySetDetail, AccountRow), ReplySetSendRefusal>, StoreError> {
         let transaction = self.connection.transaction()?;
         let Some(mut detail) = load_replyset_on(&transaction, set_id)? else {
             return Ok(Err(ReplySetSendRefusal::NotFound));
         };
+        // Another set under the id is refused as that first, whatever its
+        // state: nothing of it was previewed.
+        if expected_created_at.is_some_and(|made| made != detail.set.created_at) {
+            return Ok(Err(ReplySetSendRefusal::Replaced {
+                created_at: detail.set.created_at,
+            }));
+        }
         match detail.set.state {
             ReplySetState::Sending => return Ok(Err(ReplySetSendRefusal::Sending)),
             // A part send names replies, so a set sent whole is refused as
@@ -178,8 +190,9 @@ impl Store {
         };
         let changed = transaction.execute(
             "UPDATE replyset SET state = 'sending'
-             WHERE id = ?1 AND revision = ?2 AND state IN ('open', 'partial')",
-            params![set_id, expected_revision],
+             WHERE id = ?1 AND revision = ?2 AND state IN ('open', 'partial')
+               AND (?3 IS NULL OR created_at = ?3)",
+            params![set_id, expected_revision, expected_created_at],
         )?;
         if changed != 1 {
             return Ok(Err(ReplySetSendRefusal::Changed {

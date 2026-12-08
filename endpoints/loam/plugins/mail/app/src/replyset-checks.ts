@@ -151,6 +151,8 @@ export function setIn(result: CommandResult<unknown>, replyset: number): ReplySe
 export interface UpdateAsked {
 	replyset: number;
 	revision: number;
+	/** The copy of the set it was asked on (#4453): a success carrying another is unusable. */
+	createdAt?: unknown;
 	sharedText?: unknown;
 	answers?: unknown;
 	reply?: unknown;
@@ -179,6 +181,7 @@ function holds(set: ReplySetData, asked: UpdateAsked): boolean {
  */
 export function updatedIn(result: CommandResult<unknown>, asked: UpdateAsked): ReplySetData | null {
 	const set = setIn(result, asked.replyset);
+	if (typeof asked.createdAt === 'number' && set?.createdAt !== asked.createdAt) return null;
 	return set && set.revision === asked.revision + 1 && holds(set, asked) ? set : null;
 }
 

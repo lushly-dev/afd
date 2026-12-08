@@ -16,7 +16,7 @@ import {
 } from '../src/ceiling.js';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { LOST, undated } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 /** V9 showing set 1 at revision 4, with the engine answering each command from its queue. */
@@ -59,13 +59,13 @@ describe('Send: only the replies chosen (E2)', () => {
 		expect(view.canSend).toBe(false);
 		await view.review();
 		expect(named('mail-replyset-part-preview').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, replies: [2] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [2] },
 		]);
 		expect(view.previewRows.map((row) => row.reply)).toEqual([2]);
 		expect(view.canSend).toBe(true);
 		await view.send();
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, replies: [2] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [2] },
 		]);
 		// The set is partial now, and the rest can be sent later: said from the read after the send (re-check 29).
 		expect(view.set?.state).toBe('partial');
@@ -157,6 +157,7 @@ describe('Send: a refusal is said before Send (A-T11)', () => {
 		expect(named('mail-replyset-part-preview')[1]?.input).toEqual({
 			replyset: 1,
 			revision: 6,
+			createdAt: MADE,
 			replies: [1],
 		});
 		expect(view.canSend).toBe(true);
