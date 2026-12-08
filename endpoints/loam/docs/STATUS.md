@@ -313,6 +313,8 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - **Step 13, revocation:** not started.
 
+  - **C0, milestone C's amendment** ([#4655](https://github.com/lushly-dev/afd/issues/4655)): decided by the owner 2026-12-08 ([comment](https://github.com/lushly-dev/afd/issues/4314#issuecomment-7508962490)), on `t3/loam-p7-c0-amendment`, pull request [#4664](https://github.com/lushly-dev/afd/pull/4664), to land after B0: section 13 of the [specification](phases/7-builder/spec.md#13-milestone-c-decided-here-exact-by-amendment) made exact, P7-C1 to C3, steps 14 to 17 split, the `milestone-c/` scenarios exact and D229 to D234 decided, revised after two reviews; the owner answered [Q13](phases/7-builder/spec.md#q13-affordance-which-model-grades-a-draft-in-the-shell) (a) and [Q14](phases/7-builder/spec.md#q14-automations-may-an-artifacts-event-pass-its-payload-to-another-apps-command) (b). Next: step 14.
+
 - **Follow-ups:** in the [specification](phases/7-builder/spec.md#follow-ups).
 
 Phase 8 has no detail yet; add a heading in this shape when it

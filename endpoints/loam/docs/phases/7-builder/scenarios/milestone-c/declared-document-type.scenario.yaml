@@ -1,8 +1,9 @@
-# Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
-# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-doctype
-# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4 declaring a document type
-# groceries-list with editor = "table" and a row schema { name: string, quantity: number },
-# published to Ada. The data is invented. Its content is the shell's (D216).
+# JTBD scenario for Loam's phase 7 specification, milestone C, exact by its amendment C0 (13.1, 13.4,
+# D216, D229); checked, not run until step 15. Needs Loam's runner (tag loam-runner) on the seed
+# p7-doctype (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4 declaring a
+# ui.documents entry groceries-list with editor = { kit = "table" } and a row_schema
+# { name: string, quantity: number }, required name, published to Ada. The data is invented. Its
+# content is the shell's (D216).
 name: Keep a kind of document without writing an editor
 description: >-
   When my app keeps a kind of document, I want to declare a text or table editor instead of
@@ -16,13 +17,59 @@ steps:
     expect:
       success: true
       data:
-        types: { containsMatch: { id: groceries-list } }
+        types: { containsMatch: { id: groceries-list, editorKind: kit, kit: table } }
   - description: I make a document of it
     command: document-create
     input: { type: groceries-list, title: This week }
     expect:
       success: true
       data: { type: groceries-list, title: This week }
+  - description: It starts empty, at revision 0
+    command: document-content-get
+    input: { document: "${{ steps[1].data.id }}" }
+    expect:
+      success: true
+      data: { kit: table, revision: 0, content: { rows: { length: 0 } } }
+  - description: A row is saved through the shell, checked against the declared row
+    command: document-content-set
+    input:
+      document: "${{ steps[1].data.id }}"
+      expectedRevision: 0
+      content: { rows: [{ name: Tea, quantity: 2 }] }
+    expect:
+      success: true
+      data: { revision: 1 }
+  - description: A save from a stale copy is refused, with the way forward
+    command: document-content-set
+    input:
+      document: "${{ steps[1].data.id }}"
+      expectedRevision: 0
+      content: { rows: [] }
+    expect:
+      success: false
+      error:
+        code: DOCUMENT_REVISION_CONFLICT
+        suggestion: { contains: document-content-get }
+  - description: A row the schema refuses is not saved
+    command: document-content-set
+    input:
+      document: "${{ steps[1].data.id }}"
+      expectedRevision: 1
+      content: { rows: [{ quantity: 3 }] }
+    expect:
+      success: false
+      error:
+        code: DOCUMENT_CONTENT_INVALID
+  - description: The saved row is read back
+    command: document-content-get
+    input: { document: "${{ steps[1].data.id }}" }
+    expect:
+      success: true
+      data:
+        revision: 1
+        content:
+          rows:
+            '0': { name: Tea, quantity: 2 }
   - description: It opens in the editor area
     command: document-open
     input: { document: "${{ steps[1].data.id }}" }
@@ -36,4 +83,4 @@ steps:
       success: true
       data:
         groups:
-          '0': { tabs: { containsMatch: { id: "${{ steps[2].data.tab }}", document: "${{ steps[1].data.id }}" } } }
+          '0': { tabs: { containsMatch: { id: "${{ steps[7].data.tab }}", document: "${{ steps[1].data.id }}" } } }

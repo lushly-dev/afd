@@ -1,9 +1,12 @@
-# Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
-# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-events
-# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4, whose manifest declares the
-# event groceries.item-added { name } that groceries-item-add publishes, published to Ada and so
-# installed for her; tally is p5-base's. The data is invented. The automation commands are drafts
-# for C0, which runs each once (D217).
+# JTBD scenario for Loam's phase 7 specification, milestone C, exact by its amendment C0 (13.2, 13.4,
+# D217, D230, D231, D234 and Q14); checked, not run until step 16. Needs Loam's runner (tag
+# loam-runner) on the seed p7-events (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at
+# revision 4, whose manifest declares the trigger item-added { name } under ui.automations, which
+# groceries-item-add publishes with ctx.events.publish under its events grant and answers the
+# event's id as `event`, published to Ada and so installed for her; tally is p5-base's, whose
+# manifest offers tally-add as an action and whose agent row for it is act. Groceries is an
+# artifact, so the mapping is constants only (Q14 (b)); an empty one adds one. The runner waits for
+# the automations executor to be idle before each step (step 16). The data is invented.
 name: Have one app's event call another app's command
 description: >-
   When something happens in one app, I want an automation to call another app's command, so that
@@ -11,6 +14,14 @@ description: >-
 job: automation-runs
 tags: [loam-runner, seed:p7-events]
 steps:
+  - description: The event and the command are offered for composing
+    command: automation-option-list
+    input: {}
+    expect:
+      success: true
+      data:
+        triggers: { containsMatch: { instance: groceries, event: groceries.item-added } }
+        actions: { containsMatch: { instance: tally, command: tally-add } }
   - description: I connect the event to tally's command
     command: automation-create
     input:
@@ -18,28 +29,67 @@ steps:
       action: { command: tally-add, inputMapping: {} }
     expect:
       success: true
-      data: { automation: { id: { matches: '^aut_' } } }
-  - description: An item is added
+      data: { automation: { id: { matches: '^aut_' }, enabled: true } }
+  - description: An item is added, which publishes the event
     command: groceries-item-add
     input: { name: Tea }
     expect:
       success: true
-  - description: The automation ran as itself, within my rights
+      data: { event: { matches: '^evt_' } }
+  - description: The automation ran once, as itself
     command: run-list
-    input: { limit: 1 }
+    input: { kind: automation, limit: 5 }
     expect:
       success: true
       data:
         runs:
-          '0': { caller: { contains: automation } }
-  - description: It is listed
+          - { kind: automation, actor: "automation:${{ steps[1].data.automation.id }}", state: done }
+  - description: On that event, and its one call succeeded at act
+    command: run-get
+    input: { run: "${{ steps[3].data.runs[0].id }}" }
+    expect:
+      success: true
+      data:
+        run:
+          automation: { id: "${{ steps[1].data.automation.id }}", event: "${{ steps[2].data.event }}" }
+          calls:
+            - { command: tally-add, mode: act, outcome: ok }
+  - description: The tally counted it
+    command: tally-get
+    input: {}
+    expect:
+      success: true
+      data: { total: { gte: 1 } }
+  - description: It is listed as mine, still on
     command: automation-list
     input: {}
     expect:
       success: true
-      data: { automations: { length: 1 } }
-  - description: Its event cursor moves on once handled
-    command: event-ack
-    input: { consumer: "${{ steps[0].data.automation.id }}", through: "${{ steps[1].data.event }}" }
+      data:
+        automations:
+          - id: "${{ steps[1].data.automation.id }}"
+            enabled: true
+            trigger: { app: groceries, event: groceries.item-added }
+            action: { instance: tally, command: tally-add }
+  - description: I delete it
+    command: automation-delete
+    input: { automation: "${{ steps[1].data.automation.id }}" }
     expect:
       success: true
+  - description: A later item triggers nothing
+    command: groceries-item-add
+    input: { name: Milk }
+    expect:
+      success: true
+  - description: Still the one run
+    command: run-list
+    input: { kind: automation, limit: 5 }
+    expect:
+      success: true
+      data: { runs: { length: 1 } }
+  - description: And the tally did not move
+    command: tally-get
+    input: {}
+    expect:
+      success: true
+      data: { total: "${{ steps[5].data.total }}" }
