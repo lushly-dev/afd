@@ -49,6 +49,8 @@ const APP_ARTIFACT_VERSION_TABLE = 'app_artifact_version';
 const APP_ARTIFACT_STORE_TABLE = 'app_artifact_store';
 const APP_ARTIFACT_BASELINE_TABLE = 'app_artifact_baseline';
 const APP_ARTIFACT_INSTALL_TABLE = 'app_artifact_install';
+/** Phase 7's step 12 (its 10.7): a team install's fetched version, `builder/records.ts`'s `TEAM_COPY_TABLE`. */
+const APP_TEAM_COPY_TABLE = 'app_artifact_team_copy';
 
 const BATCH_CHUNK = 200;
 
@@ -255,6 +257,8 @@ export async function purgePersonStore(
 		workspace?: string;
 		stripProjectAccess: boolean;
 		afterStrip?: () => Promise<void>;
+		/** The builder's `loam-team-installs` lock (phase 7's 10.7), so no install names a copy this deletes meanwhile. */
+		teamLock?: <T>(work: () => Promise<T>) => Promise<T>;
 	}
 ): Promise<{ deletedRecords: number; updatedProjects: number }> {
 	const ops: BatchOperation[] = [];
@@ -361,18 +365,56 @@ export async function purgePersonStore(
 			del(APP_ARTIFACT_STORE_TABLE, row.id);
 		}
 	}
-	// A person's confirmed preview baselines (3.7) and their installs (section 10) go with them.
+	// A person's confirmed preview baselines (3.7) and their installs (section 10) go with them, and the team copies
+	// (10.7) only their installs named, deleted once those are gone (below).
+	const copies = new Map<string, boolean>();
 	for (const table of [APP_ARTIFACT_BASELINE_TABLE, APP_ARTIFACT_INSTALL_TABLE]) {
-		const rows = await listTable<{ id: string; person?: string; workspace?: string }>(store, table);
+		const rows = await listTable<{
+			id: string;
+			person?: string;
+			workspace?: string;
+			artifact?: string;
+			version?: number;
+			audience?: string;
+		}>(store, table);
 		for (const row of rows) {
-			if (row.person === person && (!options.workspace || row.workspace === options.workspace)) {
-				del(table, row.id);
+			const gone =
+				row.person === person && (!options.workspace || row.workspace === options.workspace);
+			if (gone) del(table, row.id);
+			if (row.audience === 'team' && row.workspace !== undefined) {
+				const key = `${encodeURIComponent(row.workspace)}/${row.artifact}/${row.version}`;
+				copies.set(key, (copies.get(key) ?? true) && gone);
 			}
 		}
 	}
+	const unnamed = [...copies].filter(([, unused]) => unused).map(([key]) => key);
 
-	const deletedRecords = ops.length;
+	let deletedRecords = ops.length;
 	if (ops.length > 0) await commitBatched(store, ops);
+	// Under the lock every install's final write takes, read again: an install made since may name a copy now.
+	if (unnamed.length > 0) {
+		const sweep = async () => {
+			const named = new Set<string>();
+			for (const row of await listTable<{
+				id: string;
+				workspace?: string;
+				artifact?: string;
+				version?: number;
+				audience?: string;
+			}>(store, APP_ARTIFACT_INSTALL_TABLE))
+				if (row.audience === 'team' && row.workspace !== undefined)
+					named.add(`${encodeURIComponent(row.workspace)}/${row.artifact}/${row.version}`);
+			const copyOps: BatchOperation[] = unnamed
+				.filter((key) => !named.has(key))
+				.map((key) => ({
+					method: 'DELETE',
+					path: `/${APP_TEAM_COPY_TABLE}/${encodeURIComponent(key)}`,
+				}));
+			if (copyOps.length > 0) await commitBatched(store, copyOps);
+			return copyOps.length;
+		};
+		deletedRecords += await (options.teamLock ? options.teamLock(sweep) : sweep());
+	}
 
 	let updatedProjects = 0;
 	if (options.stripProjectAccess) {
@@ -751,6 +793,7 @@ export async function executeAccountDelete(args: {
 	reloadProjects?: () => Promise<void>;
 	settleSponsored?: (person: string) => Promise<void>;
 	clearStagedSaves?: (person: string) => Promise<void>;
+	teamLock?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
 }): Promise<AccountDeleteResultV1> {
 	let cleanupPending = false;
 	if (!args.replaying) {
@@ -785,6 +828,7 @@ export async function executeAccountDelete(args: {
 		workspace: args.workspace,
 		stripProjectAccess: !args.hosted,
 		...(!args.hosted && args.reloadProjects ? { afterStrip: args.reloadProjects } : {}),
+		...(args.teamLock ? { teamLock: args.teamLock } : {}),
 	});
 	await args.clearStagedSaves?.(args.person);
 	if (!args.hosted && !args.replaying) {
@@ -813,7 +857,7 @@ export async function handleAccountDelete(args: {
 	settleSponsored?: (person: string) => Promise<void>;
 }): Promise<CommandResult<AccountDeleteResultV1>> {
 	const { life, person } = args;
-	const { deps, clearStagedSaves } = life;
+	const { deps, clearStagedSaves, teamLock } = life;
 	const workspace = deps.scope.workspace.id;
 	// The routing decision's own test (#3833): a port the projection does not back routes nothing, so cleanup stays local.
 	const hosted =
@@ -840,6 +884,7 @@ export async function handleAccountDelete(args: {
 			replaying: true,
 			reloadProjects,
 			clearStagedSaves,
+			teamLock,
 		});
 		const cleanupPending =
 			(recorded.data as { cleanupPending?: unknown } | undefined)?.cleanupPending === true;
@@ -860,6 +905,7 @@ export async function handleAccountDelete(args: {
 		store: deps.store,
 		reloadProjects,
 		clearStagedSaves,
+		teamLock,
 		settleSponsored: args.settleSponsored,
 	});
 	return args.success(

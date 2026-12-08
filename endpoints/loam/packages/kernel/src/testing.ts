@@ -31,7 +31,7 @@ import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { AppearanceV0 } from './appearance.js';
 import { oversizedInput } from './apps/mounted.js';
-import { redactDraftReadData } from './builder/redact.js';
+import { redactBuilderResultData, redactDraftReadData } from './builder/redact.js';
 import { BOOT_ONLY } from './commands.js';
 import type { CopilotOptionsV1 } from './copilot/types.js';
 import { DOCUMENT_INPUT_MAX_BYTES } from './documents/document-types.js';
@@ -757,7 +757,9 @@ export async function replayKernel(
 				entry?.command === 'shell-open' ||
 				entry?.command === 'account-delete' ||
 				// Phase 7's step 11 (its 10.3): the offer's server answer, after the `offered` mark it writes again.
-				entry?.command === 'app-publish-team'
+				entry?.command === 'app-publish-team' ||
+				// Step 12 (its 10.3): the version an own install resolved, which the replay installs again.
+				entry?.command === 'app-install'
 			)
 				return entry.result;
 			if (
@@ -1106,6 +1108,9 @@ export async function replayKernel(
 							!('prompt' in data))
 					) {
 						result = { ...result, data: redactDraftReadData(data) };
+					} else if (name === 'app-publish' || name === 'app-version-list') {
+						// D215: a version's manifest is journaled as its digest, so the replay compares it so (phase 7's step 12).
+						result = { ...result, data: redactBuilderResultData(name, data) };
 					} else if (
 						name === 'notification-act' &&
 						entry?.traceId !== undefined &&

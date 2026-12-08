@@ -587,8 +587,9 @@ export async function builderOptions(gate?: () => Promise<void>): Promise<{
  * report and bundles are the check's own, and a preview starts its handlers in a Node handler worker.
  */
 export async function p7Base(
-	options: { appCheckGate?: () => Promise<void> } = {}
+	options: { appCheckGate?: () => Promise<void>; provider?: boolean } = {}
 ): Promise<SeededKernel> {
+	// `provider: false` is local mode's one person, Ada, for a unit that needs that lane (phase 7's step 12).
 	const seeded = await p5Base({ provider: true, builder: true, ...options });
 	if (!seeded.store) throw new Error('p7-base: p5-base provided no store');
 	const at = new Date(3).toISOString();
@@ -648,6 +649,7 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p5-two-mounts': () => p5Base({ provider: true, mailfixb: true }),
 	'p7-base': p7Base,
 	'p7-team': () => p7Team('p7-team'),
+	'p7-team-approved': () => p7Team('p7-team-approved'),
 });
 
 /**
@@ -657,17 +659,18 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 async function p7Team(name: string): Promise<SeededKernel> {
 	const seed = P7_SEEDS[name];
 	if (!seed) throw new Error(`No phase 7 seed '${name}'`);
-	const { seedTeam } = await import('./team-harness.js');
+	const { confirmingInstalls, seedTeam } = await import('./team-harness.js');
 	const harness = await seedTeam(seed);
 	const owner = await harness.browser(seed.people?.[0]?.id ?? P7_OWNER);
+	// A person confirms `app-install`'s grant review (10.7) at the palette, as the scenarios' destructive steps run.
 	return {
-		kernel: owner.parts.kernel,
+		kernel: confirmingInstalls(owner.parts.kernel),
 		journal: owner.journal,
 		store: owner.store,
 		async person(short) {
 			const browser = await harness.browser(`mock-user-${short}@example.com`);
 			await browser.focus();
-			return browser.parts.kernel;
+			return confirmingInstalls(browser.parts.kernel);
 		},
 		dispose: () => harness.dispose(),
 	};

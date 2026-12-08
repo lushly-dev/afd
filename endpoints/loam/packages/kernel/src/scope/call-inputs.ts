@@ -222,6 +222,9 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'app-publish-withdraw': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
 	'app-team-list': {},
 	'app-version-files': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+	// Its step 12 (10.7): on every lane; an artifact the browser does not hold is APP_ARTIFACT_NOT_FOUND.
+	'app-install': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
+	'app-uninstall': { instance: 'dual' },
 	'app-usage-get': { instance: 'dual' },
 	// Its step 10 (section 11, D215): export, and import whole or in parts, of files that are no app.
 	'app-export': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },

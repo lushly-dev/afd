@@ -93,10 +93,14 @@ export interface ConfirmationDeps {
 	gated?: boolean;
 	/** Whether `name` is a mutation command (for server confirmation live `loam:write` standing check). */
 	isMutation?(name: string): boolean;
-	/** Inactive-caller confirmation prompt for shell document mutations on `apps` (#882). */
+	/**
+	 * Inactive-caller confirmation prompt for shell document mutations on `apps` (#882), and phase 7's grant review of a
+	 * person's `app-install`, built from the version its checks verified (its 10.7).
+	 */
 	appAsk?(
 		name: string,
-		context: CommandContext
+		context: CommandContext,
+		input?: unknown
 	):
 		| Promise<{ title: string; prompt: string; danger: boolean; instance: string } | undefined>
 		| undefined;

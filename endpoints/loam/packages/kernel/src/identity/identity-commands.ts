@@ -77,6 +77,9 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	'app-version-offer',
 	'app-publish-withdraw',
 	'app-version-files',
+	// Its step 12 (10.7): a person installs, after the grant review, and uninstalls.
+	'app-install',
+	'app-uninstall',
 ]);
 
 /**

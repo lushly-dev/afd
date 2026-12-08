@@ -1,9 +1,12 @@
 /**
- * P7-B1's hosted cases (phase 7 specification, 10.9 and section 19; step 11): team publication on the development
+ * P7-B1's and P7-B3's hosted cases (phase 7 specification, 10.9 and section 19; steps 11 and 12): team publication and
+ * install on the development
  * profile at `/loam/`, with the built shell in Chromium and Ada (an owner) and Bea (a member) signed in two browser
  * contexts. Bea offers a version from her builder's Export tab; Ada hears of it after her refresh, her approval view
  * shows the files against the last approved version, and she approves it; `loam.sqlite` holds the record; and no
  * entry of the team operations, in either browser's journal or the server's, holds the marker the version carries.
+ * Then Ada installs an approved version from her Team view, after the grant review in the slot, runs one of its
+ * commands, and Bea's copy does not see what Ada's wrote.
  */
 
 import { readFileSync } from 'node:fs';
@@ -31,6 +34,7 @@ const TEAM_OPERATIONS = new Set([
 	'app-version-offer',
 	'app-version-files',
 	'app-publish-approve',
+	'app-install',
 ]);
 
 let host: DevHost;
@@ -41,8 +45,9 @@ beforeAll(async () => {
 	host = await startDevHost({
 		config: hostedProviderDeployment(
 			['password'],
-			// A listed app, so the shell loads the apps runtime a publish installs with (step 8).
-			deploymentEntry('hello', await packApp('hello'))
+			// A listed app, so the shell loads the apps runtime a publish installs with (step 8); a view, so the host serves
+			// the sandbox origin an installed worker app's handler frame opens on (step 12).
+			deploymentEntry('hello', await packApp('hello', 'view'))
 		),
 		basePath: BASE,
 		organization: { slug: 'acme', name: 'Acme' },
@@ -257,5 +262,93 @@ describe('P7-B1: team publication on the hosted lane (10.9)', () => {
 				expect(entry.text, entry.command).not.toContain(MARKER);
 			}
 		expect(scanned).toBeGreaterThanOrEqual(6);
+	}, 180_000);
+});
+
+/** A note app's commands and handlers, over the starter files: its notes in the caller's own store (10.7). */
+const NOTES_COMMANDS = `
+[[grants]]
+name = "store"
+reason = "Keeps your notes. ${MARKER}"
+
+[[commands]]
+name = "pantry-note-add"
+title = "Add a note"
+description = "Add a note to the pantry."
+effects = ["store-write"]
+input_schema = { type = "object", properties = { text = { type = "string" } }, required = ["text"], additionalProperties = false }
+
+[[commands]]
+name = "pantry-note-list"
+title = "List the notes"
+description = "Read the pantry's notes."
+effects = ["inspect"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+`;
+const NOTES_HANDLERS = `// ${MARKER}
+import { serveWorkerHandlers } from '@lushly-dev/loam-sdk/remote';
+
+serveWorkerHandlers({
+	async 'note-add'(input, ctx) {
+		const notes = (await ctx.store.get('notes')) ?? [];
+		notes.push(input.text);
+		await ctx.store.put('notes', notes);
+		return { success: true, data: {} };
+	},
+	async 'note-list'(_input, ctx) {
+		return { success: true, data: { notes: (await ctx.store.get('notes')) ?? [] } };
+	},
+});
+`;
+
+describe('P7-B3: a second person installs on the hosted lane (10.9)', () => {
+	it('Ada installs Bea’s approved version from the Team view after the grant review, runs it, and Bea’s copy does not see her note', async () => {
+		const ada = await signedIn('ada@acme.example');
+		const bea = await signedIn('bea@acme.example');
+		const created = await must<{ artifact: { id: string; files: Record<string, string> } }>(
+			bea,
+			'app-create',
+			{ title: 'Pantry', headless: true }
+		);
+		const artifact = created.artifact.id;
+		await publish(bea, artifact, {
+			'loam-app.toml': `${created.artifact.files['loam-app.toml']}${NOTES_COMMANDS}`,
+			'src/handlers.js': NOTES_HANDLERS,
+		});
+		await must(bea, 'app-publish-team', { artifact, version: 1 });
+		await must(ada, 'app-publish-approve', { artifact, version: 1 });
+		await must(bea, 'pantry-note-add', { text: 'Bea’s own' });
+
+		// Ada's Install, on the approved version, asks in the slot with the files' grants and their reasons.
+		await ada.page.evaluate(() => window.dispatchEvent(new Event('online')));
+		await must(ada, 'section-open', { section: 'builder', path: 'team' });
+		const team = ada.page.locator('loam-main loam-builder');
+		const install = team.locator(`#team-install-${`${artifact}/1`.replace(/[^a-z0-9]/gi, '-')}`);
+		await expect.poll(() => install.count(), { timeout: 15_000 }).toBe(1);
+		await install.click();
+		const slot = ada.page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count(), { timeout: 15_000 }).toBe(1);
+		const details = (await slot.locator('.details').textContent()) ?? '';
+		expect(details).toContain('version: 1');
+		expect(details).toContain('(written by others) grants.store: Keeps your notes.');
+		await slot.locator('button', { hasText: 'Confirm' }).click();
+		await expect
+			.poll(async () => (await call(ada, 'pantry-note-list')).success, { timeout: 15_000 })
+			.toBe(true);
+
+		await must(ada, 'pantry-note-add', { text: 'Ada’s' });
+		expect((await must<{ notes: string[] }>(ada, 'pantry-note-list')).notes).toEqual(['Ada’s']);
+		expect((await must<{ notes: string[] }>(bea, 'pantry-note-list')).notes).toEqual(['Bea’s own']);
+		// No entry of the install, its review or the overlays the shell listed while it was open, in either journal,
+		// holds the marker (10.3).
+		const review = new Set(['prompt-settle', 'overlay-list']);
+		let scanned = 0;
+		for (const entries of [await browserEntries(ada), serverEntries()])
+			for (const entry of entries)
+				if (TEAM_OPERATIONS.has(entry.command) || review.has(entry.command)) {
+					scanned++;
+					expect(entry.text, entry.command).not.toContain(MARKER);
+				}
+		expect(scanned).toBeGreaterThanOrEqual(3);
 	}, 180_000);
 });

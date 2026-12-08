@@ -1018,7 +1018,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			const declared =
 				deps.askedFor(name) ??
 				(enforced?.ask ? deps.genericAsked?.(name, enforced) : undefined) ??
-				(await deps.appAsk?.(name, call));
+				(await deps.appAsk?.(name, call, input));
 			const asked = declared && enforced ? { ...declared, enforced } : declared;
 			if (asked) {
 				result = await ask(name, input, context, next, asked);

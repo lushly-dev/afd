@@ -98,6 +98,8 @@ export interface HostedDeps {
 				rows: readonly unknown[]
 		  ) => Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }>)
 		| undefined;
+	/** Phase 7's step 12: the workspace's team-install lock (its 10.7), held while the settle replaces the team copy. */
+	teamLock?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
 	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z' | 'callNow'>;
 }
 
@@ -639,10 +641,13 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			// Phase 7's team copy (its 10.5): none in a snapshot is none held, as a change of person empties it.
 			// Read in the same serialized step as the batch, so another tab's settle never writes between the two.
 			let team: Awaited<ReturnType<NonNullable<HostedDeps['team']>>> | undefined;
-			const { prevIds, prevPending } = await runSerialized(async () => {
+			const settle = async () => {
 				team = await deps.team?.(snapshot.teamVersions ?? []);
 				return applySettleBatch(snapshot, person, input.migratedPerson, now, team?.ops ?? []);
-			});
+			};
+			const { prevIds, prevPending } = await runSerialized(
+				() => deps.teamLock?.(settle) ?? settle()
+			);
 			await team?.done(context);
 			deps.strip?.(null);
 			await Promise.all([
