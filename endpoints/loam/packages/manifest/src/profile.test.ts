@@ -270,6 +270,8 @@ describe("Loam's profile", () => {
 				// Phase 5's step 11a (`agents`) and #3586 (`ui.route_reader`) are version 4's, which `manifest-version-keys` refuses below it.
 				valueAt(document, '/agents') !== undefined ||
 				valueAt(document, '/ui/route_reader') !== undefined ||
+				// Phase 7's step 14: `ui.automations` is version 5's (its 13.2), which `manifest-version-keys` refuses below it.
+				valueAt(document, '/ui/automations') !== undefined ||
 				valueAt(document, '/ui/surfaces/sidebar/shape') === 'tree';
 			if (holdsVersionTwo) continue;
 			expect(v2).toBe(false);

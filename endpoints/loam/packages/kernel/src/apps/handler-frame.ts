@@ -10,6 +10,7 @@ import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import type { AppStoreV1, LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import { kernelFailure, LoamKernelError, PAGE_DECIDED } from '../errors.js';
 import type { FrameAdmit, HandlerFrame, KernelPorts, McpToolCallResult } from '../types.js';
+import { type AppEventCallV1, type AppEventsV1, commitEvents } from './app-event-port.js';
 import { visibilityOf } from './definitions.js';
 import { createLimitGuard } from './limit-guard.js';
 import type { AppRecord } from './operations.js';
@@ -63,6 +64,11 @@ export interface FrameHostOptions {
 	storeFor?(context: CommandContext, mutation: boolean): AppStoreV1;
 	/** The app holds no project level, so its handlers learn the workspace alone (phase 2 specification, 4.3). */
 	workspaceOnly?: boolean;
+	/**
+	 * The instance's publisher (phase 7 specification, 13.2): a `dev.loam/event` request on the call's channel. Absent,
+	 * the `events` grant publishes nothing (`GRANT_REQUIRED`).
+	 */
+	events?: AppEventsV1;
 }
 
 export interface FrameHost {
@@ -134,6 +140,8 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		readonly context: CommandContext;
 		readonly mutation: boolean;
 		active: boolean;
+		/** The call's publishes, held until it succeeds (13.2). */
+		published?: AppEventCallV1;
 	}
 	let calls = 0;
 	let opening: Promise<HandlerFrame> | undefined;
@@ -284,6 +292,36 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		return toolCallResult(result);
 	}
 
+	/** `ctx.events.publish` (phase 7 specification, 13.2): checked now, written when the call succeeds. */
+	async function eventRequest(
+		bound: InFlightCall | undefined,
+		params: Record<string, unknown>
+	): Promise<unknown> {
+		if (!granted.has('events') || !options.events) {
+			throw refuseRequest({
+				code: 'GRANT_REQUIRED',
+				rpcCode: -32601,
+				message: 'This app declares no `events` grant',
+				suggestion: 'Declare the `events` grant in the manifest',
+			});
+		}
+		// Bound by the per-call channel alone, as a store request is (#860).
+		const call = activeCall(bound);
+		call.published ??= options.events.call(call.context, call.mutation);
+		try {
+			return await call.published.publish(params.event, params.payload);
+		} catch (cause) {
+			if (!(cause instanceof LoamKernelError)) throw cause;
+			throw refuseRequest({
+				code: cause.code,
+				rpcCode: -32602,
+				message: cause.message,
+				suggestion: cause.suggestion,
+				...(cause.retryable ? { details: { retryable: true } } : {}),
+			});
+		}
+	}
+
 	function handleRequest(
 		bound: InFlightCall | undefined,
 		method: string,
@@ -292,12 +330,13 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 		const fields = (params ?? {}) as Record<string, unknown>;
 		if (method === 'tools/call') return toolsCall(bound, fields);
 		if (method === 'dev.loam/store') return storeRequest(bound, fields);
+		if (method === 'dev.loam/event') return eventRequest(bound, fields);
 		return Promise.reject(
 			refuseRequest({
 				code: 'VIEW_CALL_REFUSED',
 				rpcCode: -32601,
 				message: `The shell answers no '${method}' from a handler frame`,
-				suggestion: 'Use tools/call or dev.loam/store',
+				suggestion: 'Use tools/call, dev.loam/store or dev.loam/event',
 			})
 		);
 	}
@@ -433,7 +472,11 @@ export function createFrameHost(options: FrameHostOptions): FrameHost {
 					HANDLER_CALL_TIMEOUT_MS
 				);
 				const answer = asJson(result)?.value;
-				return isCommandResult(answer) ? withoutPageDecided(answer) : resultInvalid(name);
+				if (!isCommandResult(answer)) return resultInvalid(name);
+				// The call's events, only now that it answered success (13.2).
+				bound.active = false;
+				if (answer.success) await commitEvents(bound.published);
+				return withoutPageDecided(answer);
 			} catch (cause) {
 				if (cause instanceof FrameDeadline) {
 					discard(target);

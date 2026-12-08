@@ -62,8 +62,11 @@ export interface AppCallContextV1 {
 	readonly projects?: ProjectsV1;
 	/** Present with the `settings` grant: this app's own sections (phase 4 specification, 3.8). */
 	readonly settings?: SettingsV1;
-	/** Present with the `events` grant: what changed since a cursor (phase 5 specification, 9.2). */
-	readonly events?: EventsV1;
+	/**
+	 * Present with the `events` grant: what changed since a cursor (phase 5 specification, 9.2), and the call's own
+	 * publishes (phase 7 specification, 13.2).
+	 */
+	readonly events?: HandlerEventsV1;
 }
 
 /** Where a call runs: a workspace, and a project in it (phase 2 specification, 3.1). Ids, never names. */
@@ -537,13 +540,18 @@ export interface EventHintV1 {
 
 /** `event-list`'s input. */
 export interface EventsListOptionsV1 {
-	/** A cursor `event-list` gave; omitted, the latest events and the head. */
+	/**
+	 * A cursor `event-list` gave; omitted, the latest events and the head. `'acked'` reads after the cursor `consumer` last
+	 * stored with `event-ack` (phase 7 specification, 13.2; D232), from the oldest kept when it stored none.
+	 */
 	since?: string;
 	/** 1 to 32 kinds; an unknown kind matches nothing. */
 	kinds?: string[];
 	instance?: string;
 	/** 1 to 200, default 50. */
 	limit?: number;
+	/** Whose acknowledged cursor `since: 'acked'` reads, `^[a-z][a-z0-9-]{0,31}$`, default `default` (D232). */
+	consumer?: string;
 }
 
 /** What the `events` grant gives an app (phase 5 specification, 9.2): `event-list`, as a promise. */
@@ -551,6 +559,18 @@ export interface EventsV1 {
 	list(
 		options?: EventsListOptionsV1
 	): Promise<{ events: EventV1[]; cursor: string; hasMore: boolean }>;
+}
+
+/**
+ * What the `events` grant gives a handler (phase 7 specification, 13.2; D230): `event-list`, and `publish`, an event
+ * its manifest declares under `[[ui.automations.triggers]]`, named within the app (`'item-added'`), with a payload its
+ * schema admits. A mutation's handler alone publishes; the shell holds the call's events and writes them only when the
+ * call succeeds. Answers a random id, which orders and counts nothing; rejects with the refusal's `code` and
+ * `suggestion` (`EVENT_PUBLISH_IN_QUERY`, `EVENT_NOT_DECLARED`, `EVENT_PAYLOAD_INVALID`, `EVENT_PUBLISH_RATE`,
+ * `EVENT_STREAM_UNAVAILABLE`, `APP_PREVIEW_GRANT_REFUSED`).
+ */
+export interface HandlerEventsV1 extends EventsV1 {
+	publish(event: string, payload?: Record<string, unknown>): Promise<{ id: string }>;
 }
 
 /**

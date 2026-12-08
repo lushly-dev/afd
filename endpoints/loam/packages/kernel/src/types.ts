@@ -652,11 +652,15 @@ export const APP_CALLABLE_SHELL_COMMANDS = [
 	'experiment-check',
 ] as const;
 
-/** Kernel interface 6's (phase 5 specification, 9.4): interface 4's, `event-list` and `shell-open`, whatever the grants. */
+/**
+ * Kernel interface 6's (phase 5 specification, 9.4): interface 4's, `event-list` and `shell-open`, whatever the grants,
+ * and phase 7's `event-ack` (its 13.4), which its handler refuses without `events` as `event-list`'s does.
+ */
 export const APP_CALLABLE_SHELL_COMMANDS_V3 = [
 	...APP_CALLABLE_SHELL_COMMANDS,
 	'event-list',
 	'shell-open',
+	'event-ack',
 ] as const;
 
 export type AppBaseState = 'ready' | 'loading' | 'failed' | 'refused' | 'gated';

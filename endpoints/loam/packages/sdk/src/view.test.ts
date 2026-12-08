@@ -531,6 +531,41 @@ describe('serveHandlers', () => {
 		expect(posted.at(-1)).toMatchObject({ id: 'call-1', result: { success: true } });
 	});
 
+	it("P7-C2: answers the shell's refusal of a publish the handler did not catch as that refusal (13.2)", async () => {
+		const { deliver, posted } = installWindow({
+			'dev.loam/event': () => ({
+				error: {
+					code: -32600,
+					message: 'Too many events',
+					data: { code: 'EVENT_PUBLISH_RATE', suggestion: 'Publish again after a second' },
+				},
+			}),
+		});
+		const caught: unknown[] = [];
+		serveHandlers({
+			sdk: 1,
+			handlers: {
+				'hello-note': async (_input, context) => {
+					await context.events?.publish('item-added', {}).catch((cause: unknown) => {
+						caught.push((cause as { code?: unknown }).code);
+						throw cause;
+					});
+					return success(1);
+				},
+			},
+		});
+		deliver(call('hello-note', { grants: ['events'] }));
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		// The handler reads the refusal's code; let go, it is the call's answer.
+		expect(caught).toEqual(['EVENT_PUBLISH_RATE']);
+		expect(posted.at(-1)).toMatchObject({
+			result: {
+				success: false,
+				error: { code: 'EVENT_PUBLISH_RATE', suggestion: 'Publish again after a second' },
+			},
+		});
+	});
+
 	it("answers the shell's refusal of its store request as that refusal, details kept (phase 4's section 11)", async () => {
 		const refusal = {
 			error: {

@@ -30,6 +30,7 @@ import { kernelFailure, LoamKernelError, type LoamKernelErrorCode } from '../err
 import type { AppKeybinding } from '../keybindings.js';
 import { createKernelLimits } from '../limits.js';
 import type { AppPort, CommandSummary, FrameAdmit, HandlerFrame, KernelPorts } from '../types.js';
+import { type AppEventRatesV1, appEventsLocal, lazyAppEvents } from './app-event-port.js';
 import { defineAppCommand, type ManifestCommand } from './definitions.js';
 import { createDocumentCallController } from './document-calls.js';
 import {
@@ -106,6 +107,13 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	};
 	const { deployment } = host;
 	const ports = host.ports ?? NO_PORTS;
+	// Whether this lane keeps the app event stream (phase 7 specification, 13.2), as `late/`'s bus decides it keeps its
+	// own (`busLocal`): not a hosted lane, nor a `provider` page whose host is not the desktop or a static one, which is
+	// the only page given a signed-in `person`.
+	const hostKind = deployment.host?.kind;
+	const eventsLocal = appEventsLocal(hostKind, host.person !== undefined);
+	// Made with `app-events.ts` on the first publish, and shared by every instance of this runtime.
+	const eventRates: { current?: AppEventRatesV1 } = {};
 	const records = new Map<string, AppRecord>();
 	const commands: ZodCommandDefinition[] = createRefusalCommands();
 	const owners = new Map<string, CommandOwner>();
@@ -160,6 +168,19 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	): { port: AppPort; invoke: NativeHost['invoke']; dispose?(): void } {
 		const names = (manifest.commands ?? []).map((command) => command.name);
 		let native: NativeHost | undefined;
+		// Its publishes (phase 7 specification, 13.2), with the `events` grant, written to the person's own stream.
+		const events = granted.has('events')
+			? lazyAppEvents({
+					record,
+					manifest,
+					...(artifact
+						? { artifact: { artifact: artifact.artifact, version: artifact.version } }
+						: {}),
+					local: eventsLocal,
+					rates: eventRates,
+					store: host.store,
+				})
+			: undefined;
 		// A worker app (phase 7 specification, 3.1 to 3.4; D190 to D192): its view through the renderer, its handlers in a
 		// handler worker, and its console's lines cut and counted, and kept by no one outside a preview (3.3).
 		const worker = isWorkerManifest(manifest)
@@ -239,6 +260,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 				granted,
 				commands: names,
 				nestedClient,
+				...(events ? { events } : {}),
 			});
 			return { port, invoke: native.invoke };
 		}
@@ -252,6 +274,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			readHandlersHtml: () => port.readResource(manifest.view?.handlers ?? ''),
 			visibleToApp: (name) => visibleToApp(manifest, name),
 			nestedClient,
+			...(events ? { events } : {}),
 			// A worker app's handlers run in a handler worker, never D61's frame (3.4), serving short names (4.7).
 			...(worker
 				? {

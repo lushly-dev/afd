@@ -65,7 +65,12 @@ describe('P7-A8: manifest profile version 5 (view.runtime)', () => {
 		expect(five.$ref).toBe('https://afd.dev/spec/plugin-manifest.core.v2.json#/$defs/manifest');
 		expect(five.properties.manifest_version.enum).toEqual([1, 2, 3, 4, 5]);
 		expect(five.$defs.view.properties.runtime.enum).toEqual(['frame', 'worker']);
-		expect(VERSION_FIVE_KEYS).toEqual([{ pointer: '/view/runtime' }]);
+		expect(VERSION_FIVE_KEYS).toEqual([
+			{ pointer: '/view/runtime' },
+			{ pointer: '/ui/automations' },
+			{ pointer: '/ui/documents/*/editor/kit' },
+			{ pointer: '/ui/documents/*/row_schema' },
+		]);
 	});
 
 	it('P7-A8: a headless worker app, Groceries, reads with its .js handlers', () => {

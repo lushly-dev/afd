@@ -105,7 +105,24 @@ const list = async (
 			...(caller ? { caller } : {}),
 			...(person ? { actor: { kind: 'human', id: person } } : {}),
 		} as never
-	)) as { success: boolean; data?: Listed; error?: { code: string } };
+	)) as { success: boolean; data?: Listed; error?: { code: string; suggestion?: string } };
+
+type Acked = { consumer: string; acknowledged: string; previous: string | null };
+
+const ack = async (
+	bus: ReturnType<typeof createBus>,
+	input: Record<string, unknown>,
+	caller?: string,
+	person?: string
+) =>
+	(await bus.ack.handler(
+		input as never,
+		{
+			scope: { workspace: 'personal' },
+			...(caller ? { caller } : {}),
+			...(person ? { actor: { kind: 'human', id: person } } : {}),
+		} as never
+	)) as { success: boolean; data?: Acked; error?: { code: string; suggestion?: string } };
 
 describe('P5-B2: the bus’s projection, cursors and retention', () => {
 	it('P5-B2: projects each kind from its entry alone, holding no input value', () => {
@@ -147,10 +164,11 @@ describe('P5-B2: the bus’s projection, cursors and retention', () => {
 		expect(twice.error).toEqual({
 			code: 'VALIDATION_ERROR',
 			message: 'Input validation failed',
-			suggestion: 'kinds: Name each kind once. Expected fields: since, kinds, instance, limit',
+			suggestion:
+				'kinds: Name each kind once. Expected fields: since, kinds, instance, limit, consumer',
 			details: {
 				errors: [{ path: 'kinds', message: 'Name each kind once', code: 'custom' }],
-				expectedFields: ['since', 'kinds', 'instance', 'limit'],
+				expectedFields: ['since', 'kinds', 'instance', 'limit', 'consumer'],
 			},
 		});
 		await project(
@@ -879,5 +897,168 @@ describe('P5-B2: event-list in the kernel', () => {
 		} finally {
 			await replayed.kernel?.dispose();
 		}
+	});
+});
+
+describe('P7-C2: event-ack and event-list’s since: acked (13.2, D232)', () => {
+	const seeded3 = async () => {
+		const made = busOver();
+		await project(
+			made.bus,
+			[1, 2, 3].map((n) =>
+				entry('app-instance-refresh', { input: { instance: 'watch' }, data: { n } })
+			)
+		);
+		return made;
+	};
+	const seqs = (listed: Awaited<ReturnType<typeof list>>) =>
+		listed.data?.events.map((each) => each.seq);
+
+	it('P7-C2: stores a cursor per consumer, read back by since: acked, from the oldest when none is stored', async () => {
+		const { bus } = await seeded3();
+		expect(seqs(await list(bus, { since: 'acked' }, 'watch'))).toEqual([1, 2, 3]);
+		const first = await ack(bus, { cursor: 'v1.2' }, 'watch');
+		expect(first.data).toEqual({ consumer: 'default', acknowledged: 'v1.2', previous: null });
+		expect(seqs(await list(bus, { since: 'acked' }, 'watch'))).toEqual([3]);
+		const second = await ack(bus, { cursor: 'v1.3', consumer: 'default' }, 'watch');
+		expect(second.data).toEqual({ consumer: 'default', acknowledged: 'v1.3', previous: 'v1.2' });
+		const caught = await list(bus, { since: 'acked' }, 'watch');
+		expect(caught.data).toMatchObject({ events: [], cursor: 'v1.3', hasMore: false });
+	});
+
+	it('P7-C2: advances two consumers of one instance apart, and replays from an earlier cursor', async () => {
+		const { bus } = await seeded3();
+		await ack(bus, { cursor: 'v1.3', consumer: 'sync' }, 'watch');
+		await ack(bus, { cursor: 'v1.1', consumer: 'badge' }, 'watch');
+		expect(seqs(await list(bus, { since: 'acked', consumer: 'sync' }, 'watch'))).toEqual([]);
+		expect(seqs(await list(bus, { since: 'acked', consumer: 'badge' }, 'watch'))).toEqual([2, 3]);
+		expect(seqs(await list(bus, { since: 'acked' }, 'watch'))).toEqual([1, 2, 3]);
+		// An earlier cursor is accepted: the consumer reads again from there.
+		const back = await ack(bus, { cursor: 'v1.0', consumer: 'sync' }, 'watch');
+		expect(back.data).toEqual({ consumer: 'sync', acknowledged: 'v1.0', previous: 'v1.3' });
+		expect(seqs(await list(bus, { since: 'acked', consumer: 'sync' }, 'watch'))).toEqual([1, 2, 3]);
+		// Paged as `since` is: the next page's cursor is the last event read.
+		const page = await list(bus, { since: 'acked', consumer: 'sync', limit: 2 }, 'watch');
+		expect(page.data).toMatchObject({ cursor: 'v1.2', hasMore: true });
+	});
+
+	it('P7-C2: refuses a person or an agent EVENT_ACK_APP_ONLY, for event-ack and for since: acked or consumer', async () => {
+		const { bus } = await seeded3();
+		for (const refused of [
+			await ack(bus, { cursor: 'v1.1' }),
+			await ack(bus, { cursor: 'v1.1' }, undefined, 'ada'),
+			await list(bus, { since: 'acked' }),
+			await list(bus, { consumer: 'sync' }, undefined, 'ada'),
+		])
+			expect(refused.error?.code).toBe('EVENT_ACK_APP_ONLY');
+		expect((await list(bus, { since: 'v1.1' })).success).toBe(true);
+	});
+
+	it('P7-C2: refuses a cursor event-list did not give, or one no longer kept', async () => {
+		const { bus } = await seeded3();
+		for (const cursor of ['v1.4', 'nonsense', 'acked', 'v1.01'])
+			expect((await ack(bus, { cursor }, 'watch')).error?.code).toBe('EVENT_CURSOR_INVALID');
+		const store = new MemoryAdapter();
+		const { bus: pruned } = busOver(store);
+		await project(
+			pruned,
+			Array.from({ length: EVENT_RETENTION + 2 }, () =>
+				entry('app-instance-refresh', { input: { instance: 'watch' } })
+			)
+		);
+		expect((await ack(pruned, { cursor: 'v1.1' }, 'watch')).error?.code).toBe(
+			'EVENT_CURSOR_EXPIRED'
+		);
+	}, 60_000);
+
+	it('P7-C2: answers EVENT_STREAM_UNAVAILABLE on a hosted lane, keeping the cursor in the app’s store', async () => {
+		const deps: BusDeps = {
+			store: new MemoryAdapter(),
+			scope: {
+				workspace: { id: 'personal', name: 'Personal' },
+				allows: () => true,
+				projects: new Map(),
+			} as unknown as ScopeRuntime,
+			apps: () =>
+				({
+					owners: new Map(),
+					summaries: () => [{ instance: 'watch', state: 'ready' }],
+					detail: () => ({ success: true, data: { grants: [{ name: 'events', served: true }] } }),
+					port: () => ({ manifest: { plugin: { id: 'watch' } } }),
+				}) as unknown as AppsRuntime,
+			isMutation: () => false,
+			identity: { mode: 'provider' },
+			deployment: { host: { kind: 'hosted' } },
+		};
+		const bus = createBus(deps, () => 'ada');
+		const refused = [
+			await ack(bus, { cursor: 'v1.0' }, 'watch', 'ada'),
+			await list(bus, { since: 'acked' }, 'watch', 'ada'),
+		];
+		for (const each of refused) {
+			expect(each.error?.code).toBe('EVENT_STREAM_UNAVAILABLE');
+			expect(each.error?.suggestion).toBe("Keep the cursor in the app's store");
+		}
+		// `event-list` itself still answers the empty stream there.
+		expect((await list(bus, {}, 'watch', 'ada')).data?.events).toEqual([]);
+	});
+
+	it('P7-C2: answers two acknowledgements of one consumer in the order written, each the cursor it replaced', async () => {
+		// A store whose cursor reads answer late, so each acknowledgement reads before either writes.
+		const store = new MemoryAdapter();
+		const get = store.get.bind(store);
+		store.get = (async (table: string, id: string) => {
+			const row = await get(table, id);
+			if (table === 'event_cursor') await new Promise((resolve) => setTimeout(resolve, 5));
+			return row;
+		}) as typeof store.get;
+		const made = busOver(store);
+		await project(
+			made.bus,
+			[1, 2, 3].map((n) =>
+				entry('app-instance-refresh', { input: { instance: 'watch' }, data: { n } })
+			)
+		);
+		const { bus } = made;
+		const [first, second] = await Promise.all([
+			ack(bus, { cursor: 'v1.1' }, 'watch'),
+			ack(bus, { cursor: 'v1.2' }, 'watch'),
+		]);
+		expect(first.data?.previous).toBeNull();
+		expect(second.data?.previous).toBe('v1.1');
+		expect(seqs(await list(bus, { since: 'acked' }, 'watch'))).toEqual([3]);
+	});
+
+	it('P7-C2: replays an app’s event-ack as it ran, hides it from the picker, and is no agent’s command', async () => {
+		seeded = await p5Base({ provider: false });
+		const { kernel } = seeded;
+		await kernel.agent.call('mailfix-thread-archive', { thread: 'thr_1' });
+		const port = kernel.appPort('mailfixapp');
+		const listed = await port.call<Listed>('event-list', {});
+		expect(listed.data?.cursor).not.toBe('v1.0');
+		const acked = await port.call('event-ack', { cursor: listed.data?.cursor });
+		expect(acked.success).toBe(true);
+		const replayed = await replayKernel(await seeded.journal.read(), {
+			...(seeded.deployment ? { deployment: seeded.deployment } : {}),
+			...(seeded.ports ? { ports: seeded.ports } : {}),
+			store: new MemoryAdapter(),
+		});
+		expect(replayed.report.diverged).toBe(false);
+		const found = await kernel.call<{ items: Array<{ name: string }> }>('palette-search', {
+			query: 'event',
+		});
+		expect(found.data?.items.map((item) => item.name)).not.toContain('event-ack');
+		expect(kernel.agent.listCommands().map((each) => each.name)).not.toContain('event-ack');
+		const agent = await kernel.agent.call('event-ack', { cursor: 'v1.0' });
+		expect(agent.error?.code).toBe('COMMAND_NOT_EXPOSED');
+	});
+
+	it('P7-C2: answers an app without the events grant GRANT_REQUIRED', async () => {
+		seeded = await p5Base({ provider: false });
+		const port = seeded.kernel.appPort('hello');
+		expect(APP_CALLABLE_SHELL_COMMANDS_V3).toContain('event-ack');
+		expect((await port.call('event-ack', { cursor: 'v1.0' })).error?.code).toBe('GRANT_REQUIRED');
+		const person = await seeded.kernel.call('event-ack', { cursor: 'v1.0' });
+		expect(person.error?.code).toBe('EVENT_ACK_APP_ONLY');
 	});
 });

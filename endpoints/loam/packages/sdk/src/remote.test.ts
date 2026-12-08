@@ -808,6 +808,11 @@ describe('P7-A3: a handler worker keeps phase 1’s handler protocol, each call 
 				await ctx.store?.put('k', 'v');
 				return { success: true };
 			},
+			// A publish the shell refuses, not caught: answered as that refusal, not `HANDLER_THREW` (13.2).
+			loud: async (_input, ctx) => {
+				await ctx.events?.publish('item-added', {});
+				return { success: true };
+			},
 			documents: async (_input, ctx) => (await ctx.documents?.list({ limit: 1 })) as CommandResult,
 			'store-keys': (_input, ctx) => ({
 				success: true,
@@ -886,6 +891,25 @@ describe('P7-A3: a handler worker keeps phase 1’s handler protocol, each call 
 			'list',
 			'put',
 		]);
+		const rate = await shell.call(
+			'loud',
+			{},
+			{
+				grants: ['events'],
+				answer: () => ({
+					error: {
+						code: -32000,
+						message: 'Too many events',
+						data: { code: 'EVENT_PUBLISH_RATE', suggestion: 'Publish again after a second' },
+					},
+				}),
+			}
+		);
+		expect(rate.error).toEqual({
+			code: 'EVENT_PUBLISH_RATE',
+			message: 'Too many events',
+			suggestion: 'Publish again after a second',
+		});
 		shell.close();
 	});
 

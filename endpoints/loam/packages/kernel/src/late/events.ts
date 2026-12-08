@@ -39,12 +39,17 @@ export const EVENT_TABLE = 'event';
 export const EVENT_META_TABLE = 'event_meta';
 export const EVENT_APP_TABLE = 'event_app';
 export const EVENT_APP_META_TABLE = 'event_app_meta';
+/** An app's durable cursor per consumer (phase 7 specification, 13.2; D232): `event-ack` writes it, `since: 'acked'` reads it. */
+export const EVENT_CURSOR_TABLE = 'event_cursor';
 /** The workspace stream's retention (9.2): past it, the oldest event goes, and its app index entries with it. */
 export const EVENT_RETENTION = 10_000;
 /** `event-list`'s page (9.2's input bounds). */
 export const EVENT_LIST_LIMIT = Object.freeze({ default: 50, max: 200 });
 
 const CURSOR = /^v1\.(0|[1-9][0-9]{0,14})$/;
+/** An `event-ack` consumer's name (13.4), `default` when none is given. */
+const CONSUMER = /^[a-z][a-z0-9-]{0,31}$/;
+const CONSUMER_PATTERN = '^[a-z][a-z0-9-]{0,31}$';
 const pad = (seq: number): string => String(seq).padStart(15, '0');
 const cursorOf = (seq: number): string => `v1.${seq}`;
 
@@ -597,7 +602,27 @@ const listInput = z.strictObject({
 	),
 	instance: z.optional(z.string().check(z.regex(/^(?!p$)[a-z][a-z0-9]{0,31}$/))),
 	limit: z.optional(z.int().check(z.minimum(1), z.maximum(EVENT_LIST_LIMIT.max))),
+	/** Whose cursor `since: 'acked'` reads (13.4): an app's alone. */
+	consumer: z.optional(z.string().check(z.regex(CONSUMER))),
 });
+
+/** `event-ack`'s input (13.4): a cursor `event-list` gave, and the consumer whose cursor it is. */
+const ackInput = z.strictObject({
+	cursor: z.string().check(z.maxLength(64)),
+	consumer: z.optional(z.string().check(z.regex(CONSUMER))),
+});
+
+/** A consumer's stored cursor (13.2): one row per workspace, person, instance and consumer. */
+interface StoredCursorV1 {
+	id: string;
+	workspace: string;
+	person: string;
+	instance: string;
+	consumer: string;
+	seq: number;
+	cursor: string;
+	at: number;
+}
 
 /**
  * The input validator's own refusal of a kind named twice, as `z.refine` gave it: checked first in the handler, since
@@ -640,12 +665,26 @@ const EVENT_LIST_JSON: JsonSchema = {
 		},
 		instance: { type: 'string', pattern: '^(?!p$)[a-z][a-z0-9]{0,31}$' },
 		limit: { type: 'integer', minimum: 1, maximum: EVENT_LIST_LIMIT.max },
+		consumer: { type: 'string', pattern: CONSUMER_PATTERN },
 	},
+	additionalProperties: false,
+};
+
+/** `event-ack`'s input as JSON Schema, held equal to its Zod schema as `event-list`'s is. */
+const EVENT_ACK_JSON: JsonSchema = {
+	type: 'object',
+	properties: {
+		cursor: { type: 'string', maxLength: 64 },
+		consumer: { type: 'string', pattern: CONSUMER_PATTERN },
+	},
+	required: ['cursor'],
 	additionalProperties: false,
 };
 
 export interface Bus {
 	command: ZodCommandDefinition;
+	/** `event-ack` (phase 7 specification, 13.2 and 13.4; D232): an app's durable cursor, per consumer. */
+	ack: ZodCommandDefinition;
 	/**
 	 * The sink accepted `entry`: its readers are decided now, with the state it left (9.2's index), and the write follows
 	 * in journal order, batched.
@@ -1072,17 +1111,15 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		if (input.kinds && new Set(input.kinds).size !== input.kinds.length) return kindsTwice();
 		const caller = (context as KernelFieldContext).caller;
 		const person = personOf(context as { actor?: AccessActorV1 });
+		const acked = input.since === 'acked';
+		if (caller === undefined && (acked || input.consumer !== undefined)) return appOnly();
 		let reader: AppReader | undefined;
 		if (caller !== undefined) {
 			reader = readerOf(caller);
-			if (!reader?.events)
-				return kernelFailure(
-					'GRANT_REQUIRED',
-					'This app holds no events grant',
-					"Ask the deployer to add the 'events' grant to this app's manifest"
-				);
+			if (!reader?.events) return noEventsGrant();
 		}
-		if (input.since !== undefined && !CURSOR.test(input.since)) return invalidCursor();
+		if (acked && !deps.local) return streamUnavailable();
+		if (input.since !== undefined && !acked && !CURSOR.test(input.since)) return invalidCursor();
 		await catchUp().catch(() => {});
 		const callScope = (context as { scope?: ScopeV1 }).scope;
 		const viewer: EventViewerV1 = reader
@@ -1099,16 +1136,21 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		const stream = reader
 			? await metaOf(EVENT_APP_META_TABLE, key)
 			: await metaOf(EVENT_META_TABLE, metaId());
-		const since = input.since === undefined ? undefined : Number(input.since.slice(3));
+		// `since: 'acked'` reads after the consumer's stored cursor, from the oldest kept when none is stored (13.2).
+		const since =
+			input.since === undefined
+				? undefined
+				: acked
+					? ((
+							await store.get<StoredCursorV1>(
+								EVENT_CURSOR_TABLE,
+								`${key}:${input.consumer ?? 'default'}`
+							)
+						)?.seq ?? stream.floorSeq)
+					: Number(input.since.slice(3));
 		if (since !== undefined) {
 			if (since > stream.headSeq) return invalidCursor();
-			if (stream.floorSeq > 0 && since < stream.floorSeq)
-				return kernelFailure(
-					'EVENT_CURSOR_EXPIRED',
-					'The events after this cursor are no longer kept',
-					'Read the current state again, then call event-list with no since for a new cursor',
-					{ retryable: false }
-				);
+			if (stream.floorSeq > 0 && since < stream.floorSeq) return expiredCursor();
 		}
 		const limit = input.limit ?? EVENT_LIST_LIMIT.default;
 		const kinds = input.kinds ? new Set(input.kinds) : undefined;
@@ -1192,6 +1234,75 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		});
 	}
 
+	/**
+	 * `event-ack` (13.2, D232): store how far `consumer` of the calling app has read its stream for this person. Any
+	 * cursor the app may read is accepted, an earlier one included, which is how a consumer replays.
+	 */
+	async function ack(input: z.infer<typeof ackInput>, context: CommandContext) {
+		const caller = (context as KernelFieldContext).caller;
+		if (caller === undefined) return appOnly();
+		const reader = readerOf(caller);
+		if (!reader?.events) return noEventsGrant();
+		if (!deps.local) return streamUnavailable();
+		if (!CURSOR.test(input.cursor)) return invalidCursor();
+		await catchUp().catch(() => {});
+		// A replay decides the entries before this one as it runs them, and writes them at its end: written now, so the
+		// bounds are read from the stream this call saw live (9.2's replay parity).
+		if (deps.replaying()) await run(write).catch(() => {});
+		const stream = streamOf(context);
+		const key = streamId(stream, reader.instance);
+		const meta = await metaOf(EVENT_APP_META_TABLE, key);
+		const seq = Number(input.cursor.slice(3));
+		if (seq > meta.headSeq) return invalidCursor();
+		if (meta.floorSeq > 0 && seq < meta.floorSeq) return expiredCursor();
+		const consumer = input.consumer ?? 'default';
+		const id = `${key}:${consumer}`;
+		// One consumer's acknowledgements one at a time, so each answers the cursor it replaced.
+		const turn = (acking.get(id) ?? Promise.resolve()).then(async () => {
+			const previous = await store.get<StoredCursorV1>(EVENT_CURSOR_TABLE, id);
+			const row: StoredCursorV1 = {
+				id,
+				workspace: deps.workspace(),
+				person: stream,
+				instance: reader.instance,
+				consumer,
+				seq,
+				cursor: cursorOf(seq),
+				at: Date.now(),
+			};
+			const { summary } = await store.batch([
+				{ method: 'PUT', path: `/${EVENT_CURSOR_TABLE}/${encodeURIComponent(id)}`, body: row },
+			]);
+			if (summary.failed > 0) throw new Error('The cursor was not stored');
+			return success({ consumer, acknowledged: row.cursor, previous: previous?.cursor ?? null });
+		});
+		const settled = turn.then(
+			() => {},
+			() => {}
+		);
+		acking.set(id, settled);
+		void settled.then(() => {
+			if (acking.get(id) === settled) acking.delete(id);
+		});
+		return turn;
+	}
+	const acking = new Map<string, Promise<void>>();
+
+	const ackCommand = defineCommandWithSchema({
+		name: 'event-ack',
+		description:
+			"Store how far one of this app's consumers has read its events, read back with event-list's since: 'acked'",
+		category: 'bus',
+		mutation: true,
+		executionTime: 'fast',
+		// An app's call alone (13.4): palette-registered, since an app's port runs on it, but hidden from the picker
+		// (`PICKER_HIDDEN`), and not the agent's, so an agent hears `COMMAND_NOT_EXPOSED`, never a confirmation.
+		expose: { agent: false },
+		input: ackInput,
+		jsonSchema: EVENT_ACK_JSON,
+		handler: (input, context) => ack(input, context) as Promise<CommandResult<never>>,
+	}) as unknown as ZodCommandDefinition;
+
 	const command = defineCommandWithSchema({
 		name: 'event-list',
 		description:
@@ -1206,6 +1317,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 
 	const bus: Bus = {
 		command,
+		ack: ackCommand,
 		appended(entry) {
 			if (deps.replaying() || !deps.local || entry.seq <= decidedThrough || live.has(entry.seq))
 				return;
@@ -1237,6 +1349,37 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 	if (given.internals?.replaying) given.internals.events = bus;
 	return bus;
 }
+
+const noEventsGrant = () =>
+	kernelFailure(
+		'GRANT_REQUIRED',
+		'This app holds no events grant',
+		"Ask the deployer to add the 'events' grant to this app's manifest"
+	);
+
+const expiredCursor = () =>
+	kernelFailure(
+		'EVENT_CURSOR_EXPIRED',
+		'The events after this cursor are no longer kept',
+		'Read the current state again, then call event-list with no since for a new cursor',
+		{ retryable: false }
+	);
+
+/** `event-ack`, and `event-list`'s `since: 'acked'` or `consumer`, from a person or an agent (13.4). */
+const appOnly = () =>
+	kernelFailure(
+		'EVENT_ACK_APP_ONLY',
+		"Only an app's own code keeps an event cursor",
+		'Read events with event-list { since }'
+	);
+
+/** A hosted lane keeps no bus until phase 5's milestone C serves the stream (13.2, D232). */
+const streamUnavailable = () =>
+	kernelFailure(
+		'EVENT_STREAM_UNAVAILABLE',
+		'This lane keeps no event stream yet, so it keeps no event cursor',
+		"Keep the cursor in the app's store"
+	);
 
 const invalidCursor = () =>
 	kernelFailure(

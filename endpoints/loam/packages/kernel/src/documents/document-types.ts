@@ -6,7 +6,7 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ManifestV5 } from '@lushly-dev/loam-manifest';
+import type { ManifestV5, NativeDocumentType } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
 import type { StoreQuota } from '../apps/store.js';
@@ -36,7 +36,13 @@ export const documentContentKey = (document: string): string => `doc/${document}
  */
 export const DOCUMENT_INPUT_MAX_BYTES = 256 * 1024;
 
-type ManifestType = NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number];
+/** A native or view type: a kit type (13.1, D229) is registered by phase 7's step 15, not here. */
+type ManifestType = NativeDocumentType;
+
+/** Whether a declared type is a native or view one, which this registry serves (phase 7 specification, 13.1). */
+const isNativeType = (
+	declared: NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number]
+): declared is NativeDocumentType => declared.editor.kit === undefined;
 
 /** A registered type: what `document-type-list` shows, and what only the kernel reads. */
 export interface RegisteredTypeV1 extends DocumentTypeV1 {
@@ -67,7 +73,9 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 	const conflicts = new Map<string, Array<{ code: string; message: string }>>();
 	for (const { instance, app, kind, manifest } of apps) {
 		if (kind === 'mounted') continue;
-		for (const declared of manifest?.ui?.documents ?? []) {
+		// A kit type's content and editors are the shell's, which phase 7's step 15 registers (13.1): until then the
+		// registry leaves it out, so `document-create` of it is `DOCUMENT_TYPE_UNKNOWN`.
+		for (const declared of (manifest?.ui?.documents ?? []).filter(isNativeType)) {
 			const held = types.get(declared.id);
 			if (held) {
 				conflicts.set(instance, [
@@ -307,8 +315,8 @@ export function createDocumentCheck(deps: DocumentCheckDeps): DocumentCheck {
 		const apps = deps.apps();
 		const instance = apps.owners.get(name)?.instance;
 		if (instance === undefined) return undefined;
-		const declared = manifestOf(apps, instance)?.ui?.documents?.find((type) =>
-			type.instance_commands.includes(name)
+		const declared = manifestOf(apps, instance)?.ui?.documents?.find(
+			(type) => isNativeType(type) && type.instance_commands.includes(name)
 		);
 		return declared ? { type: declared.id, instance } : undefined;
 	}

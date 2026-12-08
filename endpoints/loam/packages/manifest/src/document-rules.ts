@@ -2,6 +2,11 @@
  * @fileoverview `ui.documents` (documents specification, 2.1; D23, D46, D79): each type's rules beyond the
  * schema, served from phase 2's step 9. Each has a case in `profile-cases.json`. A template's `content`
  * against its type's `content_schema` is `app check`'s and `app pack`'s, which read the files (2.1).
+ *
+ * A kit type (phase 7 specification, 13.1, D229), `editor = { kit = "text" | "table" }` in manifest version 5, keeps
+ * the id and `scope_levels` rules; the shell holds every key of a native or view type's content for it, so each is
+ * `MANIFEST_KIT_KEY_REFUSED`, and a table's `row_schema` is held to {@link flatSchemaProblem}, as a trigger's payload
+ * schema is (13.2).
  */
 
 import { inputSchemaProblem } from './core-rules.js';
@@ -14,8 +19,206 @@ type Refuse = (
 	suggestion: string
 ) => void;
 
+/** Phase 5's identifier rule (its 4.5), for a flat schema's property names and string `enum` values (13.1). */
+export const FLAT_SCHEMA_IDENTIFIER = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** 13.1's bounds of a flat schema: its properties, a property's `enum` values, `maxLength` and `title`. */
+export const FLAT_SCHEMA_LIMITS = Object.freeze({
+	properties: 32,
+	enum: 32,
+	maxLength: 4096,
+	title: 80,
+});
+
+/** The keys a kit type may not hold: the shell holds each for it (13.1). */
+export const KIT_REFUSED_KEYS = Object.freeze([
+	'content_schema',
+	'content_version',
+	'instance_commands',
+	'autosave_ms',
+	'export_command',
+	'import_command',
+	'embed',
+	'inspector',
+	'binding',
+	'templates',
+	'expose',
+] as const);
+
+const FLAT_TYPES = new Set(['string', 'number', 'integer', 'boolean']);
+const FLAT_ROOT_KEYS = new Set(['type', 'properties', 'required', 'additionalProperties']);
+const FLAT_PROPERTY_KEYS = new Set(['type', 'title', 'enum', 'minimum', 'maximum', 'maxLength']);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const fitsType = (type: string, value: unknown): boolean =>
+	type === 'string'
+		? typeof value === 'string'
+		: type === 'boolean'
+			? typeof value === 'boolean'
+			: typeof value === 'number' &&
+				Number.isFinite(value) &&
+				(type === 'number' || Number.isInteger(value));
+
+/**
+ * What breaks 13.1's flat schema, as `[pointer below the schema, problem]`, or undefined: `{ type = "object",
+ * properties, required?, additionalProperties = false }` with 1 to 32 properties named by phase 5's identifier rule,
+ * each `{ type, title?, enum?, minimum?, maximum?, maxLength? }` of `string`, `number`, `integer` or `boolean`, an
+ * `enum` of 1 to 32 values of that type (strings by the identifier rule), `minimum` and `maximum` for a number,
+ * `maxLength` (at most 4,096) for a string, `title` 1 to 80 characters. Nothing nests.
+ */
+export function flatSchemaProblem(schema: unknown): [string, string] | undefined {
+	if (!isRecord(schema)) return ['', 'it is not a table'];
+	for (const key of Object.keys(schema))
+		if (!FLAT_ROOT_KEYS.has(key)) return [`/${key}`, `\`${key}\` is not a key of a flat schema`];
+	if (schema.type !== 'object') return ['/type', '`type` is `"object"`'];
+	if (schema.additionalProperties !== false)
+		return ['/additionalProperties', '`additionalProperties` is `false`'];
+	const properties = schema.properties;
+	if (!isRecord(properties)) return ['/properties', '`properties` is a table'];
+	const names = Object.keys(properties);
+	if (names.length < 1 || names.length > FLAT_SCHEMA_LIMITS.properties)
+		return ['/properties', `it holds 1 to ${FLAT_SCHEMA_LIMITS.properties} properties`];
+	for (const name of names) {
+		const at = `/properties/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`;
+		if (!FLAT_SCHEMA_IDENTIFIER.test(name))
+			return [at, `the property name breaks the identifier rule ${FLAT_SCHEMA_IDENTIFIER.source}`];
+		const property = properties[name];
+		if (!isRecord(property)) return [at, 'a property is a table'];
+		for (const key of Object.keys(property))
+			if (!FLAT_PROPERTY_KEYS.has(key))
+				return [`${at}/${key}`, `\`${key}\` is not a key of a flat property: nothing nests`];
+		const type = property.type;
+		if (typeof type !== 'string' || !FLAT_TYPES.has(type))
+			return [`${at}/type`, '`type` is `string`, `number`, `integer` or `boolean`'];
+		const title = property.title;
+		// Characters as JSON Schema counts them, code points, not UTF-16 units.
+		const titleLength = typeof title === 'string' ? [...title].length : 0;
+		if (
+			title !== undefined &&
+			(typeof title !== 'string' || titleLength < 1 || titleLength > FLAT_SCHEMA_LIMITS.title)
+		)
+			return [`${at}/title`, `\`title\` is 1 to ${FLAT_SCHEMA_LIMITS.title} characters`];
+		if (property.enum !== undefined) {
+			const values = property.enum;
+			if (
+				!Array.isArray(values) ||
+				values.length < 1 ||
+				values.length > FLAT_SCHEMA_LIMITS.enum ||
+				new Set(values).size !== values.length
+			)
+				return [`${at}/enum`, `\`enum\` holds 1 to ${FLAT_SCHEMA_LIMITS.enum} distinct values`];
+			for (const value of values) {
+				if (!fitsType(type, value)) return [`${at}/enum`, `each \`enum\` value is a ${type}`];
+				if (typeof value === 'string' && !FLAT_SCHEMA_IDENTIFIER.test(value))
+					return [
+						`${at}/enum`,
+						`an \`enum\` value breaks the identifier rule ${FLAT_SCHEMA_IDENTIFIER.source}`,
+					];
+			}
+		}
+		const numeric = type === 'number' || type === 'integer';
+		for (const bound of ['minimum', 'maximum'] as const)
+			if (property[bound] !== undefined && (!numeric || !fitsType('number', property[bound])))
+				return [`${at}/${bound}`, `\`${bound}\` is a number, of a number's property`];
+		if (
+			numeric &&
+			typeof property.minimum === 'number' &&
+			typeof property.maximum === 'number' &&
+			property.minimum > property.maximum
+		)
+			return [`${at}/minimum`, '`minimum` is at most `maximum`'];
+		const maxLength = property.maxLength;
+		if (
+			maxLength !== undefined &&
+			(type !== 'string' ||
+				typeof maxLength !== 'number' ||
+				!Number.isInteger(maxLength) ||
+				maxLength < 0 ||
+				maxLength > FLAT_SCHEMA_LIMITS.maxLength)
+		)
+			return [
+				`${at}/maxLength`,
+				`\`maxLength\` is a string's, an integer of 0 to ${FLAT_SCHEMA_LIMITS.maxLength}`,
+			];
+	}
+	const required = schema.required;
+	if (required !== undefined) {
+		if (
+			!Array.isArray(required) ||
+			new Set(required).size !== required.length ||
+			required.some((name) => typeof name !== 'string' || !Object.hasOwn(properties, name))
+		)
+			return ['/required', '`required` names distinct properties of `properties`'];
+	}
+	return undefined;
+}
+
 /** A type's id: the plugin's id, or `<plugin id>-<name>` (2.1). */
 const TYPE_ID = /^[a-z][a-z0-9]{0,31}(-[a-z][a-z0-9]{0,31})?$/;
+
+type DocumentType = NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number];
+
+/** A native or view type, which the schema holds to every key a kit type leaves out (13.1). */
+export type NativeDocumentType = DocumentType &
+	Required<
+		Pick<
+			DocumentType,
+			'icon' | 'content_schema' | 'content_version' | 'instance_commands' | 'binding' | 'templates'
+		>
+	>;
+
+/** A kit type (13.1, D229): `editor = { kit }`. */
+export type KitDocumentType = DocumentType & { editor: { kit: 'text' | 'table' } };
+
+/** Whether a declared type is a kit type, whose content and editor are the shell's (13.1). */
+export function isKitDocumentType(type: DocumentType): type is KitDocumentType {
+	return type.editor?.kit !== undefined;
+}
+
+/** A kit type's rules (13.1): no key of a native type's content, and a table's flat `row_schema`. */
+function kitRules(type: DocumentType, at: string, refuse: Refuse): void {
+	const held = type as Record<string, unknown>;
+	for (const key of KIT_REFUSED_KEYS) {
+		if (held[key] === undefined) continue;
+		refuse(
+			'MANIFEST_KIT_KEY_REFUSED',
+			`${at}/${key}`,
+			`A kit type has no \`${key}\`: the shell holds it for the type.`,
+			`Remove \`${key}\`.`
+		);
+	}
+	if (type.editor.kit === 'text') {
+		if (type.row_schema !== undefined) {
+			refuse(
+				'MANIFEST_KIT_KEY_REFUSED',
+				`${at}/row_schema`,
+				'A `text` kit type has no `row_schema`: only a table has rows.',
+				'Remove `row_schema`, or set `editor = { kit = "table" }`.'
+			);
+		}
+		return;
+	}
+	if (type.row_schema === undefined) {
+		refuse(
+			'MANIFEST_KIT_SCHEMA_REFUSED',
+			`${at}/row_schema`,
+			'A `table` kit type declares `row_schema`, the schema of a row.',
+			'Declare `row_schema` as a flat object of typed properties (13.1).'
+		);
+		return;
+	}
+	const [below, problem] = flatSchemaProblem(type.row_schema) ?? [];
+	if (problem !== undefined) {
+		refuse(
+			'MANIFEST_KIT_SCHEMA_REFUSED',
+			`${at}/row_schema${below}`,
+			`This \`row_schema\` is refused: ${problem}.`,
+			'Keep the schema flat: an object of 1 to 32 typed properties, with no nesting.'
+		);
+	}
+}
 
 /** Whether a command's packed input schema requires each property, as a string where `string` says so. */
 function takes(command: { input_schema?: unknown } | undefined, names: string[]): boolean {
@@ -47,7 +250,11 @@ export function documentRules(
 		);
 		return;
 	}
-	if (!(manifest.grants ?? []).some((grant) => grant.name === 'store')) {
+	// A kit type's content is the shell's (13.1, D216), so only a native or view type needs the app's store.
+	if (
+		types.some((type) => type.editor?.kit === undefined) &&
+		!(manifest.grants ?? []).some((grant) => grant.name === 'store')
+	) {
 		refuse(
 			'GRANT_REQUIRED',
 			'/ui/documents',
@@ -70,6 +277,20 @@ export function documentRules(
 			);
 		}
 		ids.add(type.id);
+		if (type.scope_levels?.some((level) => !levels.includes(level))) {
+			refuse(
+				'DOCUMENT_SCOPE_INVALID',
+				`${at}/scope_levels`,
+				"A type's levels are a subset of `app.scope_levels`.",
+				`Use only ${levels.join(' and ')}, or widen \`app.scope_levels\`.`
+			);
+		}
+		if (type.editor?.kit !== undefined) {
+			kitRules(type, at, refuse);
+			return;
+		}
+		// A native or view type: the keys the schema leaves to the `else` of a kit type (13.1).
+		const native = type as NativeDocumentType;
 		const [problem, remedy] = inputSchemaProblem(type.content_schema) ?? [];
 		if (problem) {
 			refuse(
@@ -90,7 +311,7 @@ export function documentRules(
 			}
 		};
 		const instance = 'takes a required string `document`';
-		type.instance_commands.forEach((name, at2) => {
+		native.instance_commands.forEach((name, at2) => {
 			command(
 				name,
 				`${at}/instance_commands/${at2}`,
@@ -99,31 +320,31 @@ export function documentRules(
 			);
 		});
 		// Each is one of the type's instance commands, so its content passes 4.2's check and 4.4's bound.
-		const listed = (name: string | undefined) => type.instance_commands.includes(name as string);
-		const exported = commands.get(type.export_command as string);
+		const listed = (name: string | undefined) => native.instance_commands.includes(name as string);
+		const exported = commands.get(native.export_command as string);
 		command(
-			type.export_command,
+			native.export_command,
 			`${at}/export_command`,
-			listed(type.export_command) && exported?.effects.join() === 'inspect',
+			listed(native.export_command) && exported?.effects.join() === 'inspect',
 			`is one of \`instance_commands\`, with \`effects = ["inspect"]\``
 		);
 		command(
-			type.import_command,
+			native.import_command,
 			`${at}/import_command`,
-			listed(type.import_command) &&
-				takes(commands.get(type.import_command as string), ['document', 'content']),
+			listed(native.import_command) &&
+				takes(commands.get(native.import_command as string), ['document', 'content']),
 			'is one of `instance_commands`, and takes `document` and `content`'
 		);
-		if (type.scope_levels?.some((level) => !levels.includes(level))) {
+		if (native.row_schema !== undefined) {
 			refuse(
-				'DOCUMENT_SCOPE_INVALID',
-				`${at}/scope_levels`,
-				"A type's levels are a subset of `app.scope_levels`.",
-				`Use only ${levels.join(' and ')}, or widen \`app.scope_levels\`.`
+				'MANIFEST_KIT_KEY_REFUSED',
+				`${at}/row_schema`,
+				"`row_schema` is a kit table's, and this type has its own editor.",
+				'Remove `row_schema`, or set `editor = { kit = "table" }`.'
 			);
 		}
 		for (const part of ['editor', 'embed'] as const) {
-			const surface = type[part];
+			const surface = native[part];
 			if (!surface) continue;
 			const pointer = `${at}/${part}`;
 			if (
@@ -149,7 +370,7 @@ export function documentRules(
 			}
 			element(surface.element, `${pointer}/element`);
 		}
-		if (type.inspector) {
+		if (native.inspector) {
 			if (kind !== 'native') {
 				refuse(
 					'MANIFEST_SURFACE_KIND',
@@ -158,9 +379,9 @@ export function documentRules(
 					'Remove `inspector`.'
 				);
 			}
-			element(type.inspector.element, `${at}/inspector/element`);
+			element(native.inspector.element, `${at}/inspector/element`);
 		}
-		if (type.binding.model === 'crdt') {
+		if (native.binding.model === 'crdt') {
 			refuse(
 				'BINDING_MODEL_UNAVAILABLE',
 				`${at}/binding/model`,
@@ -169,7 +390,7 @@ export function documentRules(
 			);
 		}
 		const templates = new Set<string>();
-		if (type.templates.length < 1 || type.templates.length > 20) {
+		if (native.templates.length < 1 || native.templates.length > 20) {
 			refuse(
 				'DOCUMENT_TEMPLATE_INVALID',
 				`${at}/templates`,
@@ -177,7 +398,7 @@ export function documentRules(
 				'Declare at least one template, and at most 20.'
 			);
 		}
-		type.templates.forEach((template, at2) => {
+		native.templates.forEach((template, at2) => {
 			if (templates.has(template.id)) {
 				refuse(
 					'DOCUMENT_TEMPLATE_INVALID',

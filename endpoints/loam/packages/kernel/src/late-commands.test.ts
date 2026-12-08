@@ -56,13 +56,14 @@ describe('stage A and stage B', () => {
 		await kernel.appsReady;
 		expect(kernel.listCommands().map((row) => row.name)).toEqual([...SHELL_COMMAND_NAMES]);
 		// The copilot's queries are the palette's alone (phase 5 specification, 3.5), and a person signs in:
-		// afd-auth keeps `auth-sign-in` off the agent surface.
+		// afd-auth keeps `auth-sign-in` off the agent surface. `event-ack` is an app's call alone (phase 7's 13.4).
 		expect(kernel.agent.listCommands().map((row) => row.name)).toEqual(
 			SHELL_COMMAND_NAMES.filter(
 				(name) =>
 					!(COPILOT_QUERIES as readonly string[]).includes(name) &&
 					!SHELL_KEY_ACTIONS.some((action) => action === name) &&
-					name !== 'auth-sign-in'
+					name !== 'auth-sign-in' &&
+					name !== 'event-ack'
 			)
 		);
 		expect(kernel.lateFailure).toBeUndefined();

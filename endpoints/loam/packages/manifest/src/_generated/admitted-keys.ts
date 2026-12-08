@@ -119,7 +119,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"new",
 			"settings",
 			"account",
-			"experiments"
+			"experiments",
+			"automations"
 		],
 		"/ui/surfaces": [
 			"rail",
@@ -260,13 +261,15 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"inspector",
 			"binding",
 			"templates",
-			"expose"
+			"expose",
+			"row_schema"
 		],
 		"/ui/documents/*/instance_commands": [],
 		"/ui/documents/*/scope_levels": [],
 		"/ui/documents/*/editor": [
 			"element",
-			"resource"
+			"resource",
+			"kit"
 		],
 		"/ui/documents/*/embed": [
 			"element",
@@ -351,6 +354,18 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"ends",
 			"stage"
 		],
+		"/ui/automations": [
+			"triggers",
+			"actions"
+		],
+		"/ui/automations/triggers": [],
+		"/ui/automations/triggers/*": [
+			"event",
+			"title",
+			"description",
+			"schema"
+		],
+		"/ui/automations/actions": [],
 		"/native": [
 			"entry"
 		],

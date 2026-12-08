@@ -10,8 +10,10 @@ import {
 	clientFor,
 	type HandlerCallParams,
 	mulberry32,
+	publishFor,
 	refusal,
 	resultOf,
+	shellRefusalOf,
 	storeFor,
 } from './handler-call.js';
 import {
@@ -19,12 +21,13 @@ import {
 	type AppDefinitionV1,
 	type DocumentChangeV1,
 	type DocumentRefV1,
+	eventsOver,
 	type LoamClientV1,
 	type OverlayResultV1,
 	projectsOver,
 	settingsOver,
 } from './index.js';
-import { createPeer, createPortPeer, RpcFailure, type RpcPeer } from './rpc.js';
+import { createPeer, createPortPeer, type RpcPeer } from './rpc.js';
 
 export { mulberry32 };
 
@@ -250,6 +253,10 @@ function callContext(peer: RpcPeer, { callId, context }: HandlerCallParams): App
 			? { random: mulberry32(randomSeed) }
 			: {}),
 		...(granted.has('store') ? { store: storeFor(peer, callId) } : {}),
+		// `event-list`, and the call's own publishes (phase 7 specification, 13.2).
+		...(granted.has('events')
+			? { events: { ...eventsOver(client), publish: publishFor(peer) } }
+			: {}),
 	};
 }
 
@@ -277,13 +284,10 @@ export function serveHandlers(definition: AppDefinitionV1): void {
 			// When the host transferred a per-call MessagePort, all store and tools/call requests use it (#860).
 			return await handler(call.input as never, callContext(callPeer ?? peer, call));
 		} catch (cause) {
-			// The shell's own refusal of a request the handler made, as its store's `QUOTA_EXCEEDED`: the refusal itself,
-			// with its code and details, as a native handler's is (phase 4 specification, section 11).
-			if (
-				cause instanceof RpcFailure &&
-				typeof (cause.data as { code?: unknown })?.code === 'string'
-			)
-				return failure(refusal(cause));
+			// The shell's own refusal of a request the handler made, as its store's `QUOTA_EXCEEDED` or a publish's: the refusal
+			// itself, with its code and details, as a native handler's is (phase 4 specification, section 11).
+			const refused = shellRefusalOf(cause);
+			if (refused) return failure(refusal(refused));
 			// To the frame's console and not the result, which is journaled: what a thrown error says is
 			// not an app's answer, and may hold what a log should not, as for a native handler (9.6).
 			(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);

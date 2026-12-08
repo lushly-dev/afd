@@ -259,6 +259,18 @@ describe('D184: purgePersonStore and collectPersonExport', () => {
 		).toEqual([OLU]);
 	});
 
+	it("P7-C2: purges the person's app event stream, its keys and head, and their apps' cursors, and keeps another person's", async () => {
+		const store = new MemoryAdapter();
+		for (const person of [BEA, OLU])
+			for (const table of ['app_event', 'app_event_key', 'app_event_head', 'event_cursor'])
+				await store.create(table, { id: `${table}:${person}`, workspace: 'acme', person });
+		await purgePersonStore(store, BEA, { workspace: 'acme', stripProjectAccess: false });
+		for (const table of ['app_event', 'app_event_key', 'app_event_head', 'event_cursor'])
+			expect((await store.list<{ person: string }>(table)).data.map((r) => r.person)).toEqual([
+				OLU,
+			]);
+	});
+
 	it('collectPersonExport returns only own personal records (without kernel-only fields) and own redacted journal entries', async () => {
 		const store = new MemoryAdapter();
 		const journal = new MemoryJournalSink();
