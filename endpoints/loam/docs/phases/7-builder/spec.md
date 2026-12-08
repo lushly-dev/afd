@@ -946,6 +946,38 @@ Step 11's team publication (#4679, 10.1 to 10.5) adds eleven command names to fi
 
 Approved by the coordinator ([#4314](https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409)); the entries are in `web/scripts/ceiling-amendments.mjs`.
 
+### 14.12 Amended 2026-12-08: planned headroom
+
+The owner gave Loam's near-full size ceilings about 2% planned headroom on 2026-12-08 ([#4314](https://github.com/lushly-dev/afd/issues/4314#issuecomment-7508962490), #4669), in place of the coordinator's standing rule of [14.7](#147-amended-2026-12-07-step-7s-ceilings) for these rows. A row is near-full when `budget` measures it within 1% of its ceiling; each such row is raised to its measurement plus 2%, rounded up to the nearest 10 bytes. Measured on `main` at `bfa37a632`, after [14.11](#1411-amended-2026-12-08-step-11s-ceilings), whose step 11 raised `kernelMinified`, `lateMinified`, `lateIdentityMinified` and `builderMinified` first: each is measured from its new ceiling. The bytes to save back are tracked in #4668.
+
+| Row | From | To | Measured |
+| --- | --- | --- | --- |
+| `jsMinified` | 366,815 | **374,050** | 366,713 |
+| `jsGzip` | 110,070 | **112,170** | 109,966 |
+| `fontsBytes` | 116,000 | **117,580** | 115,268 |
+| `kernelMinified` | 179,110 | **182,590** | 179,007 |
+| `lateMinified` | 200,910 | **204,830** | 200,808 |
+| `lateDocumentsMinified` | 13,800 | **14,060** | 13,780 |
+| `lateIdentityMinified` | 70,720 | **72,040** | 70,619 |
+| `lateCopilotMinified` | 133,900 | **136,500** | 133,814 |
+| `lateSettingsMinified` | 150,200 | **153,180** | 150,168 |
+| `rendererBootstrapMinified` | 17,000 | **17,290** | 16,944 |
+| `authMinified` | 73,200 | **74,600** | 73,130 |
+| `accountMinified` | 53,600 | **54,590** | 53,510 |
+| `urlMinified` | 6,900 | **7,010** | 6,864 |
+| `surfacesMinified` | 105,400 | **107,510** | 105,398 |
+| `viewMinified` | 31,050 | **31,620** | 30,991 |
+| `inboundMinified` | 45,200 | **46,110** | 45,197 |
+| `desktopStoreMinified` | 11,500 | **11,720** | 11,489 |
+| `documentsMinified` | 73,000 | **73,980** | 72,520 |
+| `newMinified` | 17,366 | **17,610** | 17,261 |
+| `settingsMinified` | 54,700 | **55,770** | 54,671 |
+| `inboxMinified` | 13,400 | **13,550** | 13,276 |
+| `builderMinified` | 21,690 | **22,030** | 21,589 |
+| `copilotBuilderMinified` | 20,810 | **21,020** | 20,607 |
+
+The other 25 rows of `budget.mjs` measure under 99% of their ceilings and are unchanged, `builderStageMinified` and step 11's new `builderTeamMinified` among them, as is `PAINT_CEILINGS`' first contentful paint, a time. Each entry in `web/scripts/ceiling-amendments.mjs` carries `headroom: true`, which `ceiling-raises` accepts only when it names this decision, which `HEADROOM_DECISIONS` lists with these rows, by its link and date, for a size row of `budget.mjs` the ledger gives headroom no other time, raised alone and not in a chain. `budget` holds each such raise to its own measurement of the build, not the ledger's: the old ceiling holds it, it is within 1% of the old ceiling, and the new ceiling is at most it plus 2%, rounded up to 10 bytes. Once on `main`, an entry is spent: it stays in the ledger as it is, a later change may neither edit, remove nor replace it, and it covers no later raise of its row, even one that restores a lowered ceiling. New headroom needs a new owner decision added to `HEADROOM_DECISIONS`, which the owner reviews.
+
 ## 15. Accessibility
 
 The renderer adds no element of its own between the frame and the kit: every element a worker view draws is a kit element or a plain tag with its ARIA attributes, so phase 0's axe checks apply inside the frame. Scoped ids (4.2) keep `aria-labelledby`, `aria-describedby` and `<label for>` working. P7-A2 runs axe on the renderer frame with the full kit form of 0.5. Refused attributes are never silently replaced; an author who needs a label passes `aria-label`, which the allow-list keeps.
