@@ -947,8 +947,9 @@ pub(crate) fn read_db_meta_unlocked<T>(
     if !crate::admin::is_file_checked(&db)? {
         return Ok(None);
     }
-    // Where an open file stays at its path, an idle connection to it is the file at this path
-    // (`crate::idle`), and borrowing one saves opening one on every operation (#4520).
+    // While the path names the file an idle connection holds open, the connection is to the file
+    // at this path (`crate::idle`), and borrowing one saves opening one on every operation (#4520
+    // on Windows, #4534 elsewhere).
     let read = match crate::idle::with_idle_connection(space_dir, db_file, timeout, |conn| {
         read_meta_on(conn, read)
     }) {
