@@ -279,7 +279,9 @@ export type LoamKernelErrorCode =
 	| 'APP_APPROVER_IS_PUBLISHER'
 	| 'APP_VERSION_NOT_PENDING'
 	| 'APP_VERSION_EXISTS'
-	| 'APP_VERSION_REVOKED';
+	| 'APP_VERSION_REVOKED'
+	// Its step 12: install (10.7; D224).
+	| 'APP_INSTALL_CHECK_FAILED';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

@@ -273,14 +273,104 @@ export async function seedDraft(
 		throw new Error(`seed: app-publish of ${draft.id}: ${JSON.stringify(published)}`);
 }
 
-/** A hosted seed of phase 7's (`p7-team`): its people, and each draft in its owner's browser. */
-export async function seedTeam(seed: P7SeedV1): Promise<TeamHarnessV1> {
+/**
+ * A hosted seed of phase 7's (`p7-team` and its overlays): its people, each draft in its owner's browser, and each
+ * of `approvedForTeam` offered by its owner and approved by the seed's first owner, as `team-publish-approved` ends.
+ */
+export async function seedTeam(
+	seed: P7SeedV1,
+	options: Parameters<typeof createTeamHarness>[1] = {}
+): Promise<TeamHarnessV1> {
 	if (seed.lane !== 'hosted' || !seed.people) throw new Error('Not a hosted seed');
-	const harness = await createTeamHarness(seed.people);
+	const harness = await createTeamHarness(seed.people, options);
 	for (const draft of seed.drafts) {
 		const owner = await harness.browser(draft.owner);
 		await seedDraft(owner, draft, seed.publishedToSelf.includes(draft.id));
 	}
-	for (const person of seed.people) await harness.browser(person.id);
+	const approver = seed.people.find((person) => person.role === 'owner')?.id;
+	for (const artifact of seed.approvedForTeam ?? []) {
+		const draft = seed.drafts.find((each) => each.id === artifact);
+		if (!draft || !approver)
+			throw new Error(`seed: ${artifact} has no draft or no owner to approve it`);
+		const version = { artifact, version: 1 };
+		const offered = await (await harness.browser(draft.owner)).parts.kernel.call(
+			'app-publish-team',
+			version
+		);
+		if (!offered.success) throw new Error(`seed: app-publish-team: ${JSON.stringify(offered)}`);
+		const by = await harness.browser(approver);
+		await by.focus();
+		const approved = await by.parts.kernel.call('app-publish-approve', version);
+		if (!approved.success)
+			throw new Error(`seed: app-publish-approve: ${JSON.stringify(approved)}`);
+	}
+	for (const person of seed.people) await (await harness.browser(person.id)).focus();
 	return harness;
+}
+
+/** What a person sees of a confirmation, which `answer` reads to say whether they confirm. */
+type Shown = { title?: string; prompt?: string; preview?: unknown; danger?: boolean };
+
+/**
+ * `command` at the palette, its confirmation (phase 7's 10.7: an install's grant review, an uninstall's) answered by
+ * the person: `answer` sees the prompt and says whether they confirm, and may act while it is open (`async`).
+ */
+export async function confirmAs(
+	kernel: KernelParts['kernel'],
+	command: string,
+	input: unknown,
+	answer: (prompt: Shown) => boolean | Promise<boolean> = () => true,
+	options: Record<string, unknown> = {}
+): Promise<CommandResult> {
+	let done = false;
+	const running = kernel.call(command, input, options).finally(() => {
+		done = true;
+	});
+	for (let tries = 0; tries < 2000 && !done; tries++) {
+		const listed = await kernel.call('overlay-list');
+		const overlays =
+			(listed.data as { overlays?: Array<Record<string, unknown>> } | undefined)?.overlays ?? [];
+		const shown = overlays.find(
+			(each) =>
+				each.kind === 'prompt' &&
+				(each.for as { kind?: string; command?: string } | undefined)?.kind === 'confirmation' &&
+				(each.for as { command?: string }).command === command
+		);
+		if (shown) {
+			const content = (shown.for ?? {}) as Shown;
+			const confirmed = await answer({ ...shown, ...content } as never);
+			await kernel.call('overlay-dismiss', {
+				overlayId: shown.overlayId,
+				result: confirmed ? 'confirm' : 'cancel',
+			});
+			break;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+	return running;
+}
+
+/** `app-install` at the palette, its grant review (phase 7's 10.7) answered by the person. */
+export const installAs = (
+	kernel: KernelParts['kernel'],
+	input: unknown,
+	answer?: (prompt: Shown) => boolean | Promise<boolean>,
+	options?: Record<string, unknown>
+): Promise<CommandResult> => confirmAs(kernel, 'app-install', input, answer, options);
+
+/**
+ * A person's kernel whose `app-install` and `app-uninstall` at the palette confirm what they ask, as the runner's
+ * person does. Any other call runs as it is.
+ */
+export function confirmingInstalls(kernel: KernelParts['kernel']): KernelParts['kernel'] {
+	return new Proxy(kernel, {
+		get(target, key, receiver) {
+			if (key === 'call')
+				return (command: string, input?: unknown, options?: Record<string, unknown>) =>
+					command === 'app-install' || command === 'app-uninstall'
+						? confirmAs(target, command, input, () => true, options)
+						: target.call(command, input, options as never);
+			return Reflect.get(target, key, receiver);
+		},
+	});
 }

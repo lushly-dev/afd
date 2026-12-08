@@ -206,4 +206,7 @@ export const SHELL_COMMAND_NAMES = [
 	'app-publish-withdraw',
 	'app-team-list',
 	'app-version-files',
+	// Its step 12 (10.7): install an own or an approved team version, and uninstall it.
+	'app-install',
+	'app-uninstall',
 ] as const;

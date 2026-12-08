@@ -342,6 +342,8 @@ export async function createLateParts(
 		lifecycle: {
 			deps,
 			clearStagedSaves: pagehideSaves.purge,
+			// Phase 7's 10.7: a purge deletes a team copy no install names under the lock every install takes.
+			teamLock: builder.teamLock,
 		},
 	});
 	/** `appearance-set`'s handler, once the commands are built: `persona-set` applies a persona's through it (6.2). */
@@ -786,7 +788,10 @@ export async function createLateParts(
 			isMutation: deps.isMutation,
 			...(deps.runConfirmed ? { runConfirmed: deps.runConfirmed } : {}),
 			isActive: appActive,
-			appAsk: (command, call) => deps.apps().documentAppAsk?.(command, call, appActive),
+			appAsk: (command, call, input) =>
+				command === 'app-install' || command === 'app-uninstall'
+					? builder.installAsk(command, input, call)
+					: deps.apps().documentAppAsk?.(command, call, appActive),
 			askedFor: (command) => confirmPromptOf(command) ?? released.askedFor(command),
 			previewFor: released.previewFor,
 			factsFor: (command, input, call) => builder.confirmationFacts(command, input, call),
@@ -1072,6 +1077,7 @@ export async function createLateParts(
 		taintOf: (session: string) => copilot.taintOf(session),
 		noteInbox: (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true }),
 		team: builder.teamSettle,
+		teamLock: builder.teamLock,
 	};
 	trust = await wireTrustRecords(byName, deps, own);
 	// 8.1's precedence for kernel keybindings and overrides (8.3).
@@ -1255,7 +1261,9 @@ export async function createLateParts(
 					if (
 						name === 'app-instance-refresh' ||
 						name === 'workspace-app-set' ||
-						name === 'app-publish'
+						name === 'app-publish' ||
+						name === 'app-install' ||
+						name === 'app-uninstall'
 					)
 						sessions?.follow(() => settleAutonomy());
 					trust?.after(name);

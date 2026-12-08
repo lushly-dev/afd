@@ -270,7 +270,34 @@ export interface ArtifactInstallV1 {
 	person: string;
 	version: number;
 	at: string;
+	/** Step 12 (10.1): `team` runs the browser's team copy of the version; absent is `self`, the author's own row. */
+	audience?: 'self' | 'team';
 }
+
+/**
+ * A team install's fetched version (10.1, 10.7; step 12), key `<workspace>/<artifact>/<version>`: the files and bundles
+ * `app-install` proved against the approved digest, and the manifest its fresh check parsed from those files.
+ */
+export const TEAM_COPY_TABLE = 'app_artifact_team_copy';
+
+export interface ArtifactTeamCopyV1 {
+	id: string;
+	workspace: string;
+	artifact: string;
+	version: number;
+	instance: string;
+	files: Record<string, string>;
+	bundles: { view?: string; handlers?: string };
+	remote?: string;
+	manifest: unknown;
+	digest: string;
+}
+
+/**
+ * The revocations this browser knows (10.1, 10.6), key `<workspace>/<artifact>/<version>`, only ever added to. Step 13
+ * writes it; step 12's final write and load read it, so an install never lands on a version this browser knows revoked.
+ */
+export const TEAM_REVOKED_TABLE = 'app_team_revoked';
 
 /** Store key of a row in {@link ARTIFACT_INSTALL_TABLE}. */
 export const installId = (workspace: string, artifact: string, person: string): string =>

@@ -4,7 +4,8 @@
  * It lists `app-team-list`'s versions: the person's own offers with Withdraw, and for an owner each pending one with
  * Review, which opens the approval view: the changelog, the commands and grants, `app-version-files`' check report,
  * the bundles' sizes and the digest, and the files against the last approved version of the same app, with Approve and
- * Decline (a reason). Install (step 12) and Revoke (step 13) join it later. A version's title, changelog and files are
+ * Decline (a reason); each approved version has Install (step 12), whose grant review the shell shows. Revoke (step 13)
+ * joins it later. A version's title, changelog and files are
  * their author's (3.7): text, never markup.
  */
 
@@ -304,6 +305,14 @@ export class TeamView {
 			review.id = `team-review-${key}`;
 			actions.push(review);
 		}
+		// Install (step 12) runs `app-install` naming the version, whose grant review the shell shows first (10.7).
+		if (version.approval.state === 'approved' && !version.revoked) {
+			const install = button('Install', () =>
+				this.#answer('app-install', version, {}, 'Installed')
+			);
+			install.id = `team-install-${key}`;
+			actions.push(install);
+		}
 		if (pending && version.publishedBy === this.#me.id) {
 			const withdraw = button('Withdraw', () =>
 				this.#answer('app-publish-withdraw', version, {}, 'Withdrawn')
@@ -473,9 +482,9 @@ export class TeamView {
 		);
 	}
 
-	/** Approve, decline or withdraw `version`: the server answers (10.4), and the list reads again. */
+	/** Approve, decline, withdraw or install `version`: the server or the install answers (10.4, 10.7), and the list reads again. */
 	async #answer(
-		command: 'app-publish-approve' | 'app-publish-decline' | 'app-publish-withdraw',
+		command: 'app-publish-approve' | 'app-publish-decline' | 'app-publish-withdraw' | 'app-install',
 		version: TeamVersionV1,
 		more: Record<string, string>,
 		done: string

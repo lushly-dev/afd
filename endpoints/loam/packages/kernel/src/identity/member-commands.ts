@@ -314,6 +314,8 @@ export interface MemberCommandsDeps {
 				| undefined;
 		};
 		readonly clearStagedSaves?: ((person: string) => Promise<void>) | undefined;
+		/** The builder's `loam-team-installs` lock (phase 7's 10.7), which a purge's team-copy deletes take. */
+		readonly teamLock?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
 	};
 }
 

@@ -886,6 +886,18 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		headroom: true,
 	},
 	{
+		row: 'builderTeamMinified',
+		from: 7_860,
+		to: 8_025,
+		measured: 7_924,
+		reason: "Phase 7 step 12's Install on an approved version in the Team view",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1414-amended-2026-12-08-step-12s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
 		row: 'appsMinified',
 		from: 523_000,
 		to: 528_570,
@@ -907,6 +919,19 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1413-amended-2026-12-08-step-14',
 		approvedBy: 'coordinator',
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7515786700',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'appsMinified',
+		from: 528_570,
+		to: 528_680,
+		measured: 528_578,
+		reason:
+			"Phase 7 step 12's `checkArtifactInstall` refusing an instance another artifact's loaded app holds, measured after the fold onto step 14",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1414-amended-2026-12-08-step-12s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
 		approvedOn: '2026-12-08',
 	},
 ]);

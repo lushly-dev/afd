@@ -144,7 +144,7 @@ const RUNS_7: Readonly<Record<string, string>> = Object.freeze({
  */
 const RUNS_7_B: Readonly<Record<string, string>> = Object.freeze({
 	'team-publish-approved': 'now',
-	'install-a-team-app': 'step 12',
+	'install-a-team-app': 'now',
 	'revoke-a-version': 'step 13',
 });
 

@@ -68,6 +68,7 @@ export interface TrustWiringParts {
 	sha256(text: string): Promise<string>;
 	/** Phase 7's team copy (its 10.5), the builder's. */
 	team?: HostedDeps['team'];
+	teamLock?: HostedDeps['teamLock'];
 }
 
 /** What `late/` asks of the wiring after it has run; absent where nothing is routed. */
@@ -164,6 +165,7 @@ export async function wireTrustRecords(
 		onConfirmationSettled: built.onConfirmationSettled,
 		onConfirmationsRefreshed: built.onConfirmationsRefreshed,
 		team: built.team,
+		teamLock: built.teamLock,
 		kit: DOCUMENT_KIT,
 	});
 	byName.set(parts.settle.name, parts.settle);

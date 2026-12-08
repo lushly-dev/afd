@@ -235,7 +235,7 @@ export interface AppsRuntime {
 	installArtifact?(spec: ArtifactInstallSpecV1): CommandResult<{ instance: string }>;
 	/** `installArtifact`'s refusals, decided without loading it, so `app-publish` refuses before it writes. */
 	checkArtifactInstall?(
-		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'>
+		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'> & { artifact?: string }
 	): CommandResult<never> | undefined;
 	/** Unload an installed artifact's instance; false when none is loaded under that id. */
 	uninstallArtifact?(instance: string): boolean;

@@ -425,6 +425,7 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 		stored,
 		copyOf,
 		settle,
+		hosted,
 	};
 }
 

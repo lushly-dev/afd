@@ -25,6 +25,7 @@ import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { AppSummary } from '../types.js';
 import { createExportCommands } from './export.js';
+import { createInstallCommands, type InstallCommands } from './install.js';
 import {
 	cloneKitElements,
 	DEFAULT_KIT_ELEMENTS,
@@ -113,6 +114,10 @@ export interface BuilderParts {
 	commands: ZodCommandDefinition[];
 	/** Step 11's part of `trust-record-settle` (10.5): the copy's batch operations and, once written, its notices. */
 	teamSettle: ReturnType<typeof createTeamCommands>['settle'];
+	/** Step 12's lock, which `app-install`'s final write and the copy's settle share (10.7). */
+	teamLock: InstallCommands['teamLock'];
+	/** `app-install`'s grant review, as the confirmations gate asks it (10.7). */
+	installAsk: InstallCommands['installAsk'];
 	redactResultData(
 		command: unknown,
 		data: Record<string, unknown> | undefined
@@ -326,6 +331,26 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		serial,
 		owned,
 		internals: deps.internals,
+	});
+	// Step 12: install and uninstall (10.7), and this builder's team installs whose entries its redaction keeps lossy.
+	const teamInstalls = new Set<string>();
+	const installs = createInstallCommands({
+		store,
+		workspace,
+		kit,
+		apps: deps.apps,
+		appCheck: deps.appCheck,
+		kitAllowList: deps.kitAllowList,
+		hosted: team.hosted,
+		teamRows: team.stored,
+		listArtifacts: () => listWorkspaceArtifacts(),
+		versions: published,
+		person: () => deps.person?.(),
+		replaying: () => deps.replaying?.() === true,
+		recordedResult: (traceId) => deps.internals?.recordedResult?.(traceId),
+		serial,
+		markTeamInstall: (traceId) => teamInstalls.add(traceId),
+		checkUnavailable: (cause) => checkUnavailable(cause),
 	});
 	/** Each row with its `publication` read (10.1), not the one stored. */
 	const withPublication = async (rows: StoredAppArtifactV1[]): Promise<StoredAppArtifactV1[]> => {
@@ -1143,10 +1168,13 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			...published.commands,
 			...exported.commands,
 			...team.commands,
+			...installs.commands,
 		] as unknown as ZodCommandDefinition[],
 		teamSettle: team.settle,
+		teamLock: installs.teamLock,
+		installAsk: installs.installAsk,
 		redactResultData: redactBuilderResultData,
-		redactRecord: redactBuilderRecord,
+		redactRecord: (record) => redactBuilderRecord(record, teamInstalls),
 		taintSources: (command, input, result) => [
 			...artifactTaintSources(command, input, result),
 			...previews.taintOf(command),

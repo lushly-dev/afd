@@ -35,10 +35,14 @@ import {
 	ARTIFACT_TABLE,
 	ARTIFACT_VERSION_TABLE,
 	type ArtifactInstallV1,
+	type ArtifactTeamCopyV1,
 	artifactVersionRecordId,
 	installId,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
+	TEAM_COPY_TABLE,
+	TEAM_REVOKED_TABLE,
+	teamVersionKey,
 } from './records.js';
 import { sha256TextDigest } from './redact.js';
 import { createArtifactStore } from './store.js';
@@ -316,11 +320,15 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			.filter((row) => row.workspace === workspace && row.artifact === artifact)
 			.sort((a, b) => a.version - b.version);
 
-	/** What the apps runtime loads for `person`'s install of `version` (section 10, 3.7). */
+	/**
+	 * What the apps runtime loads for `person`'s install of `version` (section 10, 3.7): a self version, or a team install's
+	 * copy (10.7), which runs only while the person's install row names that version and audience.
+	 */
 	const specOf = (
-		version: StoredAppVersionV1,
+		version: Pick<StoredAppVersionV1, 'artifact' | 'version' | 'manifest' | 'bundles'>,
 		instance: string,
-		person: string
+		person: string,
+		audience: 'self' | 'team' = 'self'
 	): ArtifactInstallSpecV1 => {
 		const storeOf = (who: string, scope: ScopeV1 | undefined, now: () => number) =>
 			createArtifactStore({
@@ -353,14 +361,14 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				if (kit.personOf(context) !== person)
 					return fail(
 						'APP_NOT_OWNER',
-						`'${instance}' is installed for the person who published it, who alone runs it`,
+						`'${instance}' is installed for another person, who alone runs it`,
 						'Build and publish your own app from the builder'
 					);
 				const install = await store.get<ArtifactInstallV1>(
 					ARTIFACT_INSTALL_TABLE,
 					installId(workspace, version.artifact, person)
 				);
-				if (install?.version !== version.version)
+				if (install?.version !== version.version || (install.audience ?? 'self') !== audience)
 					return fail(
 						'APP_VERSION_NOT_FOUND',
 						`Version ${version.version} of '${instance}' is no longer installed: another window deleted it or installed another`,
@@ -372,6 +380,18 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 		};
 		return spec;
 	};
+
+	function unload(artifact: string): void {
+		for (const [instance, held] of installedInstances)
+			if (held === artifact) {
+				deps.apps().uninstallArtifact?.(instance);
+				installedInstances.delete(instance);
+				// What it wrote outlives it, a notice among them: a read naming its instance is still its (3.7).
+				departedInstances.set(held, instance);
+			}
+		for (const [name, held] of installedCommands)
+			if (held === artifact) installedCommands.delete(name);
+	}
 
 	const remember = (spec: ArtifactInstallSpecV1): void => {
 		for (const [name, artifact] of installedCommands)
@@ -398,6 +418,22 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 		const rows = all.filter((row) => row.person === person);
 		const specs: ArtifactInstallSpecV1[] = [];
 		for (const row of rows) {
+			// A version this browser knows revoked does not load (10.7; step 13 loads it as revoked instead).
+			if (await store.get(TEAM_REVOKED_TABLE, teamVersionKey(workspace, row.artifact, row.version)))
+				continue;
+			const team = await deps.teamCopy?.(row.artifact);
+			if (row.audience === 'team') {
+				// The load's read of the copy (10.7): a team install runs while the copy holds its version approved.
+				const copy = await store.get<ArtifactTeamCopyV1>(
+					TEAM_COPY_TABLE,
+					teamVersionKey(workspace, row.artifact, row.version)
+				);
+				const held = team?.find((each) => each.version === row.version);
+				if (copy && held?.approval.state === 'approved' && !held.revoked)
+					specs.push(specOf(copy, copy.instance, person, 'team'));
+				continue;
+			}
+			if (team?.some((each) => each.version === row.version && each.revoked)) continue;
 			const [artifact, version] = await Promise.all([
 				deps.findArtifact(row.artifact),
 				store.get<StoredAppVersionV1>(
@@ -500,6 +536,7 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				),
 			};
 		const refused = apps.checkArtifactInstall({
+			artifact: row.id,
 			instance: row.instance,
 			manifest: installedManifest(row.check.manifest, row.instance),
 			bundles: row.bundles,
@@ -955,22 +992,18 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 			}
 			return [];
 		},
+		/** What the apps runtime loads for a person's install (step 12's `app-install`). */
+		specFor: specOf,
 		/** An installed copy's artifact by instance, so a preview of the same artifact runs beside it (7.2). */
 		installedArtifactOf(instance: string): string | undefined {
 			return installedInstances.get(instance);
 		},
-		/** Unload a deleted artifact's installed copy (3.7: another person's stays until they uninstall it). */
-		uninstall(artifact: string): void {
-			for (const [instance, held] of installedInstances)
-				if (held === artifact) {
-					deps.apps().uninstallArtifact?.(instance);
-					installedInstances.delete(instance);
-					// What it wrote outlives it, a notice among them: a read naming its instance is still its (3.7).
-					departedInstances.set(held, instance);
-				}
-			for (const [name, held] of installedCommands)
-				if (held === artifact) installedCommands.delete(name);
-		},
+		/**
+		 * Unload an artifact's installed copy: a deleted artifact's (3.7: another person's stays until they uninstall it),
+		 * or one `app-uninstall` took away (10.7).
+		 */
+		uninstall: unload,
+		unload,
 	};
 }
 

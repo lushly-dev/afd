@@ -165,15 +165,64 @@ function redactVersion(version: unknown): unknown {
 	return { ...rest, manifest: sha256TextDigest(JSON.stringify(manifest)) };
 }
 
+/** A grant review's preview (10.7) as its digest; idempotent, so a digest already is kept. */
+const reviewDigest = (preview: unknown) =>
+	(preview as { command?: unknown }).command === undefined
+		? preview
+		: sha256TextDigest(JSON.stringify(preview));
+
 /**
  * Strip oversized refused `app-draft-write` inputs from the journal (D215): when the handler marked
  * the call `oversized` (and `replay: 'recorded'`), keep only its artifact id so `limits.bound`
- * never truncates the entry into `unreplayable: true`.
+ * never truncates the entry into `unreplayable: true`. `teamInstalls` is the builder's own set of the
+ * calls whose `app-install` took 10.7's team path, by trace, each kept `unreplayable` and `lossy`
+ * (10.3's replay) and taken from the set as its entry is redacted.
  */
-export function redactBuilderRecord(record: JournalRecord): JournalRecord {
+export function redactBuilderRecord(
+	record: JournalRecord,
+	teamInstalls?: Set<string>
+): JournalRecord {
 	// Step 11 (10.3's journals): the server journals an offer's files as their digests.
 	if (record.command === 'app-version-offer' && typeof record.input === 'object' && record.input)
 		return { ...record, input: digestFields(record.input as Record<string, unknown>, ['files']) };
+	// Step 12 (10.3's replay): a team install's bytes are nowhere in the journal, so its entry is kept lossy.
+	if (
+		record.command === 'app-install' &&
+		record.traceId !== undefined &&
+		teamInstalls?.delete(record.traceId) === true
+	)
+		return { ...record, unreplayable: true, lossy: true } as JournalRecord;
+	// Its grant review (10.7) names the grants' reasons, the author's prose: journaled as their digest, where it opens
+	// and where `overlay-list` shows it, so a replay's reopened review lists the same digest.
+	const open = (record.input as { open?: { command?: unknown; preview?: unknown } } | null)?.open;
+	if (record.command === 'prompt-settle' && open?.command === 'app-install' && open.preview)
+		return {
+			...record,
+			input: {
+				...(record.input as object),
+				open: { ...open, preview: reviewDigest(open.preview) },
+			},
+		};
+	const overlays = (record.result?.data as { overlays?: unknown } | undefined)?.overlays;
+	if (record.command === 'overlay-list' && Array.isArray(overlays))
+		return {
+			...record,
+			result: {
+				...record.result,
+				data: {
+					...(record.result.data as object),
+					overlays: overlays.map((overlay: { for?: { command?: unknown; preview?: unknown } }) =>
+						overlay?.for?.command === 'app-install' && overlay.for.preview
+							? {
+									...overlay,
+									for: { ...overlay.for, preview: reviewDigest(overlay.for.preview) },
+									...('preview' in overlay ? { preview: reviewDigest(overlay.for.preview) } : {}),
+								}
+							: overlay
+					),
+				},
+			},
+		};
 	if (record.context?.oversized !== true) return record;
 	const input = record.input as { artifact?: unknown } | null;
 	if (record.command === 'app-draft-write') {

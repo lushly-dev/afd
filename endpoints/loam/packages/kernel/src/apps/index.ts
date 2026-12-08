@@ -657,6 +657,8 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 
 	/** An installed artifact's own command names and its host's teardown, by instance (phase 7's section 10). */
 	const installed = new Map<string, () => void>();
+	/** The artifact each installed instance is of (phase 7's 10.7): only another version of it may take its place. */
+	const artifactOf = new Map<string, string>();
 
 	/**
 	 * Unload an installed artifact: its commands, its owner rows, its handler worker and its record. A later version
@@ -672,6 +674,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		for (const name of names) owners.delete(name);
 		records.delete(instance);
 		installed.delete(instance);
+		artifactOf.delete(instance);
 		teardown();
 		// The shell no longer shows an app it does not hold.
 		if (!replaced && host.state.activeApp() === instance) host.state.setActiveApp(null);
@@ -685,7 +688,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	 * app's: the artifact is the one refused (5.3).
 	 */
 	function checkArtifactInstall(
-		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'>
+		spec: Pick<ArtifactInstallSpecV1, 'instance' | 'manifest' | 'bundles'> & { artifact?: string }
 	): CommandResult<never> | undefined {
 		const manifest = spec.manifest as ManifestV5;
 		const refuse = (code: LoamKernelErrorCode, message: string, suggestion: string) =>
@@ -722,9 +725,12 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 				)
 		);
 		const own = records.get(instance);
+		// Step 12 (10.7): a loaded app of another artifact keeps its id; the same artifact's earlier version gives it up.
+		const other = artifactOf.get(instance);
 		if (
 			held ||
 			(own !== undefined && own.source !== 'artifact') ||
+			(spec.artifact !== undefined && other !== undefined && other !== spec.artifact) ||
 			[...names].some((name) => SHELL_DOMAINS_V1.includes(name))
 		)
 			return refuse(
@@ -803,6 +809,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		record.commands = definitions.map((definition) => definition.name);
 		records.set(instance, record);
 		installed.set(instance, () => dispose?.());
+		artifactOf.set(instance, spec.artifact);
 		if (rebuild) host.setCommands(commands);
 		spec.loaded?.();
 		return { success: true, data: { instance } };
