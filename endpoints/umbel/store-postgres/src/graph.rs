@@ -983,9 +983,9 @@ impl GraphStore for PgGraphStore {
                         }
                         let key = (item.edge.from, item.edge.to, item.edge.kind);
                         let entry = agg.entry(key).or_insert(0);
-                        *entry = entry.checked_add(item.weight_i64).ok_or_else(|| {
-                            StoreError::Io("an edge's summed weight overflows".to_owned())
-                        })?;
+                        *entry = entry
+                            .checked_add(item.weight_i64)
+                            .ok_or_else(umbel_store::summed_weight_overflows)?;
                     }
 
                     let mut edges = Vec::with_capacity(agg.len().min(limit as usize));
@@ -1181,9 +1181,9 @@ impl GraphStore for PgGraphStore {
                             continue;
                         }
                         let entry = agg.entry((item.edge.from, item.edge.to)).or_insert(0);
-                        *entry = entry.checked_add(item.weight_i64).ok_or_else(|| {
-                            StoreError::Io("an edge's summed weight overflows".to_owned())
-                        })?;
+                        *entry = entry
+                            .checked_add(item.weight_i64)
+                            .ok_or_else(umbel_store::summed_weight_overflows)?;
                     }
 
                     let mut edges = Vec::with_capacity(agg.len().min(limit as usize));
@@ -1288,9 +1288,9 @@ impl GraphStore for PgGraphStore {
                         }
                         let key = (opened.edge.from, opened.edge.to, opened.edge.kind);
                         let entry = edge_agg.entry(key).or_insert(0);
-                        *entry = entry.checked_add(opened.weight_i64).ok_or_else(|| {
-                            StoreError::Io("an edge's summed weight overflows".to_owned())
-                        })?;
+                        *entry = entry
+                            .checked_add(opened.weight_i64)
+                            .ok_or_else(umbel_store::summed_weight_overflows)?;
                     }
 
                     let nodes = node_agg

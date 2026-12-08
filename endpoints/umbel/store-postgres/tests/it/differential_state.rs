@@ -42,18 +42,7 @@ pub(crate) struct Known {
     issue: u32,
 }
 
-const KNOWN: &[Known] = &[
-    Known {
-        tag: "usage-duplicate-id",
-        row: 10,
-        issue: 4539,
-    },
-    Known {
-        tag: EVICTION_TIE,
-        row: 7,
-        issue: 4539,
-    },
-];
+const KNOWN: &[Known] = &[];
 
 /// The tag of [`eviction_probe`]'s operations. While [`KNOWN`] names it, the seeded sequence evicts
 /// no task: ties are common there (finishing dead leases gives several tasks one `updated_ms`),
@@ -690,9 +679,9 @@ pub(crate) fn generate(seed: u64, count: usize) -> Vec<Op> {
 }
 
 /// Tasks that finished in one millisecond, at their owner's limit, so the next one evicts one of
-/// them: the backends pick it differently (section 4 row 7, #4539). Six owners with ten each, so
-/// the chance that PostgreSQL's keyed order picks embedded's task in all six is one in a million
-/// and the [`KNOWN`] entry is met. Every operation is tagged [`EVICTION_TIE`].
+/// them: the least task id (section 4 row 7, settled by #4539). Six owners with ten each, so a
+/// backend breaking the tie any other way is all but certain to be caught. Every operation is
+/// tagged [`EVICTION_TIE`].
 fn eviction_probe(now: i64) -> Vec<Op> {
     const TIED: u32 = 10;
     let mut ops = Vec::new();

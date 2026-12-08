@@ -58,16 +58,7 @@ const LANE_ACCESS: &[(&str, &str)] = &[("ns", "l.ns"), ("kind", "l.kind"), ("id"
 /// The most lanes one statement names in a list.
 const LANE_BATCH: usize = 500;
 
-/// Refuse a derivation reader, as memory does: the lane is never read without a reader.
-fn refuse_derivation(reader: &ReaderFilter) -> Result<(), StoreError> {
-    if reader.is_derivation() {
-        Err(StoreError::invalid(
-            "the record lane refuses a derivation read",
-        ))
-    } else {
-        Ok(())
-    }
-}
+use umbel_store::lane::refuse_derivation;
 
 /// A kind's declaration row.
 struct KindRow {

@@ -73,6 +73,7 @@ mod rls;
 mod root_bootstrap;
 mod rotation;
 mod settled;
+mod settled_store;
 mod state;
 mod state_authority;
 mod state_authority_fence;

@@ -1,7 +1,10 @@
 //! PostgreSQL sealed [`CursorStore`] (phase 6 specification, sections 3.1 and 5.3).
 
 use umbel_store::StoreError;
-use umbel_store::state::{CursorRecord, CursorStore, StateError, StateResult, StoredCursor};
+use umbel_store::state::{
+    CursorRecord, CursorStore, StateError, StateResult, StoredCursor, check_cursor_key,
+    check_cursor_keys,
+};
 
 use crate::error::map_pg_error;
 use crate::keyservice::now_ms;
@@ -17,7 +20,6 @@ use super::{
 
 const STORE: &str = "cursors";
 const TABLE: &str = "cursors";
-const KEY_CHARS: usize = 64;
 
 /// PostgreSQL-backed per-space, per-principal, per-consumer event cursor store.
 #[derive(Debug, Clone)]
@@ -88,16 +90,6 @@ impl PgCursorStore {
     }
 }
 
-fn valid_key(key: &str) -> StateResult<()> {
-    if key.len() == KEY_CHARS && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        Ok(())
-    } else {
-        Err(StateError::invalid(
-            "a cursor key is 64 lowercase hex characters",
-        ))
-    }
-}
-
 impl CursorStore for PgCursorStore {
     fn read(
         &self,
@@ -107,10 +99,7 @@ impl CursorStore for PgCursorStore {
     ) -> StateResult<Option<StoredCursor>> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         validate_space_id(space)?;
-        valid_key(key)?;
-        for legacy in legacy_keys {
-            valid_key(legacy)?;
-        }
+        check_cursor_keys(key, legacy_keys)?;
 
         let candidates: Vec<String> = std::iter::once(key.to_owned())
             .chain(legacy_keys.iter().cloned())
@@ -199,7 +188,7 @@ impl CursorStore for PgCursorStore {
     fn write(&self, space: &str, key: &str, record: &CursorRecord) -> StateResult<()> {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         validate_space_id(space)?;
-        valid_key(key)?;
+        check_cursor_key(key)?;
         let payload = serde_json::to_vec(record).map_err(|e| StateError::Failed {
             store: STORE,
             message: format!("serialize cursor record: {e}"),

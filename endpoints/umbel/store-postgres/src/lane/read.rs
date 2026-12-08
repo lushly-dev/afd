@@ -264,9 +264,7 @@ pub(crate) fn read_record_impl(
         let space_c = space_id.clone();
         Box::pin(async move {
             let TxAccess::Read(reader_tokens) = tx_access else {
-                return Err(StoreError::invalid(
-                    "the record lane refuses a derivation reader",
-                ));
+                return Err(umbel_store::lane::derivation_refused());
             };
             require_ready(tx, &schema_c, &ns_c, &decl_c).await?;
             if reader_tokens.is_empty() {
@@ -374,9 +372,7 @@ pub(crate) fn find_records_impl(
         let space_c = space_id.clone();
         Box::pin(async move {
             let TxAccess::Read(reader_tokens) = tx_access else {
-                return Err(StoreError::invalid(
-                    "the record lane refuses a derivation reader",
-                ));
+                return Err(umbel_store::lane::derivation_refused());
             };
             require_ready(tx, &schema_c, &ns_c, &decl_c).await?;
 

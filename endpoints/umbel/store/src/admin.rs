@@ -93,6 +93,56 @@ pub struct RetiredMark {
     pub completed: bool,
 }
 
+/// Check a move mark's fields and parse its time: a mark needs a move id, a target backend and a
+/// UTC time to the millisecond (D245: one check both backends make, #4539 row 23).
+fn check_move_mark(
+    kind: &str,
+    move_id: &str,
+    target_backend: &str,
+    at: &str,
+    at_field: &str,
+) -> Result<crate::memory::Millis> {
+    if move_id.is_empty() || target_backend.is_empty() || at.is_empty() {
+        return Err(crate::StoreError::invalid(format!(
+            "{kind} mark requires non-empty moveId, targetBackend and {at_field}"
+        )));
+    }
+    crate::memory::parse_instant(at)
+        .map_err(|_| crate::StoreError::invalid(format!("invalid {kind} timestamp `{at}`")))
+}
+
+impl FreezeMark {
+    /// Check the mark and return `frozen_at` in milliseconds.
+    ///
+    /// # Errors
+    /// [`crate::StoreError::Invalid`] for an empty field or a time that is not an instant.
+    pub fn check(&self) -> Result<crate::memory::Millis> {
+        check_move_mark(
+            "freeze",
+            &self.move_id,
+            &self.target_backend,
+            &self.frozen_at,
+            "frozenAt",
+        )
+    }
+}
+
+impl RetiredMark {
+    /// Check the mark and return `retired_at` in milliseconds.
+    ///
+    /// # Errors
+    /// [`crate::StoreError::Invalid`] for an empty field or a time that is not an instant.
+    pub fn check(&self) -> Result<crate::memory::Millis> {
+        check_move_mark(
+            "retired",
+            &self.move_id,
+            &self.target_backend,
+            &self.retired_at,
+            "retiredAt",
+        )
+    }
+}
+
 /// Epoch key state for backends that encrypt under rotating epochs (section 3.1, 4.7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

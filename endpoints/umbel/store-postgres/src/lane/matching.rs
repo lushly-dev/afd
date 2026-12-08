@@ -153,9 +153,7 @@ pub(crate) fn match_records_impl(
         let space_c = space_id.clone();
         Box::pin(async move {
             let TxAccess::Read(reader_tokens) = tx_access else {
-                return Err(StoreError::invalid(
-                    "the record lane refuses a derivation reader",
-                ));
+                return Err(umbel_store::lane::derivation_refused());
             };
 
             // 1. Check readiness and kind-level posting bound before reading any records or terms.

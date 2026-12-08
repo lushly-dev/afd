@@ -635,6 +635,46 @@ async fn finish_dead_leases_tx(
     Ok(())
 }
 
+/// Open and verify an eviction candidate's mirror (columns as `make_room_tx` selects them), and
+/// refuse a candidate whose mirror says it has not finished.
+fn verified_finished_mirror(
+    ctx: &PgStateContext,
+    r: &tokio_postgres::Row,
+    what: &str,
+) -> Result<TaskMirror, StoreError> {
+    let id_lk: Vec<u8> = r.get(0);
+    let ow_lk: Vec<u8> = r.get(1);
+    let ep = u64::try_from(r.get::<_, i64>(2))
+        .map_err(|_| StoreError::Corrupt("negative tasks epoch".to_owned()))?;
+    let status_lookup: Vec<u8> = r.get(3);
+    let wk: Vec<u8> = r.get(8);
+    let sm: Vec<u8> = r.get(9);
+    let (_, mirror) = open_state_mirror::<TaskMirror>(ctx, ep, TABLE, &pk_hex(&id_lk), &wk, &sm)?;
+    mirror.verify(TaskCols {
+        id_lookup: &id_lk,
+        owner_lookup: &ow_lk,
+        status_lookup: &status_lookup,
+        created_ms: r.get(4),
+        updated_ms: r.get(5),
+        expires_ms: r.get(6),
+        lease_until_ms: r.get(7),
+    })?;
+    let finished = [
+        TaskStatus::Completed,
+        TaskStatus::Failed,
+        TaskStatus::Cancelled,
+    ];
+    if !finished
+        .iter()
+        .any(|status| mirror.status == status.as_str())
+    {
+        return Err(StoreError::Corrupt(format!(
+            "{what} has an unfinished mirror under a finished status_lookup"
+        )));
+    }
+    Ok(mirror)
+}
+
 async fn make_room_tx(
     tx: &Transaction<'_>,
     ctx: &PgStateContext,
@@ -648,6 +688,15 @@ async fn make_room_tx(
     let per_owner = to_i64(limits.max_per_owner);
     let total_limit = to_i64(limits.max_total);
     let working_cands = epoch_status_lookups(ctx, &head.live_epochs, TaskStatus::Working)?;
+    // Only a finished task is evicted, as on the embedded backend: not one waiting for input.
+    let mut finished_cands = Vec::new();
+    for status in [
+        TaskStatus::Completed,
+        TaskStatus::Failed,
+        TaskStatus::Cancelled,
+    ] {
+        finished_cands.extend(epoch_status_lookups(ctx, &head.live_epochs, status)?);
+    }
 
     let owned: i64 = tx
         .query_one(
@@ -671,52 +720,45 @@ async fn make_room_tx(
     }
 
     if owned >= per_owner {
-        let cand = tx
-            .query_opt(
+        // The owner's finished tasks, oldest first, of which those tied at the oldest `updated_ms`
+        // are compared by task id, as on the embedded backend (#4539 row 7), not by the keyed
+        // `id_lookup`. Ordered and locked row by row, not filtered on a `min()` subquery: a row a
+        // concurrent purge deletes after the subquery read it would leave that filter nothing.
+        let rows = tx
+            .query(
                 &format!(
                     "SELECT id_lookup, owner_lookup, epoch, status_lookup, created_ms, updated_ms, \
                             expires_ms, lease_until_ms, wrapped_key, sealed_mirror \
                      FROM {s}.{TABLE} \
                      WHERE owner_lookup OPERATOR(pg_catalog.=) ANY($1) \
-                       AND NOT (status_lookup OPERATOR(pg_catalog.=) ANY($2)) \
+                       AND status_lookup OPERATOR(pg_catalog.=) ANY($2) \
                      ORDER BY updated_ms ASC, id_lookup ASC \
-                     LIMIT 1 \
                      FOR UPDATE"
                 ),
-                &[&owner_cands, &working_cands],
+                &[&owner_cands, &finished_cands],
             )
             .await
             .map_err(|e| map_pg_error(&e))?;
-        let Some(r) = cand else {
+        let tied_at: Option<i64> = rows.first().map(|r| r.get(5));
+        let mut oldest: Option<(String, Vec<u8>)> = None;
+        for r in rows
+            .iter()
+            .take_while(|r| Some(r.get::<_, i64>(5)) == tied_at)
+        {
+            let id_lk: Vec<u8> = r.get(0);
+            let mirror = verified_finished_mirror(ctx, r, "per-owner eviction candidate")?;
+            if mirror.owner_digest != owner_digest {
+                return Err(StoreError::Corrupt(
+                    "per-owner eviction candidate disagrees with verified mirror".to_owned(),
+                ));
+            }
+            if oldest.as_ref().is_none_or(|(id, _)| mirror.id < *id) {
+                oldest = Some((mirror.id, id_lk));
+            }
+        }
+        let Some((_, id_lk)) = oldest else {
             return Ok(Some(TaskCreateOutcome::OwnerLimitReached));
         };
-        let id_lk: Vec<u8> = r.get(0);
-        let ow_lk: Vec<u8> = r.get(1);
-        let ep = u64::try_from(r.get::<_, i64>(2))
-            .map_err(|_| StoreError::Corrupt("negative tasks epoch".to_owned()))?;
-        let status_lookup: Vec<u8> = r.get(3);
-        let created_ms: i64 = r.get(4);
-        let updated_ms: i64 = r.get(5);
-        let expires_ms: i64 = r.get(6);
-        let lease_until_ms: Option<i64> = r.get(7);
-        let wk: Vec<u8> = r.get(8);
-        let sm: Vec<u8> = r.get(9);
-        let (_, mirror) =
-            open_state_mirror::<TaskMirror>(ctx, ep, TABLE, &pk_hex(&id_lk), &wk, &sm)?;
-        mirror.verify(TaskCols {
-            id_lookup: &id_lk,
-            owner_lookup: &ow_lk,
-            status_lookup: &status_lookup,
-            created_ms,
-            updated_ms,
-            expires_ms,
-            lease_until_ms,
-        })?;
-        if mirror.status == TaskStatus::Working.as_str() || mirror.owner_digest != owner_digest {
-            return Err(StoreError::Corrupt(
-                "per-owner eviction candidate disagrees with verified mirror".to_owned(),
-            ));
-        }
         let removed = tx
             .execute(
                 &format!("DELETE FROM {s}.{TABLE} WHERE id_lookup OPERATOR(pg_catalog.=) $1"),
@@ -743,48 +785,23 @@ async fn make_room_tx(
                     "SELECT id_lookup, owner_lookup, epoch, status_lookup, created_ms, updated_ms, \
                             expires_ms, lease_until_ms, wrapped_key, sealed_mirror \
                      FROM {s}.{TABLE} \
-                     WHERE NOT (status_lookup OPERATOR(pg_catalog.=) ANY($1)) \
+                     WHERE status_lookup OPERATOR(pg_catalog.=) ANY($1) \
                      ORDER BY id_lookup ASC \
                      FOR UPDATE"
                 ),
-                &[&working_cands],
+                &[&finished_cands],
             )
             .await
             .map_err(|e| map_pg_error(&e))?;
-        let mut by_owner = std::collections::BTreeMap::<String, Vec<(i64, Vec<u8>)>>::new();
-        for r in rows {
+        let mut by_owner = std::collections::BTreeMap::<String, Vec<(i64, String, Vec<u8>)>>::new();
+        for r in &rows {
             let id_lk: Vec<u8> = r.get(0);
-            let ow_lk: Vec<u8> = r.get(1);
-            let ep = u64::try_from(r.get::<_, i64>(2))
-                .map_err(|_| StoreError::Corrupt("negative tasks epoch".to_owned()))?;
-            let status_lookup: Vec<u8> = r.get(3);
-            let created_ms: i64 = r.get(4);
             let updated_ms: i64 = r.get(5);
-            let expires_ms: i64 = r.get(6);
-            let lease_until_ms: Option<i64> = r.get(7);
-            let wk: Vec<u8> = r.get(8);
-            let sm: Vec<u8> = r.get(9);
-            let (_, mirror) =
-                open_state_mirror::<TaskMirror>(ctx, ep, TABLE, &pk_hex(&id_lk), &wk, &sm)?;
-            mirror.verify(TaskCols {
-                id_lookup: &id_lk,
-                owner_lookup: &ow_lk,
-                status_lookup: &status_lookup,
-                created_ms,
-                updated_ms,
-                expires_ms,
-                lease_until_ms,
-            })?;
-            if mirror.status == TaskStatus::Working.as_str() {
-                return Err(StoreError::Corrupt(
-                    "global eviction candidate has working mirror with non-working status_lookup"
-                        .to_owned(),
-                ));
-            }
+            let mirror = verified_finished_mirror(ctx, r, "global eviction candidate")?;
             by_owner
                 .entry(mirror.owner_digest)
                 .or_default()
-                .push((updated_ms, id_lk));
+                .push((updated_ms, mirror.id, id_lk));
         }
         let victim = by_owner
             .into_iter()
@@ -793,7 +810,7 @@ async fn make_room_tx(
             })
             .and_then(|(_, mut list)| {
                 list.sort();
-                list.into_iter().next().map(|(_, id_lk)| id_lk)
+                list.into_iter().next().map(|(_, _, id_lk)| id_lk)
             });
         let made = match victim {
             Some(id_lk) => {

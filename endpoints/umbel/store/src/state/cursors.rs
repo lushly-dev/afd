@@ -2,7 +2,36 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::StateResult;
+use super::{StateError, StateResult};
+
+/// The characters of a cursor key: a lowercase hex SHA-256.
+pub const CURSOR_KEY_CHARS: usize = 64;
+
+/// Check that `key` is a cursor key, 64 lowercase hex characters (D245: one rule both backends
+/// call).
+///
+/// # Errors
+/// [`StateError::Invalid`] when it is not one.
+pub fn check_cursor_key(key: &str) -> StateResult<()> {
+    if key.len() == CURSOR_KEY_CHARS && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(StateError::invalid(
+            "a cursor key is 64 lowercase hex characters",
+        ))
+    }
+}
+
+/// Check `key` and every one of `legacy_keys` before any is read, so a read with a key that is
+/// not one is refused whichever key holds the record (#4539 row 12).
+///
+/// # Errors
+/// [`StateError::Invalid`] for the first key that is not one.
+pub fn check_cursor_keys(key: &str, legacy_keys: &[String]) -> StateResult<()> {
+    check_cursor_key(key)?;
+    legacy_keys.iter().try_for_each(|k| check_cursor_key(k))
+}
 
 /// Actor metadata stored inside a cursor record (`schemas/cursor-file.v0.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +78,7 @@ pub trait CursorStore: Send + Sync {
     /// Read the cursor stored under `(space, key)`, falling back in order to `legacy_keys` when
     /// absent (phase 5 section 4.6, `[principal.equivalents]`). A record found under one key is
     /// returned without reading the next, and one that cannot be read is an error, never a
-    /// fallback.
+    /// fallback. Every key is checked ([`check_cursor_keys`]) before any is read.
     ///
     /// # Errors
     /// [`super::StateError::Invalid`] for a space or key that is not one,

@@ -98,6 +98,13 @@ fn check_text(what: &str, text: &str, max: usize) -> Result<()> {
     Ok(())
 }
 
+/// The answer to an edge whose weights, summed over its readable origins, do not fit a signed
+/// 64-bit integer (D245: one answer both backends give, #4539 row 17).
+#[must_use]
+pub fn summed_weight_overflows() -> StoreError {
+    StoreError::Io("an edge's summed weight overflows".to_owned())
+}
+
 impl GraphBatch {
     /// The checks every backend makes before applying a batch, so all refuse alike: each origin
     /// once, bounded contributions, well-formed ids, no node or edge twice within a

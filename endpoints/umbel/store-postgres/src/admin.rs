@@ -36,8 +36,7 @@ use crate::moves::RETIRE_DATA_TABLES;
 use crate::rotation::RotationLease;
 use crate::schema::{SCHEMA_VERSION, SchemaName};
 use crate::space::{
-    EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, crash_point, parse_rev_i64, parse_rfc3339_ms,
-    sorted_epochs,
+    EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, crash_point, parse_rev_i64, sorted_epochs,
 };
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx, lock_head, read_head_raw};
 
@@ -1404,40 +1403,12 @@ impl StoreAdmin for PgSpaceAdmin {
     }
 }
 
-fn validate_move_mark(
-    kind: &str,
-    move_id: &str,
-    target_backend: &str,
-    ts: &str,
-    ts_field: &str,
-) -> Result<i64, StoreError> {
-    if move_id.is_empty() || target_backend.is_empty() || ts.is_empty() {
-        return Err(StoreError::invalid(format!(
-            "{kind} mark requires non-empty moveId, targetBackend and {ts_field}"
-        )));
-    }
-    parse_rfc3339_ms(ts)
-        .ok_or_else(|| StoreError::invalid(format!("invalid {kind} timestamp `{ts}`")))
-}
-
 fn validate_freeze_mark(mark: &FreezeMark) -> Result<i64, StoreError> {
-    validate_move_mark(
-        "freeze",
-        &mark.move_id,
-        &mark.target_backend,
-        &mark.frozen_at,
-        "frozenAt",
-    )
+    mark.check()
 }
 
 pub(crate) fn validate_retired_mark(mark: &RetiredMark) -> Result<i64, StoreError> {
-    validate_move_mark(
-        "retired",
-        &mark.move_id,
-        &mark.target_backend,
-        &mark.retired_at,
-        "retiredAt",
-    )
+    mark.check()
 }
 
 fn make_finding(

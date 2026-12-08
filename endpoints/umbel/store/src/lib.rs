@@ -65,7 +65,7 @@ pub use envelope::{
 pub use error::{Result, StoreError};
 pub use graph::{
     Direction, DocGraph, Edge, EdgeKey, GraphBatch, MAX_CONTRIBUTION_ITEMS, MAX_NODE_LOOKUP, Node,
-    Subgraph,
+    Subgraph, summed_weight_overflows,
 };
 pub use index::{ChunkHit, IndexChunk, IndexFilters, IndexQuery, MAX_QUERY_CHARS, MAX_QUERY_LIMIT};
 pub use memory::{

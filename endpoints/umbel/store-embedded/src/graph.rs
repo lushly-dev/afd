@@ -45,6 +45,19 @@ fn edge_from_row(row: &rusqlite::Row<'_>) -> Result<Edge, Fail> {
     })
 }
 
+/// SQLite's `SUM` refuses an integer overflow with its own error; answer it as PostgreSQL does
+/// (#4539 row 17).
+fn edge_sum_error(error: rusqlite::Error) -> Fail {
+    match &error {
+        rusqlite::Error::SqliteFailure(_, Some(message))
+            if message.contains("integer overflow") =>
+        {
+            Fail::Store(umbel_store::summed_weight_overflows())
+        }
+        _ => Fail::Sql(error),
+    }
+}
+
 /// The shared head of an aggregated-edge query: readable origin and both endpoints readable.
 fn edges_query(reader: &ReaderFilter) -> Sql {
     let mut sql =
@@ -170,7 +183,7 @@ impl GraphStore for SqliteStore {
             let mut statement = conn.prepare_cached(&sql.text)?;
             let mut rows = statement.query(params_from_iter(&sql.params))?;
             let mut edges = Vec::new();
-            while let Some(row) = rows.next()? {
+            while let Some(row) = rows.next().map_err(edge_sum_error)? {
                 edges.push(edge_from_row(row)?);
             }
             Ok(edges)
@@ -233,7 +246,7 @@ impl GraphStore for SqliteStore {
             let mut statement = conn.prepare_cached(&sql.text)?;
             let mut rows = statement.query(params_from_iter(&sql.params))?;
             let mut edges = Vec::new();
-            while let Some(row) = rows.next()? {
+            while let Some(row) = rows.next().map_err(edge_sum_error)? {
                 edges.push(edge_from_row(row)?);
             }
             Ok(edges)
@@ -267,7 +280,7 @@ impl GraphStore for SqliteStore {
             {
                 let mut statement = tx.prepare_cached(&edges_sql.text)?;
                 let mut rows = statement.query(params_from_iter(&edges_sql.params))?;
-                while let Some(row) = rows.next()? {
+                while let Some(row) = rows.next().map_err(edge_sum_error)? {
                     edges.push(edge_from_row(row)?);
                 }
             }
