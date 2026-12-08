@@ -170,7 +170,8 @@ export interface Notifications {
 	shellNotice(
 		context: CommandContext,
 		person: string,
-		fields: Pick<NotificationV1, 'title' | 'tone'> & Partial<Pick<NotificationV1, 'body' | 'link'>>
+		fields: Pick<NotificationV1, 'title' | 'tone'> &
+			Partial<Pick<NotificationV1, 'body' | 'link' | 'action'>>
 	): Promise<NotificationV1>;
 }
 

@@ -116,7 +116,38 @@ export function redactBuilderResultData(
 		return { ...data, versions: data.versions.map(redactVersion) };
 	if (command === 'app-publish' && data.version !== undefined)
 		return { ...data, version: redactVersion(data.version) };
+	// Step 11 (10.3's journals): a team version's content is journaled as its digests, in either journal.
+	if (command === 'app-version-files') return digestFields(data, TEAM_CONTENT);
 	return data;
+}
+
+/** What a team version carries of its author's content (10.3's journals): each journaled as its digest alone. */
+const TEAM_CONTENT = ['files', 'bundles', 'remote', 'manifest', 'report'];
+
+/** Whether `value` is `sha256TextDigest`'s answer, and nothing else: a file map can hold a file named `digest`. */
+const isDigest = (value: unknown): boolean => {
+	const held = value as { digest?: unknown; bytes?: unknown } | null;
+	return (
+		typeof held === 'object' &&
+		held !== null &&
+		Object.keys(held).length === 2 &&
+		typeof held.digest === 'string' &&
+		held.digest.startsWith('sha256-') &&
+		typeof held.bytes === 'number'
+	);
+};
+
+/** `keys` of `data`, each as the digest of its JSON unless it is one already (idempotent). */
+function digestFields(
+	data: Record<string, unknown>,
+	keys: readonly string[]
+): Record<string, unknown> {
+	const out = { ...data };
+	for (const key of keys) {
+		const value = out[key];
+		if (value !== undefined && !isDigest(value)) out[key] = sha256TextDigest(JSON.stringify(value));
+	}
+	return out;
 }
 
 /** A shown version with its manifest replaced by its digest (D215). Idempotent. */
@@ -140,6 +171,9 @@ function redactVersion(version: unknown): unknown {
  * never truncates the entry into `unreplayable: true`.
  */
 export function redactBuilderRecord(record: JournalRecord): JournalRecord {
+	// Step 11 (10.3's journals): the server journals an offer's files as their digests.
+	if (record.command === 'app-version-offer' && typeof record.input === 'object' && record.input)
+		return { ...record, input: digestFields(record.input as Record<string, unknown>, ['files']) };
 	if (record.context?.oversized !== true) return record;
 	const input = record.input as { artifact?: unknown } | null;
 	if (record.command === 'app-draft-write') {
@@ -161,6 +195,7 @@ export function redactBuilderRecord(record: JournalRecord): JournalRecord {
  * - `app-draft-read`: the artifact read
  * - `app-artifact-get`: the artifact whose metadata (title, report) was read
  * - `app-artifact-list`: every artifact listed (titles)
+ * - `app-team-list` (step 11): every artifact a listed team version is of (titles, changelogs)
  * - `app-check` (step 5): the artifact checked, whose report quotes its manifest and files
  * - `app-export` (step 10): the artifact whose files it returns
  * - `app-import` and `app-import-finish` (step 10): the artifact made, whose title the package gave
@@ -194,15 +229,17 @@ export function artifactTaintSources(
 			? [`artifact:${artifact.id}`]
 			: [];
 	}
-	if (command === 'app-artifact-list') {
-		const list = record.artifacts;
+	// Step 11 (10.3): `app-team-list` is tainted by each artifact it names, whose title and changelog are its author's.
+	const team = command === 'app-team-list';
+	if (command === 'app-artifact-list' || team) {
+		const list = team ? record.versions : record.artifacts;
 		if (!Array.isArray(list)) return [];
-		const out: string[] = [];
+		const out = new Set<string>();
 		for (const item of list) {
-			const id = (item as { id?: unknown } | null)?.id;
-			if (typeof id === 'string' && id.length > 0) out.push(`artifact:${id}`);
+			const id = (item as { id?: unknown; artifact?: unknown } | null)?.[team ? 'artifact' : 'id'];
+			if (typeof id === 'string' && id.length > 0) out.add(`artifact:${id}`);
 		}
-		return out;
+		return [...out];
 	}
 	return [];
 }

@@ -10,8 +10,9 @@
  *   reuse a principal another host minted.
  * - **The person, live.** `callAs` reads the person's session and membership again at each call, so a principal a module
  *   keeps runs nothing once the person signs out, and runs with their standing now, never the one it was minted with.
- * - **What it may run.** `callAs` runs only what `api/kernel/call` serves the person (`isServerCommandCall`), in this
- *   server's workspace, on `interface: 'palette'` through phase 3's principal chain, journaled as the person.
+ * - **What it may run.** `callAs` runs only what `api/kernel/call` serves the person (`isServerCommandCall`) but phase 7's
+ *   team commands (`TEAM_SERVER_COMMANDS`, its 10.1), in this server's workspace, on `interface: 'palette'` through
+ *   phase 3's principal chain, journaled as the person.
  * - **Every answer** a module writes carries `Cache-Control: no-store`, the inert policy and `nosniff`, held against the
  *   module's own `setHeader`, `appendHeader`, `removeHeader` and `writeHead`, and no CORS header: through the response's
  *   API a module cannot set, replace or remove any of them. A module is the deployer's own code in the server's process,

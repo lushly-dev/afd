@@ -30,6 +30,7 @@ import {
 } from '@lushly-dev/loam-kernel';
 import { collectPersonExport, purgePersonStore } from '@lushly-dev/loam-kernel/account-data';
 import { decideAccess, type MembershipV1 } from '@lushly-dev/loam-kernel/mounted';
+import { settleRemovedMember } from '@lushly-dev/loam-kernel/team-server';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { readBody, single, tooLarge } from './body.js';
 import { INERT_POLICY } from './headers.js';
@@ -372,9 +373,14 @@ export function createRemovalHook(
 		batch(
 			operations: Array<{ method: 'DELETE' | 'PUT'; path: string; body?: unknown }>
 		): Promise<{ summary: { failed: number } }>;
-	}
+	},
+	workspace?: string
 ) {
 	return async (event: { userId: string; removedBy?: string }): Promise<void> => {
+		// Phase 7's member-removed settle (its 10.2): each pending offer of the removed person is withdrawn, in the
+		// team versions' own queue, so an offer admitted before the removal lands before it or is refused after.
+		if (workspace !== undefined)
+			await settleRemovedMember(store as DataAdapter, workspace, event.userId, Date.now());
 		const notifications = (
 			await store.list<{
 				id: string;
@@ -462,6 +468,8 @@ export function createAccountDeletedHook(
 	workspace: string
 ) {
 	return async (event: AccountDeletedV1): Promise<void> => {
+		// Phase 7's member-removed settle (its 10.2), which an account's deletion does not otherwise run.
+		await settleRemovedMember(store, workspace, event.userId, Date.now());
 		await purgePersonStore(store, event.userId, {
 			workspace,
 			stripProjectAccess: true,

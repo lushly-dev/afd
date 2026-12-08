@@ -18,6 +18,10 @@
 			"types": "./dist/testing.d.ts",
 			"import": "./dist/testing.js"
 		},
+		"./team-server": {
+			"types": "./dist/builder/team-server.d.ts",
+			"import": "./dist/builder/team-server.js"
+		},
 		"./local-auth": {
 			"types": "./dist/local-auth.d.ts",
 			"import": "./dist/local-auth.js"

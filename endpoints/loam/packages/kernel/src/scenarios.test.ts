@@ -25,6 +25,7 @@ import {
 	seedOf,
 } from '../scenarios/runner.js';
 import { P4_PERSON, P4_PROJECTS, P4_SEED, SEEDS, type SeededKernel } from '../scenarios/seeds.js';
+import type { LoamKernel } from './types.js';
 
 const PHASE_3 = fileURLToPath(
 	new URL('../../../docs/phases/3-identity/scenarios/', import.meta.url)
@@ -142,7 +143,7 @@ const RUNS_7: Readonly<Record<string, string>> = Object.freeze({
  * directive: team publication and approval in step 11, install in 12, revocation in 13.
  */
 const RUNS_7_B: Readonly<Record<string, string>> = Object.freeze({
-	'team-publish-approved': 'step 11',
+	'team-publish-approved': 'now',
 	'install-a-team-app': 'step 12',
 	'revoke-a-version': 'step 13',
 });
@@ -200,7 +201,7 @@ async function runFile(
 	const { kernel } = seeded;
 	if (scenario.job === 'reserved-keys') kernel.bindShellKeys?.(() => true);
 	const options = (scope?: { workspace: 'personal'; project: string }) => (scope ? { scope } : {});
-	const host: ScenarioHost = {
+	const hostOver = (kernel: LoamKernel): ScenarioHost => ({
 		inactiveApp: 'console',
 		call: (command, input, scope) => kernel.call(command, input, options(scope)),
 		agent: (command, input, scope) => kernel.agent.call(command, input, options(scope)),
@@ -212,8 +213,12 @@ async function runFile(
 				scope ? port.surface({ scope }).call(command, input) : port.call(command, input)
 			) as Promise<CommandResult<unknown>>;
 		},
-	};
-	return runScenario(scenario, host);
+	});
+	const person = seeded.person?.bind(seeded);
+	return runScenario(scenario, {
+		...hostOver(kernel),
+		...(person ? { person: async (name: string) => hostOver(await person(name)) } : {}),
+	});
 }
 
 let seeded: SeededKernel | undefined;

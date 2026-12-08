@@ -438,6 +438,8 @@ export async function openHostedMcp(options: {
 			ports: serverPorts(options.site, `${origin}${basePath}`),
 			resource,
 			provider: providerOf,
+			// Phase 7's offers (its 10.5): the check, loaded when the first one arrives.
+			appCheck: () => import('./app-check.js'),
 		});
 		const mcp = kernel.mcp();
 		const commands = hostedCommands(mcp.commands);
@@ -528,7 +530,7 @@ export async function openHostedMcp(options: {
 			void tracked.finally(() => inFlight.delete(tracked));
 			return work;
 		};
-		const removal = createRemovalHook(held, store);
+		const removal = createRemovalHook(held, store, provider.workspace);
 		provider.hearRemovals((event) => {
 			if (closing) return Promise.reject(new Error('The hosted server is stopping'));
 			return trackHook(removal(event));

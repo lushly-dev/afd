@@ -213,6 +213,13 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'app-publish': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', revision: 1, changelog: 'Sweep.' },
 	'app-version-list': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 	'app-version-restore': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+	// Phase 7's step 11: off the hosted lane each is APP_TEAM_UNAVAILABLE, still in the call's scope.
+	'app-publish-team': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+	'app-publish-approve': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+	'app-publish-decline': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1, reason: 'Sweep.' },
+	'app-publish-withdraw': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
+	'app-team-list': {},
+	'app-version-files': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 },
 	'app-usage-get': { instance: 'dual' },
 	// Its step 10 (section 11, D215): export, and import whole or in parts, of files that are no app.
 	'app-export': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },

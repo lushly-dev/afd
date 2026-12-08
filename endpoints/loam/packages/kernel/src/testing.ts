@@ -753,7 +753,12 @@ export async function replayKernel(
 		// A `shell-open` or pack `palette-run` entry's result: answers offline replay when remote/pack assets are absent.
 		recordedResult(traceId) {
 			const entry = traceId === undefined ? undefined : byTrace.get(traceId);
-			if (entry?.command === 'shell-open' || entry?.command === 'account-delete')
+			if (
+				entry?.command === 'shell-open' ||
+				entry?.command === 'account-delete' ||
+				// Phase 7's step 11 (its 10.3): the offer's server answer, after the `offered` mark it writes again.
+				entry?.command === 'app-publish-team'
+			)
 				return entry.result;
 			if (
 				entry?.command === 'palette-run' &&

@@ -196,4 +196,12 @@ export const SHELL_COMMAND_NAMES = [
 	'app-import',
 	'app-import-chunk',
 	'app-import-finish',
+	// Its step 11 (10.3): team publication and approval, routed to the hosted server but `app-publish-team` and
+	// `app-team-list`, which read the copy; `app-version-offer` is the server's alone (`TRUST_COMMAND_NAMES`).
+	'app-publish-team',
+	'app-publish-approve',
+	'app-publish-decline',
+	'app-publish-withdraw',
+	'app-team-list',
+	'app-version-files',
 ] as const;

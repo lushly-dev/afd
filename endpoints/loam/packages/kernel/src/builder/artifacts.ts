@@ -60,6 +60,7 @@ import {
 	validateMetadataText,
 } from './records.js';
 import { artifactTaintSources, redactBuilderRecord, redactBuilderResultData } from './redact.js';
+import { createTeamCommands, publicationOf, type TeamCommandDeps } from './team.js';
 import { createVersionCommands } from './versions.js';
 
 /** Per-store serialization queue so multiple kernels sharing a store never interleave artifact mutations. */
@@ -100,10 +101,18 @@ export interface ArtifactCommandDeps {
 	journal?: Pick<JournalSink, 'read'> | undefined;
 	/** The person the shell is for, whose installed versions the apps runtime loads (section 10). */
 	person?(): string | undefined;
+	/** Step 11's hosted wiring, once `late/` has built it (10.1): undefined off the hosted lane. */
+	trust?: TeamCommandDeps['trust'] | undefined;
+	/** The shell's own notice, which the team copy's settle pushes (10.5). */
+	notice?: TeamCommandDeps['notice'] | undefined;
+	/** A replay's recorded answers, which `app-publish-team` reads (10.3's replay). */
+	internals?: TeamCommandDeps['internals'] | undefined;
 }
 
 export interface BuilderParts {
 	commands: ZodCommandDefinition[];
+	/** Step 11's part of `trust-record-settle` (10.5): the copy's batch operations and, once written, its notices. */
+	teamSettle: ReturnType<typeof createTeamCommands>['settle'];
 	redactResultData(
 		command: unknown,
 		data: Record<string, unknown> | undefined
@@ -169,8 +178,11 @@ const shownSummary = (row: StoredAppArtifactV1): AppArtifactSummaryV1 => ({
 	updatedAt: row.updatedAt,
 });
 
-const canSeeRecord = (row: StoredAppArtifactV1, person: string, workspaceOwner: boolean): boolean =>
-	row.owner === person || workspaceOwner || row.publication === 'team';
+/**
+ * Who reads a local record (10.1, step 11): its owner alone, on every lane, since two accounts may sign in to one
+ * browser profile. Another person's team versions are read from the copy, which holds what the server lets them see.
+ */
+const canSeeRecord = (row: StoredAppArtifactV1, person: string): boolean => row.owner === person;
 
 const READ_EXPOSE = Object.freeze({
 	palette: true,
@@ -258,8 +270,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		if (id === undefined) return { refusal: missingArtifactId() };
 		const person = kit.personOf(context);
 		const row = await findArtifact(id);
-		if (!row || !canSeeRecord(row, person, deps.isHostedOwner(person, context)))
-			return { refusal: notFound() };
+		if (!row || !canSeeRecord(row, person)) return { refusal: notFound() };
 		if (row.owner !== person) return { refusal: notOwner() };
 		return { row, person };
 	}
@@ -296,12 +307,41 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			if (id === undefined) return { refusal: missingArtifactId() };
 			const person = kit.personOf(context);
 			const row = await findArtifact(id);
-			if (!row || !canSeeRecord(row, person, deps.isHostedOwner(person, context)))
-				return { refusal: notFound() };
+			if (!row || !canSeeRecord(row, person)) return { refusal: notFound() };
 			return { row, person };
 		},
 		endPreview: (artifact) => previews.endPreview(artifact),
+		teamCopy: (artifact) => team.copyOf(artifact),
 	});
+
+	// Step 11: team publication (10.1 to 10.5), and the `publication` every read shows, read from the versions and the copy.
+	const team = createTeamCommands({
+		store,
+		workspace,
+		kit,
+		trust: () => deps.trust?.(),
+		notice: deps.notice,
+		person: () => deps.person?.(),
+		isHostedOwner: deps.isHostedOwner,
+		serial,
+		owned,
+		internals: deps.internals,
+	});
+	/** Each row with its `publication` read (10.1), not the one stored. */
+	const withPublication = async (rows: StoredAppArtifactV1[]): Promise<StoredAppArtifactV1[]> => {
+		if (rows.length === 0) return rows;
+		const [versions, copy] = await Promise.all([
+			store.list<StoredAppVersionV1>(ARTIFACT_VERSION_TABLE),
+			team.stored(),
+		]);
+		return rows.map((row) => ({
+			...row,
+			publication: publicationOf(
+				versions.data.filter((v) => v.workspace === workspace && v.artifact === row.id),
+				copy.filter((v) => v.artifact === row.id)
+			),
+		}));
+	};
 
 	/** Every instance and app id a new artifact may not take (5.3): another artifact's, and each loaded app's. */
 	const takenInstances = async (): Promise<Set<string>> => {
@@ -495,9 +535,11 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		}),
 		async handler(input, context) {
 			const person = kit.personOf(context);
-			const workspaceOwner = deps.isHostedOwner(person, context);
-			const rows = (await listWorkspaceArtifacts())
-				.filter((row) => canSeeRecord(row, person, workspaceOwner))
+			const rows = (
+				await withPublication(
+					(await listWorkspaceArtifacts()).filter((row) => canSeeRecord(row, person))
+				)
+			)
 				.filter((row) => (input.owner === 'me' ? row.owner === person : true))
 				.filter((row) =>
 					input.publication === undefined ? true : row.publication === input.publication
@@ -536,10 +578,10 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		async handler(input, context) {
 			if (input.artifact === undefined) return missingArtifactId();
 			const person = kit.personOf(context);
-			const workspaceOwner = deps.isHostedOwner(person, context);
 			const row = await findArtifact(input.artifact);
-			if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
-			return kit.success({ artifact: shownMetadata(row) });
+			if (!row || !canSeeRecord(row, person)) return notFound();
+			const [read] = await withPublication([row]);
+			return kit.success({ artifact: shownMetadata(read as StoredAppArtifactV1) });
 		},
 	});
 
@@ -577,9 +619,8 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		async handler(input, context) {
 			if (input.artifact === undefined) return missingArtifactId();
 			const person = kit.personOf(context);
-			const workspaceOwner = deps.isHostedOwner(person, context);
 			const row = await findArtifact(input.artifact);
-			if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
+			if (!row || !canSeeRecord(row, person)) return notFound();
 			if (row.owner !== person) return notOwner();
 			const files: Record<string, string> = {};
 			if (input.paths === undefined) {
@@ -632,9 +673,8 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		};
 		if (input.artifact === undefined) return refuse(missingArtifactId());
 		const person = kit.personOf(context);
-		const workspaceOwner = deps.isHostedOwner(person, context);
 		const row = await findArtifact(input.artifact);
-		if (!row || !canSeeRecord(row, person, workspaceOwner)) return refuse(notFound());
+		if (!row || !canSeeRecord(row, person)) return refuse(notFound());
 		if (row.owner !== person) return refuse(notOwner());
 		if (row.revision !== input.expectedRevision) {
 			return refuse(
@@ -816,9 +856,8 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 	): Promise<DeletePlan> => {
 		if (input.artifact === undefined) return { refusal: missingArtifactId() };
 		const person = kit.personOf(context);
-		const workspaceOwner = deps.isHostedOwner(person, context);
 		const row = await findArtifact(input.artifact);
-		if (!row || !canSeeRecord(row, person, workspaceOwner)) return { refusal: notFound() };
+		if (!row || !canSeeRecord(row, person)) return { refusal: notFound() };
 		if (row.owner !== person) return { refusal: notOwner() };
 		const versions = (await store.list<StoredAppVersionV1>(ARTIFACT_VERSION_TABLE)).data.filter(
 			(v) => v.workspace === workspace && v.artifact === row.id
@@ -832,11 +871,10 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				),
 			};
 		}
-		const hasLiveTeamVersion =
-			versions.some(
-				(v) => v.audience === 'team' && v.approval?.state === 'approved' && v.revoked === undefined
-			) ||
-			(versions.length === 0 && row.publication === 'team');
+		// The copy says whether a team version of it is live (10.1); the author's own version rows stay `self`.
+		const hasLiveTeamVersion = (await team.copyOf(row.id)).some(
+			(v) => v.approval.state === 'approved' && v.revoked === undefined
+		);
 		if (hasLiveTeamVersion) {
 			return {
 				refusal: fail(
@@ -982,9 +1020,8 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			serial(async () => {
 				if (input.artifact === undefined) return missingArtifactId();
 				const person = kit.personOf(context);
-				const workspaceOwner = deps.isHostedOwner(person, context);
 				const row = await findArtifact(input.artifact);
-				if (!row || !canSeeRecord(row, person, workspaceOwner)) return notFound();
+				if (!row || !canSeeRecord(row, person)) return notFound();
 				if (row.owner !== person) return notOwner();
 				const allowed = allowedAt.get(context);
 				if (allowed !== undefined && allowed !== row.revision)
@@ -1105,7 +1142,9 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			...previews.commands,
 			...published.commands,
 			...exported.commands,
+			...team.commands,
 		] as unknown as ZodCommandDefinition[],
+		teamSettle: team.settle,
 		redactResultData: redactBuilderResultData,
 		redactRecord: redactBuilderRecord,
 		taintSources: (command, input, result) => [

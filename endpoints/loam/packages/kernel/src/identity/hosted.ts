@@ -89,6 +89,15 @@ export interface HostedDeps {
 		| undefined;
 	/** Called with every refreshed `snapshot.confirmations` slice to wake locally waiting turns across tabs without double-counting health (10.2.5). */
 	onConfirmationsRefreshed?: ((rows: readonly NotificationV1[]) => void) | undefined;
+	/**
+	 * Phase 7's team copy (its 10.5): the batch operations that replace this workspace's `app_team_version` rows with the
+	 * snapshot's, written in the settle's one batch, and what runs once it is written (the shell's notices).
+	 */
+	team?:
+		| ((
+				rows: readonly unknown[]
+		  ) => Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }>)
+		| undefined;
 	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z' | 'callNow'>;
 }
 
@@ -97,6 +106,13 @@ export interface HostedParts {
 	settle: ZodCommandDefinition;
 	/** A routed write's definition, its handler the server's when `isRoutedNow(name, input)` holds; any other as it is. */
 	route(command: ZodCommandDefinition): ZodCommandDefinition;
+	/**
+	 * Send `name` to the server as `route()` does, the settle following a changed `generation` (6.1, 6.3): phase 7's
+	 * `app-publish-team` sends `app-version-offer` through it (its 10.1).
+	 */
+	send(name: string, input: unknown, context: CommandContext): Promise<CommandResult>;
+	/** Whether the copy the store holds is the shell's person's (6.3), as `fromCopy` reads it. */
+	ownCopy(): boolean;
 	/** Whether a replay answers `(name, input, context)` from its entry (A5, 10.1.7). */
 	recorded(name: string, input?: unknown, context?: CommandContext): boolean;
 	/** Whether `(name, input)` skips browser-side preparation: the server decides it, so nothing here reads or writes. */
@@ -338,12 +354,12 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		snapshot: TrustRecordSnapshotV1,
 		person: string | null,
 		migratedPerson: string | undefined,
-		now: number
+		now: number,
+		operations: BatchOperation[]
 	): Promise<{ prevIds: Set<string>; prevPending: Map<string, NotificationV1> }> {
 		const prevIds = new Set<string>();
 		const prevPending = new Map<string, NotificationV1>();
 		const path = (table: string, id: string) => `/${table}/${encodeURIComponent(id)}`;
-		const operations: BatchOperation[] = [];
 
 		// 1. Original three workspace tables (replaced whole, matching phase 6 step 5).
 		const installed = snapshot.agents.filter((agent) => agent.kind === 'installed');
@@ -533,6 +549,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			personCap: z.optional(z.nullable(z.unknown())),
 			personExperiments: z.optional(z.record(z.string(), z.unknown())),
 			confirmations: z.optional(z.array(z.unknown())),
+			teamVersions: z.optional(z.array(z.unknown())),
 		}),
 		// A snapshot refused for its size is journaled by its size alone, never itself: the journal keeps the entry whole,
 		// so a replay never stops at it (step 5's re-check).
@@ -566,6 +583,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 						personCap: {},
 						personExperiments: { type: 'object' },
 						confirmations: { type: 'array' },
+						teamVersions: { type: 'array' },
 					},
 					required: ['generation', 'projects', 'workspaceApps', 'agents'],
 					additionalProperties: false,
@@ -594,6 +612,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				...(snapshot.workspaceExperiments !== undefined ? [snapshot.workspaceExperiments] : []),
 				...(snapshot.autonomy !== undefined ? [snapshot.autonomy] : []),
 				...(snapshot.confirmations !== undefined ? [snapshot.confirmations] : []),
+				snapshot.teamVersions ?? [],
 			];
 			if (!rows.every((each) => each.every(row))) {
 				return kit.kernelFailure(
@@ -617,9 +636,14 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			}
 			const person = deps.person() ?? null;
 			const now = kit.callNow(context);
-			const { prevIds, prevPending } = await runSerialized(() =>
-				applySettleBatch(snapshot, person, input.migratedPerson, now)
-			);
+			// Phase 7's team copy (its 10.5): none in a snapshot is none held, as a change of person empties it.
+			// Read in the same serialized step as the batch, so another tab's settle never writes between the two.
+			let team: Awaited<ReturnType<NonNullable<HostedDeps['team']>>> | undefined;
+			const { prevIds, prevPending } = await runSerialized(async () => {
+				team = await deps.team?.(snapshot.teamVersions ?? []);
+				return applySettleBatch(snapshot, person, input.migratedPerson, now, team?.ops ?? []);
+			});
+			await team?.done(context);
 			deps.strip?.(null);
 			await Promise.all([
 				deps.scope.projects.load(deps.store),
@@ -952,6 +976,39 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		} as ZodCommandDefinition;
 	}
 
+	/** One call on the server (6.1): the transport, then the settle when its answer's `generation` differs (6.3). */
+	async function send(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult> {
+		if (!deps.serverCall) {
+			return kit.kernelFailure(
+				'SERVER_UNAVAILABLE',
+				'This page has no connection to the hosted server',
+				'Try again; the hosted server did not answer',
+				{ retryable: true }
+			);
+		}
+		const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
+		// The person the shell made the call as: the server refuses it if the session is now another's (6.2).
+		const person = deps.person();
+		const answer = await deps.serverCall({
+			command: name,
+			input,
+			scope,
+			...(person !== undefined ? { person } : {}),
+		});
+		// The copy follows the server's answer, top-level after this call's entry, when it says it changed (6.3).
+		if (
+			answer.generation !== undefined &&
+			answer.generation !== '' &&
+			answer.generation !== generation
+		)
+			deps.follow(() => refresh('call'));
+		return answer.result;
+	}
+
 	/** A6: the agent interface's (and any nested agent actor's) routed writes are a person's alone, except copilot-routed calls (10.2.5). */
 	const agentRefusal = (
 		call: CommandContext,
@@ -1042,6 +1099,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		servesPhase4,
 		servesCopilot,
 		copilotRouted: (name, input, context) => isCopilotRoutedNow(context, name, input),
+		send,
+		ownCopy: () => heldFor !== UNKNOWN && heldFor === (deps.person() ?? null),
 		route(command) {
 			if (command.name === 'agent-member-list' || command.name === 'agent-member-get') {
 				const copy = fromCopy(command);
@@ -1065,33 +1124,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 						if (!isRoutedNow(command.name, input))
 							return command.handler(input, context) as Promise<CommandResult>;
 						// A6 again, at the handler: no path reaches the server for an agent.
-						const refused = agentRefusal(context, command.name, input);
-						if (refused) return refused;
-						if (!deps.serverCall) {
-							return kit.kernelFailure(
-								'SERVER_UNAVAILABLE',
-								'This page has no connection to the hosted server',
-								'Try again; the hosted server did not answer',
-								{ retryable: true }
-							);
-						}
-						const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
-						// The person the shell made the call as: the server refuses it if the session is now another's (6.2).
-						const person = deps.person();
-						const answer = await deps.serverCall({
-							command: command.name,
-							input,
-							scope,
-							...(person !== undefined ? { person } : {}),
-						});
-						// The copy follows the server's answer, top-level after this call's entry, when it says it changed (6.3).
-						if (
-							answer.generation !== undefined &&
-							answer.generation !== '' &&
-							answer.generation !== generation
-						)
-							deps.follow(() => refresh('call'));
-						return answer.result;
+						return agentRefusal(context, command.name, input) ?? send(command.name, input, context);
 					},
 				} as ZodCommandDefinition;
 			}

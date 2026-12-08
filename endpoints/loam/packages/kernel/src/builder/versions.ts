@@ -24,6 +24,7 @@ import { type KernelLimits, LIMIT_DEFAULTS, measureJson } from '../limits.js';
 import { type AccessActorV1, personOf } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
+import type { TeamVersionV1 } from '../trust-records.js';
 import type { ArtifactKit } from './artifacts.js';
 import type { PreviewFactsV1 } from './preview.js';
 import {
@@ -258,6 +259,7 @@ const shownVersion = ({
 	remote: _remote,
 	files: _files,
 	bundles: _bundles,
+	offered: _offered,
 	...version
 }: StoredAppVersionV1): AppVersionShownV1 => structuredClone(version);
 
@@ -285,6 +287,8 @@ export interface VersionCommandDeps {
 	): Promise<{ row: StoredAppArtifactV1; person: string } | { refusal: CommandResult<never> }>;
 	/** A restore ends the running preview (3.7). */
 	endPreview(artifact: string): void;
+	/** Step 11's copy of the artifact's team versions (10.1), which the version list and the drop read. */
+	teamCopy?(artifact: string): Promise<TeamVersionV1[]>;
 }
 
 const READ_EXPOSE = Object.freeze({ palette: true, agent: true, mcp: true, cli: true });
@@ -504,14 +508,13 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 		const versions = await listVersions(row.id);
 		let dropped: StoredAppVersionV1 | undefined;
 		if (versions.length >= ARTIFACT_LIMITS.maxVersions) {
-			dropped = versions.find(
-				(version) =>
-					!(
-						version.audience === 'team' &&
-						version.approval.state === 'approved' &&
-						version.revoked === undefined
-					)
+			// A live approved team version is read from the copy (10.1): the author's own rows stay `self`.
+			const live = new Set(
+				((await deps.teamCopy?.(row.id)) ?? [])
+					.filter((team) => team.approval.state === 'approved' && team.revoked === undefined)
+					.map((team) => team.version)
 			);
+			dropped = versions.find((version) => !live.has(version.version));
 			if (!dropped)
 				return {
 					refusal: fail(
@@ -640,7 +643,24 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 		async handler(input, context) {
 			const visible = await deps.visible(input.artifact, context);
 			if ('refusal' in visible) return visible.refusal;
-			return kit.success({ versions: (await listVersions(visible.row.id)).map(shownVersion) });
+			// Each version with its team record's audience, approval and revocation where the copy holds one (10.1).
+			const team = new Map(
+				((await deps.teamCopy?.(visible.row.id)) ?? []).map((row) => [row.version, row])
+			);
+			return kit.success({
+				versions: (await listVersions(visible.row.id)).map((version) => {
+					const shown = shownVersion(version);
+					const held = team.get(version.version);
+					return held
+						? {
+								...shown,
+								audience: held.audience,
+								approval: structuredClone(held.approval),
+								...(held.revoked ? { revoked: { ...held.revoked } } : {}),
+							}
+						: shown;
+				}),
+			});
 		},
 	});
 

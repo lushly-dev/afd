@@ -192,11 +192,11 @@ export interface AppVersionV1 {
 	publishedBy: string;
 	audience: 'self' | 'team';
 	approval: {
-		state: 'none' | 'pending' | 'approved' | 'declined';
+		state: 'none' | 'pending' | 'approved' | 'declined' | 'withdrawn';
 		by?: string;
 		at?: string;
 		reason?: string;
-		selfApproved?: boolean;
+		selfApproved?: true;
 	};
 	revoked?: { by: string; at: string; reason: string };
 	at: string;
@@ -220,7 +220,41 @@ export interface StoredAppVersionV1 extends AppVersionV1 {
 	workspace: string;
 	/** The remote entry's version its bundles begin with, which its digest covers (5.3). */
 	remote?: string;
+	/** Set by `app-publish-team` before it sends, and never cleared (10.1, 10.5): this browser tried to offer it. */
+	offered?: true;
 }
+
+/**
+ * The team's versions (10.1): on the server, the record (`<workspace>/<artifact>/<version>`), its files and bundles,
+ * and the instance ids claimed (`<workspace>/<instance>`); in the browser, the copy `trust-record-settle` writes
+ * (`<workspace>/<artifact>/<version>`).
+ */
+export const TEAM_VERSION_TABLE = 'app_team_version';
+export const TEAM_FILES_TABLE = 'app_team_version_files';
+export const TEAM_CLAIM_TABLE = 'app_team_claim';
+
+/** 10.2's bounds on team versions, and D206's on what an offer sends. */
+export const TEAM_LIMITS = Object.freeze({
+	/** `pending` offers one person holds. */
+	offers: 10,
+	/** Team versions an artifact holds on the server, revoked ones counted. */
+	teamVersions: 20,
+	/** Team versions a workspace holds on the server. */
+	workspaceTeamVersions: 100,
+	/** A record's canonical JSON with every later field at its largest. */
+	recordBytes: 4 * 1024,
+	/** A reason's characters, and its canonical JSON's bytes. */
+	reasonChars: 500,
+	reasonBytes: 1024,
+	/** A `by`'s UTF-8 bytes. */
+	byBytes: 256,
+	/** The transport body's canonical JSON (phase 6's `request_body_bytes`, its default). */
+	bodyBytes: 1024 * 1024,
+});
+
+/** A team version's key: the copy's and the server's, `<workspace>/<artifact>/<version>`. */
+export const teamVersionKey = (workspace: string, artifact: string, version: number): string =>
+	`${encodeURIComponent(workspace)}/${artifact}/${version}`;
 
 /**
  * Workspace store table of the versions installed for a person (section 10, milestone A: `app-publish` installs its

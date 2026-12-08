@@ -732,6 +732,12 @@ importers:
       '@lushly-dev/afd-server':
         specifier: workspace:*
         version: link:../../../../packages/server
+      '@lushly-dev/afd-testing':
+        specifier: workspace:*
+        version: link:../../../../packages/testing
+      '@lushly-dev/loam-cli':
+        specifier: workspace:*
+        version: link:../cli
       '@lushly-dev/loam-deployment':
         specifier: workspace:*
         version: link:../deployment

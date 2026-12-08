@@ -2,13 +2,16 @@
  * @fileoverview The step directives of Loam's runner (phase 4 specification, Jobs and scenarios, the grammar table):
  * at the start of a step's description, a caller (`[agent]`, `[caller: <instance>]` or `[caller: <instance>,
  * inactive]`) and then a scope (`[scope: <project id>]`); or phase 7's `[copy: preview]`, the person's call on their
- * preview copy (its 7.2). An unknown directive, two callers or a scope before a caller fails the file.
+ * preview copy (its 7.2); or phase 7's `[person: <name>]` (its 10.9), the step run in that person's browser on the
+ * hosted lane. An unknown directive, two callers or a scope before a caller fails the file.
  */
 
 export type Directive = {
 	caller?: { agent: true } | { instance: string; inactive: boolean };
 	scope?: string;
 	copy?: 'preview';
+	/** `[person: <name>]`: the hosted lane's person whose browser runs the step, by the name before `@`. */
+	person?: string;
 };
 
 /** Read and strip a step description's directives. */
@@ -21,7 +24,7 @@ export function readDirectives(description: string): Directive {
 		rest = rest.slice(match[0].length);
 		const body = (match[1] ?? '').trim();
 		if (body === 'agent') {
-			if (out.caller) throw new Error(`Two caller directives in "${description}"`);
+			if (out.caller || out.person) throw new Error(`Two caller directives in "${description}"`);
 			if (out.scope) throw new Error(`A scope before a caller in "${description}"`);
 			out.caller = { agent: true };
 		} else if (body.startsWith('caller:')) {
@@ -34,6 +37,13 @@ export function readDirectives(description: string): Directive {
 			if (!instance || (flag !== undefined && flag !== 'inactive'))
 				throw new Error(`A malformed caller in "${description}"`);
 			out.caller = { instance, inactive: flag === 'inactive' };
+		} else if (body.startsWith('person:')) {
+			if (out.caller || out.person || out.copy)
+				throw new Error(`A person beside a caller in "${description}"`);
+			const name = body.slice('person:'.length).trim();
+			if (!/^[a-z][a-z0-9-]*$/.test(name))
+				throw new Error(`A malformed person in "${description}"`);
+			out.person = name;
 		} else if (body === 'copy: preview') {
 			if (out.caller || out.copy) throw new Error(`A copy beside a caller in "${description}"`);
 			out.copy = 'preview';

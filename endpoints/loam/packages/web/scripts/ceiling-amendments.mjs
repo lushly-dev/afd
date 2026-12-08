@@ -502,4 +502,81 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7489743696',
 		approvedOn: '2026-12-07',
 	},
+	{
+		row: 'kernelMinified',
+		from: 178_755,
+		to: 179_110,
+		measured: 179_007,
+		reason:
+			"Phase 7 step 11's eleven command names in first paint: the five team server commands in `SERVER_COMMANDS` and the routed set, and the six team shell command names",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1411-amended-2026-12-08-step-11s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'lateMinified',
+		from: 200_330,
+		to: 200_910,
+		measured: 200_809,
+		reason:
+			"Phase 7 step 11's team wiring in the late chunk: the server's team versions behind the existing server import, the builder's transport and notices, the settle's copy, the journals' team-content digests, and the same command names, shared with first paint",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1411-amended-2026-12-08-step-11s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'lateIdentityMinified',
+		from: 70_600,
+		to: 70_720,
+		measured: 70_619,
+		reason: "Phase 7 step 11's team commands in `HUMAN_COMMANDS` and `OWNER_COMMANDS`",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1411-amended-2026-12-08-step-11s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'builderMinified',
+		from: 21_330,
+		to: 21_690,
+		measured: 21_589,
+		reason:
+			"Phase 7 step 11's Team apps entry in the builder's list and the stage's swap to the Team view, whose chunk is measured by its own row",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1411-amended-2026-12-08-step-11s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'builderStageMinified',
+		from: 7_780,
+		to: 8_135,
+		measured: 8_035,
+		reason:
+			"Phase 7 step 11's Offer to the team in the Export tab, on the hosted lane and for a version alone",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1411-amended-2026-12-08-step-11s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'builderTeamMinified',
+		from: null,
+		to: 7_860,
+		measured: 7_780,
+		reason:
+			"Phase 7 step 11's `stage-team` chunk: the Team view, the approval view and its files' diff, approved at 7,760 with up to 100 bytes more for its review's fixes",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1411-amended-2026-12-08-step-11s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7512845409',
+		approvedOn: '2026-12-08',
+	},
 ]);

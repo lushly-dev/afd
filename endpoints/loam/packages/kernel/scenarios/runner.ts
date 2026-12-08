@@ -11,7 +11,10 @@
  * - `[agent]`: the agent interface, as `shell-agent` for the person;
  * - `[caller: <instance>]` and `[caller: <instance>, inactive]`: that instance's port, after the person opens it, or,
  *   inactive, after the person opens another app, so the caller is neither the active app nor the active tab's owner;
- * - `[scope: <project id>]`, after any caller: the call's scope.
+ * - `[scope: <project id>]`, after any caller: the call's scope;
+ * - `[person: <name>]` (phase 7's 10.9): the step, the person's call, in that person's browser on the hosted lane, after
+ *   a focus, which runs phase 3's 4.3 refresh. An `[agent]` step in a file with such steps runs in the browser of the
+ *   person whom the file's next `[person]` step names.
  *
  * With no caller directive the step is the person's, at the palette. An unknown directive, two callers or a scope
  * before a caller fails the file.
@@ -49,6 +52,8 @@ export interface ScenarioHost {
 	readonly inactiveApp: string;
 	/** `[copy: preview]` (phase 7's 7.2): the person's call on their preview copy, as the stage's console makes it. */
 	copy?(command: string, input: unknown, scope?: ScenarioScope): Promise<CommandResult<unknown>>;
+	/** `[person: <name>]` (phase 7's 10.9): the host over that person's browser, after a focus. */
+	person?(name: string): Promise<ScenarioHost>;
 }
 
 /** A file's scenario, read and parsed; a file that does not parse throws with its name. */
@@ -78,9 +83,19 @@ export const namesTagged = (directory: string, tag: string): string[] =>
 /** Run one scenario on a host whose seed is in place: whether every step passed, and the failed steps, as JSON. */
 export async function runScenario(
 	scenario: Scenario,
-	host: ScenarioHost
+	on: ScenarioHost
 ): Promise<{ passed: boolean; detail: string }> {
 	const directives = scenario.steps.map((step) => readDirectives(step.description ?? ''));
+	// An `[agent]` step's browser is the next `[person]` step's person's (10.9).
+	const people = directives.map(
+		(directive, at) =>
+			directive.person ??
+			(directive.caller && 'agent' in directive.caller
+				? directives.slice(at + 1).find((later) => later.person)?.person
+				: undefined)
+	);
+	if (people.some((person) => person !== undefined) && !on.person)
+		throw new Error(`${scenario.job ?? scenario.name}: this host runs no [person: <name>] step`);
 	let index = 0;
 	const executor = createInProcessExecutor({
 		stopOnFailure: true,
@@ -89,6 +104,8 @@ export async function runScenario(
 		},
 		async handler(command, input): Promise<CommandResult<unknown>> {
 			const directive = directives[index] ?? {};
+			const named = people[index];
+			const host = named !== undefined && on.person ? await on.person(named) : on;
 			const scope = directive.scope
 				? ({ workspace: 'personal', project: directive.scope } as const)
 				: undefined;

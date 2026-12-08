@@ -29,6 +29,7 @@ import { actionButton } from '../apps/action-styles.js';
 import type { LoamShell } from '../elements/shell.js';
 import { accessChanged } from '../inbox/inbox-words.js';
 import type { ExportPanel } from './stage-export.js';
+import type { TeamView } from './stage-team.js';
 import {
 	artifactMeta,
 	type CheckedManifest,
@@ -295,6 +296,8 @@ export class LoamBuilder extends HTMLElement {
 	theme: () => 'light' | 'dark' = () => 'light';
 	/** The artifact the path names, or null for the list alone. */
 	#artifact: string | null = null;
+	/** The Team view (10.5), its chunk's, in the stage's place while the path is `team`. */
+	#team: TeamView | null = null;
 	#artifacts: AppArtifactSummaryV1[] = [];
 	#record: AppArtifactMetadataV1 | null = null;
 	#files: Record<string, string> = {};
@@ -384,7 +387,8 @@ export class LoamBuilder extends HTMLElement {
 						create,
 						el('h2', { id: 'builder-apps' }, 'Your apps'),
 						this.#empty,
-						this.#list
+						this.#list,
+						this.#button('Team apps', () => this.#open('team'))
 					),
 					this.#stage
 				)
@@ -497,14 +501,15 @@ export class LoamBuilder extends HTMLElement {
 		this.#title.focus();
 	}
 
-	/** Focus the stage's heading, as opening an artifact does. */
+	/** Focus the stage's heading, as opening an artifact or the Team view does. */
 	focusStage(): void {
-		this.#head.querySelector<HTMLElement>('h2')?.focus();
+		this.#stage.querySelector<HTMLElement>('h2')?.focus();
 	}
 
-	/** Show the list, and the stage of the artifact `path` names, if any. */
+	/** Show the list, and the stage of the artifact `path` names, if any, or the Team view (10.5). */
 	async show(path: string): Promise<void> {
-		const artifact = path === '' ? null : path;
+		const team = path === 'team';
+		const artifact = path === '' || team ? null : path;
 		if (artifact !== this.#artifact) {
 			this.leave();
 			this.#artifact = artifact;
@@ -521,7 +526,23 @@ export class LoamBuilder extends HTMLElement {
 			this.#loading = artifact !== null;
 			this.#renderStage();
 		}
+		if (!team) {
+			// The view lets its subscription go once it is out of the stage.
+			this.#team = null;
+			this.#stage.replaceChildren(this.#head, this.#panel);
+		} else if (!this.#team) {
+			const chunk = await import('./stage-team.js');
+			// The path moved on while it loaded, or another load made it.
+			if (this.dataset.path !== 'team' || this.#team) return;
+			this.#team = new chunk.TeamView(this.kernel as LoamKernel, this.shadowRoot as ShadowRoot);
+			this.#stage.replaceChildren(this.#team.element);
+		}
 		await this.#read();
+	}
+
+	/** `section-open` of the builder at `path`: an artifact, or the Team view. */
+	#open(path: string) {
+		return this.kernel?.call('section-open', { section: 'builder', path });
 	}
 
 	#say(text: string): void {
@@ -601,8 +622,7 @@ export class LoamBuilder extends HTMLElement {
 				);
 				if (artifact.id === this.#artifact) item.setAttribute('aria-current', 'page');
 				item.addEventListener('click', () => {
-					if (artifact.id !== this.#artifact)
-						void this.kernel?.call('section-open', { section: 'builder', path: artifact.id });
+					if (artifact.id !== this.#artifact) void this.#open(artifact.id);
 				});
 				return el('li', {}, item);
 			})
@@ -901,11 +921,8 @@ export class LoamBuilder extends HTMLElement {
 		}
 		this.#title.value = '';
 		this.#say(`Created ${made.data.artifact.title}`);
-		const opened = await kernel.call('section-open', {
-			section: 'builder',
-			path: made.data.artifact.id,
-		});
-		if (!opened.success) this.#say(failed(opened as Answer));
+		const opened = await this.#open(made.data.artifact.id);
+		if (!opened?.success) this.#say(failed(opened as Answer));
 	}
 
 	async #check(): Promise<void> {
