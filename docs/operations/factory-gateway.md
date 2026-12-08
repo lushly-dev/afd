@@ -202,6 +202,13 @@ file delivery), passes the file it gets as `FACTORY_GATEWAY_TOKEN_FILE` and neve
 `lane-host-probe` lists any `~/.config/factory-gateway/owner.token` or `owner.token.*` among what
 the machine lacks, so a machine holding one is not ready to host the lane.
 
+**Writer tokens** (#4365) are not issued here: the gateway issues them over its routes
+(`writer-issue`), one per cell or session, bound to one branch, with a lease. They are kept in the
+same store, so `token list` shows them too: a writer row has a `scope` and an `expiresAt`, and an
+operator-issued token has neither. The gateway revokes writers itself (`writer-revoke`); the
+operator revokes only the tokens issued here, and revoking a shared `cell@<host>` token is the
+owner's step 4 of the [writer rollout](../features/active/factory-gateway/factory-gateway.proposal.md#g2-review-as-a-record).
+
 Issue every other token on the gateway host, straight into a file only its user can read, so it
 is never printed. The commands below name the service account, the release's tools and the data
 by three variables; set them for the host first:

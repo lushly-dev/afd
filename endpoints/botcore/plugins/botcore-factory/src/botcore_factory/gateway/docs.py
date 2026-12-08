@@ -29,21 +29,22 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   only needs:, type: and area: labels (NOT_A_FOLLOW_UP).
 - session: reads, issue-claim and issue-release for your own issues, branch-push to
   refs/factory/queue/<branch> only, ref-publish to refs/factory/inbox/<id> only (hand your
-  branch to the lane rather than merging it), review-record, and evidence-publish for the
-  issue you hold.
+  branch to the lane rather than merging it), review-record, evidence-publish for the
+  issue you hold, and writer-issue and writer-revoke for your own writer (Writers, below).
 - session, foreman, lane and owner: ref-publish and ref-delete of this machine's readiness
   record, refs/factory/hosts/<alias> (host.json, whose id is the alias, at most 16 KiB). A
   record is bound to the machine the first writer's token names (its actor after `@`); another
   machine's record is FORBIDDEN, except to the owner.
 - foreman: reads, claims, issue-label, issue-set, issue-state, issue-comment, issue-create,
   ref-delete (factory queue and handoff ejection/branch refs only), pr-dequeue, pr-revert,
-  variable-set, gateway-audit, gateway-wait. No push, pr-merge or verification-record:
+  variable-set, gateway-audit, gateway-wait, writer-issue (a cell's), writer-revoke (the
+  writers it issued) and writer-list. No push, pr-merge or verification-record:
   pr-dequeue takes a pull request out of the merge queue and can never merge or queue one.
 - lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
   refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
   ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
   pr-merge, pr-dequeue (the PR a queue final's attribution names, #4362), pr-revert,
-  workflow-rerun, gateway-wait, lane-heartbeat.
+  workflow-rerun, gateway-wait, lane-heartbeat, writer-revoke (any writer) and writer-list.
 - owner: everything, and issue-release with force.
 - heartbeat: gateway-status and lane-heartbeat only, for the token a lane's loop reads: a
   lane runs queued branches' code as its own process, so its health token must open nothing
@@ -91,6 +92,38 @@ A head reviewed before its upload expires stays in the gateway's mirror after (t
 per repository), so the lane may push its rebase hours later. review-get still answers only for the
 head recorded. The verdicts are
 the caller's own report of its reviewers: bound to the head, not proven.
+A record made with a writer token keeps writer {id, kind, branch, machine}, and review-get returns
+it with branch. Recording a head again is refused RECORD_NOT_YOURS when a writer of another branch
+made its record (any token that is not that branch's writer, but the owner's); a branch that
+shares that head commits on it and reviews the new head. With writers.required, a cell or
+session token that is no writer cannot record (WRITER_REQUIRED), factory/review is failure for a
+record no writer made, and a record of another branch, or one another branch's writer made,
+answers nothing for a pushed branch, whether its own head's or carried across a clean merge or
+rebase.
+
+## Writers
+
+A writer token is a credential of a cell's or a session's own, bound to one repository and one
+branch (#4365). writer-issue {branch} issues one and shows its token once (bct_..., only its
+digest is kept): on the foreman route a cell's (opening /cell), on the session route the
+session's own (opening /session). Its machine is the one the calling token names
+(foreman@<machine>; MACHINE_UNNAMED for a token naming none) and its actor is
+<kind>:<branch>@<machine>. It lapses after writers.leaseHours (168).
+Only the maker of the branch's live claim issues for it, or anyone when nobody claims it
+(NOT_HOLDER). While a writer is active only its issuer issues again, which replaces it
+(replaced names the old one); anyone else is WRITER_ACTIVE, whose way out is writer-revoke by
+the issuer or the owner. A writer token never calls writer-* (WRITER_CANNOT_ISSUE) or claims.
+A writer's writes are bound to its branch: review-record of that branch, branch-push to its
+own refs/factory/queue/<branch>, ref-publish of an inbox request whose branch is its own,
+evidence-publish for a holder that is its branch, and no ref-delete, else WRONG_BRANCH. For a
+claim it acts as its issuer, so a cell's writer publishes evidence on its foreman's claim for its
+branch. A token carrying any other scope is refused on every command and upload (SCOPE_UNREADABLE),
+never read as an unscoped one.
+writer-revoke {writer_id}: the foreman and a session revoke the writers they issued (NOT_YOURS
+otherwise), the lane and the owner any, even of a repository no longer served; changed is false
+when it had already lapsed or been revoked. The operator's own tokens are never revoked here
+(NOT_FOUND).
+writer-list {branch?}: the writers, never a token.
 
 ## Claims
 

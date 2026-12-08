@@ -654,3 +654,59 @@ def test_each_gateway_route_lists_only_its_own_commands_over_mcp_and_journals_ac
     entries = read_journal(data / "journal")
     claim_entry = next(entry for entry in entries if entry.command == "issue-claim")
     assert claim_entry.actor.kind == "agent" and claim_entry.actor.id == "session@workstation"
+
+
+# ── Writer tokens over HTTP (#4365) ────────────────────────────────────────
+
+
+def test_a_writer_issued_over_a_route_opens_only_its_own_branch(gateway):
+    client, tokens, data, _, _ = gateway
+    foreman = token_store(data).issue("foreman", "agent", "foreman@desk-a")[1]
+    issued = call(client, foreman, "foreman", "writer-issue", repo=REPO, branch="fix/parser")
+    assert issued["success"], issued
+    writer = issued["data"]["token"]
+    head, lanes = "c" * 40, [{"lane": "general", "model": "m", "effort": "high", "verdict": "pass"}]
+    # It opens the cell route, bound to its branch, and the record names it.
+    wrong = call(
+        client,
+        writer,
+        "cell",
+        "review-record",
+        repo=REPO,
+        branch="fix/lexer",
+        head=head,
+        lanes=lanes,
+    )
+    assert wrong["error"]["code"] == "WRONG_BRANCH"
+    right = call(
+        client,
+        writer,
+        "cell",
+        "review-record",
+        repo=REPO,
+        branch="fix/parser",
+        head=head,
+        lanes=lanes,
+    )
+    assert right["success"] and right["data"]["record"]["writer"]["id"] == issued["data"]["id"]
+    # The shared cell token cannot replace it.
+    taken = call(
+        client,
+        tokens["cell"],
+        "cell",
+        "review-record",
+        repo=REPO,
+        branch="fix/parser",
+        head=head,
+        lanes=lanes,
+    )
+    assert taken["error"]["code"] == "RECORD_NOT_YOURS"
+    # Revoked, it opens nothing on its next call.
+    revoked = call(client, tokens["lane"], "lane", "writer-revoke", writer_id=issued["data"]["id"])
+    assert revoked["success"] and revoked["data"]["changed"] is True
+    again = client.post(
+        "/cell/call",
+        headers={"Authorization": f"Bearer {writer}"},
+        json={"command": "gateway-status"},
+    )
+    assert again.status_code == 401

@@ -18,7 +18,13 @@ from botcore.context import current_call
 
 from botcore_factory.gateway import claim_makers as makers
 from botcore_factory.gateway import claims as claim_rules
-from botcore_factory.gateway import service_merge, service_refs, service_reviews, service_workflow
+from botcore_factory.gateway import (
+    service_merge,
+    service_refs,
+    service_reviews,
+    service_workflow,
+    writers,
+)
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.claims import (
     IN_PROGRESS,
@@ -653,6 +659,7 @@ class Gateway:
         first write. A GitHub outage part-way leaves some claimed; retrying the same call
         renews those and claims the rest."""
         self.repo(repo)
+        writers.refuse_writer(self, "issue-claim")
         self.text(**{f"holder.{key}": value for key, value in holder.items()})
         now = self.now()
         trust = read_trust(self.github, self.config, repo)
@@ -741,6 +748,7 @@ class Gateway:
         self, repo: str, number: int, holder: dict[str, Any], reason: str, force: bool
     ) -> CommandResult[Any]:
         self.repo(repo)
+        writers.refuse_writer(self, "issue-release")
         self.text(reason=reason, **{f"holder.{key}": value for key, value in holder.items()})
         issue = self.issue_or_refuse(repo, number)
         raw_comments = self.github.comments(repo, number)
@@ -985,36 +993,7 @@ class Gateway:
     ) -> CommandResult[Any]:
         self.repo(repo)
         self.text(ref=ref)
-        if not ref_is_well_formed(ref):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"{ref} is not a well-formed full ref",
-                "Pass a full ref such as refs/heads/<branch>, without '..', '//' or spaces",
-                ref=ref,
-            )
-        if ref in self.config.protected_refs:
-            raise refuse(
-                "PROTECTED_REF",
-                f"{ref} is protected; no caller pushes it",
-                "Push a branch, then land it through pr-open and pr-merge",
-                ref=ref,
-            )
-        if self.route in ("cell", "session") and not ref.startswith(QUEUE_PREFIX):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"A {self.route} pushes only to {QUEUE_PREFIX}<branch>, not {ref}",
-                f"Push to {QUEUE_PREFIX}<your branch>; the lane pushes the branch after it "
-                "validates it",
-                ref=ref,
-            )
-        if not ref.startswith((QUEUE_PREFIX, HEADS_PREFIX, service_refs.HANDOFF_BRANCH_PREFIX)):
-            raise refuse(
-                "REF_NOT_ALLOWED",
-                f"{ref} is neither a branch nor a factory queue/handoff branch ref",
-                f"Push to {HEADS_PREFIX}<branch>, {QUEUE_PREFIX}<branch>, or "
-                f"{service_refs.HANDOFF_BRANCH_PREFIX}<branch>",
-                ref=ref,
-            )
+        service_refs.check_push_ref(self, repo, ref)
         upload = self.upload_or_refuse(repo, bundle, head)
         self.credit(repo, bundle, upload, head)
         current = self.github.ref(repo, ref)

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import threading
+
+import pytest
 
 from botcore.host_tokens import TokenStore
 
@@ -43,3 +46,56 @@ def test_ensure_makes_an_empty_store_and_keeps_a_full_one(tmp_path):
     record, _ = store.issue("owner", "human", "owner")
     store.ensure()
     assert [r.id for r in store.list()] == [record.id]
+
+
+# ── Scoped tokens (the factory gateway's writers, lushly-dev/afd#4365) ──
+
+
+def test_a_scoped_token_keeps_its_scope_and_expiry(tmp_path):
+    store = TokenStore(tmp_path / "tokens.json")
+    scope = {"repo": "o/r", "branch": "fix/x", "kind": "cell", "issuer": "abcd1234"}
+    record, secret = store.issue(
+        "cell", "agent", "cell:fix/x@h", scope=scope, expires_at="2999-01-01T00:00:00Z"
+    )
+    found = TokenStore(tmp_path / "tokens.json").verify(secret)
+    assert found == record and found.scope == scope
+    assert (
+        found.public()["scope"] == scope and found.public()["expiresAt"] == "2999-01-01T00:00:00Z"
+    )
+    assert store.revoke(record.id).scope == scope  # A revocation keeps the scope.
+
+
+def test_an_unscoped_token_lists_as_before(tmp_path):
+    record, _ = TokenStore(tmp_path / "tokens.json").issue("cell", "agent", "cell@h")
+    assert "scope" not in record.public() and "expiresAt" not in record.public()
+
+
+def test_a_lapsed_token_is_not_active(tmp_path):
+    store = TokenStore(tmp_path / "tokens.json")
+    _, secret = store.issue("cell", "agent", "cell:b@h", expires_at="2000-01-01T00:00:00Z")
+    assert store.verify(secret) is None
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"scope": {"branch": "b", "everything": "yes"}},  # A key this version does not know.
+        {"scope": "b"},
+        {"scope": {"branch": 7}},
+        {"expiresAt": 2999},
+        {"expiresAt": "next week"},
+    ],
+)
+def test_a_scope_or_expiry_this_version_cannot_read_is_refused_not_widened(tmp_path, row):
+    store = TokenStore(tmp_path / "tokens.json")
+    record, secret = store.issue("cell", "agent", "cell:b@h")
+    data = json.loads(store.path.read_text())
+    [stored] = [r for r in data["tokens"].values() if r["id"] == record.id]
+    stored.update(row)
+    store.path.write_text(json.dumps(data))
+    assert TokenStore(store.path).verify(secret) is None
+
+
+def test_a_scope_with_an_unknown_key_is_never_issued(tmp_path):
+    with pytest.raises(ValueError, match="scope"):
+        TokenStore(tmp_path / "t.json").issue("cell", "agent", "x", scope={"everything": "yes"})

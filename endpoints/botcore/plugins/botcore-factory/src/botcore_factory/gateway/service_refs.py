@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from afd import CommandResult, success
 
+from botcore_factory.gateway import writers
 from botcore_factory.gateway.github import HeadMoved
 from botcore_factory.gateway.secrets import check_text, ref_is_well_formed
 
@@ -290,6 +291,45 @@ def _check_host_record(gw: Gateway, repo: str, ref: str, files: dict[str, str]) 
     return alias, machine
 
 
+def check_push_ref(gw: Gateway, repo: str, ref: str) -> None:
+    """Refuse a ``branch-push`` to a ref its caller may not write: a malformed or protected
+    ref, another branch's queue ref for a writer, anything but a queue ref for a cell or a
+    session, and any ref outside the branch, queue and handoff-branch prefixes."""
+    from botcore_factory.gateway.service import HEADS_PREFIX, QUEUE_PREFIX, refuse
+
+    if not ref_is_well_formed(ref):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} is not a well-formed full ref",
+            "Pass a full ref such as refs/heads/<branch>, without '..', '//' or spaces",
+            ref=ref,
+        )
+    if ref in gw.config.protected_refs:
+        raise refuse(
+            "PROTECTED_REF",
+            f"{ref} is protected; no caller pushes it",
+            "Push a branch, then land it through pr-open and pr-merge",
+            ref=ref,
+        )
+    writers.check_push(gw, repo, ref)
+    if gw.route in ("cell", "session") and not ref.startswith(QUEUE_PREFIX):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"A {gw.route} pushes only to {QUEUE_PREFIX}<branch>, not {ref}",
+            f"Push to {QUEUE_PREFIX}<your branch>; the lane pushes the branch after it "
+            "validates it",
+            ref=ref,
+        )
+    if not ref.startswith((QUEUE_PREFIX, HEADS_PREFIX, HANDOFF_BRANCH_PREFIX)):
+        raise refuse(
+            "REF_NOT_ALLOWED",
+            f"{ref} is neither a branch nor a factory queue/handoff branch ref",
+            f"Push to {HEADS_PREFIX}<branch>, {QUEUE_PREFIX}<branch>, or "
+            f"{HANDOFF_BRANCH_PREFIX}<branch>",
+            ref=ref,
+        )
+
+
 def ref_publish(
     gw: Gateway, repo: str, ref: str, files: dict[str, str], message: str
 ) -> CommandResult[Any]:
@@ -350,6 +390,7 @@ def ref_publish(
                 "Pass files={'request.json': '<json object>'}",
             )
         parsed = _require_json_object(gw, "request.json", files["request.json"], _MAX_INBOX_BYTES)
+        writers.check_inbox(gw, repo, parsed)
         if gw.route == "cell" and parsed.get("session") is True:
             raise refuse(
                 "FORBIDDEN",
@@ -369,6 +410,7 @@ def ref_publish(
         _check_file(gw, "request.json", stamped, _MAX_INBOX_BYTES)
         files = {"request.json": stamped}
     elif ref == HANDOFF_STATUS_REF:
+        writers.check_ref(gw)
         if gw.route not in ("lane", "owner"):
             raise refuse(
                 "REF_NOT_ALLOWED",
@@ -384,8 +426,10 @@ def ref_publish(
             )
         _require_json_object(gw, "status.json", files["status.json"], _MAX_STATUS_BYTES)
     elif ref.startswith(HANDOFF_EJECTED_PREFIX):
+        writers.check_ref(gw)
         _check_ejection(gw, ref, files)
     elif ref.startswith(HOSTS_PREFIX):
+        writers.check_ref(gw)
         alias, machine = _check_host_record(gw, repo, ref, files)
     else:
         raise refuse(
@@ -421,6 +465,7 @@ def ref_delete(
 
     gw.repo(repo)
     gw.text(ref=ref)
+    writers.check_ref(gw)
     if not ref_is_well_formed(ref):
         raise refuse(
             "REF_NOT_ALLOWED",

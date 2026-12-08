@@ -59,6 +59,16 @@ class Journal(_Model):
     keep_days: int = Field(default=365, ge=0, alias="keepDays")
 
 
+class Writers(_Model):
+    """Writer tokens, one per cell or session, bound to a branch (#4365)."""
+
+    #: Refuse a review from a cell or session token that is not a writer, and publish
+    #: factory/review as failure for a record no writer made. Off until the rollout's last step.
+    required: bool = False
+    #: Hours a writer token lives; longer than any backlog the lane has held.
+    lease_hours: float = Field(default=168, gt=0, alias="leaseHours")
+
+
 class GitHubAppConfig(_Model):
     """The App the gateway writes as. Neither id is secret; the private key is a file on the
     gateway's machine, passed to ``serve --app-key``."""
@@ -109,6 +119,7 @@ class GatewayConfig(_Model):
     wait_max_ms: int = Field(300_000, alias="waitMaxMs")
     cache: Cache = Field(default_factory=lambda: Cache())
     journal: Journal = Field(default_factory=lambda: Journal())
+    writers: Writers = Field(default_factory=lambda: Writers())
     #: Each repository's trusted-author list (#4343), a path the gateway reads from the
     #: repository's default branch, never a branch's copy: issue-claim holds an issue from an
     #: account not on it until the owner adds intake:accepted. A repository it does not name has
