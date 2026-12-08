@@ -36,10 +36,11 @@ from typing import Any
 
 from afd import Actor, CommandResult, error, success
 
+from botcore_factory.gateway import writers
 from botcore_factory.gateway.claims import iso
 from botcore_factory.gateway.github import GitHubUnavailable
 from botcore_factory.gateway.reviews import review_key
-from botcore_factory.gateway.service import Gateway, unavailable
+from botcore_factory.gateway.service import Gateway, Refusal, unavailable
 
 UPLOAD_LIFETIME = timedelta(hours=1)
 #: Where an expired upload's reviewed heads stay in the mirror, and how many stay per mirror.
@@ -173,11 +174,11 @@ def mirror_merged_from(
     found: Callable[[str], bool] = lambda _commit: False,
 ) -> list[str]:
     """The commits ``head`` was made from by clean merges of main, nearest first, ending at the
-    first one ``found`` accepts (the first with a review): while a commit is a two-parent merge
-    whose second parent is on the mirror's ``main`` and whose tree is exactly what git's own
-    merge of its parents writes, its first parent. A merge with a hand resolution, an edit or
-    a parent not on main ends the walk, as does any git failure or running out of
-    ``CARRY_GIT_SECONDS``; the links already read stand."""
+    first one ``found`` accepts (the first whose review answers for the branch): while a commit
+    is a two-parent merge whose second parent is on the mirror's ``main`` and whose tree is
+    exactly what git's own merge of its parents writes, its first parent. A merge with a hand
+    resolution, an edit or a parent not on main ends the walk, as does any git failure or
+    running out of ``CARRY_GIT_SECONDS``; the links already read stand."""
     mirror = mirror_path(data_dir, repo)
     if not (mirror / "HEAD").exists():
         return []
@@ -391,6 +392,10 @@ class BundleUploads:
     ) -> CommandResult[Any]:
         from botcore_factory.gateway.commands import ROUTES
 
+        try:
+            writers.check_scope()  # A scope that is not a writer's stores nothing either.
+        except Refusal as refusal:
+            return refusal.result
         # An upload is only ever pushed: a route that cannot push may not store one either.
         if "branch-push" not in ROUTES.get(route, ()):
             pushing = ", ".join(name for name, served in ROUTES.items() if "branch-push" in served)

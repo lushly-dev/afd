@@ -17,7 +17,7 @@ from afd import CommandResult
 from botcore.host import CommandPolicy
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from botcore_factory.gateway import evidence, issue_tree, records
+from botcore_factory.gateway import evidence, issue_tree, records, writers
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
 from botcore_factory.gateway.service import (
     Gateway,
@@ -89,6 +89,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "ref-delete",
         "review-record",
         "evidence-publish",
+        "writer-issue",
+        "writer-revoke",
     ),
     "foreman": (
         *READS,
@@ -105,6 +107,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "variable-set",
         "gateway-audit",
         "gateway-wait",
+        "writer-issue",
+        "writer-revoke",
+        "writer-list",
     ),
     "lane": (
         *READS,
@@ -122,6 +127,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "workflow-rerun",
         "gateway-wait",
         "lane-heartbeat",
+        "writer-revoke",
+        "writer-list",
     ),
 }
 # The owner has evidence-publish (#3963) and the cell's follow-up filing through the cell route.
@@ -134,8 +141,16 @@ _READ = CommandPolicy(("inspect",))
 _WRITE = CommandPolicy(("service", "history-write"))
 POLICIES: dict[str, CommandPolicy] = {
     **{name: _READ for name in (*READS, "gateway-audit")},
-    **{name: _WRITE for name in records.WRITE_COMMANDS if name != "review-record"},
+    **{
+        name: _WRITE
+        for name in records.WRITE_COMMANDS
+        if name not in ("review-record", "writer-issue", "writer-revoke")
+    },
     "review-record": CommandPolicy(("history-write",)),
+    # Writer tokens live in the gateway's own token store; nothing reaches GitHub (#4365).
+    "writer-issue": CommandPolicy(("history-write",)),
+    "writer-revoke": CommandPolicy(("history-write",)),
+    "writer-list": _READ,
     # Marks events delivered to its consumer.
     "gateway-wait": CommandPolicy(("history-write",)),
     # Keeps the lane's own report; nothing reaches GitHub.
@@ -150,8 +165,12 @@ def _raise(exc: Exception) -> CommandResult[Any]:
 
 
 async def _run(body: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
+    def checked() -> CommandResult[Any]:
+        writers.check_scope()
+        return body()
+
     # GitHub calls block; a thread keeps an HTTP or MCP host's event loop free.
-    return await asyncio.to_thread(guard, body)
+    return await asyncio.to_thread(guard, checked)
 
 
 def _writer(
@@ -679,6 +698,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             timeout_ms: Most milliseconds to wait (at most 300000).
         """
         try:
+            writers.check_scope()  # It runs outside _run, which checks every other command.
             return await records.gateway_wait(get(), repo, consumer, kinds, timeout_ms)
         except Refusal as refusal:
             return refusal.result
@@ -726,9 +746,55 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
     }
 
 
+def _writer_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
+    """writer-issue, writer-revoke and writer-list (#4365)."""
+    run, write = _run, _writer(get)
+
+    async def writer_issue(repo: Repo, branch: Name) -> CommandResult[Any]:
+        """Issue a writer token bound to one branch: a cell's from the foreman, a session's own
+        from a session (#4365). Its machine is the one this caller's token names. Shown once.
+
+        Only the maker of the branch's live claim issues (or anyone, when nobody claims it);
+        while a writer is active only its issuer issues again, which replaces it.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            branch: The branch the writer will push to its queue ref and record reviews of.
+        """
+        return await write(lambda: writers.writer_issue(get(), repo, branch))
+
+    async def writer_revoke(writer_id: Name) -> CommandResult[Any]:
+        """Revoke a writer token: the foreman or a session its own, the lane and the owner any.
+        The operator's own tokens are revoked only with factory-gateway-admin.
+
+        Args:
+            writer_id: The writer's id, as writer-issue or writer-list gives it.
+        """
+        return await write(lambda: writers.writer_revoke(get(), writer_id))
+
+    async def writer_list(repo: Repo, branch: Name | None = None) -> CommandResult[Any]:
+        """List writer tokens, active and lapsed or revoked, never a token.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            branch: Only this branch's writers.
+        """
+        return await run(lambda: writers.writer_list(get(), repo, branch))
+
+    return {
+        "writer-issue": writer_issue,
+        "writer-revoke": writer_revoke,
+        "writer-list": writer_list,
+    }
+
+
 def make_commands(
     route: str, get: Callable[[], Gateway], host: str
 ) -> dict[str, Callable[..., Any]]:
     """The commands ``route`` serves; ``get`` returns that route's Gateway."""
-    handlers = {**_reads_claims_and_issues(route, get, host), **_lane_and_records(get)}
+    handlers = {
+        **_reads_claims_and_issues(route, get, host),
+        **_lane_and_records(get),
+        **_writer_commands(get),
+    }
     return {name: handlers[name] for name in ROUTES[route]}

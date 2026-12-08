@@ -8,14 +8,18 @@ gateway hosts, routes, bundle validation and ``FakeGitHub`` without starting an 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from afd import Actor
 from afd.core.commands import CommandContext
 from botcore.context import ExecutionContext
+from botcore.host_http import _CURRENT_TOKEN
+from botcore.host_tokens import TokenRecord
 
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.commands import ROUTES
@@ -263,15 +267,35 @@ class FakeGatewayHarness:
         *,
         on_behalf_of: str | None = None,
         actor_id: str | None = None,
+        token: TokenRecord | None = None,
     ) -> dict[str, Any]:
-        """Call as the route's actor, or as ``actor_id`` on that route (another token)."""
+        """Call as the route's actor, or as ``actor_id`` on that route (another token), or as
+        ``token``, the verified token botcore's HTTP host would hand the call (#4365)."""
         self.calls.append((route, command, dict(arguments)))
         base_actor = ROUTE_ACTORS[route]
+        actor_id = token.actor if token is not None else actor_id
         actor = Actor(kind=base_actor.kind, id=actor_id or base_actor.id, on_behalf_of=on_behalf_of)
-        result = asyncio.run(
-            self._hosts[route].execute(command, arguments, CommandContext(actor=actor))
-        )
+        bound = _CURRENT_TOKEN.set(token)
+        try:
+            result = asyncio.run(
+                self._hosts[route].execute(command, arguments, CommandContext(actor=actor))
+            )
+        finally:
+            _CURRENT_TOKEN.reset(bound)
         return result.model_dump(mode="json", exclude_none=True)
+
+    def gateway(self, route: str) -> Gateway:
+        """A route's Gateway over this harness's state, for a direct check."""
+        return Gateway(self.github, self.config, self.state, route)
+
+    @contextlib.contextmanager
+    def as_token(self, token: TokenRecord) -> Iterator[None]:
+        """Run a direct check as ``token``, as botcore's HTTP host binds a call (#4365)."""
+        bound = _CURRENT_TOKEN.set(token)
+        try:
+            yield
+        finally:
+            _CURRENT_TOKEN.reset(bound)
 
     def upload(
         self, route: str, data: bytes, params: dict[str, Any], *, actor_id: str | None = None

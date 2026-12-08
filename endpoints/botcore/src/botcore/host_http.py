@@ -47,6 +47,16 @@ _CURRENT_MCP_TOKEN: ContextVar[TokenRecord | None] = ContextVar(
     "botcore_host_http_mcp_token", default=None
 )
 
+#: The verified token of the call in flight, over either surface (``/{route}/call`` or MCP), for
+#: a command that needs more than the actor: a scoped token's scope (``current_token``).
+_CURRENT_TOKEN: ContextVar[TokenRecord | None] = ContextVar("botcore_host_http_token", default=None)
+
+
+def current_token() -> TokenRecord | None:
+    """The verified token of the command call in flight, or None outside a served call."""
+    return _CURRENT_TOKEN.get() or _CURRENT_MCP_TOKEN.get()
+
+
 #: Receives the route, the verified caller, the request body and the query string's parameters;
 #: returns a CommandResult.
 UploadHandler = Callable[[str, Actor, bytes, dict[str, str]], Awaitable[CommandResult[Any]]]
@@ -251,7 +261,12 @@ class _HostRoutes:
                 'Send {"command": "<name>", "arguments": {...}}',
             )
         context = CommandContext(actor=self.actor(record, body.get("onBehalfOf")))
-        return self.json(_dump(await host.execute(body["command"], body.get("arguments"), context)))
+        token = _CURRENT_TOKEN.set(record)
+        try:
+            result = await host.execute(body["command"], body.get("arguments"), context)
+        finally:
+            _CURRENT_TOKEN.reset(token)
+        return self.json(_dump(result))
 
     async def catalog(self, request: Any) -> Any:
         admitted = self.admit(request)
@@ -314,7 +329,11 @@ class _HostRoutes:
                 if data is None:
                     return self.too_large()
                 params = dict(request.query_params)
-                result = await self.uploads(route, self.actor(record), data, params)
+                token = _CURRENT_TOKEN.set(record)
+                try:
+                    result = await self.uploads(route, self.actor(record), data, params)
+                finally:
+                    _CURRENT_TOKEN.reset(token)
                 return self.json(_dump(result))
         finally:
             self.uploading.discard(record.id)

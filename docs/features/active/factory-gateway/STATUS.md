@@ -334,6 +334,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-12-06 | In AFD, interactive sessions land their own pull requests through GitHub's merge queue again (`prepare-pr` full mode), replacing the session hand-off of 2026-11-15; the lane keeps factory cells and the Loam OS test branches that must validate in a machine. The lane validates one branch at a time in a machine, about 3.5 hours each, and its backlog had reached two to three days, while GitHub's merge queue landed pull requests in a median of 11 to 20 minutes. `main` moving under a running lane validation is accepted: pull requests already reached `main` through the merge queue while cells validated, the lane re-validates a branch when `main` changes one of its inputs (`rerun main-moved`), and the merge queue re-runs every gate on the rebased commit. Lushly, whose lane hands to GitHub's merge queue after its pre-queue check, is unchanged |
 | 2026-12-06 | Accepted the G4 amendment proposed at Loam OS M1's exit ([#4450](https://github.com/lushly-dev/afd/pull/4450), [#2925](https://github.com/lushly-dev/afd/issues/2925)) as worded: for AFD's lane, Loam OS meets install, tests and coverage in a credential-free machine plus the hook-free push; regeneration during a merge, Lushly's lane, per-agent OS users, G4's other builds and the cell-side exit half remain under G4 |
 | 2026-12-08 (relayed through Focus) | Retire the shared `cell.token` and give each writer its own credential ([#4365](https://github.com/lushly-dev/afd/issues/4365)). Write the change into the proposal and its plan before building, and ask the owner before rotating or revoking any live secret. Written as G2's amendment ([the proposal](factory-gateway.proposal.md#g2-review-as-a-record)); the cell-token build moves there from G4 |
+| 2026-12-08 (relayed through Focus) | The ask-first rule for live secrets covers only tokens issued with `factory-gateway-admin`, the shared `cell.token`s among them. The writer tokens the gateway issues and revokes itself are excluded ([#4365](https://github.com/lushly-dev/afd/issues/4365)). Proceed with step 1 of the writer rollout, with the new checks off |
 | Open | The six questions in [For the owner](factory-gateway.proposal.md#for-the-owner), the ranking of the jobs first |
 
 ## Session log
@@ -1627,6 +1628,37 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     - Step 4 waits on the owner, by the decision.
     - The owner is also asked to confirm that automatic writer-token revocations are outside the
       ask-first rule.
+
+- 2026-12-08: writer rollout step 1a, Botcore's scoped tokens and the gateway's writers
+  ([#4365](https://github.com/lushly-dev/afd/issues/4365)).
+  - **The owner's decisions.** The owner confirmed the reading of the ask-first rule, and asked
+    for step 1 with the checks off (Owner decisions, above).
+  - **Botcore.** `host_tokens.TokenRecord` takes an optional `scope` (`repo`, `branch`, `kind`,
+    `issuer`) and `expiresAt`. A lapsed token, or one whose scope or expiry this version cannot
+    read, is not active. `host_http.current_token()` gives a command the verified token behind
+    the call, over either surface.
+  - **The gateway (`gateway/writers.py`).** It adds:
+    - `writer-issue`, `writer-revoke` and `writer-list`;
+    - the binding of a writer's `review-record`, `branch-push` and inbox `ref-publish` to its
+      branch;
+    - `RECORD_NOT_YOURS`;
+    - a writer acting as its issuer for claims;
+    - `writers.required` (off), which also gates the merge carry's branch check and the
+      `failure` publish of a record no writer made.
+
+    `review-record` keeps `writer`, and `review-get` returns it with `branch`.
+  - **Checks:**
+    - `tests/test_gateway_writers.py`;
+    - one HTTP test in `test_gateway_server.py`;
+    - Botcore's scope tests in `test_host_tokens.py` and `test_host_http.py`;
+    - job 21 (`scenarios/21-…`, on the session route).
+
+    With the switches off, every gateway test that ran before passes unchanged.
+  - **Open:**
+    - Step 1b: the lane's switch, issuing at `cell-attach` and in the session clients,
+      revocations, and the audit.
+    - Step 2, the owner's Botcore release and gateway update. It needs this Botcore, since the
+      gateway imports `current_token`.
 
 ## Follow-ups not yet issues
 

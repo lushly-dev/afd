@@ -46,6 +46,7 @@ ROUTES = {
     "18-publish-and-clean-handoff-refs": "lane",
     "19-rerun-cancelled-workflows": "lane",
     "20-leave-outside-work-to-the-owner": "foreman",
+    "21-give-each-writer-its-own-credential": "session",
 }
 
 

@@ -17,6 +17,7 @@ from typing import Any
 from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
+from botcore_factory.gateway import writers
 from botcore_factory.gateway.claims import (
     CLAIM,
     RELEASE,
@@ -50,6 +51,8 @@ WRITE_COMMANDS = {
     "workflow-rerun",
     "variable-set",
     "review-record",
+    "writer-issue",
+    "writer-revoke",
 }
 EVENT_KINDS = (
     "pr-merged",
@@ -471,6 +474,9 @@ def review_record(
             "Each review lane may appear once",
             "Merge the repeated lane's verdicts into one entry, then call review-record again",
         )
+    writers.check_review(
+        gateway, repo, branch, gateway.state.get("reviews", {}).get(review_key(repo, head))
+    )
     passed = all(lane["verdict"] == "pass" for lane in lanes)
     if passed and lane_refusal(lanes) is not None:
         raise refuse(
@@ -480,7 +486,7 @@ def review_record(
             "self-review, then call review-record again",
         )
     verdict = "pass" if passed else "fail"
-    record = {
+    record: dict[str, Any] = {
         "head": head,
         "branch": branch,
         "verdict": verdict,
@@ -489,6 +495,9 @@ def review_record(
     }
     if base is not None:  # The commit the review's diff began at; a record without one is valid.
         record["base"] = base
+    token = writers.caller_token()
+    if token is not None and writers.writer_scope(token) is not None:
+        record["writer"] = writers.writer_of(token)  # The writer bound to this branch (#4365).
     reviews = dict(gateway.state.get("reviews", {}))
     # Recorded again, a review moves to the end: the order breaks ties of one second.
     reviews.pop(review_key(repo, head), None)
@@ -496,7 +505,11 @@ def review_record(
     gateway.spend("review-record")
     gateway.state.put("reviews", reviews)
     return success(
-        {"record": {key: record[key] for key in ("head", "verdict", "lanes")} | _base(record)},
+        {
+            "record": {key: record[key] for key in ("head", "verdict", "lanes")}
+            | _base(record)
+            | _writer(record)
+        },
         reasoning=f"Recorded a {verdict} review of {head[:12]}; {REVIEW} is published when "
         "the head is pushed",
     )
@@ -505,6 +518,11 @@ def review_record(
 def _base(record: dict[str, Any]) -> dict[str, Any]:
     """The record's reviewed base, when it was recorded with one (#4456)."""
     return {"base": record["base"]} if record.get("base") is not None else {}
+
+
+def _writer(record: dict[str, Any]) -> dict[str, Any]:
+    """The writer token that made the record, when a writer made it (#4365)."""
+    return {"writer": record["writer"]} if isinstance(record.get("writer"), dict) else {}
 
 
 def review_get(gateway: Gateway, repo: str, head: str) -> CommandResult[Any]:
@@ -518,7 +536,10 @@ def review_get(gateway: Gateway, repo: str, head: str) -> CommandResult[Any]:
             "after review has none",
         )
     return success(
-        {key: record[key] for key in ("head", "verdict", "lanes", "recordedAt")} | _base(record),
+        {key: record[key] for key in ("head", "verdict", "lanes", "recordedAt")}
+        | ({"branch": record["branch"]} if record.get("branch") else {})
+        | _base(record)
+        | _writer(record),
         reasoning=f"{head[:12]} was reviewed: {record['verdict']}",
     )
 

@@ -1531,3 +1531,25 @@ def test_stdio_mcp_proxy_envelope_validation_modern_refusal_and_control_pool(tmp
         release.set()
         server.should_exit = True
         thread.join(5)
+
+
+def test_a_command_reads_the_call_s_verified_token(tmp_path):
+    """A host that issues scoped tokens reads the scope of the token behind the call (#4365)."""
+    from botcore.host_http import current_token
+
+    async def scope_of() -> object:
+        """Say the call's token scope."""
+        record = current_token()
+        return success({"scope": record.scope if record is not None else None})
+
+    host = CommandHost("gw-cell", ExecutionContext(tmp_path, profile="remote-caller"))
+    host.register("scope-of", scope_of, CommandPolicy(("inspect",)))
+    tokens = TokenStore(tmp_path / "tokens.json")
+    client = TestClient(create_host_http_app({"cell": host}, tokens))
+    _, scoped = tokens.issue("cell", "agent", "cell:b@h", scope={"branch": "b"})
+    _, plain = tokens.issue("cell", "agent", "cell@h")
+    answer = client.post("/cell/call", headers=auth(scoped), json={"command": "scope-of"})
+    assert answer.json()["data"] == {"scope": {"branch": "b"}}
+    answer = client.post("/cell/call", headers=auth(plain), json={"command": "scope-of"})
+    assert answer.json()["data"] == {"scope": None}
+    assert current_token() is None  # Nothing outlives the call.

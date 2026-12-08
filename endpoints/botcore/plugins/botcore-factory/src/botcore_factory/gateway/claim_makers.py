@@ -14,8 +14,9 @@ Exceptions, each for a caller that acts for the holder rather than as it:
   merge check only that a claim has not moved to another branch);
 - a cell acts on the claim its foreman (or the lane) made at ``cell-register``: all cells on a
   host share one token today, so a cell is bound only to its foreman's machine, and only when
-  both actors name the same one (``cell@<machine>``, ``foreman@<machine>``); per-cell identity
-  is #4365.
+  both actors name the same one (``cell@<machine>``, ``foreman@<machine>``);
+- a writer token (#4365) acts as the token that issued it, so a cell's writer acts on its
+  foreman's claim and a session's writer on its session's.
 
 A renewal keeps the claim's maker. A claim with no record (made before this check) keeps
 working, unbound, until its lease runs out; renewing it records nothing.
@@ -38,7 +39,14 @@ KEY = "claimMakers"
 KEEP_DAYS = 7
 
 
-def _caller() -> str | None:
+def _caller(gw: Gateway | None = None) -> str | None:
+    """The caller's actor; for a writer token, its issuer's, which a writer acts as (#4365)."""
+    if gw is not None:
+        from botcore_factory.gateway import writers
+
+        scope = writers.writer_scope()
+        if scope is not None:
+            return writers.issuer_actor(gw, scope)
     call = current_call()
     actor = getattr(call, "actor", None) if call is not None else None
     return getattr(actor, "id", None)
@@ -127,7 +135,7 @@ def allowed(gw: Gateway, row: dict[str, Any] | None) -> bool:
     """Whether the caller may act as the holder whose claim ``row`` records."""
     if row is None or gw.route in ("owner", "lane"):
         return True
-    caller = _caller() or gw.route
+    caller = _caller(gw) or gw.route
     if caller == row.get("actor"):
         return True
     if gw.route == "cell" and row.get("route") in ("foreman", "lane"):
