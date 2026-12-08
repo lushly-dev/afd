@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use umbel_store::StoreError;
 use umbel_store::archive::{base64url_decode, base64url_encode};
 use umbel_store::lane::RecordDecl;
+use umbel_store::memory::MemoryFlag;
 
 use crate::error::Fail;
 use crate::lane::import_lane_row;
@@ -243,20 +244,21 @@ pub(super) fn check_standing(kind: &str, standing: &Value) -> Result<RecordDecl,
     }
     member_i64(standing, "createdRev")?;
     member_str(standing, "createdAt")?;
-    if !member(standing, "flags")?.is_array() {
-        return Err(StoreError::invalid(
-            "archived standing `flags` is not an array",
-        ));
+    // Each flag a finding this store knows, and each evidence unit a number, as PostgreSQL's
+    // importer requires (#4539 row 19).
+    let flag_names: Vec<String> = serde_json::from_value(member(standing, "flags")?.clone())
+        .map_err(|e| StoreError::invalid(format!("archived standing `flags`: {e}")))?;
+    if let Some(unknown) = flag_names.iter().find(|n| MemoryFlag::parse(n).is_none()) {
+        return Err(StoreError::invalid(format!(
+            "archived standing `flags`: a lane row holds the unknown finding `{unknown}`"
+        )));
     }
     if let Some(evidence) = standing.get("evidence").filter(|v| !v.is_null()) {
         for name in ["doc", "docHash", "rule"] {
             member_str(evidence, name)?;
         }
-        if !member(evidence, "units")?.is_array() {
-            return Err(StoreError::invalid(
-                "archived evidence `units` is not an array",
-            ));
-        }
+        let _: Vec<u32> = serde_json::from_value(member(evidence, "units")?.clone())
+            .map_err(|e| StoreError::invalid(format!("archived evidence `units`: {e}")))?;
     }
     for name in ["vectors", "decisions"] {
         if !member(standing, name)?.is_array() {

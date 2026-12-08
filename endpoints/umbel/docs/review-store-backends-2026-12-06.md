@@ -128,11 +128,11 @@ anyone acts on them. Ten are checked: nine hold as first reported and one (row 2
 | 15 | Lanes | A refused derivation carries the same error code and a different message | Reported |
 | 16 | Index | When a body becomes unindexable PostgreSQL clamps the postings count at zero; embedded does not. It matters only once the count has drifted | Reported |
 | 17 | Graph | An edge-weight overflow is an explicit `Io` error on PostgreSQL and SQLite's own error on embedded (inferred by the read, not seen) | Reported |
-| 18 | Archive import | PostgreSQL runs `GraphBatch::check` on each graph item (`archive.rs:1139`); the embedded importer does not, so the size and text limits are not enforced there | Checked |
-| 19 | Archive import | PostgreSQL refuses unknown standing flags and evidence units that are not numbers; embedded checks only that each is an array | Reported |
-| 20 | Archive import | PostgreSQL refuses a memory change log with gaps and a `createdRev` past the head; embedded has no such check | Reported |
-| 21 | Archive import | PostgreSQL refuses unknown memory flags; embedded stores them as given | Reported |
-| 22 | Archive import | The embedded importer refuses a memory record that is both live and erased; no such check was found on PostgreSQL | Reported |
+| 18 | Archive import | PostgreSQL runs `GraphBatch::check` on each graph item (`archive.rs:1139`); the embedded importer does not, so the size and text limits are not enforced there | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
+| 19 | Archive import | PostgreSQL refuses unknown standing flags and evidence units that are not numbers; embedded checks only that each is an array | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
+| 20 | Archive import | PostgreSQL refuses a memory change log with gaps and a `createdRev` past the head; embedded has no such check | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
+| 21 | Archive import | PostgreSQL refuses unknown memory flags; embedded stores them as given | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
+| 22 | Archive import | The embedded importer refuses a memory record that is both live and erased; no such check was found on PostgreSQL | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 23 | Archive import | PostgreSQL parses the freeze and retired timestamps; embedded checks only that they are not empty | Reported |
 | 24 | Move | PostgreSQL's move import requires strict canonical order; both archive importers accept any order, and embedded holds every change summary in memory | Reported |
 | 25 | Move | Embedded checks in the store that a move's state transition is legal; PostgreSQL compares only against the states the host passes in | Reported |

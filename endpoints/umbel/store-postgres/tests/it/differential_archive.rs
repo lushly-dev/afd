@@ -17,10 +17,12 @@ use umbel_plugin_knowledge::eval::rng::Pcg32;
 use umbel_store::admin::StoreAdmin;
 use umbel_store::archive::{ArchiveItem, MemoryArchiveState};
 use umbel_store::conformance::samples;
+use umbel_store::lane::{LaneWrite, Pointer, RecordDecl};
 
-use umbel_store::memory::{Forget, ForgetSelector, MemoryStore};
+use umbel_store::memory::{Forget, ForgetSelector, Invalidate, InvalidationReason, MemoryStore};
 use umbel_store::{
-    Backend, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, StoreError,
+    Backend, DocGraph, DocumentStore, Edge, Expect, GraphBatch, GraphStore, Node, ReaderFilter,
+    StoreError,
 };
 use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
 use umbel_store_postgres::{PgDocumentStore, PgGraphStore, PgMemoryStore, PgSpaceAdmin};
@@ -41,32 +43,36 @@ pub(crate) struct Known {
     issue: u32,
 }
 
-const KNOWN: &[Known] = &[
-    // PostgreSQL runs `GraphBatch::check` on each graph item; the embedded importer does not.
-    Known {
-        fault: "graph-label-too-long",
-        row: 18,
-        issue: 4539,
-    },
-    // PostgreSQL refuses a memory change log with a gap; the embedded importer has no such check.
-    Known {
-        fault: "memory-change-dropped",
-        row: 20,
-        issue: 4539,
-    },
-    // PostgreSQL refuses an unknown memory flag; the embedded importer stores it as given.
-    Known {
-        fault: "memory-unknown-flag",
-        row: 21,
-        issue: 4539,
-    },
-    // The embedded importer refuses an id both live and erased; PostgreSQL accepts it (asserted
-    // in archive_imports_answer_as_embedded_on_seeded_faults).
-    Known {
-        fault: "memory-live-and-tombstone",
-        row: 22,
-        issue: 4539,
-    },
+const KNOWN: &[Known] = &[];
+
+/// The faults of the section 4 rows #4539 settled by refusing the archive on both backends, each
+/// with words both backends' refusal holds, so an earlier check refusing it does not pass for
+/// the row's. `items-reversed` puts row 22's tombstone before the live versions.
+const SETTLED_REFUSED: [(u32, &[&str], &str); 8] = [
+    (18, &["graph-label-too-long"], "a node label"),
+    (19, &["standing-unknown-flag"], "archived standing `flags`"),
+    (
+        19,
+        &["standing-units-not-numbers"],
+        "archived evidence `units`",
+    ),
+    (
+        20,
+        &["memory-change-dropped"],
+        "memory change log is not dense",
+    ),
+    (
+        20,
+        &["memory-later-version-created-past-head"],
+        "exceeds memory change log head",
+    ),
+    (21, &["memory-unknown-flag"], "unknown flag `no-such-flag`"),
+    (22, &["memory-live-and-tombstone"], "both live and erased"),
+    (
+        22,
+        &["memory-live-and-tombstone", "items-reversed"],
+        "both live and erased",
+    ),
 ];
 
 /// The corpus both backends hold: documents, plugin records, their graph and memory records.
@@ -98,6 +104,26 @@ fn write_corpus(documents: &dyn DocumentStore, graph: &dyn GraphStore, memory: &
             )
             .expect("put_record");
     }
+    // One record with a lane row, so the archive carries a `standing` object (#4539 row 19).
+    let claim = RecordDecl {
+        kind: "claim".to_owned(),
+        standing: true,
+        text: vec![Pointer::parse("/statement").expect("pointer")],
+        keys: Vec::new(),
+        matched: Some(0),
+    };
+    documents
+        .put_declared_record(
+            "notes",
+            &claim,
+            "c1",
+            json!({ "statement": "Tea is better than coffee" }),
+            samples::envelope(&["space"], "corpus", "2026-11-02T10:00:00.000Z"),
+            Expect::Absent,
+            LaneWrite::default(),
+            &ReaderFilter::tokens(["space"]).expect("reader"),
+        )
+        .expect("put_declared_record");
     let head = documents.head().expect("head");
     let entries = docs
         .iter()
@@ -141,6 +167,22 @@ fn write_corpus(documents: &dyn DocumentStore, graph: &dyn GraphStore, memory: &
             .write(samples::memory_batch(samples::MEMORY_AT, vec![entry]))
             .expect("memory write");
     }
+    // A second version of one record, so a later live version carries its own `createdRev`.
+    memory
+        .invalidate(
+            Invalidate {
+                id: ids[0].clone(),
+                at: samples::MEMORY_AT + 500,
+                valid_until: samples::MEMORY_AT + 500,
+                by: "human:ada".to_owned(),
+                reason: InvalidationReason::Outdated,
+                note: None,
+                expect_version: None,
+                trace_id: Some("tr-corpus-invalidate".to_owned()),
+            },
+            &ReaderFilter::tokens(["space", "principal:human:ada"]).expect("reader"),
+        )
+        .expect("memory invalidate");
     // One forgotten record, so the archive holds a tombstone beside the live records.
     memory
         .forget(Forget {
@@ -184,8 +226,11 @@ pub(crate) const FAULTS: &[&str] = &[
     "memory-sealed-damaged",
     "memory-change-dropped",
     "memory-unknown-flag",
+    "memory-later-version-created-past-head",
     "memory-capture-erased-on-live",
     "memory-live-and-tombstone",
+    "standing-unknown-flag",
+    "standing-units-not-numbers",
     "items-reversed",
 ];
 
@@ -229,6 +274,15 @@ pub(crate) fn apply_fault(
             i,
             ArchiveItem::Memory {
                 state: MemoryArchiveState::Live,
+                ..
+            }
+        )
+    };
+    let has_standing = |i: &ArchiveItem| {
+        matches!(
+            i,
+            ArchiveItem::Record {
+                standing: Some(_),
                 ..
             }
         )
@@ -338,6 +392,22 @@ pub(crate) fn apply_fault(
             },
             _ => false,
         },
+        "memory-later-version-created-past-head" => match nth(&mut items, pick, |i| {
+            matches!(
+                i,
+                ArchiveItem::Memory {
+                    state: MemoryArchiveState::Live,
+                    version: 2..,
+                    ..
+                }
+            )
+        }) {
+            Some(ArchiveItem::Memory { metadata, .. }) => {
+                metadata["createdRev"] = json!(1_000_000);
+                true
+            }
+            _ => false,
+        },
         "memory-capture-erased-on-live" => match nth(&mut items, pick, is_live_memory) {
             Some(ArchiveItem::Memory { capture_erased, .. }) => {
                 *capture_erased = Some(true);
@@ -346,9 +416,9 @@ pub(crate) fn apply_fault(
             _ => false,
         },
         // Section 4 row 22: one id both live and erased. A copy of the tombstone takes a live
-        // record's id and the next version (the same version would be one item twice), and goes
-        // right after it, where the canonical order puts it; the original stays, so nothing else
-        // in the archive changes.
+        // record's id and the version after that id's last (an existing version would be one
+        // item twice), and goes right after that id's last item, where the canonical order puts
+        // it; the original stays, so nothing else in the archive changes.
         "memory-live-and-tombstone" => {
             let live: Vec<usize> = (0..items.len())
                 .filter(|&k| is_live_memory(&items[k]))
@@ -367,18 +437,52 @@ pub(crate) fn apply_fault(
                     else {
                         unreachable!()
                     };
-                    let (live_id, live_version) = (live_id.clone(), *live_version);
+                    let (live_id, mut last_version) = (live_id.clone(), *live_version);
+                    let mut last = at;
+                    for (k, item) in items.iter().enumerate() {
+                        if let ArchiveItem::Memory { id, version, .. } = item
+                            && *id == live_id
+                            && *version >= last_version
+                        {
+                            (last, last_version) = (k, *version);
+                        }
+                    }
                     let mut tombstone = items[gone].clone();
                     if let ArchiveItem::Memory { id, version, .. } = &mut tombstone {
                         *id = live_id;
-                        *version = live_version + 1;
+                        *version = last_version + 1;
                     }
-                    items.insert(at + 1, tombstone);
+                    items.insert(last + 1, tombstone);
                     true
                 }
                 _ => false,
             }
         }
+        "standing-unknown-flag" => match nth(&mut items, pick, has_standing) {
+            Some(ArchiveItem::Record {
+                standing: Some(standing),
+                ..
+            }) => {
+                standing["flags"] = json!(["no-such-finding"]);
+                true
+            }
+            _ => false,
+        },
+        "standing-units-not-numbers" => match nth(&mut items, pick, has_standing) {
+            Some(ArchiveItem::Record {
+                standing: Some(standing),
+                ..
+            }) => {
+                standing["evidence"] = json!({
+                    "doc": "notes/a",
+                    "docHash": "sha256:0",
+                    "rule": "sentences/1",
+                    "units": ["one"],
+                });
+                true
+            }
+            _ => false,
+        },
         "items-reversed" => {
             items.reverse();
             true
@@ -606,15 +710,30 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
         "only {tried} archives applied to both exports"
     );
     assert!(stale.is_empty(), "{}", stale.join("\n"));
-    // Row 22's difference is the one the review reports: alone, the fault is refused by the
-    // embedded importer's live-and-erased check and accepted by PostgreSQL.
-    let row_22 = differences.iter().find(|d| {
-        d.archive.faults.len() == 1 && d.archive.faults[0].0 == "memory-live-and-tombstone"
-    });
-    assert!(
-        row_22.is_some_and(|d| d.embedded == "refused Invalid" && d.postgres == "accepted"),
-        "row 22 answered otherwise: {row_22:?}"
-    );
+    // Rows 18 to 22, settled by refusing (#4539): each fault alone is refused as invalid by both
+    // importers, not only answered alike.
+    for (row, faults, words) in SETTLED_REFUSED {
+        let archive = Seeded {
+            faults: faults.iter().map(|f| (*f, 0)).collect(),
+        };
+        for (backend, result) in [
+            (
+                "embedded",
+                import_embedded(faulted(&embedded_items, &archive).expect("the fault applies")),
+            ),
+            (
+                "postgres",
+                import_postgres(faulted(&postgres_items, &archive).expect("the fault applies")),
+            ),
+        ] {
+            let message = result.as_ref().err().map(ToString::to_string);
+            assert!(
+                outcome(result) == "refused Invalid"
+                    && message.as_deref().is_some_and(|m| m.contains(words)),
+                "row {row}, {faults:?}, {backend}: {message:?}"
+            );
+        }
+    }
     let unexcused: Vec<Difference> = differences.into_iter().filter(|d| !d.known).collect();
     assert!(
         unexcused.is_empty(),
