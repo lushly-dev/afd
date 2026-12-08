@@ -36,6 +36,12 @@ pub(crate) fn prepare_replyset_send(
     if let Some(rev) = input.get("revision").and_then(serde_json::Value::as_i64) {
         show_input.insert("revision".to_string(), serde_json::json!(rev));
     }
+    // The set named by `createdAt` alone, so another set under the id is
+    // refused before the person is asked, as the part send's preview is
+    // (#4453).
+    if let Some(made) = input.get("createdAt").and_then(serde_json::Value::as_i64) {
+        show_input.insert("createdAt".to_string(), serde_json::json!(made));
+    }
     let shown = runtime.block_on(runner.run(
         crate::replysets::SHOW,
         serde_json::Value::Object(show_input),
@@ -44,7 +50,10 @@ pub(crate) fn prepare_replyset_send(
     ));
     let Some(data) = shown.data.filter(|_| shown.success) else {
         if let Some(error) = shown.error {
-            return Ok(DraftSendPrep::Reject(error));
+            // Another set under the id is said as a send's refusal (#4453).
+            return Ok(DraftSendPrep::Reject(crate::replysets::for_send(
+                error, set_id,
+            )));
         }
         writeln!(
             err,
@@ -247,7 +256,12 @@ pub(crate) fn prepare_replyset_part_send(
     // the engine's order; the set is then read at the revision the preview
     // showed.
     let previewed = match part_preview(input, runner, runtime) {
-        Err(error) => return Ok(DraftSendPrep::Reject(*error)),
+        // Another set under the id is said as a send's refusal (#4453).
+        Err(error) => {
+            return Ok(DraftSendPrep::Reject(crate::replysets::for_part(
+                crate::replysets::for_send(*error, set_id),
+            )));
+        }
         Ok(revision) => revision,
     };
     if let Some(raw_rev) = input.get("revision")
@@ -288,6 +302,9 @@ pub(crate) fn prepare_replyset_part_send(
     if let Some(rev) = revision {
         show_input.insert("revision".to_string(), serde_json::json!(rev));
     }
+    if let Some(made) = input.get("createdAt").and_then(serde_json::Value::as_i64) {
+        show_input.insert("createdAt".to_string(), serde_json::json!(made));
+    }
     let shown = runtime.block_on(runner.run(
         crate::replysets::SHOW,
         serde_json::Value::Object(show_input),
@@ -298,7 +315,9 @@ pub(crate) fn prepare_replyset_part_send(
         if let Some(error) = shown.error {
             // A set that changed after the part preview is read again by the
             // part preview, not the whole set's (re-check finding 42).
-            return Ok(DraftSendPrep::Reject(crate::replysets::for_part(error)));
+            return Ok(DraftSendPrep::Reject(crate::replysets::for_part(
+                crate::replysets::for_send(error, set_id),
+            )));
         }
         writeln!(
             err,

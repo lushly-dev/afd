@@ -42,3 +42,16 @@ export const cancelUnreadNotice = (at: number, clock: Clock): Explained =>
 		(when) =>
 			`Mail said at ${when} that the set changed after Loam asked you, so confirming that question now sends nothing. Check again to see the set`
 	);
+
+/**
+ * A Save refused because another set now has the id (`details.createdAt`), as after Mail's database was replaced, when
+ * no read showed that set since: nothing was saved, and what is typed waits for the set read again (#4453).
+ */
+export const replacedNotice = (at: number, clock: Clock): Explained =>
+	datedNotice(
+		{ code: 'REPLYSET_CHANGED', offer: 'retry' },
+		at,
+		clock,
+		(when) =>
+			`Mail said at ${when} that another set now has this one's place, as after its data was restored, so nothing was saved. Check again to see the set`
+	);

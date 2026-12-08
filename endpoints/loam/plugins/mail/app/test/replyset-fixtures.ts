@@ -22,6 +22,9 @@ export interface ReplyShape {
 
 const loam = { kind: 'agent', token: 'tok_loam', name: 'Loam' };
 
+/** When each set these fixtures make was made: its `createdAt`, which every Save and Cancel names (#4453). */
+export const MADE = 1_764_800_000_000;
+
 /** `mail-replyset-show`'s whole result for set `id` at `revision`. */
 export function replysetData(
 	id: number,
@@ -40,8 +43,8 @@ export function replysetData(
 			state: extra.state ?? settled,
 			account: { id: 1, provider: 'icloud', address: 'me@example.com' },
 			story: extra.story ?? null,
-			createdAt: 1_764_800_000_000,
-			updatedAt: 1_764_800_000_000 + revision,
+			createdAt: MADE,
+			updatedAt: MADE + revision,
 			creator: loam,
 			totalReplies: replies.length,
 			readyReplies: replies.filter((reply) => (reply.text ?? '').trim() !== '').length,

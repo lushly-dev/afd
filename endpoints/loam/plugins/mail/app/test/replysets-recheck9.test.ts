@@ -15,7 +15,7 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -134,6 +134,7 @@ describe('V9: drafts keep the revision they were typed on (F7k re-check 9)', () 
 		expect(named('mail-replyset-update')[0]?.input).toEqual({
 			replyset: 1,
 			revision: 4,
+			createdAt: MADE,
 			reply: 3,
 			text: 'Draft.',
 		});
@@ -260,8 +261,8 @@ describe('V9: a question Loam still asks holds nothing (F7k re-check 9)', () => 
 		expect(fresh.canSend).toBe(true);
 		await fresh.send();
 		expect(script.named('mail-replyset-part-send').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, replies: [1, 2] },
-			{ replyset: 1, revision: 4, replies: [3] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [1, 2] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [3] },
 		]);
 		// The first view reads the set moved on: its question can send nothing now, so it no longer waits, and the set is
 		// said as Mail's read shows it (F7k re-check 29), its replies 1 and 2 open and never said sent.

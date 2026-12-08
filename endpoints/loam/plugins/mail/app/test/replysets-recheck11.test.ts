@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -197,6 +197,7 @@ describe('V9: the newest read gives the set’s state (F7k re-check 11)', () => 
 		expect(named('mail-replyset-update')[0]?.input).toEqual({
 			replyset: 1,
 			revision: 4,
+			createdAt: MADE,
 			reply: 2,
 			text: 'Draft.',
 		});
@@ -261,10 +262,10 @@ describe('V9: a refused Cancel and a sent set (F7k re-check 11)', () => {
 		]);
 		const source = template();
 		expect(source).toMatch(
-			/class="replyset-answer"[\s\S]{0,120}\?readonly="\$\{\(_, c\) => c\.parent\.replysetBusy \|\| c\.parent\.replysetState === 'sent'\}"/
+			/class="replyset-answer"[\s\S]{0,120}\?readonly="\$\{\(_, c\) =>\s+c\.parent\.replysetBusy \|\| c\.parent\.replysetState === 'sent' \|\| c\.parent\.replysetEarlier\}"/
 		);
 		expect(source).toMatch(
-			/class="replyset-shared"[\s\S]{0,220}\?readonly="\$\{\(x\) => x\.replysetBusy \|\| x\.replysetState === 'sent'\}"/
+			/class="replyset-shared"[\s\S]{0,220}\?readonly="\$\{\(x\) => x\.replysetBusy \|\| x\.replysetState === 'sent' \|\| x\.replysetEarlier\}"/
 		);
 	});
 });

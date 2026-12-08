@@ -40,10 +40,10 @@ use afd::{
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::send::unsendable;
+use super::send::{Fence, unsendable};
 use super::{
-    PART_PREVIEW, PREVIEW, SHOW_BUDGET, named_replies, part_preview_too_large, preview_fits,
-    replies_parameter, replyset_not_found,
+    PART_PREVIEW, PREVIEW, SHOW_BUDGET, created_at_parameter, named_replies,
+    part_preview_too_large, preview_fits, replies_parameter, replyset_not_found,
 };
 use crate::commands::store_failure;
 use crate::engine::Engine;
@@ -152,7 +152,7 @@ fn refused(
     id: i64,
     detail: &ReplySetDetail,
     account: Option<&AccountRow>,
-    expected: Option<i64>,
+    expected: Fence,
     named: Option<&[i64]>,
 ) -> Option<CommandError> {
     unsendable(id, detail, account, expected, named).or_else(|| {
@@ -200,6 +200,10 @@ impl Preview {
             Ok(rev) => rev,
             Err(error) => return failure(*error),
         };
+        let expected_created_at = match integer(&input, "createdAt") {
+            Ok(made) => made,
+            Err(error) => return failure(*error),
+        };
         let named = if self.part {
             match named_replies(&input) {
                 Ok(named) => Some(named),
@@ -225,7 +229,11 @@ impl Preview {
             id,
             &detail,
             account.as_ref(),
-            expected_revision,
+            Fence {
+                revision: expected_revision,
+                created_at: expected_created_at,
+                read: true,
+            },
             named.as_deref(),
         ) {
             return failure(error);
@@ -263,6 +271,7 @@ pub fn preview(engine: Arc<Engine>) -> CommandDefinition {
                 "Optional revision to verify against the current reply set",
                 false,
             ),
+            created_at_parameter(),
         ],
         Preview {
             engine,
@@ -297,6 +306,7 @@ pub fn part_preview(engine: Arc<Engine>) -> CommandDefinition {
                 "Optional revision to verify against the current reply set",
                 false,
             ),
+            created_at_parameter(),
             replies_parameter(
                 "The unsent replies of the set to send, by id, from mail-replyset-show (1 to 50, each once)",
             ),

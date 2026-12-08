@@ -9,7 +9,8 @@
  * Sending is a part send (E2, Q4 (b)): the person chooses which unsent, written replies go now, the view reads
  * `mail-replyset-part-preview` for exactly those and shows it, or its refusal, before Send; it measures the preview
  * against what Loam shows whole (`ceiling.ts`) and refuses Send in the view past it, saying to send fewer at a time;
- * and Send calls the held `mail-replyset-part-send` with the `replyset`, `revision` and `replies` that preview read.
+ * and Send calls the held `mail-replyset-part-send` with the `replyset`, `revision`, `createdAt` and `replies` that
+ * preview read.
  * A send's own result is said once, as Mail reported it, and the set is read again: the replies' states in that read
  * say what went. The set is then `partial` and the rest can be sent later. The view never calls `mail-replyset-send`,
  * and every send it makes names `replies`.
@@ -30,8 +31,9 @@ import type { Explained } from './errors.js';
 import type { MailClient } from './reply.js';
 import { attemptOf, previewAnswer, updateAnswer } from './replyset-answers.js';
 import { previewAgrees, sameReplies } from './replyset-checks.js';
-import type { ListedReplySet, PartPreview, ReplyData, ReplySetData } from './replyset-data.js';
-import { ReplySetDrafts } from './replyset-drafts.js';
+import type { PartPreview, ReplyData, ReplySetData } from './replyset-data.js';
+import { type Draft, madeOn, ReplySetDrafts } from './replyset-drafts.js';
+import { ReplySetList } from './replyset-list.js';
 import {
 	ASKING_TEXT,
 	CANCELLED_TEXT,
@@ -39,29 +41,21 @@ import {
 	cancelUnreadNotice,
 	conflictNotice,
 	EARLIER_NOTE,
+	replacedNotice,
 } from './replyset-notices.js';
 import {
-	attemptReply,
-	attemptSettled,
 	cancelTextFor,
 	earlierUnknown,
-	earlierWords,
-	explainSet,
 	resultNotice,
 	saveNoteFor,
+	sendRefusal,
 	unusablePreview,
 	WAITING_TEXT,
 } from './replyset-outcome.js';
-import { datingBy, laterBy, makeSet, readPage, readSet } from './replyset-reads.js';
-import {
-	type AskedOn,
-	type CommandSaid,
-	holds,
-	settledBy,
-	type Ticket,
-	ticketOf,
-} from './replyset-result.js';
-import { type Begun, type Question, ReplySetSending } from './replyset-sending.js';
+import { datingBy, laterBy, makeSet, readSet } from './replyset-reads.js';
+import { type AskedOn, holds, type Ticket, ticketOf } from './replyset-result.js';
+import { CopySaid } from './replyset-said.js';
+import { type Begun, type Question, questionIn, ReplySetSending } from './replyset-sending.js';
 import type { Field } from './replyset-unknown.js';
 import {
 	aboutSet,
@@ -97,8 +91,6 @@ export class ReplySetsView {
 	readonly #changed: () => void;
 	/** Counts what V9 shows: opening the list or a set starts anew, and an older read is dropped. */
 	#epoch = 0;
-	/** Counts the list's readers: the latest owns its rows. */
-	#token = 0;
 	/** The action running, so only it releases `acting`. */
 	#action = 0;
 	/**
@@ -109,19 +101,15 @@ export class ReplySetsView {
 	/** The set V9 opened last, so a read the checks accepted is shown in its place (finding 49). */
 	#shownId: number | null = null;
 	#open = false;
-	#cursor: string | null = null;
-	#listed: ListedReplySet[] = [];
-	/** Whether the list's rows shown came from a successful read of its first page: only then is it said empty (271). */
-	#listRead = false;
 	/** Mail's reads of each set, dated, and the questions V9 raised (the contract in `replyset-sending.ts`). */
 	readonly #sending: ReplySetSending;
+	/** The list's rows and paging (`replyset-list.ts`). */
+	readonly #list: ReplySetList;
 	/** When a read of what is shown last failed, until one succeeds: said beside the dated facts (the contract, 3). */
 	#unreached: number | null = null;
 	readonly #later: (ms: number, run: () => void) => void;
-	/** A command's own result, said once (the contract, 4; `replyset-result.ts`). */
-	#result: CommandSaid | null = null;
-	/** The earlier attempt of unknown outcome a refusal named, until a read shows it settled (finding 114). */
-	#attempt: { attempt: number; reply: number | null } | null = null;
+	/** A command's own result, the attempt a refusal named and the preview's ceiling, each of its copy (`replyset-said.ts`). */
+	readonly #said = new CopySaid();
 	/** The notice a failed read of the set left, let go once a newer read of it is accepted (findings 56 and 61). */
 	#readFailure: Explained | null = null;
 	readonly #now: () => number;
@@ -133,26 +121,22 @@ export class ReplySetsView {
 	/** What the person typed on the set shown, each draft's base revision, and each conflict not yet shown (147). */
 	readonly #drafts = new ReplySetDrafts();
 	#saving: Saving = { answers: false, replies: [], note: '' };
-	/** The revision the last successful change returned: drafts typed on the one it was made at move to it (71, 81). */
 	/** The field the last "saved" was said for: let go once that field changes (finding 98). */
 	#savedNote: { draft: 'set' | number; text: string } | null = null;
 	readonly #chosen = new Set<number>();
-	/** The revision and replies the preview shown was read for. */
-	#previewed: { revision: number; replies: number[]; at: number } | null = null;
+	/** The revision, copy and replies the preview shown was read for. */
+	#previewed: { revision: number; createdAt?: number; replies: number[]; at: number } | null = null;
 
 	mode: ReplySetsMode = 'list';
 	loading = false;
 	acting = false;
 	notice: Explained | null = null;
-	more = false;
 	/** The set shown, as the engine last returned it. */
 	set: ReplySetData | null = null;
 	/** Whether a set is being created: a second Start waits for it (`create`). */
 	creating = false;
 	/** The preview read for Send, as Loam will show it. */
 	preview: PartPreview | null = null;
-	/** Why Loam could not show the chosen send to confirm it (5.3, Q4 (b)), or the preview's refusal. */
-	ceiling: Explained | null = null;
 
 	constructor(
 		client: MailClient,
@@ -168,6 +152,17 @@ export class ReplySetsView {
 		this.#now = now;
 		this.#later = later;
 		this.#sending = new ReplySetSending(now);
+		this.#list = new ReplySetList(client, this.#sending, this.#dating);
+	}
+
+	/** Why Loam could not show the chosen send to confirm it (5.3, Q4 (b)), or the preview's refusal. */
+	get ceiling(): Explained | null {
+		return this.#said.ceiling;
+	}
+
+	/** Whether the list has a next page. */
+	get more(): boolean {
+		return this.#list.more;
 	}
 
 	/** When a read began, as V9 dates what it shows (the contract, 1). */
@@ -175,14 +170,15 @@ export class ReplySetsView {
 		return time === null ? 'as of an earlier read' : asOf(time, this.#now());
 	}
 
-	/** The sets listed, newest first. */
 	/** Whether the list is empty as a successful read showed it, never because a read failed (finding 271). */
 	get empty(): boolean {
-		return this.mode === 'list' && this.#listRead && this.#listed.length === 0 && !this.loading;
+		return (
+			this.mode === 'list' && this.#list.read && this.#list.listed.length === 0 && !this.loading
+		);
 	}
 
 	get rows(): ReplySetRow[] {
-		return this.#listed.map((listed) => {
+		return this.#list.listed.map((listed) => {
 			// From the store: the newest data of the set, dated by the read it came from (the contract, 1 and 2).
 			const set = this.#sending.listedAs(listed);
 			const row = replySetRowOf(set, this.#when(this.#sending.shownAt(set.id)));
@@ -230,7 +226,13 @@ export class ReplySetsView {
 	 * on this copy or discards it (F7k re-check 41, finding 268).
 	 */
 	get #earlier(): boolean {
-		return this.#drafts.earlier(this.set?.createdAt);
+		return this.#drafts.earlier(this.#copy);
+	}
+
+	/** The copy of the drafts' set shown: with none shown, as when its read failed, the newest read's (#4453, 18). */
+	get #copy(): number | undefined {
+		const id = this.#drafts.replyset;
+		return this.set?.createdAt ?? (id === null ? undefined : this.#sending.copyOf(id));
 	}
 
 	/** Whether the person must choose what to do with writing typed on an earlier copy of the set (finding 268). */
@@ -238,11 +240,17 @@ export class ReplySetsView {
 		return this.#earlier;
 	}
 
+	/** Whether the writing from an earlier copy can be used on a copy shown now: never with no set read (finding 31). */
+	get canUseEarlier(): boolean {
+		return this.#earlier && this.set?.createdAt !== undefined;
+	}
+
 	/** The person uses what they typed on an earlier copy of the set on the one shown now, its revision their base. */
 	useEarlier(): void {
 		const set = this.set;
-		if (!set || this.acting || !this.#earlier || set.createdAt === undefined) return;
-		this.#drafts.useOn(set.createdAt, set.revision);
+		if (!set || this.acting || !this.canUseEarlier) return;
+		this.#drafts.useOn(set); // Writing without a place on it is kept apart (#4453, finding 279).
+		this.#keepSent(set); // A draft on a reply it shows sent moves apart at once, as after any read.
 		this.#changed();
 	}
 
@@ -258,19 +266,16 @@ export class ReplySetsView {
 	 */
 	get unsent(): UnsentRow[] {
 		if (this.#earlier) return this.#drafts.earlierRows();
-		return this.#drafts.unsentRows(
-			(reply) => this.#provenSent(reply),
-			this.#sent,
-			!this.#keptUnnamed
-		);
+		const proven = (reply: number) => this.#provenSent(reply);
+		return [
+			...this.#drafts.unsentRows(proven, this.#sent, !this.#keptUnnamed, this.#copy),
+			...this.#drafts.strays(this.#copy),
+		];
 	}
 
 	/** What the writing kept apart is said with: sent only while the newest read names its reply (finding 207). */
 	get unsentNote(): string {
-		if (this.#earlier) return EARLIER_NOTE;
-		return this.#keptUnnamed
-			? 'Your writing kept here. Copy it if you need it, or discard it'
-			: 'Mail sent what this was typed for: compare it with what went in Sent, and copy it if you need it, or discard it';
+		return this.#earlier ? EARLIER_NOTE : this.#drafts.unsentNote(this.#keptUnnamed, this.#copy);
 	}
 
 	/**
@@ -288,23 +293,23 @@ export class ReplySetsView {
 	 * alone. How its send went is still settled apart, on the Inbox page (finding 111).
 	 */
 	discardKept(reply: number): void {
-		if (this.acting || !this.#apart(reply)) return;
+		// Not while what is typed waits from an earlier copy: its row is not shown here (#4453, review 8).
+		if (this.acting || this.#earlier || !this.#apart(reply)) return;
 		if (this.#drafts.discardKept(reply)) this.#changed();
 	}
 
 	/** Whether the store shows `reply` of the set shown sent, from a read of the set or of the list. */
 	#provenSent(reply: number): boolean {
 		// From the drafts' own set, so the writing kept shows without a read of the set (finding 158).
-		const id = this.set?.id ?? this.#drafts.replyset;
-		return id !== null && this.#sending.stateOf(id, reply, '') === 'sent';
+		const id = this.set?.id ?? this.#drafts.replyset; // Never another copy's (#4453, 18).
+		return id !== null && !this.#earlier && this.#sending.stateOf(id, reply, '') === 'sent';
 	}
 
 	/** Discards the writing kept apart once the set was sent: the person's own choice (finding 88). */
 	discardUnsent(): void {
 		if (this.acting || this.unsent.length === 0) return;
 		if (this.#earlier) {
-			// Discarded, the writing typed on the earlier copy goes whole: the person's own choice (finding 268).
-			this.#drafts.forget(this.#drafts.replyset ?? this.set?.id ?? 0);
+			this.#drafts.discardEarlier(); // As shown, the person's own choice (268); nothing unshown goes (#4453, 280).
 			this.#changed();
 			return;
 		}
@@ -342,14 +347,10 @@ export class ReplySetsView {
 		this.#provenSent(reply) ||
 		(this.set !== null && this.set.id === this.#drafts.replyset && this.#apart(reply));
 
-	/**
-	 * Mail's newest accepted read of the set the drafts are on, which the guard compares them with (finding 46); none
-	 * while the list shows a newer revision than that read, so nothing typed counts as confirmed (finding 77).
-	 */
+	/** Mail's newest accepted read of the drafts' set, which the guard compares them with (`ReplySetSending.held`). */
 	#saved(): ReplySetData | null {
 		const id = this.#drafts.replyset;
-		if (id === null || this.#sending.listAhead(id)) return null;
-		return this.#sending.latest(id)?.data ?? null;
+		return id === null ? null : this.#sending.held(id);
 	}
 
 	/** Whether what Mail holds of the drafts' set is not known (#4338, 51), as while the list is ahead of its read (84). */
@@ -430,17 +431,7 @@ export class ReplySetsView {
 	 * shared text, never a draft. The revision is raised with no edit, so confirming that question sends nothing.
 	 */
 	get canCancel(): boolean {
-		const id = this.set?.id;
-		const read = id === undefined ? undefined : this.#sending.latest(id)?.data;
-		if (id === undefined || !read) return false;
-		const fresh = !this.#sending.listNewer(id);
-		const asked = this.#waitingHere.some((question) => question.revision === read.revision);
-		const busy =
-			read.state === 'sending' ||
-			read.replies.some((reply) => reply.state === 'sending' || reply.state === 'unknown');
-		return (
-			fresh && asked && !busy && !this.acting && (read.state === 'open' || read.state === 'partial')
-		);
+		return !!this.set && !this.acting && this.#sending.cancellable(this.set.id);
 	}
 
 	/**
@@ -468,6 +459,7 @@ export class ReplySetsView {
 			this.#epoch,
 			set?.id,
 			set?.revision,
+			set?.createdAt, // Another copy under the id, even at its revision, is taken again (#4453, finding 284).
 			this.acting,
 			this.#drafts.cleared,
 			this.#earlier,
@@ -484,23 +476,20 @@ export class ReplySetsView {
 		return this.set ? this.#sending.stateOf(this.set.id, reply.reply, reply.state) : reply.state;
 	}
 
-	/** Whether Mail's newest read shows a reply being sent or of unknown outcome: a draft on it is kept apart. */
+	/**
+	 * Whether Mail's newest read shows a reply being sent or of unknown outcome: the one thing that locks it, and a draft
+	 * on it is kept apart (the contract, 7).
+	 */
 	#apart(reply: number): boolean {
 		const shown = this.set?.replies.find((each) => each.reply === reply);
 		const state = shown ? this.#stateOf(shown) : '';
 		return state === 'sending' || state === 'unknown';
 	}
 
-	/** Whether the newest read shows a reply being sent or of unknown outcome: the one thing that locks it (the contract, 7). */
-	#locked(reply: number): boolean {
-		return this.#apart(reply);
-	}
-
 	/** The replies of the set shown, each by its state as shown; what is typed in one is kept as text alone. */
 	get replies(): ReplyRow[] {
 		const set = this.set;
 		if (!set) return [];
-		const questions = set.content.questions ?? [];
 		const newest = this.#sending.latest(set.id);
 		const listed = this.#sending.listNewer(set.id);
 		// Each reply's state is dated by the set's own newest read, the one that names it (the contract, 1).
@@ -517,7 +506,7 @@ export class ReplySetsView {
 			const typed = this.#earlier ? undefined : this.#drafts.edits.get(reply.reply);
 			return replyRowOf(reply, {
 				state,
-				locked: this.#locked(each.reply),
+				locked: apart,
 				apart,
 				typed,
 				// Changed only while it differs from what Mail holds, compared as an open of another set compares it (58).
@@ -525,7 +514,7 @@ export class ReplySetsView {
 				chosen: this.#chosen.has(reply.reply),
 				acting: this.acting,
 				earlier: this.#earlier,
-				facts: replyFacts(reply, state, questions, when, listed),
+				facts: replyFacts(reply, state, set.content.questions ?? [], when, listed),
 				listed,
 			});
 		});
@@ -538,7 +527,7 @@ export class ReplySetsView {
 				(reply) =>
 					this.#chosen.has(reply.reply) &&
 					isWritten(reply.content.text ?? '') &&
-					!this.#locked(reply.reply) &&
+					!this.#apart(reply.reply) &&
 					isUnsent({ state: this.#stateOf(reply) })
 			)
 			.map((reply) => reply.reply);
@@ -583,8 +572,10 @@ export class ReplySetsView {
 	get previewSent(): string[] {
 		const id = this.set?.id;
 		const previewed = this.#previewed;
-		if (id === undefined || !previewed || this.#sending.listNewer(id)) return [];
-		if (this.#sending.latest(id)?.revision !== previewed.revision) return [];
+		const latest = id === undefined ? undefined : this.#sending.latest(id);
+		if (!latest || !previewed || this.#sending.listNewer(latest.data.id)) return [];
+		if (latest.revision !== previewed.revision || latest.data.createdAt !== previewed.createdAt)
+			return [];
 		return (this.preview?.replyset.content.alreadySent ?? []).map((address) => oneLine(address));
 	}
 
@@ -600,6 +591,7 @@ export class ReplySetsView {
 			!this.acting &&
 			!this.unsaved &&
 			previewed.revision === set.revision &&
+			previewed.createdAt === set.createdAt &&
 			sameReplies(previewed.replies, this.chosen) &&
 			this.#previewFits() === true
 		);
@@ -613,7 +605,9 @@ export class ReplySetsView {
 		const set = this.set;
 		const latest = set ? this.#sending.latest(set.id) : undefined;
 		if (!set || !this.preview || !latest || this.#sending.listNewer(set.id)) return null;
-		if (latest.revision !== this.#previewed?.revision) return null;
+		const previewed = this.#previewed; // Of the same copy and revision alone (#4453).
+		if (latest.revision !== previewed?.revision || latest.data.createdAt !== previewed.createdAt)
+			return null;
 		return previewAgrees(this.preview, latest.data);
 	}
 
@@ -667,7 +661,7 @@ export class ReplySetsView {
 		const epoch = this.#epoch;
 		// Rebased and said cancelled by `#update`, only in this set's editor (findings 123, 196 and 203; re-check 51).
 		await this.#update(
-			{ replyset: set.id, revision: set.revision, sharedText: set.content.sharedText ?? '' },
+			{ ...madeOn(set, set.createdAt), sharedText: set.content.sharedText ?? '' },
 			'Cancelling the send',
 			true
 		);
@@ -677,8 +671,7 @@ export class ReplySetsView {
 	/** Opens `replysets`: its first page. */
 	async openList(): Promise<void> {
 		const epoch = this.#enter('list');
-		this.#listed = [];
-		this.#listRead = false;
+		this.#list.clear();
 		this.#changed();
 		await this.#readList(epoch);
 	}
@@ -687,7 +680,13 @@ export class ReplySetsView {
 	async openSet(replyset: number): Promise<void> {
 		// What is typed on this same set, a draft on a reply of unknown outcome among it, is kept with the revision it was
 		// typed on across a visit elsewhere, such as the Inbox page (findings 52 and 66).
-		const kept = this.#shownId === replyset && this.set?.id === replyset && this.#drafts.typing;
+		// Never a copy the store no longer keeps, as once the list or a refusal showed another under the id (#4453).
+		const copy = this.#sending.copyOf(replyset);
+		const kept =
+			this.#shownId === replyset &&
+			this.set?.id === replyset &&
+			this.#drafts.typing &&
+			copy === this.set.createdAt;
 		// Every draft, and the writing kept apart, stays across reopening the same set: only another set lets it go (103).
 		const same = this.#shownId === replyset;
 		const epoch = this.#enter('set');
@@ -697,6 +696,8 @@ export class ReplySetsView {
 		if (!kept) this.set = null;
 		else this.#showRead();
 		if (!same) this.#forget(replyset);
+		// The copy Mail's newest read or refusal showed, even if this read fails: another's state goes now (finding 32).
+		else this.#toCopy({ id: replyset, createdAt: copy });
 		this.#changed();
 		try {
 			await this.#read(epoch, replyset);
@@ -756,25 +757,16 @@ export class ReplySetsView {
 
 	/** The next page of the list. */
 	async next(): Promise<void> {
-		if (this.loading || this.#cursor === null || this.mode !== 'list') return;
+		if (this.loading || !this.#list.paged || this.mode !== 'list') return;
 		const epoch = this.#epoch;
-		const token = ++this.#token;
+		const token = this.#list.claim();
 		this.loading = true;
 		this.#changed();
-		const begun = this.#sending.begin();
 		try {
-			const read = await readPage(this.#client, this.#cursor, this.#dating, begun);
-			if (epoch !== this.#epoch || token !== this.#token) return;
-			if ('failure' in read) {
-				this.notice = read.failure;
-				return;
-			}
-			this.#cursor = read.next;
-			this.more = read.next !== null;
-			this.#listed = [...this.#listed, ...read.rows];
-			for (const row of read.rows) this.#sending.sawListed(row, begun);
+			const read = await this.#list.next(token, () => epoch === this.#epoch);
+			if (read && 'failure' in read) this.notice = read.failure;
 		} finally {
-			if (epoch === this.#epoch && token === this.#token) {
+			if (epoch === this.#epoch && this.#list.owns(token)) {
 				this.loading = false;
 				this.#changed();
 			}
@@ -785,25 +777,14 @@ export class ReplySetsView {
 	typeShared(value: string): void {
 		if (!this.set || this.acting || this.state === 'sent' || this.#earlier || this.shared === value)
 			return;
-		this.#typingOn('set');
-		this.#drafts.shared = this.#differsOn('shared', value) ? value : null;
-		if (this.#drafts.shared === null && value !== bodyText(this.set.content.sharedText ?? ''))
-			this.#drafts.cleared++;
-		this.#typed();
+		this.#type('set', 'shared', value, this.set.content.sharedText);
 	}
 
 	typeAnswer(question: number, value: string): void {
 		const set = this.set;
 		if (!set || this.acting || this.state === 'sent' || this.#earlier) return;
 		const saved = set.content.questions?.find((each) => each.id === question)?.answer;
-		this.#typingOn('set');
-		if (this.#differsOn(`answer ${question}`, value)) this.#drafts.answers.set(question, value);
-		else {
-			// Typed back to the saved value: no edit. Pasted as saved but not as shown, so it is shown again (finding 18).
-			this.#drafts.answers.delete(question);
-			if (value !== bodyText(saved ?? '')) this.#drafts.cleared++;
-		}
-		this.#typed();
+		this.#type('set', `answer ${question}`, value, saved);
 	}
 
 	/** A reply's text the person typed: refused for one sent, or one Mail shows being sent or of unknown outcome. */
@@ -811,20 +792,22 @@ export class ReplySetsView {
 		const row = this.replies.find((each) => each.reply === reply);
 		if (!row?.editable) return;
 		const saved = this.set?.replies.find((each) => each.reply === reply)?.content.text;
-		this.#typingOn(reply);
-		if (this.#differsOn(`reply ${reply}`, value)) this.#drafts.edits.set(reply, value);
-		else {
-			this.#drafts.edits.delete(reply);
-			if (value !== bodyText(saved ?? '')) this.#drafts.cleared++;
-		}
-		this.#typed();
+		this.#type(reply, `reply ${reply}`, value, saved);
 	}
 
 	/**
-	 * After a keystroke: the preview no longer stands, and once nothing typed is left unsaved, the newest accepted read
-	 * of the set is shown at once, so no part of it stays on an older revision (finding 54).
+	 * A keystroke of `value` on `field` of `draft`, kept as the drafts' keystroke rule says (`ReplySetDrafts.type`), `shown`
+	 * the field as the set shown has it. Then the preview no longer stands, and once nothing typed is left unsaved, the
+	 * newest accepted read of the set is shown at once, so no part of it stays on an older revision (finding 54).
 	 */
-	#typed(): void {
+	#type(draft: Draft, field: Field, value: string, shown: string | null | undefined): void {
+		this.#drafts.baseline.typed();
+		// A read in flight still lands: it never replaces a draft, and Mail's states it brings lock a reply (finding 93). A
+		// draft begun now keeps the revision shown.
+		if (this.set) this.#drafts.begin(draft, this.set.revision, this.set.createdAt);
+		// The field said saved changes again: that is no longer so (finding 98).
+		if (this.#savedNote?.draft === draft && this.#note === this.#savedNote.text) this.#note = '';
+		this.#drafts.type(field, value, this.#saved(), shown);
 		this.#drafts.prune();
 		this.#clearPreview();
 		this.#showNewest();
@@ -854,7 +837,8 @@ export class ReplySetsView {
 	 */
 	#showConflicts(): void {
 		const set = this.set;
-		if (!set || !this.#showing(set.id) || set.id !== this.#drafts.replyset) return; // Its own set's (315).
+		// Its own set's (315), and never over writing from an earlier copy, which waits for the person's choice (#4453).
+		if (!set || !this.#showing(set.id) || set.id !== this.#drafts.replyset || this.#earlier) return;
 		if (set !== (this.#sending.latest(set.id)?.data ?? set) || !this.#drafts.shown(set.revision))
 			return;
 		this.notice = conflictNotice(this.#drafts.conflictAt, this.#dating.clock);
@@ -863,8 +847,10 @@ export class ReplySetsView {
 	/** The one derivation of the lost Saves' notice, in the editor open on their set (`slot`; 304, 311 and 316). */
 	#showUnknown(): void {
 		const set = this.set;
-		const here = !!set && this.#showing(set.id) && set.id === this.#drafts.replyset;
-		this.notice = this.#drafts.unknown.slot(this.notice, here);
+		// Never over writing from an earlier copy, nor a Save's typed on another copy (#4453, findings 30 and 40).
+		const here =
+			!!set && this.#showing(set.id) && set.id === this.#drafts.replyset && !this.#earlier;
+		this.notice = this.#drafts.unknown.slot(this.notice, here, set?.createdAt);
 	}
 
 	/** The ticket of a command starting now (`replyset-result.ts`; F7k re-check 51). */
@@ -878,13 +864,18 @@ export class ReplySetsView {
 		return holds(ticket, this.#epoch, shown, exact);
 	}
 
-	/** Before a keystroke: a read in flight no longer replaces the set, and a draft begun now keeps this revision. */
-	#typingOn(draft: 'set' | number): void {
-		this.#drafts.baseline.typed();
-		// A read in flight still lands: it never replaces a draft, and Mail's states it brings lock a reply (finding 93).
-		if (this.set) this.#drafts.begin(draft, this.set.revision, this.set.createdAt);
-		// The field said saved changes again: that is no longer so (finding 98).
-		if (this.#savedNote?.draft === draft && this.#note === this.#savedNote.text) this.#note = '';
+	/**
+	 * Whether the answer to a command begun with `ticket` is said in the editor now, the preview's and Send's one rule (the
+	 * copy rule, the app's amendment, 5): of the copy it was asked on, while the editor holds `ticket`, `exact` at its
+	 * revision too (a send's own result is said once at any revision, the contract, 4); naming another copy, `made`, while
+	 * the store holds that copy and the same editor is open on the set, whatever copy is shown (#4453, 39, 45 and 54).
+	 */
+	#saidHere(ticket: Ticket, made: number | undefined, exact: boolean): boolean {
+		const { epoch, replyset } = ticket;
+		if (made === ticket.createdAt || replyset === null) return this.#holds(ticket, exact);
+		return (
+			epoch === this.#epoch && this.#showing(replyset) && this.#sending.copyOf(replyset) === made
+		);
 	}
 
 	/**
@@ -893,7 +884,7 @@ export class ReplySetsView {
 	 */
 	choose(reply: number, on: boolean): void {
 		const row = this.replies.find((each) => each.reply === reply);
-		if (!row?.unsent || this.acting || (on && (!row.written || this.#locked(reply)))) return;
+		if (!row?.unsent || this.acting || (on && (!row.written || this.#apart(reply)))) return;
 		if (on) this.#chosen.add(reply);
 		else this.#chosen.delete(reply);
 		this.#clearPreview();
@@ -907,7 +898,7 @@ export class ReplySetsView {
 		const most = this.most;
 		for (const row of this.replies) {
 			if (this.#chosen.size >= most) break;
-			if (row.unsent && row.written && !this.#locked(row.reply)) this.#chosen.add(row.reply);
+			if (row.unsent && row.written && !this.#apart(row.reply)) this.#chosen.add(row.reply);
 		}
 		this.#clearPreview();
 		this.#changed();
@@ -927,7 +918,7 @@ export class ReplySetsView {
 		if (this.#earlier) return this.#refuseEarlier();
 		// By the revision the typing was done on, never one a read moved it to (findings 64 and 71).
 		const revision = this.#drafts.bases.get('set') ?? set.revision;
-		const input: Record<string, unknown> = { replyset: set.id, revision };
+		const input: Record<string, unknown> = madeOn(set, this.#drafts.copy(set), revision);
 		if (this.sharedChanged) input.sharedText = this.#drafts.shared;
 		const answers = this.questions
 			.filter((question) => question.changed)
@@ -975,7 +966,7 @@ export class ReplySetsView {
 			return false;
 		}
 		const revision = this.#drafts.bases.get(reply) ?? set.revision;
-		const input = { replyset: set.id, revision, reply, text: typed };
+		const input = { ...madeOn(set, this.#drafts.copy(set), revision), reply, text: typed };
 		return this.#update(input, 'Saving the reply', false, `Reply ${reply} saved`);
 	}
 
@@ -999,28 +990,38 @@ export class ReplySetsView {
 		const { epoch } = ticket;
 		const action = this.#begin('Checking what Loam will ask you to confirm', null);
 		try {
-			const asked = { replyset: set.id, revision: set.revision, replies };
+			const asked = { ...madeOn(set, set.createdAt), replies }; // Of the copy shown alone (#4453).
+			const { at: begun } = this.#sending.begin();
 			const read = await this.#client.call<PartPreview>('mail-replyset-part-preview', asked);
+			const made = this.#sending.copyIn(set.id, read, set.createdAt, begun);
 			// Said only beside the copy and revision of the set it was asked of: a newer read since makes it moot (315), and
-			// `#end` lets its progress words go (finding 320).
-			if (!this.#holds(ticket, true)) return;
+			// `#end` lets its progress words go (finding 320). A refusal naming another copy is said as `#saidHere` says.
+			if (!this.#saidHere(ticket, made, true)) return;
 			this.#note = '';
-			const answer = previewAnswer(read, asked, this.#dating);
+			const replaced = made !== set.createdAt; // Said as another set under the id, as a send's is (#4453, 56).
+			const answer = previewAnswer(read, asked, this.#dating, replaced);
 			if (answer.preview === null) {
 				// The preview shown before is of what was chosen then: let go with its revision (finding 62).
 				this.#clearPreview();
-				this.ceiling = answer.ceiling;
+				this.#said.setCeiling(answer.ceiling, made); // Said on the copy it names too (the contract, 4; #4453).
 				// Refused for an earlier attempt of unknown outcome: the set is read again, so its reply shows locked, and
 				// the words retire once a read shows that attempt settled (finding 114).
-				if (answer.attempt !== null) this.#attempt = { attempt: answer.attempt, reply: null };
+				if (answer.attempt !== null) this.#attempted(answer.attempt, set.id, made);
 				this.#changed();
-				// Mail is read again at once, after V9's own command (the contract, 3 and 7).
-				await this.#reread(epoch, set.id, this.ceiling.offer === 'reread' ? CHANGED_TEXT : '');
+				// Mail is read again at once, after V9's own command (the contract, 3 and 7). Changed is said of the copy asked
+				// on alone: another copy is no change to it, and its note would stay over that copy's state (#4453, 51).
+				const changed = !replaced && answer.ceiling.offer === 'reread';
+				await this.#reread(epoch, set.id, changed ? CHANGED_TEXT : '');
 				return;
 			}
 			this.preview = answer.preview;
-			this.#previewed = { revision: answer.revision, replies, at: answer.at };
-			this.ceiling = answer.ceiling;
+			this.#previewed = {
+				revision: answer.revision,
+				createdAt: set.createdAt,
+				replies,
+				at: answer.at,
+			};
+			this.#said.setCeiling(answer.ceiling, set.createdAt); // Of the copy read, never an earlier refusal's (44).
 			// Mail is read again at once, after V9's own command (the contract, 3 and 7).
 			this.#changed();
 			// That read is the check: a preview it disagrees with is none, and Send stays off (`#apply`; finding 239).
@@ -1031,10 +1032,10 @@ export class ReplySetsView {
 	}
 
 	/**
-	 * Send: the held `mail-replyset-part-send` with the `replyset`, `revision` and `replies` the preview shown was read
-	 * for, through Loam's confirmation (5.3). Refused in the view, with no call, without a preview of what is chosen
-	 * now, past the ceiling, or with typing unsaved. A question that waits holds nothing: the engine sends either only at
-	 * the revision it was asked at (re-check 9).
+	 * Send: the held `mail-replyset-part-send` with the `replyset`, `revision`, `createdAt` and `replies` the preview
+	 * shown was read for, through Loam's confirmation (5.3). Refused in the view, with no call, without a preview of what
+	 * is chosen now, past the ceiling, or with typing unsaved. A question that waits holds nothing: the engine sends
+	 * either only at the revision and on the copy it was asked at (re-check 9, #4453).
 	 */
 	async send(): Promise<void> {
 		const set = this.set;
@@ -1054,30 +1055,24 @@ export class ReplySetsView {
 		const ticket = this.#ticket();
 		const { epoch } = ticket;
 		const replyset = set.id;
-		const { revision, replies } = previewed;
+		const { revision, createdAt, replies } = previewed;
 		const action = this.#begin(ASKING_TEXT, replyset);
+		const begun = this.#sending.begin().at;
 		try {
 			const result = await this.#client.call<{ sent?: number; sentCopies?: number }>(
 				'mail-replyset-part-send',
-				{ replyset, revision, replies }
+				{ ...madeOn(set, createdAt, revision), replies } // Mail refuses it on any other copy (#4453).
 			);
 			// The write is done: only reads follow, which hold no open of another set (#4338, finding 49).
 			if (action === this.#action) this.#writes = null;
 			// Read again on the follow-up schedule, whatever it says, while what is shown stays open (the contract, 3).
 			this.#followUp(epoch);
+			const made = this.#sending.copyIn(replyset, result, createdAt, begun);
 			const at = this.#now();
 			const code = result.error?.code ?? '';
-			const details = (result.error?.details ?? {}) as {
-				notification?: unknown;
-				expiresAt?: unknown;
-			};
-			const waits = code === 'CONFIRMATION_PENDING';
-			if (waits) {
-				const notification = typeof details.notification === 'string' ? details.notification : null;
-				// Loam's expiry is kept, so the question goes once it passes (finding 270).
-				const expiresAt = typeof details.expiresAt === 'number' ? details.expiresAt : null;
-				this.#sending.ask({ replyset, revision, replies, notification, expiresAt });
-			}
+			const question = questionIn(result, { replyset, revision, createdAt, replies });
+			const waits = question !== null;
+			if (question) this.#sending.ask(question); // Kept with Loam's expiry (finding 270).
 			// Asked, or gone: the choice is let go, so the same replies are not asked about twice by mistake.
 			const asked = result.success || code === 'SEND_OUTCOME_UNKNOWN' || waits;
 			// The preview and choice this call submitted retire with its answer, in an editor opened again since too (157).
@@ -1085,7 +1080,8 @@ export class ReplySetsView {
 				this.#clearPreview();
 				if (asked) this.#chosen.clear();
 			}
-			if (!this.#holds(ticket)) return; // Its question is kept by `ask`, keyed by its set (re-check 51).
+			// Its question is kept by `ask`, keyed by its set (re-check 51); a refusal naming another copy, by `#saidHere`.
+			if (!this.#saidHere(ticket, made, false)) return;
 			this.#note = '';
 			this.#clearPreview();
 			if (asked) this.#chosen.clear();
@@ -1097,21 +1093,16 @@ export class ReplySetsView {
 			}
 			// Its own result, said once, never a count or a reply's outcome (the contract, 4).
 			const attempt = earlierUnknown(result) ? attemptOf(result) : null;
-			if (attempt !== null) this.#attempt = { attempt, reply: null };
-			const refusal = (): Explained =>
-				earlierUnknown(result)
-					? {
-							code,
-							text: earlierWords(
-								attempt,
-								attemptReply(this.#sending.latest(replyset)?.data ?? { replies: [] }, attempt)
-							),
-							offer: 'outbound',
-						}
-					: explainSet(result, 'send');
+			// Refused because another set has the id, it says so (finding 36).
+			const refusal = () =>
+				sendRefusal(result, attempt, this.#sending.latest(replyset)?.data, made !== createdAt);
 			const said = resultNotice(result, refusal(), at, this.#dating.clock);
 			this.notice = said.notice;
-			this.#result = { replyset, replies, at: this.#sending.begin().at, ...said };
+			// Of the copy Mail's refusal names, if another, so it stays said once that copy is read (#4453, finding 23); the
+			// replies it named are the earlier copy's, so none of that copy's settles it (finding 34).
+			const of = { replies: made === createdAt ? replies : [], copy: made };
+			this.#said.result = { replyset, at: this.#sending.begin().at, ...said, ...of };
+			if (attempt !== null) this.#attempted(attempt, replyset, made);
 			// Told of the result first, before the read again (finding 133). Nothing is sent again.
 			this.#changed();
 			await this.#reread(epoch, replyset, '');
@@ -1119,7 +1110,8 @@ export class ReplySetsView {
 			if (attempt !== null && this.#holds(ticket) && this.notice === said.notice) {
 				const named = resultNotice(result, refusal(), at, this.#dating.clock);
 				this.notice = named.notice;
-				if (this.#result?.notice === said.notice) this.#result = { ...this.#result, ...named };
+				const own = this.#said.result;
+				if (own?.notice === said.notice) this.#said.result = { ...own, ...named };
 			}
 		} finally {
 			this.#end(action);
@@ -1155,6 +1147,8 @@ export class ReplySetsView {
 	 * the read failed (finding 90).
 	 */
 	async #reread(epoch: number, replyset: number, note: string): Promise<boolean> {
+		// Said before the read, so one showing another copy lets it go with the rest of this one's (`#toCopy`; 41).
+		if (note && epoch === this.#epoch && this.#showing(replyset)) this.#note = note;
 		// Every read goes through the same ordering, by revision and begin order (finding 100), and is recorded in the store
 		// whatever the person opened since: a conflict's read is its set's newest data (finding 147).
 		// An answer without a set it can use is a failed read (finding 217); each is dated by when it went (93).
@@ -1164,16 +1158,16 @@ export class ReplySetsView {
 		else if (read) this.#sending.saw(read, begun);
 		else if (this.#showing(replyset) && this.#sending.failed(replyset, begun.at))
 			this.#unreached = this.#now();
-		if (note && epoch === this.#epoch && this.#showing(replyset)) this.#note = note;
 		if (read) this.#changed(); // So is the guard, as for `#read` (#4338, finding 97).
 		return !!read;
 	}
 
 	/**
 	 * One change by the revision the typing was done on: the set the engine returned taken, or its refusal said with
-	 * typing kept. A cancel that finds the set changed says nothing more: the change has already fenced the send. Its
-	 * outcome is recorded, for its own set whatever is open now, before the element hears of it once; then Mail is read
-	 * again (F7k re-check 51, finding 321). `done` is what a Save that succeeded says.
+	 * typing kept. A cancel that finds the set changed, or another copy, says nothing more: that has already fenced the
+	 * send, whose held call names its revision and copy (#4453). Its outcome is recorded, for its own set whatever is open
+	 * now, before the element hears of it once; then Mail is read again (F7k re-check 51, finding 321). `done` is what a
+	 * Save that succeeded says.
 	 */
 	async #update(
 		input: Record<string, unknown>,
@@ -1201,19 +1195,24 @@ export class ReplySetsView {
 			// Its set checked before either success branch: a success with none V9 can use is said as lost (211, 218, 219).
 			const asked = { ...input, replyset, revision };
 			const answer = updateAnswer(updated, asked, at, this.#dating.clock, cancel);
-			const { said, set, lost, conflict, unknown } = answer;
+			const { said, set, lost, conflict, replaced, made, unknown } = answer;
+			// Another copy's refusal is a conflict: what Mail holds is unknown until a read after (review pass 6).
 			const how = set ? 'saved' : conflict ? 'conflict' : lost ? 'unknown' : 'refused';
 			if (!cancel) this.#drafts.answered(replyset, how, this.#sending.begin().at);
 			// Changed elsewhere since it was typed on: recorded against the draft whatever the person opened since, its base
-			// kept until they are shown it, so no Save replaces that change unseen (finding 147).
-			if (conflict && !cancel) this.#drafts.conflict(replyset, draft, at);
-			// The set moved past the question Cancel was for, so it can send nothing (finding 90).
-			if (conflict && cancel) this.#sending.moved(replyset, revision);
+			// kept until they are shown it, so no Save replaces that change unseen (finding 147); another copy is no such
+			// change, and its writing waits as from an earlier copy once read (#4453).
+			if (conflict && !cancel && !replaced) this.#drafts.conflict(replyset, draft, at);
+			// The set moved past the question Cancel was for, so it can send nothing (90).
+			if (conflict && cancel && !replaced) this.#sending.moved(replyset, revision);
+			// Another copy holds the id: a question asked on any other sends nothing, as its held send names its copy (#4453).
+			if (replaced && made !== null) this.#sending.copyNow(replyset, made, begun.at);
 			// A lost answer is recorded for each field it submitted, for its own set alone (findings 311 and 315).
 			const lostSave = !cancel && lost;
 			if (lostSave && unknown) this.#drafts.unknown.lost(asked, copy, unknown);
-			// Only a new outcome of its own lets its fields' earlier outcomes go: saved, or a conflict (156, 305, 311).
-			else if (!cancel && (set || conflict)) this.#drafts.unknown.known(asked);
+			// Only a new outcome of its own lets its fields' earlier outcomes go: saved, or a conflict on its copy (156, 305,
+			// 311); another copy's refusal says nothing of it (#4453, review 7).
+			else if (!cancel && (set || (conflict && !replaced))) this.#drafts.unknown.known(asked, copy);
 			if (!this.#holds(ticket)) {
 				// The editor moved on: only what is keyed by its own set changes (re-check 51). A Save that succeeded lets go
 				// the draft it saved (140); its set, if shown again, shows the newest accepted read (146 and 150).
@@ -1240,7 +1239,7 @@ export class ReplySetsView {
 				} else if (set.revision > revision) {
 					// It edited nothing: a draft typed on that revision is on the new one; an older one keeps its base (196).
 					// Said cancelled only once Mail's answer shows the revision moved (finding 123).
-					this.#drafts.rebase(replyset, revision, set.revision);
+					this.#drafts.rebase(replyset, revision, set.revision, set.createdAt);
 					this.#note = CANCELLED_TEXT;
 				}
 				this.#changed();
@@ -1260,6 +1259,12 @@ export class ReplySetsView {
 				if (cancel && !read && this.#holds(ticket, true))
 					this.#pending(replyset, [], cancelUnreadNotice(at, this.#dating.clock), {
 						revision,
+						createdAt: ticket.createdAt,
+					});
+				// A Save refused for another copy: said until a read settles it, on the copy and revision shown (20, 29, 43).
+				if (!cancel && replaced && !read && this.#holds(ticket))
+					this.#pending(replyset, [], replacedNotice(at, this.#dating.clock), {
+						revision: this.set?.revision ?? revision,
 						createdAt: ticket.createdAt,
 					});
 				if (!cancel && this.#holds(ticket)) this.#showConflicts();
@@ -1282,20 +1287,28 @@ export class ReplySetsView {
 		}
 	}
 
+	/**
+	 * A refusal named `attempt`, an earlier one of unknown outcome, of the copy of `replyset` at `made`: judged at once
+	 * against the newest accepted read of that copy, which may already show it settled (findings 65 and 114).
+	 */
+	#attempted(attempt: number, replyset: number, made: number | undefined): void {
+		this.#said.attempt = { attempt, reply: null, replyset, createdAt: made };
+		const newest = this.#sending.latest(replyset)?.data;
+		if (newest && newest.createdAt === made) this.notice = this.#said.retire(newest, this.notice);
+	}
+
 	/** Says `notice` until a read of `replyset` begun after it settles `replies` (the contract, 4; finding 188). */
 	#pending(replyset: number, replies: number[], notice: Explained, of?: AskedOn): void {
 		this.notice = notice;
-		this.#result = { replyset, replies, at: this.#sending.begin().at, notice, reason: null, of };
+		this.#said.result = {
+			replyset,
+			replies,
+			at: this.#sending.begin().at,
+			notice,
+			reason: null,
+			of,
+		};
 		this.#changed();
-	}
-
-	/** Lets go the command's own result once `set`, the newest accepted read, settles it (`settledBy`; 188, 312). */
-	#settle(set: ReplySetData): void {
-		const result = this.#result;
-		const settled = settledBy(result, set, this.#sending.latest(set.id)?.at);
-		if (!settled) return;
-		if (this.notice === result?.notice) this.notice = settled.notice;
-		this.#result = null;
 	}
 
 	async #read(epoch: number, replyset: number): Promise<void> {
@@ -1318,45 +1331,26 @@ export class ReplySetsView {
 		// The dated facts stay as they were, with when Mail could not be reached (the contract, 3).
 		this.#unreached = this.#now();
 		// A command's own result already says it awaits a refresh: it stays (the contract, 4).
-		if (this.#result !== null && this.notice === this.#result.notice) return;
+		if (this.#said.result !== null && this.notice === this.#said.result.notice) return;
 		if (this.notice === this.#drafts.unknown.notice) return; // So does a lost Save's, its draft kept (156).
 		this.notice = this.#readFailure = this.#dating.read(shown); // A success it can't use too (309).
 	}
 
 	async #readList(epoch: number): Promise<void> {
-		const token = ++this.#token;
+		const token = this.#list.claim();
 		this.loading = true;
 		this.#changed();
 		try {
-			// Taken just before the list is read, so it is ordered with every other read (finding 131).
-			const begun = this.#sending.begin();
-			const read = await readPage(this.#client, null, this.#dating, begun);
-			if (epoch !== this.#epoch) return;
-			if (token !== this.#token) {
-				// A page a later read stands over is still a read: its rows are kept by revision and when they began, and the
-				// element told when one is now the newest (the contract, 2; findings 254 and 263).
-				if ('failure' in read) return;
-				let kept = false;
-				for (const row of read.rows) kept = this.#sending.sawListed(row, begun) || kept;
-				if (kept) this.#changed();
+			const read = await this.#list.first(token, () => epoch === this.#epoch);
+			if (read === null || 'kept' in read) {
+				if (read?.kept) this.#changed(); // The element told when a row is now the newest (finding 263).
 				return;
 			}
-			if ('failure' in read) {
-				// The dated rows stay as they were, with when Mail could not be reached (the contract, 3), and no empty (287).
-				this.#unreached = this.#now();
-				this.notice = read.failure;
-				this.#listRead = false;
-				return;
-			}
-			this.notice = null;
-			this.#unreached = null;
-			this.#cursor = read.next;
-			this.more = read.next !== null;
-			this.#listed = read.rows;
-			this.#listRead = true;
-			for (const row of read.rows) this.#sending.sawListed(row, begun);
+			// The dated rows stay as they were on a failure, with when Mail could not be reached (the contract, 3).
+			this.#unreached = 'failure' in read ? this.#now() : null;
+			this.notice = 'failure' in read ? read.failure : null;
 		} finally {
-			if (epoch === this.#epoch && token === this.#token) {
+			if (epoch === this.#epoch && this.#list.owns(token)) {
 				this.loading = false;
 				this.#changed();
 			}
@@ -1369,7 +1363,8 @@ export class ReplySetsView {
 	 */
 	#take(set: ReplySetData, begun: Begun): void {
 		const taken = this.#sending.saw(set, begun);
-		const newest = this.#sending.latest(set.id)?.data ?? set;
+		const newest = this.#sending.latest(set.id)?.data;
+		if (!newest) return; // Only an accepted read is shown, never one dropped as an older copy's (#4453, 281).
 		if (taken) {
 			// Only a read begun after a failed one lets its notice go (findings 61 and 70).
 			if (this.#sending.clears(set.id, begun.at)) this.#recovered();
@@ -1384,12 +1379,10 @@ export class ReplySetsView {
 	/** Shows `set`, the newest accepted read: the replies chosen that can no longer go, or have no text, are let go (288). */
 	#apply(set: ReplySetData): void {
 		const before = this.set;
-		if (
-			!this.acting &&
-			before?.id === set.id &&
-			(before.state !== set.state || before.revision !== set.revision)
-		)
-			this.#note = '';
+		const moved =
+			before?.id === set.id && (before.state !== set.state || before.revision !== set.revision);
+		if (!this.acting && moved) this.#note = '';
+		this.#toCopy(set);
 		this.set = set;
 		for (const reply of set.replies)
 			if (!isUnsent({ state: this.#stateOf(reply) }) || !isWritten(reply.content.text ?? ''))
@@ -1397,30 +1390,38 @@ export class ReplySetsView {
 		this.#keepSent(set);
 		for (const chosen of [...this.#chosen])
 			if (!set.replies.some((reply) => reply.reply === chosen)) this.#chosen.delete(chosen);
-		if (this.#previewed && this.#previewed.revision !== set.revision) this.#clearPreview();
+		const shown = this.#previewed;
+		if (shown && (shown.revision !== set.revision || shown.createdAt !== set.createdAt))
+			this.#clearPreview();
 		// A preview kept is checked again against every fresh read of the set: one it disagrees with goes (239, 259).
 		const previewed = this.#previewed; // Its answer, now known unusable, dated by its arrival (finding 309).
 		if (previewed && this.#previewFits() === false) {
 			this.#clearPreview();
-			this.ceiling = unusablePreview(this.#dating, previewed.at);
+			this.#said.setCeiling(unusablePreview(this.#dating, previewed.at), set.createdAt);
 		}
-		this.#retireAttempt(set);
-		this.#settle(set);
+		// Once a read shows the earlier attempt a refusal named settled, its words go (finding 114); a command's own
+		// result goes once the newest accepted read settles it (`settledBy`; findings 188 and 312).
+		this.notice = this.#said.retire(set, this.notice);
+		this.notice = this.#said.settle(set, this.#sending.latest(set.id)?.at, this.notice);
 	}
 
-	/** Once a read shows the earlier attempt a refusal named settled, its words to settle it go (finding 114). */
-	#retireAttempt(set: ReplySetData): void {
-		const known = this.#attempt;
-		if (known === null) return;
-		// The attempt's reply is kept once a read shows it, so a later attempt of it retires the words (finding 122).
-		known.reply ??= attemptReply(set, known.attempt);
-		if (!attemptSettled(set, known.attempt, known.reply)) return;
-		this.#attempt = null;
-		if (this.ceiling?.code === 'SEND_OUTCOME_UNKNOWN') this.ceiling = null;
-		if (this.notice?.code === 'SEND_OUTCOME_UNKNOWN' && this.notice.offer === 'outbound') {
-			if (this.notice === this.#result?.notice) this.#result = null;
-			this.notice = null;
-		}
+	/**
+	 * The one place what belongs to another copy of the set goes (#4453; the rule in the app's amendment, 5). Each showing
+	 * lets go the result, attempt and ceiling said of another copy, with the notice that was one of them (finding 61);
+	 * shown `to`, made at another time than the copy last shown under its id, or reopening it on another copy, lets go
+	 * too what was chosen and previewed, every note but the running action's progress, and each notice but a failed
+	 * read's and those recorded, as they were said, of this copy, which stay, said once (by comparison alone).
+	 */
+	#toCopy(to: { id: number; createdAt?: number }): void {
+		const said = this.#said.says(this.notice);
+		const moved = this.#said.toCopy(to); // Its result, attempt and ceiling, kept by `CopySaid`.
+		if (said && !this.#said.says(this.notice)) this.notice = null;
+		if (!moved) return;
+		this.#chosen.clear();
+		this.preview = this.#previewed = null;
+		if (!this.acting || this.#note !== this.#doing) this.#note = '';
+		this.#savedNote = null;
+		if (!this.#said.says(this.notice) && this.notice !== this.#readFailure) this.notice = null;
 	}
 
 	/** A draft on a reply the newest read of `set` shows sent moves apart, to compare with Sent (the draft rule). */
@@ -1439,12 +1440,13 @@ export class ReplySetsView {
 	#clearPreview(): void {
 		this.preview = null;
 		this.#previewed = null;
-		this.ceiling = null;
+		this.#said.setCeiling(null);
 	}
 
 	/** What is typed and chosen for the set shown, let go when another opens. */
 	#forget(replyset: number): void {
 		this.#drafts.forget(replyset);
+		this.#said.forget();
 		this.#chosen.clear();
 		this.#clearPreview();
 	}
@@ -1469,7 +1471,7 @@ export class ReplySetsView {
 	/** Begins an action, writing to `writes` or (null) only reading, set before the guard hears of it (33, 88). */
 	#begin(note: string, writes: number | null): number {
 		const action = ++this.#action;
-		this.#token++;
+		this.#list.claim(); // A list read in flight no longer owns the rows.
 		this.#writes = writes;
 		this.loading = false;
 		this.acting = true;

@@ -2540,7 +2540,12 @@ from the shared text.
   `generation` rises whenever its text or linked answers change, invalidating any open unit
   `rsu_<set>_<reply>_<gen>`. `mail-replyset-update` takes `{ replyset, revision }`
   (`REPLYSET_CHANGED` on mismatch) to record question answers, update `sharedText`, or edit a
-  reply's text (`source: "edited"`). An update naming `sharedText` alone, unchanged, still raises
+  reply's text (`source: "edited"`). An optional `createdAt`, as `mail-replyset-show` gave it, is
+  checked in the same transaction as the revision: a set made at another time now has the id, as
+  after Mail's database file was replaced from outside, even at the revision read, so the update is
+  `REPLYSET_CHANGED` with `details.createdAt`, the set's now, and writes nothing. Ids are SQLite
+  `AUTOINCREMENT`, unique only within one database file (#4453;
+  `tests/f7k_save_names_the_set_it_read.rs`). An update naming `sharedText` alone, unchanged, still raises
   the revision, with no reply's `generation` raised: the app's V9 sends it as Cancel this send, so
   a part send still asked at the old revision is `PREVIEW_CHANGED` (F7k re-check 9). Every create, update and submit checks both the rendered
   `mail-replyset-show` preview and its worst-case post-send metadata expansion inside its
@@ -2556,7 +2561,8 @@ from the shared text.
   or answers changed since handout), records the composed text (`source: "submitted"`) with the
   exact handed-out `inputs` snapshot, and appends a `replyset_event` audit row.
 - **Preview (`mail-replyset-show`) and send (`mail-replyset-send`):** `mail-replyset-show` (`cli, mcp`,
-  `MOST_BUDGET` default and max, optional `revision` check returning `PREVIEW_CHANGED`) returns the
+  `MOST_BUDGET` default and max, optional `revision` check returning `PREVIEW_CHANGED`, and an
+  optional `createdAt`, below) returns the
   whole set deterministically with `"trust": "content"` on shared text, questions, recipients, subjects
   and reply texts, marking each reply's `differs` boolean against `sharedText` (every reply marked
   differing when `sharedText` is empty). `mail-replyset-preview` (D175, #2410; same input and budget)
@@ -2654,6 +2660,25 @@ from the shared text.
     `mail-replyset-send` and `mail-replyset-preview` take no `replies` and are as before: a caller
     that passes one anyway is answered for the whole set, since the registry reads no key a
     command does not declare.
+  - **The set previewed, by `createdAt` (#4453).** Reply-set ids are SQLite `AUTOINCREMENT`, unique
+    only within one database file, so a file replaced from outside can put another set under an id
+    at the very revision previewed. `mail-replyset-send`, `-part-send`, `-preview`, `-part-preview`
+    and `mail-replyset-show` take an optional `createdAt`, as `mail-replyset-show` gave it: another
+    set under the id is `PREVIEW_CHANGED` with `details.createdAt`, the set's now, and a suggestion
+    to read it again with `mail-replyset-show`, said before its state or revision, before any hold
+    and again in the send's transaction (`begin_replyset_part_send`), so a send confirmed for one set
+    never delivers another's replies. A send's refusal says that nothing was sent; a read's, of
+    `mail-replyset-show` or a preview, says only which set now has the id; and a part command's
+    suggestion names `mail-replyset-part-preview`. The terminal's whole-set send passes the
+    caller's `createdAt` to the `mail-replyset-show` it asks with, so another set is refused before
+    the person is asked, as the part send's part preview is. A caller without it keeps the revision
+    check alone. Loam's entry marks `createdAt` optional in both sends' previews (N6), so the preview
+    of a call naming it is of that set alone (`tests/f7k_send_names_the_set_previewed.rs`). What is
+    left: the preview's data carries no `createdAt`, so a held send without it, as the copilot's may
+    be, is fenced by its revision and by Loam's re-read of the preview under the hold alone, and
+    another set at the revision previewed whose recipients, subjects and texts read the same as the
+    ones shown is sent without being asked again. Its replies are then the ones the person saw, so
+    the preview stays as it is, rather than change its value count and Loam's ceiling.
   - **What the part pair does.** The part preview's `replies` holds only the named replies, in
     the set's order, each with its id as `reply` (12 JSON values a row, so at most 15 named replies
     fit Loam's 200 with none sent), and the part send sends only those; `alreadySent` still names
@@ -2780,15 +2805,15 @@ says otherwise.
 | `mail-record-list` | E | Read | cli, mcp | Step E1 ([10.1](#101-records)): newest first, cursor-paged (`proposedAt.record`), filters by `message`, `thread`, `type`, `proposer` and `includeEnded`; `fields` and `passages` labelled as content |
 | `mail-record-propose`, `mail-record-withdraw` | E | Local | cli, mcp | Step E1 ([10.1](#101-records)): 9 closed types with strict fields, verbatim visible-text/subject passage verification (`NOT_HELD`/`PASSAGE_NOT_FOUND`), 10 000 active/proposer cap, atomic supersession; withdrawal by person or proposer (`FORBIDDEN` otherwise; non-destructive per M29) |
 | `mail-story-propose`, `mail-story-dismiss` | E | Local | cli, mcp | Step E2 ([10.2](#102-situation-and-cohort-stories)): `situation` or `cohort`, `yes`/`no`/`unsure` with verbatim passage check (only `yes` stored, 200 active/proposer cap); dismissing is the person's or the proposer's (`FORBIDDEN` otherwise; non-destructive per M29) |
-| `mail-replyset-create`, `mail-replyset-update` | E | Local | cli, mcp | Step E3 ([10.3](#103-reply-sets)): 1–50 source messages with engine-derived stored recipients, cohort questions/answers, optimistic `revision` updates (`REPLYSET_CHANGED`), `PREVIEW_TOO_LARGE` guard |
+| `mail-replyset-create`, `mail-replyset-update` | E | Local | cli, mcp | Step E3 ([10.3](#103-reply-sets)): 1–50 source messages with engine-derived stored recipients, cohort questions/answers, optimistic `revision` updates, and optional `createdAt` (#4453) (`REPLYSET_CHANGED`), `PREVIEW_TOO_LARGE` guard |
 | `mail-replyset-next` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): pure stateless read (not journaled); hands out the next unwritten reply as `dev.loam/unit` with only its own source message visible text (`NOT_HELD` if body missing), linked answers, and a 43-char HMAC-SHA256 `claim` |
 | `mail-replyset-submit` | F3 | Local | cli, mcp | Step F3 ([10.3](#103-reply-sets)): non-destructive mutation, no approval; takes `{ replyset, reply, unit, claim, text }` (1–32 768 chars, no recipient/subject/account), records `instructions_version` and audit event, spends claim (`UNIT_NOT_OPEN`), checks `PREVIEW_TOO_LARGE` |
-| `mail-replyset-show` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): whole deterministic preview (`MOST_BUDGET`), optional `revision` check (`PREVIEW_CHANGED`), marks every reply's `differs` against `sharedText`, exposes `unit`, `source`, `inputs` (including `instructionsVersion`) and submission/edit counts |
+| `mail-replyset-show` | E, F3 | Read | cli, mcp | Step E3/F3 ([10.3](#103-reply-sets)): whole deterministic preview (`MOST_BUDGET`), optional `revision` and `createdAt` (#4453) checks (`PREVIEW_CHANGED`), marks every reply's `differs` against `sharedText`, exposes `unit`, `source`, `inputs` (including `instructionsVersion`) and submission/edit counts |
 | `mail-replyset-list` | F7j | Read | cli, mcp | The app's amendment, E1 ([10.3](#103-reply-sets)): `{ replysets, nextCursor }`, the most recently made first, by cursor (`INVALID_INPUT` for one it did not give); each set's `id`, `revision`, `state`, `account` (its id), `story`, `totalReplies`, `readyReplies`, `sentReplies`, `createdAt` and `updatedAt`, as `mail-replyset-show` names them, and no content |
 | `mail-replyset-preview` | F3 | Read | cli, mcp | D175 ([#2410](https://github.com/lushly-dev/afd/issues/2410)): the send's confirmation preview, with `mail-replyset-show`'s input and budget; every recipient, subject and text the send would send with `differs`, `replyToDiffers` and author (token id), the shared text and `alreadySent`; fails as the send does before its hold; 11 + 11·u + s JSON values (u to send, s sent), at most 200 for Loam's ceiling: 17 to send with up to 2 sent |
-| `mail-replyset-part-preview` | F7j | Read | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-part-send`'s preview, by `replyset`, `revision` (optional) and `replies` (required); `mail-replyset-preview`'s output for the named unsent replies alone, each row with its id as `reply` (11 + 12·u + s, so 15 named with up to 9 sent); `PREVIEW_TOO_LARGE` carries `details.replies`. The mail app's alone in Loam's entry (M49, A11) |
-| `mail-replyset-send` | E, F3 | Remote, destructive; a person (released) | cli, mcp | Step E3 ([10.3](#103-reply-sets)): names previewed `revision`, refuses incomplete (`REPLYSET_INCOMPLETE`), oversized (`PREVIEW_TOO_LARGE`) or stale (`PREVIEW_CHANGED`) before hold, sends each unsent reply over SMTP with `outbound` (`kind = 'replyset'`) and Sent copy. Released over MCP in step F3 (`ApprovalPolicy::Required`, pre-hold + transactional check) |
-| `mail-replyset-part-send` | F7j | Remote, destructive; a person (released) | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-send` for the unsent replies `replies` names alone, by `replyset`, `revision` and `replies`, all required; the approval is bound to them, and the set is `partial` until the last reply goes. The mail app's alone in Loam's entry (M49, A11) |
+| `mail-replyset-part-preview` | F7j | Read | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-part-send`'s preview, by `replyset`, `revision` and `createdAt` (optional) and `replies` (required); `mail-replyset-preview`'s output for the named unsent replies alone, each row with its id as `reply` (11 + 12·u + s, so 15 named with up to 9 sent); `PREVIEW_TOO_LARGE` carries `details.replies`. The mail app's alone in Loam's entry (M49, A11) |
+| `mail-replyset-send` | E, F3 | Remote, destructive; a person (released) | cli, mcp | Step E3 ([10.3](#103-reply-sets)): names previewed `revision` and optionally its `createdAt` (#4453), refuses incomplete (`REPLYSET_INCOMPLETE`), oversized (`PREVIEW_TOO_LARGE`) or stale (`PREVIEW_CHANGED`) before hold, sends each unsent reply over SMTP with `outbound` (`kind = 'replyset'`) and Sent copy. Released over MCP in step F3 (`ApprovalPolicy::Required`, pre-hold + transactional check) |
+| `mail-replyset-part-send` | F7j | Remote, destructive; a person (released) | cli, mcp | The app's amendment, E2 ([10.3](#103-reply-sets)): `mail-replyset-send` for the unsent replies `replies` names alone, by `replyset`, `revision` and `replies`, all required, and an optional `createdAt` (#4453); the approval is bound to them, and the set is `partial` until the last reply goes. The mail app's alone in Loam's entry (M49, A11) |
 | `afd-help`, `afd-docs`, `afd-schema` | F1 | Read (AFD bootstrap) | mcp | Registered via `afd::register_bootstrap_commands` for discovery (e.g. Loam's `afd-help { format: "full" }`); exempted by name in `rules.rs` |
 
 Differences from the proposal's draft list:
@@ -2889,10 +2914,10 @@ Beside the crate's own codes:
 | `RECORD_NOT_FOUND` | No record has the id named (step E1) |
 | `DRAFT_NOT_FOUND` | No draft has the id named; a discarded draft goes after 30 days (step D3) |
 | `DRAFT_CHANGED` | A change names a revision the draft is no longer at (step D3) |
-| `PREVIEW_CHANGED` | A released command or its preview (`mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`, `mail-sender-screen-batch`, and their `-show` previews) names a revision or digest that is no longer current since its preview was read (steps D3, E3, F2a, F2b, F3, F7f) |
+| `PREVIEW_CHANGED` | A released command or its preview (`mail-draft-send`, `mail-replyset-send`, `mail-unsubscribe`, `mail-operation-approve`, `mail-sender-screen-batch`, and their `-show` previews) names a revision or digest that is no longer current since its preview was read (steps D3, E3, F2a, F2b, F3, F7f), or a reply set's send, part send or preview, or `mail-replyset-show`, names a `createdAt` other than the set's now, whose `details.createdAt` it carries (#4453) |
 | `PREVIEW_TOO_LARGE` | A draft, unsubscribe, reply set, proposal or sender batch preview would exceed `MOST_BUDGET` or the 3.5 MiB MCP reply cap, or, for a sender batch, Loam's 64 KiB (steps E3, F2a, F2b, F3, F7f) |
 | `REPLYSET_NOT_FOUND` | No reply set has the id named (step E3) |
-| `REPLYSET_CHANGED` | `mail-replyset-update` names a revision the reply set is no longer at (step E3) |
+| `REPLYSET_CHANGED` | `mail-replyset-update` names a revision the reply set is no longer at (step E3), or a `createdAt` other than the set's now, whose `details.createdAt` it carries (#4453) |
 | `REPLYSET_INCOMPLETE` | `mail-replyset-send` attempted while one or more replies have no text (step E3) |
 | `UNIT_NOT_OPEN` | `mail-replyset-submit` names a unit or claim that is not the reply's current open one (guessed, another reply's, already submitted, edited, linked answers changed, or derived source text changed; step F3) |
 | `UNSUBSCRIBE_NOT_AVAILABLE` | A message has no usable `List-Unsubscribe` / `List-Unsubscribe-Post` header (one-click HTTPS POST or valid `mailto:`); the engine never opens a browser link (step D3) |

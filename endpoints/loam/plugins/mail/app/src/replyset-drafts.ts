@@ -33,8 +33,44 @@ function savedOf(field: Field, saved: ReplySetData): string | null | undefined {
  */
 export type Beside = (reply: number) => boolean;
 
+/**
+ * A change's `replyset`, `revision` and, when known, the `createdAt` of the copy it is made on, which
+ * `mail-replyset-update` checks in the same transaction as the revision, so a change never lands on another set Mail
+ * made under the same id, as after its database was replaced, even at the same revision (#4453, finding 277).
+ */
+export function madeOn(
+	set: Pick<ReplySetData, 'id' | 'revision'>,
+	createdAt: number | null | undefined,
+	revision = set.revision
+): { replyset: number; revision: number; createdAt?: number } {
+	const made = typeof createdAt === 'number' ? { createdAt } : {};
+	return { replyset: set.id, revision, ...made };
+}
+
 /** A draft: the shared text and answers as one (`'set'`), or a reply by its number. */
 export type Draft = 'set' | number;
+
+/**
+ * Writing kept apart from a reply Mail showed sent: its text, and the base and copy it was typed on, so a late Save's
+ * answer knows it is still that draft (307). Kept by copy, reply and text: a reply of one copy is not that of another, and one copy may keep several texts for a
+ * reply (#4453, review 8).
+ */
+export interface Kept {
+	reply: number;
+	text: string;
+	base?: number;
+	createdAt: number | null;
+}
+
+/**
+ * A stray: writing used on a copy, `on`, that has no place for it (#4453, finding 279), as `what` ("question 3" or
+ * "reply 2") names it: said to have none only there, as another copy may have it (finding 55).
+ */
+interface Stray {
+	what: string;
+	text: string;
+	on: number | null;
+}
 
 /** How a Save was answered: saved, refused before anything was written, a conflict, or of unknown outcome. */
 export type Answered = 'saved' | 'refused' | 'conflict' | 'unknown';
@@ -102,16 +138,14 @@ export class ReplySetDrafts {
 	 */
 	readonly bases = new Map<Draft, number>();
 	/** Each draft on a reply Mail then showed sent: kept apart to compare, copy or discard, never dropped by a read. */
-	readonly keptSent = new Map<number, string>();
-	/** The base and copy each such draft was typed on, so a late Save's answer knows it is still that draft (307). */
-	readonly #keptFrom = new Map<number, { base?: number; createdAt: number | null }>();
+	readonly keptSent: Kept[] = [];
 	/** Each draft whose Save met a conflict not yet shown to the person, recorded whatever the editor's epoch (147). */
 	readonly conflicts = new Set<Draft>();
 	/** When the last such conflict's answer arrived, so its notice is dated by it (F7k re-check 44, finding 295). */
 	conflictAt = 0;
 	/** Each field a Save submitted whose answer was lost, said while this set's draft is still what was submitted (311, 315). */
-	readonly unknown = new UnknownSaves((replyset, field) =>
-		replyset === this.replyset ? this.#current(field) : null
+	readonly unknown = new UnknownSaves((replyset, field, createdAt, value) =>
+		replyset === this.replyset ? this.#current(field, createdAt, value) : null
 	);
 	/**
 	 * Whether what Mail holds of this set is known (#4338, review pass 6): unknown from a Save's start until its answer, or
@@ -129,6 +163,11 @@ export class ReplySetDrafts {
 	 * re-check 41, finding 268). Null with nothing typed.
 	 */
 	createdAt: number | null = null;
+	/**
+	 * Writing typed on an earlier copy of the set that the person used on the copy shown, for a question or reply this
+	 * copy does not have: kept apart, labelled, to copy or discard, never stranded unseen (#4453, finding 279).
+	 */
+	readonly #strays: Stray[] = [];
 
 	/** Whether what is typed was typed on another copy of the set than the one at `createdAt` (finding 268). */
 	earlier(createdAt: number | undefined): boolean {
@@ -140,13 +179,53 @@ export class ReplySetDrafts {
 		);
 	}
 
-	/** The person chose to use what was typed on the copy of the set at `createdAt`, as of `revision` (finding 268). */
-	useOn(createdAt: number, revision: number): void {
-		this.createdAt = createdAt;
+	/** The copy a change of `set` is made on: the one typed on, else the one shown (#4453, finding 277). */
+	copy(set: Pick<ReplySetData, 'createdAt'>): number | null | undefined {
+		return this.createdAt ?? set.createdAt;
+	}
+
+	/**
+	 * The person chose to use what was typed on the copy of the set `set` shows, as of its revision (finding 268). An
+	 * answer or reply text whose question or reply that copy does not have moves to `strays` (finding 279).
+	 */
+	useOn(set: ReplySetData): void {
+		const { createdAt, revision } = set;
+		const on = createdAt ?? null;
+		const moved: Field[] = [
+			...(this.shared === null ? [] : (['shared'] as const)),
+			...[...this.answers.keys()].map((question) => `answer ${question}` as const),
+			...[...this.edits.keys()].map((reply) => `reply ${reply}` as const),
+		];
+		// Saved on the earlier copy, if at all: nothing is known of it on this one (311). Only the drafts it moves let their
+		// outcomes go; writing kept apart stays on its copy, its outcome with it (#4453, review 7).
+		if (this.replyset !== null) this.unknown.forget(this.replyset, this.createdAt, moved);
+		for (const [question, text] of [...this.answers]) {
+			if ((set.content.questions ?? []).some((each) => each.id === question)) continue;
+			this.#strays.push({ what: `question ${question}`, text, on });
+			this.answers.delete(question);
+		}
+		for (const [reply, text] of [...this.edits]) {
+			if (set.replies.some((each) => each.reply === reply)) continue;
+			this.#strays.push({ what: `reply ${reply}`, text, on });
+			this.edits.delete(reply);
+		}
+		this.prune();
+		this.createdAt = this.bases.size > 0 ? (createdAt ?? null) : null;
 		for (const draft of this.bases.keys()) this.bases.set(draft, revision);
 		this.conflicts.clear();
-		this.unknown.clear(); // Saved on the earlier copy, if at all: nothing is known of it on this one (311).
 		this.cleared++;
+	}
+
+	/**
+	 * The strays, labelled for the copy at `copy`, the one shown: said to have no place only on the copy they were used on,
+	 * as another copy may have that question or reply (#4453, findings 279 and 55).
+	 */
+	strays(copy: number | undefined): UnsentRow[] {
+		return this.#strays.map(({ what, text, on }) => {
+			const yours = what.startsWith('reply ') ? `Your text for ${what}` : `Your answer to ${what}`;
+			const none = on === null || on === copy ? `: this set has no such ${what.split(' ')[0]}` : '';
+			return { label: `${yours}, typed on an earlier copy${none}`, text };
+		});
 	}
 
 	/** Whether anything is typed, saved or not: kept across a visit elsewhere (findings 52, 66). */
@@ -168,11 +247,17 @@ export class ReplySetDrafts {
 	}
 
 	/**
-	 * A Save whose writing may not be stored, counted only while a draft of this set is still here: once the last one is
-	 * discarded nothing is left to lose, and the open asked goes (review pass 14, finding 99).
+	 * A Save whose writing may not be stored, counted only while a draft of this set is still here, writing kept apart or
+	 * used from an earlier copy among it: once the last one is discarded nothing is left to lose, and the open asked goes
+	 * (review pass 14, finding 99; #4453).
 	 */
 	get #pending(): boolean {
-		return this.baseline.pending && (this.typing || this.keptSent.size > 0);
+		return this.baseline.pending && (this.typing || this.#apartAny);
+	}
+
+	/** Whether any writing is kept apart for a sent reply, of any copy, or used from an earlier copy without a place. */
+	get #apartAny(): boolean {
+		return this.keptSent.length > 0 || this.#strays.length > 0;
 	}
 
 	/** Whether the writing is only kept apart beside what Mail sent, of which nothing is said saved (findings 43, 59). */
@@ -181,12 +266,13 @@ export class ReplySetDrafts {
 	}
 
 	/**
-	 * Writing kept apart: on replies Mail sent, moved or not yet (89), beside replies shown being sent or of unknown
-	 * outcome (finding 80), and the shared text and answers once the whole set is `sent` (59).
+	 * Writing kept apart: on replies Mail sent, moved or not yet (89), of any copy, and writing used from an earlier copy
+	 * that has no place on the one shown (#4453, finding 279); beside replies shown being sent or of unknown outcome
+	 * (finding 80), and the shared text and answers once the whole set is `sent` (59).
 	 */
 	#keptApart(sent: boolean, beside: Beside): boolean {
 		return (
-			this.keptSent.size > 0 ||
+			this.#apartAny ||
 			[...this.edits.keys()].some(beside) ||
 			(sent && (this.shared !== null || this.answers.size > 0))
 		);
@@ -194,7 +280,7 @@ export class ReplySetDrafts {
 
 	/**
 	 * Whether any draft differs from what `saved` holds, the shared text and answers kept apart once the set is `sent`;
-	 * any draft at all without a read of this copy of the set.
+	 * any draft at all without a read of this copy of the set, as for writing that waits from an earlier copy (#4453).
 	 */
 	#differs(saved: ReplySetData | null, sent: boolean): boolean {
 		if (!saved || saved.id !== this.replyset || this.earlier(saved.createdAt)) return this.typing;
@@ -216,6 +302,26 @@ export class ReplySetDrafts {
 	differsOn(field: Field, value: string, saved: ReplySetData | null): boolean {
 		if (!this.baseline.known || !saved || saved.id !== this.replyset) return true;
 		return this.earlier(saved.createdAt) || typed(value, savedOf(field, saved));
+	}
+
+	/**
+	 * A keystroke's `value` on `field`: kept while it differs from what Mail holds as `saved` (`differsOn`), else let go,
+	 * no edit. Typed back to the saved value but not as `shown`, the field as the set shown has it, the field is shown
+	 * again (finding 18).
+	 */
+	type(
+		field: Field,
+		value: string,
+		saved: ReplySetData | null,
+		shown: string | null | undefined
+	): void {
+		const differs = this.differsOn(field, value, saved);
+		const number = Number(field.slice(field.indexOf(' ') + 1));
+		const drafts = field.startsWith('answer ') ? this.answers : this.edits;
+		if (field === 'shared') this.shared = differs ? value : null;
+		else if (differs) drafts.set(number, value);
+		else drafts.delete(number);
+		if (!differs && value !== bodyText(shown ?? '')) this.cleared++;
 	}
 
 	/** A Save of `replyset` begins, at `at` in the order of reads: what Mail holds is unknown until it is answered. */
@@ -240,17 +346,18 @@ export class ReplySetDrafts {
 
 	/**
 	 * Whether Mail may already have saved writing typed here: a lost Save's field still as submitted, with no read since
-	 * (#4338, findings 31 and 45). Writing kept apart is not, since the read that showed its reply sent showed what Mail
-	 * holds (finding 18).
+	 * (#4338, findings 31 and 45), whichever copy is shown. Writing kept apart is not, since the read that showed its reply
+	 * sent showed what Mail holds (finding 18): a reply's counts only while it is that reply's draft on the copy the
+	 * drafts were typed on, never text kept apart from it under the same reply number (#4453, review 8).
 	 */
 	get uncertain(): boolean {
 		if (this.baseline.known) return false;
 		return this.unknown
-			.groups()
-			.some(({ fields }) =>
-				fields.some(
-					(field) => !field.startsWith('reply ') || this.edits.has(Number(field.slice(6)))
-				)
+			.live()
+			.some(
+				({ field, value, createdAt }) =>
+					!field.startsWith('reply ') ||
+					(createdAt === this.createdAt && this.edits.get(Number(field.slice(6))) === value)
 			);
 	}
 
@@ -272,7 +379,8 @@ export class ReplySetDrafts {
 	/**
 	 * After a Save at `revision` whose answer gave `savedAt`: a draft still typed on that same revision is now on the one
 	 * the engine returned, as only this save came between; one typed on an earlier revision keeps it, so its Save is told
-	 * of what came between (finding 71).
+	 * of what came between (finding 71). The drafts are still on the copy the Save ran on: V9 is acting until its answer
+	 * is handled, so nothing typed or used can move them to another copy before (#4453, review 9).
 	 */
 	saved(revision: number, savedAt: number | null): void {
 		this.cleared++;
@@ -287,10 +395,11 @@ export class ReplySetDrafts {
 	 * After a change of `replyset` at `revision` that edited nothing, as Cancel's, answered at `to`: a draft of that set
 	 * typed on `revision` is now
 	 * on `to`, kept as typed; one typed on an earlier revision keeps its base, so its Save is told of what came between
-	 * (F7k re-check 30, finding 196).
+	 * (F7k re-check 30, finding 196). Drafts typed on another copy than `createdAt`, the one changed, stay on their base
+	 * there (#4453, review 8).
 	 */
-	rebase(replyset: number, revision: number, to: number): void {
-		if (replyset !== this.replyset) return;
+	rebase(replyset: number, revision: number, to: number, createdAt?: number): void {
+		if (replyset !== this.replyset || this.earlier(createdAt)) return;
 		this.unknown.carry(() => {
 			for (const [draft, base] of this.bases) if (base === revision) this.bases.set(draft, to);
 		});
@@ -299,40 +408,58 @@ export class ReplySetDrafts {
 	/** Lets go each draft a successful Save of this set submitted, when it still holds what was saved (finding 140). */
 	settled(input: Record<string, unknown>): void {
 		if (input.replyset !== this.replyset) return;
-		if (typeof input.reply === 'number' && this.edits.get(input.reply) === input.text)
+		const on = typeof input.createdAt === 'number' ? input.createdAt : null;
+		// Only drafts typed on the copy it saved on: the same words typed on another copy were not saved (#4453, review 8).
+		const mine = this.createdAt === null || on === null || this.createdAt === on;
+		if (mine && typeof input.reply === 'number' && this.edits.get(input.reply) === input.text)
 			this.edits.delete(input.reply);
-		// Moved apart by a read showing it sent, what this Save saved is no longer offered to compare (finding 166).
-		if (typeof input.reply === 'number' && this.keptSent.get(input.reply) === input.text)
-			this.keptSent.delete(input.reply);
-		if ('sharedText' in input && this.shared === input.sharedText) this.shared = null;
+		// Moved apart by a read showing it sent, what this Save saved is no longer offered to compare (finding 166): the
+		// writing kept from its copy alone, as the same words kept from another copy were not saved (#4453, finding 53).
+		const saved = this.keptSent.findIndex(
+			(kept) =>
+				kept.reply === input.reply &&
+				kept.text === input.text &&
+				(kept.createdAt === null || on === null || kept.createdAt === on)
+		);
+		if (saved >= 0) this.keptSent.splice(saved, 1);
+		if (mine && 'sharedText' in input && this.shared === input.sharedText) this.shared = null;
 		for (const each of (input.answers ?? []) as Array<{ question: number; answer: string }>)
-			if (this.answers.get(each.question) === each.answer) this.answers.delete(each.question);
+			if (mine && this.answers.get(each.question) === each.answer)
+				this.answers.delete(each.question);
 		this.cleared++;
 		this.prune();
 	}
 
-	/** A Save of `draft` on `replyset` met a conflict: recorded, its base kept until the person is shown it (147). */
+	/**
+	 * A Save of `draft` on `replyset` met a conflict: recorded, its base kept until the person is shown it (147). Its
+	 * draft is still on the Save's copy, as V9 is acting until the answer is handled (#4453, review 9).
+	 */
 	conflict(replyset: number, draft: Draft, at: number): void {
 		if (replyset !== this.replyset || !this.bases.has(draft)) return;
 		this.conflicts.add(draft);
 		this.conflictAt = at;
 	}
 
-	/** Each field's draft as it stands, the text kept apart for a sent reply included, or null with none (311). */
-	#current(field: Field): FieldDraft | null {
+	/**
+	 * Each field's draft as it stands, the text kept apart for a sent reply included, or null with none (311): for a
+	 * reply, the draft typed on the copy at `createdAt` when there is one, as writing is kept by copy (#4453), and among
+	 * what is kept for it, the one holding `value` when one does, as one copy may keep several (#4453, review 8).
+	 */
+	#current(field: Field, createdAt: number | null, value?: string): FieldDraft | null {
 		const on = { base: this.bases.get('set'), createdAt: this.createdAt };
 		if (field === 'shared') return this.shared === null ? null : { value: this.shared, ...on };
 		const number = Number(field.slice(field.indexOf(' ') + 1));
 		const answer = this.answers.get(number);
 		if (field.startsWith('answer ')) return answer === undefined ? null : { value: answer, ...on };
 		const typed = this.edits.get(number);
-		if (typed !== undefined)
-			return { value: typed, base: this.bases.get(number), createdAt: this.createdAt };
-		const kept = this.keptSent.get(number);
-		const from = this.#keptFrom.get(number);
-		return kept === undefined || !from
-			? null
-			: { value: kept, base: from.base, createdAt: from.createdAt };
+		const edit = typed === undefined ? null : { value: typed, base: this.bases.get(number) };
+		if (edit && this.createdAt === createdAt) return { ...edit, createdAt };
+		const mine = this.keptSent.filter(
+			(each) => each.reply === number && each.createdAt === createdAt
+		);
+		const kept = value === undefined ? mine[0] : mine.find((each) => each.text === value);
+		if (kept) return { value: kept.text, base: kept.base, createdAt };
+		return edit && { ...edit, createdAt: this.createdAt };
 	}
 
 	/**
@@ -351,16 +478,27 @@ export class ReplySetDrafts {
 	 * draft rule): the shared text and answers typed once the set is sent (`sent`, finding 88), and each reply's draft
 	 * once Mail shows that reply sent (`proven`). Worded neutrally: a Save whose answer was lost may or may not have saved.
 	 */
-	unsentRows(proven: (reply: number) => boolean, sent: boolean, fresh = true): UnsentRow[] {
+	unsentRows(
+		proven: (reply: number) => boolean,
+		sent: boolean,
+		fresh = true,
+		copy?: number
+	): UnsentRow[] {
 		// A draft on a reply the store shows sent, from any read, is kept apart with Discard (finding 141); said sent only
-		// while the newest read names the reply, else neutrally (F7k re-check 31, finding 207).
-		const shown = [...this.edits].filter(([reply]) => proven(reply));
-		const rows: UnsentRow[] = [...this.keptSent, ...shown].map(([reply, text]) => ({
-			label: fresh
+		// while the newest read names the reply, else neutrally (F7k re-check 31, finding 207). Kept on another copy than
+		// the one shown, `copy`, its reply there is another reply, so it is said only as from that copy (#4453, 35).
+		const here = (reply: number) =>
+			fresh
 				? `Your text for reply ${reply} (Mail sent its saved version; compare in Sent)`
-				: `Your text for reply ${reply}, kept here`,
-			text,
+				: `Your text for reply ${reply}, kept here`;
+		const rows: UnsentRow[] = this.keptSent.map((kept) => ({
+			label: this.#keptOn(kept, copy)
+				? `Your text for reply ${kept.reply}, typed on an earlier copy of this set`
+				: here(kept.reply),
+			text: kept.text,
 		}));
+		for (const [reply, text] of this.edits)
+			if (proven(reply)) rows.push({ label: here(reply), text });
 		if (!sent) return rows;
 		if (this.shared !== null)
 			rows.push({ label: 'Your shared answer, as typed here', text: this.shared });
@@ -369,15 +507,48 @@ export class ReplySetDrafts {
 		return rows;
 	}
 
+	/** Whether `kept` was kept on another copy than `copy`, the one shown (#4453, 35). */
+	#keptOn(kept: Kept, copy: number | undefined): boolean {
+		return kept.createdAt !== null && copy !== undefined && kept.createdAt !== copy;
+	}
+
+	/** Whether any writing kept apart was kept on another copy than `copy`, the one shown (#4453, finding 35). */
+	keptElsewhere(copy: number | undefined): boolean {
+		return this.keptSent.some((kept) => this.#keptOn(kept, copy));
+	}
+
+	/**
+	 * What the writing kept apart is said with, on the copy at `copy`: sent only while the newest read names its reply
+	 * (finding 207), `unnamed` when it names none. Writing this copy has no place for (`strays`) was never sent, a sent
+	 * row's own label saying its reply was (279), and writing kept on another copy is not said sent here (#4453, 35).
+	 */
+	unsentNote(unnamed: boolean, copy: number | undefined): string {
+		return unnamed || this.#strays.length > 0 || this.keptElsewhere(copy)
+			? 'Your writing kept here. Copy it if you need it, or discard it'
+			: 'Mail sent what this was typed for: compare it with what went in Sent, and copy it if you need it, or discard it';
+	}
+
 	/** Discards the writing kept apart, the person's own choice (finding 88): as `unsentRows` reads it. */
 	discardUnsent(proven: (reply: number) => boolean, sent: boolean): void {
-		this.keptSent.clear();
-		this.#keptFrom.clear();
+		this.keptSent.length = 0;
+		this.#strays.length = 0;
 		for (const reply of [...this.edits.keys()]) if (proven(reply)) this.edits.delete(reply);
 		if (sent) {
 			this.shared = null;
 			this.answers.clear();
 		}
+		this.cleared++;
+		this.prune();
+	}
+
+	/**
+	 * Discards what was typed on an earlier copy of the set, exactly as `earlierRows` shows it: the writing kept apart for
+	 * a reply Mail showed sent, and any `strays`, are not shown with it, so they stay (#4453, finding 280).
+	 */
+	discardEarlier(): void {
+		this.shared = null;
+		this.answers.clear();
+		this.edits.clear();
 		this.cleared++;
 		this.prune();
 	}
@@ -396,14 +567,20 @@ export class ReplySetDrafts {
 	 * findings 58 and 65's drop). A draft on one being sent or of unknown outcome stays on its row until settled (66).
 	 */
 	keepSent(set: ReplySetData, stateOf: (reply: number, fallback: string) => string): void {
+		// Typed on an earlier copy: a reply of this one is another reply, so nothing moves before the person chooses (#4453).
+		if (this.earlier(set.createdAt)) return;
 		for (const reply of set.replies) {
 			const text = this.edits.get(reply.reply);
 			if (text === undefined || stateOf(reply.reply, reply.state) !== 'sent') continue;
-			this.keptSent.set(reply.reply, text);
-			this.#keptFrom.set(reply.reply, {
-				base: this.bases.get(reply.reply),
-				createdAt: this.createdAt,
-			});
+			// Kept by copy, reply and text: writing kept from another copy for this reply number stays (#4453, finding 46),
+			// and so does other writing kept on this copy, as writing used on it from another copy may be kept beside it
+			// (review 8). The same words kept again on it are one row, on its first base, which a lost Save's outcome names.
+			const { createdAt } = this;
+			const kept = { reply: reply.reply, text, base: this.bases.get(reply.reply), createdAt };
+			const at = this.keptSent.findIndex(
+				(each) => each.reply === reply.reply && each.createdAt === createdAt && each.text === text
+			);
+			if (at < 0) this.keptSent.push(kept);
 			this.edits.delete(reply.reply);
 			this.cleared++;
 		}
@@ -413,8 +590,7 @@ export class ReplySetDrafts {
 	/** Lets go everything typed, when another set opens. */
 	forget(replyset: number): void {
 		this.replyset = replyset;
-		this.keptSent.clear();
-		this.#keptFrom.clear();
+		this.keptSent.length = 0;
 		this.answers.clear();
 		this.edits.clear();
 		this.shared = null;
@@ -422,6 +598,7 @@ export class ReplySetDrafts {
 		this.conflicts.clear();
 		this.unknown.clear();
 		this.createdAt = null;
+		this.#strays.length = 0;
 		this.baseline.know();
 		this.cleared++;
 	}

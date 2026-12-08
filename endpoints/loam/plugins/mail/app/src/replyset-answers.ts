@@ -15,6 +15,7 @@ import {
 	type Clock,
 	explainSet,
 	previewRefusal,
+	REPLACED_PREVIEW,
 	unknownWrite,
 	unusablePreview,
 } from './replyset-outcome.js';
@@ -25,6 +26,20 @@ export const attemptOf = (result: { error?: { details?: unknown } }): number | n
 	const outbound = (result.error?.details as { outbound?: unknown } | undefined)?.outbound;
 	return typeof outbound === 'number' ? outbound : null;
 };
+
+/**
+ * When the set now under the id was made, as a refusal with `code` names it (`details.createdAt`), when that is another
+ * copy than the one asked on (`createdAt`), as after Mail's database was replaced; null otherwise (#4453).
+ */
+export function madeAnew(
+	result: CommandResult<unknown>,
+	code: string,
+	createdAt: unknown
+): number | null {
+	if (result.success || result.error?.code !== code || typeof createdAt !== 'number') return null;
+	const now = (result.error?.details as { createdAt?: unknown } | undefined)?.createdAt;
+	return typeof now === 'number' && now !== createdAt ? now : null;
+}
 
 /** What a Save's or a Cancel's answer says (the contract, 6). */
 export interface UpdateAnswer {
@@ -39,6 +54,13 @@ export interface UpdateAnswer {
 	lost: boolean;
 	/** Refused as changed elsewhere since it was typed on. */
 	conflict: boolean;
+	/**
+	 * Refused because another set now has the id, made at another time than the one asked on (`details.createdAt`), as
+	 * after Mail's database was replaced: its revision may not have moved (#4453).
+	 */
+	replaced: boolean;
+	/** With `replaced`, when the set now under the id was made (`details.createdAt`); null otherwise. */
+	made: number | null;
 	/**
 	 * A lost answer that came with a code that does not prove nothing was written: what who gave it said at its time, and
 	 * that its outcome is not known (F7k re-check 45, finding 298). Null for any other answer.
@@ -61,13 +83,18 @@ export function updateAnswer(
 	const said = explainSet(updated, 'change');
 	const set = updatedIn(updated, asked);
 	const lost = answerLost(updated) || (updated.success && !set);
+	const conflict = !updated.success && said.code === 'REPLYSET_CHANGED';
+	const made = madeAnew(updated, 'REPLYSET_CHANGED', asked.createdAt);
+	const replaced = conflict && made !== null;
 	// Lost: no usable answer from Mail (303), or any other failure not proven unwritten, said as such, its outcome not
 	// known, never "Not done" (findings 298 and 303).
 	return {
 		said,
 		set,
 		lost,
-		conflict: !updated.success && said.code === 'REPLYSET_CHANGED',
+		conflict,
+		replaced,
+		made: replaced ? made : null,
 		unknown: lost ? unknownWrite(updated, at, clock, cancel ? AFTER_CANCEL : AFTER_SAVE) : null,
 	};
 }
@@ -82,12 +109,14 @@ export type PreviewAnswer =
 
 /**
  * A preview's answer to `asked`, worked out. A success that fails its check, of another set or revision or naming
- * other replies, is no preview: said as an answer V9 cannot use, so Send stays off and the set is read again (225).
+ * other replies, is no preview: said as an answer V9 cannot use, so Send stays off and the set is read again (225). A
+ * refusal naming another copy (`replaced`) says another set has the id, as a send's does (#4453, finding 56).
  */
 export function previewAnswer(
 	read: CommandResult<PartPreview>,
 	asked: { replyset: number; revision: number; replies: readonly number[] },
-	dating: Dating
+	dating: Dating,
+	replaced = false
 ): PreviewAnswer {
 	const { replies } = asked;
 	if (!read.success || !read.data) {
@@ -100,7 +129,9 @@ export function previewAnswer(
 						text: shortenOne(replies[0]),
 						offer: 'shorten',
 					})
-				: previewRefusal(read, dating);
+				: replaced
+					? dating.said(read, { ...explainSet(read, 'send'), text: REPLACED_PREVIEW })
+					: previewRefusal(read, dating);
 		const attempt =
 			!read.success && read.error?.code === 'SEND_OUTCOME_UNKNOWN' ? attemptOf(read) : null;
 		return { preview: null, ceiling, attempt };

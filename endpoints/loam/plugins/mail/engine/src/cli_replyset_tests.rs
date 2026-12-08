@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::cli::{DraftSendPrep, Runner};
-use crate::cli_replyset::prepare_replyset_part_send;
+use crate::cli_replyset::{prepare_replyset_part_send, prepare_replyset_send};
 use crate::replysets::{PART_PREVIEW, SHOW};
 
 /// A runner whose preview shows revision 5 of set 7, and whose set has
@@ -237,5 +237,160 @@ fn an_oversized_part_preview_that_echoes_its_list_is_still_shown() {
     assert_eq!(
         *runner.calls.lock().unwrap(),
         [PART_PREVIEW.to_string(), SHOW.to_string()]
+    );
+}
+
+/// Review of #4453's second commit, finding 16: the terminal's whole-set send
+/// reads the set by the `createdAt` it names, so another set under the id is
+/// refused before the person is asked, as the part send's preview refuses it.
+#[test]
+fn a_whole_send_naming_another_set_is_refused_before_asking() {
+    /// A runner whose set 7 was made at 2: a read naming another `createdAt`
+    /// is refused as Mail refuses it.
+    #[derive(Default)]
+    struct Replaced {
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+    #[async_trait]
+    impl Runner for Replaced {
+        async fn run(
+            &self,
+            name: &str,
+            input: Value,
+            _terminal: bool,
+            _approval: Option<String>,
+        ) -> CommandResult<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.to_string(), input.clone()));
+            if input.get("createdAt").is_some_and(|made| made != &json!(2)) {
+                // As Mail's read refuses another set: in a read's words.
+                return afd::failure(crate::replysets::preview_replaced(7, 2, true));
+            }
+            afd::success(three_replies())
+        }
+    }
+    let runner = Replaced::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut input = json!({ "replyset": 7, "revision": 5, "createdAt": 1 });
+    let mut err = Vec::new();
+    let prep = prepare_replyset_send(&mut input, &runner, &runtime, &mut err).unwrap();
+    let DraftSendPrep::Reject(error) = &prep else {
+        panic!("another set has the id, so nothing is asked");
+    };
+    assert_eq!(error.code, "PREVIEW_CHANGED");
+    // Said as a send's refusal, as its revision's is (#4453, review 3, A2).
+    assert!(
+        error.message.contains("Nothing was sent"),
+        "{}",
+        error.message
+    );
+    assert_eq!(error.details.as_ref().unwrap()["createdAt"], json!(2));
+    assert_eq!(
+        *runner.calls.lock().unwrap(),
+        [(
+            SHOW.to_string(),
+            json!({ "replyset": 7, "revision": 5, "createdAt": 1 })
+        )]
+    );
+}
+
+/// #4453, review 3, A2: a part send whose preview Mail refuses because
+/// another set has the id is refused in a send's words, saying nothing was
+/// sent, and suggests the part preview of the set now under the id.
+#[test]
+fn a_part_send_naming_another_set_is_refused_in_a_sends_words() {
+    let runner = Engine::answering(|| {
+        afd::failure(crate::replysets::for_part(
+            crate::replysets::preview_replaced(7, 2, true),
+        ))
+    });
+    let DraftSendPrep::Reject(error) = prepared(&runner) else {
+        panic!("another set has the id, so nothing is asked");
+    };
+    assert_eq!(error.code, "PREVIEW_CHANGED");
+    assert!(
+        error.message.contains("Nothing was sent"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        error.suggestion.as_deref(),
+        Some(crate::replysets::PART_PREVIEW_REPLACED)
+    );
+    assert_eq!(*runner.calls.lock().unwrap(), [PART_PREVIEW.to_string()]);
+}
+
+/// #4453, review 4, finding 37: the part preview reads set 7, and the set
+/// read after it, by the `createdAt` the send names, finds another set under
+/// the id: the send is refused in a send's words, saying nothing was sent,
+/// and suggests the part preview of the set now under the id.
+#[test]
+fn a_part_send_whose_set_read_finds_another_set_is_refused_in_a_sends_words() {
+    /// A runner whose part preview shows set 7 at revision 5, and whose set
+    /// 7, read naming `createdAt` 1, was made at 2.
+    #[derive(Default)]
+    struct ReplacedAfterPreview {
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+    #[async_trait]
+    impl Runner for ReplacedAfterPreview {
+        async fn run(
+            &self,
+            name: &str,
+            input: Value,
+            _terminal: bool,
+            _approval: Option<String>,
+        ) -> CommandResult<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.to_string(), input.clone()));
+            if name == PART_PREVIEW {
+                return afd::success(json!({
+                    "replyset": { "id": 7, "revision": 5, "replies": [{ "reply": 2 }] }
+                }));
+            }
+            if input.get("createdAt").is_some_and(|made| made != &json!(2)) {
+                return afd::failure(crate::replysets::preview_replaced(7, 2, true));
+            }
+            afd::success(three_replies())
+        }
+    }
+    let runner = ReplacedAfterPreview::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut input = json!({ "replyset": 7, "revision": 5, "createdAt": 1, "replies": [2] });
+    let mut err = Vec::new();
+    let prep = prepare_replyset_part_send(&mut input, &runner, &runtime, &mut err).unwrap();
+    let DraftSendPrep::Reject(error) = &prep else {
+        panic!("another set has the id, so nothing is asked");
+    };
+    assert_eq!(error.code, "PREVIEW_CHANGED");
+    assert!(
+        error.message.contains("Nothing was sent"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        error.suggestion.as_deref(),
+        Some(crate::replysets::PART_PREVIEW_REPLACED)
+    );
+    assert_eq!(error.details.as_ref().unwrap()["createdAt"], json!(2));
+    let calls = runner.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, PART_PREVIEW);
+    assert_eq!(
+        calls[1],
+        (
+            SHOW.to_string(),
+            json!({ "replyset": 7, "revision": 5, "createdAt": 1 })
+        )
     );
 }

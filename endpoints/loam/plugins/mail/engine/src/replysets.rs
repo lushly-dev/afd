@@ -128,11 +128,45 @@ pub(super) fn replyset_not_found(id: i64) -> CommandError {
 /// refuse for one with no text.
 pub(super) const PART_PREVIEW_AGAIN: &str = "Read it again with mail-replyset-part-preview, naming the same replies, and ask the person again.";
 
-/// `error` as a part command gives it: a `PREVIEW_CHANGED` suggests
-/// [`PART_PREVIEW_AGAIN`]; every other error is unchanged.
+/// What a part command suggests when another set has the set's id
+/// (`details.createdAt`, [`preview_replaced`]; #4453): the part preview, as
+/// for a moved revision, of the set now under the id.
+pub(super) const PART_PREVIEW_REPLACED: &str = "Read it with mail-replyset-show: a different set has this id now, as after Mail's database was replaced. Preview it with mail-replyset-part-preview, naming the replies with its revision and createdAt, and ask the person only if it is still the set to send.";
+
+/// `error`, a read's refusal that a terminal send met before asking the
+/// person, in a send's words: another set under the id (`details.createdAt`)
+/// is [`preview_replaced`] for a send, saying nothing was sent, as every send
+/// refusal does (#4453); every other error is as the read gave it.
+pub(super) fn for_send(error: CommandError, id: i64) -> CommandError {
+    let made = error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("createdAt"))
+        .and_then(Value::as_i64);
+    match made {
+        Some(created_at) if error.code == "PREVIEW_CHANGED" => {
+            preview_replaced(id, created_at, false)
+        }
+        _ => error,
+    }
+}
+
+/// `error` as a part command gives it: a `PREVIEW_CHANGED` for a moved
+/// revision suggests [`PART_PREVIEW_AGAIN`], and one for another set under
+/// the id (`details.createdAt`) [`PART_PREVIEW_REPLACED`]; every other error
+/// keeps its own.
 pub(super) fn for_part(mut error: CommandError) -> CommandError {
+    let replaced = error
+        .details
+        .as_ref()
+        .is_some_and(|details| details.contains_key("createdAt"));
     if error.code == "PREVIEW_CHANGED" {
-        error.suggestion = Some(PART_PREVIEW_AGAIN.to_string());
+        let suggestion = if replaced {
+            PART_PREVIEW_REPLACED
+        } else {
+            PART_PREVIEW_AGAIN
+        };
+        error.suggestion = Some(suggestion.to_string());
     }
     error
 }
@@ -148,6 +182,67 @@ pub(super) fn preview_changed(revision: i64) -> CommandError {
         "Read it again with mail-replyset-preview or mail-replyset-show and ask the person again.",
     )
     .with_retryable(false)
+}
+
+/// `PREVIEW_CHANGED` for a send, or a read checked like one (`read`: a
+/// preview or `mail-replyset-show`), that names a `createdAt` other than that
+/// of the set now under `id`: another set took the id, as after Mail's
+/// database file was replaced from outside, even at the revision previewed
+/// (#4453). A send's says nothing was sent; a read's, which sends nothing,
+/// only which set has the id. `details.createdAt` is the set's now.
+pub(super) fn preview_replaced(id: i64, created_at: i64, read: bool) -> CommandError {
+    let (message, suggestion) = if read {
+        (
+            format!(
+                "reply set {id} is not the set named by createdAt: the set now under this id was made at {created_at}"
+            ),
+            "Read it with mail-replyset-show without createdAt: a different set has this id now, as after Mail's database was replaced. Preview it with its revision and createdAt, and ask the person only if it is still the set to send.",
+        )
+    } else {
+        (
+            format!(
+                "reply set {id} is not the set that was previewed: the set now under this id was made at {created_at}. Nothing was sent."
+            ),
+            "Read it again with mail-replyset-show: a different set has this id now, as after Mail's database was replaced. Preview it again, with its revision and createdAt, and ask the person again only if it is still the set to send.",
+        )
+    };
+    CommandError::new("PREVIEW_CHANGED", message)
+        .with_suggestion(suggestion)
+        .with_details(std::collections::HashMap::from([(
+            "createdAt".to_string(),
+            json!(created_at),
+        )]))
+        .with_retryable(false)
+}
+
+/// Why a send, its preview or a checked read (`read`) is refused for the
+/// `revision` and `createdAt` it names, or `None` when the set is the one
+/// named at that revision. Another set under the id is said as that before
+/// any revision.
+pub(super) fn fence_refusal(
+    id: i64,
+    set: &crate::store::ReplySetRow,
+    revision: Option<i64>,
+    created_at: Option<i64>,
+    read: bool,
+) -> Option<CommandError> {
+    if created_at.is_some_and(|made| made != set.created_at) {
+        return Some(preview_replaced(id, set.created_at, read));
+    }
+    revision
+        .filter(|expected| *expected != set.revision)
+        .map(|_| preview_changed(set.revision))
+}
+
+/// The optional `createdAt` of a send, its preview or `mail-replyset-show`
+/// (#4453): refused with `PREVIEW_CHANGED` when another set has the id.
+pub(super) fn created_at_parameter() -> afd::CommandParameter {
+    parameter(
+        "createdAt",
+        JsonSchemaType::Integer,
+        "Optional: when the set previewed was made (ms), as mail-replyset-show gave it; refused with PREVIEW_CHANGED if the set under this id was made at another time",
+        false,
+    )
 }
 
 pub(super) fn preview_too_large() -> CommandError {
@@ -278,6 +373,20 @@ pub(super) fn refusal(id: i64, why: ReplySetRefusal) -> CommandError {
             "Read it again with mail-replyset-show, and make the change from its revision.",
         )
         .with_retryable(false),
+        ReplySetRefusal::Replaced { created_at } => CommandError::new(
+            "REPLYSET_CHANGED",
+            format!(
+                "reply set {id} is not the set that was read: the set now under this id was made at {created_at}"
+            ),
+        )
+        .with_suggestion(
+            "Read it again with mail-replyset-show: a different set has this id now, as after Mail's database was replaced. Make the change from what it shows, with its revision and createdAt, only if it still applies.",
+        )
+        .with_details(std::collections::HashMap::from([(
+            "createdAt".to_string(),
+            json!(created_at),
+        )]))
+        .with_retryable(false),
         ReplySetRefusal::Sending => CommandError::new(
             "WORK_RUNNING",
             format!("reply set {id} is being sent right now"),
@@ -341,6 +450,7 @@ pub(super) fn send_refusal(id: i64, why: ReplySetSendRefusal) -> CommandError {
             outbound,
         ),
         ReplySetSendRefusal::Changed { revision } => preview_changed(revision),
+        ReplySetSendRefusal::Replaced { created_at } => preview_replaced(id, created_at, false),
         ReplySetSendRefusal::Incomplete { missing } => replyset_incomplete(id, missing),
         ReplySetSendRefusal::AccountNotFound => CommandError::new(
             "ACCOUNT_NOT_FOUND",
@@ -871,7 +981,7 @@ impl CommandHandler for Update {
     async fn execute(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
         let now = context.clock().now();
         let editor = proposer_of(&context);
-        let parsed = (|| -> Result<(i64, i64, ReplySetChange), Box<CommandError>> {
+        let parsed = (|| -> Result<(i64, i64, Option<i64>, ReplySetChange), Box<CommandError>> {
             let id = required(&input, "replyset")?;
             let revision = integer(&input, "revision")?.ok_or_else(|| {
                 invalid(
@@ -879,6 +989,7 @@ impl CommandHandler for Update {
                     "Pass the revision mail-replyset-show gave, so a change made since is not overwritten.",
                 )
             })?;
+            let created_at = integer(&input, "createdAt")?;
             let shared_text = match input.get("sharedText") {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(validate_text(v, "sharedText", true, MOST_TEXT_CHARS)?),
@@ -968,19 +1079,27 @@ impl CommandHandler for Update {
                     "Name one or more of: sharedText, answers, or reply with text.",
                 ));
             }
-            Ok((id, revision, change))
+            Ok((id, revision, created_at, change))
         })();
-        let (id, revision, change) = match parsed {
+        let (id, revision, created_at, change) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => return failure(*error),
         };
 
         let updated = self.engine.with_store(|store| {
             let accounts = store.accounts()?;
-            let changed = store.update_replyset(id, revision, &change, &editor, now, |detail| {
-                let account_row = accounts.iter().find(|a| a.id == detail.set.account);
-                preview_fits_with_send_headroom(detail, account_row)
-            })?;
+            let changed = store.update_replyset(
+                id,
+                revision,
+                created_at,
+                &change,
+                &editor,
+                now,
+                |detail| {
+                    let account_row = accounts.iter().find(|a| a.id == detail.set.account);
+                    preview_fits_with_send_headroom(detail, account_row)
+                },
+            )?;
             match changed {
                 Ok(detail) => {
                     let account_row = accounts.iter().find(|a| a.id == detail.set.account);
@@ -999,7 +1118,8 @@ impl CommandHandler for Update {
 }
 
 /// `mail-replyset-update`: records answers, updates shared text, or edits a
-/// reply's text from the revision read (`REPLYSET_CHANGED` on mismatch).
+/// reply's text from the revision read, and, given `createdAt`, from the set
+/// made then (`REPLYSET_CHANGED` on either mismatch).
 #[must_use]
 pub fn update(engine: Arc<Engine>) -> CommandDefinition {
     CommandDefinition::new(
@@ -1012,6 +1132,12 @@ pub fn update(engine: Arc<Engine>) -> CommandDefinition {
                 JsonSchemaType::Integer,
                 "The revision the change is made from, as mail-replyset-show gave it",
                 true,
+            ),
+            parameter(
+                "createdAt",
+                JsonSchemaType::Integer,
+                "When the set read was made (ms), as mail-replyset-show gave it; refused with REPLYSET_CHANGED if the set under this id was made at another time",
+                false,
             ),
             parameter(
                 "sharedText",
@@ -1059,6 +1185,10 @@ impl CommandHandler for Show {
             Ok(rev) => rev,
             Err(error) => return failure(*error),
         };
+        let expected_created_at = match integer(&input, "createdAt") {
+            Ok(made) => made,
+            Err(error) => return failure(*error),
+        };
         let loaded = self.engine.with_store(|store| {
             let Some(detail) = store.replyset(id)? else {
                 return Ok(None);
@@ -1072,10 +1202,15 @@ impl CommandHandler for Show {
             Ok(None) => return failure(replyset_not_found(id)),
             Err(error) => return failure(store_failure(&error)),
         };
-        if let Some(expected) = expected_revision
-            && expected != detail.set.revision
-        {
-            return failure(preview_changed(detail.set.revision));
+        let fenced = fence_refusal(
+            id,
+            &detail.set,
+            expected_revision,
+            expected_created_at,
+            true,
+        );
+        if let Some(error) = fenced {
+            return failure(error);
         }
         let result = replyset_json(&detail, account.as_ref());
         let limit = budget(&context, SHOW_BUDGET);
@@ -1108,6 +1243,7 @@ pub fn show(engine: Arc<Engine>) -> CommandDefinition {
                 "Optional revision to verify against the current reply set",
                 false,
             ),
+            created_at_parameter(),
         ],
         Show { engine },
     )

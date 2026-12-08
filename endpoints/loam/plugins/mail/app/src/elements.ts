@@ -212,6 +212,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare replysetUnsent: UnsentRow[];
 	declare replysetUnsentNote: string;
 	declare replysetEarlier: boolean;
+	declare replysetCanUseEarlier: boolean;
 	declare replysetEmpty: boolean;
 	declare replysetChosenLine: string;
 	declare replysetMost: number;

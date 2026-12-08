@@ -30,7 +30,7 @@ const README = join(MAIL_ROOT, 'README.md');
 /** One command's table of an instance entry: its exposure's flags and its preview, if it has one. */
 interface EntryCommand {
 	expose: Record<string, boolean>;
-	preview?: { command: string; input: string[] };
+	preview?: { command: string; input: string[]; optional?: string[] };
 }
 
 /**
@@ -61,18 +61,22 @@ function entryOf(text: string, prefix: string): Map<string, EntryCommand> {
 				if (key) current.expose[key] = value === 'true';
 			}
 		const preview =
-			/^\s*preview\s*=\s*\{\s*command\s*=\s*"([a-z0-9-]+)"\s*,\s*input\s*=\s*\[([^\]]*)\]\s*\}\s*$/.exec(
+			/^\s*preview\s*=\s*\{\s*command\s*=\s*"([a-z0-9-]+)"\s*,\s*input\s*=\s*\[([^\]]*)\]\s*(?:,\s*optional\s*=\s*\[([^\]]*)\]\s*)?\}\s*$/.exec(
 				line
 			);
+		const keys = (list: string) =>
+			list
+				.split(',')
+				.map((key) => key.trim().replace(/^"|"$/g, ''))
+				.filter(Boolean);
 		if (preview?.[1])
 			current.preview = {
 				command: preview[1],
-				input: (preview[2] ?? '')
-					.split(',')
-					.map((key) => key.trim().replace(/^"|"$/g, ''))
-					.filter(Boolean),
+				input: keys(preview[2] ?? ''),
+				// The keys a held call may leave out (Loam's N6), as the reply sets' sends mark `createdAt` (#4453).
+				...(preview[3] === undefined ? {} : { optional: keys(preview[3]) }),
 			};
-		// Any other preview, one marking keys `optional` (Loam's N6) among them, is none mail's entry writes.
+		// Any other preview is none mail's entry writes.
 		else if (/^\s*preview\s*=/.test(line))
 			expect.fail(`a preview this test cannot read: ${line.trim()}`);
 	}
@@ -270,17 +274,24 @@ describe('mail loam-plugin.toml', () => {
 			input: ['draft', 'revision'],
 		});
 		// A reply set's send is the whole set's, held with the preview it had before F7j, and the copilot may still ask.
+		// Its `createdAt` is optional (Loam's N6): a call without it, as the copilot's, is asked as before (#4453).
 		expect(plugin.get('mail-replyset-send')).toEqual({
 			expose: { agent: true, apps: true },
-			preview: { command: 'mail-replyset-preview', input: ['replyset', 'revision'] },
+			preview: {
+				command: 'mail-replyset-preview',
+				input: ['replyset', 'revision', 'createdAt'],
+				optional: ['createdAt'],
+			},
 		});
 		// Part of a set is the app's alone, with its own preview: which replies go now is the person's choice, so the
-		// copilot is not given either command (E2, M49, A11), and its preview reads by the send's own keys.
+		// copilot is not given either command (E2, M49, A11), and its preview reads by the send's own keys, the
+		// `createdAt` V9 names among them, so Loam shows only the set the send would send (#4453).
 		expect(plugin.get('mail-replyset-part-send')).toEqual({
 			expose: { apps: true },
 			preview: {
 				command: 'mail-replyset-part-preview',
-				input: ['replyset', 'revision', 'replies'],
+				input: ['replyset', 'revision', 'replies', 'createdAt'],
+				optional: ['createdAt'],
 			},
 		});
 		expect(plugin.get('mail-replyset-part-preview')).toEqual({ expose: { apps: true } });

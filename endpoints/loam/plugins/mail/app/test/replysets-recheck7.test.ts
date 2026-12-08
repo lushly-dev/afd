@@ -18,7 +18,7 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -125,8 +125,8 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 		expect(view.canSend).toBe(true);
 		await view.send();
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, replies: [1, 2] },
-			{ replyset: 1, revision: 4, replies: [3] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [1, 2] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [3] },
 		]);
 		// The decline is said as its own result, and the first question still waits at revision 4 (re-check 29).
 		expect(undated(view.notice?.text)).toMatch(
@@ -297,7 +297,7 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 		view.typeShared('Thursday works.');
 		expect(await view.saveSet()).toBe(true);
 		expect(named('mail-replyset-update').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, sharedText: 'Thursday works.' },
+			{ replyset: 1, revision: 4, createdAt: MADE, sharedText: 'Thursday works.' },
 		]);
 		// The revision moved, so Loam's question can send nothing now (F7k re-check 9).
 		expect(undated(view.outcome)).toBe('Saved');
@@ -325,7 +325,7 @@ describe('V9: the held send, checked whatever is typed, and shown from the newes
 		view.typeReply(3, 'Thursday works.');
 		expect(await view.saveReply(3)).toBe(true);
 		expect(named('mail-replyset-update').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, reply: 3, text: 'Thursday works.' },
+			{ replyset: 1, revision: 4, createdAt: MADE, reply: 3, text: 'Thursday works.' },
 		]);
 		expect(undated(view.outcome)).toBe('Reply 3 saved');
 		expect(view.waiting).toBe(false);
@@ -419,7 +419,7 @@ describe('V9: the held send, checked whatever is typed, and shown from the newes
 		expect(view.canCancel).toBe(true);
 		await view.cancelSend();
 		expect(named('mail-replyset-update').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, sharedText: '' },
+			{ replyset: 1, revision: 4, createdAt: MADE, sharedText: '' },
 		]);
 		expect(named('overlay-dismiss')).toHaveLength(0);
 		expect(undated(view.outcome)).toBe(

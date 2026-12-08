@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use afd::CommandMiddleware;
 use loam_mail::engine::Engine;
-use loam_mail::store::{Proposer, ReplyEdit, ReplySetChange, ReplySetState};
+use loam_mail::store::{Proposer, ReplyEdit, ReplySetChange, ReplySetSendRefusal, ReplySetState};
 use serde_json::json;
 use support::parts::{
     PART_PREVIEW, PART_SEND, approved, held, input, names_no_unsent, reply_state, revision,
-    sent_to, with_token, world, written,
+    sent_to, show, with_token, world, written,
 };
 use support::settle::{SETTLE, names_its_attempt};
 use support::smtp::SmtpFault;
@@ -41,7 +41,7 @@ fn edit(engine: &Engine, id: i64, reply: i64) {
                 kind: "human".to_string(),
                 id: None,
             };
-            store.update_replyset(id, at, &change, &person, 1, |_| true)
+            store.update_replyset(id, at, None, &change, &person, 1, |_| true)
         })
         .unwrap()
         .unwrap();
@@ -122,7 +122,7 @@ fn a_send_while_another_holds_the_set_is_refused() {
     let begun = fixture
         .engine
         .with_store(|store| {
-            store.begin_replyset_part_send(set.id, set.revision, Some(&[set.ada, set.cy]))
+            store.begin_replyset_part_send(set.id, set.revision, None, Some(&[set.ada, set.cy]))
         })
         .unwrap();
     assert!(begun.is_ok(), "{begun:?}");
@@ -323,7 +323,7 @@ fn an_overlapping_send_begun_after_every_check_is_refused_by_the_transaction() {
             if sending {
                 let begun = engine
                     .with_store(|store| {
-                        store.begin_replyset_part_send(id, revision, Some(&[ada, bea]))
+                        store.begin_replyset_part_send(id, revision, None, Some(&[ada, bea]))
                     })
                     .unwrap();
                 assert!(begun.is_ok(), "{begun:?}");
@@ -335,4 +335,36 @@ fn an_overlapping_send_begun_after_every_check_is_refused_by_the_transaction() {
     let refused = with_token(&fixture, second, &token);
     assert_eq!(refused["error"]["code"], "WORK_RUNNING", "{refused}");
     assert!(sent_to(&fixture).is_empty());
+}
+
+#[test]
+fn the_send_transaction_refuses_another_set_under_the_id() {
+    let fixture = Fixture::new(world);
+    let set = written(&fixture, "Thursday works.");
+    let made = show(&fixture, set.id)["createdAt"].as_i64().unwrap();
+    // Another set takes the id at the same revision, as a database file
+    // replaced from outside can put there (#4453).
+    let database = fixture.directory.path().join("data").join("mail.sqlite3");
+    rusqlite::Connection::open(database)
+        .unwrap()
+        .execute(
+            "UPDATE replyset SET created_at = created_at + 60000 WHERE id = ?1",
+            [set.id],
+        )
+        .unwrap();
+    // The check before the hold is passed by: the transaction that marks the
+    // set sending is the guard.
+    let begun = fixture
+        .engine
+        .with_store(|store| {
+            store.begin_replyset_part_send(set.id, set.revision, Some(made), Some(&[set.ada]))
+        })
+        .unwrap();
+    assert_eq!(
+        begun.err(),
+        Some(ReplySetSendRefusal::Replaced {
+            created_at: made + 60000
+        })
+    );
+    assert_eq!(show(&fixture, set.id)["state"], "open");
 }

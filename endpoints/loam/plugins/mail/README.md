@@ -178,7 +178,7 @@ for the full contract.
 
    [apps.mail.commands."mail-replyset-send"]
    expose = { agent = true, apps = true }
-   preview = { command = "mail-replyset-preview", input = ["replyset", "revision"] }
+   preview = { command = "mail-replyset-preview", input = ["replyset", "revision", "createdAt"], optional = ["createdAt"] }
 
    # A decision on senders is the person's: the mail app's alone, so the copilot is not given it.
    [apps.mail.commands."mail-sender-screen-batch"]
@@ -188,7 +188,7 @@ for the full contract.
    # Which replies of a set go now is the person's too: the mail app's alone, with its own preview.
    [apps.mail.commands."mail-replyset-part-send"]
    expose = { apps = true }
-   preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies"] }
+   preview = { command = "mail-replyset-part-preview", input = ["replyset", "revision", "replies", "createdAt"], optional = ["createdAt"] }
 
    [apps.mail.commands."mail-replyset-submit"]
    expose = { agent = true }

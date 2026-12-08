@@ -63,9 +63,9 @@ steps:
       error:
         code: REPLYSET_CHANGED
         suggestion: { contains: mail-replyset-show }
-  - description: Bea's reply is written from the current revision
+  - description: Bea's reply is written from the current revision, naming the set it was read from, as V9 does
     command: mail-replyset-update
-    input: { replyset: 1, revision: "${{ steps[3].data.replyset.revision }}", reply: 2, text: The invoice is attached. }
+    input: { replyset: 1, revision: "${{ steps[3].data.replyset.revision }}", createdAt: "${{ steps[1].data.replyset.createdAt }}", reply: 2, text: The invoice is attached. }
     expect:
       success: true
       data:
@@ -146,3 +146,43 @@ steps:
       success: true
       data:
         replyset: { totalReplies: 2, readyReplies: 0, state: open }
+  - description: A change naming another set's createdAt, as after Mail's database was replaced, is refused and says the set now under the id
+    command: mail-replyset-update
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", createdAt: 1, reply: 2, text: Another set's words. }
+    expect:
+      success: false
+      error:
+        code: REPLYSET_CHANGED
+        suggestion: { contains: mail-replyset-show }
+        details: { createdAt: "${{ steps[1].data.replyset.createdAt }}" }
+  - description: So is a preview of a send naming it, with the set now under the id
+    command: mail-replyset-part-preview
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", createdAt: 1, replies: [1, 2] }
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        suggestion: { contains: mail-replyset-show }
+        details: { createdAt: "${{ steps[1].data.replyset.createdAt }}" }
+  - description: And the send itself, before it is held
+    command: mail-replyset-part-send
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", createdAt: 1, replies: [1, 2] }
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        details: { createdAt: "${{ steps[1].data.replyset.createdAt }}" }
+  - description: The preview naming the set's own createdAt shows it, as V9 reads it
+    command: mail-replyset-part-preview
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", createdAt: "${{ steps[1].data.replyset.createdAt }}", replies: [1, 2] }
+    expect:
+      success: true
+      data:
+        replyset: { id: 1, revision: "${{ steps[5].data.replyset.revision }}" }
+  - description: And the send naming it is held for the person
+    command: mail-replyset-part-send
+    input: { replyset: 1, revision: "${{ steps[5].data.replyset.revision }}", createdAt: "${{ steps[1].data.replyset.createdAt }}", replies: [1, 2] }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -78,9 +78,9 @@ describe('V9: each draft keeps its own revision (F7k re-check 10)', () => {
 		expect(await view.saveReply(1)).toBe(true);
 		expect(await view.saveReply(2)).toBe(false);
 		expect(named('mail-replyset-update').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, reply: 1, text: 'Mine one.' },
-			{ replyset: 1, revision: 5, reply: 1, text: 'Mine one.' },
-			{ replyset: 1, revision: 4, reply: 2, text: 'Mine two.' },
+			{ replyset: 1, revision: 4, createdAt: MADE, reply: 1, text: 'Mine one.' },
+			{ replyset: 1, revision: 5, createdAt: MADE, reply: 1, text: 'Mine one.' },
+			{ replyset: 1, revision: 4, createdAt: MADE, reply: 2, text: 'Mine two.' },
 		]);
 		expect(view.notice?.code).toBe('REPLYSET_CHANGED');
 	});
@@ -125,8 +125,8 @@ describe('V9: every question Loam still asks is kept (F7k re-check 10)', () => {
 		await view.review();
 		await view.send();
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, replies: [1, 2] },
-			{ replyset: 1, revision: 4, replies: [3] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [1, 2] },
+			{ replyset: 1, revision: 4, createdAt: MADE, replies: [3] },
 		]);
 		// The decline is said as Mail's refusal of this send alone (F7k re-check 29, the contract, 4); the first question
 		// can still send replies 1 and 2 at revision 4, so it still waits.
@@ -142,7 +142,7 @@ describe('V9: every question Loam still asks is kept (F7k re-check 10)', () => {
 		// Cancel raises the revision, so neither question can send anything now.
 		await view.cancelSend();
 		expect(named('mail-replyset-update').map((call) => call.input)).toEqual([
-			{ replyset: 1, revision: 4, sharedText: '' },
+			{ replyset: 1, revision: 4, createdAt: MADE, sharedText: '' },
 		]);
 		expect(view.waiting).toBe(false);
 		expect(view.saveNote).toBe('');

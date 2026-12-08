@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
-import { replysetData, written } from './replyset-fixtures.js';
+import { MADE, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -53,6 +53,7 @@ describe('V9: only a lost Save is decided by its text (F7k re-check 14)', () => 
 		expect(named('mail-replyset-update')[0]?.input).toEqual({
 			replyset: 1,
 			revision: 4,
+			createdAt: MADE,
 			reply: 1,
 			text: 'Mine.',
 		});

@@ -19,7 +19,8 @@
  * 2. The newest accepted read wins, by revision, then by when it began, the set's own read and the list's alike, each
  *    fact dated by the read it came from. Revisions are compared only within one copy of a set: across copies (another
  *    `createdAt` under the same id, as after a restore of Mail's database) the read begun later wins, whatever its
- *    revision, and replaces what was kept of the other (findings 264 and 269).
+ *    revision, and replaces what was kept of the other (findings 264 and 269). A refusal naming another copy
+ *    (`details.createdAt`) counts as a read of that copy begun when its command began (#4453, finding 29).
  * 3. Refreshing is best effort. V9 reads what is on screen, the set or the list, again on each of its own commands,
  *    Mail's send events, Loam's answer events, a gap in the events' stream, focus, and a change in Mail's status; and
  *    after its own Send or Cancel, again at `FOLLOW_UP_MS`. Nothing else polls: no read has a budget of its own. Check
@@ -28,8 +29,9 @@
  *    (F7k re-check 47, finding 303).
  * 4. A command's own result is a dated notice, "Mail reported at 10:42: …", never a reply's state or a count.
  * 5. A waiting question is said only as `WAITING_TEXT`. V9 does not look its state up: it keeps each question it raised
- *    until Loam's answer event names it, a read shows its set past the revision it was asked at, or the expiry Loam gave
- *    it passes, since Loam expires a question without an answer event.
+ *    until Loam's answer event names it, a read shows its set past the revision it was asked at or another copy of it
+ *    (the held send names its `createdAt`, #4453), or the expiry Loam gave it passes, since Loam expires a question
+ *    without an answer event.
  * 6. Cancel this send is offered only while V9 holds such a question, the newest read shows the set at its revision,
  *    and no reply in that read is `sending` or `unknown`. It submits the saved shared text, raising the revision with
  *    no edit; the engine stays the guard. A Cancel Loam got no usable answer to is said in the info tone: "Loam didn't
@@ -45,6 +47,8 @@
  * slower older answer is kept apart (F7k re-check 6, findings 61, 70, 89 and 106); failures are ordered apart.
  */
 
+import type { CommandResult } from '@lushly-dev/loam-sdk';
+import { madeAnew } from './replyset-answers.js';
 import type { ListedReplySet, ReplySetData } from './replyset-data.js';
 
 /** A read as it began: its place in the order of reads, and the time it began. */
@@ -68,6 +72,11 @@ export interface RowRead extends Begun {
 export interface Question {
 	replyset: number;
 	revision: number;
+	/**
+	 * The copy of the set it was asked on, which the held send names: Mail refuses it on any other copy, so a read of
+	 * another copy lets it go, as a read past its revision does (#4453).
+	 */
+	createdAt?: number;
 	replies: number[];
 	/** The inbox's notification, which Loam's answer event names; null for one the shell holds. */
 	notification: string | null;
@@ -76,6 +85,21 @@ export interface Question {
 	 * past it `expired` without writing an answer event, so V9 lets it go then (F7k re-check 41, finding 270).
 	 */
 	expiresAt?: number | null;
+}
+
+/**
+ * The question Loam raised for the held send `asked` (`CONFIRMATION_PENDING`), from its `result`: the inbox's
+ * notification it names, and Loam's expiry, kept so the question goes once it passes (finding 270); null with none.
+ */
+export function questionIn(
+	result: CommandResult<unknown>,
+	asked: Omit<Question, 'notification' | 'expiresAt'>
+): Question | null {
+	if (result.error?.code !== 'CONFIRMATION_PENDING') return null;
+	const details = (result.error.details ?? {}) as { notification?: unknown; expiresAt?: unknown };
+	const notification = typeof details.notification === 'string' ? details.notification : null;
+	const expiresAt = typeof details.expiresAt === 'number' ? details.expiresAt : null;
+	return { ...asked, notification, expiresAt };
 }
 
 /** Whether `read` is of the set `kept` is of, made at the same time: a set made anew under its id is not (264). */
@@ -99,6 +123,12 @@ export class ReplySetSending {
 	readonly #failedAt = new Map<number, number>();
 	/** The questions V9 raised and still holds, by set (the contract, 5). */
 	readonly #questions = new Map<number, Question[]>();
+	/**
+	 * Each set's copy now kept (its `createdAt`) and the latest start of any read of that copy, accepted or not: across
+	 * copies the read begun later wins, so this order is kept apart from the revision order within a copy, which a
+	 * higher revision begun earlier would otherwise replace (#4453, finding 282).
+	 */
+	readonly #copies = new Map<number, { createdAt?: number; at: number }>();
 	/** The notifications Loam's answer events named: a send's late answer naming one raises no question (finding 162). */
 	readonly #answered = new Set<string>();
 
@@ -136,15 +166,33 @@ export class ReplySetSending {
 		return this.#latest.get(replyset);
 	}
 
+	/**
+	 * The data of the newest accepted read of `replyset`, which the unsaved-writing guard compares drafts with (#4338,
+	 * finding 46): none while the list shows a newer revision than that read, so nothing typed counts as confirmed (77).
+	 */
+	held(replyset: number): ReplySetData | null {
+		return this.listAhead(replyset) ? null : (this.#latest.get(replyset)?.data ?? null);
+	}
+
 	/** When the read `replyset`'s facts are said from began: the list's when newer, else the set's own (the contract, 1). */
 	shownAt(replyset: number): number | null {
 		const read = this.listNewer(replyset) ? this.#listed.get(replyset) : this.#latest.get(replyset);
 		return read?.time ?? null;
 	}
 
-	/** V9 raised `question` (the contract, 5), unless an answer event V9 saw already named it (6). */
+	/**
+	 * V9 raised `question` (the contract, 5), unless an answer event V9 saw already named it (6), Mail's newest read or
+	 * refusal shows another copy of its set than the one it was asked on, whose held send Mail refuses (#4453, 26), or
+	 * the newest read of that copy, the set's or the list's, shows it past the revision it was asked at (finding 63).
+	 */
 	ask(question: Question): void {
 		if (question.notification !== null && this.#answered.has(question.notification)) return;
+		const copy = this.#copies.get(question.replyset);
+		if (copy && !sameSet(copy, question)) return;
+		const reads = [this.#latest.get(question.replyset), this.#listed.get(question.replyset)];
+		const passed = (read: { data: { revision: number; createdAt?: number } } | undefined) =>
+			!!read && sameSet(read.data, question) && read.data.revision > question.revision;
+		if (reads.some(passed)) return;
 		this.#questions.set(question.replyset, [...this.questions(question.replyset), question]);
 	}
 
@@ -154,6 +202,23 @@ export class ReplySetSending {
 		return (this.#questions.get(replyset) ?? []).filter(
 			(question) => typeof question.expiresAt !== 'number' || question.expiresAt > now
 		);
+	}
+
+	/**
+	 * Whether Cancel this send may be offered for `replyset` (the contract, 6): a question V9 holds for it at the revision
+	 * of its newest read, its own and newer than the list's, which shows it open or partial with no reply `sending` or
+	 * `unknown`.
+	 */
+	cancellable(replyset: number): boolean {
+		const read = this.#latest.get(replyset)?.data;
+		if (!read || this.listNewer(replyset)) return false;
+		const asked = this.questions(replyset).some(
+			(question) => question.revision === read.revision && sameSet(question, read) // Its copy (26).
+		);
+		const busy = read.replies.some(
+			(reply) => reply.state === 'sending' || reply.state === 'unknown'
+		);
+		return asked && !busy && (read.state === 'open' || read.state === 'partial');
 	}
 
 	/** Loam answered the questions `notifications` name: each V9 raised is let go. True when any was. */
@@ -179,9 +244,54 @@ export class ReplySetSending {
 		);
 	}
 
+	/**
+	 * A preview's or send's `result`, a command on the copy of `replyset` at `createdAt` begun at `at`: refused as of
+	 * another copy, a question asked on any other sends nothing (`copyNow`; #4453, finding 21). The copy its refusal is
+	 * of: the one it names, else `createdAt`.
+	 */
+	copyIn(
+		replyset: number,
+		result: CommandResult<unknown>,
+		createdAt: number | undefined,
+		at: number
+	): number | undefined {
+		const made = madeAnew(result, 'PREVIEW_CHANGED', createdAt);
+		if (made !== null) this.copyNow(replyset, made, at);
+		return made ?? createdAt;
+	}
+
+	/**
+	 * Mail holds another copy of `replyset` than the one made at `createdAt`, as a read of another copy, or a change
+	 * refused as made on another (`details.createdAt`), shows: the questions asked on another copy than the one now held
+	 * send nothing, since each held send names the `createdAt` it previewed and Mail refuses it on another (#4453). A
+	 * refusal, given `at`, the place of the command's start in the order of reads, is that copy's read begun then: a read
+	 * of another copy begun before it is older, and one of another copy begun since leaves it moot (2; finding 29).
+	 */
+	copyNow(replyset: number, createdAt: number | undefined, at?: number): void {
+		if (at !== undefined) {
+			if (this.#olderCopy(replyset, { createdAt }, at)) return;
+			this.#seen(replyset, { createdAt }, at);
+			// What was kept of another copy goes, as a read of this one lets it go (the contract, 2).
+			const latest = this.#latest.get(replyset);
+			if (latest && !sameSet(latest.data, { createdAt })) this.#latest.delete(replyset);
+			const listed = this.#listed.get(replyset);
+			if (listed && !sameSet(listed.data, { createdAt })) this.#listed.delete(replyset);
+		}
+		this.#questions.set(
+			replyset,
+			this.questions(replyset).filter((question) => sameSet(question, { createdAt }))
+		);
+	}
+
+	/** The copy of `replyset` the newest read of it, of the set or the list, showed (its `createdAt`; #4453, 282). */
+	copyOf(replyset: number): number | undefined {
+		return this.#copies.get(replyset)?.createdAt;
+	}
+
 	/** A read of the list showing `listed`, begun at `begun`: kept when newer than the list's kept row. True when kept. */
 	sawListed(listed: ListedReplySet, begun: Begun): boolean {
 		if (this.#olderCopy(listed.id, listed, begun.at)) return false;
+		this.#seen(listed.id, listed, begun.at);
 		const before = this.#listed.get(listed.id);
 		if (
 			before &&
@@ -194,6 +304,7 @@ export class ReplySetSending {
 		if (latest && !sameSet(latest.data, listed)) this.#latest.delete(listed.id);
 		this.#listed.set(listed.id, { data: listed, ...begun });
 		this.moved(listed.id, listed.revision - 1);
+		this.copyNow(listed.id, listed.createdAt);
 		return true;
 	}
 
@@ -203,12 +314,14 @@ export class ReplySetSending {
 	 */
 	saw(set: ReplySetData, begun: Begun): boolean {
 		if (this.#olderCopy(set.id, set, begun.at)) return false;
+		this.#seen(set.id, set, begun.at);
 		const latest = this.#latest.get(set.id);
 		if (latest && sameSet(latest.data, set) && !newer(latest, set.revision, begun.at)) return false;
 		const listed = this.#listed.get(set.id);
 		if (listed && !sameSet(listed.data, set)) this.#listed.delete(set.id);
 		this.#latest.set(set.id, { revision: set.revision, data: set, ...begun });
 		this.moved(set.id, set.revision - 1);
+		this.copyNow(set.id, set.createdAt);
 		return true;
 	}
 
@@ -218,14 +331,31 @@ export class ReplySetSending {
 	 * finding 269).
 	 */
 	#olderCopy(replyset: number, read: { createdAt?: number }, at: number): boolean {
-		for (const kept of [this.#latest.get(replyset), this.#listed.get(replyset)])
-			if (kept && !sameSet(kept.data, read) && kept.at > at) return true;
-		return false;
+		const copy = this.#copies.get(replyset);
+		return !!copy && !sameSet(copy, read) && copy.at > at;
 	}
 
-	/** A failed read of `replyset` begun at `at`: false when a read begun later, failed or not, was accepted (61). */
+	/** A read of `replyset` begun at `at`, not of an older copy: the copy kept, and the latest start of a read of it (282). */
+	#seen(replyset: number, read: { createdAt?: number }, at: number): void {
+		const copy = this.#copies.get(replyset);
+		if (copy && sameSet(copy, read))
+			this.#copies.set(replyset, {
+				createdAt: copy.createdAt ?? read.createdAt,
+				at: Math.max(copy.at, at),
+			});
+		else this.#copies.set(replyset, { createdAt: read.createdAt, at });
+	}
+
+	/**
+	 * A failed read of `replyset` begun at `at`: false when a read begun later, failed or not, was accepted (61), or a read
+	 * or refusal of the copy now kept began later, as a command refused naming another copy (#4453, finding 42).
+	 */
 	failed(replyset: number, at: number): boolean {
-		const later = Math.max(this.#latest.get(replyset)?.at ?? 0, this.#failedAt.get(replyset) ?? 0);
+		const later = Math.max(
+			this.#latest.get(replyset)?.at ?? 0,
+			this.#failedAt.get(replyset) ?? 0,
+			this.#copies.get(replyset)?.at ?? 0
+		);
 		if (at < later) return false;
 		this.#failedAt.set(replyset, at);
 		return true;
@@ -236,14 +366,23 @@ export class ReplySetSending {
 		return at > (this.#failedAt.get(replyset) ?? 0);
 	}
 
-	/** A listed set as the store's newest data has it: the list's read, or the set's when newer (finding 124). */
+	/**
+	 * A listed set as the store's newest data has it: the list's read, or the set's when newer (finding 124), whole: its
+	 * account, story and when it was made too, so a row never mixes one copy's counts with another's (#4453, 283).
+	 */
 	listedAs(listed: ListedReplySet): ListedReplySet {
 		const latest = this.#latest.get(listed.id);
 		if (!latest || this.listNewer(listed.id)) return this.#listed.get(listed.id)?.data ?? listed;
 		const set = latest.data;
 		const sentReplies = set.replies.filter((reply) => reply.state === 'sent').length;
 		const { revision, state, readyReplies, totalReplies } = set;
-		return { ...listed, revision, state, readyReplies, totalReplies, sentReplies };
+		const made = {
+			account: set.account?.id ?? listed.account,
+			story: set.story === undefined ? listed.story : set.story,
+			createdAt: set.createdAt ?? listed.createdAt,
+			updatedAt: set.updatedAt ?? listed.updatedAt,
+		};
+		return { ...listed, ...made, revision, state, readyReplies, totalReplies, sentReplies };
 	}
 
 	/** The set's facts as the store's newest data has them: its own read, with the list's state and counts when newer. */
