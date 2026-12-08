@@ -9,9 +9,85 @@
 import type { ReplySetData } from './replyset-data.js';
 import { type Field, type FieldDraft, UnknownSaves } from './replyset-unknown.js';
 import type { UnsentRow } from './replyset-words.js';
+import { bodyText } from './text.js';
+
+/**
+ * Whether `value` is an edit of `saved`: neither the saved value nor it as shown, so a value typed back to either is
+ * let go, and a read of the set takes another writer's change in its place (F7k review, finding 5).
+ */
+export const typed = (value: string, saved: string | null | undefined): boolean =>
+	value !== (saved ?? '') && value !== bodyText(saved ?? '');
+
+/** What `saved` holds of `field`. */
+function savedOf(field: Field, saved: ReplySetData): string | null | undefined {
+	if (field === 'shared') return saved.content.sharedText;
+	const number = Number(field.slice(field.indexOf(' ') + 1));
+	if (field.startsWith('answer '))
+		return saved.content.questions?.find((each) => each.id === number)?.answer;
+	return saved.replies.find((each) => each.reply === number)?.content.text;
+}
+
+/**
+ * Whether a reply's draft is kept apart: beside one being sent or of unknown outcome (#4338, 80), or on one the store
+ * shows sent before `keepSent` moves it, as when the read came while the list was open (finding 89).
+ */
+export type Beside = (reply: number) => boolean;
 
 /** A draft: the shared text and answers as one (`'set'`), or a reply by its number. */
 export type Draft = 'set' | number;
+
+/** How a Save was answered: saved, refused before anything was written, a conflict, or of unknown outcome. */
+export type Answered = 'saved' | 'refused' | 'conflict' | 'unknown';
+
+/** An unknown state: typed since, or carrying a Save's writing that may not be stored. */
+interface Unknown {
+	typed: boolean;
+	carried: boolean;
+}
+
+/**
+ * Whether what Mail holds of the set is known (#4338, review pass 6): unknown from a Save's start until its answer, or a
+ * read begun after it, says. A Save refused before anything was written leaves what was known before it.
+ */
+export class SetBaseline {
+	#unknown: Unknown | null = null;
+	/** The state before the Save running began, which a refusal leaves standing. */
+	#before: Unknown | null = null;
+
+	/** Whether what Mail holds is known. */
+	get known(): boolean {
+		return this.#unknown === null;
+	}
+
+	/** While unknown: whether anything was typed since, or a Save carried writing that may not be stored. */
+	get pending(): boolean {
+		return this.#unknown !== null && (this.#unknown.typed || this.#unknown.carried);
+	}
+
+	/** Mail's answer or a read says what it holds. */
+	know(): void {
+		this.#unknown = this.#before = null;
+	}
+
+	/** A Save begins: what Mail holds is unknown until it is answered. */
+	write(): void {
+		this.#before = this.#unknown;
+		this.#unknown = { typed: false, carried: true };
+	}
+
+	/** The Save running was answered without a set: a refusal leaves what was known before; anything else, unknown. */
+	answered(how: Exclude<Answered, 'saved'>): void {
+		const was = this.#unknown;
+		this.#unknown =
+			how === 'refused' ? this.#before : { typed: was?.typed ?? false, carried: true };
+		this.#before = null;
+	}
+
+	/** A keystroke: while unknown, what is typed counts as not saved. */
+	typed(): void {
+		if (this.#unknown) this.#unknown.typed = true;
+	}
+}
 
 /** What the person typed on one set, kept across a visit elsewhere and let go when another set opens. */
 export class ReplySetDrafts {
@@ -37,6 +113,14 @@ export class ReplySetDrafts {
 	readonly unknown = new UnknownSaves((replyset, field) =>
 		replyset === this.replyset ? this.#current(field) : null
 	);
+	/**
+	 * Whether what Mail holds of this set is known (#4338, review pass 6): unknown from a Save's start until its answer, or
+	 * a read begun after the answer, says. The guard reads it, and `differsOn` while it is unknown; otherwise the drafts
+	 * follow the draft rule.
+	 */
+	readonly baseline = new SetBaseline();
+	/** The order of reads (`ReplySetSending.begin`) at which the baseline became unknown: only a read begun after counts. */
+	#since = 0;
 	/** Counts edits a save cleared, so the element takes the rows again and shows the saved values (finding 11). */
 	cleared = 0;
 	/**
@@ -68,6 +152,106 @@ export class ReplySetDrafts {
 	/** Whether anything is typed, saved or not: kept across a visit elsewhere (findings 52, 66). */
 	get typing(): boolean {
 		return this.shared !== null || this.answers.size > 0 || this.edits.size > 0;
+	}
+
+	/**
+	 * The set whose writing `forget` would let go, or null (#4338): writing kept apart; while what Mail holds is unknown,
+	 * anything typed since or a Save's writing that may not be stored (review pass 6, finding 45); otherwise each draft
+	 * that differs from `saved`, Mail's newest read of the set, so a read is compared before an open goes (finding 46).
+	 * With the whole set `sent`, the shared text and answers typed are kept apart too (finding 59), and so is a draft on a
+	 * reply `beside` says is shown being sent or of unknown outcome (finding 80).
+	 */
+	writing(saved: ReplySetData | null, sent: boolean, beside: Beside): number | null {
+		if (this.#keptApart(sent, beside) || this.#pending || this.#differs(saved, sent))
+			return this.replyset;
+		return null;
+	}
+
+	/**
+	 * A Save whose writing may not be stored, counted only while a draft of this set is still here: once the last one is
+	 * discarded nothing is left to lose, and the open asked goes (review pass 14, finding 99).
+	 */
+	get #pending(): boolean {
+		return this.baseline.pending && (this.typing || this.keptSent.size > 0);
+	}
+
+	/** Whether the writing is only kept apart beside what Mail sent, of which nothing is said saved (findings 43, 59). */
+	apart(saved: ReplySetData | null, sent: boolean, beside: Beside): boolean {
+		return this.#keptApart(sent, beside) && !this.#pending && !this.#differs(saved, sent);
+	}
+
+	/**
+	 * Writing kept apart: on replies Mail sent, moved or not yet (89), beside replies shown being sent or of unknown
+	 * outcome (finding 80), and the shared text and answers once the whole set is `sent` (59).
+	 */
+	#keptApart(sent: boolean, beside: Beside): boolean {
+		return (
+			this.keptSent.size > 0 ||
+			[...this.edits.keys()].some(beside) ||
+			(sent && (this.shared !== null || this.answers.size > 0))
+		);
+	}
+
+	/**
+	 * Whether any draft differs from what `saved` holds, the shared text and answers kept apart once the set is `sent`;
+	 * any draft at all without a read of this copy of the set.
+	 */
+	#differs(saved: ReplySetData | null, sent: boolean): boolean {
+		if (!saved || saved.id !== this.replyset || this.earlier(saved.createdAt)) return this.typing;
+		const answers = sent ? [] : [...this.answers];
+		return (
+			(!sent && this.shared !== null && typed(this.shared, savedOf('shared', saved))) ||
+			answers.some(([question, value]) => typed(value, savedOf(`answer ${question}`, saved))) ||
+			[...this.edits].some(([reply, value]) => typed(value, savedOf(`reply ${reply}`, saved)))
+		);
+	}
+
+	/**
+	 * Whether `value`, the draft on `field`, is an edit of what Mail holds as `saved`, its newest read of the set, compared
+	 * as an open of another set compares it: while what Mail holds is not known, or with no read of this copy, any draft.
+	 * Save and send review count only such drafts, the draft itself and the revision it was typed on kept (finding 58),
+	 * and a keystroke keeps only such a draft: one baseline for keeping and for guarding, so a value typed back to an
+	 * older read while the list is ahead of it is kept and asked about (#4338, findings 45 and 82).
+	 */
+	differsOn(field: Field, value: string, saved: ReplySetData | null): boolean {
+		if (!this.baseline.known || !saved || saved.id !== this.replyset) return true;
+		return this.earlier(saved.createdAt) || typed(value, savedOf(field, saved));
+	}
+
+	/** A Save of `replyset` begins, at `at` in the order of reads: what Mail holds is unknown until it is answered. */
+	wrote(replyset: number, at: number): void {
+		if (replyset !== this.replyset) return;
+		this.baseline.write();
+		this.#since = at;
+	}
+
+	/** That Save was answered, at `at`: saved, Mail's answer is what it holds; otherwise unknown until a read after. */
+	answered(replyset: number, how: Answered, at: number): void {
+		if (replyset !== this.replyset) return;
+		if (how === 'saved') this.baseline.know();
+		else this.baseline.answered(how);
+		this.#since = at;
+	}
+
+	/** A read of `replyset` begun at `at` succeeded: what Mail holds is known, if it began after the Save's answer. */
+	known(replyset: number, at: number): void {
+		if (replyset === this.replyset && at > this.#since) this.baseline.know();
+	}
+
+	/**
+	 * Whether Mail may already have saved writing typed here: a lost Save's field still as submitted, with no read since
+	 * (#4338, findings 31 and 45). Writing kept apart is not, since the read that showed its reply sent showed what Mail
+	 * holds (finding 18).
+	 */
+	get uncertain(): boolean {
+		if (this.baseline.known) return false;
+		return this.unknown
+			.groups()
+			.some(({ fields }) =>
+				fields.some(
+					(field) => !field.startsWith('reply ') || this.edits.has(Number(field.slice(6)))
+				)
+			);
 	}
 
 	/** Before a keystroke on `draft`: a draft begun now keeps `revision`, the one shown, of the copy at `createdAt`. */
@@ -238,6 +422,7 @@ export class ReplySetDrafts {
 		this.conflicts.clear();
 		this.unknown.clear();
 		this.createdAt = null;
+		this.baseline.know();
 		this.cleared++;
 	}
 

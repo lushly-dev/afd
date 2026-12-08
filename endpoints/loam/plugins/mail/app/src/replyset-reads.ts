@@ -2,13 +2,16 @@
  * @fileoverview The calls V9 makes to read Mail's list and to make a set (step F7k), apart from the view: a page of
  * `mail-replyset-list` (E1), and `mail-replyset-create` from a story or chosen messages, without questions (3.1).
  * Each answers what the view takes, or the failure it says. Every answer is checked before the view takes it, by its
- * check in `replyset-checks.ts`: one it cannot use is a failed read, never thrown (F7k re-checks 33 and 34).
+ * check in `replyset-checks.ts`: one it cannot use is a failed read, never thrown (F7k re-checks 33 and 34). `laterBy`
+ * times the reads again after V9's own Send or Cancel. Each read is dated by when it went to Mail (`sentAt`): a read the
+ * element's gate held while Mail was out of the page went later than it was asked (#4338, finding 93).
  */
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import type { Explained } from './errors.js';
+import { dispatchedAt } from './mail-gate.js';
 import type { MailClient } from './reply.js';
-import { isRecord, usableRow, whole } from './replyset-checks.js';
+import { isRecord, setIn, usableRow, whole } from './replyset-checks.js';
 import type { ListedReplySet, ReplySetData } from './replyset-data.js';
 import {
 	type Clock,
@@ -20,6 +23,7 @@ import {
 	saidAt,
 	unknownWrite,
 } from './replyset-outcome.js';
+import type { Begun, ReplySetSending } from './replyset-sending.js';
 import { clockOf } from './replyset-words.js';
 
 /** How many sets one page of the list reads. */
@@ -56,15 +60,43 @@ export function datingBy(now: () => number): Dating {
 	return { now, clock, said, read };
 }
 
-/** A page of the list from `cursor` (the first when null): its rows and the cursor of the next, or its failure. */
+/**
+ * `begun`, the read `result` answers, dated by when it went to Mail: later than it began for a read the element's gate
+ * held while Mail was out of the page, so what it shows is never dated before it was read (#4338, finding 93).
+ */
+export function sentAt(begun: Begun, result: unknown): Begun {
+	begun.time = dispatchedAt(result) ?? begun.time;
+	return begun;
+}
+
+/**
+ * A read of `replyset` (`mail-replyset-show`), begun in `sending`'s order of reads and dated by when it went (`sentAt`):
+ * Mail's answer, and the set in it, or null when it has none V9 can use, a failed read (finding 217).
+ */
+export async function readSet(
+	client: MailClient,
+	sending: ReplySetSending,
+	replyset: number
+): Promise<{ begun: Begun; shown: CommandResult<unknown>; read: ReplySetData | null }> {
+	const begun = sending.begin();
+	const shown = await client.call<{ replyset: ReplySetData }>('mail-replyset-show', { replyset });
+	return { begun: sentAt(begun, shown), shown, read: setIn(shown, replyset) };
+}
+
+/**
+ * A page of the list from `cursor` (the first when null), the read `begun` dated by when it went (`sentAt`): its rows
+ * and the cursor of the next, or its failure.
+ */
 export async function readPage(
 	client: MailClient,
 	cursor: string | null,
-	dating: Dating
+	dating: Dating,
+	begun: Begun
 ): Promise<{ rows: ListedReplySet[]; next: string | null } | { failure: Explained }> {
 	const input: Record<string, unknown> = { limit: LIST_PAGE };
 	if (cursor !== null) input.cursor = cursor;
 	const read = await client.call<unknown>('mail-replyset-list', input);
+	sentAt(begun, read);
 	if (!read.success) return { failure: dating.read(read) };
 	const data = read.data;
 	const next = isRecord(data) ? (data.nextCursor ?? null) : undefined;
@@ -102,3 +134,9 @@ export async function makeSet(
 /** What a create of unknown outcome says to do before trying again (finding 298). */
 export const MADE_UNKNOWN =
 	'The reply set may have been made. Check Reply sets before trying again';
+
+/** Runs `run` once after `ms`, never keeping a process alive for it. */
+export function laterBy(ms: number, run: () => void): void {
+	const timer = setTimeout(run, ms) as unknown as { unref?: () => void };
+	timer.unref?.();
+}

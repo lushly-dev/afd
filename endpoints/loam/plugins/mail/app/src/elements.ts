@@ -33,15 +33,18 @@ import {
 	type RecipientLine,
 	type SendingAccount,
 } from './drafts.js';
+import { syncDrafts } from './drafts-element.js';
+import { ELEMENT_FIELDS } from './element-fields.js';
 import type { Explained } from './errors.js';
 import { Lists, type MailboxItem, type ThreadRow } from './lists.js';
+import { MailGate } from './mail-gate.js';
 import { openRoute } from './opening.js';
 import { type Action, OperationView, POLL_RUNNING_MS } from './operation.js';
 import { settledInto, type UnknownSendRow, UnknownSends } from './outbound.js';
 import { type MessageView, Reading } from './reading.js';
 import { type Notice, type Phase, Reply, type ThreadMessage, threadOfRoute } from './reply.js';
+import { setSource } from './replyset-start.js';
 import {
-	MOST_SET_REPLIES,
 	type PreviewRow,
 	type QuestionRow,
 	type ReplyRow,
@@ -51,7 +54,7 @@ import {
 	type Saving,
 	type UnsentRow,
 } from './replysets.js';
-import { REPLYSET_FIELDS, resetReplysets, syncReplysets } from './replysets-element.js';
+import { resetReplysets, syncReplysets } from './replysets-element.js';
 import { pathOf, type Route, routeOf } from './routes.js';
 import {
 	type BlockedRow,
@@ -63,6 +66,7 @@ import { type HitRow, Search } from './search.js';
 import { Snoozing } from './snooze.js';
 import { type MemberRow, StoriesView, type StoryCard, type StoryRow } from './stories.js';
 import { oneLine } from './text.js';
+import { askedBy, Echoes, type Question, UnsavedGuard } from './unsaved.js';
 import { outstandingOn, Updates } from './updates.js';
 import { mainStyles, mainTemplate } from './views.js';
 import type { ScreeningSuggestion } from './views-screening.js';
@@ -224,7 +228,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare replysetSaving: Saving;
 	declare replysetLoading: boolean;
 	declare replysetBusy: boolean;
+	/** The guard's question before another item opens over writing not saved, while it is asked (#4338). */
+	declare unsaved: Question | null;
 
+	/** What V2, V8 and V9 call Mail through: no read starts and no write begins out of the page (#4338, pass 11). */
+	#gate: MailGate | undefined;
 	#reply: Reply | undefined;
 	#reading: Reading | undefined;
 	#lists: Lists | undefined;
@@ -248,6 +256,19 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
 	#shown: string | null = null;
+	/** The route on screen as the shell names it (`drafts` for a new message), kept while disconnected (#4338). */
+	#displayed: string | null = null;
+	/** Set when a pause closed the view on screen, until a route opens again: it must be read again. */
+	#stale = false;
+	/** While disconnected, the route the shell named then: a disconnect is a pause, and the guard opens nothing (#4338). */
+	#paused: { route: string | undefined } | null = null;
+	/** Mail's own moves of the route the shell has yet to echo: the route on screen echoed is no Back (finding 38). */
+	readonly #echoes = new Echoes();
+	/** Asks before another thread, draft or reply set opens over writing not saved; its answers are bound (#4338). */
+	readonly guard: UnsavedGuard = new UnsavedGuard(
+		() => (this.unsaved = this.guard.question),
+		() => this.shadowRoot
+	);
 	readonly #wake = () => void this.#updates?.wake();
 
 	constructor() {
@@ -359,6 +380,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.snoozeMin = '';
 		this.snoozeMax = '';
 		resetReplysets(this);
+		this.unsaved = null;
 	}
 
 	get waitingNavLabel(): string {
@@ -395,14 +417,16 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		const context = this.context;
 		const client = context?.client;
 		if (client && !this.#reply) {
+			const gate = new MailGate(client);
+			this.#gate = gate;
 			// One record of each draft's send, shared by V2's reply and V8 (F7i).
-			const sends = new Sends(client, () => {
+			const sends = new Sends(gate, () => {
 				this.#syncReply();
 				this.#syncDrafts();
 			});
 			this.#sends = sends;
-			this.#reply = new Reply(client, () => this.#syncReply(), sends);
-			this.#reading = new Reading(client, () => this.#syncReading());
+			this.#reply = new Reply(gate, () => this.#syncReply(), sends);
+			this.#reading = new Reading(gate, () => this.#syncReading());
 			this.#lists = new Lists(client, () => this.#syncLists());
 			this.#search = new Search(client, () => this.#syncSearch());
 			this.#changes = new Changes(client, () => this.#syncChanges());
@@ -411,13 +435,13 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#screening = new ScreeningView(client, () => this.#syncScreening());
 			this.#stories = new StoriesView(client, storedCursor(), () => this.#syncStories());
 			this.#drafts = new DraftsView(
-				client,
+				gate,
 				() => this.#syncDrafts(),
 				(draft) => this.#name(`draft/${draft}`),
 				sends
 			);
 			this.#unknown = new UnknownSends(client, () => this.#syncUnknown());
-			this.#replysets = new ReplySetsView(client, () => this.#syncReplysets());
+			this.#replysets = new ReplySetsView(gate, () => this.#syncReplysets());
 			this.#snooze = new Snoozing(
 				client,
 				() => this.#syncSnooze(),
@@ -453,7 +477,10 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		window.addEventListener('focus', this.#wake);
 		document.addEventListener('visibilitychange', this.#wake);
 		void this.#updates?.start();
-		void this.#follow();
+		this.#attach(true);
+		const paused = this.#paused;
+		if (paused) this.#resume(paused.route);
+		else void this.#follow();
 	}
 
 	override disconnectedCallback(): void {
@@ -461,17 +488,32 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		window.removeEventListener('focus', this.#wake);
 		document.removeEventListener('visibilitychange', this.#wake);
 		this.#updates?.stop();
-		// Nothing begun for the views writes to a detached element, and a reconnect opens its route afresh.
+		// A pause (#4338, findings 19 to 23): the writing of V2, V8 and V9 stays whole, with anything running on it, whose
+		// result it takes, and the open held; nothing opens or navigates until Mail is back. The other views close.
 		clearTimeout(this.#poll);
 		this.#poll = undefined;
 		this.#operation?.close();
-		this.#reading?.close();
 		this.#waiting?.close();
 		this.#screening?.close();
 		this.#stories?.close();
-		this.#drafts?.close();
-		this.#replysets?.close();
-		this.#shown = null;
+		this.guard.pause();
+		this.#attach(false); // A held send is asked only while its editor is in the page (finding 57).
+		this.#paused = { route: this.route };
+		if (['operation', 'waiting', 'screening', 'stories', 'story'].includes(this.view.view)) {
+			this.#shown = null;
+			this.#stale = true;
+		}
+	}
+
+	/**
+	 * Whether V2's, V8's and V9's editors are in the page: their reads and writes go through the gate, which starts none
+	 * out of the page (findings 85, 90 and 91), and a held send whose check ends out of the page asks nothing (57).
+	 */
+	#attach(attached: boolean): void {
+		if (attached) this.#gate?.attach();
+		else this.#gate?.detach();
+		if (this.#reply) this.#reply.attached = attached;
+		if (this.#drafts) this.#drafts.attached = attached;
 	}
 
 	routeChanged(): void {
@@ -485,18 +527,89 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	/** Moves to `path`: the route follows, so a reload reopens the view; a route that cannot move still shows it. */
 	go(path: string): void {
-		this.context?.navigate?.(path)?.catch(() => undefined);
+		if (!this.#asks(routeOf(path), () => this.#go(path))) this.#go(path);
+	}
+
+	#go(path: string): void {
+		this.#navigate(path);
 		void this.#show(routeOf(path));
 	}
 
+	/** Moves the shell's route to `path`, its echo awaited as an acknowledgement (findings 38, 48 and 52). */
+	#navigate(path: string): void {
+		const moved = this.context?.navigate?.(path);
+		moved?.catch(() => undefined);
+		this.#echoes.moved(pathOf(routeOf(path)), moved);
+	}
+
 	async #follow(): Promise<void> {
-		await this.#show(routeOf(this.route));
+		if (this.#paused) return; // Worked out once Mail is back.
+		const route = routeOf(this.route);
+		// Only the route on screen may be taken for an echo, which keeps the open held (findings 38 and 52). Any other route
+		// is a request, echo or not, through the guard, so it is never dropped or misread (findings 48, 63 and 66).
+		const echo = this.#echoes.echoed(pathOf(route));
+		if (pathOf(route) === this.#displayed) {
+			// Back to the route on screen, or a link to it: an open still asked of is no longer wanted, and every
+			// continuation begun before yields (finding 39).
+			if (!echo) this.guard.drop();
+			if (this.#stale) await this.#show(route);
+			return;
+		}
+		if (!this.#asks(route, () => void this.#show(route))) await this.#show(route);
+	}
+
+	/**
+	 * Back after a pause (#4338): a route the shell named meanwhile is a new open, through the guard. Otherwise a view the
+	 * pause closed opens again, the open held is worked out against the writing as it stands, never reading it again, and
+	 * a route Mail took meanwhile, such as a new message's draft, is named.
+	 */
+	#resume(route: string | undefined): void {
+		this.#paused = null;
+		this.guard.resume();
+		if (this.route !== route) {
+			void this.#follow();
+			return;
+		}
+		const shown = this.#displayed;
+		if (shown === null) return;
+		if (this.#stale) void this.#show(routeOf(shown));
+		const held = this.guard.holding;
+		this.guard.recheck();
+		if (!held && pathOf(routeOf(this.route)) !== shown) this.#navigate(shown);
+	}
+
+	/** Whether opening `route` waits on the guard's question (#4338); kept, the route on screen is named again. */
+	#asks(route: Route, go: () => void): boolean {
+		if (pathOf(route) === this.#shown) {
+			this.guard.drop(); // The route shown, opened again: a new open, and nothing to ask of (finding 39).
+			return false;
+		}
+		const views = { reply: this.#reply, drafts: this.#drafts, replysets: this.#replysets };
+		return this.guard.ask(
+			() => askedBy(route, views),
+			go,
+			() => this.#stay(),
+			pathOf(route) // Discard acts only on this request (finding 83).
+		);
+	}
+
+	/**
+	 * Keep editing: the shell names the route on screen again, and a view a pause closed opens again. The writing was
+	 * never closed, so nothing of it is read again (findings 9 and 19).
+	 */
+	#stay(): void {
+		const back = this.#displayed;
+		if (back === null) return;
+		if (this.#stale) this.#go(back);
+		else if (pathOf(routeOf(this.route)) !== back) this.#navigate(back);
 	}
 
 	async #show(route: Route): Promise<void> {
 		const path = pathOf(route);
 		if (path === this.#shown || !this.#reply) return;
 		this.#shown = path;
+		this.#displayed = path;
+		this.#stale = false;
 		this.view = route;
 		this.#say(null);
 		this.#clearChoice();
@@ -533,8 +646,11 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	 */
 	#name(path: string): void {
 		this.#shown = path;
+		this.#displayed = path;
 		this.view = routeOf(path);
-		this.context?.navigate?.(path)?.catch(() => undefined);
+		// Named only as the guard's check allows: with no other open held, so the shell never leaves the item asked for;
+		// kept, it is named (finding 13). While paused it is named once Mail is back (finding 23).
+		if (this.guard.may()) this.#navigate(path);
 	}
 
 	async #openThread(thread: number): Promise<void> {
@@ -629,6 +745,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			: reply.saved
 				? `Draft saved, from ${reply.draft.from ?? 'your account'}`
 				: 'Changed since it was saved';
+		this.guard.recheck();
 	}
 
 	#syncReading(): void {
@@ -1010,8 +1127,10 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	async dismissOpenStory(): Promise<void> {
 		const stories = this.#stories;
 		if (!stories) return;
+		const stamp = this.guard.stamp;
 		await stories.dismiss();
-		if (stories.dismissed) this.go('stories');
+		// Back to the list only as the guard's check allows as it goes (#4338, review pass 4's sweep).
+		if (stories.dismissed && this.guard.may(stamp)) this.go('stories');
 	}
 
 	#syncStories(): void {
@@ -1034,6 +1153,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	/** A new message, written in V8 at `drafts` until its first save makes it a draft. */
 	newMessage(): void {
+		this.guard.cancel(); // Another composition: an open asked of before is no longer wanted (finding 14).
 		// "All drafts" opens the list again from the message being written.
 		this.#shown = null;
 		void this.#drafts?.compose();
@@ -1087,47 +1207,9 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#syncDrafts(): void {
 		const view = this.#drafts;
 		if (!view) return;
-		this.draftsMode = view.mode;
-		this.draftRows = view.drafts;
-		this.discardedRows = view.discarded;
-		this.draftsMore = view.draftsMore;
-		this.discardedMore = view.discardedMore;
-		// Assigned only when they differ, so what the person is typing is never written back under the caret.
-		if (this.draftTo !== view.to) this.draftTo = view.to;
-		if (this.draftCc !== view.cc) this.draftCc = view.cc;
-		if (this.draftBcc !== view.bcc) this.draftBcc = view.bcc;
-		if (this.draftSubject !== view.subject) this.draftSubject = view.subject;
-		if (this.draftBody !== view.body) this.draftBody = view.body;
-		this.draftRecipients = view.recipients;
-		this.draftReplyTo = view.replyTo;
-		const shown = view.draft;
-		const [only, ...others] = view.accounts;
-		this.draftTitle =
-			view.mode === 'new' ? 'New message' : shown ? `Draft ${shown.draft}` : 'Draft';
-		this.draftFrom =
-			view.mode === 'new'
-				? only && others.length === 0
-					? `From ${only.address}`
-					: ''
-				: shown?.from
-					? `From ${oneLine(shown.from)}`
-					: '';
-		this.draftSaveLine =
-			view.mode === 'new'
-				? 'Not saved yet'
-				: !shown
-					? ''
-					: view.saved
-						? `Saved, at revision ${shown.revision}`
-						: 'Changed since it was saved';
-		this.draftState = view.mode === 'new' ? 'new' : (shown?.state ?? '');
-		this.draftEditable = view.editable;
-		this.draftOutcome = view.outcome;
-		this.draftCeiling = view.ceiling?.text ?? '';
-		this.draftAccounts = view.accounts;
-		this.draftsLoading = view.loading;
-		this.draftsBusy = view.acting;
+		syncDrafts(this, view);
 		if (this.view.view === 'drafts' || this.view.view === 'draft') this.#say(view.notice);
+		this.guard.recheck();
 	}
 
 	// V1's sends of unknown outcome (F7i).
@@ -1258,39 +1340,21 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	async startReplySet(): Promise<void> {
 		const view = this.#replysets;
 		if (!view || !this.canStartReplySet) return;
-		const picks = this.chosen.filter((pick) => pick.message !== undefined);
-		let from: { story: number } | { messages: number[]; account: number | null };
-		if (picks.length > 0) {
-			const accounts = new Set(picks.map((pick) => pick.account));
-			if (accounts.size > 1 || accounts.has(null)) {
-				this.#say({
-					code: 'SPANS_ACCOUNTS',
-					text: 'A reply set answers from one account: choose messages of one account',
-					offer: 'none',
-				});
-				return;
-			}
-			if (picks.length > MOST_SET_REPLIES) {
-				this.#say({
-					code: 'TOO_MANY',
-					text: `A reply set holds at most ${MOST_SET_REPLIES} replies: choose fewer messages`,
-					offer: 'none',
-				});
-				return;
-			}
-			from = {
-				messages: picks.map((pick) => pick.message as number),
-				account: picks[0]?.account ?? null,
-			};
-		} else if (this.view.view === 'story') from = { story: this.view.story };
-		else return;
-		// Opened only from where it was started: a set opened meanwhile keeps what is typed in it (re-check 3, finding 23).
+		const from = setSource(this.chosen, this.view.view === 'story' ? this.view.story : null);
+		if (from === null) return;
+		if ('code' in from) {
+			this.#say(from);
+			return;
+		}
+		// Opened only from where it was started: a set opened meanwhile keeps what is typed in it (re-check 3, finding 23);
+		// and only as the guard's check allows as it opens: no open asked for since, Mail connected, none held (finding 30).
 		const shown = this.#shown;
+		const stamp = this.guard.stamp;
 		const made = await view.create(from, () => this.#shown === shown);
 		// A press while the first create runs is answered by that one, which navigates once (F7k review, finding 6).
 		if (made === null) return;
 		if ('failure' in made) this.#say(made.failure);
-		else if (!made.elsewhere) this.go(`replyset/${made.replyset}`);
+		else if (!made.elsewhere && this.guard.may(stamp)) this.go(`replyset/${made.replyset}`);
 	}
 
 	#syncReplysets(): void {
@@ -1298,6 +1362,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (!view) return;
 		this.#replysetShape = syncReplysets(this, view, this.#replysetShape);
 		if (this.view.view === 'replysets' || this.view.view === 'replyset') this.#say(view.notice);
+		this.guard.recheck();
 	}
 
 	#syncWaiting(): void {
@@ -1345,117 +1410,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#poll = setTimeout(() => void this.#operation?.refresh(), POLL_RUNNING_MS);
 	}
 }
-for (const name of [
-	'route',
-	'phase',
-	'notice',
-	'messages',
-	'cut',
-	'to',
-	'subject',
-	'body',
-	'draftLine',
-	'replyHeld',
-	'cc',
-	'bcc',
-	'threadText',
-	'view',
-	'viewNotice',
-	'viewTone',
-	'canRetry',
-	'canOpenWaiting',
-	'canOpenReplysets',
-	'summary',
-	'limits',
-	'waitingCount',
-	'mailboxes',
-	'rows',
-	'listTitle',
-	'listLoading',
-	'listMore',
-	'views',
-	'threadTitle',
-	'recordsNote',
-	'query',
-	'hits',
-	'searchLoading',
-	'searchMore',
-	'chosen',
-	'chosenAll',
-	'changing',
-	'outcomes',
-	'waiting',
-	'canUndo',
-	'moveTargets',
-	'opLines',
-	'opAction',
-	'opUndoWaits',
-	'opNote',
-	'opBusy',
-	'proposals',
-	'suggestions',
-	'proposedStories',
-	'waitingLoading',
-	'waitingBusy',
-	'waitingOutcome',
-	'waitingStoriesNote',
-	'screeningSenders',
-	'screeningSuggestions',
-	'screeningBlocked',
-	'screeningBlockedNote',
-	'screeningSendersNote',
-	'screeningMail',
-	'screeningMailMore',
-	'screeningPreview',
-	'screeningDecided',
-	'screeningOutcome',
-	'screeningChosen',
-	'screeningLoading',
-	'screeningBusy',
-	'storyRows',
-	'storiesMore',
-	'storiesSince',
-	'storiesGone',
-	'storyCard',
-	'storyMembers',
-	'storyMembersMore',
-	'storiesOutcome',
-	'storiesLoading',
-	'storiesBusy',
-	'draftsMode',
-	'draftRows',
-	'discardedRows',
-	'draftsMore',
-	'discardedMore',
-	'draftTitle',
-	'draftTo',
-	'draftCc',
-	'draftBcc',
-	'draftSubject',
-	'draftBody',
-	'draftRecipients',
-	'draftFrom',
-	'draftSaveLine',
-	'draftState',
-	'draftEditable',
-	'draftOutcome',
-	'draftCeiling',
-	'draftReplyTo',
-	'draftAccounts',
-	'draftsLoading',
-	'draftsBusy',
-	'unknownRows',
-	'unknownMore',
-	'unknownOutcome',
-	'unknownBusy',
-	'snoozeDay',
-	'snoozeNote',
-	'snoozeBusy',
-	'snoozeMin',
-	'snoozeMax',
-	...REPLYSET_FIELDS,
-])
-	observable(MailReply.prototype, name);
+for (const name of ELEMENT_FIELDS) observable(MailReply.prototype, name);
 
 export async function defineMailElements(context: AppContextV1): Promise<void> {
 	const { registry } = context;

@@ -348,6 +348,11 @@ export interface SendHooks {
 	checking(): void;
 	/** The preview read, as Loam will show it, just before the held call. */
 	asking(data: DraftData): void;
+	/**
+	 * Only reads follow: the held call was answered, or the preview failed before it was made, so no open of another item
+	 * waits for them (#4338, findings 49 and 79).
+	 */
+	reading?(): void;
 }
 
 const CHANGED_TEXT = 'This changed since you looked: check it and send again';
@@ -376,6 +381,7 @@ export async function sendDraft(
 	if (!hooks.current()) return { kind: 'left' };
 	if (!read.success || !read.data) {
 		if (explain(read, 'send').offer === 'reread') {
+			hooks.reading?.();
 			const data = await readDraft(client, draft);
 			if (data?.state === 'open') return { kind: 'changed', text: CHANGED_TEXT, data };
 			if (data) return { kind: 'state', data };
@@ -395,6 +401,7 @@ export async function sendDraft(
 	hooks.asking(data);
 	const result = await client.call('mail-draft-send', { draft, revision });
 	const record = sends.took(draft, revision, result, call ?? undefined);
+	hooks.reading?.();
 	if (record) {
 		// Sent or not known: the record holds the draft whatever this read finds; it only shows the engine's state.
 		const after =

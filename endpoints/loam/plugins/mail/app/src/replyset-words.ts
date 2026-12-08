@@ -13,6 +13,7 @@ import type {
 	ReplySetData,
 	Writer,
 } from './replyset-data.js';
+import { UNREAD_BODY } from './replyset-notices.js';
 import { bodyText, dateOf, oneLine, who } from './text.js';
 
 /** One set of the list, as V9 shows it: engine facts in the app's words. */
@@ -80,6 +81,12 @@ export const isUnsent = (reply: Pick<ReplyData, 'state'>): boolean =>
 
 /** Whether `text` is written as Mail counts it, never by JavaScript's `trim` (finding 274). */
 export const isWritten = (text: string | null | undefined): boolean => written(text);
+
+/** How many replies are chosen, against `most`, the most one send may name. */
+export const chosenWords = (chosen: number, most: number): string =>
+	chosen === 0
+		? `Choose the replies to send now. Loam shows at most ${most} in one confirmation, so a larger set goes in several`
+		: `${chosen} chosen, of at most ${most} at once`;
 
 /** A listed set's row: its state and sent count dated `when`, by the read they came from (the contract, 1). */
 export function replySetRowOf(set: ListedReplySet, when: string): ReplySetRow {
@@ -160,6 +167,34 @@ export interface QuestionRow {
 	changed: boolean;
 }
 
+/**
+ * `question`'s row, with its answer as `typed` (undefined with none) while the set is not `sent`, as on `main`: a draft
+ * that is what Mail holds is still shown, since the set shown may be an older read than the one that confirmed it
+ * (#4338, finding 87). It is a change to save only when it `differs` from what Mail holds (finding 58). With nothing
+ * typed, the answer is the set shown's, Mail's newest accepted read, as every other field is (findings 92 and 96).
+ */
+export function questionRowOf(
+	question: QuestionData,
+	typed: string | undefined,
+	sent: boolean,
+	differs: boolean
+): QuestionRow {
+	const asked = question.replies?.length ?? 0;
+	const shown = typed !== undefined && !sent;
+	const changed = shown && differs;
+	return {
+		question: question.id,
+		text: bodyText(question.question),
+		answer: shown ? typed : bodyText(question.answer ?? ''),
+		about: [
+			`Question ${question.id}`,
+			asked === 1 ? 'Asked by one person' : `Asked by ${asked} people`,
+			question.answeredBy ? `Answered by ${writerWords(question.answeredBy)}` : 'Not answered yet',
+		].join(' · '),
+		changed,
+	};
+}
+
 /** One reply of the set shown. */
 export interface ReplyRow {
 	reply: number;
@@ -186,6 +221,59 @@ export interface ReplyRow {
 	kept: string;
 	/** Whether a draft is kept on it, an empty one included (finding 117). */
 	hasKept: boolean;
+}
+
+/** What a reply's row is shown from beside the reply itself: its state as shown, and the person's draft and choice. */
+export interface ReplyShown {
+	state: string;
+	locked: boolean;
+	/** Being sent or of unknown outcome: a draft on it is kept apart. */
+	apart: boolean;
+	typed: string | undefined;
+	/** Whether the draft differs from what Mail holds (#4338, finding 58): only then is it a change to save. */
+	differs: boolean;
+	chosen: boolean;
+	acting: boolean;
+	earlier: boolean;
+	facts: string[];
+	/** Whether the newest data is a list's read, which proves no body (finding 154). */
+	listed: boolean;
+}
+
+/** `reply`'s row: sent, a draft on it is kept apart, never shown as its body (the contract, 1 and 7; 141 and 142). */
+export function replyRowOf(reply: ReplyData, shown: ReplyShown): ReplyRow {
+	const { state, locked, apart, typed, acting } = shown;
+	const saved = reply.content.text ?? '';
+	const unsent = isUnsent({ state });
+	const sent = state === 'sent';
+	return {
+		reply: reply.reply,
+		recipient: who(reply.content.recipient),
+		subject: oneLine(reply.content.subject ?? '') || 'No subject',
+		// One only a list's read shows sent has its body unread.
+		text:
+			sent && shown.listed
+				? UNREAD_BODY
+				: typed !== undefined && !apart && !sent
+					? typed
+					: bodyText(saved),
+		facts: shown.facts,
+		warning: reply.replyToDiffers
+			? "The message it answers asks for replies at an address other than its sender's: check who it goes to"
+			: '',
+		unsent,
+		written: isWritten(saved),
+		chosen: shown.chosen && unsent && !locked,
+		// Whether `choose` takes it: its checkbox is disabled otherwise (F7k re-check 31, finding 205).
+		choosable: unsent && isWritten(saved) && !locked && !acting,
+		locked,
+		editable: unsent && !acting && !locked && !shown.earlier,
+		// A draft on a reply Mail shows locked is kept, not counted, until it is settled (finding 66).
+		changed: typed !== undefined && !apart && !sent && shown.differs,
+		kept: apart ? (typed ?? '') : '',
+		// An empty draft is a draft: told apart from none, so its Discard shows (finding 117).
+		hasKept: apart && typed !== undefined,
+	};
 }
 
 /** One reply of the preview read for Send, as Loam will show it. */

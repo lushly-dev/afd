@@ -119,6 +119,13 @@ export class ReplySetSending {
 		return !latest || newer(latest, listed.data.revision, listed.at);
 	}
 
+	/** Whether the list's read of `replyset` shows a revision past the set's own newest read (#4338, finding 77). */
+	listAhead(replyset: number): boolean {
+		const latest = this.#latest.get(replyset);
+		const listed = this.#listed.get(replyset);
+		return !!latest && !!listed && listed.data.revision > latest.revision;
+	}
+
 	/** Whether the list's newest read of `replyset` shows the whole set sent, so every reply of it (finding 139). */
 	listSent(replyset: number): boolean {
 		return this.#listed.get(replyset)?.data.state === 'sent';
