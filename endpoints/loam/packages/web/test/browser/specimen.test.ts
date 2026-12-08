@@ -193,7 +193,7 @@ describe('P2-E13: E11: Specimen captures of what apps add', () => {
 		}, 300_000);
 });
 
-/** The documents specification's D10 so far (step 10): the editor area's elements, comfortable and compact. */
+/** The documents specification's D10 so far (step 10), and phase 7's kit editors: the editor area's elements, comfortable and compact. */
 const EDITOR_CAPTURES: [string, string[]][] = [
 	[
 		'editor-area',
@@ -240,6 +240,19 @@ const EDITOR_CAPTURES: [string, string[]][] = [
 	],
 	['editor-frame-loading', ['Opening Roadmap']],
 	['editor-frame-failed', ['heading "Ledger"', 'DOCUMENT_CONTENT_VERSION_NEWER', 'button "Close"']],
+	// Phase 7's kit editors (13.1): a stale save's stored text beside the person's, and the table's grid.
+	['editor-kit-text', ['textbox "Plans"', 'changed elsewhere', 'textbox "Stored version"']],
+	[
+		'editor-kit-table',
+		[
+			'button "Add row"',
+			'grid "Guests"',
+			'columnheader "Name Resize Name column"',
+			'columnheader "Arrived Resize Arrived column"',
+			'gridcell "Grace"',
+			'checkbox "Arrived for Ada" [checked]',
+		],
+	],
 ].flatMap(([id, expected]) => [
 	[id, expected] as [string, string[]],
 	[`${id}-compact`, expected] as [string, string[]],

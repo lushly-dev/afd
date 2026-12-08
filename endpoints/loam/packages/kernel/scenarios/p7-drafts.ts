@@ -122,11 +122,15 @@ export const P7_AUTONOMY: ReadonlyArray<readonly [string, string, 'act']> = Obje
  * D216), and the event `groceries-item-add` publishes (13.2), with the `events` grant that lets it.
  */
 const DOCUMENT_TYPE = `
-[[document_types]]
+[[grants]]
+name = "documents"
+reason = "Reads and writes its own lists."
+
+[[ui.documents]]
 id = "groceries-list"
 title = "Groceries list"
-editor = "table"
-schema = { type = "object", properties = { name = { type = "string" }, quantity = { type = "number" } }, required = ["name"] }
+editor = { kit = "table" }
+row_schema = { type = "object", properties = { name = { type = "string" }, quantity = { type = "number" } }, required = ["name"], additionalProperties = false }
 `;
 const ITEM_ADDED_EVENT = `
 [[grants]]

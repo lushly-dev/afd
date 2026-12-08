@@ -41,7 +41,7 @@ export const CEILINGS = Object.freeze({
 	fontsBytes: 117_580, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 116,000 → 117,580, measured 115,268.
 	kernelMinified: 182_590, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 179,110 → 182,590, measured 179,007. After D115 (D161): phase 7 step 11's eleven command names, the team server commands and the shell's, 178,755 → 179,110, measured 179,007 (spec 14.11); phase 7 step 8's `surface` context field, the console's call option and the step's shell command names, 178,500 → 178,755, measured 178,655; phase 7 step 7's `previewView`, `previewEnd` and `section-open`'s `builder`, 178,400 → 178,500, measured 178,413; phase 7 step 6's copy routing and preview seams, 178,300 → 178,400, measured 178,325. D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 171,071 (ef6d0b0b7); #3140's canonical JSON in the journal's context digest and #3054's whole-millisecond approval times, 171,585 (7f7224619); phase 5 step 11b `copilot-delegate` shell command, delegated agent actor & live revocation hook; #3360's field-by-field actor copy in `withContextDefaults` (a getter-backed `id` kept), 172,320 (6637fa0a5); phase 5 step 16 input-dependent `trust-records.ts` predicates, expanded `SERVER_COMMANDS`/`ROUTED_WRITES`, and server-gated `registries.mcp`. Phase 5 step 17c1's server copilot principal, taint and A6 refusal (measured 175,380 with `main` at `4218c6dfc`, 2026-11-30); #3403 ordered view-state flushes and #3399 `pagehideSaves` getter (175,500 → 177,500, measured 176,540). #3833's `readBoot` `hosted` flag, so the kernel routes only when the projection names `hosted` (177,500 → 177,600, measured 177,511; phase 6 specification, 14.3). #1745's one canonical JSON in the journal, 178,231 (177,567 on `main` at `ab1ca2993`), amended under the owner's growth rule in `ceiling-amendments.mjs`.
 	lateMinified: 204_830, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 200,910 → 204,830, measured 200,808. After D115 (D161): phase 7 step 11's team wiring, the journals' team digests and the same names, 200,330 → 200,910, measured 200,809 (spec 14.11); phase 7 step 8's installs at boot, the autonomy settle after `app-publish` and `app-usage-get` at its call's scope, 200,100 → 200,330, measured 200,228; phase 7 step 7's `previewView` and `previewEnd`, 199,950 → 200,100, measured 200,034; phase 7 step 6's review fixes, 199,800 → 199,950, measured 199,850; D115: 150,050 (5ade6c0f4); step 10's 9.1–9.3 & #2719/#2784/#2781 to 173,280; phase 5 step 11a live card heldBy/declares, journal-wrappers group redaction and settle tracking, and cross-tab copilot.turn sync (measured 175,632); phase 5 step 12 agent pack runtime (`pack-list`/`pack-get`, scoped `projects`, pack palette replay parity, skills/specialists wiring; measured 184,025); phase 5 step 14 `run-*` bus projection, live unshare/archive/removal re-check, redaction & `limit-usage-get` runs accounting (combined measured 188,177); phase 5 step 16 `HOSTED_MCP_STEP16_COMMANDS`, `callOpener` MCP buckets, `personLabel` human-only server check, `withHost` routing version 2, `writerOf` agent attribution, and `trust-record-migrate` wiring (measured 190,944); #2104's shared virtual toast cap, `closeForNotice`, and `record:overlay` journal ordering (191,026 to 192,773 on `41b3298c0`); #3399 `pagehide-saves.ts` staging/drain and #3403 `personalWrites.orderedWrites` forwarding (193,300 → 198,500, measured 197,236); #3556 synchronous `localStorage` mirror for IndexedDB `pagehide` saves beside `main` at `083378d5dba3` (198,500 → 199,800, measured 198,998, 2026-11-30).
-	lateDocumentsMinified: 14_060, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 13,800 → 14,060, measured 13,780.
+	lateDocumentsMinified: 14_190, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 13,800 → 14,060, measured 13,780; phase 7 step 15's kit branches of create, export, import and the trash (coordinator), 14,060 → 14,190, measured 14,154 (spec 14.15).
 	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
 	lateIdentityMinified: 72_040, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 70,720 → 72,040, measured 70,619. After D115 (D161): phase 7 step 11's team commands in `HUMAN_COMMANDS` and `OWNER_COMMANDS`, 70,600 → 70,720, measured 70,619 (spec 14.11). D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
 	lateCopilotMinified: 136_500, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 133,900 → 136,500, measured 133,814. After D115 (D161, `ceiling-amendments.mjs`): phase 7 step 9's builder profile hooks, 132,500 → 133,900, measured 133,814 (spec 14.9); phase 7 step 6's preview ceilings in enforcement, 132,400 → 132,500, measured 132,445; #4181's labels on inbound results, 131,800 → 132,200, measured 132,050; #4363's app-written titles read through links, the palette and attachments, 132,200 → 132,400, measured 132,282. D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring; phase 5 step 11b specialists runtime, `copilot-delegate`, child ports, host exchange ledger, bidirectional taint, live revocation & adversarial trust hardening (measured 88,535); phase 5 step 14 durable `run` store, boot-only `run-settle`, retention/2,000 cap pruning, `run-list`/`run-get`/`run-share`/`run-stop`, zero-payload sanitization allowlist, scoped `agt_*` isolation & stop/startup/admission concurrency hardening (combined with step 12 measured 128,820). Phase 5 step 17c1's server copilot taint, session and A6 refusal in enforcement (measured 129,618, 2026-11-30). Phase 5 step 17c2's deferred server `sntf_*` handoff, turn-stop/`run-stop` withdrawal and cross-tab waiter wakeup (measured 131,250, 2026-11-30).
@@ -71,7 +71,7 @@ export const CEILINGS = Object.freeze({
 	switcherColdMinified: 45_163,
 	tooltipMinified: 3_490,
 	sectionsMinified: 52_100,
-	editorMinified: 42_500, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941; #3157's editors held for their person, 40,652; #3399's `pagehide` editor staging and `pageshow`/live-save clearing (41,000 → 42,500, measured 41,911).
+	editorMinified: 42_620, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941; #3157's editors held for their person, 40,652; #3399's `pagehide` editor staging and `pageshow`/live-save clearing (41,000 → 42,500, measured 41,911). After D115 (D161): phase 7 step 15's kit editors' way in (coordinator), 42,500 → 42,620, measured 42,540 (spec 14.15).
 	documentsMinified: 73_980, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 73,000 → 73,980, measured 72,520.
 	newMinified: 17_610, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 17,366 → 17,610, measured 17,261.
 	embedMinified: 7_000, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 6,334 to 6,838.
@@ -83,6 +83,8 @@ export const CEILINGS = Object.freeze({
 	copilotBuilderMinified: 21_020, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 20,810 → 21,020, measured 20,607. After D115 (D161): phase 7 step 9's `builder` profile and its preamble, new, measured 20,450 (spec 14.9).
 	builderStageMinified: 8_135, // After D115 (D161): phase 7 step 11's Offer to the team, 7,780 → 8,135, measured 8,035 (spec 14.11); #4592's Export tab and the preview's console and view, chunks the stage loads, new, measured 7,622 (spec 14.10).
 	builderTeamMinified: 8_025, // After D115 (D161): phase 7 step 12's Install, 7,860 → 8,025, measured 7,924 (spec 14.14); phase 7 step 11's Team view and approval view (10.5), new, approved at 7,760, measured 7,780 after its review's fixes (spec 14.11).
+	kitContentMinified: 8_540, // After D115 (D161): phase 7 step 15's `document-content-get` and `-set`, new, measured 8,370 (spec 14.15).
+	kitEditorsMinified: 232_560, // After D115 (D161): phase 7 step 15's text and table editors with `violet-data-grid`, new, measured 228,383 (spec 14.15).
 	appEventsMinified: 5_090, // After D115 (D161): phase 7 step 14's publish checks and `app-event-append`, new, measured 5,078 (spec 14.13).
 });
 
@@ -286,6 +288,11 @@ async function measurePage() {
 	// Phase 7's app events (its 13.2 and 14.13): the publish checks and `app-event-append`, which `apps` loads on an
 	// instance's first publish. Charged after `apps`, and left out of `afterApps`.
 	const appEvents = closure(/^assets\/app-events-/, afterApps);
+	// Phase 7's kit content (its 13.1 and 14.15): `document-content-get` and `-set`, loaded beside `late-documents` in
+	// `createLateParts`, so charged after the late chunks.
+	const kitContent = closure(/^assets\/kit-content-/, afterLate);
+	if (kitContent.size === 0)
+		throw new Error('budget: the build has no `kit-content` chunk to measure');
 	if (appEvents.size === 0)
 		throw new Error('budget: the build has no `app-events` chunk to measure');
 	const refusals = closure(/^assets\/refusals-/, afterApps);
@@ -358,6 +365,16 @@ async function measurePage() {
 				`budget: \`${name}\` is in first paint, and must load only without \`moveBefore\``
 			);
 	if (editor.size === 0) throw new Error('budget: the build has no `editor` chunk to measure');
+	// Phase 7's kit editors (its 13.1 and 14.15): the shell's text and table editors and `violet-data-grid`, loaded by
+	// the editor area when the first kit document opens, after it. Never first paint's (14.1).
+	const kitEditors = closure(/^assets\/kit-editors-/, new Set([...afterSurfaces, ...editor]));
+	if (kitEditors.size === 0)
+		throw new Error('budget: the build has no `kit-editors` chunk to measure');
+	for (const name of kitEditors)
+		if (initial.has(name))
+			throw new Error(
+				`budget: \`${name}\` is in first paint, and must load with the first kit document`
+			);
 	// The documents section (documents specification, 8 and 12), loaded by the URL's chunk beside the editor
 	// area's, with `loam-tree` and `violet-tree`, which an app's tree sidebar loads this chunk for: in "the
 	// rest" of 2.4's order, after the surfaces.
@@ -475,6 +492,8 @@ async function measurePage() {
 		builderStageMinified: sizeOf(builderStage),
 		builderTeamMinified: sizeOf(builderTeam),
 		appEventsMinified: sizeOf(appEvents),
+		kitContentMinified: sizeOf(kitContent),
+		kitEditorsMinified: sizeOf(kitEditors),
 		copilotBuilderMinified: sizeOf(copilotBuilder),
 		jsMinified: js.reduce((sum, code) => sum + code.length, 0),
 		jsGzip: js.reduce((sum, code) => sum + gzipOf(code), 0),
@@ -602,6 +621,14 @@ const ROWS = [
 	[
 		'appEventsMinified',
 		"The kernel's `app-events` chunk, an app's publish checks and `app-event-append`, minified",
+	],
+	[
+		'kitContentMinified',
+		"The kernel's `kit-content` chunk, `document-content-get` and `-set`, minified",
+	],
+	[
+		'kitEditorsMinified',
+		"The chrome's `kit-editors` chunk, the text and table editors with `violet-data-grid`, minified",
 	],
 	[
 		'copilotBuilderMinified',

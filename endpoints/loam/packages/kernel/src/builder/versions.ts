@@ -92,6 +92,8 @@ const RELAY_READS: ReadonlySet<string> = new Set([
 	'app-get',
 	'app-list',
 	'palette-search',
+	// Phase 7's 13.1: a kit type's id and title are its author's, and each listed type names its instance.
+	'document-type-list',
 	'app-selection-get',
 	'notification-list',
 	'overlay-list',

@@ -19,6 +19,7 @@ import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { CallOptions } from '../types.js';
 import type { DocumentCheck, RegisteredTypeV1 } from './document-types.js';
+import type { KitContentHooks } from './kit-content.js';
 
 export interface DocumentCommandDeps {
 	scope: ScopeRuntime;
@@ -45,6 +46,8 @@ export interface DocumentCommandDeps {
 			run: (operations: BatchOperation[]) => Promise<T>
 		): Promise<T>;
 	};
+	/** A kit type's content (phase 7 specification, 13.1), from the `kit-content` chunk. */
+	kit?: KitContentHooks;
 	/** The kernel's `run`, for `document-export`'s nested query (11.1). */
 	run<T>(
 		iface: 'palette' | 'agent' | 'apps',
@@ -365,10 +368,14 @@ export function createDocumentCommands(
 			if (isRefusal(type)) return type;
 			const refused = archived(at) ?? levelRefusal(type, at) ?? check.opens(type, at);
 			if (refused) return refused;
+			// A kit type's one template is the shell's, `blank` (phase 7 specification, 13.1).
+			const templates: Array<{ id: string; title: string; content?: unknown }> = type.kit
+				? type.templates
+				: type.declared.templates;
 			const template =
 				input.template === undefined
-					? type.declared.templates[0]
-					: type.declared.templates.find((candidate) => candidate.id === input.template);
+					? templates[0]
+					: templates.find((candidate) => candidate.id === input.template);
 			if (!template) {
 				return kernelFailure(
 					'DOCUMENT_TEMPLATE_UNKNOWN',
@@ -380,6 +387,12 @@ export function createDocumentCommands(
 			const bad = titleRefusal(title);
 			if (bad) return bad;
 			const record = recordOf(type, at, title, [], context);
+			const undo = { undoCommand: 'document-trash', undoArgs: { document: record.id } };
+			// A kit type's content is the shell's own row, revision 0 and empty, written with the record (13.1).
+			if (type.kit && deps.kit) {
+				await check.put(record, [deps.kit.created(record, type, context)], context.traceId);
+				return success(record, undo);
+			}
 			const key = documentContentKey(record.id);
 			// Charged to the type's instance as its own store's write is (section 11; the trust review's 3).
 			const bytes = contentBytes(key, template.content);
@@ -432,10 +445,7 @@ export function createDocumentCommands(
 					}
 				);
 			}
-			return success(record, {
-				undoCommand: 'document-trash',
-				undoArgs: { document: record.id },
-			});
+			return success(record, undo);
 		},
 	});
 
@@ -701,7 +711,9 @@ export function createDocumentCommands(
 			const type = typeOf(record.type);
 			if (isRefusal(type)) return type;
 			const command = type.declared.export_command;
-			if (command === undefined) {
+			// A kit type's content is the shell's row, read whole into the envelope (phase 7 specification, 13.1).
+			const kit = type.kit && (await deps.kit?.exported(record, context));
+			if (command === undefined && kit === undefined) {
 				return kernelFailure(
 					'DOCUMENT_EXPORT_UNAVAILABLE',
 					`The type '${type.id}' declares no export command, and the shell never reads content`,
@@ -709,19 +721,22 @@ export function createDocumentCommands(
 				);
 			}
 			// A nested query at the document's scope, journaled under this call (11.1).
-			const exported = await deps.run<{ content?: unknown }>(
-				context.interface === 'agent' || context.interface === 'apps'
-					? context.interface
-					: 'palette',
-				command,
-				{ document: record.id },
-				{},
-				{
-					parent: context.traceId ?? '',
-					scope: record.scope,
-					...(context.actor ? { actor: context.actor } : {}),
-				}
-			);
+			const exported =
+				kit !== undefined
+					? success({ content: kit })
+					: await deps.run<{ content?: unknown }>(
+							context.interface === 'agent' || context.interface === 'apps'
+								? context.interface
+								: 'palette',
+							command as string,
+							{ document: record.id },
+							{},
+							{
+								parent: context.traceId ?? '',
+								scope: record.scope,
+								...(context.actor ? { actor: context.actor } : {}),
+							}
+						);
 			if (!exported.success) return exported as CommandResult<never>;
 			const data = exported.data as { content?: unknown } | undefined;
 			if (data === null || typeof data !== 'object' || !('content' in data)) {
@@ -800,7 +815,7 @@ export function createDocumentCommands(
 				);
 			}
 			const command = type.declared.import_command;
-			if (command === undefined) {
+			if (command === undefined && !type.kit) {
 				return kernelFailure(
 					'DOCUMENT_IMPORT_UNAVAILABLE',
 					`The type '${type.id}' declares no import command`,
@@ -818,10 +833,18 @@ export function createDocumentCommands(
 			if (bad) return bad;
 			// The record alone: a nested mutation is refused (D68), so the type's import command is the next call.
 			const record = recordOf(type, at, title, tags, context);
+			const undo = { undoCommand: 'document-trash', undoArgs: { document: record.id } };
+			// A kit type's content is the shell's: checked, and written with the record, with no next call (13.1).
+			if (command === undefined) {
+				const row = (deps.kit as KitContentHooks).imported(record, type, envelope.content, context);
+				if (isRefusal(row)) return row;
+				await check.put(record, [row], context.traceId);
+				return success(record as DocumentRecordV1 & { next: never }, undo);
+			}
 			await check.put(record, [], context.traceId);
 			return success(
 				{ ...record, next: { command, input: { document: record.id, content: envelope.content } } },
-				{ undoCommand: 'document-trash', undoArgs: { document: record.id } }
+				undo
 			);
 		},
 	});
@@ -856,6 +879,10 @@ export function createDocumentCommands(
 					(refunds.get(record.instance) ?? 0) + (Number.isFinite(charged) ? charged : 0)
 				);
 			}
+			// A kit document's content row and its revision claims (13.1), named before the batch.
+			const kitPurges = new Map<string, BatchOperation[]>();
+			if (deps.kit)
+				for (const record of expired) kitPurges.set(record.id, await deps.kit.purge(record.id));
 			// The record, its content, deleted without reading the content (3), and every link from or to it, in
 			// one batch, so none is left alone (4.1, 9.3).
 			const expire = (links: BatchOperation[]) => {
@@ -877,6 +904,8 @@ export function createDocumentCommands(
 								path: contentPath(record.instance, record.scope, record.id),
 							},
 							{ method: 'DELETE' as const, path: recordPath(record.id) },
+							// A kit document's content goes with its record (13.1); a native one's has none.
+							...(kitPurges.get(record.id) ?? []),
 						]),
 						...links,
 					],

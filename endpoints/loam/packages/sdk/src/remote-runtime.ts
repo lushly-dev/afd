@@ -110,6 +110,8 @@ export interface WorkerDocumentsV1 {
 		limit?: number;
 	}): Promise<CommandResult>;
 	links(document: string): Promise<CommandResult>;
+	/** A kit document's content (phase 7 specification, 13.1), of a type this app declares: `document-content-get`. */
+	content(document: string): Promise<CommandResult>;
 }
 
 /**
@@ -739,6 +741,7 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 							get: (document: string) => callClient.call('document-get', { document }),
 							list: (options?: object) => callClient.call('document-list', options ?? {}),
 							links: (document: string) => callClient.call('document-link-list', { document }),
+							content: (document: string) => callClient.call('document-content-get', { document }),
 						},
 					}
 				: {}),

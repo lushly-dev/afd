@@ -63,6 +63,8 @@ export const PREVIEW_GRANT_REFUSED: ReadonlySet<string> = new Set([
 	'document-link-add',
 	'document-link-remove',
 	'document-link-list',
+	'document-content-get',
+	'document-content-set',
 	'editor-get',
 	'project-list',
 	'project-get',

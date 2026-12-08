@@ -50,6 +50,9 @@ export function appCallable(
 					'document-link-add',
 					'document-link-remove',
 					'document-link-list',
+					// Phase 7's 13.1: a kit document's content, of a type the app's own manifest declares alone.
+					'document-content-get',
+					'document-content-set',
 				]
 			: []),
 	]);

@@ -165,6 +165,8 @@ export async function createLateParts(
 		// Phase 7's step 4: builder artifacts, draft store and kit allow-list, in its own dynamic chunk.
 		{ createArtifactParts },
 		localWorkspaceModule,
+		// Phase 7's step 15: a kit document's content and its two commands (13.1), a chunk of their own.
+		{ createKitContent },
 	] = await Promise.all([
 		import('../documents/documents.js'),
 		import('../documents/editor-commands.js'),
@@ -172,6 +174,7 @@ export async function createLateParts(
 		import('../settings/settings.js'),
 		import('../builder/artifacts.js'),
 		deps.localWorkspace ? import('./local-workspace-commands.js') : undefined,
+		import('../documents/kit-content.js'),
 	]);
 	// The copilot's records and commands, `late-copilot`, beside them (phase 5 specification, 2 and 3.5).
 	const { createCopilotParts } = await import('../copilot/commands.js');
@@ -210,6 +213,10 @@ export async function createLateParts(
 		trust: () => trust,
 		notice: (context, person, fields) => notifications.shellNotice(context, person, fields),
 	});
+	const kitContent = createKitContent(
+		{ ...deps, check: documents, artifactOf: builder.artifactOf },
+		DOCUMENT_KIT
+	);
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
 	let editor: EditorParts | undefined;
@@ -1007,9 +1014,16 @@ export async function createLateParts(
 			...scoped,
 			createProjectSummaryCommand(deps),
 			...createDocumentCommands(
-				{ ...deps, check: documents, editor, links: { expire: expireLinks(index) } },
+				{
+					...deps,
+					check: documents,
+					editor,
+					links: { expire: expireLinks(index) },
+					kit: kitContent,
+				},
 				DOCUMENT_KIT
 			),
+			...kitContent.commands,
 			...createLinkCommands({ ...deps, check: documents, index }),
 			...editor.commands,
 			created.command,

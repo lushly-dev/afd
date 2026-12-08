@@ -209,6 +209,9 @@ describe('P7-A4: worker apps and preview, in the kernel', () => {
 		for (const name of [
 			'document-list',
 			'document-get',
+			// Phase 7's 13.1: a kit document's content, read or written.
+			'document-content-get',
+			'document-content-set',
 			'project-list',
 			'event-list',
 			'setting-set',

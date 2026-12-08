@@ -105,6 +105,11 @@ export { overridesProblem } from './settings/setting-sections.js';
 export {
 	documentsDeployment,
 	documentsPorts,
+	KIT_PROBE_DEFINITION,
+	KIT_PROBE_ROW_SCHEMA,
+	kitDeployment,
+	kitPorts,
+	kitProbeManifest,
 	PROBE_DOCUMENTS_DEFINITION,
 	PROBE_DOCUMENTS_MANIFEST,
 } from './testing-documents.js';
@@ -152,7 +157,12 @@ function withoutUnsavedWarning(entry: JournalEntry): JournalEntry {
 }
 
 /** The reads whose files the journal keeps as digests (D215): step 4's `app-draft-read` and step 10's `app-export`. */
-const DIGESTED_READS: ReadonlySet<string> = new Set(['app-draft-read', 'app-export']);
+const DIGESTED_READS: ReadonlySet<string> = new Set([
+	'app-draft-read',
+	'app-export',
+	// Phase 7's 13.1: a kit document's content, journaled as its digest.
+	'document-content-get',
+]);
 
 export interface ReplayKernelOptions {
 	/** The environment of the fresh kernel. Default: one that matches no media query. */
@@ -450,7 +460,10 @@ export function nestedReplay(
 					result.success === true &&
 					typeof result.data === 'object' &&
 					result.data !== null
-						? { ...result, data: redactDraftReadData(result.data as Record<string, unknown>) }
+						? {
+								...result,
+								data: redactBuilderResultData(name, result.data as Record<string, unknown>),
+							}
 						: result;
 				if (!sameJson(stripPaths(shown, ignore), stripPaths(next.result, ignore)))
 					problems.set(traceId, `${label} answered other than its entry`);
@@ -1107,7 +1120,13 @@ export async function replayKernel(
 							DIGESTED_READS.has(String((input as { command?: unknown } | null)?.command)) &&
 							!('prompt' in data))
 					) {
-						result = { ...result, data: redactDraftReadData(data) };
+						result = {
+							...result,
+							data: redactBuilderResultData(
+								name === 'palette-run' ? (input as { command?: unknown }).command : name,
+								data
+							),
+						};
 					} else if (name === 'app-publish' || name === 'app-version-list') {
 						// D215: a version's manifest is journaled as its digest, so the replay compares it so (phase 7's step 12).
 						result = { ...result, data: redactBuilderResultData(name, data) };
@@ -1120,11 +1139,21 @@ export async function replayKernel(
 						)
 					) {
 						const nestedResult = data.result as Record<string, unknown> | null | undefined;
+						// The nested action's own redactor, by the child's command (a kit read's content, a draft's files).
+						const child = ordered.find(
+							(each) => each.context?.parent === entry.traceId && DIGESTED_READS.has(each.command)
+						)?.command;
 						if (typeof nestedResult === 'object' && nestedResult !== null) {
-							if ('files' in nestedResult) {
+							if ('files' in nestedResult || 'content' in nestedResult) {
 								result = {
 									...result,
-									data: { ...data, result: redactDraftReadData(nestedResult) },
+									data: {
+										...data,
+										result:
+											'files' in nestedResult
+												? redactDraftReadData(nestedResult)
+												: redactBuilderResultData(child, nestedResult),
+									},
 								};
 							} else if (
 								nestedResult.success === true &&
@@ -1137,7 +1166,10 @@ export async function replayKernel(
 										...data,
 										result: {
 											...nestedResult,
-											data: redactDraftReadData(nestedResult.data as Record<string, unknown>),
+											data: redactBuilderResultData(
+												child,
+												nestedResult.data as Record<string, unknown>
+											),
 										},
 									},
 								};

@@ -74,6 +74,8 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'document-trash': { document: DOCUMENT },
 	'document-restore': { document: DOCUMENT },
 	'document-export': { document: DOCUMENT },
+	'document-content-get': { document: DOCUMENT },
+	'document-content-set': { document: DOCUMENT, expectedRevision: 0, content: '' },
 	'document-import': {
 		type: 'probe',
 		envelope: { loam_document: 1, type: 'probe', content_version: 1, content: { text: 'x' } },

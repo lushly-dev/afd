@@ -12,6 +12,7 @@ import { editorAreaDefinition, LoamEditorArea } from './editor-area.js';
 import { editorFrameDefinition, LoamEditorFrame, type SurfaceHostV1 } from './editor-frame.js';
 import { editorGroupDefinition, LoamEditorGroup } from './editor-group.js';
 import { holdsDraft } from './group-order.js';
+import type { KitRead } from './kit-editors.js';
 
 /** `editor-get`'s answer (5.4): the call's scope's state, with `dirty` per tab. */
 export interface EditorReadV1 {
@@ -152,6 +153,12 @@ export const defineEditorElements = (): Promise<unknown> => define();
 /** A rejected save's `danger` toast, with its code and suggestion (5.5). */
 export { notSaved } from './not-saved.js';
 
+const UNLOADED = {
+	code: 'APP_RUNTIME_UNAVAILABLE',
+	message: 'The app surfaces did not load',
+	suggestion: 'Reload; check that the deployment serves its assets.',
+};
+
 /** Open a tab's frame on its record: the type's native or view editor, or a notice saying why there is none. */
 export async function openFrame(
 	frame: LoamEditorFrame,
@@ -174,6 +181,32 @@ export async function openFrame(
 	frame.record = record;
 	frame.title = record.title;
 	const type = types.get(record.type);
+	// A kit type's content is the shell's, drawn by its own editors, read-only once its app is gone (phase 7, 13.1).
+	if (!type || type.editorKind === 'kit') {
+		const read = await kernel.call<KitRead>(
+			'document-content-get',
+			{ document: record.id },
+			{ scope: record.scope }
+		);
+		if (read.success && read.data) {
+			try {
+				const { openKit } = await import('./kit-editors.js');
+				await openKit(frame, kernel, record, read.data, type);
+			} catch (cause) {
+				reportError(cause);
+				frame.fail(UNLOADED);
+			}
+			return;
+		}
+		if (type) {
+			frame.fail({
+				code: read.error?.code ?? 'DOCUMENT_NOT_KIT',
+				message: read.error?.message ?? 'This document has no content to show',
+				suggestion: read.error?.suggestion,
+			});
+			return;
+		}
+	}
 	if (!type) {
 		frame.fail({
 			code: 'DOCUMENT_TYPE_UNAVAILABLE',
@@ -204,11 +237,6 @@ export async function openFrame(
 		binding: record.binding,
 		readOnly: false,
 	};
-	const unloaded = {
-		code: 'APP_RUNTIME_UNAVAILABLE',
-		message: 'The app surfaces did not load',
-		suggestion: 'Reload; check that the deployment serves its assets.',
-	};
 	// A view's editor: a sandboxed frame of its resource, through the view chunk (5.6).
 	if (type.editorKind === 'view' && resource !== undefined) {
 		try {
@@ -223,13 +251,13 @@ export async function openFrame(
 			);
 		} catch (cause) {
 			reportError(cause);
-			frame.fail(unloaded);
+			frame.fail(UNLOADED);
 		}
 		return;
 	}
 	const host = element === undefined ? undefined : await hostOf();
 	if (!host) {
-		frame.fail(unloaded);
+		frame.fail(UNLOADED);
 		return;
 	}
 	await frame.open(host, type.instance, element as string, reference);

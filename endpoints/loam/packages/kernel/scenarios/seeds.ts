@@ -650,7 +650,45 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p7-base': p7Base,
 	'p7-team': () => p7Team('p7-team'),
 	'p7-team-approved': () => p7Team('p7-team-approved'),
+	'p7-doctype': () => p7Overlay('p7-doctype'),
 });
+
+/**
+ * A local seed of phase 7's milestone C over `p7-base` (its 13.6): each of its drafts written at its revision and checked,
+ * then each it names published to its owner, so its version 1 is installed for them. Registered by the step that builds
+ * what the overlay declares: `p7-doctype` by step 15.
+ */
+export async function p7Overlay(name: string): Promise<SeededKernel> {
+	const seed = P7_SEEDS[name];
+	if (seed?.base !== 'p7-base') throw new Error(`No local phase 7 overlay '${name}'`);
+	const seeded = await p7Base();
+	const { kernel } = seeded;
+	for (const draft of seed.drafts) {
+		const files: Record<string, string | null> = {};
+		for (const [path, text] of Object.entries(draft.files))
+			if (GROCERIES.files[path] !== text) files[path] = text;
+		const written = await kernel.call('app-draft-write', {
+			artifact: draft.id,
+			expectedRevision: GROCERIES.revision,
+			files,
+		});
+		const checked = await kernel.call<{ report?: { ok?: boolean } }>('app-check', {
+			artifact: draft.id,
+		});
+		if (!written.success || checked.data?.report?.ok !== true)
+			throw new Error(`${name}: ${JSON.stringify(written.error ?? checked.error ?? checked.data)}`);
+	}
+	for (const artifact of seed.publishedToSelf) {
+		const revision = seed.drafts.find((draft) => draft.id === artifact)?.revision;
+		const published = await kernel.call('app-publish', {
+			artifact,
+			revision,
+			changelog: `${name}'s version.`,
+		});
+		if (!published.success) throw new Error(`${name}: ${JSON.stringify(published.error)}`);
+	}
+	return seeded;
+}
 
 /**
  * A hosted seed of phase 7's milestone B (its 10.9), from step 11: one server and a browser for each of its people, the

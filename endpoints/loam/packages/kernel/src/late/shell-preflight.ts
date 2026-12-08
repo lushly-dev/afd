@@ -107,6 +107,8 @@ const DOC_FIND_PREFLIGHT = new Set([
 	'document-get',
 	'document-export',
 	'document-link-list',
+	'document-content-get',
+	'document-content-set',
 ]);
 
 /**
@@ -201,7 +203,7 @@ export async function runShellPreflight(
 		if (name === 'document-export') {
 			const type = typeOf(rec.type);
 			if ('success' in type) return type;
-			if (type.declared.export_command === undefined) {
+			if (type.declared.export_command === undefined && !type.kit) {
 				return kernelFailure(
 					'DOCUMENT_EXPORT_UNAVAILABLE',
 					`The type '${type.id}' declares no export command, and the shell never reads content`,
@@ -264,7 +266,7 @@ export async function runShellPreflight(
 					`Update the app '${type.instance}', then import it again`
 				);
 			}
-			if (type.declared.import_command === undefined) {
+			if (type.declared.import_command === undefined && !type.kit) {
 				return kernelFailure(
 					'DOCUMENT_IMPORT_UNAVAILABLE',
 					`The type '${type.id}' declares no import command`,
@@ -277,7 +279,7 @@ export async function runShellPreflight(
 		if (
 			name === 'document-create' &&
 			arg.template !== undefined &&
-			!type.declared.templates.some((candidate) => candidate.id === arg.template)
+			!type.templates.some((candidate) => candidate.id === arg.template)
 		) {
 			return kernelFailure(
 				'DOCUMENT_TEMPLATE_UNKNOWN',

@@ -215,3 +215,100 @@ export const documentsPorts = () =>
 			definition: PROBE_DOCUMENTS_DEFINITION,
 		},
 	});
+
+/** A table kit type's row (phase 7 specification, 13.1): a name it needs, a quantity and a size from a list. */
+export const KIT_PROBE_ROW_SCHEMA = {
+	type: 'object',
+	properties: {
+		name: { type: 'string', title: 'Name', maxLength: 40 },
+		quantity: { type: 'integer', minimum: 0, maximum: 99 },
+		size: { type: 'string', enum: ['small', 'large'] },
+		done: { type: 'boolean' },
+	},
+	required: ['name'],
+	additionalProperties: false,
+} as const;
+
+/**
+ * `kitprobe`, a native app of manifest version 5 that declares two kit types (phase 7 specification, 13.1, D229):
+ * `kitprobe-notes`, the shell's text editor, and `kitprobe-list`, its table editor with {@link KIT_PROBE_ROW_SCHEMA}.
+ * Its one command, `kitprobe-reach`, calls a shell command through the handler's own nested client.
+ */
+export const kitProbeManifest = (
+	rowSchema: object = KIT_PROBE_ROW_SCHEMA,
+	listKit: 'text' | 'table' = 'table'
+): ManifestV5 =>
+	({
+		manifest_version: 5,
+		protocol: 1,
+		plugin: {
+			id: 'kitprobe',
+			title: 'Kit probe',
+			version: '1.0.0',
+			description: 'Kit document types for the kernel tests.',
+			kind: 'native',
+			domains: ['kitprobe'],
+		},
+		native: { entry: 'dist/native.js' },
+		app: { scope_levels: ['workspace', 'project'] },
+		grants: [{ name: 'documents', reason: 'Reads and writes its own kit documents.' }],
+		commands: [
+			command('kitprobe-reach', ['inspect'], {
+				type: 'object',
+				properties: { command: { type: 'string' }, input: { type: 'object' } },
+				required: ['command'],
+				additionalProperties: false,
+			}),
+		],
+		ui: {
+			documents: [
+				{ id: 'kitprobe-notes', title: 'Kit notes', editor: { kit: 'text' } },
+				{
+					id: 'kitprobe-list',
+					title: 'Kit list',
+					icon: 'system/folder',
+					editor: { kit: listKit },
+					...(listKit === 'table' ? { row_schema: rowSchema } : {}),
+				},
+			],
+		},
+	}) as unknown as ManifestV5;
+
+/** `kitprobe`'s one handler: a shell command through its nested client, the answer whole. */
+export const KIT_PROBE_DEFINITION = defineApp({
+	sdk: 1,
+	handlers: {
+		'kitprobe-reach': (async (
+			input: { command: string; input?: unknown },
+			context: AppCallContextV1
+		) => success({ answer: await context.client.call(input.command, input.input ?? {}) })) as never,
+	},
+});
+
+/** The documents deployment with `kitprobe` after `probe`, or without it (its app gone). */
+export const kitDeployment = (installed = true): ProjectionV3 => {
+	const documents = documentsDeployment();
+	return installed
+		? {
+				...documents,
+				apps: [
+					...documents.apps,
+					{ instance: 'kitprobe', app: 'kitprobe', package: 'fixtures/kitprobe/' },
+				],
+			}
+		: documents;
+};
+
+/** The documents ports with `kitprobe`'s, its row schema `rowSchema` and `kitprobe-list`'s kit `listKit`. */
+export const kitPorts = (rowSchema?: object, listKit?: 'text' | 'table') =>
+	createFixturePorts({
+		...scopedPackages(),
+		'fixtures/probe/': {
+			manifest: PROBE_DOCUMENTS_MANIFEST,
+			definition: PROBE_DOCUMENTS_DEFINITION,
+		},
+		'fixtures/kitprobe/': {
+			manifest: kitProbeManifest(rowSchema, listKit),
+			definition: KIT_PROBE_DEFINITION,
+		},
+	});

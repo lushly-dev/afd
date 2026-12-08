@@ -174,6 +174,9 @@ const putOp = (table: string, id: string, body: unknown) => ({
 	body,
 });
 
+/** `documents/kit-content.ts`' `KIT_GIVEN_BY`: the registered symbol, so this chunk imports nothing of that one. */
+const KIT_GIVEN_BY = Symbol.for('loam.kit-given-by');
+
 export function createTaint(deps: TaintDeps): Taint {
 	const { store } = deps;
 	const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
@@ -261,7 +264,8 @@ export function createTaint(deps: TaintDeps): Taint {
 	async function heldInWords(
 		name: string,
 		input: unknown,
-		result: CommandResult
+		result: CommandResult,
+		context: CommandContext
 	): Promise<string[]> {
 		const data = (result as { data?: unknown }).data;
 		if (!isRecord(data)) return [];
@@ -278,11 +282,21 @@ export function createTaint(deps: TaintDeps): Taint {
 					].map((id) => store.get<{ writers?: object }>('document', id))
 				)
 			: [];
+		// A kit document's content keeps who wrote it last (phase 7's 13.1): an artifact is its own source, until a person's
+		// write replaces the whole, and another app passes on what it holds. The handler names the writer of the very row it
+		// gave on the call's context (`KIT_GIVEN_BY` in `documents/kit-content.ts`), so a later write cannot hide it.
+		const given = (context as unknown as Record<symbol, unknown>)[KIT_GIVEN_BY];
+		const kit =
+			/^document-(content-get|export)$/.test(name) && typeof given === 'string' && given !== ''
+				? [given]
+				: [];
+		const own = kit.filter((writer) => writer.startsWith('artifact:'));
 		const apps = [
 			...(deps.appWordsOf?.(name, input, data) ?? []),
 			...written.flatMap((row) => Object.values(row?.writers ?? {})),
+			...kit.filter((writer) => !writer.startsWith('artifact:')),
 		].filter((app): app is string => typeof app === 'string' && app !== '');
-		return (await Promise.all([...new Set(apps)].map(heldBy))).flat();
+		return [...own, ...(await Promise.all([...new Set(apps)].map(heldBy))).flat()];
 	}
 
 	function serialize<T>(session: string, run: () => Promise<T>): Promise<T> {
@@ -515,7 +529,10 @@ export function createTaint(deps: TaintDeps): Taint {
 			}
 		}
 		// An app that received a mount's content, in this call or long before it, gives it whole (T20).
-		const held = [...(await heldIn(command, context)), ...(await heldInWords(name, input, result))];
+		const held = [
+			...(await heldIn(command, context)),
+			...(await heldInWords(name, input, result, context)),
+		];
 		if (held.length > 0) labels = givenWhole(labels, held);
 		return labels;
 	}

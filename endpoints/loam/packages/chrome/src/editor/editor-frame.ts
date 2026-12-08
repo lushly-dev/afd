@@ -86,7 +86,8 @@ const styles = css`
 		display: none;
 	}
 	::slotted(loam-mount),
-	::slotted(loam-view-frame) {
+	::slotted(loam-view-frame),
+	::slotted(.kit) {
 		flex: 1 1 auto;
 		min-block-size: 0;
 	}
@@ -174,6 +175,8 @@ export class LoamEditorFrame extends FASTElement {
 	/** A view type's editor is torn down when its tab hides, never parked (5.6). */
 	kind: 'native' | 'view' = 'native';
 	#mount: LoamMount | LoamViewFrame | null = null;
+	/** A kit type's editor, the shell's own (phase 7 specification, 13.1), parked as a native one is. */
+	#kit: (HTMLElement & LoamEditorElementV1) | null = null;
 	#parked: Offsets = [];
 	#instance = '';
 	#documentRef: DocumentRefV1 | null = null;
@@ -222,6 +225,7 @@ export class LoamEditorFrame extends FASTElement {
 	/** The editor's element, once mounted, or a view type's frame, which answers the same hooks. */
 	get editor(): LoamEditorElementV1 | null {
 		const mount = this.#mount;
+		if (this.#kit) return this.#kit;
 		return ((this.kind === 'view' ? mount : (mount as LoamMount | null)?.surface) ??
 			null) as LoamEditorElementV1 | null;
 	}
@@ -238,6 +242,14 @@ export class LoamEditorFrame extends FASTElement {
 		// Its own Mod+S, inside the frame (5.6, S7): asked of this editor through a callback, never an event.
 		view.onSaveRequest = () => this.listener?.saveAsked(this);
 		this.append(view);
+		this.state = 'ready';
+	}
+
+	/** A kit type's editor, from the `kit-editors` chunk (13.1). */
+	openKit(editor: HTMLElement & LoamEditorElementV1): void {
+		this.#kit = editor;
+		editor.classList.add('kit');
+		this.append(editor);
 		this.state = 'ready';
 	}
 
@@ -276,6 +288,7 @@ export class LoamEditorFrame extends FASTElement {
 	fail(failure: FrameFailure): void {
 		this.#mount?.remove();
 		this.#mount = null;
+		this.#kit = null;
 		for (const child of [...this.children]) child.remove();
 		const notice = this.ownerDocument.createElement('loam-notice') as LoamNotice;
 		notice.slot = 'notice';
