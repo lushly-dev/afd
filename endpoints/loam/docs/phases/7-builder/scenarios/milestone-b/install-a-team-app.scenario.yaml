@@ -1,5 +1,5 @@
-# Draft JTBD scenario for Loam's phase 7 specification, milestone B, whose exact shapes its amendment
-# (B0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-team-approved, over p7-team, the hosted
+# JTBD scenario for Loam's phase 7 specification, milestone B, exact by its amendment B0 (10.1 to 10.9);
+# checked, and run from its step in section 20. Needs Loam's runner (tag loam-runner) on the seed p7-team-approved, over p7-team, the hosted
 # lane with two people: Ada, an owner, and Bea, a member. Bea owns the Groceries artifact of p7-base
 # (art_groceriesaaaaaaaaaaa), with version 1 published to herself. The step directive [person: <name>] is
 # new: the step runs as that person; Loam's runner gains it in step 11. The data is invented.
@@ -18,6 +18,12 @@ steps:
     expect:
       success: false
       error: { code: HUMAN_REQUIRED }
+  - description: "[person: ada] I find the approved app among my team's"
+    command: app-team-list
+    input: { state: approved }
+    expect:
+      success: true
+      data: { versions: { length: 1 } }
   - description: "[person: ada] I install the approved version, checked again first"
     command: app-install
     input: { artifact: art_groceriesaaaaaaaaaaa }
