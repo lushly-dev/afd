@@ -765,6 +765,23 @@ fn import_pg_move_stream_rolls_back_on_producer_panic() {
         ),
         "ordinary public read MUST STILL fail Busy while target is copying (#253)"
     );
+    let switched_ok_verified = signed_move_row(
+        move_id,
+        "main",
+        "pg1",
+        &sl,
+        &target_sid,
+        "verified",
+        &attest,
+    );
+    umbel_store_postgres::transition_move_record_cas(
+        &pool,
+        &schema,
+        &["copying"],
+        Some(&target_sid),
+        &switched_ok_verified,
+    )
+    .expect("copying -> verified");
     let switched_ok = signed_move_row(
         move_id,
         "main",
@@ -777,7 +794,7 @@ fn import_pg_move_stream_rolls_back_on_producer_panic() {
     umbel_store_postgres::transition_move_record_cas(
         &pool,
         &schema,
-        &["copying"],
+        &["verified"],
         Some(&target_sid),
         &switched_ok,
     )

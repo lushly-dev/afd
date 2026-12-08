@@ -39,47 +39,8 @@ use crate::{
     StoreOptions,
 };
 
-/// Authenticated `state` field parsed from a `store-move.v1` JSON record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MoveRecordState {
-    Copying,
-    Verified,
-    Switched,
-    Retired,
-    Aborted,
-}
-
-impl MoveRecordState {
-    /// Parse a single `store-move.v1` state string.
-    #[must_use]
-    pub(crate) fn parse_str(raw: &str) -> Option<Self> {
-        match raw {
-            "copying" => Some(Self::Copying),
-            "verified" => Some(Self::Verified),
-            "switched" => Some(Self::Switched),
-            "retired" => Some(Self::Retired),
-            "aborted" => Some(Self::Aborted),
-            _ => None,
-        }
-    }
-
-    /// Parse a slice of state names supplied by a move caller into typed [`MoveRecordState`]s.
-    pub(crate) fn parse_slice(states: &[&str]) -> Result<Vec<Self>, StoreError> {
-        states
-            .iter()
-            .map(|s| {
-                Self::parse_str(s)
-                    .ok_or_else(|| StoreError::invalid(format!("unknown move record state `{s}`")))
-            })
-            .collect()
-    }
-
-    /// Whether this move state is pre-switch (ordinary readers and writers must not see it).
-    #[must_use]
-    pub(crate) const fn is_pre_switch(self) -> bool {
-        matches!(self, Self::Copying | Self::Verified | Self::Aborted)
-    }
-}
+/// The `state` of a `store-move.v1` record, shared with PostgreSQL (D248).
+pub(crate) use umbel_store::MoveRecordState;
 
 /// Summary of a structurally validated and cryptographically authenticated `store-move.v1` record.
 #[derive(Debug, Clone, PartialEq, Eq)]

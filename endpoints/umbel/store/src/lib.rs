@@ -25,6 +25,7 @@ mod index;
 pub mod lane;
 pub mod memory;
 pub mod migration_copy;
+pub mod moves;
 /// The erasure log notice shape (phase 5 section 8.5; methods folded into [`MemoryStore`] in v4).
 pub mod outbox;
 pub mod state;
@@ -72,6 +73,7 @@ pub use memory::{
     AsOf, ForgetSelector, MemoryBatch, MemoryClass, MemoryFlag, MemoryQuery, MemoryRecord,
     MemoryStore, MemoryWrite, Millis, PushFilter, ReadFlags, ScopeQuery,
 };
+pub use moves::{MoveRecordState, check_move_record_step};
 pub use outbox::{ErasureNotice, MAX_NOTICE_IDS};
 pub use traits::{DocumentStore, GraphStore, IndexWriterSession, SearchIndex};
 

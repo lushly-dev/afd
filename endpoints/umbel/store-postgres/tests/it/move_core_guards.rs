@@ -419,6 +419,27 @@ fn b3_open_and_roll_forward_pins_ordinary_handles_and_key_admin_against_replacem
         space_lookup: &sl,
         expected_backend: Some("pg1"),
     };
+    // Step through `verified`: `copying -> switched` is not a legal step (D248).
+    let verified2 = signed_move_row(
+        move_in,
+        "main",
+        "pg1",
+        &sl,
+        &sid2,
+        "verified",
+        &attest,
+        1_700_000_000_001,
+    );
+    transition_move_record_cas_checked(
+        &pool,
+        &schema,
+        move_in,
+        Some(&sid2),
+        auth,
+        MoveCasClock::None,
+        move |_, _| Ok(MoveCasAction::Commit(verified2, ())),
+    )
+    .expect("copying -> verified");
     let switched2 = signed_move_row(
         move_in,
         "main",
@@ -1150,6 +1171,27 @@ fn b3_move_guarded_key_admin_pins_target_and_blocks_copying_rotation() {
         ))
     })
     .expect("prepare mv-g2");
+    // Step through `verified`: `copying -> switched` is not a legal step (D248).
+    let verified2 = signed_move_row(
+        "mv-g2",
+        "main",
+        "pg2",
+        &sl,
+        &sid2,
+        "verified",
+        &attest,
+        1_700_000_000_003,
+    );
+    transition_move_record_cas_checked(
+        &pool,
+        &schema,
+        "mv-g2",
+        Some(&sid2),
+        auth,
+        MoveCasClock::None,
+        move |_, _| Ok(MoveCasAction::Commit(verified2, ())),
+    )
+    .expect("copying -> verified");
     let switched2 = signed_move_row(
         "mv-g2",
         "main",
@@ -1180,4 +1222,62 @@ fn b3_move_guarded_key_admin_pins_target_and_blocks_copying_rotation() {
         matches!(guarded_ka.status(), Err(StoreError::Busy)),
         "retained move-guarded PgKeyAdmin::status must reject replacement incarnation"
     );
+}
+
+/// #4539 row 25 (D248): a move record's replacement must be a state that may follow the stored
+/// one, by the rule both backends share (`MoveRecordState::check_step`). PostgreSQL compared only
+/// with the states its caller passed and committed any successor; skipping `verified` is now
+/// refused with the shared rule's error and leaves the stored row as it was.
+#[test]
+fn row_25_a_move_record_step_is_checked_by_the_shared_rule() {
+    let cluster = umbel_testkit_pg::PgCluster::start().expect("start pg");
+    let (pool, admin) = crate::support::open_runtime_and_admin(&cluster);
+    migrate_meta(&admin, cluster.runtime().user()).expect("migrate meta");
+
+    let dir = tempfile::tempdir().unwrap();
+    let backend: Arc<dyn KeyringBackend> = Arc::new(FilesKeyring::open(dir.path()).unwrap());
+    let naming = backend.get_or_create_long_lived(NAMING_KEY).unwrap();
+    let attest = backend.get_or_create_long_lived(ATTEST_KEY).unwrap();
+    let schema = SchemaName::for_space(&naming, "main");
+    let move_id = "mv-row-25";
+    let store_id = format!("mv:{move_id}:0123456789abcdef0123456789abcdef");
+    migrate_space(&admin, &schema, cluster.runtime().user(), &store_id).expect("migrate space");
+    register_space(&pool, zeroize::Zeroizing::new(*naming), "main", &schema)
+        .expect("register space");
+    let sl = space_lookup_bytes(&naming, "main");
+    let now = 1_700_000_000_000;
+    let row = |state: &str, at: i64| {
+        signed_move_row(move_id, "main", "pg2", &sl, &store_id, state, &attest, at)
+    };
+    upsert_move_record(&pool, &row("copying", now)).expect("seed copying row");
+    let auth = MoveRowAuth {
+        attest_key: &attest,
+        space_id: "main",
+        space_lookup: &sl,
+        expected_backend: Some("pg2"),
+    };
+    let step = |next: StoredMoveRecord| {
+        transition_move_record_cas_checked(
+            &pool,
+            &schema,
+            move_id,
+            Some(&store_id),
+            auth,
+            MoveCasClock::None,
+            move |_, _| Ok(MoveCasAction::Commit(next, ())),
+        )
+    };
+
+    let want = umbel_store::MoveRecordState::Copying
+        .check_step(umbel_store::MoveRecordState::Switched)
+        .unwrap_err();
+    let err = step(row("switched", now + 1)).expect_err("copying -> switched skips verified");
+    assert_eq!(err.to_string(), want.to_string());
+    let still = umbel_store_postgres::load_move_record(&pool, move_id)
+        .expect("reload")
+        .expect("present");
+    assert_eq!(still.state, "copying", "a refused step leaves the row");
+
+    step(row("verified", now + 2)).expect("copying -> verified");
+    step(row("switched", now + 3)).expect("verified -> switched");
 }

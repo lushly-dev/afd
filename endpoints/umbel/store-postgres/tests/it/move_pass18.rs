@@ -974,6 +974,23 @@ fn reseal_archived_memory_v1_to_v2_charges_exact_ciphertext_len_and_round_trips(
     .expect("target digest");
     assert_eq!(target_digest, expected_v1_digest);
 
+    let switched_verified = signed_move_row(
+        move_id,
+        "main",
+        "pg1",
+        &sl,
+        &target_sid,
+        "verified",
+        &attest,
+    );
+    umbel_store_postgres::transition_move_record_cas(
+        &pool,
+        &schema,
+        &["copying"],
+        Some(&target_sid),
+        &switched_verified,
+    )
+    .expect("copying -> verified");
     let switched = signed_move_row(
         move_id,
         "main",
@@ -983,7 +1000,7 @@ fn reseal_archived_memory_v1_to_v2_charges_exact_ciphertext_len_and_round_trips(
         "switched",
         &attest,
     );
-    transition_move_record_cas(&pool, &schema, &["copying"], Some(&target_sid), &switched)
+    transition_move_record_cas(&pool, &schema, &["verified"], Some(&target_sid), &switched)
         .expect("switch target");
     let mem = PgMemoryStore::new(ctx);
     let reader = ReaderFilter::tokens(["space"]).unwrap();
@@ -1075,6 +1092,23 @@ fn import_pg_move_aux_for_move_is_idempotent_for_single_use_dry_runs() {
         "retrying import_pg_move_aux_for_move MUST NOT duplicate dry runs"
     );
 
+    let switched_verified = signed_move_row(
+        move_id,
+        "main",
+        "pg1",
+        &sl,
+        &target_sid,
+        "verified",
+        &attest,
+    );
+    umbel_store_postgres::transition_move_record_cas(
+        &pool,
+        &schema,
+        &["copying"],
+        Some(&target_sid),
+        &switched_verified,
+    )
+    .expect("copying -> verified");
     let switched = signed_move_row(
         move_id,
         "main",
@@ -1084,7 +1118,7 @@ fn import_pg_move_aux_for_move_is_idempotent_for_single_use_dry_runs() {
         "switched",
         &attest,
     );
-    transition_move_record_cas(&pool, &schema, &["copying"], Some(&target_sid), &switched)
+    transition_move_record_cas(&pool, &schema, &["verified"], Some(&target_sid), &switched)
         .expect("switch target");
     // Provision `memory_rev` via a real write so `PgMemoryStore::erase_dry_run` is active.
     pg.run_sql_socket(
