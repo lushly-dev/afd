@@ -12,6 +12,7 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { pastCeiling } from './ceiling.js';
 import { type SendRecord, Sends, stateWords, WAITING_TEXT } from './draft-send.js';
 import type { Evidence } from './reading.js';
+import { outcomeUnknown } from './replyset-outcome.js';
 
 /** The part of the app's client this file uses. */
 export interface MailClient {
@@ -125,10 +126,27 @@ export class Reply {
 	#reads = 0;
 	/** What a new reply to the thread holds: its sender and subject, an empty body. */
 	#fresh = { to: '', subject: '' };
+	/**
+	 * Whether the person typed in the reply since it last held fresh content or this view's own save or send of it was
+	 * answered saved (#4338). Set by any input, and cleared only then: never by a conflict, a refusal, a lost answer, a
+	 * read or another view's write, so writing typed back to what was saved is still asked about.
+	 */
+	#dirty = false;
+	/** Counts inputs, so a save's answer clears `#dirty` only when nothing was typed since it was submitted. */
+	#inputs = 0;
+	/** Whether this view's own save of the writing as it stands was answered of unknown outcome: Mail may hold it. */
+	#maybe = false;
 	/** The draft's state as this view last read it: remembered outcomes are matched against it and the revision. */
 	#state = 'open';
 	/** Whether the notice shown says a send's record, so it goes once that record no longer applies. */
 	#recordNotice = false;
+	/**
+	 * The thread of each Save, and of each whole Send from its save through Loam's confirmation, until its write is
+	 * answered: an open of another thread waits for the thread on screen's, and for no other (#4338, findings 12 and 60).
+	 */
+	readonly #holds: number[] = [];
+	/** Whether the editor is in the page: a held send is asked only while it is (finding 57). */
+	attached = true;
 
 	phase: Phase = 'empty';
 	notice: Notice | null = null;
@@ -171,6 +189,42 @@ export class Reply {
 			text: done ? record.text : WAITING_TEXT,
 		});
 		return true;
+	}
+
+	/**
+	 * Whether the reply holds writing typed since it was fresh or last saved by this view (`#dirty`): opening another
+	 * thread would replace it, so the element asks first (#4338). Typed back to what was saved, it still counts.
+	 */
+	get unsaved(): boolean {
+		return this.thread !== null && this.#dirty;
+	}
+
+	/** Whether Mail may already have saved the writing: this view's save of it was answered of unknown outcome (26). */
+	get uncertain(): boolean {
+		return this.#maybe;
+	}
+
+	/**
+	 * Whether a save or a whole Send of the thread on screen runs: another thread opened meanwhile waits for it (#4338,
+	 * findings 11 and 12), but not for the reads after its write is answered or its preview failed (findings 42, 49 and
+	 * 79), nor for one of a thread left since (finding 60).
+	 */
+	get working(): boolean {
+		return this.thread !== null && this.#holds.includes(this.thread);
+	}
+
+	/** Holds an open of another thread for the thread on screen until the release given back runs (finding 60). */
+	#hold(): () => void {
+		const thread = this.thread;
+		if (thread === null) return () => {};
+		this.#holds.push(thread);
+		let held = true;
+		return () => {
+			if (!held) return;
+			held = false;
+			this.#holds.splice(this.#holds.indexOf(thread), 1);
+			this.#changed();
+		};
 	}
 
 	/** The send that holds the reply's draft at the revision shown: while it stands, nothing is changed or sent. */
@@ -312,6 +366,7 @@ export class Reply {
 		const same = thread === this.thread;
 		if (!same) {
 			this.draft = null;
+			this.#clean();
 			this.to = '';
 			this.subject = '';
 			this.body = '';
@@ -417,7 +472,16 @@ export class Reply {
 		if (this.held) return;
 		this[field] = value;
 		this.saved = false;
+		this.#dirty = true;
+		this.#inputs++;
+		this.#maybe = false;
 		this.#changed();
+	}
+
+	/** The reply holds fresh content, nothing typed in it: a new thread's reply, or its draft as read (#4338). */
+	#clean(): void {
+		this.#dirty = false;
+		this.#maybe = false;
 	}
 
 	#take(data: DraftData): void {
@@ -435,15 +499,25 @@ export class Reply {
 	/**
 	 * Takes the draft as read: its revision and state always. An open draft's fields replace what is shown only when
 	 * nothing typed is unsaved, so a read never erases what the person can still save; a draft no longer open shows
-	 * what it holds, locked, since that is what went or may have gone.
+	 * what it holds, locked, since that is what went or may have gone. Writing typed here since it was fresh or saved is
+	 * never replaced by a read: it is kept as typed, not said saved, and still asked about until the person chooses
+	 * (#4338, finding 81).
 	 */
 	#fill(data: DraftData): void {
 		this.#take(data);
-		if (!this.saved && data.state === 'open') return;
+		if (this.#dirty) this.saved = false;
+		if (!this.saved && (data.state === 'open' || this.#dirty)) return;
 		this.to = (data.content.to ?? []).join(', ');
 		this.subject = data.content.subject ?? '';
 		this.body = data.content.body ?? data.content.snippet ?? '';
 		this.saved = true;
+		this.#clean();
+	}
+
+	/** Said of a draft read as already sent: writing typed here and not saved is kept as typed (finding 81). */
+	#alreadySent(): Notice {
+		const kept = this.#dirty ? '. Your writing here is kept as you typed it' : '';
+		return { tone: 'info', text: `This draft was already sent${kept}` };
 	}
 
 	/**
@@ -462,7 +536,7 @@ export class Reply {
 		}
 		if (shown.data.state === 'sent') {
 			this.#fill(shown.data);
-			this.#set('sent', { tone: 'info', text: 'This draft was already sent' });
+			this.#set('sent', this.#alreadySent());
 			return 'sent';
 		}
 		if (shown.data.revision !== revision) {
@@ -478,14 +552,33 @@ export class Reply {
 
 	/** Saves the fields as the draft: made on the first save, updated by its revision after. */
 	async save(): Promise<boolean> {
+		const release = this.#hold();
+		try {
+			return await this.#saveFirst(release);
+		} finally {
+			release();
+		}
+	}
+
+	/**
+	 * Saves the fields unless they are saved: `answered` is told, once the write is answered, whether Mail saved them, so
+	 * Save lets an open of another thread go (finding 42's sweep), and Send only when it failed (finding 70).
+	 */
+	async #saveFirst(answered: (saved: boolean) => void): Promise<boolean> {
 		if (this.thread === null || this.phase !== 'ready') return false;
 		if (this.#held(this.held)) return false;
 		if (this.saved && this.draft) return true;
+		return this.#save(answered);
+	}
+
+	/** The save itself. */
+	async #save(answered: (saved: boolean) => void): Promise<boolean> {
 		this.#reads++;
 		const epoch = this.#epoch;
 		this.#set('saving', { tone: 'info', text: 'Saving the draft' });
 		const typed = { to: this.to, subject: this.subject, body: this.body };
 		const fields = { to: addressesOf(typed.to), subject: typed.subject, body: typed.body };
+		const inputs = this.#inputs;
 		const result = this.draft
 			? await this.#client.call<DraftData>('mail-draft-update', {
 					draft: this.draft.id,
@@ -498,6 +591,13 @@ export class Reply {
 					...(this.answers !== null ? { answers: this.answers } : {}),
 					...fields,
 				});
+		const saved = result.success && !!result.data;
+		// Saved with nothing typed since it was submitted, the writing is saved; anything else clears nothing (#4338).
+		if (this.#inputs === inputs) {
+			if (saved) this.#clean();
+			else if (outcomeUnknown(result)) this.#maybe = true;
+		}
+		answered(saved);
 		if (this.#epoch !== epoch) return false;
 		if (result.success && result.data) {
 			this.#take(result.data);
@@ -515,11 +615,12 @@ export class Reply {
 			return false;
 		}
 		const { id } = this.draft;
+		// The write is done: the read after it holds no open of another thread (finding 42's sweep).
 		const shown = await this.#client.call<DraftData>('mail-draft-show', { draft: id });
 		if (this.#epoch !== epoch) return false;
 		if (shown.success && shown.data?.state === 'sent') {
 			this.#fill(shown.data);
-			this.#set('sent', { tone: 'info', text: 'This draft was already sent' });
+			this.#set('sent', this.#alreadySent());
 			return false;
 		}
 		if (CHANGED.has(result.error?.code ?? '') && shown.success && shown.data) {
@@ -532,6 +633,7 @@ export class Reply {
 			});
 			return false;
 		}
+		// The revision the writing was typed on is kept, so a second Save meets another writer's change (finding 34).
 		this.#set('ready', { tone: 'danger', text: messageOf(result, 'The draft could not be saved') });
 		return false;
 	}
@@ -542,12 +644,27 @@ export class Reply {
 	 * person in the slot; their answer settles the call.
 	 */
 	async send(): Promise<void> {
+		const release = this.#hold();
+		try {
+			await this.#send(release);
+		} finally {
+			release();
+		}
+	}
+
+	/** The send itself: `release` lets an open of another thread go once its write is answered (findings 49 and 60). */
+	async #send(release: () => void): Promise<void> {
 		const epoch = this.#epoch;
 		// A send of the revision shown holds it: nothing is saved or asked again (5.3).
 		if (this.#held(this.held)) return;
 		this.#reads++;
-		if (!(await this.save()) || !this.draft || this.#epoch !== epoch) return;
+		// Its save failed: the read after it holds no open of another thread (finding 70).
+		const saved = await this.#saveFirst((ok) => {
+			if (!ok) release();
+		});
+		if (!saved || !this.draft || this.#epoch !== epoch) return;
 		if (!this.saved) return; // Typed into while it saved: Send again sends what is shown.
+		const inputs = this.#inputs;
 		const { id, revision } = this.draft;
 		// Sent or asked already, from here or V8: nothing is asked again.
 		if (this.#held(this.#sends.holding(id, revision))) return;
@@ -555,6 +672,7 @@ export class Reply {
 		const current = await this.#client.call<DraftData>('mail-draft-show', { draft: id, revision });
 		if (this.#epoch !== epoch) return;
 		if (!current.success || current.data?.state === 'sent') {
+			release(); // Only a read follows: it holds no open of another thread (#4338, finding 79).
 			if ((await this.#reread(epoch, id, revision)) === 'same')
 				this.#set('ready', {
 					tone: 'danger',
@@ -585,6 +703,11 @@ export class Reply {
 			this.#set('ready', { tone: 'danger', text: past.text });
 			return;
 		}
+		// Taken out of the page while the draft was checked: nothing is asked (finding 57); Send asks again once it is back.
+		if (!this.attached) {
+			this.#set('ready', null);
+			return;
+		}
 		const call = this.#sends.begin(id, revision);
 		if (call === null) {
 			this.#held(this.#sends.holding(id, revision));
@@ -597,6 +720,10 @@ export class Reply {
 		});
 		// Recorded from the result itself, whatever this view shows by now, so V8 knows it too.
 		const record = this.#sends.took(id, revision, result, call);
+		// The write is answered: the reads after it hold no open of another thread (findings 49 and 60).
+		release();
+		// Sent with nothing typed since it was asked, the writing is gone with it (#4338).
+		if (record?.kind === 'sent' && this.#inputs === inputs) this.#clean();
 		if (this.#epoch !== epoch) return;
 		// A result that came after a newer record (a settle, or a send asked since) decides nothing: that record shows.
 		if (record && !this.#sends.isCurrent(record)) {

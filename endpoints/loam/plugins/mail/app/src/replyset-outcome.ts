@@ -7,6 +7,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { COULD_NOT, type Explained, explain } from './errors.js';
+import { DETACHED } from './mail-gate.js';
 import { whoGave } from './replyset-codes.js';
 import type { Dating } from './replyset-reads.js';
 
@@ -55,6 +56,21 @@ export function repliesNamed(replies: readonly number[]): string {
 	if (replies.length === 1) return `reply ${replies[0]}`;
 	return `replies ${replies.slice(0, -1).join(', ')} and ${replies.at(-1)}`;
 }
+
+/** The replies `questions` name, in order. */
+export const namedIn = (questions: ReadonlyArray<{ replies: readonly number[] }>): string =>
+	repliesNamed([...new Set(questions.flatMap((each) => each.replies))].sort((a, b) => a - b));
+
+/** Said beside Save while the `waiting` questions V9 raised wait, naming their replies (findings 97 and 116). */
+export function saveNoteFor(waiting: ReadonlyArray<{ replies: readonly number[] }>): string {
+	if (waiting.length === 0) return '';
+	const sends = waiting.length > 1 ? 'the sends' : 'the send';
+	return `${SAVE_CANCELS.replace('the send', sends)}, for ${namedIn(waiting)}`;
+}
+
+/** Cancel's own words, naming every reply the `waiting` questions it fences name (findings 97 and 116). */
+export const cancelTextFor = (waiting: ReadonlyArray<{ replies: readonly number[] }>): string =>
+	`Cancel the send${waiting.length > 1 ? 's' : ''} waiting for ${namedIn(waiting)}`;
 
 /**
  * Whether a send's `SEND_OUTCOME_UNKNOWN` is the engine's refusal for an earlier attempt of unknown outcome, given before
@@ -146,11 +162,13 @@ export const noUsableText = (clock: string, after: string): string =>
  * `update_replyset`, whose refusals and fit checks (lines 1138 and 1160 to 1278) return before
  * `transaction.commit()` (1140 and 1280), so nothing is written; `STORE_IN_USE` and `STORE_NEWER` come from opening the store.
  * Loam's are given before the call reaches Mail: its grant and question gates, and the hosted relay's own refusals, of
- * which "nothing of a refused request reaches the instance" (`host/src/relay/refusals.ts`). Every other failure,
+ * which "nothing of a refused request reaches the instance" (`host/src/relay/refusals.ts`). The element's own gate refuses
+ * a write begun out of the page before it reaches Loam (`mail-gate.ts`). Every other failure,
  * `STORE_FAILED` (a commit may have failed after its writes), `OUTPUT_BUDGET_EXCEEDED` (cut after it ran), the answer lost
  * on the way and any code not named here, says nothing of what was written.
  */
 const NOT_WRITTEN: ReadonlySet<string> = new Set([
+	DETACHED,
 	'INVALID_INPUT',
 	'ACCOUNT_NOT_FOUND',
 	'MESSAGE_NOT_FOUND',
@@ -202,6 +220,20 @@ export function answerLost(
 ): boolean {
 	if (result.success) return result.data === undefined || result.data === null;
 	return !refusedUnwritten(result);
+}
+
+/** The draft refusals given before anything is written, beside those any write is given (`answerLost`). */
+const DRAFT_UNWRITTEN: ReadonlySet<string> = new Set(['DRAFT_CHANGED', 'DRAFT_NOT_FOUND']);
+
+/**
+ * Whether a save's `result` leaves its outcome unknown: no usable answer, or a failure that does not prove nothing was
+ * written (review pass 4, findings 26 and 27). V2 and V8 then say Mail may already have saved the writing, until it is
+ * typed in again (#4338).
+ */
+export function outcomeUnknown(
+	result: Pick<CommandResult<unknown>, 'success' | 'data' | 'error'>
+): boolean {
+	return answerLost(result) && !DRAFT_UNWRITTEN.has(result.error?.code ?? '');
 }
 
 /**

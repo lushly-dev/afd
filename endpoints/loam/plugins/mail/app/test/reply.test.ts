@@ -323,7 +323,11 @@ describe('saving the draft', () => {
 		await reply.save();
 		reply.edit('body', 'More.');
 		expect(await reply.save()).toBe(false);
-		expect(reply).toMatchObject({ phase: 'sent', body: 'Thursday works.' });
+		// What was typed is kept as typed, locked, and still unsaved (#4338, finding 81).
+		expect(reply).toMatchObject({ phase: 'sent', body: 'More.', saved: false, unsaved: true });
+		expect(reply.notice?.text).toBe(
+			'This draft was already sent. Your writing here is kept as you typed it'
+		);
 	});
 
 	it('does not count what was typed during a save as saved, and sends nothing until it is', async () => {

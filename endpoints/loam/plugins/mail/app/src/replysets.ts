@@ -29,23 +29,30 @@ import { mostNamedReplies } from './ceiling.js';
 import type { Explained } from './errors.js';
 import type { MailClient } from './reply.js';
 import { attemptOf, previewAnswer, updateAnswer } from './replyset-answers.js';
-import { previewAgrees, setIn } from './replyset-checks.js';
+import { previewAgrees, sameReplies } from './replyset-checks.js';
 import type { ListedReplySet, PartPreview, ReplyData, ReplySetData } from './replyset-data.js';
 import { ReplySetDrafts } from './replyset-drafts.js';
-import { CANCELLED_TEXT, cancelUnreadNotice, conflictNotice } from './replyset-notices.js';
+import {
+	ASKING_TEXT,
+	CANCELLED_TEXT,
+	CHANGED_TEXT,
+	cancelUnreadNotice,
+	conflictNotice,
+	EARLIER_NOTE,
+} from './replyset-notices.js';
 import {
 	attemptReply,
 	attemptSettled,
+	cancelTextFor,
 	earlierUnknown,
 	earlierWords,
 	explainSet,
-	repliesNamed,
 	resultNotice,
-	SAVE_CANCELS,
+	saveNoteFor,
 	unusablePreview,
 	WAITING_TEXT,
 } from './replyset-outcome.js';
-import { datingBy, makeSet, readPage } from './replyset-reads.js';
+import { datingBy, laterBy, makeSet, readPage, readSet } from './replyset-reads.js';
 import {
 	type AskedOn,
 	type CommandSaid,
@@ -55,63 +62,34 @@ import {
 	ticketOf,
 } from './replyset-result.js';
 import { type Begun, type Question, ReplySetSending } from './replyset-sending.js';
+import type { Field } from './replyset-unknown.js';
 import {
 	aboutSet,
 	asOf,
+	chosenWords,
 	clockOf,
 	isUnsent,
 	isWritten,
 	type PreviewRow,
 	previewRowsOf,
 	type QuestionRow,
+	questionRowOf,
 	type ReplyRow,
 	type ReplySetRow,
 	replyFacts,
+	replyRowOf,
 	replySetRowOf,
 	type Saving,
 	sentCount,
 	setStateWords,
 	type UnsentRow,
-	writerWords,
 } from './replyset-words.js';
-import { bodyText, oneLine, who } from './text.js';
+import { bodyText, oneLine } from './text.js';
 
 export type ReplySetsMode = 'list' | 'set';
 
-/** The most replies a set holds (`MOST_REPLIES` in the engine's `replysets.rs`). */
-export const MOST_SET_REPLIES = 50;
-
-const CHANGED_TEXT = 'This changed since you looked: check it and send again';
-const ASKING_TEXT = 'Confirm the send in Loam to send it';
-/** A reply a newer read of the list shows sent, before the set is read: its body is not shown (finding 142). */
-/** Said of writing typed on an earlier copy of the set, made anew under its id since (finding 268). */
-const EARLIER_NOTE =
-	'Mail has a new copy of this set since you typed this. Use your writing on the set as it is now, or discard it';
-const UNREAD_BODY = 'Sent: its body is shown once the set is read again';
-
 /** After its own Send or Cancel, V9 reads what is on screen again at these times, in milliseconds (the contract, 3). */
 export const FOLLOW_UP_MS = [2_000, 10_000, 30_000];
-
-/** Runs `run` once after `ms`, never keeping a process alive for it. */
-function laterBy(ms: number, run: () => void): void {
-	const timer = setTimeout(run, ms) as unknown as { unref?: () => void };
-	timer.unref?.();
-}
-
-/**
- * Whether `value` is an edit of `saved`: neither the saved value nor it as shown, so a value typed back to either is
- * let go, and a read of the set takes another writer's change in its place (F7k review, finding 5).
- */
-const typed = (value: string, saved: string | null | undefined): boolean =>
-	value !== (saved ?? '') && value !== bodyText(saved ?? '');
-
-/** The replies `questions` name, in order. */
-const namedIn = (questions: readonly Question[]): string =>
-	repliesNamed([...new Set(questions.flatMap((each) => each.replies))].sort((a, b) => a - b));
-
-/** Whether `a` and `b` name the same replies in the same order. */
-const sameReplies = (a: readonly number[], b: readonly number[]): boolean =>
-	a.length === b.length && a.every((reply, index) => reply === b[index]);
 
 /** V9's state, reads and actions. */
 export class ReplySetsView {
@@ -123,6 +101,11 @@ export class ReplySetsView {
 	#token = 0;
 	/** The action running, so only it releases `acting`. */
 	#action = 0;
+	/**
+	 * The set that action writes to, captured as its write begins, or null once it only reads, which neither changes nor
+	 * keeps the writing: a preview's read (#4338, findings 25 and 33), or the reads after a write (findings 32, 42, 88).
+	 */
+	#writes: number | null = null;
 	/** The set V9 opened last, so a read the checks accepted is shown in its place (finding 49). */
 	#shownId: number | null = null;
 	#open = false;
@@ -210,33 +193,19 @@ export class ReplySetsView {
 
 	/** The questions of the set shown, each with its answer as typed. */
 	get questions(): QuestionRow[] {
+		// Typed on an earlier copy of the set, a draft is shown apart until the person chooses (finding 268).
 		return (this.set?.content.questions ?? []).map((question) => {
-			const saved = question.answer ?? '';
-			// Typed on an earlier copy of the set, a draft is shown apart until the person chooses (finding 268).
 			const typed = this.#earlier ? undefined : this.#drafts.answers.get(question.id);
-			const shared =
-				(question.replies?.length ?? 0) === 1
-					? 'Asked by one person'
-					: `Asked by ${question.replies?.length ?? 0} people`;
-			return {
-				question: question.id,
-				text: bodyText(question.question),
-				answer: typed !== undefined && !this.#sent ? typed : bodyText(saved),
-				about: [
-					`Question ${question.id}`,
-					shared,
-					question.answeredBy
-						? `Answered by ${writerWords(question.answeredBy)}`
-						: 'Not answered yet',
-				].join(' · '),
-				changed: typed !== undefined && !this.#sent,
-			};
+			// Changed only while it differs from what Mail holds, compared as an open of another set compares it (58).
+			const differs = typed !== undefined && this.#differsOn(`answer ${question.id}`, typed);
+			return questionRowOf(question, typed, this.#sent, differs);
 		});
 	}
 
 	/**
 	 * The shared text, as typed, or as saved with invisible characters shown as visible escapes (section 6); as saved once
-	 * Mail shows the set sent, what was typed being shown apart (`unsent`).
+	 * Mail shows the set sent, what was typed being shown apart (`unsent`). As saved is as the set shown has it, the newest
+	 * accepted read, from which every field is shown (#4338, findings 92 and 96).
 	 */
 	get shared(): string {
 		return this.#drafts.shared !== null && !this.#sent && !this.#earlier
@@ -246,7 +215,13 @@ export class ReplySetsView {
 
 	/** Whether the shared text was typed: a value typed back to the saved one is let go (`typed`). */
 	get sharedChanged(): boolean {
-		return this.#drafts.shared !== null && !this.#sent && !this.#earlier;
+		const shared = this.#drafts.shared;
+		return shared !== null && !this.#sent && !this.#earlier && this.#differsOn('shared', shared);
+	}
+
+	/** Whether the draft on `field` differs from what Mail holds: Save and send review count only those (#4338, 58). */
+	#differsOn(field: Field, value: string): boolean {
+		return this.#drafts.differsOn(field, value, this.#saved());
 	}
 
 	/**
@@ -349,6 +324,50 @@ export class ReplySetsView {
 		);
 	}
 
+	get writing(): number | null {
+		// What another set's opening would let go, asked about first (#4338).
+		return this.#drafts.writing(this.#saved(), this.#sent, this.#beside);
+	}
+
+	/** Whether the writing is only kept apart beside replies Mail sent (#4338, finding 43). */
+	get apart(): boolean {
+		return this.#drafts.apart(this.#saved(), this.#sent, this.#beside);
+	}
+
+	/**
+	 * Whether a draft on `reply` of the drafts' set is kept apart: shown beside it, being sent or of unknown outcome (80),
+	 * or on one the store shows sent, read while the list is open, before `keepSent` moves it (finding 89).
+	 */
+	readonly #beside = (reply: number): boolean =>
+		this.#provenSent(reply) ||
+		(this.set !== null && this.set.id === this.#drafts.replyset && this.#apart(reply));
+
+	/**
+	 * Mail's newest accepted read of the set the drafts are on, which the guard compares them with (finding 46); none
+	 * while the list shows a newer revision than that read, so nothing typed counts as confirmed (finding 77).
+	 */
+	#saved(): ReplySetData | null {
+		const id = this.#drafts.replyset;
+		if (id === null || this.#sending.listAhead(id)) return null;
+		return this.#sending.latest(id)?.data ?? null;
+	}
+
+	/** Whether what Mail holds of the drafts' set is not known (#4338, 51), as while the list is ahead of its read (84). */
+	get unknown(): boolean {
+		const id = this.#drafts.replyset;
+		return !this.#drafts.baseline.known || (id !== null && this.#sending.listAhead(id));
+	}
+
+	/** The set a Save, Send or Cancel writes to while the drafts are on it: an open erasing them waits (#4338, 88). */
+	get working(): number | null {
+		return this.acting && this.#writes === this.#drafts.replyset ? this.#writes : null;
+	}
+
+	/** Whether Mail may already have saved the writing: a lost Save's field still as submitted (#4338, finding 31). */
+	get uncertain(): boolean {
+		return this.#drafts.uncertain;
+	}
+
 	/**
 	 * The newest accepted read of the set shown: its state and counts are said from it, while drafts keep their values and
 	 * the revisions they were typed on (finding 82).
@@ -390,18 +409,14 @@ export class ReplySetsView {
 		return this.#saving;
 	}
 
-	/** Said beside Save while a question V9 raised waits, naming its replies (findings 97 and 116). */
+	/** Said beside Save while a question V9 raised waits, naming its replies (`saveNoteFor`). */
 	get saveNote(): string {
-		const waiting = this.#waitingHere;
-		if (waiting.length === 0) return '';
-		const sends = waiting.length > 1 ? 'the sends' : 'the send';
-		return `${SAVE_CANCELS.replace('the send', sends)}, for ${namedIn(waiting)}`;
+		return saveNoteFor(this.#waitingHere);
 	}
 
-	/** Cancel's own words, naming every reply the questions it fences name (findings 97 and 116). */
+	/** Cancel's own words, naming every reply the questions it fences name (`cancelTextFor`). */
 	get cancelText(): string {
-		const waiting = this.#waitingHere;
-		return `Cancel the send${waiting.length > 1 ? 's' : ''} waiting for ${namedIn(waiting)}`;
+		return cancelTextFor(this.#waitingHere);
 	}
 
 	/** The questions V9 raised for the set shown and still holds (the contract, 5). */
@@ -492,7 +507,6 @@ export class ReplySetsView {
 		const when = this.#when(newest?.time ?? null);
 		return set.replies.map((each) => {
 			const state = this.#stateOf(each);
-			const locked = this.#locked(each.reply);
 			const apart = this.#apart(each.reply);
 			// One Mail shows sent, being sent or of unknown outcome is shown as the newest accepted read has it: the body to
 			// check in Sent is Mail's, and a draft kept on it is shown apart (findings 76 and 77).
@@ -500,40 +514,20 @@ export class ReplySetsView {
 				((state === 'sent' || apart) &&
 					newest?.data.replies.find((one) => one.reply === each.reply)) ||
 				each;
-			const saved = reply.content.text ?? '';
 			const typed = this.#earlier ? undefined : this.#drafts.edits.get(reply.reply);
-			const unsent = isUnsent({ state });
-			// Sent: a draft on it is kept apart, never shown as its body; one only a list's read shows sent has its body
-			// unread (the contract, 1 and 7; findings 141 and 142).
-			const sent = state === 'sent';
-			const unread = sent && listed;
-			return {
-				reply: reply.reply,
-				recipient: who(reply.content.recipient),
-				subject: oneLine(reply.content.subject ?? '') || 'No subject',
-				text: unread
-					? UNREAD_BODY
-					: typed !== undefined && !apart && !sent
-						? typed
-						: bodyText(saved),
-				// A list's read proves no body, so nothing said from one: its writer, text or differences (finding 154).
+			return replyRowOf(reply, {
+				state,
+				locked: this.#locked(each.reply),
+				apart,
+				typed,
+				// Changed only while it differs from what Mail holds, compared as an open of another set compares it (58).
+				differs: typed !== undefined && this.#differsOn(`reply ${reply.reply}`, typed),
+				chosen: this.#chosen.has(reply.reply),
+				acting: this.acting,
+				earlier: this.#earlier,
 				facts: replyFacts(reply, state, questions, when, listed),
-				warning: reply.replyToDiffers
-					? "The message it answers asks for replies at an address other than its sender's: check who it goes to"
-					: '',
-				unsent,
-				written: isWritten(saved),
-				chosen: this.#chosen.has(reply.reply) && unsent && !locked,
-				// Whether `choose` takes it: its checkbox is disabled otherwise (F7k re-check 31, finding 205).
-				choosable: unsent && isWritten(saved) && !locked && !this.acting,
-				locked,
-				editable: unsent && !this.acting && !locked && !this.#earlier,
-				// A draft on a reply Mail shows locked is kept, not counted, until it is settled (finding 66).
-				changed: typed !== undefined && !apart && !sent,
-				kept: apart ? (typed ?? '') : '',
-				// An empty draft is a draft: told apart from none, so its Discard shows (finding 117).
-				hasKept: apart && typed !== undefined,
-			};
+				listed,
+			});
 		});
 	}
 
@@ -574,10 +568,7 @@ export class ReplySetsView {
 
 	/** How many replies are chosen, against the most one send may name. */
 	get chosenLine(): string {
-		const chosen = this.chosen.length;
-		return chosen === 0
-			? `Choose the replies to send now. Loam shows at most ${this.most} in one confirmation, so a larger set goes in several`
-			: `${chosen} chosen, of at most ${this.most} at once`;
+		return chosenWords(this.chosen.length, this.most);
 	}
 
 	/** The preview's replies, as Loam will show them. */
@@ -661,6 +652,7 @@ export class ReplySetsView {
 	#followUp(epoch: number): void {
 		for (const ms of FOLLOW_UP_MS)
 			this.#later(ms, () => {
+				// Out of the page, the element's gate parks the read until it is back (#4338, findings 85 and 90).
 				if (epoch === this.#epoch) void this.refresh();
 			});
 	}
@@ -700,7 +692,10 @@ export class ReplySetsView {
 		const same = this.#shownId === replyset;
 		const epoch = this.#enter('set');
 		this.#shownId = replyset;
+		// Kept, it shows Mail's newest accepted read whole, as any read the editor takes, its drafts keeping their text and
+		// base: so each row's body, facts and send eligibility come from one read (#4338, findings 92 and 96).
 		if (!kept) this.set = null;
+		else this.#showRead();
 		if (!same) this.#forget(replyset);
 		this.#changed();
 		try {
@@ -768,7 +763,7 @@ export class ReplySetsView {
 		this.#changed();
 		const begun = this.#sending.begin();
 		try {
-			const read = await readPage(this.#client, this.#cursor, this.#dating);
+			const read = await readPage(this.#client, this.#cursor, this.#dating, begun);
 			if (epoch !== this.#epoch || token !== this.#token) return;
 			if ('failure' in read) {
 				this.notice = read.failure;
@@ -791,7 +786,7 @@ export class ReplySetsView {
 		if (!this.set || this.acting || this.state === 'sent' || this.#earlier || this.shared === value)
 			return;
 		this.#typingOn('set');
-		this.#drafts.shared = typed(value, this.set.content.sharedText) ? value : null;
+		this.#drafts.shared = this.#differsOn('shared', value) ? value : null;
 		if (this.#drafts.shared === null && value !== bodyText(this.set.content.sharedText ?? ''))
 			this.#drafts.cleared++;
 		this.#typed();
@@ -802,7 +797,7 @@ export class ReplySetsView {
 		if (!set || this.acting || this.state === 'sent' || this.#earlier) return;
 		const saved = set.content.questions?.find((each) => each.id === question)?.answer;
 		this.#typingOn('set');
-		if (typed(value, saved)) this.#drafts.answers.set(question, value);
+		if (this.#differsOn(`answer ${question}`, value)) this.#drafts.answers.set(question, value);
 		else {
 			// Typed back to the saved value: no edit. Pasted as saved but not as shown, so it is shown again (finding 18).
 			this.#drafts.answers.delete(question);
@@ -817,7 +812,7 @@ export class ReplySetsView {
 		if (!row?.editable) return;
 		const saved = this.set?.replies.find((each) => each.reply === reply)?.content.text;
 		this.#typingOn(reply);
-		if (typed(value, saved)) this.#drafts.edits.set(reply, value);
+		if (this.#differsOn(`reply ${reply}`, value)) this.#drafts.edits.set(reply, value);
 		else {
 			this.#drafts.edits.delete(reply);
 			if (value !== bodyText(saved ?? '')) this.#drafts.cleared++;
@@ -885,6 +880,7 @@ export class ReplySetsView {
 
 	/** Before a keystroke: a read in flight no longer replaces the set, and a draft begun now keeps this revision. */
 	#typingOn(draft: 'set' | number): void {
+		this.#drafts.baseline.typed();
 		// A read in flight still lands: it never replaces a draft, and Mail's states it brings lock a reply (finding 93).
 		if (this.set) this.#drafts.begin(draft, this.set.revision, this.set.createdAt);
 		// The field said saved changes again: that is no longer so (finding 98).
@@ -966,8 +962,9 @@ export class ReplySetsView {
 		const row = this.replies.find((each) => each.reply === reply);
 		if (set && !this.acting && this.#earlier) return this.#refuseEarlier();
 		if (!set || !row?.editable || this.acting) return false;
-		if (typed === undefined) {
-			// Nothing to save: the row is still shown again from the saved value (finding 18).
+		// Nothing to save, also for a draft Mail is known to hold already (finding 58): the row is still shown again from
+		// the saved value, the draft kept (finding 18).
+		if (typed === undefined || !row.changed) {
 			this.#drafts.cleared++;
 			this.#changed();
 			return true;
@@ -1000,7 +997,7 @@ export class ReplySetsView {
 		}
 		const ticket = this.#ticket();
 		const { epoch } = ticket;
-		const action = this.#begin('Checking what Loam will ask you to confirm');
+		const action = this.#begin('Checking what Loam will ask you to confirm', null);
 		try {
 			const asked = { replyset: set.id, revision: set.revision, replies };
 			const read = await this.#client.call<PartPreview>('mail-replyset-part-preview', asked);
@@ -1058,12 +1055,14 @@ export class ReplySetsView {
 		const { epoch } = ticket;
 		const replyset = set.id;
 		const { revision, replies } = previewed;
-		const action = this.#begin(ASKING_TEXT);
+		const action = this.#begin(ASKING_TEXT, replyset);
 		try {
 			const result = await this.#client.call<{ sent?: number; sentCopies?: number }>(
 				'mail-replyset-part-send',
 				{ replyset, revision, replies }
 			);
+			// The write is done: only reads follow, which hold no open of another set (#4338, finding 49).
+			if (action === this.#action) this.#writes = null;
 			// Read again on the follow-up schedule, whatever it says, while what is shown stays open (the contract, 3).
 			this.#followUp(epoch);
 			const at = this.#now();
@@ -1156,19 +1155,17 @@ export class ReplySetsView {
 	 * the read failed (finding 90).
 	 */
 	async #reread(epoch: number, replyset: number, note: string): Promise<boolean> {
-		const begun = this.#sending.begin();
-		const shown = await this.#client.call<{ replyset: ReplySetData }>('mail-replyset-show', {
-			replyset,
-		});
 		// Every read goes through the same ordering, by revision and begin order (finding 100), and is recorded in the store
 		// whatever the person opened since: a conflict's read is its set's newest data (finding 147).
-		// An answer without a set it can use is a failed read (finding 217).
-		const read = setIn(shown, replyset);
+		// An answer without a set it can use is a failed read (finding 217); each is dated by when it went (93).
+		const { begun, read } = await readSet(this.#client, this.#sending, replyset);
+		if (read) this.#drafts.known(replyset, begun.at); // What Mail holds is known again (review pass 6).
 		if (read && this.#showing(replyset)) this.#take(read, begun);
 		else if (read) this.#sending.saw(read, begun);
 		else if (this.#showing(replyset) && this.#sending.failed(replyset, begun.at))
 			this.#unreached = this.#now();
 		if (note && epoch === this.#epoch && this.#showing(replyset)) this.#note = note;
+		if (read) this.#changed(); // So is the guard, as for `#read` (#4338, finding 97).
 		return !!read;
 	}
 
@@ -1188,8 +1185,9 @@ export class ReplySetsView {
 		const { epoch } = ticket;
 		const replyset = input.replyset as number;
 		const revision = input.revision as number;
-		const action = this.#begin(doing);
+		const action = this.#begin(doing, replyset);
 		const begun = this.#sending.begin();
+		if (!cancel) this.#drafts.wrote(replyset, begun.at); // Unknown until answered or read after (review pass 6).
 		const draft = typeof input.reply === 'number' ? input.reply : 'set';
 		const copy = this.#drafts.createdAt; // A Save's late answer needs the drafts' copy (307); a Cancel's, the ticket's.
 		try {
@@ -1197,11 +1195,15 @@ export class ReplySetsView {
 				'mail-replyset-update',
 				input
 			);
+			// The write is done: only reads follow, which hold no open of another set (findings 32 and 42).
+			if (action === this.#action) this.#writes = null;
 			const at = this.#now(); // When it answered, not the read after (289).
 			// Its set checked before either success branch: a success with none V9 can use is said as lost (211, 218, 219).
 			const asked = { ...input, replyset, revision };
 			const answer = updateAnswer(updated, asked, at, this.#dating.clock, cancel);
 			const { said, set, lost, conflict, unknown } = answer;
+			const how = set ? 'saved' : conflict ? 'conflict' : lost ? 'unknown' : 'refused';
+			if (!cancel) this.#drafts.answered(replyset, how, this.#sending.begin().at);
 			// Changed elsewhere since it was typed on: recorded against the draft whatever the person opened since, its base
 			// kept until they are shown it, so no Save replaces that change unseen (finding 147).
 			if (conflict && !cancel) this.#drafts.conflict(replyset, draft, at);
@@ -1297,17 +1299,16 @@ export class ReplySetsView {
 	}
 
 	async #read(epoch: number, replyset: number): Promise<void> {
-		const begun = this.#sending.begin();
-		const shown = await this.#client.call<{ replyset: ReplySetData }>('mail-replyset-show', {
-			replyset,
-		});
-		// An answer without a set V9 can use is a failed read (finding 217).
-		const read = setIn(shown, replyset);
+		// Dated by when it went to Mail (#4338, finding 93); without a set V9 can use, a failed read (finding 217).
+		const { begun, shown, read } = await readSet(this.#client, this.#sending, replyset);
 		if (read) {
+			this.#drafts.known(replyset, begun.at); // What Mail holds is known again (review pass 6).
 			// Overlapping reads, Retry's and a refresh's, are ordered by `saw`, whatever the person opened since: a higher
 			// revision is never dropped, a reopening of the same set included (the contract, 2; findings 100 and 262).
 			if (this.#showing(replyset)) this.#take(read, begun);
 			else this.#sending.saw(read, begun);
+			// It may change what an open held over the writing would discard: the guard is told now (#4338, finding 97).
+			this.#changed();
 			return;
 		}
 		if (epoch !== this.#epoch) return;
@@ -1329,7 +1330,7 @@ export class ReplySetsView {
 		try {
 			// Taken just before the list is read, so it is ordered with every other read (finding 131).
 			const begun = this.#sending.begin();
-			const read = await readPage(this.#client, null, this.#dating);
+			const read = await readPage(this.#client, null, this.#dating, begun);
 			if (epoch !== this.#epoch) return;
 			if (token !== this.#token) {
 				// A page a later read stands over is still a read: its rows are kept by revision and when they began, and the
@@ -1428,10 +1429,6 @@ export class ReplySetsView {
 		this.#drafts.keepSent(set, (reply, state) => this.#sending.stateOf(set.id, reply, state));
 	}
 
-	/**
-	 * After a save at `revision`: a draft still typed on that same revision is now on the one the engine returned, as only
-	 * this save came between; one typed on an earlier revision keeps it, so its Save is told of what came between (71).
-	 */
 	/** A newer accepted read lets go the notice an earlier failed read left (findings 56 and 61). */
 	#recovered(): void {
 		this.#unreached = null;
@@ -1469,9 +1466,11 @@ export class ReplySetsView {
 		this.#changed();
 	}
 
-	#begin(note: string): number {
+	/** Begins an action, writing to `writes` or (null) only reading, set before the guard hears of it (33, 88). */
+	#begin(note: string, writes: number | null): number {
 		const action = ++this.#action;
 		this.#token++;
+		this.#writes = writes;
 		this.loading = false;
 		this.acting = true;
 		this.notice = null;

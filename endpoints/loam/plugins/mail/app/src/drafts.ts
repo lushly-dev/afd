@@ -10,10 +10,12 @@
  * holds view state only: what is typed before it is saved (section 7).
  */
 
+import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { pastCeiling } from './ceiling.js';
 import { Sends, type Sent, sendDraft, WAITING_TEXT } from './draft-send.js';
 import { type Explained, explain } from './errors.js';
 import { addressesOf, type MailClient } from './reply.js';
+import { outcomeUnknown } from './replyset-outcome.js';
 import { dateOf, oneLine } from './text.js';
 
 /** `mail-draft-show`'s result, and `-create`, `-update`, `-discard` and `-restore`'s, the fields the view reads. */
@@ -164,6 +166,24 @@ export class DraftsView {
 	#binned: DraftData[] = [];
 	/** What the last action did, in the person's words, said before the send's record. */
 	#note = '';
+	/**
+	 * Whether the person typed in the editor since it opened its item or this view's own save of it was answered saved
+	 * (#4338). Set by any input, and cleared only then: never by a conflict, a refusal, a lost answer, a read or another
+	 * view's write, so writing typed back to what was saved is still asked about.
+	 */
+	#dirty = false;
+	/** Counts inputs, so a save's answer clears `#dirty` only when nothing was typed since it was submitted. */
+	#inputs = 0;
+	/** Whether this view's own save of the writing as it stands was answered of unknown outcome: Mail may hold it. */
+	#maybe = false;
+	/** Whether the editor is in the page: a held send is asked only while it is (#4338, finding 57). */
+	attached = true;
+	/** Set once an action's write is answered and only reads follow: no open waits for them (findings 42 and 49). */
+	#rereading = false;
+	/** The item the running action began on, a draft the list discards or restores included (finding 50). */
+	#workingOn: number | 'new' | null = null;
+	/** The draft the list discards or restores: opening it waits until that settles (finding 37). */
+	mutating: { draft: number; restoring: boolean } | null = null;
 
 	mode: DraftsMode = 'list';
 	loading = false;
@@ -235,6 +255,35 @@ export class DraftsView {
 		return (
 			this.draft !== null && this.#sends.holding(this.draft.draft, this.draft.revision) !== null
 		);
+	}
+
+	/**
+	 * The item whose editor holds writing typed since it opened or was last saved by this view (`#dirty`): a draft by its
+	 * id, or `'new'` for a new message. Opening another draft or the list lets it go, since V8 reads a draft again on
+	 * opening it, so the element asks about that first (#4338). Null with none, and once V8's editor is left.
+	 */
+	get writing(): number | 'new' | null {
+		return this.#dirty ? this.editor : null;
+	}
+
+	/** Whether Mail may already have saved the writing: this view's save of it was answered of unknown outcome (27). */
+	get uncertain(): boolean {
+		return this.#maybe;
+	}
+
+	/**
+	 * The item of V8's editor that a save, send or discard began on and runs on until its write is answered, or null:
+	 * leaving the editor waits for it, since it can still save what is typed (#4338, findings 13, 16, 49 and 50).
+	 */
+	get working(): number | 'new' | null {
+		if (!this.acting || this.#rereading || this.#workingOn === null) return null;
+		return this.#workingOn === this.editor ? this.editor : null;
+	}
+
+	/** The item of V8's editor on screen, saved or not: a draft by its id, `'new'`, or null in the list or elsewhere. */
+	get editor(): number | 'new' | null {
+		if (!this.#open || this.mode === 'list') return null;
+		return this.draft ? this.draft.draft : 'new';
 	}
 
 	/** Whether the fields may be changed: an open draft, or a new message, with no action or send holding it. */
@@ -381,6 +430,9 @@ export class DraftsView {
 		this.#reads++;
 		this[field] = value;
 		this.saved = false;
+		this.#dirty = true;
+		this.#inputs++;
+		this.#maybe = false;
 		this.ceiling = null;
 		this.#changed();
 	}
@@ -389,7 +441,7 @@ export class DraftsView {
 	async save(): Promise<boolean> {
 		if (!this.editable) return false;
 		const epoch = this.#epoch;
-		const action = this.#begin('Saving the draft');
+		const action = this.#begin('Saving the draft', this.editor);
 		try {
 			const done = await this.#save(epoch);
 			if (epoch === this.#epoch) this.#note = done ? 'Draft saved' : '';
@@ -410,7 +462,7 @@ export class DraftsView {
 			return;
 		}
 		const epoch = this.#epoch;
-		const action = this.#begin('Saving the draft');
+		const action = this.#begin('Saving the draft', this.editor);
 		try {
 			if (!(await this.#save(epoch)) || epoch !== this.#epoch || !this.draft) {
 				if (epoch === this.#epoch) this.#note = '';
@@ -424,12 +476,19 @@ export class DraftsView {
 			}
 			const { draft, revision } = this.draft;
 			const sent: Sent = await sendDraft(this.#client, this.#sends, draft, revision, {
-				current: () => epoch === this.#epoch && this.#open,
+				// Out of the page, nothing is asked, as on `main`; a save in flight still lands (finding 57).
+				current: () => epoch === this.#epoch && this.#open && this.attached,
 				checking: () => this.#say(epoch, 'Checking the draft'),
 				asking: (data) => {
 					if (epoch !== this.#epoch) return;
 					this.#take(data, false);
 					this.#note = '';
+					this.#changed();
+				},
+				// Only reads follow: they hold no open of another draft (findings 49 and 79).
+				reading: () => {
+					if (action !== this.#action) return;
+					this.#rereading = true;
 					this.#changed();
 				},
 			});
@@ -444,6 +503,7 @@ export class DraftsView {
 			else if (sent.kind === 'changed') this.#note = sent.text;
 			if ('data' in sent && sent.data) this.#take(sent.data, true);
 		} finally {
+			if (action === this.#action) this.#rereading = false;
 			this.#end(action);
 		}
 	}
@@ -491,9 +551,14 @@ export class DraftsView {
 		}
 		if (this.acting) return;
 		const epoch = this.#epoch;
-		const action = this.#begin(command === 'mail-draft-discard' ? 'Discarding' : 'Restoring');
+		this.mutating = { draft, restoring: command === 'mail-draft-restore' }; // Set before the guard hears.
+		const action = this.#begin(
+			command === 'mail-draft-discard' ? 'Discarding' : 'Restoring',
+			draft
+		);
 		try {
 			const result = await this.#client.call<DraftData>(command, { draft });
+			this.mutating = null;
 			if (epoch !== this.#epoch) return;
 			if (!result.success || !result.data) {
 				this.#note = '';
@@ -510,6 +575,7 @@ export class DraftsView {
 			if (this.mode === 'draft' && this.draft?.draft === draft) this.#take(data, true);
 			if (this.mode === 'list') await this.#readList(epoch, false);
 		} finally {
+			this.mutating = null;
 			this.#end(action);
 		}
 	}
@@ -537,16 +603,19 @@ export class DraftsView {
 				return false;
 			}
 			// A new message answers nothing (V8): replies are written in their thread.
+			const inputs = this.#inputs;
 			const made = await this.#client.call<DraftData>('mail-draft-create', {
 				account: this.account,
 				...fields,
 			});
+			this.#answered(made, inputs);
 			if (epoch !== this.#epoch) return false;
 			if (!made.success || !made.data) {
 				this.notice = explain(made, 'change');
 				return false;
 			}
 			this.mode = 'draft';
+			if (this.#workingOn === 'new') this.#workingOn = made.data.draft; // The same writing, now a draft (50).
 			this.#take(made.data, false);
 			this.saved = true;
 			this.#created(made.data.draft);
@@ -554,11 +623,13 @@ export class DraftsView {
 		}
 		if (!this.draft) return false;
 		const { draft, revision } = this.draft;
+		const inputs = this.#inputs;
 		const updated = await this.#client.call<DraftData>('mail-draft-update', {
 			draft,
 			revision,
 			...fields,
 		});
+		this.#answered(updated, inputs);
 		if (epoch !== this.#epoch) return false;
 		if (updated.success && updated.data) {
 			this.#take(updated.data, false);
@@ -569,7 +640,7 @@ export class DraftsView {
 		if (said.offer === 'reread') {
 			// Changed elsewhere since it was read: what the person typed stays, the new revision is taken, and a second
 			// Save replaces the other change on purpose.
-			const read = await this.#client.call<DraftData>('mail-draft-show', { draft });
+			const read = await this.#readAfter(draft);
 			if (epoch !== this.#epoch) return false;
 			if (read.success && read.data) {
 				this.#take(read.data, false);
@@ -586,6 +657,36 @@ export class DraftsView {
 		}
 		this.notice = said;
 		return false;
+	}
+
+	/**
+	 * Reads the draft after a write that failed: the write is done, so the read holds no open of another draft (finding
+	 * 42's sweep), and the guard hears of it at once.
+	 */
+	async #readAfter(draft: number): Promise<CommandResult<DraftData>> {
+		this.#rereading = true;
+		this.#changed();
+		try {
+			return await this.#client.call<DraftData>('mail-draft-show', { draft });
+		} finally {
+			this.#rereading = false;
+		}
+	}
+
+	/**
+	 * A save's `result`, submitted after `inputs` inputs: saved with nothing typed since, the writing is saved; of unknown
+	 * outcome, Mail may hold it; anything else clears nothing (#4338).
+	 */
+	#answered(result: CommandResult<DraftData>, inputs: number): void {
+		if (this.#inputs !== inputs) return;
+		if (result.success && result.data) this.#clean();
+		else if (outcomeUnknown(result)) this.#maybe = true;
+	}
+
+	/** The editor holds fresh content, nothing typed in it: a draft as read, or a new message (#4338). */
+	#clean(): void {
+		this.#dirty = false;
+		this.#maybe = false;
 	}
 
 	/** Reads the draft; applied only if this read is the newest and no edit or action began since. */
@@ -703,6 +804,7 @@ export class DraftsView {
 		this.subject = data?.content.subject ?? '';
 		this.body = data?.content.body ?? data?.content.snippet ?? '';
 		this.saved = true;
+		this.#clean();
 	}
 
 	/** Enters a mode of V8: a new epoch, its notice and note cleared. */
@@ -723,8 +825,11 @@ export class DraftsView {
 		this.#changed();
 	}
 
-	#begin(note: string): number {
+	/** Begins an action on `on`, the item it runs on: the editor's, or a draft the list discards or restores (50). */
+	#begin(note: string, on: number | 'new' | null): number {
 		const action = ++this.#action;
+		this.#workingOn = on;
+		this.#rereading = false;
 		this.#token++;
 		this.#reads++;
 		this.loading = false;

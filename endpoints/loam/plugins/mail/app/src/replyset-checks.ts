@@ -195,6 +195,10 @@ const previewReply = (value: unknown): boolean =>
 	text(value.content.subject) &&
 	written(value.content.text);
 
+/** Whether `a` and `b` name the same replies in the same order. */
+export const sameReplies = (a: readonly number[], b: readonly number[]): boolean =>
+	a.length === b.length && a.every((reply, index) => reply === b[index]);
+
 /**
  * Whether `preview` agrees with `set`, Mail's fresh read of it at the preview's revision: each reply it names is one of
  * the set's, with the same recipient's address, subject and body (F7k re-check 36, finding 239); it sends from the

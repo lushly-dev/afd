@@ -26,7 +26,12 @@ import {
 import { answeringTemplate, replySetsTemplate } from './views-replysets.js';
 import { screeningTemplate } from './views-screening.js';
 import { storyTemplate as openStoryTemplate, storiesTemplate } from './views-stories.js';
-import { draftsTemplate, settlingTemplate, snoozeTemplate } from './views-writing.js';
+import {
+	draftsTemplate,
+	settlingTemplate,
+	snoozeTemplate,
+	unsavedTemplate,
+} from './views-writing.js';
 import type { WaitingProposal, WaitingStory, WaitingSuggestion } from './waiting.js';
 
 const mailboxTemplate = html<MailboxItem, MailReply>`
@@ -791,6 +796,7 @@ export const mainTemplate = html<MailReply>`
 			>`
 		)}
 	</div>
+	${when((x) => !!x.unsaved, unsavedTemplate)}
 	${when((x) => x.outcomes.length > 0 || x.waiting.length > 0 || x.canUndo, changesTemplate)}
 	${when((x) => x.view.view === 'inbox' || x.view.view === 'mailbox', listsTemplate)}
 	${when((x) => x.view.view === 'search', searchTemplate)}
@@ -938,6 +944,17 @@ export const mainStyles = css`
 		gap: var(--violet-space-inline-tight);
 		align-items: baseline;
 	}
+	/* The question before writing is discarded (#4338): a card, its start edge in the danger border. */
+	.unsaved {
+		display: grid;
+		gap: var(--violet-space-stack-group);
+		padding: var(--violet-space-layout-panel);
+		border: 1px solid transparent;
+		border-inline-start: var(--violet-space-inline-hairline) solid var(--violet-color-state-danger-border);
+		border-radius: var(--violet-radius-control);
+		background: var(--violet-color-surface-card);
+		box-shadow: var(--violet-shadow-card);
+	}
 	@media (forced-colors: active) {
 		:host,
 		.meta,
@@ -951,7 +968,8 @@ export const mainStyles = css`
 			color: CanvasText;
 		}
 		.items > li,
-		.messages > li {
+		.messages > li,
+		.unsaved {
 			border-color: CanvasText;
 			background: Canvas;
 		}

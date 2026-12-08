@@ -6,6 +6,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
+import { DETACHED } from './mail-gate.js';
 
 /** What the call was, so one code can be worded for it. */
 export type Doing =
@@ -114,6 +115,8 @@ export function explain(
 	if (code === 'OVERLAY_MODAL_BUSY')
 		return said('Loam is asking you something else; answer that first', 'ask-again');
 	if (code === 'HUMAN_REQUIRED') return said('Sign in to Loam to confirm this', 'none');
+	// Refused by the element's gate before it reached Loam: Mail was out of the page (#4338, review pass 11).
+	if (code === DETACHED) return said(`${declined(doing)}: Mail was closed before it began`, 'none');
 	if (CHANGED.has(code)) return said('This changed since you looked', 'reread');
 	if (code === 'MOUNT_APPROVAL_UNAVAILABLE')
 		return said("Loam can't show all of this to confirm it", 'shorten');

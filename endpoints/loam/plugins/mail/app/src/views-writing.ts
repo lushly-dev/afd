@@ -5,7 +5,7 @@
  * a label that says where it came from, apart from the engine's facts in the app's words (section 6).
  */
 
-import { html, repeat, when } from '@lushly-dev/fast-element';
+import { html, repeat, Updates, type ViewTemplate, when } from '@lushly-dev/fast-element';
 import type { DraftRow, RecipientLine, SendingAccount } from './drafts.js';
 import type { MailReply } from './elements.js';
 import type { UnknownSendRow } from './outbound.js';
@@ -293,6 +293,71 @@ export const settlingTemplate = html<MailReply>`
 			</ol>
 		</section>`
 	)}
+`;
+
+/**
+ * V2, V8 and V9: the one question before another thread, draft or reply set opens over writing not saved (#4338). Focus
+ * moves to Keep editing, the choice that loses nothing, and Escape keeps editing too; its words name only item numbers.
+ * While Mail still saves or sends the writing, it says the open waits and offers no Discard.
+ */
+/**
+ * The question as rendered around the Discard pressed, its text, Discard's own label and the request it was asked for, so
+ * Discard acts only on what the person read (#4338, findings 73 and 83).
+ */
+function rendered(event: Event): { text: string; discard: string; request: string | undefined } {
+	const button = event.currentTarget as HTMLElement;
+	const text = button.closest('.unsaved')?.querySelector('#unsaved-text')?.textContent ?? '';
+	return { text, discard: button.textContent?.trim() ?? '', request: button.dataset.request };
+}
+
+/** Each element's Discard, and what it was made for: its request, the loss its question describes and its label. */
+const discards = new WeakMap<MailReply, { key: string; button: ViewTemplate<MailReply> }>();
+
+/**
+ * Discard, as a button made anew whenever its request or the loss described changes, never one relabelled: a press begun
+ * on one question cannot end as a click on the next, as when a shell route changes the open between press and release
+ * (#4338, finding 98). Null while no Discard is offered.
+ */
+function discardOf(x: MailReply): ViewTemplate<MailReply> | null {
+	const asked = x.unsaved;
+	if (!asked?.discard) return null;
+	const key = JSON.stringify([asked.request ?? '', asked.text, asked.discard]);
+	const made = discards.get(x);
+	if (made?.key === key) return made.button;
+	// A Discard replaced while it held focus would leave focus on the page, where Escape no longer keeps editing: focus
+	// moves to Keep editing, the choice that loses nothing (review pass 14, finding 100).
+	if (made && x.shadowRoot?.activeElement?.closest('.discard-writing'))
+		void Updates.next().then(() =>
+			(x.shadowRoot?.querySelector('.keep-editing') as HTMLElement | null)?.focus()
+		);
+	const button = html<MailReply>`<violet-button
+		class="discard-writing"
+		appearance="danger"
+		data-request="${(y) => y.unsaved?.request ?? ''}"
+		@click="${(y, c) => y.guard.discard(rendered(c.event))}"
+		>${(y) => y.unsaved?.discard}</violet-button
+	>`;
+	discards.set(x, { key, button });
+	return button;
+}
+
+export const unsavedTemplate = html<MailReply>`
+	<section
+		class="unsaved"
+		role="alertdialog"
+		aria-labelledby="unsaved-title"
+		aria-describedby="unsaved-text"
+		@keydown="${(x, c) => x.guard.key(c.event as KeyboardEvent)}"
+	>
+		<h2 id="unsaved-title">${(x) => x.unsaved?.title}</h2>
+		<p id="unsaved-text">${(x) => x.unsaved?.text}</p>
+		<div class="row">
+			<violet-button class="keep-editing" appearance="secondary" @click="${(x) => x.guard.keep()}"
+				>Keep editing</violet-button
+			>
+			${(x) => discardOf(x)}
+		</div>
+	</section>
 `;
 
 /** V2: snooze the thread until a day the person picks, or end its snooze. */
