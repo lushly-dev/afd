@@ -698,3 +698,58 @@ fn r8_b7_stale_tantivy_handle_cannot_read_or_write_replacement_via_for_move_meth
         "stale TantivyIndex handle from A MUST NOT chunks_for_move on B"
     );
 }
+
+/// #4539 row 25 (D248): a move record's replacement must be a state that may follow the stored
+/// one, by the rule both backends share (`MoveRecordState::check_step`). Skipping `verified` is
+/// refused with that rule's error, and the stored `copying` record still takes a legal step.
+#[test]
+fn row_25_a_move_record_step_is_checked_by_the_shared_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = verifier(GOOD_MAC);
+    let backend = EmbeddedBackend::new(dir.path(), opts()).with_move_record_verifier(v.clone());
+    let space_dir = backend.space_dir("main");
+    let sid = umbel_store_embedded::prepare_embedded_move_target_with(
+        &space_dir,
+        "main",
+        "mv-row-25",
+        opts(),
+        None,
+        Some(&v),
+        |sid| {
+            Ok(signed_target_record(
+                "mv-row-25",
+                "main",
+                "copying",
+                sid,
+                "pg1",
+                GOOD_MAC,
+            ))
+        },
+    )
+    .unwrap();
+    let step = |from: &str, to: &str| {
+        let next = signed_target_record("mv-row-25", "main", to, &sid, "pg1", GOOD_MAC);
+        let current = from.to_owned();
+        umbel_store_embedded::transition_embedded_move_record_cas(
+            &space_dir,
+            "main",
+            opts(),
+            "mv-row-25",
+            &sid,
+            &[from],
+            &next,
+            None,
+            Some(&v),
+            move |_| Ok(("mv-row-25".to_owned(), current)),
+        )
+    };
+    let want = umbel_store::MoveRecordState::Copying
+        .check_step(umbel_store::MoveRecordState::Switched)
+        .unwrap_err();
+    assert_eq!(
+        step("copying", "switched").unwrap_err().to_string(),
+        want.to_string()
+    );
+    step("copying", "verified").expect("copying -> verified");
+    step("verified", "switched").expect("verified -> switched");
+}

@@ -916,6 +916,8 @@ where
                 Ok(val)
             }
             MoveCasAction::Commit(rec, val) => {
+                // Which state may follow which is one rule both backends call (D248).
+                umbel_store::check_move_record_step(&current.state, &rec.state)?;
                 if let (Some(a), Some(cur_auth)) = (&auth, &verified_cur) {
                     if rec.move_id != current.move_id || rec.space_lookup != current.space_lookup {
                         return Err(StoreError::Corrupt(

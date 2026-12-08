@@ -1199,6 +1199,8 @@ where
                 "replacement moveRecord has missing or invalid state".to_owned(),
             ))
         })?;
+    // Which state may follow which is one rule both backends call (D248).
+    umbel_store::check_move_record_step(&cur_state, next_record_state.as_str()).map_err(E::from)?;
     let next_is_abort = next_record_state == crate::move_gate::MoveRecordState::Aborted;
     if import_in_progress && !next_is_abort {
         return Err(E::from(StoreError::Busy));

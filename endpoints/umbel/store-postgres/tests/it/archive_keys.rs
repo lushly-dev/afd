@@ -840,6 +840,24 @@ fn streaming_export_import_handles_70_memory_versions_70_graph_rows_and_legacy_k
         "70-version single record must pass paged memory_versions/memory_terms check: {chk_70ver:?}"
     );
     // Switch `pg2` with an authenticated `switched` move record so ordinary public reads open.
+    let switched_pg2_verified = signed_move_row_for_test(
+        move_id,
+        "main",
+        "pg2",
+        &sl,
+        &dst_sid,
+        "verified",
+        &attest,
+        1_700_000_001_000,
+    );
+    umbel_store_postgres::transition_move_record_cas(
+        &pool2,
+        &schema,
+        &["copying"],
+        Some(&dst_sid),
+        &switched_pg2_verified,
+    )
+    .expect("copying -> verified");
     let switched_pg2 = signed_move_row_for_test(
         move_id,
         "main",
@@ -853,7 +871,7 @@ fn streaming_export_import_handles_70_memory_versions_70_graph_rows_and_legacy_k
     umbel_store_postgres::transition_move_record_cas(
         &pool2,
         &schema,
-        &["copying"],
+        &["verified"],
         Some(&dst_sid),
         &switched_pg2,
     )
@@ -1216,6 +1234,24 @@ fn pass4_retained_handle_thaw_registry_paged_lanes_and_streaming_check() {
     let chk2 = check_pg_space_streaming(&ctx2_verify).expect("check_pg_space_streaming pg2");
     assert!(chk2.healthy(), "pg2 streaming check failed: {chk2:?}");
 
+    let switched_pg2_verified = signed_move_row_for_test(
+        move_id,
+        "main",
+        "pg2",
+        &sl,
+        &dst_sid,
+        "verified",
+        &attest,
+        1_700_000_005_000,
+    );
+    umbel_store_postgres::transition_move_record_cas(
+        &pool2,
+        &schema,
+        &["copying"],
+        Some(&dst_sid),
+        &switched_pg2_verified,
+    )
+    .expect("copying -> verified");
     let switched_pg2 = signed_move_row_for_test(
         move_id,
         "main",
@@ -1229,7 +1265,7 @@ fn pass4_retained_handle_thaw_registry_paged_lanes_and_streaming_check() {
     umbel_store_postgres::transition_move_record_cas(
         &pool2,
         &schema,
-        &["copying"],
+        &["verified"],
         Some(&dst_sid),
         &switched_pg2,
     )
@@ -1329,6 +1365,24 @@ fn pass4_retained_handle_thaw_registry_paged_lanes_and_streaming_check() {
     // `#110`/`#117`: Once the reverse move switches to `switched`, a NEW `PgGraphStore` can write
     // graph nodes to the switched incarnation, while the RETAINED `graph1` handle (bound to
     // `orig_sid`) MUST fail `clear(0)` with `StoreError::Busy` and leave the new graph intact!
+    let switched_rev_verified = signed_move_row_for_test(
+        "mv-pass4-reverse",
+        "main",
+        "pg1",
+        &sl,
+        &rev_sid,
+        "verified",
+        &attest,
+        1_700_000_020_000,
+    );
+    umbel_store_postgres::transition_move_record_cas(
+        &pool1,
+        &schema,
+        &["copying"],
+        Some(&rev_sid),
+        &switched_rev_verified,
+    )
+    .expect("copying -> verified");
     let switched_rev = signed_move_row_for_test(
         "mv-pass4-reverse",
         "main",
@@ -1342,7 +1396,7 @@ fn pass4_retained_handle_thaw_registry_paged_lanes_and_streaming_check() {
     umbel_store_postgres::transition_move_record_cas(
         &pool1,
         &schema,
-        &["copying"],
+        &["verified"],
         Some(&rev_sid),
         &switched_rev,
     )
