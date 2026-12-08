@@ -584,16 +584,8 @@ function unconditionalSkip(args, code, at) {
 function namesBody(arg, code, at) {
 	if (/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+$/.test(arg)) return true;
 	if (!/^[A-Za-z_$][\w$]*$/.test(arg)) return false;
-	const name = arg.replaceAll('$', '\\$');
-	// A parameter list with one level of nested parentheses (`(a = f()) =>`), and a type
-	// annotation that may itself hold an arrow (`: () => void`).
-	const params = '\\((?:[^()]|\\([^()]{0,200}\\)){0,400}\\)';
-	const annotation = '(?::(?:[^=;]|=>){0,200})?';
-	const declaresFunction = new RegExp(
-		`(?<![\\w$.])(?:(?:async\\s+)?function\\b\\s*\\*?\\s*${name}(?![\\w$])|(?:const|let|var)\\s+${name}\\s*${annotation}=(?![=>])\\s*(?:async\\b\\s*)?(?:function\\b|${params}\\s*${annotation}=>|[A-Za-z_$][\\w$]*\\s*=>))`
-	);
-	if (declaresFunction.test(code)) return true;
-	if (importedNames(code).has(arg)) return true;
+	const { functions, imports } = fileNames(code);
+	if (functions.has(arg) || imports.has(arg)) return true;
 	return (destructuredBindings(code).get(arg) ?? []).some(({ from, to }) => from <= at && at <= to);
 }
 
@@ -674,6 +666,42 @@ function memberPosition(code, at) {
 		/[\w$)\]'"`]/.test(code[k]) &&
 		!/\b(?:case|return|await|yield|typeof)$/.test(code.slice(Math.max(0, k - 8), k + 1))
 	);
+}
+
+// A parameter list with one level of nested parentheses (`(a = f()) =>`), and a type annotation
+// that may itself hold an arrow (`: () => void`).
+const PARAMS = '\\((?:[^()]|\\([^()]{0,200}\\)){0,400}\\)';
+const ANNOTATION = '(?::(?:[^=;]|=>){0,200})?';
+const IDENTIFIER = '[A-Za-z_$][\\w$]*';
+// Tried at every offset (a lookahead consumes nothing), so a declaration inside another's
+// match, such as a `function` in a default value, is still read.
+const DECLARES_FUNCTION = new RegExp(
+	`(?<![\\w$.])(?=(?:async\\s+)?function\\b\\s*\\*?\\s*(${IDENTIFIER})(?![\\w$])|(?:const|let|var)\\s+(${IDENTIFIER})\\s*${ANNOTATION}=(?![=>])\\s*(?:async\\b\\s*)?(?:function\\b|${PARAMS}\\s*${ANNOTATION}=>|${IDENTIFIER}\\s*=>))`,
+	'g'
+);
+
+const namesCache = { code: null, names: null };
+
+let namesReads = 0;
+
+/**
+ * How many times `fileNames` has read a file's declared and imported names rather than reuse
+ * them: a test holds it to once per file (#4600), as `destructuredBindingsReads` does.
+ */
+export const fileNamesReads = () => namesReads;
+
+/**
+ * The names masked `code` declares as a function (`function run`, `const run = () =>`,
+ * `let run = async function`) and those it imports. Computed once per file (#4600).
+ */
+function fileNames(code) {
+	if (namesCache.code === code) return namesCache.names;
+	namesReads += 1;
+	const functions = new Set();
+	for (const match of code.matchAll(DECLARES_FUNCTION)) functions.add(match[1] ?? match[2]);
+	namesCache.code = code;
+	namesCache.names = { functions, imports: importedNames(code) };
+	return namesCache.names;
 }
 
 const bindingsCache = { code: null, bindings: null };
