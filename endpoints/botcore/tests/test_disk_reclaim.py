@@ -56,6 +56,42 @@ def test_a_dry_run_changes_nothing(repo: dict[str, Path], state: Path) -> None: 
     assert "last_dry_run" in json.loads((state / "status.json").read_text())
 
 
+def test_a_receipt_says_what_started_the_run_and_the_space_before_it(
+    repo: dict[str, Path],  # noqa: F811
+    state: Path,
+) -> None:
+    data = run_reclaim(apply=True)
+    receipt = json.loads(Path(data["receipt"]).read_text(encoding="utf-8"))
+    assert receipt["trigger"] == "manual"  # disk-reclaim called directly
+    assert receipt["low_before"] == []
+    assert receipt["free_before"].keys() == receipt["free_after"].keys()
+    assert all(isinstance(free, int) for free in receipt["free_before"].values())
+    before = {v["mount"]: v for v in receipt["volumes_before"]}
+    after = {v["mount"]: v for v in receipt["volumes_after"]}
+    assert before.keys() == after.keys()
+    assert all(v.keys() == after[m].keys() for m, v in before.items())
+    status = json.loads((state / "status.json").read_text())
+    assert status["last_apply"]["trigger"] == "manual"
+
+
+@pytest.mark.parametrize("trigger", ["scheduled", "low", "forced"])
+def test_the_job_s_trigger_reaches_the_receipt(
+    repo: dict[str, Path],  # noqa: F811
+    state: Path,
+    trigger: str,
+) -> None:
+    result = asyncio.run(reclaim.run_reclaim(trigger=trigger))
+    assert result.success, result.error
+    receipt = json.loads(Path(result.data["receipt"]).read_text(encoding="utf-8"))
+    assert receipt["trigger"] == trigger
+    assert json.loads((state / "status.json").read_text())["last_dry_run"]["trigger"] == trigger
+
+
+def test_an_unknown_trigger_is_refused(state: Path) -> None:
+    with pytest.raises(ValueError, match="unknown reclaim trigger"):
+        asyncio.run(reclaim.run_reclaim(trigger="cron"))
+
+
 def test_apply_strips_only_ready_untracked_ignored_output(
     repo: dict[str, Path],  # noqa: F811
     state: Path,
@@ -150,6 +186,8 @@ def test_low_space_strips_pressure_patterns_and_younger_output(
     assert done.get("dist") == "pressure-1.0d"
     assert done.get("node_modules") == "pressure-1.0d"
     assert data["still_low"] == [str(mount)]
+    assert data["low_before"] == [str(mount)]
+    assert any(v["mount"] == str(mount) and v["below_threshold"] for v in data["volumes_before"])
 
 
 def test_aged_folders_wait_for_rust_builds(

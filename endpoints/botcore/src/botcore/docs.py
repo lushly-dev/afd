@@ -1030,9 +1030,15 @@ worktree is idle and unused and the path is still ignored and untracked. When a 
 is below its threshold (or `pressure=True`) it also strips `when = "pressure"` patterns and
 lowers the idle threshold to 1 day, then 6 hours. Never follows links or junctions. One run per
 machine; every run writes a receipt (the response's `receipt`) and updates status.json in the
-state folder (`BOTCORE_DISK_STATE` overrides it). Tier 2 also removes worktrees T3 Code does not
-manage that hold nothing unique and whose work has landed (`git worktree remove`, branch kept,
-commits pinned under refs/botcore/removed/ first, after the same just-before rechecks);
+state folder (`BOTCORE_DISK_STATE` overrides it). A receipt says what started the run
+(`trigger`: `scheduled` for the job's daily run, `low` when the hourly job saw a volume newly
+below its threshold or one still below it lose another gigabyte, `forced` for
+`disk-run --force`, `manual` for disk_reclaim itself; status's `last_apply` carries it too),
+the volumes below threshold when it started (`low_before`) and free space before and after
+(`free_before`, `volumes_before`, `free_after`, `volumes_after`).
+Older receipts lack the before fields and `trigger`. Tier 2 also removes worktrees T3 Code
+does not manage that hold nothing unique and whose work has landed (`git worktree remove`,
+branch kept, commits pinned under refs/botcore/removed/ first, after the same just-before rechecks);
 include_restorable also removes those that hold nothing unique but have not landed. Tier 2 is
 off while T3 Code's settings cannot be read. The hourly job uses tier 2 only after
 `disk_setup(remove_landed=True)`. A folder holding `.git` is never deleted through: inside an

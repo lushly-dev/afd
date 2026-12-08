@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from afd import CommandResult, success
 
+from botcore_factory.gateway import claim_makers
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release
 from botcore_factory.gateway.github import (
@@ -424,10 +425,14 @@ def _release_on_merge(gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bo
             changed = True
             reason = f"merged in #{pull['number']}"
             gw.github.add_comment(repo, number, claim_rules.release_body(record.holder(), reason))
+            claim_makers.forget(gw, repo, number, record.holder())
             issue = gw.github.issue(repo, number)
             if issue is not None and IN_PROGRESS in issue.get("labels", []):
                 gw.github.remove_label(repo, number, IN_PROGRESS)
         elif isinstance(record, Release) and record.branch == branch:
+            claim_makers.forget(
+                gw, repo, number, {"branch": record.branch, "machine": record.machine}
+            )
             issue = gw.github.issue(repo, number)
             if issue is not None and IN_PROGRESS in issue.get("labels", []):
                 if spend and not changed:

@@ -160,6 +160,18 @@ lease. A caller of the gateway's `issue-claim` passes the same value as `holder.
 gateway claim made under a host name renews and releases only under that name until its lease
 runs out.
 
+A holder is public, so the gateway does not take the caller's word for it. It keeps, in its
+own state and never in the comment, the actor of the token that made each claim, and refuses
+`CLAIM_NOT_YOURS` when another token renews or releases that claim or publishes its evidence
+(`evidence-publish`) ([#4080](https://github.com/lushly-dev/afd/issues/4080)). A cell acts on
+the claim its foreman (or lane) made only when both tokens name the same machine (issue cell
+and foreman tokens as `cell@<host>` and `foreman@<host>`), since all cells on a host share one
+token ([#4365](https://github.com/lushly-dev/afd/issues/4365) gives
+each its own). The lane acts for every queued entry, so `pr-open` and `pr-merge` still check only
+that a claim has not moved to another branch (`CLAIM_LOST`), and the owner route acts for any
+holder; the owner's own claims are bound to it. A renewal keeps the claim's maker. A claim made
+before this binding keeps working, unbound, until its lease runs out.
+
 ## Callers and tokens
 
 A caller needs the URL, its route and a token for that route. The routes are `cell`,
@@ -211,7 +223,7 @@ sudo -u $SVC $GW/factory-gateway-admin token issue \
 ```
 
 `--kind` is `human`, `agent` or `service`; `--actor` is the name the journal records for every
-write the token makes. Name every `session`, `foreman` and `lane` token on one machine
+write the token makes. Name every `session`, `foreman`, `lane` and `cell` token on one machine
 `<role>@<machine>`, with the same `<machine>` (as above, `$(hostname -s)`): the gateway binds a
 machine's host record (`refs/factory/hosts/<alias>`) to the part after `@` of the first token that
 writes it, so a token naming another machine, or none, is refused that record (`FORBIDDEN`) and

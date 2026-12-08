@@ -412,13 +412,18 @@ def test_a_failed_validation_does_not_allow_a_merge(run):
     )
 
 
-def test_a_clean_green_pull_request_merges_at_once_and_frees_its_claims(run):
+def test_a_clean_green_pull_request_merges_at_once_and_frees_its_claims(run, tmp_path):
     gateway = run()
     gateway.edit(
         lambda d: next(p for p in d["pullRequests"] if p["number"] == 44).update(branch="fix/perf")
     )
     holder = {"branch": "fix/perf", "machine": "workstation"}
     assert gateway("lane", "issue-claim", repo=REPO, numbers=[103], holder=holder).success
+
+    def makers() -> dict:
+        return GatewayState(tmp_path / "run" / "state").get("claimMakers")
+
+    assert f"{REPO}#103" in makers()
     gateway.edit(
         lambda d: next(p for p in d["pullRequests"] if p["number"] == 44).update(closes=[103])
     )
@@ -429,6 +434,7 @@ def test_a_clean_green_pull_request_merges_at_once_and_frees_its_claims(run):
     assert merged.data == {"state": "merged", "autoMerge": False, "changed": True}
     assert gateway("lane", "pr-status", repo=REPO, number=44).data["state"] == "merged"
     assert gateway("lane", "claim-list", repo=REPO).data["claims"] == []
+    assert makers() == {}  # the private record of who made it goes too
     issue = gateway("lane", "issue-get", repo=REPO, number=103).data
     assert issue["state"] == "closed"
     assert "status:in-progress" not in issue["labels"]

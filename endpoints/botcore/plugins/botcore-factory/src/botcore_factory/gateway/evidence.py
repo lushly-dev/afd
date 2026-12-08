@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from afd import CommandResult, success
 
+from botcore_factory.gateway import claim_makers
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway.github import HeadMoved
 from botcore_factory.gateway.uploads import MAX_INSPECTED_ENTRIES
@@ -86,7 +87,8 @@ def _holds_or_refuse(gw: Gateway, repo: str, number: int, holder: dict[str, Any]
             "Claim the issue first (a cell's claim is made at cell-register); only its holder "
             "publishes its evidence",
         )
-    if not any(claim.held_by(holder["branch"], holder["machine"]) for claim in live):
+    held = next((c for c in live if c.held_by(holder["branch"], holder["machine"])), None)
+    if held is None:
         raise refuse(
             "NOT_HOLDER",
             f"Issue {number} is held by {live[-1].describe()}, not by {holder['branch']} on "
@@ -95,6 +97,7 @@ def _holds_or_refuse(gw: Gateway, repo: str, number: int, holder: dict[str, Any]
             "the issue's evidence",
             holder=live[-1].holder(),
         )
+    claim_makers.check(gw, repo, held, "nothing was published")
 
 
 def _check_tree(gw: Gateway, entries: list[dict[str, Any]]) -> list[str]:

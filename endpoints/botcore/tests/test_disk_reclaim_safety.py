@@ -229,7 +229,7 @@ def test_the_job_reports_a_refused_reclaim(
             error=SimpleNamespace(code="DISK_RUN_IN_PROGRESS", message="busy"),
         )
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", refused)
+    monkeypatch.setattr(reclaim, "run_reclaim", refused)
     result = asyncio.run(setup.disk_run(force=True))
     assert not result.success and result.error.code == "DISK_RUN_IN_PROGRESS"
 

@@ -16,6 +16,7 @@ from typing import Any, TypeVar, cast
 from afd import CommandResult, error, success
 from botcore.context import current_call
 
+from botcore_factory.gateway import claim_makers as makers
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway import service_merge, service_refs, service_reviews, service_workflow
 from botcore_factory.gateway.cache import CachedGitHub
@@ -678,6 +679,7 @@ class Gateway:
                 (c for c in live_claims if c.held_by(holder["branch"], holder["machine"])), None
             )
             if own_live is not None:
+                makers.check(self, repo, own_live, "nothing was claimed")
                 record: Claim | Release | None = own_live
                 live = True
             elif live_claims:
@@ -716,6 +718,7 @@ class Gateway:
         rows = []
         for issue, record, live, prior_status in plan:
             number = issue["number"]
+            makers.record(self, repo, number, holder, until, renewal=bool(live))
             self.github.add_comment(
                 repo, number, claim_rules.claim_body(holder, until, status=prior_status)
             )
@@ -784,6 +787,8 @@ class Gateway:
                     "releases a claim",
                     holder=requested.holder(),
                 )
+            if not force:
+                makers.check(self, repo, requested, "nothing was released")
             target_claim = requested
         elif force and standing:
             target_claim = live_standing[-1] if live_standing else standing[-1]
@@ -843,6 +848,7 @@ class Gateway:
             number,
             claim_rules.release_body(released, reason, status=target_claim.prior_status),
         )
+        makers.forget(self, repo, number, target_claim.holder())
         surviving = (
             []
             if issue["state"] != "open"

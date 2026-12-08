@@ -262,17 +262,23 @@ class FakeGatewayHarness:
         arguments: dict[str, Any],
         *,
         on_behalf_of: str | None = None,
+        actor_id: str | None = None,
     ) -> dict[str, Any]:
+        """Call as the route's actor, or as ``actor_id`` on that route (another token)."""
         self.calls.append((route, command, dict(arguments)))
         base_actor = ROUTE_ACTORS[route]
-        actor = Actor(kind=base_actor.kind, id=base_actor.id, on_behalf_of=on_behalf_of)
+        actor = Actor(kind=base_actor.kind, id=actor_id or base_actor.id, on_behalf_of=on_behalf_of)
         result = asyncio.run(
             self._hosts[route].execute(command, arguments, CommandContext(actor=actor))
         )
         return result.model_dump(mode="json", exclude_none=True)
 
-    def upload(self, route: str, data: bytes, params: dict[str, Any]) -> dict[str, Any]:
+    def upload(
+        self, route: str, data: bytes, params: dict[str, Any], *, actor_id: str | None = None
+    ) -> dict[str, Any]:
         self.uploads_log.append((route, dict(params)))
         actor = ROUTE_ACTORS[route]
+        if actor_id is not None:
+            actor = Actor(kind=actor.kind, id=actor_id)
         result = self._uploads.receive(route, actor, data, params)
         return result.model_dump(mode="json", exclude_none=True)
