@@ -559,6 +559,8 @@ export class DraftsView {
 		try {
 			const result = await this.#client.call<DraftData>(command, { draft });
 			this.mutating = null;
+			// The write is answered: the list's reads after it hold no open, as a save's do not (#4631, finding 101).
+			if (action === this.#action) this.#workingOn = null;
 			if (epoch !== this.#epoch) return;
 			if (!result.success || !result.data) {
 				this.#note = '';
