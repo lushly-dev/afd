@@ -32,15 +32,27 @@
 //! Elsewhere an open file can be unlinked, so idle connections are kept as they always were,
 //! without a lease or a timer.
 //!
-//! The same property saves opening a connection to check which file a path names. The move gate
-//! and the host's identity probe read a database's `meta` by its path on every operation, because
-//! elsewhere a connection can outlive its file's name. Where an open file stays at its path
-//! ([`OPEN_FILES_STAY`]), a set notes the identity (volume and file id) of the file each of its
-//! connections opened ([`Idle::connect`]). While the path still names that file
-//! ([`is_file_at`]), the gate takes the operation's own connection as the file at the path, and a
-//! read by path ([`crate::move_state::read_db_meta_unlocked`]) borrows one of this process's idle
-//! connections to that file ([`with_idle_connection`]) before it opens one. A link anywhere on the
-//! path can be pointed elsewhere while the file stays open, so the path alone is not enough.
+//! Kept connections also save opening one to check which file a path names. The move gate and the
+//! host's identity probe read a database's `meta` by its path on every operation, because a
+//! connection can outlive its file's name: a link on the path can be pointed elsewhere, and outside
+//! Windows the file itself can be renamed, unlinked or replaced while it is open. So a set notes the
+//! identity of the file each of its connections opened ([`Idle::connect`]): the volume and the
+//! 128-bit file id on Windows, the device and inode elsewhere ([`FILE_IDS`]). No other file can
+//! have the identity of a file a connection still holds open, as an inode is not freed while it is
+//! open, so while the path names that identity ([`is_file_at`]) a connection the set holds is to
+//! the file at the path. Then the gate takes the operation's own connection as the file at the
+//! path, and a read by path ([`crate::move_state::read_db_meta_unlocked`]) borrows one of this
+//! process's idle connections to that file ([`with_idle_connection`]) before it opens one; on
+//! Windows only since #4520, everywhere since #4534. While a connection holds a file open, a file
+//! renamed, unlinked or replaced at the path has another identity there, so the read opens the
+//! file by path as before. Once a set's last connection closes, its file's inode number can be
+//! given to a new file at the path, but a connection the set keeps after that noted the new file
+//! when it opened it; the identity is never trusted without a connection held open.
+//!
+//! The inode argument needs a local filesystem, where this kernel alone frees inodes and every
+//! live file has its own number. A space on a network or shared filesystem (NFS, SMB, `cifs`
+//! with `noserverino`) or on a FUSE filesystem that makes up inode numbers is not supported: the
+//! store runs SQLite in WAL mode, which SQLite does not support on a network filesystem either.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,6 +71,10 @@ pub(crate) const OPEN_FILES_STAY: bool = cfg!(windows);
 /// Whether idle connections are kept under a lease: where an open file cannot be deleted.
 const LEASED: bool = OPEN_FILES_STAY;
 
+/// Whether a file's identity can be read ([`file_at`]), so a set notes the file its connections
+/// opened and a read by path may borrow one: on Windows and on Unix.
+pub(crate) const FILE_IDS: bool = cfg!(any(windows, unix));
+
 /// How long a leased set keeps its idle connections after its last use.
 pub(crate) const IDLE_FOR: Duration = Duration::from_millis(500);
 
@@ -75,7 +91,7 @@ struct Inner<T> {
     timeout: Duration,
     idle_for: Duration,
     /// The database file under `store/` a read by path may borrow from, and how to list the set
-    /// for it once it holds a lease ([`Idle::for_file`]).
+    /// for it once it keeps a connection ([`Idle::for_file`]).
     lends: Option<Lends<T>>,
     /// The file its connections opened ([`Idle::connect`]).
     file: Mutex<Identity>,
@@ -89,7 +105,8 @@ struct Inner<T> {
 /// A database file's name, and how to list a set as a lender for it.
 type Lends<T> = (&'static str, fn(&Arc<Inner<T>>, &'static str));
 
-/// A file's identity: its volume's serial number and its 128-bit id on that volume.
+/// A file's identity: on Windows its volume's serial number and its 128-bit id on that volume, on
+/// Unix its device and inode.
 pub(crate) type FileId = (u64, u128);
 
 /// The file a set's connections opened.
@@ -166,8 +183,8 @@ impl<T: Send + 'static> Idle<T> {
 
 impl Idle<Connection> {
     /// A set of connections to `file` (a file name under `space_dir`'s `store/`), given a busy
-    /// timeout of `timeout`, which a read of its `meta` by path may borrow from where sets are
-    /// leased.
+    /// timeout of `timeout`, which a read of its `meta` by path may borrow from where a file's
+    /// identity can be read ([`FILE_IDS`]).
     pub(crate) fn for_file(
         space_dir: &Path,
         file: &'static str,
@@ -177,8 +194,9 @@ impl Idle<Connection> {
         Self::build(space_dir, max, timeout, LEASED, Some((file, list_for_file)))
     }
 
-    /// Open a connection to the file at `path` with `open`, noting which file it opened where open
-    /// files stay: the file at `path` both before and after the open. When the open created the
+    /// Open a connection to the file at `path` with `open`, noting which file it opened where a
+    /// file's identity can be read ([`FILE_IDS`]): the file at `path` both before and after the
+    /// open. When the open created the
     /// file, which file the connection is to is not known, so the file now there is opened again
     /// the same way and that connection kept. A connection whose file cannot be read, or differs
     /// from the set's, leaves the set without an identity for good.
@@ -187,7 +205,7 @@ impl Idle<Connection> {
         path: &Path,
         open: impl Fn() -> Result<Connection, E>,
     ) -> Result<Connection, E> {
-        if !OPEN_FILES_STAY {
+        if !FILE_IDS {
             return open();
         }
         let mut before = file_at(path);
@@ -228,8 +246,8 @@ impl<T> Inner<T> {
     }
 }
 
-/// The identity of the file `path` names, following links, where open files stay; `None`
-/// elsewhere or when it cannot be read.
+/// The identity of the file `path` names, following links, where it can be read ([`FILE_IDS`]);
+/// `None` elsewhere or when it cannot be read.
 pub(crate) fn file_at(path: &Path) -> Option<FileId> {
     #[cfg(windows)]
     {
@@ -242,7 +260,13 @@ pub(crate) fn file_at(path: &Path) -> Option<FileId> {
             .ok()?;
         umbel_windows::file_id::file_id_128(&file).ok()
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.dev(), u128::from(meta.ino())))
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
         None
@@ -250,12 +274,14 @@ pub(crate) fn file_at(path: &Path) -> Option<FileId> {
 }
 
 /// Whether `path` names the file `id`, which a connection held open: so the connection is to the
-/// file at the path. Never where open files do not stay, or with no identity.
+/// file at the path, as no other file can have the identity of one held open. Never where a file's
+/// identity cannot be read, or with no identity.
 pub(crate) fn is_file_at(path: &Path, id: Option<FileId>) -> bool {
-    OPEN_FILES_STAY && id.is_some() && file_at(path) == id
+    FILE_IDS && id.is_some() && file_at(path) == id
 }
 
-/// List `inner` as a lender for `file`, keyed once its space directory exists (it holds a lease).
+/// List `inner` as a lender for `file`, keyed once its space directory exists (it keeps a
+/// connection to a file in it).
 fn list_for_file(inner: &Arc<Inner<Connection>>, file: &'static str) {
     let key = file_key(&inner.space_dir, file);
     let mut files = files();
@@ -274,6 +300,8 @@ fn put<T: Send + 'static>(inner: &Arc<Inner<T>>, item: T) {
         let mut state = inner.lock();
         if state.items.len() < inner.max {
             state.items.push(item);
+            drop(state);
+            list_unleased(inner);
             None
         } else {
             Some(item)
@@ -311,6 +339,22 @@ fn put_leased<T: Send + 'static>(inner: &Arc<Inner<T>>, item: T) -> Option<T> {
     None
 }
 
+/// List an unleased set that lends ([`Idle::for_file`]) for reads by path, once: it has no lease
+/// to give back, so the background thread never takes it.
+fn list_unleased<T: Send + 'static>(inner: &Arc<Inner<T>>) {
+    let Some((file, list)) = inner.lends else {
+        return;
+    };
+    let mut registered = inner
+        .registered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !*registered {
+        list(inner, file);
+        *registered = true;
+    }
+}
+
 fn register<T: Send + 'static>(inner: &Arc<Inner<T>>, reaper: &Reaper) {
     let mut registered = inner
         .registered
@@ -328,7 +372,7 @@ fn register<T: Send + 'static>(inner: &Arc<Inner<T>>, reaper: &Reaper) {
     *registered = true;
 }
 
-/// The connection sets of each database file that hold a lease ([`Idle::for_file`]).
+/// The connection sets of each database file that have kept a connection ([`Idle::for_file`]).
 type Files = HashMap<PathBuf, Vec<Weak<Inner<Connection>>>>;
 
 fn files() -> MutexGuard<'static, Files> {
@@ -347,8 +391,8 @@ fn file_key(space_dir: &Path, file: &str) -> PathBuf {
 
 /// Run `read` on one of this process's idle connections to `file` under `space_dir` whose busy
 /// timeout is `timeout` and whose set opened the file now at that path ([`is_file_at`]), lent
-/// where sets are leased and given back to its set afterwards; `read` is answered back, unrun,
-/// when none is idle.
+/// where a file's identity can be read and given back to its set afterwards; `read` is answered
+/// back, unrun, when none is idle.
 pub(crate) fn with_idle_connection<R, F>(
     space_dir: &Path,
     file: &str,
@@ -358,7 +402,7 @@ pub(crate) fn with_idle_connection<R, F>(
 where
     F: FnOnce(&Connection) -> R,
 {
-    if !LEASED {
+    if !FILE_IDS {
         return Err(read);
     }
     let key = file_key(space_dir, file);
@@ -379,8 +423,15 @@ where
         if at_path.is_none() || set.file_id() != at_path {
             return None;
         }
-        let conn = set.lock().items.pop();
-        conn.map(|conn| (set, conn))
+        let conn = set.lock().items.pop()?;
+        // Read again once a connection is taken: one opened to another file is put back only
+        // after its open marked the set without an identity (`Idle::connect`), so a set still
+        // naming the file at the path holds only connections to it.
+        if set.file_id() != at_path {
+            put(&set, conn);
+            return None;
+        }
+        Some((set, conn))
     }) else {
         return Err(read);
     };
@@ -668,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_by_path_borrows_an_idle_connection_where_open_files_stay() {
+    fn a_read_by_path_borrows_an_idle_connection_where_file_ids_can_be_read() {
         use crate::move_state::{META_STORE_ID, read_db_meta_unlocked, read_store_id};
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join(crate::STORE_DIR);
@@ -687,7 +738,7 @@ mod tests {
         let lent = |conn: &Connection| read_store_id(conn).ok().flatten();
         assert_eq!(
             with_idle_connection(dir.path(), crate::DATABASE_FILE, timeout, lent).ok(),
-            OPEN_FILES_STAY.then(|| Some("first".to_owned()))
+            FILE_IDS.then(|| Some("first".to_owned()))
         );
         assert_eq!(kept(&idle), 1);
         // Another connection commits a new id, and the read by path sees it.
@@ -746,12 +797,12 @@ mod tests {
         let idle = Idle::for_file(&space, crate::DATABASE_FILE, 2, timeout);
         assert_eq!(idle.file(), None);
         let conn = idle.connect(&path, || Connection::open(&path)).unwrap();
-        assert_eq!(idle.file().is_some(), OPEN_FILES_STAY);
-        assert_eq!(is_file_at(&path, idle.file()), OPEN_FILES_STAY);
+        assert_eq!(idle.file().is_some(), FILE_IDS);
+        assert_eq!(is_file_at(&path, idle.file()), FILE_IDS);
         idle.put(conn);
         let lent = |conn: &Connection| read_store_id(conn).ok().flatten();
         let borrowed = with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).ok();
-        assert_eq!(borrowed, OPEN_FILES_STAY.then(|| Some("first".to_owned())));
+        assert_eq!(borrowed, FILE_IDS.then(|| Some("first".to_owned())));
         if linked {
             // Pointed at the second store while the set holds the first open: the path names
             // another file, so the set's connections are not to it and none is lent.
@@ -779,8 +830,108 @@ mod tests {
         let idle = Idle::for_file(dir.path(), crate::MEMORY_FILE, 2, Duration::from_secs(4));
         let conn = idle.connect(&path, || Connection::open(&path)).unwrap();
         conn.execute_batch("CREATE TABLE t (x)").unwrap();
-        assert_eq!(is_file_at(&path, idle.file()), OPEN_FILES_STAY);
+        assert_eq!(is_file_at(&path, idle.file()), FILE_IDS);
         assert!(!is_file_at(&dir.path().join("elsewhere"), idle.file()));
+    }
+
+    /// Where an open file can be renamed or deleted, the set holds one open while the path comes to
+    /// name another: its connections are no longer to the file at the path, none is lent, and a
+    /// read by path opens the file now there (#4534).
+    #[cfg(unix)]
+    #[test]
+    fn a_file_replaced_or_deleted_at_its_path_is_not_read_through_a_kept_connection() {
+        use crate::move_state::{read_db_meta_unlocked, read_store_id};
+        let root = tempfile::tempdir().unwrap();
+        let space = root.path().join("space");
+        let path = database(&space, "first");
+        let timeout = Duration::from_secs(4);
+        let idle = Idle::for_file(&space, crate::DATABASE_FILE, 2, timeout);
+        let conn = idle.connect(&path, || Connection::open(&path)).unwrap();
+        idle.put(conn);
+        let lent = |conn: &Connection| read_store_id(conn).ok().flatten();
+        let read = || read_db_meta_unlocked(&space, crate::DATABASE_FILE, timeout, read_store_id);
+        assert!(is_file_at(&path, idle.file()));
+        assert_eq!(read().unwrap(), Some(Some("first".to_owned())));
+        // Renamed away, and another database put at the path, while the set holds the first open.
+        let other = root.path().join("other");
+        let replacement = database(&other, "second");
+        std::fs::rename(&path, root.path().join("moved.sqlite3")).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(!is_file_at(&path, idle.file()));
+        assert!(with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).is_err());
+        assert_eq!(read().unwrap(), Some(Some("second".to_owned())));
+        // Deleted: no file at the path, so none is lent and the read finds none.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!is_file_at(&path, idle.file()));
+        assert!(with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).is_err());
+        assert_eq!(read().unwrap(), None);
+        // Put back where it was, the first file is the one the set holds open: lent again.
+        std::fs::rename(root.path().join("moved.sqlite3"), &path).unwrap();
+        assert!(is_file_at(&path, idle.file()));
+        assert_eq!(
+            with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).ok(),
+            Some(Some("first".to_owned()))
+        );
+    }
+
+    /// A kept connection reads `meta` another connection committed to the WAL and not yet to the
+    /// file; and once the set has closed its connections, a new database at the path, which may
+    /// get the old inode number, is read as itself (#4534).
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_connection_reads_the_wal_and_a_file_made_after_the_set_closed_is_read_as_itself() {
+        use crate::move_state::{META_STORE_ID, read_db_meta_unlocked, read_store_id};
+        let root = tempfile::tempdir().unwrap();
+        let space = root.path().join("space");
+        let path = database(&space, "first");
+        let timeout = Duration::from_secs(4);
+        let idle = Idle::for_file(&space, crate::DATABASE_FILE, 2, timeout);
+        let conn = idle.connect(&path, || Connection::open(&path)).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL").unwrap();
+        idle.put(conn);
+        let lent = |conn: &Connection| read_store_id(conn).ok().flatten();
+        let read = || read_db_meta_unlocked(&space, crate::DATABASE_FILE, timeout, read_store_id);
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("PRAGMA wal_autocheckpoint = 0")
+            .unwrap();
+        writer
+            .execute(
+                "UPDATE meta SET value = 'second' WHERE key = ?1",
+                [META_STORE_ID],
+            )
+            .unwrap();
+        let wal = path.with_file_name(format!("{}-wal", crate::DATABASE_FILE));
+        assert!(
+            std::fs::metadata(&wal).unwrap().len() > 0,
+            "the commit is in the WAL"
+        );
+        assert_eq!(
+            with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).ok(),
+            Some(Some("second".to_owned()))
+        );
+        drop(writer);
+        // The set closes its connections, and the file goes; a new database takes the path.
+        idle.clear();
+        for name in ["", "-wal", "-shm"] {
+            let file = path.with_file_name(format!("{}{name}", crate::DATABASE_FILE));
+            let _ = std::fs::remove_file(file);
+        }
+        database(&space, "third");
+        assert!(with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).is_err());
+        assert_eq!(read().unwrap(), Some(Some("third".to_owned())));
+        // A new connection notes the new file. With the old number the set keeps its identity, and
+        // what it lends is the new file; with another it has none and lends nothing. Nothing forces
+        // the number's reuse (tmpfs never reuses one), so either branch may be the one that runs.
+        let conn = idle.connect(&path, || Connection::open(&path)).unwrap();
+        idle.put(conn);
+        assert_eq!(is_file_at(&path, idle.file()), idle.file().is_some());
+        let borrowed = with_idle_connection(&space, crate::DATABASE_FILE, timeout, lent).ok();
+        if idle.file().is_some() {
+            assert_eq!(borrowed, Some(Some("third".to_owned())));
+        } else {
+            assert_eq!(borrowed, None);
+        }
     }
 
     #[test]

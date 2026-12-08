@@ -1453,7 +1453,7 @@ fn a_borrowed_meta_read_keeps_the_callers_lock_timeout() {
     // A lender for the file at the path in every way but its timeout.
     assert_eq!(
         crate::idle::is_file_at(&path, idle.file()),
-        crate::idle::OPEN_FILES_STAY
+        crate::idle::FILE_IDS
     );
     idle.put(lender);
     holder
