@@ -988,6 +988,7 @@ def write_status(payload: dict[str, Any], receipt: Path) -> None:
         "at": now,
         "ok": not payload["failures"] and not payload.get("error"),
         "receipt": str(receipt),
+        "trigger": payload.get("trigger"),
         "reclaimed_gb": payload["reclaimed_gb"],
         "still_low": payload["still_low"],
         "free_after": payload.get("free_after", {}),
@@ -1033,6 +1034,12 @@ def _low(ctx: Context) -> list[str]:
     return low
 
 
+#: What started a run, as each receipt records it: the job's daily cadence, the hourly job seeing a
+#: volume newly below its threshold (or one still below it lose another gigabyte),
+#: `disk-run --force`, or `disk-reclaim` called directly.
+TRIGGERS = ("scheduled", "low", "forced", "manual")
+
+
 async def disk_reclaim(
     tier: int = 1,
     apply: bool = False,
@@ -1055,6 +1062,24 @@ async def disk_reclaim(
     include_restorable also removes those that hold nothing unique but have not landed.
     Branches are kept; disk_restore brings one back.
     """
+    return await run_reclaim(tier, apply, repo, pressure, budget_seconds, include_restorable)
+
+
+async def run_reclaim(  # noqa: PLR0913 - the command's own arguments, and what started it
+    tier: int = 1,
+    apply: bool = False,
+    repo: str | None = None,
+    pressure: bool = False,
+    budget_seconds: float = 300,
+    include_restorable: bool = False,
+    trigger: str = "manual",
+) -> CommandResult[dict[str, Any]]:
+    """`disk_reclaim`, with what started it (one of TRIGGERS) for the receipt to record.
+
+    Kept off the command's own arguments, so a caller cannot claim to be the schedule.
+    """
+    if trigger not in TRIGGERS:
+        raise ValueError(f"unknown reclaim trigger {trigger!r}")
     if tier not in (0, 1, 2):
         return error(
             "DISK_TIER_INVALID",
@@ -1077,7 +1102,14 @@ async def disk_reclaim(
         try:
             with RunLock(state_path() / "run.lock"):
                 payload = _reclaim(
-                    settings, tier, apply, repo, pressure, budget_seconds, include_restorable
+                    settings,
+                    tier,
+                    apply,
+                    repo,
+                    pressure,
+                    budget_seconds,
+                    include_restorable,
+                    trigger=trigger,
                 )
         except LockHeld as exc:
             return error(
@@ -1243,8 +1275,12 @@ def _reclaim(  # noqa: PLR0913 - the command's own arguments
     pressure: bool,
     budget_seconds: float,
     include_restorable: bool = False,
+    trigger: str = "manual",
 ) -> dict[str, Any]:
     data, pairs, ctx = build_report(settings, repo, budget_seconds=budget_seconds)
+    # The state the run started from, as build_report read it: what was low, and each volume
+    low_before = [mount for mount, vol in ctx.volumes.items() if vol.low]
+    volumes_before = [v.as_dict() for v in ctx.volumes.values()]
     configs = {
         path_key(row["main"]): config
         for row, config in pairs
@@ -1266,6 +1302,10 @@ def _reclaim(  # noqa: PLR0913 - the command's own arguments
     payload = {
         "apply": apply,
         "tier": tier,
+        "trigger": trigger,
+        "low_before": low_before,
+        "free_before": before,
+        "volumes_before": volumes_before,
         "actions": [asdict(a) for a in run.actions],
         "planned_gb": round(sum(a.bytes_estimate or 0 for a in run.actions) / 1024**3, 2),
         "reclaimed_gb": reclaimed if apply else {},

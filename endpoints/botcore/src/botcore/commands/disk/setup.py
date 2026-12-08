@@ -1348,7 +1348,7 @@ def _reach(settings: MachineSettings) -> None:
 
 async def _disk_work(settings: MachineSettings, force: bool) -> CommandResult[dict[str, Any]]:
     """The disk part of the job: nothing here waits on, or fails with, the collection."""
-    from botcore.commands.disk.reclaim import disk_reclaim
+    from botcore.commands.disk.reclaim import run_reclaim
 
     apply_tool_path(settings)
     volumes = _volumes_now(settings)
@@ -1362,7 +1362,10 @@ async def _disk_work(settings: MachineSettings, force: bool) -> CommandResult[di
     if not due:
         _write_check({})
         return success(data={"ran": False, "low": low, "last_apply_hours_ago": age})
-    result = await disk_reclaim(tier=2 if settings.remove_landed else 1, apply=True, pressure=False)
+    trigger = "forced" if force else "low" if newly_low else "scheduled"
+    result = await run_reclaim(
+        tier=2 if settings.remove_landed else 1, apply=True, pressure=False, trigger=trigger
+    )
     if not result.success:
         _write_check({"last_error": result.error.message if result.error else "failed"})
         code = result.error.code if result.error else "DISK_RECLAIM_FAILED"

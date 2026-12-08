@@ -3,6 +3,7 @@ from the gateway's mirror and publishes it to refs/evidence/issue-<n> for the cl
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -91,7 +92,7 @@ def test_the_holder_publishes_captures_and_a_recapture_keeps_the_first(world):
     again = publish(gw, captures, first)
     assert again["data"]["changed"] is False
     second = captures.commit({"home.webp": WEBP, "menu.gif": GIF, "card.jpg": JPEG}, parent=first)
-    recaptured = publish(gw, captures, second, route="session", expected_head=first)
+    recaptured = publish(gw, captures, second, expected_head=first)
     assert recaptured["success"] and recaptured["data"]["previous"] == first
     assert gw.raw_github.ref(REPO, REF) == second
     entries = read_journal(gw.data_dir / "journal")
@@ -310,3 +311,65 @@ def test_a_retry_of_a_publish_already_made_consumes_its_upload(world):
     assert result["success"] and result["data"]["changed"] is False
     uploads = gw.state.get("uploads", {})
     assert [record.get("consumed") for record in uploads.values()] == [True]
+
+
+def _session_world(tmp_path, maker="session@desk-a"):
+    """Issue 7 claimed for HOLDER on the session route by ``maker``'s token."""
+    gw = FakeGatewayHarness(
+        tmp_path / "gw-session",
+        repo=REPO,
+        fixture={"issues": [{"number": 7, "title": "UX", "state": "open", "labels": []}]},
+    )
+    claimed = gw.call(
+        "session", "issue-claim", {"repo": REPO, "numbers": [7], "holder": HOLDER}, actor_id=maker
+    )
+    assert claimed["success"], claimed
+    return gw, Captures(tmp_path)
+
+
+def _publish_as(gw, captures, head, actor_id):
+    upload = gw.upload("session", captures.bundle(head), {"repo": REPO}, actor_id=actor_id)
+    assert upload["success"], upload
+    arguments = {
+        "repo": REPO,
+        "number": 7,
+        "holder": HOLDER,
+        "head": head,
+        "bundle": upload["data"]["id"],
+    }
+    return gw.call("session", "evidence-publish", arguments, actor_id=actor_id)
+
+
+def test_another_token_passing_the_holder_does_not_publish(tmp_path):
+    gw, captures = _session_world(tmp_path)
+    head = captures.commit({"home.png": PNG})
+    result = _publish_as(gw, captures, head, "session@desk-b")
+    assert result["error"]["code"] == "CLAIM_NOT_YOURS", result
+    assert "token that made the claim" in result["error"]["suggestion"]
+    assert gw.raw_github.ref(REPO, REF) is None
+    assert _publish_as(gw, captures, head, "session@desk-a")["success"]
+    assert gw.raw_github.ref(REPO, REF) == head
+
+
+def test_a_cell_publishes_only_on_its_own_foreman_s_claim(tmp_path):
+    gw = FakeGatewayHarness(
+        tmp_path / "gw-cell",
+        repo=REPO,
+        fixture={"issues": [{"number": 7, "title": "UX", "state": "open", "labels": []}]},
+    )
+    arguments = {"repo": REPO, "numbers": [7], "holder": HOLDER}
+    assert gw.call("foreman", "issue-claim", arguments, actor_id="foreman@desk-a")["success"]
+    captures = Captures(tmp_path)
+    head = captures.commit({"home.png": PNG})
+
+    def as_cell(actor_id):
+        upload = gw.upload("cell", captures.bundle(head), {"repo": REPO}, actor_id=actor_id)
+        call = {"repo": REPO, "number": 7, "holder": HOLDER, "head": head}
+        call["bundle"] = upload["data"]["id"]
+        return gw.call("cell", "evidence-publish", call, actor_id=actor_id)
+
+    assert as_cell("cell@desk-b")["error"]["code"] == "CLAIM_NOT_YOURS"
+    # A cell token that names no machine cannot be bound to the foreman's, so it is refused
+    assert as_cell("cell-3")["error"]["code"] == "CLAIM_NOT_YOURS"
+    assert as_cell("cell@desk-a")["success"]
+    assert json.dumps(gw.state.get("claimMakers")).count("foreman@desk-a") == 1

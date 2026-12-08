@@ -70,7 +70,7 @@ class Job:
 
         import botcore.commands.disk.reclaim as reclaim_module
 
-        monkeypatch.setattr(reclaim_module, "disk_reclaim", reclaim)
+        monkeypatch.setattr(reclaim_module, "run_reclaim", reclaim)
         monkeypatch.setattr(setup, "POLL_SECONDS", 0.01)
         monkeypatch.setattr(setup, "REACH", False)
         monkeypatch.setattr(setup, "consent_hint", lambda path: None)

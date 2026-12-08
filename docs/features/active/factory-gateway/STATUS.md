@@ -1558,6 +1558,27 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `tests/test_gateway_review_carry.py`.
   - **Open:** the Botcore release and the gateway update on ghostwheel are the owner's; then an
     AFD lane push shows the carried check, which G2's exit waits on.
+- 2026-12-07: a claim is bound to the token that made it
+  ([#4080](https://github.com/lushly-dev/afd/issues/4080)). `issue-claim` keeps the maker's
+  actor and route in `state.json` (`claimMakers`, never in the public comment; a record is
+  dropped at release, or a week after its lease); renewing or releasing the claim, or
+  `evidence-publish` on it, with another token refuses `CLAIM_NOT_YOURS`. Exceptions: the owner
+  route; the lane (it acts for every queued entry, so `pr-open` and `pr-merge` keep the
+  branch-only `CLAIM_LOST`); and a cell on its foreman's or lane's claim, only when both actors
+  name the same machine (`cell@<machine>`), until per-cell tokens
+  ([#4365](https://github.com/lushly-dev/afd/issues/4365)). The owner's own claims are recorded;
+  a renewal keeps the maker; the record is written before the comment and dropped at a merge's
+  release. A claim with no record keeps working, unbound, until its lease runs out.
+  - **Checks:** `tests/test_gateway_claim_makers.py` (release and renewal by another session
+    token refused, the owner, a legacy claim, the maker off GitHub) and
+    `tests/test_gateway_evidence.py` (another session token, and a cell on another machine's
+    foreman claim, publish nothing).
+  - **Open:** the Botcore release and the gateway update on the lane host are the owner's.
+    Before the update, any cell or foreman token whose actor names no machine is issued again
+    as `cell@<host>` / `foreman@<host>`, or its cells' `evidence-publish` refuses. Session claims
+    made before the update stay unbound until their lease ends. The lane may still release or
+    renew any claim directly; narrowing it to queued entries is
+    [#4634](https://github.com/lushly-dev/afd/issues/4634).
 
 ## Follow-ups not yet issues
 

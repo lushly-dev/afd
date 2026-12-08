@@ -393,7 +393,7 @@ def test_the_job_removes_worktrees_only_when_setup_said_so(
 
         return SimpleNamespace(success=True, data={"still_low": [], "failures": []})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     run(setup.disk_run(force=True))
     repo["settings"].write_text(repo["settings"].read_text() + "remove_landed = true\n")
     run(setup.disk_run(force=True))

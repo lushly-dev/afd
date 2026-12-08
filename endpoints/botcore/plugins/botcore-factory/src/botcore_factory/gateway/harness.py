@@ -41,7 +41,7 @@ APPLY = "fixture-apply"
 IGNORED_KEYS = {"$comment"}
 #: Who each route's calls are made as in a scenario, as a token would name them.
 ROUTE_ACTORS = {
-    "cell": Actor(kind="agent", id="cell-3"),
+    "cell": Actor(kind="agent", id="cell@workstation"),
     "session": Actor(kind="agent", id="session@workstation"),
     "foreman": Actor(kind="agent", id="foreman"),
     "lane": Actor(kind="service", id="lane@workstation"),

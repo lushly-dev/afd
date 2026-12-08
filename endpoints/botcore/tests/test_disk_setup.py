@@ -332,11 +332,13 @@ def test_the_job_only_reclaims_when_due(
 
     import botcore.commands.disk.reclaim as reclaim
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     assert run(setup.disk_run())["ran"] is True  # never ran before
     assert run(setup.disk_run())["ran"] is False  # ran a moment ago
     assert run(setup.disk_run(force=True))["ran"] is True
     assert [c["apply"] for c in calls] == [True, True]
+    # The receipt says what started each run: the cadence, then `disk-run --force`
+    assert [c["trigger"] for c in calls] == ["scheduled", "forced"]
     assert json.loads((state / "check.json").read_text())["last_check"]
     assert "last_check" not in json.loads((state / "status.json").read_text())
 
@@ -355,7 +357,7 @@ def test_the_job_collects_skill_usage_and_the_status_tells_a_failure_that_lasts(
 
     import botcore.commands.disk.reclaim as reclaim
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     built = T3Store(tmp_path / "t3.sqlite")
     built.project("p1", repo["main"])
     built.skill_tool(built.thread("main"), "plant-beds", stamp(1))
@@ -422,7 +424,7 @@ def test_collection_never_holds_or_fails_the_disk_work(
     import botcore.commands.skill_usage as usage
 
     collect = usage.skill_usage_collect
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
 
     def job() -> dict:
         order.clear()
@@ -575,7 +577,7 @@ def test_a_disk_step_that_only_waits_is_left_and_the_status_says_where(
         seen.append(check_file(state))
         return SimpleNamespace(success=True, data={"added": 3})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", held_by_the_system)
+    monkeypatch.setattr(reclaim, "run_reclaim", held_by_the_system)
     monkeypatch.setattr(usage, "skill_usage_collect", collect)
     monkeypatch.setattr(
         schedule, "current", lambda: schedule.ScheduleState("test", installed=True, where="test")
@@ -651,7 +653,7 @@ def test_disk_work_that_is_working_is_waited_for_and_never_recorded_as_waiting(
         order.append("collect")
         return SimpleNamespace(success=True, data={"added": 0})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", works)
+    monkeypatch.setattr(reclaim, "run_reclaim", works)
     monkeypatch.setattr(usage, "skill_usage_collect", collect)
     assert run(setup.disk_run(force=True, own_process=True))["ran"] is True
     assert order == ["reclaim", "reclaimed", "collect"]  # the collection waited for it
@@ -696,7 +698,7 @@ def test_a_step_that_was_left_starts_nothing_more(
         assert told.wait(20)
         return SimpleNamespace(success=True, data={"added": 0})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", waits_then_would_work)
+    monkeypatch.setattr(reclaim, "run_reclaim", waits_then_would_work)
     monkeypatch.setattr(usage, "skill_usage_collect", collect_as_the_owner_answers)
     result = asyncio.run(setup.disk_run(force=True, own_process=True))
     assert begun == [] and not alive("disk-work")  # it stopped at its next word
@@ -734,7 +736,7 @@ def test_a_collection_that_reports_progress_finishes_past_usage_seconds(
             time.sleep(0.04)
         return SimpleNamespace(success=True, data={"added": 7})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     monkeypatch.setattr(usage, "skill_usage_collect", slow_but_working)
     monkeypatch.setattr(setup, "USAGE_SECONDS", 0.25)
     found = run(setup.disk_run(force=True, own_process=True))["skill_usage"]
@@ -772,7 +774,7 @@ def test_a_collection_that_stops_making_progress_is_left_and_writes_nothing_more
         wrote.append("record")
         return SimpleNamespace(success=True, data={"added": 0})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     monkeypatch.setattr(usage, "skill_usage_collect", stalled)
     monkeypatch.setattr(setup, "USAGE_SECONDS", 300)
     found = run(setup.disk_run(force=True, own_process=True))["skill_usage"]
@@ -812,7 +814,7 @@ def test_in_a_process_that_lives_on_nothing_is_left_running(
             release.wait(30)
             return SimpleNamespace(success=True, data={"added": 1})
 
-        monkeypatch.setattr(reclaim, "disk_reclaim", waits)
+        monkeypatch.setattr(reclaim, "run_reclaim", waits)
         monkeypatch.setattr(usage, "skill_usage_collect", waits_too)
         monkeypatch.setattr(setup, "USAGE_SECONDS", 300)
         returned: list = []
@@ -855,7 +857,7 @@ def test_in_a_process_that_lives_on_nothing_is_left_running(
             release.set()
             return SimpleNamespace(success=True, data={"added": 4})
 
-        monkeypatch.setattr(reclaim, "disk_reclaim", waits_then_works)
+        monkeypatch.setattr(reclaim, "run_reclaim", waits_then_works)
         monkeypatch.setattr(usage, "skill_usage_collect", collect_as_the_owner_answers)
         monkeypatch.setattr(setup, "USAGE_SECONDS", 300)
         returned.clear()
@@ -905,7 +907,7 @@ def test_a_call_that_is_cancelled_tells_its_steps_to_stop(
             raise
         return SimpleNamespace(success=True, data={"still_low": []})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", works)
+    monkeypatch.setattr(reclaim, "run_reclaim", works)
 
     async def cancelled() -> None:
         task = asyncio.ensure_future(setup.disk_run(force=True))
@@ -935,7 +937,7 @@ def test_the_jobs_own_files_cannot_hold_the_scheduled_run(
     async def fake_reclaim(**_kwargs):
         return SimpleNamespace(success=True, data={"still_low": []})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     load = setup.load_machine_settings
 
     def settings_on_a_drive_that_is_away():
@@ -1046,7 +1048,7 @@ def test_every_run_on_macos_reads_the_folders_it_will_need_before_anything_else(
         (state / "status.json").write_text(json.dumps({"last_apply": {"at": now, "ok": True}}))
         return SimpleNamespace(success=True, data={"still_low": []})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     read: list[str] = []
     release = threading.Event()
     peek = setup._peek
@@ -1098,7 +1100,7 @@ def test_how_the_disk_work_ended_is_what_the_status_says(
     async def collect():
         return SimpleNamespace(success=True, data={"added": 2})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", raises)
+    monkeypatch.setattr(reclaim, "run_reclaim", raises)
     monkeypatch.setattr(usage, "skill_usage_collect", collect)
     result = asyncio.run(setup.disk_run(force=True))
     assert result.error.code == "DISK_RUN_FAILED" and "the volume fell over" in result.error.message
@@ -1121,7 +1123,7 @@ def test_how_the_disk_work_ended_is_what_the_status_says(
             ),
         )
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", refused)
+    monkeypatch.setattr(reclaim, "run_reclaim", refused)
     result = asyncio.run(setup.disk_run(force=True))
     assert result.error.code == "DISK_RUN_IN_PROGRESS"
     work = check_file(state)["disk_work"]
@@ -1136,11 +1138,11 @@ def test_how_the_disk_work_ended_is_what_the_status_says(
 
         return fake
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", reclaim_with([], True))
+    monkeypatch.setattr(reclaim, "run_reclaim", reclaim_with([], True))
     assert run(setup.disk_run(force=True))["reclaim_ok"] is True
     worked = check_file(state)["disk_work"]
     assert worked["ok"] is True and worked["ran"] is True
-    monkeypatch.setattr(reclaim, "disk_reclaim", reclaim_with([{}, {}], False))
+    monkeypatch.setattr(reclaim, "run_reclaim", reclaim_with([{}, {}], False))
     data = run(setup.disk_run(force=True))  # it came back, and could not do everything
     assert data["reclaim_ok"] is False and data["failures"] == 2
     work = check_file(state)["disk_work"]
@@ -1151,7 +1153,7 @@ def test_how_the_disk_work_ended_is_what_the_status_says(
     assert not any("disk work" in found for found in status["warnings"])
     assert run(setup.disk_run())["ran"] is False  # an hour with nothing due knows no better
     assert check_file(state)["disk_work"] == work
-    monkeypatch.setattr(reclaim, "disk_reclaim", reclaim_with([], True))
+    monkeypatch.setattr(reclaim, "run_reclaim", reclaim_with([], True))
     run(setup.disk_run(force=True))  # another reclaim does
     assert check_file(state)["disk_work"]["ok"] is True
 
@@ -1170,7 +1172,7 @@ def test_a_shared_folder_that_does_not_answer_is_told_apart_from_a_collection_th
     async def fake_reclaim(**_kwargs):
         return SimpleNamespace(success=True, data={"still_low": []})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     built = T3Store(tmp_path / "t3.sqlite")
     built.project("p1", repo["main"])
     built.skill_tool(built.thread("main"), "plant-beds", stamp(1))
@@ -1261,7 +1263,7 @@ def test_the_status_does_not_wait_at_what_it_is_asked_about(
     async def fake_reclaim(**_kwargs):
         return SimpleNamespace(success=True, data={"still_low": []})
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     installed = SimpleNamespace(
         installed=True, where="test", detail=None, as_dict=lambda: {"installed": True}
     )
@@ -2078,7 +2080,7 @@ def test_disk_work_that_speaks_again_as_the_job_decides_is_not_left(
             second.set()
 
     looks.on_look = the_owner_answers
-    monkeypatch.setattr(reclaim, "disk_reclaim", waits_then_works)
+    monkeypatch.setattr(reclaim, "run_reclaim", waits_then_works)
     data = run(setup.disk_run(force=True, own_process=True))
     assert data["ran"] is True and did == ["removing"]  # it was waited for, to its end
     assert check_file(state)["disk_work"]["ok"] is True
@@ -2113,7 +2115,7 @@ def test_disk_work_that_ends_just_after_it_was_seen_waiting_is_recorded_as_it_en
             step.wait(10)
 
     looks.on_look = ends_right_after_the_look
-    monkeypatch.setattr(reclaim, "disk_reclaim", waits)
+    monkeypatch.setattr(reclaim, "run_reclaim", waits)
     monkeypatch.setattr(usage, "skill_usage_collect", collect)
     data = run(setup.disk_run(force=True))  # in a process that lives on
     assert data["ran"] is True
@@ -2350,6 +2352,32 @@ def test_setup_writes_the_machines_name_down_once(
     assert load_machine_settings()[0].skill_usage_machine == "shed"
 
 
+def test_the_job_tells_the_reclaim_a_volume_newly_below_its_threshold_started_it(
+    repo: dict[str, Path],
+    state: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+
+    async def fake_reclaim(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(success=True, data={"still_low": []})
+
+    import botcore.commands.disk.reclaim as reclaim
+
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
+    stamp = setup.datetime.now(setup.UTC).isoformat(timespec="seconds")
+    state.mkdir(parents=True, exist_ok=True)
+    # A run a moment ago left the volume above its threshold; now it is below it
+    (state / "status.json").write_text(
+        json.dumps({"last_apply": {"at": stamp, "ok": True, "still_low": []}})
+    )
+    low = {"mount": "/Volumes/Dev", "below_threshold": True, "free_gb": 10}
+    monkeypatch.setattr(setup, "_volumes_now", lambda _settings: [low])
+    assert run(setup.disk_run())["ran"] is True
+    assert [c["trigger"] for c in calls] == ["low"]
+
+
 def test_the_job_notifies_once_while_space_stays_low(
     repo: dict[str, Path],
     state: Path,
@@ -2362,7 +2390,7 @@ def test_the_job_notifies_once_while_space_stays_low(
 
     import botcore.commands.disk.reclaim as reclaim
 
-    monkeypatch.setattr(reclaim, "disk_reclaim", fake_reclaim)
+    monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     monkeypatch.setattr(setup, "notify", lambda title, message: notices.append(message))
     run(setup.disk_run(force=True))
     run(setup.disk_run(force=True))
