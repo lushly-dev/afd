@@ -95,7 +95,13 @@ fn trait_methods(src: &Path) -> Vec<Method> {
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        let rel = file.strip_prefix(src).unwrap().display().to_string();
+        // A path with `/` on every platform, as the register and the messages write it.
+        let rel = file
+            .strip_prefix(src)
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/");
         let mut i = 0;
         while i < lines.len() {
             let Some(name) = trait_name(lines[i]) else {
