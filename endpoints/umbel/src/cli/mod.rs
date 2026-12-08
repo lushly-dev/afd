@@ -3,7 +3,8 @@
 //! [`run`] is the whole CLI: it parses the arguments, finds and opens the workspace, seals a host
 //! and runs one command through [`Host::cli_client`](crate::Host::cli_client), so the registry
 //! enforces `expose.cli`. A binary's `main` calls [`run_main`], which runs it on a runtime of its
-//! own and tears that down before the process exits; tests call [`run`] with a
+//! own and tears that down before the process exits (an embedder with its own `serve` calls
+//! [`run_process`] for the same); tests call [`run`] with a
 //! fixture-registering `configure` and a scripted [`Console`]. [`run_forwarding`] is the
 //! same command line for an embedder whose commands must reach its running server instead
 //! ([`Forward`], D227).
@@ -29,7 +30,7 @@ mod terminal;
 #[cfg(feature = "testkit")]
 mod test_env;
 
-pub use process::run_main;
+pub use process::{run_main, run_process};
 pub use prompt::Console;
 use store_flags::{normalize_command_flags, rewrite_store_move_flags};
 

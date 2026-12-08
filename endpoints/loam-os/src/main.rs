@@ -11,57 +11,58 @@
 
 use std::io::Write;
 
-use umbel::cli::{Environment, is_serve, run_forwarding};
+use umbel::cli::{is_serve, run_forwarding, run_process};
 
-#[tokio::main]
-async fn main() {
-    let environment = Environment::from_process();
+/// Through `umbel::cli::run_process`, the runtime and bounded teardown every Umbel binary exits
+/// through, so the runtime winds down before `atexit` destructors run (#4624).
+fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    // Not `.lock()`: `serve --stdio` writes JSON-RPC through the same stdout from another
-    // thread (as Umbel's own binaries do).
-    let mut stdout = std::io::stdout();
-    let code = if is_serve(args.iter().cloned()) {
-        match loam_os_host::serve::parse(&args) {
-            // Boxed, as the forwarding work below is: inline, the server's future made `main`'s
-            // own hundreds of KiB, and `block_on` keeps it on the main thread's stack, past
-            // MSVC's default 1 MiB in a debug build (#4523).
-            Ok(serve) => {
-                Box::pin(loam_os_host::serve::serve(serve, &environment, &mut stdout)).await
+    let serve = is_serve(args.iter().cloned());
+    run_process(serve, move |environment, mut stdout| async move {
+        if serve {
+            match loam_os_host::serve::parse(&args) {
+                // `serve` stops at Ctrl+C or SIGTERM itself (`loam_os_host::serve`). Boxed, as the
+                // forwarding work below is: inline, the server's future made this closure's
+                // future hundreds of KiB, built on the main thread's stack, past MSVC's default
+                // 1 MiB in a debug build (#4523).
+                Ok(options) => {
+                    Box::pin(loam_os_host::serve::serve(
+                        options,
+                        &environment,
+                        &mut stdout,
+                    ))
+                    .await
+                }
+                Err(message) => {
+                    let result = afd::failure::<()>(
+                        afd::CommandError::new("INVALID_INPUT", message)
+                            .with_suggestion("Run loam-os serve --http or loam-os serve --stdio."),
+                    );
+                    let line = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
+                    let _ = writeln!(std::io::stderr(), "{line}");
+                    1
+                }
             }
-            Err(message) => {
-                let result = afd::failure::<()>(
-                    afd::CommandError::new("INVALID_INPUT", message)
-                        .with_suggestion("Run loam-os serve --http or loam-os serve --stdio."),
-                );
-                let line = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
-                let _ = writeln!(std::io::stderr(), "{line}");
-                1
-            }
+        } else {
+            // The verbs that stay in this process (`help`, `docs`, `schema`, `workspace-doctor`
+            // and Umbel's other operator commands) build the host as the server does, with no
+            // supervisor; every other call goes to the server.
+            let catalog = |builder: umbel::HostBuilder| {
+                loam_os_host::install(
+                    builder,
+                    loam_os_host::plugin(),
+                    loam_os_host::journal_policies(),
+                )
+            };
+            let forwarder = loam_os_host::forward::Forwarder::default();
+            Box::pin(run_forwarding(
+                args,
+                &environment,
+                &mut stdout,
+                catalog,
+                &forwarder,
+            ))
+            .await
         }
-    } else {
-        // The verbs that stay in this process (`help`, `docs`, `schema`, `workspace-doctor` and
-        // Umbel's other operator commands) build the host as the server does, with no
-        // supervisor; every other call goes to the server.
-        let catalog = |builder: umbel::HostBuilder| {
-            loam_os_host::install(
-                builder,
-                loam_os_host::plugin(),
-                loam_os_host::journal_policies(),
-            )
-        };
-        let forwarder = loam_os_host::forward::Forwarder::default();
-        let mut work = Box::pin(run_forwarding(
-            args,
-            &environment,
-            &mut stdout,
-            catalog,
-            &forwarder,
-        ));
-        tokio::select! {
-            code = &mut work => code,
-            _ = tokio::signal::ctrl_c() => 130,
-        }
-    };
-    let _ = stdout.flush();
-    std::process::exit(code);
+    })
 }
