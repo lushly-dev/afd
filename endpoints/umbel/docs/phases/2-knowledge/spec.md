@@ -820,6 +820,14 @@ Validation, each `WORKSPACE_CONFIG_INVALID` naming the key, at open:
   a principal string `<kind>:<id>`, or `group:<id>` (section 6).
 - `profile` is `team`.
 
+Every process that opens a workspace must use the same `store.lock_timeout_ms`, as they do when they all read
+one `umbel.toml` ([D246](../../decisions.md)). On Windows an embedded store keeps idle connections for up to 500 ms, or a
+quarter of the process's timeout if less, and a step that deletes a store's files (retirement, its roll-forward, a
+move target's `prepare`) waits for every other process to give them back within its own timeout. A process with a
+shorter timeout than another's idle time can therefore answer `Busy`, and succeeds only once the other process has
+gone idle for that long or restarted. After lowering the timeout, restart the processes that keep stores open, such as
+a running `serve`.
+
 ### 4.2 Layout
 
 ```text
