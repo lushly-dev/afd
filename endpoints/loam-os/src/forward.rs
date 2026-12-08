@@ -128,7 +128,17 @@ pub fn lock_file(state: &Path) -> PathBuf {
 /// The host's lock, held until it drops (or the process ends, however it ends).
 #[derive(Debug)]
 pub struct HostLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for HostLock {
+    /// Unlock before the file closes. Closing alone leaves the lock held while a child forked
+    /// from another thread still shares the file until it execs, so a host that spawns
+    /// processes could keep the workspace for a moment after it let go (#4628). Windows, too,
+    /// may release a lock only some time after its handle closes, where an unlock is at once.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the host's lock of the workspace whose state is `state`, waiting a moment for a caller's
@@ -153,7 +163,7 @@ pub fn lock_host(state: &Path) -> std::io::Result<Option<HostLock>> {
     loop {
         match file.try_lock() {
             Ok(()) => {
-                let lock = HostLock { _file: file };
+                let lock = HostLock { file };
                 match std::fs::remove_file(server_file(state)) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -906,5 +916,56 @@ mod tests {
         drop(held);
         assert!(!host_running(dir.path()).unwrap());
         assert!(lock_host(dir.path()).unwrap().is_some());
+    }
+
+    /// A child forked from another thread shares the lock's file until it execs, so closing the
+    /// file alone left the lock held for that moment (#4628): a few drops in a thousand while
+    /// another thread kept spawning.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_lock_is_free_while_another_thread_spawns() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Stops the spawning thread however the test ends, a panic included.
+        struct Stop(Arc<AtomicBool>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let spawner = std::thread::spawn({
+            let stop = Arc::clone(&stop.0);
+            move || {
+                let mut spawned = 0_u32;
+                while !stop.load(Ordering::Relaxed) {
+                    if std::process::Command::new("true").status().is_ok() {
+                        spawned += 1;
+                    }
+                }
+                spawned
+            }
+        });
+        let mut held_after_drop = 0;
+        for _ in 0..10_000 {
+            drop(lock_host(dir.path()).unwrap().unwrap());
+            if host_running(dir.path()).unwrap() {
+                held_after_drop += 1;
+                // A lock still held after this long is not the fork's moment: stop, not hang.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while host_running(dir.path()).unwrap() {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        }
+        drop(stop);
+        assert!(spawner.join().unwrap() > 0, "no child was spawned");
+        assert_eq!(held_after_drop, 0, "drops whose lock was still held");
     }
 }
