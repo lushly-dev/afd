@@ -120,16 +120,20 @@ fn crash_backend_and_wait_for_recovery(cluster: &PgCluster) {
     }
 }
 
-fn server_start_marker(cluster: &PgCluster) -> String {
-    cluster
-        .run_sql_tcp(
-            cluster.superuser(),
-            "SELECT pg_catalog.pg_postmaster_start_time(), \
-                    (SELECT stats_reset FROM pg_catalog.pg_stat_archiver);",
-        )
-        .expect("read server start marker")
-        .trim()
-        .to_owned()
+/// The two parts of D244's server start marker: `pg_postmaster_start_time()` and
+/// `pg_stat_archiver.stats_reset`.
+fn server_start_marker(cluster: &PgCluster) -> (String, String) {
+    let read = |sql: &str| {
+        cluster
+            .run_sql_tcp(cluster.superuser(), sql)
+            .expect("read server start marker")
+            .trim()
+            .to_owned()
+    };
+    (
+        read("SELECT pg_catalog.pg_postmaster_start_time();"),
+        read("SELECT stats_reset FROM pg_catalog.pg_stat_archiver;"),
+    )
 }
 
 #[test]
@@ -176,12 +180,23 @@ fn crash_recovery_clears_the_limit_window_caches_before_their_next_use() {
         "a warm bytes_admit must take the fast path"
     );
 
-    let marker_before = server_start_marker(&content);
+    let (started_before, reset_before) = server_start_marker(&content);
     crash_backend_and_wait_for_recovery(&content);
+    let (started_after, reset_after) = server_start_marker(&content);
+    // A backend crash restarts the backends, not the postmaster, so only `stats_reset` can show
+    // it. Crash recovery resetting it is undocumented PostgreSQL behaviour that D244 relies on:
+    // this is its canary on every major CI runs.
+    assert_eq!(
+        started_after, started_before,
+        "a backend crash must leave pg_postmaster_start_time() unchanged"
+    );
+    assert!(
+        !reset_before.is_empty(),
+        "pg_stat_archiver.stats_reset must be set before the crash"
+    );
     assert_ne!(
-        server_start_marker(&content),
-        marker_before,
-        "crash recovery must change the server start marker"
+        reset_after, reset_before,
+        "crash recovery must reset pg_stat_archiver.stats_reset"
     );
 
     // Other writers move the transaction ids past every snapshot the caches hold, as a busy

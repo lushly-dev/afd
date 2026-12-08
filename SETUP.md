@@ -24,7 +24,7 @@ Add these for the area you touch:
 | CMake and a C++20 compiler | CMake 3.25+; GCC 12+, Clang 16+, Apple Clang 15+ or MSVC 2022 | `packages/cpp/` | `cmake --version` |
 | Chromium | The build Playwright names; install it with `pnpm -F <package> exec playwright install chromium` | The browser suites of Specimen, FAST-AF, Violet, Loam and the Health dashboard | |
 | OpenSSL | Any recent | Loam's hosted suite and `pnpm test:hosted:local` | `openssl version` |
-| PostgreSQL | 16+ (CI tests 16, 18 and 19 on Linux; 18 on macOS) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_PG_BIN_DIR` if `initdb`, `postgres` and `psql` are keg-only / off `PATH` (Linux: `postgresql-16`/`18`/`19` from PGDG apt; macOS: `brew install postgresql@18`) | `postgres --version && initdb --version && psql --version` |
+| PostgreSQL | 16+ (CI tests 16, 18 and 19 on Linux, and 17 there daily; 18 on macOS) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_PG_BIN_DIR` if `initdb`, `postgres` and `psql` are keg-only / off `PATH` (Linux: `postgresql-16`/`17`/`18`/`19` from PGDG apt; macOS: `brew install postgresql@18`) | `postgres --version && initdb --version && psql --version` |
 | SoftHSM 2 | 2.6+ (Ubuntu `softhsm2`, Homebrew `softhsm`) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_SOFTHSM2_UTIL` / `UMBEL_SOFTHSM2_MODULE` if off default search paths | `softhsm2-util --version` |
 
 ### Windows

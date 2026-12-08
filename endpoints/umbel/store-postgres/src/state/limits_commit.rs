@@ -24,8 +24,8 @@
 //!
 //! The marker's crash half relies on crash recovery resetting `pg_stat_archiver.stats_reset`
 //! (it discards the cumulative statistics), which PostgreSQL does not document as a contract.
-//! `store-postgres/tests/it/limits_async_commit.rs` asserts it on the majors CI runs (16, 18 and
-//! 19; 17 is supported but not checked); re-check it when adding a major.
+//! `store-postgres/tests/it/limits_async_commit.rs` asserts it on every supported major: 16, 18
+//! and 19 on every pull request, 17 on the daily and manual runs. Re-check it when adding a major.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
