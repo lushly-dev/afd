@@ -48,6 +48,27 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-08: the collectors on 0.21.0 (#4503)
+
+- 0.21.0 (published 2026-12-07, carrying #4435) is on PyPI as publish run 47789262913 attested
+  it: the wheel's and sdist's SHA-256 match the run's PyPI attestations, and a fresh install runs
+  on Python 3.11 and 3.12.
+- The three did not move together this time. shadow-1 was on 0.21.0 from 18:42 UTC on 2026-12-07,
+  installed by another session, and its 23:43 UTC run on it succeeded. random moved from 0.19.0
+  at 00:07 UTC on 2026-12-08 and Hero at 00:23 UTC, after its 00:00 run finished (exit 0). The
+  split made no machine read another's lines again: between 0.19.0 and 0.21.0 only
+  `pairs_diff.py` changed in gate-outcome (#4435), and pair lines keep rule version 1
+  (`PAIR_RULES`), as every other source keeps its own.
+- Hero's checkout had no `microsoft/fast.git` promisor setting at the move. #4435 stops pairing
+  from lazy-fetching only by setting `GIT_NO_LAZY_FETCH`, which git honours from 2.44; shadow-1
+  runs git 2.43.0 and Hero's version is not recorded, so independence from that setting holds only
+  on a git that new (#4643).
+- The 00:46 and 00:51 UTC runs: shadow-1's and random's (random's first on 0.21.0) were both
+  `ok`, with every source read except `ci`, which stopped `partly` at its own 1,000-request limit
+  after adding 1,080 and 1,095 lines. On random's 23:30 run on 0.19.0, `ci` and `reviews` had both
+  stopped `partly` because the account's hourly GitHub allowance was down to half. Hero's 01:00
+  run, its first on 0.21.0, is not yet confirmed: Hero did not answer at 01:15 UTC.
+
 ### 2026-12-07: the audit's three causes found and fixed
 
 - Pair 13's missed join (#4471): in the shared record, its passing queue run (45554384912) has a
@@ -149,7 +170,8 @@ the decisions taken since.
   UTC: 725 requests, the `ci`
   source `partly` (stopped at half the account's hourly allowance) after adding 768 lines. A later
   filtered fetch of FAST can bring it back; 0.21.0 (#4440, carrying #4435; merged, not yet tagged
-  or published) will make the collection independent of it once Hero runs it.
+  or published) will make the collection independent of it once Hero runs it. (Superseded: see the
+  finding of 2026-12-08.)
 
 ### 2026-12-04: three collecting machines, the same week read again
 
@@ -507,7 +529,8 @@ the decisions taken since.
   2026-12-04 random, Hero and shadow-1, the three machines that collect hourly, were all on
   0.18.0, shadow-1 first and the other two later that day (see the finding of 2026-12-04). All
   three went back to 0.15.0 on 2026-12-05 and moved together to 0.19.0 at 08:12 UTC on
-  2026-12-06 (see the finding of 2026-12-06).
+  2026-12-06 (see the finding of 2026-12-06). All three are on 0.21.0 since 00:23 UTC on
+  2026-12-08 (#4503; see the finding of 2026-12-08).
 
 - Naming the verdict in this repository's `botcore.toml`: `[gate_outcome] verdict_workflows =
   ["ci-ok.yml"]` added on 2026-12-02, once no machine ran a Botcore before 0.10.0; those
