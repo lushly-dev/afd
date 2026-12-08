@@ -65,6 +65,12 @@ The owner's answers of 2026-11-30.
 | Webhooks (question 5) | Polling with conditional requests, as recommended, not GitHub webhooks through Tailscale Funnel | G3's events come from polling ([#3471](https://github.com/lushly-dev/afd/issues/3471)); the gateway host keeps no public endpoint |
 | G0's landing | Mark G0 landed now that both repositories' process checks run, without waiting for G1's exit | `process.json` marks G0 `landed` in each repository, so the check holds G0's listed files (the runbook and `SETUP.md`) to naming `gateway-status` |
 
+The owner's answer of 2026-12-08, relayed through Focus.
+
+| Question | Decision | What it changes |
+|---|---|---|
+| Review records and the shared `cell.token` ([#4365](https://github.com/lushly-dev/afd/issues/4365)) | Retire the shared `cell.token` and give each writer its own credential. Write the change into this proposal and its plan first, and ask the owner before any live secret is rotated or revoked | A writer token is bound to one repository and one branch ([Writers](#callers-tokens-and-policy)). The foreman issues one for each cell, and a session issues one for itself. `review-record` keeps the writer and refuses to replace another writer's record. The lane accepts a review only from the writer bound to the queued branch. The cell-token build moves from G4 to G2's amendment ([G2](#g2-review-as-a-record)), and revoking the shared tokens is a step only the owner approves |
+
 ## The problem
 
 Factory agents use GitHub as their shared memory, through one person's `gh` sign-in. Lushly,
@@ -185,6 +191,59 @@ route (five at first; `/heartbeat` added 2026-11-24):
   the token decides the host and the actor (`kind`, `id`, such as `lane@workstation`).
   `onBehalfOf` (the cell a lane step served) is what the caller says, and the journal keeps it
   marked as asserted.
+- **Writers (the owner's decision of 2026-12-08,
+  [#4365](https://github.com/lushly-dev/afd/issues/4365)).** A cell's or a session's own writes
+  of a branch are made with a writer token bound to one repository and one branch. These writes
+  are pushing to that branch's queue ref and recording its review. The gateway issues writer
+  tokens over a route, unlike the operator's tokens. `writer-issue` on the foreman route issues
+  one for a cell. On the session route, a session issues one for itself.
+  - **The token.** Its machine is always the one its issuer's own token names, never an input. A
+    token whose actor names no machine cannot issue (`MACHINE_UNNAMED`). It names its actor
+    `cell:<branch>@<machine>` or `session:<branch>@<machine>`, and it opens the `cell` or
+    `session` route for that branch only.
+  - **Where it is stored.** Writer tokens live in botcore's token store (`host_tokens.py`) with a
+    new optional scope `{repo, branch, kind, issuer, expiresAt}`. That store is the one botcore's
+    host checks bearers against (`host_http.py`), and the host passes the scope on to the gateway
+    with the route and the actor. A store kept beside it would never be consulted, so the scope is
+    a Botcore core change, released before the gateway uses it. An older Botcore would read a
+    scoped row as an unscoped token that never lapses, so the gateway's floor on Botcore rises
+    with the change. The new store also refuses a row whose scope it does not understand, and
+    `verify` checks `expiresAt`.
+  - **Who may issue for a branch.** One branch has at most one active writer. A caller may issue
+    for a branch only when it holds the branch's issue claim (the claim-maker record of
+    [#4649](https://github.com/lushly-dev/afd/pull/4649)), or when nobody claims the branch.
+    Otherwise `writer-issue` refuses `NOT_HOLDER`. While a writer is active, only the token that
+    issued it may issue again, which replaces it: that renews a lapsing writer or recovers a lost
+    file. Any other caller is refused `WRITER_ACTIVE`, so no session or foreman can take over
+    another's branch. An unclaimed branch is first come, first served. The `WRITER_ACTIVE`
+    suggestion names the way out for a caller locked out of it, such as a thread moved to
+    another machine: the issuer or the owner revokes the writer (`writer-revoke`). A writer token
+    cannot issue (`WRITER_CANNOT_ISSUE`), and the journal names each issue and replacement.
+  - **What a writer token opens.** On the `cell` or `session` route, a writer token opens:
+    - the route's reads;
+    - `branch-push` to its own queue ref only;
+    - `review-record` for its own branch;
+    - `ref-publish` for its own branch's refs;
+    - `evidence-publish`;
+    - `issue-create`.
+
+    It does not open claims or `writer-*`. For a claim-maker check (#4649), a writer acts as the
+    token that issued it. A session writer therefore publishes evidence on its own session's
+    claim, and a cell writer on its foreman's claim.
+  - **Lapsing and revoking.** A writer lapses after `writers.leaseHours` (default 168, longer
+    than any backlog the lane has held). The lane revokes it when the entry lands or is dropped,
+    not when it is ejected for repair. The foreman revokes it when the cell is parked.
+  - **A record outlives its writer.** The binding is checked when the record is written, and the
+    record keeps the writer's identity. A record whose writer later lapsed or was revoked stays
+    valid, so queued branches are not ejected for it.
+  - **What the machine's token keeps.** The machine's own `session` token keeps reads, claims and
+    `writer-issue`, but it records no review once `writers.required` is set.
+  - **The shared token goes.** The host-wide `cell.token` is retired: a cell's only credential is
+    its writer token.
+  - **What this binds and what it does not.** Until G4, every cell still runs as the owner's
+    operating-system user, so a cell could read another cell's token file. The binding stops an
+    honest caller from writing or replacing another branch's review, and names who wrote each
+    record. G4's separate users make it a credential boundary.
 - **What that boundary is.** Until G4 it is a policy and attribution boundary, not a credential
   boundary: agents run as the owner's operating-system user, so a cell could read another caller's
   token file or the owner's `gh` sign-in. G1 makes that harder and visible (below); G4 removes it.
@@ -433,8 +492,11 @@ lane's loop can hold without its queued branches' code being able to merge).
 | `pr-revert` | F L O | `numbers[]`, `reason` | `revertPrs[] { reverts, number, created }` | `NOT_MERGED`, `NOT_FOUND`, `SECRET_IN_BODY` | G1 |
 | `variable-set` | F O | `name`, `value` | `name`, `value`, `previous` | `VARIABLE_NOT_ALLOWED`, `SECRET_IN_BODY` | G1 |
 | `gateway-audit` | F O | `issue?`, `pr?`, `since?`, `actor?`, `limit?`, `cursor?` | `entries[] { seq, timestamp, command, actor, target, success }`, `outside[] { at, kind, target, by, label? }`, `nextCursor?` | — | G1 |
-| `review-record` | C S O | `repo`, `branch`, `head`, `lanes[] { lane, model, effort, verdict, fixed, deferred }`, `base?` (the full SHA the reviewed diff began at, #4456) | `record { head, base?, verdict, lanes }`, kept per repository; recording the same head again replaces it | `VALIDATION_ERROR` (a `base` equal to the head), `LANE_REPEATED` (a lane named twice, trimmed and in any case), `REVIEW_NOT_INDEPENDENT` (a passing self-review alone), `SECRET_IN_BODY` | G2 |
-| `review-get` | C S F L O | `head` | `head`, `base?`, `verdict`, `lanes[]`, `recordedAt` | `NOT_FOUND` | G2 |
+| `review-record` | C S O | `repo`, `branch`, `head`, `lanes[] { lane, model, effort, verdict, fixed, deferred }`, `base?` (the full SHA the reviewed diff began at, #4456) | `record { head, base?, verdict, lanes, writer? }`, kept per repository; recording the same head again replaces it, but only for a writer bound to the same branch. `writer { id, kind, branch, machine }` is the writer token that made it, absent for a record made with any other token (G2's amendment, #4365) | `VALIDATION_ERROR` (a `base` equal to the head), `LANE_REPEATED` (a lane named twice, trimmed and in any case), `REVIEW_NOT_INDEPENDENT` (a passing self-review alone), `SECRET_IN_BODY`, `WRONG_BRANCH` (a writer token's `branch` is not the record's), `RECORD_NOT_YOURS` (the head's record was made by a writer of another branch), `WRITER_REQUIRED` (a token that is not a writer, once `writers.required`) | G2 |
+| `review-get` | C S F L O | `head` | `head`, `base?`, `branch`, `verdict`, `lanes[]`, `recordedAt`, `writer?` (as `review-record` keeps it) | `NOT_FOUND` | G2 |
+| `writer-issue` | F S O | `branch` (the kind is the route's: `cell` from the foreman, `session` from a session; the machine is the one the caller's token names) | `id`, `actor`, `branch`, `machine`, `expiresAt`, `token` (shown once; only its digest is kept), `replaced?` (the id of the caller's own writer it replaced) | `NOT_HOLDER` (another caller holds the branch's claim), `WRITER_ACTIVE` (another caller's writer is active for it), `WRITER_CANNOT_ISSUE`, `MACHINE_UNNAMED`, `VALIDATION_ERROR` (a branch git would refuse) | G2 (amendment) |
+| `writer-revoke` | F S L O | `id` | `id`, `revokedAt`, `changed` (false when it was already revoked or had lapsed) | `NOT_FOUND`, `NOT_YOURS` (a foreman or session revokes only writers it issued; the lane and the owner any) | G2 (amendment) |
+| `writer-list` | F L O | `branch?` | `writers[] { id, actor, kind, branch, machine, issuedAt, expiresAt, revokedAt? }`, never a token | — | G2 (amendment) |
 | `lane-heartbeat` | L O H | `host`, `running`, `queued`, `last_merge_at?` | `lane` (as `gateway-status` lists it) | `VALIDATION_ERROR` (a time without its zone), `SECRET_IN_BODY` | G1 |
 | `gateway-wait` | F L O | `consumer`, `kinds[]?`, `timeout_ms?` | `events[] { id, kind, target, at, sharedAccount?, detail? }`, or `{ events: [], timedOut: true }` | — | G3 |
 
@@ -529,6 +591,107 @@ must pass, the process it changes and its exit.
   `factory/review` a required check is a gate change and goes through each repository's gate rules.
 - **Exit:** the `records` scenario passes; a fleet run's pull requests carry the review as a check,
   and no skill asks for the hand-written table.
+- **Amendment: each writer its own credential (the owner's decision of 2026-12-08,
+  [#4365](https://github.com/lushly-dev/afd/issues/4365)).** Under G2 as built, any `cell` or
+  `session` token could record or replace the review of any head, and the lane never compared the
+  record's branch with the queued one. Every cell on a host shared `cell.token`, so the gateway
+  could not tell cells apart. The amendment closes the gap without waiting for G4's separate users.
+  - **Builds:**
+    - **Scoped tokens in Botcore.** `TokenRecord` gains the optional scope, and `host_http`
+      passes it on to the command's context. This is a Botcore release, made before the gateway
+      update that uses it.
+    - **Writer tokens.** `writer-issue`, `writer-revoke` and `writer-list` write the scoped records
+      into that store, from the gateway's process. The journal keeps every issue and revocation
+      with its issuer.
+    - **Writes bound to the branch.** `review-record`, `branch-push` and `ref-publish` check a
+      writer token's branch. `review-record` keeps `writer`, and `review-get` returns it with
+      `branch`.
+    - **Carried reviews.** A record carried across a clean merge or rebase keeps its writer and
+      its `branch`. The carry then also requires the pushed branch to be the record's branch: the
+      rebase carry already looks only at the same branch, and the merge carry gains the check.
+      With `writers.required`, `factory/review` is published as `failure` for a record that has no
+      writer.
+    - **Required at a switch.** The gateway setting `writers.required` (false until the rollout's
+      last step) refuses a review from a token that is not a writer.
+    - **The lane's check.** The lane accepts a record only when its `branch` is the queued entry's
+      and its `writer` is bound to that branch, a `session` writer for a session's hand-off and a
+      `cell` writer otherwise. Each repository's adapter has its own `review_writer` switch,
+      which stays `any` until the rollout makes it `bound`: AFD's in this repository and Lushly's
+      in Lushly's.
+    - **How a cell gets its token.** `cell-attach` with a worktree calls `writer-issue` and writes
+      the token to the worktree's `.factory/cell.token` (mode `0600`, ignored by git).
+      `factory-cell` prefers it to the host's `cell.token`.
+
+      A cell can start before the foreman knows its worktree (#4007). Its writes mostly come at
+      hand-off, long after the foreman attaches it on its first wake, but `issue-create`,
+      `ref-publish` and `evidence-publish` can come earlier. Any gateway write a cell makes before
+      it is attached waits: once there is no host token to fall back to, `factory-cell` refuses
+      `WRITER_MISSING`. The cell brief says to report that
+      to the foreman, which attaches the worktree, and to retry, so the refusal can always be
+      recovered.
+    - **How a session gets its token.** A session issues its writer lazily, at its first
+      `review-record` or queue push, for the branch it is on then. A worktree renamed after
+      `start-session` (`t3-…` to `lush/…`) is therefore never bound to its old name. The client
+      keeps the token in the worktree's `.factory/session-writer.token` and issues again when the
+      branch differs.
+    - **The lane's cleanup.** The lane revokes the writer when it lands or drops the entry.
+  - **Jobs:** job 21, give each writer its own credential. The scenario
+    (`scenarios/21-give-each-writer-its-own-credential.scenario.yaml`, on the foreman route) lands
+    with the build, since the scenarios run against the gateway. In it:
+    - the foreman issues a cell's writer for a branch;
+    - issuing again replaces the first (`replaced`);
+    - `writer-list` shows one active writer and no token;
+    - revoking it twice answers `changed: false` the second time.
+
+    The plugin's unit tests show what a scenario cannot:
+    - a second caller cannot replace, or forge, a record the lane would accept;
+    - another caller cannot issue a writer for a branch whose claim it does not hold, or whose
+      writer another caller issued;
+    - a foreman cannot issue a writer for another machine;
+    - a writer token pushes only its own queue ref;
+    - a lapsed or revoked writer is refused on its next call.
+  - **Process:**
+    - the factory's cell start (`run-fleet`'s runbook and the cell brief, with `WRITER_MISSING`);
+    - the session clients that record a review or push a queue ref, which issue the session's
+      writer: Lushly's `scripts/review-record.mjs`, and in AFD `factory-cell`'s
+      `queue.record_review` and queue push;
+    - the gateway runbook's token section.
+  - **Rollout, in order:**
+    1. **Build.** The builds above, with `writers.required` false and `review_writer = "any"`.
+       Nothing that works today is refused.
+    2. **Deploy.** The owner releases Botcore and updates the gateway on the lane host, as for
+       every gateway update. No token changes.
+    3. **Issue.** This step waits on two things:
+       - the owner's confirmation of the reading below;
+       - every foreman token naming its machine (`foreman@<host>`, the reissue that #4649's
+         rollout asks of the owner), since a token with no machine cannot issue.
+
+       Then cells and sessions in both repositories start using writer tokens.
+       `gateway-audit` reports each review and queue push made without one, by actor and
+       repository.
+    4. **Retire the shared token. The owner approves this step first.** Once the audit shows no
+       write by a host-wide `cell@<host>` token across three days of fleet runs, revoke those
+       tokens (`factory-gateway-admin token revoke <id>`) and remove `cell.token` from each host.
+       In `token list`, the shared tokens are the `cell`-route rows with no scope; writer rows
+       carry one. This rotates live secrets, so no agent does it unasked.
+    5. **Require.** Wait until the audit shows no review or queue push without a writer from
+       either repository. Then set `writers.required` and both adapters' `review_writer =
+       "bound"`, AFD's here and Lushly's in Lushly, and remove the fallback to the host's
+       `cell.token`. Each adapter switch is a gate change and follows its repository's gate rules.
+  - **What "ask before revoking a live secret" covers (to be confirmed by the owner).** The
+    reading this plan takes:
+    - **Covered:** the operator-issued tokens, meaning the shared `cell@<host>` tokens of step 4
+      and any other token `factory-gateway-admin` issued.
+    - **Not covered:** a writer token the gateway issues, renews or revokes in its own cycle
+      (replaced by its issuer, revoked when its entry lands, its cell is parked or it lapses).
+      Those writer tokens are made for one branch and are not secrets anyone holds over time.
+
+    Until the owner confirms, step 1 builds that cycle but no fleet uses it.
+  - **Exit:**
+    - job 21 passes;
+    - a fleet run's records all name a writer bound to their branch;
+    - a test cell that records a review for another cell's branch is refused `WRONG_BRANCH`;
+    - after step 4, no host holds a shared `cell.token`.
 
 ### G3: events, not polling
 
@@ -544,7 +707,9 @@ must pass, the process it changes and its exit.
 
 ### G4: no credential outside the door
 
-- **Builds:** cell tokens issued by `cell-register` and bound to the cell's queue ref; agents
+- **Builds:** cell tokens bound to the cell's queue ref (moved to G2's amendment on 2026-12-08,
+  [#4365](https://github.com/lushly-dev/afd/issues/4365): writer tokens issued at `cell-attach`);
+  agents
   (cells and the foreman) run as an operating-system user, or on a machine, where no gateway token
   of another class and no `gh` sign-in is readable; the lane runs a branch's validation as a user
   with no token at all, so code under validation cannot reach a credential; the read-only token and
@@ -581,8 +746,9 @@ must pass, the process it changes and its exit.
       lane host until Loam OS M3 or G4 closes it.
     - **The agents' own users:** cells and the foreman still run where another class's gateway
       token or the owner's `gh` sign-in can be read. That half stays until Loam OS M3.
-    - **G4's other builds:** cell tokens bound to the queue ref, retiring the read-only token and
-      the G1 hooks, and a gateway issue search in place of `gh issue list --search`.
+    - **G4's other builds:** retiring the read-only token and the G1 hooks, and a gateway issue
+      search in place of `gh issue list --search`. Cell tokens bound to the queue ref moved to G2's
+      amendment (2026-12-08).
     - **The exit's first half:** a test cell failing `gh issue edit`, `git push` or another cell's
       queue ref for lack of a credential.
 
@@ -629,6 +795,7 @@ changes.
 | A caller's token leaks | Tokens are per caller and revoked with the operator CLI; the route listens on the tailnet only; the write budget bounds the damage before anyone notices |
 | An agent is misled by text in an issue | Issue text arrives labelled content; cells have no write but their queue ref; the foreman has no merge or push (its `pr-dequeue` only stops a merge, at the head the gateway saw it read); the lane merges only a head it recorded as validated |
 | Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither. With Loam OS's `validate_in = "machine"`, install, tests and coverage run in a machine with neither (G4's amendment, accepted by the owner on 2026-12-06); regeneration during a merge still runs on the lane host |
+| A caller writes or replaces another branch's review | From G2's amendment, a review is recorded with a writer token bound to its branch. A record made by another branch's writer is not replaced (`RECORD_NOT_YOURS`), and the lane accepts only a record whose writer is bound to the queued branch. Until G4, a cell running as the owner's user could still read another cell's token file, so this binds honest callers and names every writer rather than stopping theft |
 | A caller forges a claim by writing the marker comment | Only the bot's comments count, apart from the owner's own claims during the cutover; claims are written only by the gateway |
 | An agent bypasses the gateway with the owner's sign-in | G1 makes it harder (read-only token, hooks) and visible (`gateway-audit`); G4 removes the credential; G5 removes the ambiguity |
 | A secret is posted to a public issue | Every text field is checked against secret rules before any write (`SECRET_IN_BODY`); the journal keeps only allowlisted context |
@@ -677,6 +844,7 @@ runs against.
 | 16 | 16 | See a stopped lane instead of waiting on it (added 2026-11-24 for the owner's 2026-11-15 decision that `gateway-status` reports the lane) | mvp |
 | 17 | 17 | File an epic and its parts, and move a part between epics (added 2026-11-27 with `issue-set` for the owner's 2026-11-26 decision, [#2729](https://github.com/lushly-dev/afd/issues/2729)) | mvp |
 | 18 | 20 | Leave an outside account's issue to the owner (added 2026-12-04 with the `intake:accepted` refusal, [#4149](https://github.com/lushly-dev/afd/issues/4149); [outside trust](../outside-trust/outside-trust.proposal.md)) | mvp |
+| 19 | 21 | Give each writer its own credential, and keep a branch's review to its writer (added 2026-12-08 for the owner's decision on [#4365](https://github.com/lushly-dev/afd/issues/4365)) | records |
 
 ### What writing them changed
 
