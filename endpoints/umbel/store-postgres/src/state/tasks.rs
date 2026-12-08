@@ -1054,7 +1054,10 @@ impl TaskStore for PgTaskStore {
                 )
                 .await?
                 {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    // A refusal commits nothing (#4539 row 6): its purge, the leases it settled
+                    // as `TASK_LOST` and any finished task it evicted for the other limit roll
+                    // back with the transaction, as on the embedded backend.
+                    tx.rollback().await.map_err(|e| map_pg_error(&e))?;
                     return Ok(refused);
                 }
 
@@ -1305,6 +1308,11 @@ impl TaskStore for PgTaskStore {
                     StateClockMode::Caller => caller_clock.sample().await?,
                 };
                 if row.status != TaskStatus::Working {
+                    // A finished task is never changed, but the update still purges what has
+                    // gone by its clock, as the trait says and the embedded backend does (#4539
+                    // row 8).
+                    purge_tx(&tx, &ctx_bg, now_ms).await?;
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
                     return Ok(false);
                 }
                 let row_ttl_ms = to_i64(row.ttl_ms);

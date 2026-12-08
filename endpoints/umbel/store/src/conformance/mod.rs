@@ -56,7 +56,8 @@ pub use certify::{
     CertifiedBackend, CertifiedSuite,
 };
 pub use host_state::{
-    STATE_GROUPS, StateFactory, StateStores, is_state_child, run_state_child, suite_projection,
+    STATE_GROUPS, StateFactory, StateStores, is_state_child, run_settled, run_state_child,
+    suite_projection,
 };
 pub use v4::{
     BeginEpoch, CRASH_BEFORE_KEYS, CRASH_FORGET_KEYS, CRASH_LINE, CRASH_RETIRE_MARK, CarryKeys,

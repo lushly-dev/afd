@@ -12,6 +12,7 @@ mod limits;
 mod nonces;
 mod person;
 mod projection;
+mod settled;
 mod tasks;
 mod usage;
 
@@ -19,7 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::child::ENV_KIND;
-use super::{CaseReport, CaseResult, GroupReport, Outcome, SpawnWriter, run_case};
+use super::{CaseReport, CaseResult, GroupReport, Outcome, Report, SpawnWriter, run_case};
 use crate::state::{
     CursorStore, EventLog, KeyStore, LimitStore, NonceStore, PersonStore, Projection, StateError,
     TaskStore, UsageStore,
@@ -150,6 +151,29 @@ pub(super) fn run(
                 .collect(),
         })
         .collect()
+}
+
+/// The host-state rows of the store backends review's section 4 settled so far (#4539), run on
+/// `factory`'s stores as one group named `settled_state`. Not part of [`super::run_suite`]: a
+/// backend runs it as an ordinary test and asserts it passed.
+#[must_use]
+pub fn run_settled(factory: StateFactory<'_>) -> Report {
+    let env = StateEnv {
+        factory,
+        spawn_writer: None,
+    };
+    Report {
+        groups: vec![GroupReport {
+            name: "settled_state",
+            cases: settled::CASES
+                .iter()
+                .map(|(case, run)| CaseReport {
+                    name: case,
+                    outcome: run_case(&env, *run),
+                })
+                .collect(),
+        }],
+    }
 }
 
 /// Whether this writer child is a state group's: its backend opens the state stores in
