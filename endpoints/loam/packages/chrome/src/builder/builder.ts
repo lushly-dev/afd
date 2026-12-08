@@ -5,7 +5,10 @@
  * with the draft's state, its check result with each finding's suggestion, and three tabs: the console, which runs a
  * checked revision's commands on its preview copy (7.2, D48), the view, in a renderer frame, when the manifest has one,
  * and the draft's files, read only. "Run with my confirmation" runs `app-preview` as the person, which confirms the
- * preview (3.7); a write ends it, and so does leaving the builder or opening another artifact (7.2).
+ * preview (3.7); a write ends it, and so does leaving the builder or opening another artifact (7.2). A fourth tab, Export,
+ * downloads the draft or a version as a `.zip` and lists promotion's steps, which Promote opens (11.1, 11.3); it is
+ * the `stage-export` chunk's, loaded when the tab first opens. The console and the view of a running preview load from
+ * the `preview-surface` chunk (14.10).
  *
  * Every read and write is a command: `app-artifact-list`, `app-artifact-get`, `app-draft-read`, `app-create`, `app-check`
  * and `app-preview`, so an agent does the same by calling them. An artifact's text is its author's (3.7): rendered as
@@ -18,23 +21,19 @@ import type {
 	AppArtifactSummaryV1,
 	AppCheckFindingV1,
 	AppCheckReportV1,
-	AppPort,
 	KernelEvent,
 	LoamKernel,
-	WorkerViewBroker,
 } from '@lushly-dev/loam-kernel';
-import type { LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
+import type { ScopeV1 } from '@lushly-dev/loam-sdk';
 import { actionButton } from '../apps/action-styles.js';
 import type { LoamShell } from '../elements/shell.js';
 import { accessChanged } from '../inbox/inbox-words.js';
-import type { LoamViewFrame } from '../view/view-frame.js';
+import type { ExportPanel } from './stage-export.js';
 import {
 	artifactMeta,
 	type CheckedManifest,
 	checkedManifest,
 	checkSummary,
-	consoleDetail,
-	consoleRows,
 	copilotOpening,
 	findingWhere,
 	fixMessage,
@@ -47,7 +46,7 @@ interface Answer<T = unknown> {
 	error?: { code?: string; message?: string; suggestion?: string };
 }
 
-type Tab = 'console' | 'view' | 'files';
+type Tab = 'console' | 'view' | 'files' | 'export';
 
 /** An element whose text is always text. */
 function el(
@@ -301,6 +300,10 @@ export class LoamBuilder extends HTMLElement {
 	#files: Record<string, string> = {};
 	#file: string | null = null;
 	#tab: Tab = 'console';
+	/** The Export tab of the artifact shown, once its chunk loaded; a new one for each artifact and person. */
+	#export: ExportPanel | null = null;
+	/** The Export tab's load under way, by the person's turn and the artifact it is for. */
+	#exportLoad: { key: string; done: Promise<void> } | null = null;
 	/** The revision this stage ran with the person's confirmation, while its preview is open. */
 	#running: number | null = null;
 	/** This stage's own `app-preview` is out, so its event is not another's preview replacing this one. */
@@ -309,7 +312,7 @@ export class LoamBuilder extends HTMLElement {
 	#shown = 0;
 	/** The artifact the path names is being read: its stage shows nothing of the last one meanwhile. */
 	#loading = false;
-	/** Why the running preview's console or view did not open, shown in the panel. */
+	/** Why the running preview's console or view, or the Export tab, did not open, shown in the panel. */
 	#note: string | null = null;
 	/** Why the draft's files could not be read, shown in the Files tab. */
 	#filesNote: string | null = null;
@@ -401,6 +404,8 @@ export class LoamBuilder extends HTMLElement {
 					this.#record = null;
 					this.#artifacts = [];
 					this.#files = {};
+					this.#export = null;
+					this.#note = null;
 					this.#title.value = '';
 					this.#title.removeAttribute('aria-invalid');
 					this.#say('');
@@ -509,6 +514,8 @@ export class LoamBuilder extends HTMLElement {
 			this.#filesNote = null;
 			this.#file = null;
 			this.#tab = 'console';
+			this.#export = null;
+			this.#note = null;
 			this.#say('');
 			// The last artifact's controls go at once, so none acts on the next one before it shows.
 			this.#loading = artifact !== null;
@@ -540,7 +547,8 @@ export class LoamBuilder extends HTMLElement {
 		if (!kernel) return;
 		const mine = ++this.#reads;
 		const artifact = this.#artifact;
-		const [list, got, read] = await Promise.all([
+		const [, list, got, read] = await Promise.all([
+			this.#export?.read(),
 			kernel.call<{ artifacts: AppArtifactSummaryV1[] }>('app-artifact-list', { owner: 'me' }),
 			artifact === null
 				? undefined
@@ -634,6 +642,15 @@ export class LoamBuilder extends HTMLElement {
 			true
 		);
 		run.id = 'builder-do-run';
+		// Promotion is not a command (11.3): it opens Export, whose steps happen outside the shell.
+		const promote = this.#button('Promote', async () => {
+			this.#select('export');
+			const shown = this.#shown;
+			await this.#loadExport();
+			if (shown === this.#shown && this.#tab === 'export')
+				this.#panel.querySelector<HTMLElement>('#builder-promote')?.focus();
+		});
+		promote.id = 'builder-do-promote';
 		if (!runnable) {
 			run.setAttribute('aria-disabled', 'true');
 			run.setAttribute('aria-describedby', 'builder-check-summary');
@@ -648,7 +665,7 @@ export class LoamBuilder extends HTMLElement {
 				{ class: 'meta' },
 				`${record.instance} · Revision ${record.revision} · ${artifactMeta(record)}`
 			),
-			el('div', { class: 'row' }, check, run),
+			el('div', { class: 'row' }, check, run, promote),
 			this.#renderCheck(record),
 			this.#renderTabs(resource !== null)
 		);
@@ -696,6 +713,7 @@ export class LoamBuilder extends HTMLElement {
 			['console', 'Console'],
 			...(hasView ? [['view', 'View'] as [Tab, string]] : []),
 			['files', 'Files'],
+			['export', 'Export'],
 		];
 		const list = el('div', { role: 'tablist', 'aria-label': 'Stage' });
 		for (const [id, label] of tabs) {
@@ -741,7 +759,7 @@ export class LoamBuilder extends HTMLElement {
 		this.#tab = tab;
 		this.#note = null;
 		this.#renderStage();
-		if (this.#running !== null && tab !== 'files' && !this.#surface) void this.#mount();
+		if (this.#running !== null && !this.#surface) void this.#mount();
 	}
 
 	/** The selected tab's content: the draft's files, the running console or view, or what running it takes. */
@@ -777,6 +795,17 @@ export class LoamBuilder extends HTMLElement {
 			);
 			return;
 		}
+		if (this.#tab === 'export') {
+			// Drawn again after each export and read: focus on one of its controls stays on that control.
+			const focused = this.shadowRoot?.activeElement as HTMLElement | null;
+			const refocus = focused && panel.contains(focused) ? focused.id : '';
+			panel.replaceChildren(
+				...(this.#export?.render(record) ?? [el('p', { class: 'empty' }, this.#note ?? 'Loading…')])
+			);
+			if (refocus) panel.querySelector<HTMLElement>(`#${refocus}`)?.focus();
+			else if (!this.#export && this.#note === null) void this.#loadExport();
+			return;
+		}
 		if (this.#surface) {
 			if (this.#surface.parentNode !== panel) panel.replaceChildren(this.#surface);
 			return;
@@ -794,6 +823,57 @@ export class LoamBuilder extends HTMLElement {
 							: `Run revision ${record.revision} to try its commands here.`
 			)
 		);
+	}
+
+	/** The Export tab's chunk and its versions, for the artifact and person shown (11.1); one load at a time. */
+	#loadExport(): Promise<void> {
+		const artifact = this.#artifact;
+		const kernel = this.kernel;
+		if (this.#export?.artifact === artifact || !artifact || !kernel) return Promise.resolve();
+		const key = `${this.#shown} ${artifact}`;
+		if (this.#exportLoad?.key !== key)
+			this.#exportLoad = { key, done: this.#openExport(kernel, artifact, this.#shown) };
+		return this.#exportLoad.done;
+	}
+
+	async #openExport(kernel: LoamKernel, artifact: string, shown: number): Promise<void> {
+		// Still the artifact, the person and the stage it was loaded for: leaving or a change of person moves `#shown`.
+		const current = () => shown === this.#shown && artifact === this.#artifact && this.isConnected;
+		try {
+			// The module whole, not its names destructured, which Vite's preload wraps in a longer shim.
+			const chunk = await import('./stage-export.js');
+			chunk.adoptExportStyles(this.shadowRoot as ShadowRoot);
+			const panel: ExportPanel = new chunk.ExportPanel(
+				{
+					kernel,
+					active: () => this.#export === panel && current(),
+					record: () => this.#record,
+					// A panel whose artifact, person or stage has moved on says nothing over the next one's status.
+					say: (text) => {
+						if (current()) this.#say(text);
+					},
+					failed,
+					button: (label, run, primary) => this.#button(label, run, primary),
+					rerender: () => this.#renderStage(),
+				},
+				artifact
+			);
+			await panel.read();
+			if (!current() || this.#export) return;
+			this.#export = panel;
+			this.#renderStage();
+		} catch (cause) {
+			reportError(cause);
+			if (!current()) return;
+			// The panel says why in place of "Loading…"; coming back to the tab forgets the failed load and tries again.
+			this.#exportLoad = null;
+			const text = 'Export could not load. Reload to try again.';
+			this.#say(text);
+			// The note is the selected tab's: one the person has left for Console or View keeps its own.
+			if (this.#tab !== 'export') return;
+			this.#note = text;
+			this.#renderStage();
+		}
 	}
 
 	#dropSurface(): void {
@@ -882,7 +962,7 @@ export class LoamBuilder extends HTMLElement {
 		// An agent's preview that landed while this one opened, its event passed over, replaced it: let it go.
 		this.#recheck();
 		if (this.#running === null) return;
-		if (this.#tab !== 'files') await this.#mount();
+		await this.#mount();
 	}
 
 	/** The console, or the view, of the running preview, in the selected tab. */
@@ -890,12 +970,21 @@ export class LoamBuilder extends HTMLElement {
 		const kernel = this.kernel;
 		const record = this.#record;
 		const manifest = checkedManifest(record?.check ?? null);
-		if (!kernel || !record || !manifest || this.#running !== record.revision) return;
 		const tab = this.#tab;
-		const surface =
-			tab === 'view'
-				? await this.#view(kernel, record, manifest)
-				: await this.#console(kernel, record, manifest);
+		// Only the console and the view tabs hold a running preview.
+		if (!kernel || !record || !manifest || this.#running !== record.revision) return;
+		if (tab === 'files' || tab === 'export') return;
+		// The console and the view load in a chunk of their own, the stage's (14.10).
+		const surface = await import('./preview-surface.js').then(
+			(chunk) =>
+				tab === 'view'
+					? chunk.previewView(kernel, record, manifest, this.scope, () => this.theme(), failed)
+					: chunk.previewConsole(kernel, record, manifest),
+			(cause) => {
+				reportError(cause);
+				return 'The preview could not load. Reload to try again.';
+			}
+		);
 		// The person moved on while it loaded: another tab, another revision or artifact, or no preview. A read of the
 		// same artifact and revision replaces the record but not the preview, so the two are compared by what they name.
 		if (tab !== this.#tab || record.id !== this.#record?.id || this.#running !== record.revision) {
@@ -914,110 +1003,6 @@ export class LoamBuilder extends HTMLElement {
 		surface.classList.add('surface');
 		this.#surface = surface;
 		this.#panel.replaceChildren(surface);
-	}
-
-	/**
-	 * Phase 1's console for the preview (7.2): its commands as forms from their input schemas, each run on the preview
-	 * copy (`copy: 'preview'`), which only the stage and the builder's session reach. The console's catalog reads are
-	 * answered from the check, since no catalog lists a preview; every other call is the person's, as written.
-	 */
-	async #console(
-		kernel: LoamKernel,
-		record: AppArtifactMetadataV1,
-		manifest: CheckedManifest
-	): Promise<HTMLElement | string> {
-		try {
-			// The console's own chunk, as an app's console loads it; the desktop's polyfill, where it is kept, ran at boot.
-			const { consoleRegistry } = await import('../apps/console.js');
-			const registry = await consoleRegistry();
-			const listed = consoleRows(manifest);
-			const own = new Set(listed.commands.map((row) => row.name as string));
-			const client = {
-				call: (name: string, input?: unknown, options?: object) => {
-					if (name === 'app-get')
-						return Promise.resolve({ success: true, data: consoleDetail(manifest, record.title) });
-					if (name === 'app-command-list') return Promise.resolve({ success: true, data: listed });
-					// A preview keeps no events (D214): the installed copy's, by the same instance, are not its own.
-					if (name === 'event-list')
-						return Promise.resolve({
-							success: false,
-							error: {
-								code: 'APP_PREVIEW_GRANT_REFUSED',
-								message: 'A preview keeps no events of its own',
-								suggestion: "Read the preview's console lines with app-draft-log-list",
-							},
-						});
-					return kernel.call(
-						name,
-						input as Record<string, unknown>,
-						own.has(name) ? { ...options, copy: 'preview' } : options
-					);
-				},
-			} as unknown as LoamClientV1;
-			// A holder whose shadow root has the console's registry, as `loam-mount` makes one, which this chunk does not
-			// import: the chrome's console is trusted, and its elements live in that registry alone (D174).
-			const holder = el('div', { role: 'region', 'aria-label': `Console of ${record.title}` });
-			const root = holder.attachShadow({
-				mode: 'open',
-				customElementRegistry: registry,
-				// The polyfill's keys, read only where it runs.
-				registry,
-				customElements: registry,
-			} as ShadowRootInit);
-			const surface = (
-				(globalThis as { __scopedRegistryPolyfillApplied?: boolean })
-					.__scopedRegistryPolyfillApplied === true
-					? (root as unknown as { createElement(name: string): HTMLElement }).createElement(
-							'loam-console'
-						)
-					: document.createElement('loam-console', {
-							customElementRegistry: registry,
-						} as ElementCreationOptions)
-			) as HTMLElement & { context: unknown; selection: string | null };
-			surface.context = { instance: record.instance, client };
-			surface.selection = null;
-			root.append(surface);
-			return holder;
-		} catch (cause) {
-			reportError(cause);
-			return 'The console could not load. Reload to try again.';
-		}
-	}
-
-	/** The preview's worker view in a renderer frame (7.2), once the person confirmed the preview (3.7). */
-	async #view(
-		kernel: LoamKernel,
-		record: AppArtifactMetadataV1,
-		manifest: CheckedManifest
-	): Promise<HTMLElement | string> {
-		const resource = viewResource(manifest);
-		if (resource === null) return 'This draft has no view. Run its commands on the console';
-		const broker = kernel.previewView(record.id, this.scope);
-		if (!broker || 'success' in broker)
-			return broker
-				? failed(broker as Answer)
-				: 'The shell has not started yet. Reload to try again';
-		try {
-			const view = await import('../view/view.js');
-			await view.defineViewFrame();
-		} catch (cause) {
-			reportError(cause);
-			return 'The view host could not load. Reload to try again.';
-		}
-		const frame = document.createElement('loam-view-frame') as LoamViewFrame;
-		frame.configure({
-			// What the frame reads of an app's port for a worker view: its instance and that its view runs in a worker.
-			port: { instance: record.instance, manifest } as unknown as AppPort,
-			view: undefined,
-			worker: broker as WorkerViewBroker,
-			source: undefined as never,
-			heading: record.title,
-			hostVersion: String(kernel.version),
-			resource,
-			scope: this.scope,
-			theme: () => this.theme(),
-		});
-		return frame;
 	}
 }
 

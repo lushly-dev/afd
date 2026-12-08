@@ -1,9 +1,10 @@
 /**
  * Phase 7 step 7's captures (phase 7 specification, 7.1 and 7.2): the builder section in main with no apps yet; its
  * stage on a draft whose check failed, each finding with its code, message and suggestion, Run held back by the check;
- * and the stage's read-only files. Each over a kernel that answers the section's three reads, as the documents
- * section's captures are, in both densities; Specimen renders each in the light, dark and high-contrast contexts (D53),
- * and the web package's Chromium suite captures them with axe. A hostile title renders as text (3.7).
+ * the stage's read-only files; and its Export tab, with a version to choose and promotion's steps (11.1, 11.3, #4592).
+ * Each over a kernel that answers the section's reads, as the documents section's captures are, in both densities;
+ * Specimen renders each in the light, dark and high-contrast contexts (D53), and the web package's Chromium suite
+ * captures them with axe. A hostile title or changelog renders as text (3.7).
  */
 
 import type {
@@ -95,6 +96,12 @@ function stubKernel(artifacts: AppArtifactSummaryV1[]): LoamKernel {
 		'app-artifact-list': { artifacts },
 		'app-artifact-get': { artifact: PANTRY },
 		'app-draft-read': { revision: PANTRY.revision, files: FILES },
+		'app-version-list': {
+			versions: [
+				{ version: 1, changelog: 'First shelves' },
+				{ version: 2, changelog: HOSTILE },
+			],
+		},
 	};
 	return {
 		version: '0.0.0',
@@ -184,4 +191,13 @@ export const [BuilderFiles, BuilderFilesCompact] = both(async (wrapper) => {
 	await until(() => root.querySelector('#builder-tab-files') !== null);
 	(root.querySelector('#builder-tab-files') as HTMLElement).click();
 	await until(() => root.querySelector('pre') !== null);
+});
+
+/** The stage's Export tab: the draft and each version, newest first, a hostile changelog as text, and promotion's steps. */
+export const [BuilderExport, BuilderExportCompact] = both(async (wrapper) => {
+	const element = await builder(wrapper, LIST, PANTRY_ID);
+	const root = element.shadowRoot as ShadowRoot;
+	await until(() => root.querySelector('#builder-tab-export') !== null);
+	(root.querySelector('#builder-tab-export') as HTMLElement).click();
+	await until(() => root.querySelectorAll('#builder-export-from option').length === 3);
 });

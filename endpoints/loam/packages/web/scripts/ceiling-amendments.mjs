@@ -373,6 +373,19 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approvedOn: '2026-12-07',
 	},
 	{
+		row: 'builderStageMinified',
+		from: null,
+		to: 7_780,
+		measured: 7_622,
+		reason:
+			"#4592: a new row for the chunks the builder's stage loads when it needs them, the Export tab with its .zip writer and the preview's console and view moved out of the `builder` chunk, so it stays within step 9's ceiling, set at its measurement plus about 2%",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1410-amended-2026-12-07-the-builders-export-and-promote',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-07',
+	},
+	{
 		row: 'kernelMinified',
 		from: 178_400,
 		to: 178_500,
