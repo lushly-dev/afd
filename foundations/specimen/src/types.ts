@@ -596,6 +596,13 @@ export interface ContractRequest {
 	filter?: SuiteFilter;
 	timeoutMs?: number;
 	workers?: number;
+	/**
+	 * Keep a first pass for the pack in the bench, from this run's own story renders, so that
+	 * `packCheck` or `pack` with `reusePass` runs only its second pass. Each story is rendered once
+	 * for both, observing the members either needs; every other case is captured as the pack's
+	 * pass 1 would be. Needs a pack key and the whole contract (no component or filter).
+	 */
+	keepPackPass?: boolean;
 }
 export interface ContractFinding {
 	/** The Fastbot rule this replaces, such as `MISSING_STATE_STORY`, or a `component-state@1` code. */
@@ -624,6 +631,8 @@ export interface ContractRun {
 	stats: { components: number; storyFiles: number; scoped: boolean };
 	cases: { total: number; passed: number; failed: { id: string; message: string }[] };
 	workers: number;
+	/** With `keepPackPass`: whether the bench kept a pack pass, and over how many cases. */
+	packPass?: { kept: boolean; reason: string; cases: number };
 	elapsedMs: number;
 }
 export type CoverageObligations = 'schema-partitions@1' | 'jobs@1';

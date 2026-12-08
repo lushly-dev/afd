@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSpecimenBench, type SpecimenBench } from './bench.js';
 import { contractRunSchema } from './schema.js';
@@ -96,4 +97,64 @@ describe('specimen-contract', () => {
 			'The manifest does not describe x-none.'
 		);
 	}, 60_000);
+
+	it('keeps no pack pass without a pack key, and says why (#3114)', async () => {
+		const result = await bench.contract({
+			keepPackPass: true,
+			filter: { file: 'src/x-good.stories.ts' },
+		});
+		expect(result.packPass).toEqual({
+			kept: false,
+			reason: 'This configuration has no pack key, so there is no pack pass to keep.',
+			cases: 0,
+		});
+	}, 60_000);
+
+	it('keeps a pack pass from its story runs, which a pack check takes as its first (#3114)', async () => {
+		// The stories as a pack's library: the pack written without a kept pass is the one checked.
+		// Under the package, where the stories' `storybook/test` import resolves; `node_modules` is ignored.
+		const scratch = resolve(import.meta.dirname, '../node_modules/.tmp');
+		await mkdir(scratch, { recursive: true });
+		const copy = await mkdtemp(join(scratch, 'specimen-contract-pack-'));
+		await cp(root, copy, { recursive: true });
+		await writeFile(join(copy, 'package.json'), '{ "name": "x-elements", "version": "1.0.0" }\n');
+		await writeFile(
+			join(copy, 'specimen.config.json'),
+			JSON.stringify({
+				stories: ['src/*.stories.ts'],
+				preview: '.storybook/preview.ts',
+				manifest: './custom-elements.json',
+				pack: {
+					library: 'x',
+					title: 'X',
+					prefix: 'x-',
+					directory: './pack',
+					package: './package.json',
+				},
+			})
+		);
+		const packed = await createSpecimenBench({ root: copy });
+		try {
+			const written = await packed.pack({ workers: 2 });
+			expect(written.cases.failed).toEqual([]);
+			const kept = await packed.contract({ keepPackPass: true, workers: 2 });
+			expect(kept.packPass?.kept).toBe(true);
+			// Every case is a retained story, so each was rendered once, for both.
+			expect(kept.packPass?.reason).toMatch(
+				/^Kept from \d+ story runs of this contract and 0 other/
+			);
+			expect(kept.findings).toEqual(run.findings);
+			const check = await packed.packCheck({ workers: 2, reusePass: true });
+			expect(check.firstPass?.reused).toBe(true);
+			expect(check.cases.unstable).toEqual([]);
+			expect({ valid: check.valid, changed: check.changed, added: check.added }).toEqual({
+				valid: true,
+				changed: [],
+				added: [],
+			});
+		} finally {
+			await packed.close();
+			await rm(copy, { recursive: true, force: true });
+		}
+	}, 300_000);
 });

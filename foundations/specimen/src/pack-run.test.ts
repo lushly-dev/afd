@@ -92,6 +92,30 @@ describe('specimen pack', () => {
 	});
 
 	it(
+		'reuses the pass a contract kept, and builds the same pack byte for byte (#3114)',
+		async () => {
+			const contract = await bench.contract({ keepPackPass: true });
+			expect(contract.packPass).toMatchObject({ kept: true, cases: 9 });
+			progress.length = 0;
+			const run = await bench.packCheck({ workers: 2, reusePass: true });
+			expect(run.firstPass).toMatchObject({ reused: true });
+			expect(progress).toContain('Capture pass 1/2 kept from an earlier run (9 cases)');
+			expect(progress).not.toContain('Capture pass 1/2 (9 cases)');
+			expect(run.valid).toBe(true);
+			expect(run.cases).toMatchObject({ total: 9, passed: 9, failed: [], unstable: [] });
+			expect(run.examples).toEqual({ kept: 3, leftOut: [] });
+
+			// A scoped contract keeps none, and replaces the one kept before it.
+			const scoped = await bench.contract({ keepPackPass: true, component: 'example-field' });
+			expect(scoped.packPass).toMatchObject({ kept: false, reason: /ran only some/ });
+			const again = await bench.packCheck({ workers: 2, reusePass: true });
+			expect(again.firstPass).toMatchObject({ reused: false, reason: /No pack pass is kept/ });
+			expect(again.valid).toBe(true);
+		},
+		SEVERAL_BUILDS
+	);
+
+	it(
 		'names the record a changed fixture differs in, and passes after a version bump',
 		async () => {
 			const root = await copy();

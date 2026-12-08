@@ -2,7 +2,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from './config.js';
 import { retryTransientInspect, runSchemas } from './coverage-run.js';
-import { type PackHost, runPack } from './pack-run.js';
+import {
+	capturePackPass,
+	mergeObserved,
+	type PackHost,
+	packObservation,
+	runPack,
+} from './pack-run.js';
 import type { ElementObservation, Observation, PackIndex } from './types.js';
 
 /**
@@ -186,6 +192,159 @@ describe('a pack run’s passes', () => {
 				reason: 'Mounted again from its markup, it shows something else.',
 			},
 		]);
+	});
+});
+
+describe('a first pass kept from an earlier run (#3114)', () => {
+	const render = (id: string) => observation(id, 'after-run');
+
+	it('runs only pass 2 when the kept pass matches, and builds the same pack', async () => {
+		const plain = host(render);
+		const fresh = await runPack(plain, { workers: 1 });
+		const keeper = host(render);
+		const saved = await capturePackPass(keeper, { workers: 1 });
+		const fake = host(render);
+		const progress: string[] = [];
+		const run = await runPack(fake, { workers: 1, reusePass: true }, (m) => progress.push(m), {
+			saved,
+		});
+		// One pass's renders where a build without it takes two.
+		expect(fake.rendered.length * 2).toBe(plain.rendered.length);
+		expect(run.files).toEqual(fresh.files);
+		expect(run.cases).toEqual(fresh.cases);
+		expect(run.firstPass).toEqual({
+			reused: true,
+			reason: 'The kept pass was taken on this bundle, configuration, schemas, cases and timeout.',
+		});
+		expect(progress).toContain('Capture pass 1/2 kept from an earlier run (9 cases)');
+		expect(progress).not.toContain('Capture pass 1/2 (9 cases)');
+	});
+
+	it.each([
+		['nothing kept', () => undefined, /No pack pass is kept/],
+		[
+			'a pass on another bundle',
+			async () => ({ ...(await capturePackPass(host(render), {})), bundle: 'sha256:other' }),
+			/The bundle changed/,
+		],
+		[
+			'a pass on another configuration',
+			async () => ({ ...(await capturePackPass(host(render), {})), config: 'other' }),
+			/The configuration changed/,
+		],
+		[
+			'a pass over other cases',
+			async () => ({ ...(await capturePackPass(host(render), {})), entries: ['one'] }),
+			/The cases differ/,
+		],
+		[
+			'a pass that observed other schemas',
+			async () => ({ ...(await capturePackPass(host(render), {})), schemas: '[]' }),
+			/schemas differ/,
+		],
+		[
+			'a pass from a host that reports no bundle',
+			async () => ({ ...(await capturePackPass(host(render), {})), bundle: null }),
+			/no bundle digest/,
+		],
+		[
+			'a pass with another timeout',
+			async () => capturePackPass(host(render), { timeoutMs: 5_000 }),
+			/different timeout/,
+		],
+	])('runs pass 1 itself with %s, and says why', async (_, keep, reason) => {
+		const saved = await keep();
+		const plain = host(render);
+		await runPack(plain, { workers: 1 });
+		const fake = host(render);
+		const run = await runPack(fake, { workers: 1, reusePass: true }, undefined, { saved });
+		expect(fake.rendered.length).toBe(plain.rendered.length);
+		expect(run.firstPass?.reused).toBe(false);
+		expect(run.firstPass?.reason).toMatch(reason);
+	});
+
+	it('does not reuse a pass for a one-component build', async () => {
+		const saved = await capturePackPass(host(render), {});
+		const run = await runPack(
+			host(render),
+			{ component: 'example-option', workers: 1, reusePass: true },
+			undefined,
+			{ saved }
+		);
+		expect(run.firstPass).toMatchObject({ reused: false, reason: /one-component build/ });
+	});
+
+	it('reports a case that differs between the kept pass and pass 2 as unstable', async () => {
+		const saved = await capturePackPass(
+			host((id) =>
+				id === 'checks--field-change'
+					? observation(id, 'after-run', {
+							elements: [element('root/example-field:1', 'example-field', { label: 'Kept' })],
+						})
+					: render(id)
+			),
+			{}
+		);
+		const run = await runPack(host(render), { workers: 1, reusePass: true }, undefined, { saved });
+		expect(run.firstPass?.reused).toBe(true);
+		expect(run.cases.unstable).toEqual(['checks--field-change']);
+	});
+
+	it('builds the records from pass 2, not from what the kept pass shows beyond the comparison', async () => {
+		const fresh = await runPack(host(render), { workers: 1 });
+		// A live state outside `prop:`: not compared between passes, but coverage reads it.
+		const saved = await capturePackPass(
+			host((id) =>
+				id === 'example-field--default'
+					? observation(id, 'after-run', {
+							elements: [
+								{
+									...element('root/example-field:1', 'example-field', { label: 'A' }),
+									state: { size: 'large' },
+								} as unknown as ElementObservation,
+							],
+						})
+					: render(id)
+			),
+			{}
+		);
+		const run = await runPack(host(render), { workers: 1, reusePass: true }, undefined, { saved });
+		expect(run.firstPass?.reused).toBe(true);
+		expect(run.cases.unstable).toEqual([]);
+		expect(run.files).toEqual(fresh.files);
+	});
+
+	it('retries a case that failed in the kept pass, under the pack’s options', async () => {
+		const saved = await capturePackPass(
+			host((id) => {
+				if (id === 'checks--field-change') throw new Error('Not this time.');
+				return render(id);
+			}),
+			{}
+		);
+		const fake = host(render);
+		const run = await runPack(fake, { workers: 1, reusePass: true }, undefined, { saved });
+		expect(run.cases.retried).toEqual(['checks--field-change']);
+		expect(run.cases.failed).toEqual([]);
+		expect(run.cases.unstable).toEqual([]);
+	});
+
+	it('merges observed members, and narrows a shared capture to the pack’s', () => {
+		expect(mergeObserved({ a: ['x'], b: ['y'] }, { a: ['x', 'z'] })).toEqual({
+			a: ['x', 'z'],
+			b: ['y'],
+		});
+		const wide = observation('example-field--default', 'after-run', {
+			elements: [
+				{
+					...element('root/example-field:1', 'example-field'),
+					state: { focused: false, 'prop:value': 'a', 'prop:disabled': true },
+				} as ElementObservation,
+			],
+		});
+		expect(
+			packObservation(wide, { 'example-field': ['value'] }).channels.elements[0]?.state
+		).toEqual({ focused: false, 'prop:value': 'a' });
 	});
 });
 
