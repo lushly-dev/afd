@@ -410,7 +410,9 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
 
         Upload the bundle first (POST /uploads on this route returns its id, valid an hour).
         Every commit the push adds must be authored by the owner; an agent that helped is an
-        Assisted-by trailer.
+        Assisted-by trailer. A non-fast-forward to refs/heads/<branch> is refused, except
+        that the lane replaces a branch left at its own or the owner's closed pull request's
+        head when none is open.
 
         Args:
             repo: owner/name of a repository this gateway serves.

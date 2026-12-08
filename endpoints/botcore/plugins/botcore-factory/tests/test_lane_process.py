@@ -489,7 +489,9 @@ async def test_a_lock_without_a_start_time_is_never_acted_on(make_run):
 async def test_lane_stop_kills_the_verified_lane(make_run):
     run = make_run("running")
     assert (await run.call("lane_stop")).data == {"running": False}
-    assert run.world_data()["processes"]["killed"] == [FIXTURE_LANE_PID]
+    processes = run.world_data()["processes"]
+    # #4627: asked to end first (SIGTERM, then a kill after the grace), never killed outright.
+    assert processes["terminated"] == [FIXTURE_LANE_PID] and "killed" not in processes
 
 
 # S9: the lock is one per machine; stopping one repository's lane leaves another's alone.

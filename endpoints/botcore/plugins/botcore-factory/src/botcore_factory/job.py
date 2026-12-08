@@ -163,7 +163,7 @@ def exited(pid: int, timeout: float | None) -> bool:
     if sys.platform == "win32":  # POSIX only: Windows has no sessions (job.run_step)
         raise WorldError("process sessions exist only on POSIX")
     waitid = hasattr(os, "waitid")
-    if timeout is None and waitid:
+    if timeout is None and hasattr(os, "waitid"):  # Spelled out: mypy narrows only this form.
         try:
             os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
         except ChildProcessError as exc:

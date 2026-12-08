@@ -408,6 +408,11 @@ def _end_run(
         host_lock(factory).release(pid)
 
 
+#: How long ``lane-stop`` waits for the lane to end on SIGTERM before it kills the lane's tree.
+#: Under systemd a main process killed by SIGKILL leaves the unit failed (lushly-dev/afd#4627).
+LANE_STOP_GRACE_SECONDS = 10.0
+
+
 def lane_stop(factory: Factory, force: bool) -> dict[str, Any]:
     lock = host_lock(factory)
     holder = lock.live_holder()
@@ -424,7 +429,9 @@ def lane_stop(factory: Factory, force: bool) -> dict[str, Any]:
         if (
             holder is not None
             and pid is not None
-            and not factory.world.processes.terminate(pid, holder.get("startedAt"))
+            and not factory.world.processes.terminate(
+                pid, holder.get("startedAt"), grace=LANE_STOP_GRACE_SECONDS
+            )
         ):
             raise Refusal(
                 "LANE_LOCKED",

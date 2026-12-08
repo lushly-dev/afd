@@ -1078,13 +1078,13 @@ class FixtureProcesses:
         self.store.save()
         return pid
 
-    def terminate(self, pid: int, started_at: float | None) -> bool:
+    def terminate(self, pid: int, started_at: float | None, *, grace: float = 0.0) -> bool:
         known = self.start_time(pid)
         alive = self._processes().get("alive", [])
         if started_at is None or known is None or abs(known - started_at) >= 2 or pid not in alive:
             return False
         alive.remove(pid)
-        self._processes().setdefault("killed", []).append(pid)
+        self._processes().setdefault("killed" if grace <= 0 else "terminated", []).append(pid)
         self.store.save()
         return True
 

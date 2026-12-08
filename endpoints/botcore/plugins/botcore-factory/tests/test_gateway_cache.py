@@ -121,8 +121,9 @@ def test_every_write_drops_its_repository_s_scans_even_when_it_fails():
 
 def test_the_write_list_names_every_write_the_ports_have():
     reads = {
-        "issue", "issues", "pull", "pulls", "repo_labels", "comments", "ref", "has_commit",
-        "on_main", "check_runs", "commit_statuses", "variable", "issue_events", "comment_feed",
+        "issue", "issues", "pull", "pulls", "branch_pulls", "repo_labels", "comments", "ref",
+        "has_commit", "on_main", "check_runs", "commit_statuses", "variable", "issue_events",
+        "comment_feed",
         "actions_status", "rate_limit", "ages", "now", "issue_types", "workflow_runs", "file",
     }  # fmt: skip
     # Not GitHub writes: the App's credentials and its local mirror, and the fake's file read.

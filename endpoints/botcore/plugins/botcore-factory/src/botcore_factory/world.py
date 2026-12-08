@@ -857,9 +857,10 @@ class Processes(Protocol):
         """
         ...
 
-    def terminate(self, pid: int, started_at: float | None) -> bool:
+    def terminate(self, pid: int, started_at: float | None, *, grace: float = 0.0) -> bool:
         """Kill ``pid`` and its children, only when it is still the process that started at
-        ``started_at`` (never a reused pid); whether it did."""
+        ``started_at`` (never a reused pid); whether it did. With ``grace``, ask ``pid`` to end
+        first (POSIX: SIGTERM) and kill what is left after that many seconds."""
         ...
 
     def record_verify_failures(

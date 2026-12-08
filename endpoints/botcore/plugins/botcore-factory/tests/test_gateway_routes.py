@@ -2061,6 +2061,89 @@ def test_branch_push_expected_head_refuses_unowned_branch_replace(run):
     assert not unowned.success and unowned.error.code == "NOT_FAST_FORWARD"
 
 
+STALE_HEAD = "0f986754af1b697136dd78a97946a7fe4e44d2d0"
+REBASED_HEAD = "64dc4794f46c6f8eaaa58be3d310ee22aa9e8f27"
+
+
+def _stale_branch_gateway(run, *pulls: dict, at: str = STALE_HEAD):
+    """``fleet/1747`` left on GitHub at ``at`` and a rebased head that does not contain it."""
+    return run(
+        refs={"refs/heads/fleet/1747": at},
+        pullRequests=list(pulls),
+        uploads={
+            "bundle-rebased": {
+                "repo": REPO,
+                "heads": [REBASED_HEAD],
+                "commits": [{"sha": REBASED_HEAD, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+
+
+def _closed_attempt(**changes) -> dict:
+    return {
+        "number": 3687,
+        "state": "closed",
+        "branch": "fleet/1747",
+        "head": STALE_HEAD,
+        "author": "example-owner",
+        "closes": [],
+        **changes,
+    }
+
+
+def _push_rebased(gateway, route: str = "lane"):
+    return gateway(
+        route,
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fleet/1747",
+        head=REBASED_HEAD,
+        bundle="bundle-rebased",
+    )
+
+
+def test_the_lane_replaces_a_branch_a_closed_pull_request_left_behind(run):
+    """#4626: a closed attempt's branch no longer blocks the lane's validated, rebased head;
+    GitHub keeps the closed head under refs/pull/<n>/head."""
+    gateway = _stale_branch_gateway(run, _closed_attempt())
+    pushed = _push_rebased(gateway)
+    assert pushed.success, pushed.error
+    assert pushed.data["changed"] is True and pushed.data["replacedAbandoned"] == STALE_HEAD
+    assert gateway.github()["refs"]["refs/heads/fleet/1747"] == REBASED_HEAD
+
+
+def test_a_merged_pull_request_s_leftover_branch_is_replaced_too(run):
+    gateway = _stale_branch_gateway(
+        run, _closed_attempt(state="merged", author="example-factory[bot]")
+    )
+    assert _push_rebased(gateway).success
+
+
+@pytest.mark.parametrize(
+    ("pulls", "at"),
+    [
+        # An open pull request on the branch: its work is live, never replaced.
+        ((_closed_attempt(), _closed_attempt(number=3700, state="open", head="a" * 40)), None),
+        # The branch moved past the closed head: those commits are in no pull request.
+        ((_closed_attempt(),), "b" * 40),
+        # No pull request at all names the branch.
+        ((), None),
+        # A fork's branch of the same name is not this one.
+        ((_closed_attempt(branch="fork:fleet/1747"),), None),
+        # Another person's closed attempt: their pull request could not be reopened.
+        ((_closed_attempt(author="someone-else"),), None),
+    ],
+)
+def test_a_branch_that_is_not_only_a_closed_attempt_still_refuses(run, pulls, at):
+    gateway = _stale_branch_gateway(run, *pulls, at=at or STALE_HEAD)
+    refused = _push_rebased(gateway)
+    assert not refused.success and refused.error.code == "NOT_FAST_FORWARD"
+    assert gateway.github()["refs"]["refs/heads/fleet/1747"] == (at or STALE_HEAD)
+
+
 def test_branch_push_expected_head_refuses_missing_ref_with_head_moved(run):
     """Opus I5 / Astra B4: a lease on a missing/deleted branch refuses HEAD_MOVED with head=None
     instead of recreating the branch."""

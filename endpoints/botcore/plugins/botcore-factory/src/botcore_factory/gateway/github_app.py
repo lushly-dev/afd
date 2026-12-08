@@ -374,6 +374,17 @@ class GitHubApp:
                 found[node["number"]] = _pull_shape(node, self.bot)
         return [found[number] for number in sorted(found)]
 
+    def branch_pulls(self, repo: str, branch: str) -> list[dict[str, Any]]:
+        nodes = self._graph_pages(
+            _BRANCH_PULLS_QUERY,
+            ("repository", "pullRequests"),
+            None,
+            **_owner_name(repo),
+            branch=branch,
+        )
+        shaped = (_pull_shape(node, self.bot) for node in nodes)
+        return [pull for pull in shaped if pull["branch"] == branch]  # Not a fork's.
+
     def repo_labels(self, repo: str) -> list[str]:
         return [label["name"] for label in self._pages(f"/repos/{repo}/labels")]
 
@@ -1235,6 +1246,16 @@ _PULLS_QUERY = f"""query($owner: String!, $name: String!, $states: [PullRequestS
   repository(owner: $owner, name: $name) {{
     pullRequests(first: 50, after: $cursor, states: $states,
                  orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
+      pageInfo {{ hasNextPage endCursor }}
+      nodes {{ {_PULL_FIELDS} }}
+    }}
+  }}
+}}"""
+_BRANCH_PULLS_QUERY = f"""query($owner: String!, $name: String!, $branch: String!,
+                         $cursor: String) {{
+  repository(owner: $owner, name: $name) {{
+    pullRequests(first: 50, after: $cursor, headRefName: $branch,
+                 states: [OPEN, CLOSED, MERGED]) {{
       pageInfo {{ hasNextPage endCursor }}
       nodes {{ {_PULL_FIELDS} }}
     }}
