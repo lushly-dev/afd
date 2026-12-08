@@ -333,6 +333,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-12-04 (UTC, as #4047 records it) | The foreman may take a pull request out of the merge queue and do nothing else with a merge: `pr-dequeue` on the `foreman` route, bound to the head it read, while `pr-merge` stays the lane's and owner's ([#4047](https://github.com/lushly-dev/afd/issues/4047)). Prompted by lushly#3293, which sat in Lushly's queue with a known test fault that every group built on it would fail |
 | 2026-12-06 | In AFD, interactive sessions land their own pull requests through GitHub's merge queue again (`prepare-pr` full mode), replacing the session hand-off of 2026-11-15; the lane keeps factory cells and the Loam OS test branches that must validate in a machine. The lane validates one branch at a time in a machine, about 3.5 hours each, and its backlog had reached two to three days, while GitHub's merge queue landed pull requests in a median of 11 to 20 minutes. `main` moving under a running lane validation is accepted: pull requests already reached `main` through the merge queue while cells validated, the lane re-validates a branch when `main` changes one of its inputs (`rerun main-moved`), and the merge queue re-runs every gate on the rebased commit. Lushly, whose lane hands to GitHub's merge queue after its pre-queue check, is unchanged |
 | 2026-12-06 | Accepted the G4 amendment proposed at Loam OS M1's exit ([#4450](https://github.com/lushly-dev/afd/pull/4450), [#2925](https://github.com/lushly-dev/afd/issues/2925)) as worded: for AFD's lane, Loam OS meets install, tests and coverage in a credential-free machine plus the hook-free push; regeneration during a merge, Lushly's lane, per-agent OS users, G4's other builds and the cell-side exit half remain under G4 |
+| 2026-12-08 (relayed through Focus) | Retire the shared `cell.token` and give each writer its own credential ([#4365](https://github.com/lushly-dev/afd/issues/4365)). Write the change into the proposal and its plan before building, and ask the owner before rotating or revoking any live secret. Written as G2's amendment ([the proposal](factory-gateway.proposal.md#g2-review-as-a-record)); the cell-token build moves there from G4 |
 | Open | The six questions in [For the owner](factory-gateway.proposal.md#for-the-owner), the ranking of the jobs first |
 
 ## Session log
@@ -1450,7 +1451,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     write a record from that one host's user to every `cell` and `session` token holder in the
     fleet, on any machine. The impact stays low, since a cell could already invent passing lanes
     for its own head. The gateway cannot yet tell cells apart (all cells on a host share one
-    `cell.token`), so closing it needs a per-cell identity first.
+    `cell.token`), so closing it needs a per-cell identity first. (Superseded 2026-12-08: the
+    owner decided to give each writer its own credential; the design and rollout are G2's
+    amendment, in the 2026-12-08 entry below.)
   - **Checks:** `tests/test_adapter.py` pins AFD's `review_source = "gateway"`;
     `tests/test_lane_git.py`'s two tests of `scripts/review-record.mjs` now take the evidence mode
     from AFD's adapter explicitly, since AFD's adapter no longer names it.
@@ -1558,6 +1561,51 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `tests/test_gateway_review_carry.py`.
   - **Open:** the Botcore release and the gateway update on ghostwheel are the owner's; then an
     AFD lane push shows the carried check, which G2's exit waits on.
+
+- 2026-12-08: each writer its own credential, written as G2's amendment
+  ([#4365](https://github.com/lushly-dev/afd/issues/4365)).
+  - **The decision.** The owner decided, relayed through Focus, to retire the shared `cell.token`
+    and give each writer its own credential. The change is written into the proposal before
+    anything is built, and no live secret is rotated or revoked without asking the owner.
+  - **The design.** The proposal now holds:
+    - [Writers](factory-gateway.proposal.md#callers-tokens-and-policy) and the three `writer-*`
+      commands;
+    - the `review-record` and `review-get` changes, in the commands table;
+    - a Security row;
+    - job 21;
+    - [G2's amendment](factory-gateway.proposal.md#g2-review-as-a-record), with its builds, its
+      process files, a five-step rollout and the exit.
+
+    A writer token is bound to one repository and one branch. Its actor (`cell:<branch>@<machine>`
+    or `session:<branch>@<machine>`) keeps the `@<machine>` suffix, which the claim-maker rule of
+    [#4649](https://github.com/lushly-dev/afd/pull/4649) (open on 2026-12-08) uses.
+  - **The plan:**
+    1. Build, with both switches off: `writers.required` and AFD's `review_writer`.
+    2. The owner releases Botcore and updates the gateway.
+    3. Cells and sessions start issuing writer tokens, and `gateway-audit` reports writes without
+       one.
+    4. The owner approves revoking the shared `cell@<host>` tokens and removing `cell.token`.
+    5. Turn both switches on, and remove the fallback.
+  - **Review of the design (Opus 5.5, high).** It found four blockers, all fixed in the proposal
+    before any build:
+    - a session or foreman could take over another branch's writer; now only the claim holder
+      issues, and only the issuer replaces;
+    - a foreman could name any machine; the machine is now the issuer's;
+    - the bearer check lives in Botcore's token store, so writer tokens are a scope there, a
+      Botcore release;
+    - a cell started before it is attached had no path to a token; it now waits on
+      `WRITER_MISSING`.
+
+    Its improvements were also taken: what a writer token opens, records outliving their writer,
+    carried reviews keeping their writer, Lushly's own switch, lazy session writers, and the
+    reading of "ask before revoking", which is left for the owner to confirm.
+  - **Open:**
+    - Steps 1–5. Step 1 is the next pull request, and its scenario file (job 21) lands with it,
+      since the scenarios run against the gateway.
+    - Step 2 is the owner's release and update.
+    - Step 4 waits on the owner, by the decision.
+    - The owner is also asked to confirm that automatic writer-token revocations are outside the
+      ask-first rule.
 
 ## Follow-ups not yet issues
 
