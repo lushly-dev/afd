@@ -148,6 +148,7 @@ const DOCUMENT_KINDS: Record<string, EventKindV1> = {
 	'document-create': 'document-created',
 	'document-import': 'document-created',
 	'document-update': 'document-updated',
+	'document-content-set': 'document-updated',
 	'document-rename': 'document-updated',
 	'document-move': 'document-updated',
 	'document-link-add': 'document-updated',

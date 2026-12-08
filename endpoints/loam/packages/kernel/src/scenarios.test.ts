@@ -150,7 +150,8 @@ const RUNS_7_B: Readonly<Record<string, string>> = Object.freeze({
 
 /** Milestone C's three (steps 14 to 17, after C0). */
 const RUNS_7_C: Readonly<Record<string, string>> = Object.freeze({
-	'declared-document-type': 'step 15',
+	// Step 15: the document type kit, on `p7-doctype`.
+	'declared-document-type': 'now',
 	'automation-runs': 'step 16',
 	'affordance-graded': 'step 17',
 });

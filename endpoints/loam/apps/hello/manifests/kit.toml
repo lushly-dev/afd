@@ -1,0 +1,209 @@
+# The native manifest at version 5 with two kit document types (phase 7 specification, 13.1, D229), for the
+# shell's kit editors' browser test: the shell draws both, so Hello ships no editor code for them.
+manifest_version = 5
+protocol = 1
+afd_contract = "1.0"
+
+[plugin]
+id = "hello"
+title = "Hello"
+version = "0.1.0"
+description = "One command, a sidebar list and a main view: the reference app."
+kind = "native"
+domains = ["hello"]
+license = "MIT"
+
+[native]
+entry = "dist/native.js"
+
+[app]
+scope_levels = ["workspace", "project"]
+
+[[grants]]
+name = "documents"
+reason = "Reads and writes its own kit documents."
+
+[[grants]]
+name = "store"
+reason = "Keeps the names greeted."
+
+[[grants]]
+name = "clock"
+reason = "Stamps each greeting with the command context's clock."
+
+[[grants]]
+name = "settings"
+reason = "Reads the greeting and the guest board's name, which a person sets for the workspace or a project."
+
+[[commands]]
+name = "hello-greet"
+title = "Greet someone"
+description = "Greet someone and remember the name, so it joins the sidebar's list."
+category = "hello"
+effects = ["store-write"]
+input_schema = "schemas/hello-greet.input.json"
+undoable = true
+
+[[commands]]
+name = "hello-list"
+title = "List greetings"
+description = "List the names greeted so far, as the sidebar's list."
+category = "hello"
+effects = ["inspect"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+
+[[commands]]
+name = "hello-guests"
+title = "List the guest book"
+description = "List the visitors at the guest book, each with whether Hello has greeted them."
+category = "hello"
+effects = ["inspect"]
+input_schema = { type = "object", properties = {}, additionalProperties = false }
+
+[[commands]]
+name = "hello-forget"
+title = "Forget a name"
+description = "Remove a greeted name from the list; the undo of hello-greet."
+category = "hello"
+effects = ["store-write"]
+input_schema = "schemas/hello-forget.input.json"
+
+[[skills]]
+name = "hello-guide"
+path = "skills/hello-guide"
+
+[config]
+schema = "schemas/config.schema.json"
+
+[ui]
+compositions = ["list-detail"]
+
+[ui.layout]
+sidebar = { open = true, width = 260 }
+inspector = { open = false }
+
+[ui.surfaces.rail]
+label = "Hello"
+icon = "system/document"
+order = 10
+
+[ui.surfaces.sidebar]
+shape = "list"
+command = "hello-list"
+title = "Greetings"
+
+[ui.surfaces.header]
+title = "Hello"
+actions = [{ command = "hello-greet", label = "Greet the default name" }]
+
+[ui.surfaces.main]
+element = "hello-main"
+
+# Phase 4's experiments (its 5.3): the inspector is present only while `hello.inspector-v2` is on for the person.
+[ui.surfaces.inspector]
+element = "hello-inspector"
+title = "Greeting"
+requires_experiment = "hello.inspector-v2"
+
+[ui.surfaces.status]
+items = [{ id = "count", label = "Greetings" }]
+
+[[ui.surfaces.keybindings]]
+chord = "Mod+Shift+H"
+command = "hello-greet"
+
+# Phase 3's account section (its 5.5): a tab of the person's account, at workspace level, showing Hello's main
+# surface through a port fixed to the workspace, whatever project is active.
+[[ui.account]]
+id = "greetings"
+title = "Greetings"
+surface = "main"
+
+# Phase 4's settings (its 3.1): the greeting, for the workspace and each project, and the guest board, for a
+# project alone. Hello reads them through the `settings` grant and greets with the one that applies here.
+[[ui.settings]]
+id = "general"
+title = "General"
+description = "How Hello greets people."
+levels = ["workspace", "project"]
+
+[ui.settings.schema]
+type = "object"
+additionalProperties = false
+
+[ui.settings.schema.properties.greeting]
+type = "string"
+title = "Greeting"
+description = "The word Hello greets with, as in Hello, friend!"
+maxLength = 40
+default = "Hello"
+
+# A key narrower than its section: the workspace's alone, so a link to it opens the workspace's level.
+[ui.settings.schema.properties.signoff]
+type = "string"
+title = "Sign-off"
+description = "How the workspace's notes from Hello end."
+levels = ["workspace"]
+maxLength = 40
+default = "Bye"
+
+[[ui.settings]]
+id = "project"
+title = "Project"
+description = "Hello in one project."
+levels = ["project"]
+
+[ui.settings.schema]
+type = "object"
+additionalProperties = false
+
+[ui.settings.schema.properties.board]
+type = "string"
+title = "Guest board"
+description = "The name of this project's guest board."
+maxLength = 60
+default = "Guests"
+
+# Phase 4's experiments (its 5.1): the inspector beside a greeting, off until a person or an owner turns it on.
+[[ui.experiments]]
+id = "inspector-v2"
+title = "Greeting inspector"
+changes = "Shows an inspector beside Hello's greetings, with the greeting you select. It may change or go away before it ends."
+ends = "2027-03-01"
+stage = "visible"
+
+[[ui.documents]]
+id = "hello-notes"
+title = "Hello notes"
+editor = { kit = "text" }
+
+[[ui.documents]]
+id = "hello-guests"
+title = "Guest list"
+icon = "system/folder"
+editor = { kit = "table" }
+
+[ui.documents.row_schema]
+type = "object"
+required = ["name"]
+additionalProperties = false
+
+[ui.documents.row_schema.properties.name]
+type = "string"
+title = "Name"
+maxLength = 40
+
+[ui.documents.row_schema.properties.party]
+type = "integer"
+title = "Party"
+minimum = 1
+maximum = 12
+
+[ui.documents.row_schema.properties.seating]
+type = "string"
+title = "Seating"
+enum = ["inside", "outside"]
+
+[ui.documents.row_schema.properties.arrived]
+type = "boolean"
+title = "Arrived"

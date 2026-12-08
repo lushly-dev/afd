@@ -252,7 +252,8 @@ const packed = new Map<string, Promise<string>>();
 /** `loam app pack` on an app's built source, once a run, in a temporary directory. */
 export function packApp(
 	app: 'hello' | 'tally' | 'tasks' | 'notes' | 'checklist',
-	kind: 'native' | 'view' | 'mounted' = 'native'
+	// `kit`: Hello's native manifest at version 5, with two kit document types (phase 7 specification, 13.1).
+	kind: 'native' | 'view' | 'mounted' | 'kit' = 'native'
 ): Promise<string> {
 	const key = `${app}-${kind}`;
 	const held = packed.get(key);

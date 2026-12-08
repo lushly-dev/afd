@@ -653,6 +653,30 @@
 			"exportName": "EditorFrameFailedCompact"
 		},
 		{
+			"id": "editor-kit-text",
+			"title": "Loam/Editor/KitText",
+			"module": "./editor.specimens.ts",
+			"exportName": "EditorKitText"
+		},
+		{
+			"id": "editor-kit-text-compact",
+			"title": "Loam/Editor/KitTextCompact",
+			"module": "./editor.specimens.ts",
+			"exportName": "EditorKitTextCompact"
+		},
+		{
+			"id": "editor-kit-table",
+			"title": "Loam/Editor/KitTable",
+			"module": "./editor.specimens.ts",
+			"exportName": "EditorKitTable"
+		},
+		{
+			"id": "editor-kit-table-compact",
+			"title": "Loam/Editor/KitTableCompact",
+			"module": "./editor.specimens.ts",
+			"exportName": "EditorKitTableCompact"
+		},
+		{
 			"id": "documents-tree",
 			"title": "Loam/Documents/DocumentsTree",
 			"module": "./documents.specimens.ts",

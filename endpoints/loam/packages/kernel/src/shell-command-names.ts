@@ -66,6 +66,8 @@ export const SHELL_COMMAND_NAMES = [
 	'document-restore',
 	'document-export',
 	'document-import',
+	'document-content-get',
+	'document-content-set',
 	'document-link-add',
 	'document-link-remove',
 	'document-link-list',

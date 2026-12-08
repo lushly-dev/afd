@@ -7,7 +7,7 @@
  * use a stub shell and a scoped fixture element.
  */
 
-import type { DocumentRefV1 } from '@lushly-dev/loam-sdk';
+import type { DocumentRefV1, KitContentV1, KitRowSchemaV1 } from '@lushly-dev/loam-sdk';
 import type { SpecimenDefinition } from '@lushly-dev/specimen';
 import { createKit, defineAppElements, type LoamMount } from '../dist/apps/index.js';
 import { defineEditorElements } from '../dist/editor/editor.js';
@@ -15,6 +15,11 @@ import type { LoamEditorArea } from '../dist/editor/editor-area.js';
 import type { LoamEditorFrame } from '../dist/editor/editor-frame.js';
 import type { EditorTabView, LoamEditorGroup } from '../dist/editor/editor-group.js';
 import type { LoamEmbed } from '../dist/editor/embed.js';
+import {
+	defineKitEditors,
+	type LoamKitTableEditor,
+	type LoamKitTextEditor,
+} from '../dist/editor/kit-editors.js';
 import type { LoamShell } from '../dist/index.js';
 import { type Density, themePart, until } from './support.js';
 
@@ -169,6 +174,62 @@ export const [EditorFrameFailed, EditorFrameFailedCompact] = both(
 		);
 	},
 	{ inline: '480px', block: '320px' }
+);
+
+/**
+ * Phase 7's kit editors (its 13.1): the text editor with a stale save's stored text beside the person's, and the
+ * table editor's grid over a row schema of four types, from the `kit-editors` chunk, with no kernel: neither saves.
+ */
+const GUESTS: KitRowSchemaV1 = {
+	type: 'object',
+	properties: {
+		name: { type: 'string', title: 'Name', maxLength: 40 },
+		party: { type: 'integer', title: 'Party', minimum: 1, maximum: 12 },
+		seating: { type: 'string', title: 'Seating', enum: ['inside', 'outside'] },
+		arrived: { type: 'boolean', title: 'Arrived' },
+	},
+	required: ['name'],
+	additionalProperties: false,
+};
+
+async function kitEditor(
+	wrapper: HTMLElement,
+	kit: 'text' | 'table',
+	content: KitContentV1,
+	stored?: KitContentV1
+): Promise<void> {
+	await defineKitEditors();
+	const editor = document.createElement(
+		kit === 'text' ? 'loam-kit-text-editor' : 'loam-kit-table-editor'
+	) as LoamKitTextEditor | LoamKitTableEditor;
+	editor.target = { id: 'doc_kit', title: kit === 'text' ? 'Plans' : 'Guests' };
+	if (kit === 'table') (editor as LoamKitTableEditor).schema = GUESTS;
+	editor.load({ document: 'doc_kit', kit, revision: 3, content });
+	editor.style.setProperty('flex', '1 1 auto');
+	wrapper.append(editor);
+	if (stored !== undefined) {
+		editor.stored = stored;
+		editor.status =
+			'This document changed elsewhere. Your version is kept; the stored one is shown below, and your next change saves over it.';
+	}
+}
+
+export const [EditorKitText, EditorKitTextCompact] = both(
+	(wrapper) =>
+		kitEditor(wrapper, 'text', 'Order seeds for the spring beds.', 'Order seeds and compost.'),
+	{ inline: '640px', block: '520px' }
+);
+
+export const [EditorKitTable, EditorKitTableCompact] = both(
+	(wrapper) =>
+		kitEditor(wrapper, 'table', {
+			rows: [
+				{ name: 'Ada', party: 2, seating: 'inside', arrived: true },
+				{ name: 'Grace', party: 4, seating: 'outside', arrived: false },
+				{ name: 'Linus', party: 1, seating: null, arrived: false },
+			],
+		}),
+	{ inline: '720px', block: '420px' }
 );
 
 /**

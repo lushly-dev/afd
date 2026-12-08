@@ -143,6 +143,8 @@ export interface BuilderParts {
 	previewView: PreviewCommands['previewView'];
 	/** The person left the builder's stage: its preview of `artifact` ends (7.2). */
 	endPreview: PreviewCommands['endPreview'];
+	/** The artifact an installed instance runs (3.7), whose kit document writes keep `artifact:<id>` (13.1). */
+	artifactOf(instance: string): string | undefined;
 	/**
 	 * `copilot-session-start`'s profile (section 8): a builder session names its artifact, an artifact of the caller's,
 	 * and only a builder session names one. The refusal, or undefined.
@@ -1201,6 +1203,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		narrowLoop,
 		previewView: previews.previewView,
 		endPreview: previews.endPreview,
+		artifactOf: (instance) => published.installedArtifactOf(instance),
 	};
 }
 

@@ -6,7 +6,7 @@
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ManifestV5, NativeDocumentType } from '@lushly-dev/loam-manifest';
+import type { KitDocumentType, ManifestV5, NativeDocumentType } from '@lushly-dev/loam-manifest';
 import type { DocumentRecordV1, DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
 import type { StoreQuota } from '../apps/store.js';
@@ -36,19 +36,30 @@ export const documentContentKey = (document: string): string => `doc/${document}
  */
 export const DOCUMENT_INPUT_MAX_BYTES = 256 * 1024;
 
-/** A native or view type: a kit type (13.1, D229) is registered by phase 7's step 15, not here. */
+/**
+ * A declared type: a native or view one, or a kit type (phase 7 specification, 13.1, D229), whose content and editor are
+ * the shell's. A kit type's `declared` holds none of a native type's content keys, which the manifest refuses on it.
+ */
 type ManifestType = NativeDocumentType;
 
-/** Whether a declared type is a native or view one, which this registry serves (phase 7 specification, 13.1). */
+/** Whether a declared type is a native or view one, whose instance commands are its own (13.1). */
 const isNativeType = (
 	declared: NonNullable<NonNullable<ManifestV5['ui']>['documents']>[number]
 ): declared is NativeDocumentType => declared.editor.kit === undefined;
 
 /** A registered type: what `document-type-list` shows, and what only the kernel reads. */
 export interface RegisteredTypeV1 extends DocumentTypeV1 {
-	/** Each template's content, which only `document-create` reads (2.2). */
+	/** Each template's content, which only `document-create` reads (2.2); a kit type's has none (13.1). */
 	readonly declared: ManifestType;
 }
+
+/** A kit type's binding (13.1): all four of `BindingV1`'s fields, the shell's own. */
+const KIT_BINDING: DocumentTypeV1['binding'] = {
+	model: 'command',
+	selection: 'none',
+	locator: 'none',
+	conflict: 'last-writer-wins',
+};
 
 /** The registry (2.2): the types by id, and each conflict's notice by the instance that lost it. */
 export interface DocumentTypesV1 {
@@ -73,9 +84,7 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 	const conflicts = new Map<string, Array<{ code: string; message: string }>>();
 	for (const { instance, app, kind, manifest } of apps) {
 		if (kind === 'mounted') continue;
-		// A kit type's content and editors are the shell's, which phase 7's step 15 registers (13.1): until then the
-		// registry leaves it out, so `document-create` of it is `DOCUMENT_TYPE_UNKNOWN`.
-		for (const declared of (manifest?.ui?.documents ?? []).filter(isNativeType)) {
+		for (const declared of (manifest?.ui?.documents ?? []) as ManifestType[]) {
 			const held = types.get(declared.id);
 			if (held) {
 				conflicts.set(instance, [
@@ -87,21 +96,48 @@ export function buildDocumentTypes(apps: readonly TypedApp[]): DocumentTypesV1 {
 				]);
 				continue;
 			}
-			types.set(declared.id, {
+			// A kit type's content and editor are the shell's (13.1): its version, template, binding and surfaces too.
+			const kit = (declared.editor as Partial<KitDocumentType['editor']>).kit;
+			const shared = {
 				id: declared.id,
 				title: declared.title,
-				icon: declared.icon,
+				icon: declared.icon ?? 'system/document',
 				instance,
 				app,
 				scopeLevels: [...(declared.scope_levels ?? manifest?.app?.scope_levels ?? ['workspace'])],
-				contentVersion: declared.content_version,
-				templates: declared.templates.map(({ id, title }) => ({ id, title })),
-				surfaces: (['editor', 'embed', 'inspector'] as const).filter((part) => declared[part]),
-				binding: { ...declared.binding } as DocumentTypeV1['binding'],
-				instanceCommands: [...declared.instance_commands],
-				editorKind: kind,
 				declared,
-			});
+			};
+			types.set(
+				declared.id,
+				kit
+					? {
+							...shared,
+							contentVersion: 1,
+							templates: [{ id: 'blank', title: 'Blank' }],
+							surfaces: ['editor'],
+							binding: { ...KIT_BINDING },
+							instanceCommands: [],
+							editorKind: 'kit',
+							kit,
+							...(kit === 'table'
+								? {
+										rowSchema: (declared as KitDocumentType)
+											.row_schema as DocumentTypeV1['rowSchema'],
+									}
+								: {}),
+						}
+					: {
+							...shared,
+							contentVersion: declared.content_version,
+							templates: declared.templates.map(({ id, title }) => ({ id, title })),
+							surfaces: (['editor', 'embed', 'inspector'] as const).filter(
+								(part) => declared[part]
+							),
+							binding: { ...declared.binding } as DocumentTypeV1['binding'],
+							instanceCommands: [...declared.instance_commands],
+							editorKind: kind,
+						}
+			);
 		}
 	}
 	return { types, conflicts };

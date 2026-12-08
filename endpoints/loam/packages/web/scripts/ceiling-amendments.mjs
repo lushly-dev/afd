@@ -934,4 +934,52 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
 		approvedOn: '2026-12-08',
 	},
+	{
+		row: 'lateDocumentsMinified',
+		from: 14_060,
+		to: 14_190,
+		measured: 14_154,
+		reason:
+			"Phase 7 step 15's kit branches of `document-create`, `-export`, `-import` and the trash's expiry, over by less than 200 bytes",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1415-amended-2026-12-08-step-15',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'editorMinified',
+		from: 42_500,
+		to: 42_620,
+		measured: 42_540,
+		reason:
+			"Phase 7 step 15's way into the kit editors: `openFrame` reads a kit type's content and loads the `kit-editors` chunk, over by less than 200 bytes",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1415-amended-2026-12-08-step-15',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'kitContentMinified',
+		from: null,
+		to: 8_540,
+		measured: 8_370,
+		reason:
+			"Phase 7 step 15's `kit-content` chunk, `document-content-get` and `-set` with their checks, new, set at its measurement plus about 2%",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1415-amended-2026-12-08-step-15',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'kitEditorsMinified',
+		from: null,
+		to: 232_560,
+		measured: 228_383,
+		reason:
+			"Phase 7 step 15's `kit-editors` chunk, the shell's text and table editors with `violet-data-grid`, loaded with the first kit document, new, set at its measurement plus about 2%",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1415-amended-2026-12-08-step-15',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
 ]);

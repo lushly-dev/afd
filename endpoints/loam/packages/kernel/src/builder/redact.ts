@@ -118,6 +118,8 @@ export function redactBuilderResultData(
 		return { ...data, version: redactVersion(data.version) };
 	// Step 11 (10.3's journals): a team version's content is journaled as its digests, in either journal.
 	if (command === 'app-version-files') return digestFields(data, TEAM_CONTENT);
+	// Phase 7's 13.1: a kit document's content is journaled as its digest, as D215's reads are.
+	if (command === 'document-content-get') return digestFields(data, ['content']);
 	return data;
 }
 

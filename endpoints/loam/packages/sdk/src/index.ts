@@ -703,8 +703,36 @@ export interface DocumentTypeV1 {
 	surfaces: Array<'editor' | 'embed' | 'inspector'>;
 	binding: BindingV1;
 	instanceCommands: string[];
-	editorKind: 'native' | 'view';
+	/** `kit` for a type whose content and editor are the shell's (phase 7 specification, 13.1; D229). */
+	editorKind: 'native' | 'view' | 'kit';
+	/** A kit type's editor: the shell's text or table editor (13.1). */
+	kit?: 'text' | 'table';
+	/** A table kit type's row, a flat schema (13.1). */
+	rowSchema?: KitRowSchemaV1;
 }
+
+/** A table kit type's row (phase 7 specification, 13.1): a flat object of up to 32 typed properties. Nothing nests. */
+export interface KitRowSchemaV1 {
+	type: 'object';
+	properties: Record<
+		string,
+		{
+			type: 'string' | 'number' | 'integer' | 'boolean';
+			title?: string;
+			enum?: Array<string | number | boolean>;
+			minimum?: number;
+			maximum?: number;
+			maxLength?: number;
+		}
+	>;
+	required?: string[];
+	additionalProperties: false;
+}
+
+/** A kit document's content (13.1): a text type's string, or a table type's rows. */
+export type KitContentV1 =
+	| string
+	| { rows: Array<Record<string, string | number | boolean | null>> };
 
 /**
  * One row of `new-list` (documents specification, 7): a type's template, created by `document-create`, or an
