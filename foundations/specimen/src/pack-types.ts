@@ -51,6 +51,12 @@ export interface PackRequest {
 	workers?: number;
 	/** Cases allowed to fail: a pack is written from a run with failed cases only when each is named. */
 	allowFailed?: string[];
+	/**
+	 * Take pass 1 from the pack pass the bench kept (`contract` with `keepPackPass`), and run only
+	 * pass 2 and the remounts. It is reused only when it was taken on this build's bundle,
+	 * configuration, schemas, cases and timeout; otherwise pass 1 runs, and `firstPass` says why.
+	 */
+	reusePass?: boolean;
 }
 /**
  * `specimen-pack-check`'s request: a full drift check, or with `fingerprintsOnly` the browserless
@@ -135,6 +141,8 @@ export interface PackBuildRequest {
 	workers?: number;
 	/** The index a full build wrote, which narrows a one-component build to its cases. */
 	index?: PackIndex;
+	/** Reuse the bench's kept pack pass as pass 1 when it matches; see `PackRequest.reusePass`. */
+	reusePass?: boolean;
 }
 /** A pack built from a run, not yet written. */
 export interface PackBuildRun {
@@ -166,6 +174,8 @@ export interface PackBuildRun {
 	};
 	/** A full build's index, for later one-component builds. */
 	index?: PackIndex;
+	/** With `reusePass`: whether a kept pass stood in for pass 1, and why or why not. */
+	firstPass?: { reused: boolean; reason: string };
 	cases: {
 		total: number;
 		/** Cases that passed in both passes and showed the same both times. */

@@ -21,7 +21,8 @@ import {
 } from './config.js';
 import { runContract } from './contract.js';
 import { renderForCopy } from './copy-render.js';
-import { runCoverage } from './coverage-run.js';
+import { observedProperties } from './coverage.js';
+import { runCoverage, runSchemas } from './coverage-run.js';
 import { diffObservations } from './diff.js';
 import {
 	browserRuntimePath,
@@ -36,7 +37,15 @@ import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { readA11yFromSet, readObservationFromSet } from './jobs.js';
 import * as noteRun from './note-run.js';
 import { prepareBuildSite } from './optional-peers.js';
-import { caseCaptureOptions, type PackHost, runPack } from './pack-run.js';
+import {
+	capturePackPass,
+	caseCaptureOptions,
+	mergeObserved,
+	type PackHost,
+	packObservation,
+	runPack,
+	type SavedPackPass,
+} from './pack-run.js';
 import {
 	checkImplementationContexts,
 	effectiveGateContext,
@@ -178,6 +187,8 @@ export async function createInProcessBench(
 	let host: Promise<HostProcess> | undefined;
 	let closing: Promise<void> | undefined;
 	let closed = false;
+	/** The pack pass the last contract kept (`keepPackPass`), for a build with `reusePass`. */
+	let keptPackPass: SavedPackPass | null = null;
 	const ensureOpen = () => {
 		if (closed) throw new Error('Specimen bench is closed');
 	};
@@ -1219,7 +1230,35 @@ export async function createInProcessBench(
 		},
 		async contract(rawRequest: ContractRequest = {}): Promise<ContractRun> {
 			ensureOpen();
-			return runContract(
+			const started = performance.now();
+			const { keepPackPass, ...request } = parseContractRequest(rawRequest);
+			// A new contract replaces any pass an earlier one kept, kept again or not.
+			keptPackPass = null;
+			const refusal = !keepPackPass
+				? null
+				: !config.config.pack
+					? 'This configuration has no pack key, so there is no pack pass to keep.'
+					: request.component !== undefined || request.filter !== undefined
+						? 'A pack pass covers every case; this contract ran only some, so it kept none.'
+						: null;
+			const keep = keepPackPass === true && refusal === null;
+			// Each story renders once for both: the members either observes, and the contract's state
+			// watch. The pack's own captures are narrowed back to its members (`packObservation`).
+			const packHost = keep ? caseHost(true) : undefined;
+			const workers = request.workers ?? config.config.test?.workers ?? DEFAULT_SUITE_WORKERS;
+			let schemas: Awaited<ReturnType<typeof runSchemas>> | undefined;
+			let bundle: string | null = null;
+			if (packHost) {
+				await packHost.prepare();
+				bundle = packHost.bundle();
+				schemas = await runSchemas(packHost, undefined, {
+					workers,
+					timeoutMs: request.timeoutMs,
+				});
+			}
+			const packObserve = schemas && observedProperties(schemas);
+			const ran = new Map<string, Pick<StoryRun, 'outcome' | 'observation'>>();
+			const run = await runContract(
 				{
 					config,
 					prepare: async () => {
@@ -1228,14 +1267,64 @@ export async function createInProcessBench(
 					},
 					inspect: (id, timeoutMs) =>
 						inspectEntry({ id, ...(timeoutMs !== undefined ? { timeoutMs } : {}) }, true),
-					runStory: (id, timeoutMs, observe, state) =>
-						runStory(
+					runStory: async (id, timeoutMs, observe, state) => {
+						const result = await runStory(
 							{ id, ...(timeoutMs ? { timeoutMs } : {}) },
-							{ capture: 'all', reuseBundle: true, observe, ...(state ? { state } : {}) }
-						),
+							{
+								capture: 'all',
+								reuseBundle: true,
+								observe: packObserve ? mergeObserved(observe, packObserve) : observe,
+								...(state ? { state } : {}),
+							}
+						);
+						if (packObserve) ran.set(id, result);
+						return result;
+					},
 				},
-				parseContractRequest(rawRequest)
+				request
 			);
+			if (!keepPackPass) return run;
+			if (!packHost || !schemas)
+				return { ...run, packPass: { kept: false, reason: refusal as string, cases: 0 } };
+			const passHost: PackHost = {
+				...packHost,
+				// Only a story the contract did not run renders again, under the pack's options.
+				runStory: async (id, timeoutMs, observe) => {
+					const earlier = ran.get(id);
+					if (!earlier) return packHost.runStory(id, timeoutMs, observe);
+					return {
+						outcome: earlier.outcome,
+						observation: earlier.observation && packObservation(earlier.observation, observe),
+					};
+				},
+			};
+			const kept = await capturePackPass(
+				passHost,
+				{ workers, ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}) },
+				schemas
+			);
+			// The stories ran on the bundle prepared first; a source edited meanwhile rebuilt it.
+			if (kept.bundle !== bundle)
+				return {
+					...run,
+					packPass: {
+						kept: false,
+						reason: 'The sources changed while the contract ran, so it kept no pack pass.',
+						cases: 0,
+					},
+					elapsedMs: performance.now() - started,
+				};
+			keptPackPass = kept;
+			return {
+				...run,
+				packPass: {
+					kept: true,
+					reason: `Kept from ${ran.size} story run${ran.size === 1 ? '' : 's'} of this contract and ${keptPackPass.entries.length - ran.size} other capture${keptPackPass.entries.length - ran.size === 1 ? '' : 's'} under the pack's options.`,
+					cases: keptPackPass.entries.length,
+				},
+				// The pass's other captures are part of this run's time.
+				elapsedMs: performance.now() - started,
+			};
 		},
 		async coverage(rawRequest: CoverageRequest = {}): Promise<CoverageRun> {
 			ensureOpen();
@@ -1254,7 +1343,9 @@ export async function createInProcessBench(
 			const { allowFailed: _, ...request } = parsePackRequest(rawRequest);
 			const { index } = rawRequest;
 			// A pack records the accessibility check of the component a case is about.
-			return runPack(caseHost(true), { ...request, ...(index ? { index } : {}) }, progress);
+			return runPack(caseHost(true), { ...request, ...(index ? { index } : {}) }, progress, {
+				saved: keptPackPass,
+			});
 		},
 		async a11y(rawRequest: A11yRequest = {}): Promise<A11yRun> {
 			ensureOpen();

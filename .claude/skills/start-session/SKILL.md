@@ -113,9 +113,9 @@ Adopt the task the invocation or conversation carries instead of asking what to 
   and claim on the new branch so the open PR matches the holding branch.
 - **Feature plan:** read its `docs/features/` folder; plan updates ship in the same
   PR as the work. Where the area keeps a `STATUS.md` (an active feature's folder,
-  `endpoints/loam/docs/`, `endpoints/umbel/docs/`), read that first: it is the source
-  of truth for progress, so don't scan the code for it, and update it before the
-  session ends.
+  `endpoints/loam/docs/`, `endpoints/umbel/docs/`, `foundations/specimen/docs/`), read
+  that first: it is the source of truth for progress, so don't scan the code for it,
+  and update it before the session ends.
 - **No issue number:** search first, by symbol rather than summary (`CommandResult`,
   `UNKNOWN_TOOL`, the command name):
   `gh issue list --state open --search "<symbol> in:title,body"`. An existing issue

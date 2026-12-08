@@ -1,0 +1,70 @@
+# Specimen status
+
+Read this before anything else in Specimen (`foundations/specimen`, with `integrations/specimen-afd`, `integrations/specimen-afd-runner`, `integrations/specimen-fast-af`, `endpoints/specimen-cli` and `endpoints/specimen-server`), and update it before you end a session that changed Specimen. It is the source of truth for the area's progress: an agent should never have to scan the code to learn what is current. `brief-status` and `start-session` read it.
+
+There is no Specimen epic. File work with the `area:specimen` label; work that belongs to a feature goes under that feature's epic, and its feature's `STATUS.md` tracks it. If Specimen gets an epic of its own, put an `Epic:` line at the top of this file.
+
+Started 2026-12-07 ([#4268](https://github.com/lushly-dev/afd/issues/4268)) from the [Specimens feature's archived status](../../../docs/features/complete/specimens/STATUS.md), which closed on 2026-11-14 and stays the record of the build-out (T01 to T12), and from the git log since. Reconciled against `main` at `43542cef0`.
+
+## How to keep this file
+
+- **Say exactly what is done and exactly what is not.** "Done" means merged to `main` with the pull request linked. Anything else is "in progress" or "open", with what remains spelled out.
+- **Record how you verified it**: the command or check, and the date.
+- **Write down follow-ups that are not yet issues** in [Follow-ups](#follow-ups-not-yet-issues), with the date and who raised them. Link the issue once one exists.
+- **Never delete history.** Mark an entry superseded and point to what replaced it. When this file grows long, move finished entries verbatim to a `STATUS.archive-<date>.md` beside it and link it under [Archive](#archive).
+
+## Where Specimen stands
+
+As of 2026-12-07.
+
+- **Release.** On npm as a preview: `@lushly-dev/specimen` is at `2.2.0-preview.11`, with the CLI, the FAST-AF plugin and the five native host packages (Linux x64 and arm64, macOS x64 and arm64, Windows x64). Installs name `@preview`; `latest` is the `0.0.0-bootstrap.0` placeholder ([the release record](../../../docs/features/complete/specimens/t08-cutover.md#the-preview-release)). Changes ship as changesets ([#2877](https://github.com/lushly-dev/afd/pull/2877)); merging the release PR is the maintainer's.
+- **Consumers.** AFD's FAST-AF stories (`violet-elements`' `test:stories`: every story, the story contract, the static build's budgets, `pack-check` and `pack-export`) and Lushly's stories ([lushly#2116](https://github.com/lushly-dev/lushly/issues/2116), done 2026-11-11). Loam keeps its first patterns and saved copies in Specimen ([#3891](https://github.com/lushly-dev/afd/pull/3891)). Umbel's `components` plugin serves the packs Specimen builds.
+- **Agent surface.** `integrations/specimen-afd` defines the commands; `endpoints/specimen-cli` and `endpoints/specimen-server` (MCP over stdio, [#1320](https://github.com/lushly-dev/afd/pull/1320)) serve them, generated from the schemas since [#3122](https://github.com/lushly-dev/afd/pull/3122).
+
+## What landed since the archive (2026-11-14 to 2026-12-07)
+
+Each line is merged to `main`; the pull request is the evidence.
+
+| Area | What | Merged in |
+| --- | --- | --- |
+| Hosts | Windows x64 native host and its package (G13, [#1262](https://github.com/lushly-dev/afd/issues/1262)) | [#1293](https://github.com/lushly-dev/afd/pull/1293) |
+| Packs | Roles from shadow trees; a guide error fails the build; pack-check remount fixes and faster remounts; saved copies packed and fingerprints checked offline; a corpus generated from Zod for pack readers; settled remounts | [#1235](https://github.com/lushly-dev/afd/pull/1235), [#1340](https://github.com/lushly-dev/afd/pull/1340), [#2731](https://github.com/lushly-dev/afd/pull/2731), [#3128](https://github.com/lushly-dev/afd/pull/3128), [#3448](https://github.com/lushly-dev/afd/pull/3448), [#3152](https://github.com/lushly-dev/afd/pull/3152), [#4273](https://github.com/lushly-dev/afd/pull/4273) |
+| Patterns | Pattern schema and gate checks, portable gates, native pattern gates and coverage, Pack Format 2, `pattern-save` copies ([Patterns](../../../docs/features/complete/patterns/STATUS.md)) | [#2203](https://github.com/lushly-dev/afd/pull/2203), [#2306](https://github.com/lushly-dev/afd/pull/2306), [#2525](https://github.com/lushly-dev/afd/pull/2525), [#3158](https://github.com/lushly-dev/afd/pull/3158) |
+| Pointing and notes | Climb rule, pointer URI and Pick mode; `point`, `point-move`, `point-check`; pinned notes ([Pointing](../../../docs/features/complete/pointing/STATUS.md)) | [#2190](https://github.com/lushly-dev/afd/pull/2190), [#2353](https://github.com/lushly-dev/afd/pull/2353), [#2512](https://github.com/lushly-dev/afd/pull/2512) |
+| Design decisions | Capture sets, comparison, decision records, review, `require-human` confirmations, decision cards, panel walks and reviews, design-observe ([Design Decisions](../../../docs/features/complete/design-decisions/STATUS.md)) | [#2289](https://github.com/lushly-dev/afd/pull/2289) and the 2026-11-23 to 2026-11-25 series |
+| Jobs | Job entries, job commands, the `specimen-afd-runner` integration and the `jobs@1` obligation set ([Screens from Jobs](../../../docs/features/complete/screens-from-jobs/STATUS.md)) | [#2326](https://github.com/lushly-dev/afd/pull/2326), [#2354](https://github.com/lushly-dev/afd/pull/2354), [#2376](https://github.com/lushly-dev/afd/pull/2376), [#2388](https://github.com/lushly-dev/afd/pull/2388) |
+| State contract | `component-state@1`: codes and play helpers, the gaps the C1 review found, deferred state members and protected fields ([Controls](../../../docs/features/active/controls/STATUS.md), epic [#3741](https://github.com/lushly-dev/afd/issues/3741)) | [#4288](https://github.com/lushly-dev/afd/pull/4288), [#4347](https://github.com/lushly-dev/afd/pull/4347), [#4478](https://github.com/lushly-dev/afd/pull/4478) |
+| Bench | Playwright 1.65.1; the static build fails on waste and reports size deltas; `specimen serve`; Chromium's sandbox kept; optional peers | [#3350](https://github.com/lushly-dev/afd/pull/3350), [#2644](https://github.com/lushly-dev/afd/pull/2644), [#2995](https://github.com/lushly-dev/afd/pull/2995), [#4026](https://github.com/lushly-dev/afd/pull/4026), [#2232](https://github.com/lushly-dev/afd/pull/2232), [#3113](https://github.com/lushly-dev/afd/pull/3113) |
+
+## Open work
+
+The open `area:specimen` issues, as of 2026-12-07 (`gh issue list --label area:specimen --state open`), leaving out #4268, which this file closes, and the Controls epic [#3741](https://github.com/lushly-dev/afd/issues/3741), whose Specimen work is #2489:
+
+| Issue | What | State |
+| --- | --- | --- |
+| [#3114](https://github.com/lushly-dev/afd/issues/3114) | `pack-check` reuses a first pass the caller already ran | Done, merged in [#4651](https://github.com/lushly-dev/afd/pull/4651): `contract({ keepPackPass: true })` keeps a pack pass in the bench, and `pack`/`packCheck` with `reusePass` run only pass 2 and the remounts when it matches. A library option for now: the commands' schemas do not take it, since an exported schema's change needs a Specimen major ([#4645](https://github.com/lushly-dev/afd/issues/4645)). `violet-elements`' `test:stories` uses it: 870 s to 641 s wall, the pack check 622 s to 371 s, same 83 records and 0 unstable (Linux, load 42 to 50, 2026-12-07) |
+| [#4645](https://github.com/lushly-dev/afd/issues/4645) | Take `keepPackPass` and `reusePass` in the MCP commands | Deferred, needs a decision: a Specimen major, or an API-report rule for added optional schema fields |
+| [#4359](https://github.com/lushly-dev/afd/issues/4359) | `component-state@1` compares the literal text `[undefined]` equal to `undefined` | Planned |
+| [#2489](https://github.com/lushly-dev/afd/issues/2489) | Controls phase C, the state contract, in Specimen and `violet-elements` | Deferred, under [#3741](https://github.com/lushly-dev/afd/issues/3741) |
+| [#2828](https://github.com/lushly-dev/afd/issues/2828) | Lushly claims `violet-elements` patterns as a second consumer (Patterns D3) | Deferred, blocked |
+| [#2214](https://github.com/lushly-dev/afd/issues/2214) | Design Decisions slice 2: `decision-discard` and `decision-restore` | Deferred |
+| [#2045](https://github.com/lushly-dev/afd/issues/2045) | Point-scoped token preview and outside diff for `specimen-impact` | Deferred, blocked |
+| [#2040](https://github.com/lushly-dev/afd/issues/2040) | Screens from Jobs slice 2: job review against Design Decisions | Deferred |
+| [#1967](https://github.com/lushly-dev/afd/issues/1967) | Pointer type (coarse or fine) in the specimen context | Deferred, blocked |
+| [#1262](https://github.com/lushly-dev/afd/issues/1262) | Windows x64 native host: implemented in #1293; what is left needs an operator | Deferred |
+| [#1211](https://github.com/lushly-dev/afd/issues/1211) | Optional T09 and T10: Violet context, observed impact and lens | Deferred, needs a decision |
+| [#1169](https://github.com/lushly-dev/afd/issues/1169) | Post-cutover evidence and host follow-ups | Deferred |
+
+## Follow-ups not yet issues
+
+| Date | Raised by | Follow-up |
+| --- | --- | --- |
+| 2026-12-07 | #3114 session | `violet-elements`' `test:stories` uses the kept pass; Lushly's queue final, the other caller #3114 names, can take it up the same way in Lushly's repository |
+
+## Session log
+
+- **2026-12-07** ([#4268](https://github.com/lushly-dev/afd/issues/4268), [#3114](https://github.com/lushly-dev/afd/issues/3114)): started this file; `contract` can keep a pack pass and `pack`/`packCheck` can reuse it. Verified with Specimen's unit suite, `src/pack-run.test.ts` in Chromium (15 of 15), `specimen-afd`'s tests and `violet-elements`' `test:stories` with and without reuse.
+
+## Archive
+
+- [Specimens feature status](../../../docs/features/complete/specimens/STATUS.md): the build-out to 2026-11-14 (T01 to T12), the preview release, the owner's decisions and the follow-ups of that time.

@@ -13,7 +13,8 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 const bench = await createSpecimenBench({ root: resolve(import.meta.dirname, "..") });
 const site = await mkdtemp(join(tmpdir(), "violet-elements-stories-"));
 try {
-  const run = await bench.contract();
+  // Keeps the pack check's first pass from these same story runs (#3114).
+  const run = await bench.contract({ keepPackPass: true });
   for (const { id, message } of run.cases.failed) console.error(`failed: ${id}: ${message}`);
   for (const { severity, code, message } of run.findings) console.error(`${severity}: ${code}: ${message}`);
   console.log(
@@ -33,7 +34,9 @@ try {
   if (!run.valid) process.exitCode = 1;
 
   // The drift check: builds every record again from two passes over every story and compares.
-  const pack = await bench.packCheck();
+  // The first pass is the one the contract kept, when it matches the sources; otherwise it runs.
+  const pack = await bench.packCheck({ reusePass: true });
+  if (pack.firstPass && !pack.firstPass.reused) console.log(`pack-check: ran its own first pass: ${pack.firstPass.reason}`);
   for (const { id, message } of pack.cases.failed) console.error(`pack: failed: ${id}: ${message}`);
   for (const id of pack.cases.unstable) console.error(`pack: unstable, contributes nothing: ${id}`);
   for (const [kind, paths] of [

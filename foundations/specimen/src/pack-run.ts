@@ -151,18 +151,21 @@ async function pass(
 	request: PackBuildRequest,
 	entries: SpecimenEntry[],
 	schemas: ComponentSchema[],
-	progress?: (message: string) => void
+	progress?: (message: string) => void,
+	saved?: CollectedCases
 ): Promise<CollectedCases & { retried: string[] }> {
 	let completed = 0;
-	const first = await collectCases(host, request, {
-		entries,
-		schemas,
-		onCaseComplete: () => {
-			completed++;
-			if (completed % 50 === 0 || completed === entries.length)
-				progress?.(`${completed}/${entries.length} cases completed`);
-		},
-	});
+	const first =
+		saved ??
+		(await collectCases(host, request, {
+			entries,
+			schemas,
+			onCaseComplete: () => {
+				completed++;
+				if (completed % 50 === 0 || completed === entries.length)
+					progress?.(`${completed}/${entries.length} cases completed`);
+			},
+		}));
 	if (!first.failed.length) return { ...first, retried: [] };
 	const retried = new Set(first.failed.map((item) => item.id));
 	progress?.(`Retrying ${retried.size} failed cases`);
@@ -181,6 +184,118 @@ async function pass(
 		skipped: first.skipped + again.skipped,
 		retried: [...retried],
 	};
+}
+
+/**
+ * A first pass taken under the pack's own capture options, kept so that a later full build runs
+ * only its second pass and the remounts (#3114). It holds what it was taken on, and a build reuses
+ * it only when all of that is the build's own.
+ */
+export interface SavedPackPass {
+	/** The bundle digest the captures ran on; a host that reports none cannot be matched. */
+	bundle: string | null;
+	/** The configuration's digest. */
+	config: string;
+	/** The schemas the captures observed with, as JSON. */
+	schemas: string;
+	/** The ids of the cases it ran, in configuration order. */
+	entries: string[];
+	timeoutMs: number | undefined;
+	pass: CollectedCases;
+}
+
+/**
+ * Every case once, under the pack's capture options, kept for a later build. A story the host
+ * already ran for something else comes back from its `runStory`, narrowed with
+ * {@link packObservation}; a failed case is retried by the build that reuses the pass.
+ */
+export async function capturePackPass(
+	host: PackHost,
+	request: { timeoutMs?: number; workers?: number },
+	known?: ComponentSchema[]
+): Promise<SavedPackPass> {
+	const { config } = host;
+	if (!config.config.pack)
+		throw new Error('This configuration has no pack key; add one to keep a pack pass.');
+	await host.prepare();
+	const workers = request.workers ?? config.config.test?.workers ?? DEFAULT_SUITE_WORKERS;
+	const schemas =
+		known ?? (await runSchemas(host, undefined, { workers, timeoutMs: request.timeoutMs }));
+	const entries = config.entries;
+	const pass = entries.length
+		? await collectCases(host, { ...request, workers }, { entries, schemas })
+		: { entries, schemas, cases: [], guideCases: [], failed: [], skipped: 0, workers };
+	return {
+		bundle: host.bundle(),
+		config: config.digest,
+		schemas: JSON.stringify(schemas),
+		entries: entries.map((entry) => entry.id),
+		timeoutMs: request.timeoutMs,
+		pass,
+	};
+}
+
+/** Each tag's observed members in either set: what a capture shared by two runs observes. */
+export function mergeObserved(
+	left: SpecimenEntry['observe'],
+	right: SpecimenEntry['observe']
+): NonNullable<SpecimenEntry['observe']> {
+	const merged: Record<string, string[]> = {};
+	for (const set of [left ?? {}, right ?? {}])
+		for (const [tag, names] of Object.entries(set))
+			merged[tag] = [...new Set([...(merged[tag] ?? []), ...names])];
+	return merged;
+}
+
+/**
+ * A capture taken with more members observed than the pack's, as the pack would have taken it:
+ * each element keeps only the `prop:` states the pack observes for its tag.
+ */
+export function packObservation(
+	observation: Observation,
+	observe: SpecimenEntry['observe']
+): Observation {
+	const elements = observation.channels.elements.map((element) => {
+		const wanted = new Set(observe?.[element.tag] ?? []);
+		return {
+			...element,
+			state: Object.fromEntries(
+				Object.entries(element.state).filter(
+					([name]) => !name.startsWith('prop:') || wanted.has(name.slice('prop:'.length))
+				)
+			),
+		};
+	});
+	return { ...observation, channels: { ...observation.channels, elements } };
+}
+
+/** Why a saved pass cannot stand in for this build's first pass, or null when it can. */
+function savedPassMismatch(
+	saved: SavedPackPass | null | undefined,
+	build: {
+		component: string | undefined;
+		bundle: string | null;
+		config: string;
+		schemas: ComponentSchema[];
+		entries: SpecimenEntry[];
+		timeoutMs: number | undefined;
+	}
+): string | null {
+	if (!saved)
+		return 'No pack pass is kept: run the contract with keepPackPass on the same bench first.';
+	if (build.component !== undefined)
+		return 'A one-component build runs its own cases; a kept pass is for a full build.';
+	if (build.bundle === null || saved.bundle === null)
+		return 'The host reports no bundle digest, so the kept pass cannot be matched to the sources.';
+	if (saved.bundle !== build.bundle) return 'The bundle changed since the pass was kept.';
+	if (saved.config !== build.config) return 'The configuration changed since the pass was kept.';
+	if (saved.schemas !== JSON.stringify(build.schemas))
+		return 'The component schemas differ from those the kept pass observed.';
+	if (JSON.stringify(saved.entries) !== JSON.stringify(build.entries.map((entry) => entry.id)))
+		return 'The cases differ from those the kept pass ran.';
+	if (saved.timeoutMs !== build.timeoutMs)
+		return 'The kept pass ran with a different timeout than this build.';
+	return null;
 }
 
 /** The cases to run: all of them, or the ones the index says render the component. */
@@ -246,7 +361,8 @@ function indexOf(
 export async function runPack(
 	host: PackHost,
 	request: PackBuildRequest,
-	progress?: (message: string) => void
+	progress?: (message: string) => void,
+	options: { saved?: SavedPackPass | null } = {}
 ): Promise<PackBuildRun> {
 	const { config } = host;
 	const pack = config.config.pack;
@@ -294,7 +410,39 @@ export async function runPack(
 				)
 			: none;
 	};
-	const one = await capturePass(1);
+	// A kept first pass stands in for pass 1 only when it was taken on exactly what this build runs.
+	const mismatch = request.reusePass
+		? savedPassMismatch(options.saved, {
+				component,
+				bundle: host.bundle(),
+				config: config.digest,
+				schemas,
+				entries,
+				timeoutMs: request.timeoutMs,
+			})
+		: null;
+	const saved = request.reusePass && mismatch === null ? options.saved : undefined;
+	const firstPass: PackBuildRun['firstPass'] = request.reusePass
+		? {
+				reused: Boolean(saved),
+				reason:
+					mismatch ??
+					'The kept pass was taken on this bundle, configuration, schemas, cases and timeout.',
+			}
+		: undefined;
+	const reusePass = async () => {
+		progress?.(`Capture pass 1/2 kept from an earlier run (${entries.length} cases)`);
+		return pass(
+			host,
+			request,
+			entries,
+			schemas,
+			progress && ((message) => progress(`Capture pass 1/2 - ${message}`)),
+			{ ...(saved as SavedPackPass).pass, workers }
+		);
+	};
+	if (firstPass && !firstPass.reused) progress?.(`Not reusing a kept pass: ${firstPass.reason}`);
+	const one = saved ? await reusePass() : await capturePass(1);
 	const two = await capturePass(2);
 	progress?.('Comparing capture passes and computing coverage');
 	const failedIds = new Set([...one.failed, ...two.failed].map((item) => item.id));
@@ -320,8 +468,12 @@ export async function runPack(
 	}
 	unstable.sort();
 	const keep = (cases: readonly CoverageCase[]) => cases.filter((item) => stable.has(item.id));
-	const cases = keep(one.cases);
-	const guideCases = keep(one.guideCases);
+	// With a kept first pass, the records come from pass 2, the one taken under the pack's options
+	// alone: the kept pass shared its story renders with the contract, and the comparison above
+	// sees only what a record's projection holds.
+	const source = saved ? two : one;
+	const cases = keep(source.cases);
+	const guideCases = keep(source.guideCases);
 
 	const coverage = computeCoverage(schemas, cases);
 	const guideCoverage = computeGuideCoverage(config.guides, schemas, [...cases, ...guideCases]);
@@ -370,8 +522,9 @@ export async function runPack(
 	const remounted = await pool([...stable].sort(), one.workers, async (id) => {
 		const tag = componentOf.get(id);
 		if (!tag || !library.has(tag)) return;
-		const original = afterRun(firstById.get(id));
-		const second = afterRun(secondById.get(id));
+		const [original, second] = saved
+			? [afterRun(secondById.get(id)), afterRun(firstById.get(id))]
+			: [afterRun(firstById.get(id)), afterRun(secondById.get(id))];
 		if (!original || !second) return;
 		const html = exampleMarkup(original.observation.channels.dom.raw);
 		const omit = (reason: string) => ({ tag, from: id, reason });
@@ -577,6 +730,7 @@ export async function runPack(
 		},
 		examples: { kept: examples.length, leftOut },
 		selection,
+		...(firstPass ? { firstPass } : {}),
 		...(component || !host.bundle()
 			? {}
 			: { index: indexOf(host.bundle() as string, config.digest, library, [one, two]) }),

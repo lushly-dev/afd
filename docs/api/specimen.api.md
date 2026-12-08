@@ -607,6 +607,7 @@ export interface ContractRequest {
 	filter?: SuiteFilter;
 	timeoutMs?: number;
 	workers?: number;
+	keepPackPass?: boolean;
 }
 export interface ContractRun {
 	rules: string[];
@@ -616,6 +617,7 @@ export interface ContractRun {
 	stats: { components: number; storyFiles: number; scoped: boolean; };
 	cases: { total: number; passed: number; failed: { id: string; message: string; }[]; };
 	workers: number;
+	packPass?: { kept: boolean; reason: string; cases: number; };
 	elapsedMs: number;
 }
 export interface CopyOrigin {
@@ -1590,6 +1592,7 @@ export interface PackBuildRequest {
 	timeoutMs?: number;
 	workers?: number;
 	index?: PackIndex;
+	reusePass?: boolean;
 }
 export interface PackBuildRun {
 	library: string;
@@ -1601,6 +1604,7 @@ export interface PackBuildRun {
 	examples: { kept: number; leftOut: { tag: string; from: string; reason: string; }[]; };
 	selection: { component: string | null; complete: boolean; reason: string; };
 	index?: PackIndex;
+	firstPass?: { reused: boolean; reason: string; };
 	cases: { total: number; passed: number; failed: { id: string; message: string; }[]; retried: string[]; unstable: string[]; skipped: number; };
 	elapsedMs: number;
 }
@@ -1657,6 +1661,7 @@ export interface PackRequest {
 	timeoutMs?: number;
 	workers?: number;
 	allowFailed?: string[];
+	reusePass?: boolean;
 }
 export interface PackRun extends PackReport {
 	written: string[];
@@ -4094,6 +4099,7 @@ export interface ContractRequest {
 	filter?: SuiteFilter;
 	timeoutMs?: number;
 	workers?: number;
+	keepPackPass?: boolean;
 }
 export interface ContractRun {
 	rules: string[];
@@ -4103,6 +4109,7 @@ export interface ContractRun {
 	stats: { components: number; storyFiles: number; scoped: boolean; };
 	cases: { total: number; passed: number; failed: { id: string; message: string; }[]; };
 	workers: number;
+	packPass?: { kept: boolean; reason: string; cases: number; };
 	elapsedMs: number;
 }
 export interface CopyOrigin {
@@ -4919,6 +4926,7 @@ export interface PackBuildRequest {
 	timeoutMs?: number;
 	workers?: number;
 	index?: PackIndex;
+	reusePass?: boolean;
 }
 export interface PackBuildRun {
 	library: string;
@@ -4930,6 +4938,7 @@ export interface PackBuildRun {
 	examples: { kept: number; leftOut: { tag: string; from: string; reason: string; }[]; };
 	selection: { component: string | null; complete: boolean; reason: string; };
 	index?: PackIndex;
+	firstPass?: { reused: boolean; reason: string; };
 	cases: { total: number; passed: number; failed: { id: string; message: string; }[]; retried: string[]; unstable: string[]; skipped: number; };
 	elapsedMs: number;
 }
@@ -4986,6 +4995,7 @@ export interface PackRequest {
 	timeoutMs?: number;
 	workers?: number;
 	allowFailed?: string[];
+	reusePass?: boolean;
 }
 export interface PackRun extends PackReport {
 	written: string[];
