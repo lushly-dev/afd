@@ -1,0 +1,7 @@
+{
+  "commands": [
+    "hello-greet"
+  ],
+  "id": "hello",
+  "manifestVersion": 1
+}

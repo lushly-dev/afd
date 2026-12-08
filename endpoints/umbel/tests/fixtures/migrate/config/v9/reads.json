@@ -1,0 +1,78 @@
+{
+	"pluginsLeftOut": [],
+	"space-list": {
+		"spaces": [
+			{
+				"default": false,
+				"events": 0,
+				"head": "v0:alpha:0",
+				"id": "alpha",
+				"title": "alpha"
+			},
+			{
+				"default": true,
+				"events": 0,
+				"head": "v0:main:0",
+				"id": "main",
+				"title": "main"
+			}
+		]
+	},
+	"workspace-show": {
+		"access": {
+			"exact": ["library"],
+			"principals": "unverified"
+		},
+		"backends": [
+			{
+				"erasureHorizon": {
+					"keyServiceDeletionDelayDays": null,
+					"keyring": "files",
+					"recoveryDays": 14,
+					"rotateHours": 12,
+					"statement": "up to 12h (one epoch) + 14d recovery window + life of any file-level copy of state/keys/ (unbounded by Umbel; excluding plaintext archives, the local index cache, and external copies)",
+					"unboundedFileCopies": true
+				},
+				"id": "main",
+				"kind": "postgres",
+				"recoveryDays": 14,
+				"rotateHours": 12
+			}
+		],
+		"defaultSpace": "main",
+		"deployment": {
+			"instances": "single",
+			"state": null
+		},
+		"name": "workspace",
+		"plugins": [],
+		"profile": "team",
+		"spaces": [
+			{
+				"backend": "main",
+				"backendKind": "postgres",
+				"erasureHorizon": {
+					"keyServiceDeletionDelayDays": null,
+					"keyring": "files",
+					"recoveryDays": 14,
+					"rotateHours": 12,
+					"statement": "up to 12h (one epoch) + 14d recovery window + life of any file-level copy of state/keys/ (unbounded by Umbel; excluding plaintext archives, the local index cache, and external copies)",
+					"unboundedFileCopies": true
+				},
+				"id": "alpha",
+				"title": "alpha"
+			},
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "main",
+				"title": "main"
+			}
+		],
+		"surfaces": {
+			"firstClassTools": ["workspace-show", "event-list"],
+			"toolStrategy": "hybrid"
+		},
+		"workspace": "<workspace>"
+	}
+}

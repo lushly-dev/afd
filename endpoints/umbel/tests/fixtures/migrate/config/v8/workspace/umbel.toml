@@ -1,0 +1,8 @@
+config_version = 8
+
+[limits]
+kind_postings = 250000
+kind_records = 20000
+
+[principal]
+on_behalf_of = "local"

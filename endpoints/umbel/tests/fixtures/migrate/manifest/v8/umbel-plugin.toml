@@ -1,0 +1,62 @@
+manifest_version = 8
+protocol = 1
+
+[[commands]]
+confirm_prompt = "Cancel this order?"
+description = "Cancel an order once the person confirms."
+destructive = true
+effects = ["plugin-state"]
+name = "orders-cancel"
+task = "optional"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["order"]
+type = "object"
+
+[commands.input_schema.properties.order]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[[commands]]
+approval = "required"
+description = "Refund an order once an approver approves."
+effects = ["plugin-state"]
+name = "orders-refund"
+task = "optional"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["order"]
+type = "object"
+
+[commands.input_schema.properties.order]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[[commands]]
+description = "Archive old orders; a long job with no gate."
+effects = ["plugin-state"]
+name = "orders-archive"
+task = "required"
+
+[commands.input_schema]
+additionalProperties = false
+type = "object"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[plugin]
+description = "Orders that a person confirms or an approver approves, each of which may run as an MCP task that asks its person."
+domains = ["orders"]
+id = "orders"
+kind = "compiled"
+title = "Orders"
+version = "0.1.0"

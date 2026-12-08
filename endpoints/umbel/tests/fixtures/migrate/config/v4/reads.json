@@ -1,0 +1,54 @@
+{
+	"pluginsLeftOut": ["hello", "memory", "tickets"],
+	"space-list": {
+		"spaces": [
+			{
+				"default": true,
+				"events": 0,
+				"head": "v0:main:0",
+				"id": "main",
+				"title": "Main"
+			},
+			{
+				"default": false,
+				"events": 0,
+				"head": "v0:research:0",
+				"id": "research",
+				"title": "Research"
+			}
+		]
+	},
+	"workspace-show": {
+		"access": {
+			"exact": ["library"],
+			"principals": "unverified"
+		},
+		"defaultSpace": "main",
+		"deployment": {
+			"instances": "single",
+			"state": null
+		},
+		"name": "my-team",
+		"plugins": [],
+		"profile": "team",
+		"spaces": [
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "main",
+				"title": "Main"
+			},
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "research",
+				"title": "Research"
+			}
+		],
+		"surfaces": {
+			"firstClassTools": ["workspace-show", "event-list"],
+			"toolStrategy": "hybrid"
+		},
+		"workspace": "<workspace>"
+	}
+}

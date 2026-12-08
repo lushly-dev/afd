@@ -1,0 +1,10 @@
+{
+	"version": 0,
+	"actor": {
+		"kind": "human",
+		"id": "local"
+	},
+	"consumer": "default",
+	"cursor": "v0:main:2",
+	"updatedAt": "2026-12-08T01:11:13.689Z"
+}

@@ -1,0 +1,130 @@
+manifest_version = 3
+protocol = 1
+
+[[commands]]
+authority_prompt = "You are recording this as your own word, authority person, which session start pushes. A record with no project reaches every repository. To record it as an unconfirmed note, answer n and run it again with --yes."
+description = "Remember a fact, a procedure or an episode."
+effects = ["store-write"]
+first_class = true
+name = "memory-remember"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["class", "subject", "text"]
+type = "object"
+
+[commands.input_schema.properties.class]
+enum = ["episodic", "semantic", "procedural"]
+
+[commands.input_schema.properties.project]
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.input_schema.properties.subject]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.text]
+minLength = 1
+type = "string"
+
+[commands.journal]
+keep = ["space", "project", "class"]
+mode = "digest"
+
+[[commands]]
+description = "Find records the caller may read."
+effects = ["inspect"]
+name = "memory-recall"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["query"]
+type = "object"
+
+[commands.input_schema.properties.query]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space"]
+mode = "digest"
+
+[commands.output_budget]
+default_bytes = 8000
+max_bytes = 32000
+
+[[commands]]
+description = "Counts, quotas and the key file's state."
+effects = ["inspect"]
+name = "memory-status"
+
+[commands.input_schema]
+additionalProperties = false
+required = []
+type = "object"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+mode = "plain"
+
+[[grants]]
+name = "memory"
+reason = "Reads the records the caller may read."
+required = true
+
+[[grants]]
+name = "memory_write"
+reason = "Writes remembered and captured records."
+required = true
+
+[[grants]]
+name = "clock"
+reason = "Stamps validity and expiry."
+required = true
+
+[[pipelines]]
+description = "Remember a semantic note in one call."
+effects = ["store-write"]
+name = "memory-note"
+
+[pipelines.input_schema]
+additionalProperties = false
+required = ["subject", "text"]
+type = "object"
+
+[pipelines.input_schema.properties.subject]
+minLength = 1
+type = "string"
+
+[pipelines.input_schema.properties.text]
+minLength = 1
+type = "string"
+
+[pipelines.journal]
+mode = "digest"
+
+[[pipelines.steps]]
+command = "memory-remember"
+
+[pipelines.steps.input]
+class = "semantic"
+subject = "$input.subject"
+text = "$input.text"
+
+[plugin]
+description = "Remember and recall what people and agents said: a manifest version 3 example."
+domains = ["memory"]
+homepage = "https://afd.dev/umbel"
+id = "memory"
+kind = "compiled"
+license = "MIT"
+title = "Memory"
+version = "0.1.0"

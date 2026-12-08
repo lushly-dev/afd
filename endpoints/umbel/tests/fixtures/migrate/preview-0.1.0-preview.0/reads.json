@@ -1,0 +1,737 @@
+{
+	"event-list": {
+		"acknowledged": "v0:main:2",
+		"consumer": "default",
+		"cursor": "v0:main:4",
+		"events": [
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"changes": {
+					"count": 4,
+					"fromRev": 1,
+					"toRev": 4
+				},
+				"command": "ideas-capture",
+				"cursor": "v0:main:1",
+				"id": "main:1",
+				"journalSeq": 1,
+				"provenance": {
+					"access": ["principal:human:local"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": null,
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:47.199Z",
+					"origin": "unspecified",
+					"plugin": "ideas",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": null,
+					"space": "main",
+					"traceId": "dd3ee5243d85ca012c61128fe6e046a7",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": null,
+				"seq": 1,
+				"space": "main",
+				"timestamp": "2026-12-08T00:26:47.199Z",
+				"traceId": "dd3ee5243d85ca012c61128fe6e046a7",
+				"version": 4
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"changes": {
+					"count": 1,
+					"fromRev": 5,
+					"toRev": 5
+				},
+				"command": "knowledge-propose",
+				"cursor": "v0:main:2",
+				"id": "main:2",
+				"journalSeq": 2,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:54802966f2a64405af69f172e67ba3ff490f3b08cc7f9bc5b72952d25b7bdf77",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:47.908Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/hello"
+						}
+					],
+					"space": "main",
+					"traceId": "a6defed8b789a1db1c904c699c048d1a",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": {
+					"id": "p-eab9d2c7fd80553c528b",
+					"kind": "proposal",
+					"version": 5
+				},
+				"seq": 2,
+				"space": "main",
+				"timestamp": "2026-12-08T00:26:47.908Z",
+				"traceId": "a6defed8b789a1db1c904c699c048d1a",
+				"version": 4
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"changes": {
+					"count": 3,
+					"fromRev": 6,
+					"toRev": 8
+				},
+				"command": "knowledge-approve",
+				"cursor": "v0:main:3",
+				"id": "main:3",
+				"journalSeq": 5,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:1436fd46e5fde5db71cb0f677ae16c1e45bcfd2c744582c29d03014e697c748c",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:52.170Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/hello"
+						}
+					],
+					"space": "main",
+					"traceId": "120ef513ae5eeae40fa6c5a74e88657d",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": {
+					"id": "p-eab9d2c7fd80553c528b",
+					"kind": "proposal",
+					"version": 8
+				},
+				"seq": 3,
+				"space": "main",
+				"timestamp": "2026-12-08T00:26:52.170Z",
+				"traceId": "120ef513ae5eeae40fa6c5a74e88657d",
+				"version": 4
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"changes": {
+					"count": 1,
+					"fromRev": 9,
+					"toRev": 9
+				},
+				"command": "knowledge-propose",
+				"cursor": "v0:main:4",
+				"id": "main:4",
+				"journalSeq": 6,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:5216b0186a25050e4223818824a1d85fe5f94a710ac3b7f8b30f1c509d499887",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:54.611Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/pending"
+						}
+					],
+					"space": "main",
+					"traceId": "e4de74813339744a36b390534370f7b4",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": {
+					"id": "p-3cad9655e0bac9253add",
+					"kind": "proposal",
+					"version": 9
+				},
+				"seq": 4,
+				"space": "main",
+				"timestamp": "2026-12-08T00:26:54.611Z",
+				"traceId": "e4de74813339744a36b390534370f7b4",
+				"version": 4
+			}
+		],
+		"hasMore": false,
+		"head": "v0:main:4",
+		"space": "main"
+	},
+	"event-list-acknowledged": {
+		"acknowledged": "v0:main:2",
+		"consumer": "default",
+		"cursor": "v0:main:4",
+		"events": [
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"changes": {
+					"count": 3,
+					"fromRev": 6,
+					"toRev": 8
+				},
+				"command": "knowledge-approve",
+				"cursor": "v0:main:3",
+				"id": "main:3",
+				"journalSeq": 5,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:1436fd46e5fde5db71cb0f677ae16c1e45bcfd2c744582c29d03014e697c748c",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:52.170Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/hello"
+						}
+					],
+					"space": "main",
+					"traceId": "120ef513ae5eeae40fa6c5a74e88657d",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": {
+					"id": "p-eab9d2c7fd80553c528b",
+					"kind": "proposal",
+					"version": 8
+				},
+				"seq": 3,
+				"space": "main",
+				"timestamp": "2026-12-08T00:26:52.170Z",
+				"traceId": "120ef513ae5eeae40fa6c5a74e88657d",
+				"version": 4
+			},
+			{
+				"actor": {
+					"id": "local",
+					"kind": "human"
+				},
+				"changes": {
+					"count": 1,
+					"fromRev": 9,
+					"toRev": 9
+				},
+				"command": "knowledge-propose",
+				"cursor": "v0:main:4",
+				"id": "main:4",
+				"journalSeq": 6,
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:5216b0186a25050e4223818824a1d85fe5f94a710ac3b7f8b30f1c509d499887",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:54.611Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/pending"
+						}
+					],
+					"space": "main",
+					"traceId": "e4de74813339744a36b390534370f7b4",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"record": {
+					"id": "p-3cad9655e0bac9253add",
+					"kind": "proposal",
+					"version": 9
+				},
+				"seq": 4,
+				"space": "main",
+				"timestamp": "2026-12-08T00:26:54.611Z",
+				"traceId": "e4de74813339744a36b390534370f7b4",
+				"version": 4
+			}
+		],
+		"hasMore": false,
+		"head": "v0:main:4",
+		"space": "main"
+	},
+	"ideas": [
+		{
+			"body": {
+				"createdAt": "2026-12-08T00:26:47.207Z",
+				"held": 1,
+				"id": "idea-477edcc045aa59a638c7507b",
+				"into": null,
+				"seen": [],
+				"sightings": 1,
+				"staged": null,
+				"state": "live",
+				"wordings": 1
+			},
+			"envelopeVersion": 2
+		},
+		{
+			"body": {
+				"createdAt": "2026-12-08T00:26:47.207Z",
+				"held": 1,
+				"id": "idea-eed845b0ee7847012ebe69c8",
+				"into": null,
+				"seen": [],
+				"sightings": 1,
+				"staged": null,
+				"state": "live",
+				"wordings": 1
+			},
+			"envelopeVersion": 2
+		}
+	],
+	"ideas-find": {
+		"admitted": ["unverified", "attested", "affirmed"],
+		"cut": false,
+		"ideas": [
+			{
+				"flags": [],
+				"id": "idea-eed845b0ee7847012ebe69c8",
+				"label": {
+					"affirmed": null,
+					"source": null,
+					"standing": "unverified"
+				},
+				"said": "person",
+				"standing": "seed",
+				"statement": "Write the test before the fix.",
+				"tags": [],
+				"type": "principle",
+				"version": 1
+			},
+			{
+				"flags": [],
+				"id": "idea-477edcc045aa59a638c7507b",
+				"label": {
+					"affirmed": null,
+					"source": null,
+					"standing": "unverified"
+				},
+				"said": "person",
+				"standing": "seed",
+				"statement": "Small steps land sooner than big ones.",
+				"tags": ["work"],
+				"type": "position",
+				"version": 1
+			}
+		],
+		"next": null,
+		"pending": {
+			"staged": 0,
+			"unreviewed": 2
+		},
+		"total": 2
+	},
+	"knowledge-open": {
+		"contentHash": "sha256:1436fd46e5fde5db71cb0f677ae16c1e45bcfd2c744582c29d03014e697c748c",
+		"doc": "handbook/hello",
+		"headingPath": [],
+		"locator": "umbel:main/handbook/hello#L1-L5@1436fd46e5fd",
+		"nextFromLine": null,
+		"prevFromLine": null,
+		"space": "main",
+		"status": "stable",
+		"text": "---\ntitle: Hello\n---\n\nA first note.",
+		"title": "Hello",
+		"totalLines": 5,
+		"trust": "content",
+		"verification": "unverified",
+		"window": {
+			"end": 5,
+			"start": 1
+		}
+	},
+	"knowledge-proposal-list": {
+		"count": 2,
+		"nextAfter": null,
+		"proposals": [
+			{
+				"area": "handbook",
+				"changeHash": "sha256:de828190b114b0dff51bf51aab2ee3a2342287678f9c404f978da57edff4a8cf",
+				"createdAt": "2026-12-08T00:26:54.619Z",
+				"decidedBy": null,
+				"doc": "handbook/pending",
+				"exception": null,
+				"flags": [],
+				"id": "p-3cad9655e0bac9253add",
+				"op": "create",
+				"proposer": {
+					"kind": "human",
+					"principal": "human:local"
+				},
+				"space": "main",
+				"state": "pending",
+				"updatedAt": "2026-12-08T00:26:54.619Z"
+			},
+			{
+				"area": "handbook",
+				"changeHash": "sha256:8e2e182dca005da9303db7c30333ccab92791da505001901bdb1aa39306c2b7a",
+				"createdAt": "2026-12-08T00:26:47.923Z",
+				"decidedBy": "human:local",
+				"doc": "handbook/hello",
+				"exception": "self-approval",
+				"flags": [],
+				"id": "p-eab9d2c7fd80553c528b",
+				"op": "create",
+				"proposer": {
+					"kind": "human",
+					"principal": "human:local"
+				},
+				"space": "main",
+				"state": "applied",
+				"updatedAt": "2026-12-08T00:26:52.173Z"
+			}
+		],
+		"space": "main"
+	},
+	"proposals": [
+		{
+			"body": {
+				"area": "handbook",
+				"change": {
+					"baseHash": null,
+					"content": "---\ntitle: Pending\n---\n\nStill waiting.\n",
+					"doc": "handbook/pending",
+					"op": "create"
+				},
+				"changeHash": "sha256:de828190b114b0dff51bf51aab2ee3a2342287678f9c404f978da57edff4a8cf",
+				"confidence": null,
+				"conflictSet": null,
+				"createdAt": "2026-12-08T00:26:54.619Z",
+				"decision": null,
+				"diff": "--- /dev/null\n+++ b/pending.md\n@@ -0,0 +1,5 @@\n+---\n+title: Pending\n+---\n+\n+Still waiting.\n",
+				"drafter": null,
+				"evidence": [
+					{
+						"kind": "text",
+						"ref": "fixture"
+					}
+				],
+				"exception": null,
+				"flags": [],
+				"id": "p-3cad9655e0bac9253add",
+				"idempotencyKey": "fixture-doc-2",
+				"policy": {
+					"area": "handbook",
+					"rule": "person",
+					"version": "sha256:01b272cf8a2974bcd734b81bee9ff7982cb928641a7be129b2acb41f4a0b99ea"
+				},
+				"proposer": {
+					"actor": {
+						"id": "local",
+						"kind": "human"
+					},
+					"principal": "human:local"
+				},
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:de828190b114b0dff51bf51aab2ee3a2342287678f9c404f978da57edff4a8cf",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:54.619Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/pending"
+						}
+					],
+					"space": "main",
+					"traceId": "e4de74813339744a36b390534370f7b4",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"rationale": "A pending fixture proposal.",
+				"redacted": null,
+				"result": null,
+				"space": "main",
+				"state": "pending",
+				"updatedAt": "2026-12-08T00:26:54.619Z",
+				"version": 3,
+				"withdrawal": null
+			},
+			"envelopeVersion": 3
+		},
+		{
+			"body": {
+				"area": "handbook",
+				"change": {
+					"baseHash": null,
+					"content": "---\ntitle: Hello\n---\n\nA first note.\n",
+					"doc": "handbook/hello",
+					"op": "create"
+				},
+				"changeHash": "sha256:8e2e182dca005da9303db7c30333ccab92791da505001901bdb1aa39306c2b7a",
+				"confidence": null,
+				"conflictSet": null,
+				"createdAt": "2026-12-08T00:26:47.923Z",
+				"decision": {
+					"assurance": {
+						"level": "terminal",
+						"method": "cli-terminal"
+					},
+					"at": "2026-12-08T00:26:52.173Z",
+					"by": {
+						"id": "local",
+						"kind": "human"
+					},
+					"channel": "terminal",
+					"principal": "human:local",
+					"proposerKind": "human",
+					"traceId": "120ef513ae5eeae40fa6c5a74e88657d"
+				},
+				"diff": "--- /dev/null\n+++ b/hello.md\n@@ -0,0 +1,5 @@\n+---\n+title: Hello\n+---\n+\n+A first note.\n",
+				"drafter": null,
+				"evidence": [
+					{
+						"kind": "text",
+						"ref": "fixture"
+					}
+				],
+				"exception": "self-approval",
+				"flags": [],
+				"id": "p-eab9d2c7fd80553c528b",
+				"idempotencyKey": "fixture-doc-1",
+				"policy": {
+					"area": "handbook",
+					"rule": "person",
+					"version": "sha256:01b272cf8a2974bcd734b81bee9ff7982cb928641a7be129b2acb41f4a0b99ea"
+				},
+				"proposer": {
+					"actor": {
+						"id": "local",
+						"kind": "human"
+					},
+					"principal": "human:local"
+				},
+				"provenance": {
+					"access": ["space"],
+					"agent": null,
+					"authority": null,
+					"confidence": null,
+					"confirmation": null,
+					"constraints": null,
+					"contentHash": "sha256:8e2e182dca005da9303db7c30333ccab92791da505001901bdb1aa39306c2b7a",
+					"delegationChain": [],
+					"derivedFrom": null,
+					"generated": null,
+					"observedAt": "2026-12-08T00:26:47.923Z",
+					"origin": "user-stated",
+					"plugin": "knowledge",
+					"principal": "human:local",
+					"redactions": null,
+					"sensitivity": "internal",
+					"session": null,
+					"sources": [
+						{
+							"resource": "/handbook/hello"
+						}
+					],
+					"space": "main",
+					"traceId": "a6defed8b789a1db1c904c699c048d1a",
+					"validFrom": null,
+					"validUntil": null,
+					"version": 3
+				},
+				"rationale": "A fixture document.",
+				"redacted": null,
+				"result": {
+					"contentHash": "sha256:1436fd46e5fde5db71cb0f677ae16c1e45bcfd2c744582c29d03014e697c748c",
+					"path": "hello.md",
+					"rev": 7
+				},
+				"space": "main",
+				"state": "applied",
+				"updatedAt": "2026-12-08T00:26:52.173Z",
+				"version": 3,
+				"withdrawal": null
+			},
+			"envelopeVersion": 3
+		}
+	],
+	"space-list": {
+		"spaces": [
+			{
+				"default": true,
+				"events": 4,
+				"head": "v0:main:4",
+				"id": "main",
+				"title": "main"
+			}
+		]
+	},
+	"wordings": [
+		{
+			"body": {
+				"capturedAt": "2026-12-08T00:26:47.207Z",
+				"idea": "idea-477edcc045aa59a638c7507b",
+				"n": 1,
+				"offered": [],
+				"proposal": null,
+				"role": "held",
+				"said": "person",
+				"statement": "Small steps land sooner than big ones.",
+				"tags": ["work"],
+				"type": "position"
+			},
+			"envelopeVersion": 3
+		},
+		{
+			"body": {
+				"capturedAt": "2026-12-08T00:26:47.207Z",
+				"idea": "idea-eed845b0ee7847012ebe69c8",
+				"n": 1,
+				"offered": [],
+				"proposal": null,
+				"role": "held",
+				"said": "person",
+				"statement": "Write the test before the fix.",
+				"tags": [],
+				"type": "principle"
+			},
+			"envelopeVersion": 3
+		}
+	],
+	"workspace-show": {
+		"access": {
+			"exact": ["library"],
+			"principals": "unverified"
+		},
+		"defaultSpace": "main",
+		"deployment": {
+			"instances": "single",
+			"state": null
+		},
+		"name": "preview",
+		"plugins": [
+			{
+				"id": "ideas",
+				"kind": "compiled",
+				"status": "loaded"
+			},
+			{
+				"id": "knowledge",
+				"kind": "compiled",
+				"status": "loaded"
+			}
+		],
+		"profile": "team",
+		"spaces": [
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "main",
+				"title": "main"
+			}
+		],
+		"surfaces": {
+			"firstClassTools": [
+				"workspace-show",
+				"event-list",
+				"ideas-capture",
+				"ideas-ask",
+				"ideas-guide",
+				"knowledge-search",
+				"knowledge-open"
+			],
+			"toolStrategy": "hybrid"
+		},
+		"workspace": "<workspace>"
+	}
+}

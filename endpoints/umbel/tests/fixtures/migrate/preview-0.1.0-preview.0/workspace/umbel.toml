@@ -1,0 +1,41 @@
+config_version = 9
+name = "preview"
+
+[principal]
+on_behalf_of = "local"
+
+[plugins]
+enabled = ["ideas", "knowledge"]
+
+[plugins.ideas]
+source = "compiled:ideas"
+
+[plugins.ideas.grants.records_write]
+allow = ["main"]
+
+[plugins.knowledge]
+source = "compiled:knowledge"
+
+[plugins.knowledge.grants.index_write]
+allow = ["main"]
+
+[plugins.knowledge.grants.graph_write]
+allow = ["main"]
+
+[plugins.knowledge.grants.records_write]
+allow = ["main"]
+
+[plugins.knowledge.grants.content_write]
+allow = ["main/*"]
+
+[plugins.knowledge.grants.documents_write]
+allow = ["main/*"]
+
+[spaces.main.collections.handbook]
+root = "spaces/main/handbook"
+
+[plugins.knowledge.config.areas.handbook]
+space = "main"
+collection = "handbook"
+approvers = ["principal:human:local"]
+allow_self_approval = true

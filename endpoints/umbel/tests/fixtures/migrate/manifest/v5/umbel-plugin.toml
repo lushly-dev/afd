@@ -1,0 +1,285 @@
+manifest_version = 5
+protocol = 1
+
+[[commands]]
+confirm = "require-human"
+confirm_preview = "review-preview"
+confirm_prompt = "Apply this change?"
+description = "Apply a pending change once a person has read its preview."
+effects = ["store-write"]
+name = "review-approve"
+
+[commands.expose]
+agent = false
+cli = true
+mcp = true
+
+[commands.input_schema]
+additionalProperties = false
+required = ["change"]
+type = "object"
+
+[commands.input_schema.properties.change]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space", "change"]
+mode = "digest"
+
+[commands.person]
+cli = "terminal"
+mcp = "verified"
+
+[[commands]]
+confirm = "require-human"
+confirm_preview = "review-preview"
+confirm_prompt = "Reject this change?"
+description = "Refuse a pending change, with a reason, once a person has read its preview."
+effects = ["store-write"]
+name = "review-reject"
+
+[commands.expose]
+agent = false
+cli = true
+mcp = false
+
+[commands.input_schema]
+additionalProperties = false
+required = ["change", "reason"]
+type = "object"
+
+[commands.input_schema.properties.change]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.reason]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space", "change"]
+mode = "digest"
+
+[commands.person]
+cli = "verified"
+
+[[commands]]
+description = "Render a pending change for the person deciding it."
+effects = ["inspect"]
+name = "review-preview"
+
+[commands.expose]
+agent = false
+cli = true
+mcp = false
+
+[commands.input_schema]
+additionalProperties = false
+required = ["change"]
+type = "object"
+
+[commands.input_schema.properties.change]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space", "change"]
+mode = "digest"
+
+[commands.returns]
+additionalProperties = false
+required = ["preview"]
+type = "object"
+
+[commands.returns.properties.preview]
+type = "string"
+
+[[commands]]
+description = "List the pending changes by id."
+effects = ["inspect"]
+name = "review-scan"
+
+[commands.input_schema]
+additionalProperties = false
+required = []
+type = "object"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space"]
+mode = "digest"
+
+[[commands]]
+description = "Count the listed changes."
+effects = ["inspect"]
+name = "review-count"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["changes"]
+type = "object"
+
+[commands.input_schema.properties.changes]
+type = "array"
+
+[commands.input_schema.properties.changes.items]
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+keep = ["space"]
+mode = "digest"
+
+[[commands]]
+description = "Rebuild the pending changes' index; returns counts only."
+effects = ["store-write"]
+execution_time = "long-running"
+name = "review-refresh"
+task = "optional"
+
+[commands.input_schema]
+additionalProperties = false
+required = []
+type = "object"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.journal]
+mode = "plain"
+
+[[grants]]
+name = "records"
+reason = "Reads the pending changes."
+required = true
+
+[[grants]]
+name = "records_write"
+reason = "Records each decision."
+required = true
+
+[[grants]]
+name = "index_write"
+reason = "Rebuilds the index of pending changes."
+required = true
+
+[[pipelines]]
+description = "Scan and count, from the CLI only, returning only the count."
+effects = ["inspect"]
+name = "review-sweep"
+result = "last"
+
+[pipelines.expose]
+agent = false
+cli = true
+mcp = false
+
+[pipelines.input_schema]
+additionalProperties = false
+required = []
+type = "object"
+
+[pipelines.input_schema.properties.space]
+type = "string"
+
+[pipelines.journal]
+mode = "digest"
+
+[[pipelines.steps]]
+as = "scan"
+command = "review-scan"
+
+[pipelines.steps.input]
+space = "$input.space"
+
+[[pipelines.steps]]
+command = "review-count"
+
+[pipelines.steps.input]
+changes = "$steps.scan.changes"
+space = "$input.space"
+
+[[pipelines]]
+description = "Refresh the pending changes as one task, over MCP only."
+effects = ["store-write"]
+name = "review-refresh-all"
+result = "last"
+task = "required"
+
+[pipelines.expose]
+agent = false
+cli = false
+mcp = true
+
+[pipelines.input_schema]
+additionalProperties = false
+required = []
+type = "object"
+
+[pipelines.input_schema.properties.space]
+type = "string"
+
+[[pipelines.steps]]
+command = "review-refresh"
+
+[pipelines.steps.input]
+space = "$input.space"
+
+[[pipelines]]
+description = "Approve a change at the CLI, confirmed by a person at the terminal."
+effects = ["store-write"]
+name = "review-approve-at-terminal"
+
+[pipelines.expose]
+agent = false
+cli = true
+mcp = false
+
+[pipelines.input_schema]
+additionalProperties = false
+required = ["change"]
+type = "object"
+
+[pipelines.input_schema.properties.change]
+minLength = 1
+type = "string"
+
+[pipelines.input_schema.properties.space]
+type = "string"
+
+[pipelines.journal]
+keep = ["space", "change"]
+mode = "digest"
+
+[pipelines.person]
+cli = "terminal"
+
+[[pipelines.steps]]
+command = "review-approve"
+
+[pipelines.steps.input]
+change = "$input.change"
+space = "$input.space"
+
+[plugin]
+description = "Decide pending changes after a person reads a preview, and refresh them as a task: a manifest version 5 example."
+domains = ["review"]
+id = "review"
+kind = "compiled"
+license = "MIT"
+title = "Review"
+version = "0.1.0"

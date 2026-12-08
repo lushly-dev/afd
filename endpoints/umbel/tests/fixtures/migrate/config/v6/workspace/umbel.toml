@@ -1,0 +1,82 @@
+config_version = 6
+default_space = "garden"
+name = "garden-notes"
+
+[models.minilm]
+dir = "models/all-minilm-l6-v2"
+max_length = 256
+name = "all-minilm-l6-v2"
+pooling = "mean"
+provider = "onnx"
+
+[models.minilm.files]
+"config.json" = "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+"model.onnx" = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+"special_tokens_map.json" = "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+"tokenizer.json" = "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+"tokenizer_config.json" = "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+
+[models.potion]
+dir = "models/potion-base-8m"
+name = "potion-base-8m"
+provider = "static"
+
+[models.potion.files]
+"config.json" = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+"model.safetensors" = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+"tokenizer.json" = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+
+[models.served]
+bearer_env = "EMBEDDINGS_TOKEN"
+dimensions = 384
+name = "garden-embeddings"
+provider = "http"
+timeout_ms = 5000
+url = "http://127.0.0.1:8090/v1/embeddings"
+version = "2026-11"
+
+[plugins]
+enabled = ["notes"]
+
+[plugins.notes]
+source = "plugins/notes"
+
+[plugins.notes.grants.content_write]
+allow = ["garden/handbook"]
+
+[plugins.notes.grants.records_write]
+allow = ["garden"]
+default_access = "private"
+
+[principal]
+on_behalf_of = "local"
+
+[spaces.garden]
+person = "human:local"
+title = "Garden"
+verified_admits = "affirmed"
+
+[spaces.garden.collections.handbook]
+root = "content/handbook"
+
+[spaces.garden.collections.journal]
+own = true
+root = "content/journal"
+
+[spaces.garden.collections.talks]
+own = true
+root = "content/talks"
+speaker = "Gardener"
+
+[spaces.garden.meaning]
+k = 5
+model = "potion"
+weight = 0.5
+
+[spaces.orchard]
+person = "human:local"
+title = "Orchard"
+verified_admits = "affirmed+attested"
+
+[spaces.orchard.meaning]
+model = "served"

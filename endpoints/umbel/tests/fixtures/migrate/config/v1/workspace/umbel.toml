@@ -1,0 +1,38 @@
+config_version = 1
+default_space = "main"
+name = "my-team"
+profile = "team"
+
+[http]
+allowed_hosts = ["umbel.local:7410"]
+allowed_origins = ["https://example.test"]
+bind = "127.0.0.1:7410"
+max_body_bytes = 1048576
+path = "/mcp"
+
+[journal]
+lock_timeout_ms = 10000
+record_failures = true
+
+[log]
+format = "text"
+level = "info"
+
+[mcp]
+confirmations = "enforce"
+first_class_tools = ["workspace-show", "event-list"]
+instructions = ""
+tools_list_ttl_ms = 300000
+
+[plugins]
+enabled = []
+
+[principal]
+local_id = "local"
+on_behalf_of = "ada"
+
+[spaces.main]
+title = "Main"
+
+[spaces.research]
+title = "Research"

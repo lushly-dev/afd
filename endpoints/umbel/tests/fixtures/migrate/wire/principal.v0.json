@@ -1,0 +1,10 @@
+{
+  "actor": {
+    "id": "local",
+    "kind": "agent",
+    "onBehalfOf": "ada"
+  },
+  "authentication": "process",
+  "transport": "stdio",
+  "version": 0
+}

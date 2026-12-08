@@ -1,0 +1,17 @@
+{
+  "data": {
+    "spaces": [
+      {
+        "default": true,
+        "events": 4,
+        "head": "v0:main:4",
+        "id": "main",
+        "title": "main"
+      }
+    ]
+  },
+  "metadata": {
+    "actorKind": "human"
+  },
+  "success": true
+}

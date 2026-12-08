@@ -1,0 +1,64 @@
+{
+  "data": {
+    "admitted": [
+      "unverified",
+      "attested",
+      "affirmed"
+    ],
+    "cut": false,
+    "ideas": [
+      {
+        "flags": [],
+        "id": "idea-eed845b0ee7847012ebe69c8",
+        "label": {
+          "affirmed": null,
+          "source": null,
+          "standing": "unverified"
+        },
+        "said": "person",
+        "standing": "seed",
+        "statement": "Write the test before the fix.",
+        "tags": [],
+        "type": "principle",
+        "version": 1
+      },
+      {
+        "flags": [],
+        "id": "idea-477edcc045aa59a638c7507b",
+        "label": {
+          "affirmed": null,
+          "source": null,
+          "standing": "unverified"
+        },
+        "said": "person",
+        "standing": "seed",
+        "statement": "Small steps land sooner than big ones.",
+        "tags": [
+          "work"
+        ],
+        "type": "position",
+        "version": 1
+      }
+    ],
+    "next": null,
+    "pending": {
+      "staged": 0,
+      "unreviewed": 2
+    },
+    "total": 2
+  },
+  "metadata": {
+    "actorKind": "human",
+    "dev.afd/outputBudget": {
+      "limitBytes": 32000,
+      "usedBytes": 636
+    },
+    "dev.umbel/plugin": {
+      "id": "ideas",
+      "kind": "compiled"
+    },
+    "dev.umbel/replay": "recorded",
+    "dev.umbel/space": "main"
+  },
+  "success": true
+}

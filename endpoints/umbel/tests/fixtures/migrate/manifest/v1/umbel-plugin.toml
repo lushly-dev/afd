@@ -1,0 +1,134 @@
+manifest_version = 1
+protocol = 1
+
+[[commands]]
+approval = "none"
+category = "hello"
+contexts = ["hello"]
+description = "Greet someone, in a space, with the pack's salutation."
+effects = ["inspect"]
+execution_time = "instant"
+first_class = true
+name = "hello-greet"
+tags = ["example"]
+version = "1.0.0"
+
+[[commands.examples]]
+title = "Greet Ada"
+
+[commands.examples.input]
+name = "Ada"
+
+[commands.expose]
+agent = true
+cli = true
+mcp = true
+palette = false
+
+[commands.input_schema]
+additionalProperties = false
+type = "object"
+
+[commands.input_schema.properties.name]
+maxLength = 80
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.returns]
+additionalProperties = false
+required = ["greeting", "space", "at"]
+type = "object"
+
+[commands.returns.properties.at]
+type = "string"
+
+[commands.returns.properties.greeting]
+type = "string"
+
+[commands.returns.properties.space]
+type = "string"
+
+[config.schema]
+additionalProperties = false
+type = "object"
+
+[config.schema.properties.default_name]
+default = "world"
+type = "string"
+
+[[contexts]]
+description = "Greeting commands."
+name = "hello"
+priority = 0
+triggers = ["greet"]
+
+[[grants]]
+name = "config"
+reason = "Reads default_name from the instance configuration."
+required = true
+
+[[grants]]
+name = "packs"
+reason = "Reads the salutation from the greetings pack."
+required = true
+
+[[grants]]
+name = "clock"
+reason = "Stamps the greeting with the command context's clock."
+required = true
+
+[[grants]]
+name = "random"
+reason = "The standard library seeds hash maps from it."
+required = false
+
+[[packs]]
+id = "greetings"
+path = "packs/greetings"
+
+[[pipelines]]
+description = "Greet two people in one call."
+effects = ["inspect"]
+name = "hello-twice"
+
+[pipelines.input_schema]
+additionalProperties = false
+required = ["first", "second"]
+type = "object"
+
+[pipelines.input_schema.properties.first]
+type = "string"
+
+[pipelines.input_schema.properties.second]
+type = "string"
+
+[[pipelines.steps]]
+as = "one"
+command = "hello-greet"
+
+[pipelines.steps.input]
+name = "$input.first"
+
+[[pipelines.steps]]
+as = "two"
+command = "hello-greet"
+
+[pipelines.steps.input]
+name = "$input.second"
+
+[plugin]
+description = "One command, one pack, one skill: the reference plugin."
+domains = ["hello"]
+homepage = "https://afd.dev/umbel"
+id = "hello"
+kind = "compiled"
+license = "MIT"
+title = "Hello"
+version = "0.1.0"
+
+[[skills]]
+name = "hello-guide"
+path = "skills/hello-guide"

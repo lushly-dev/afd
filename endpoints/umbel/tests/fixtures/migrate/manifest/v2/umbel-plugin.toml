@@ -1,0 +1,76 @@
+manifest_version = 2
+protocol = 1
+
+[[commands]]
+approval = "none"
+description = "Find documents."
+effects = ["inspect"]
+execution_time = "fast"
+name = "knowledge-find"
+
+[commands.input_schema]
+additionalProperties = false
+required = ["query"]
+type = "object"
+
+[commands.input_schema.properties.query]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[commands.output_budget]
+default_bytes = 16000
+max_bytes = 64000
+
+[[commands]]
+approval = "required"
+confirm = "require-human"
+confirm_prompt = "Apply this change?"
+description = "Approve a proposal and apply it. Only a person at a terminal may."
+destructive = false
+effects = ["store-write", "workspace-write"]
+name = "knowledge-approve"
+
+[commands.expose]
+agent = false
+cli = true
+mcp = false
+
+[commands.input_schema]
+additionalProperties = false
+required = ["proposal"]
+type = "object"
+
+[commands.input_schema.properties.proposal]
+minLength = 1
+type = "string"
+
+[commands.input_schema.properties.space]
+type = "string"
+
+[[grants]]
+name = "documents"
+reason = "Reads documents the caller may read."
+required = true
+
+[[grants]]
+name = "documents_write"
+reason = "Stores an approved change."
+required = true
+
+[[grants]]
+name = "content_write"
+reason = "Writes the approved file into its collection."
+required = true
+
+[plugin]
+description = "Search and curate documents: a manifest version 2 example."
+domains = ["knowledge"]
+homepage = "https://afd.dev/umbel"
+id = "knowledge"
+kind = "compiled"
+license = "MIT"
+title = "Knowledge"
+version = "0.1.0"

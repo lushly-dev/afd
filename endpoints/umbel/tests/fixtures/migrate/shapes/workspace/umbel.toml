@@ -1,0 +1,7 @@
+config_version = 9
+
+[principal]
+local_id = "local"
+on_behalf_of = "local"
+
+[spaces.main]

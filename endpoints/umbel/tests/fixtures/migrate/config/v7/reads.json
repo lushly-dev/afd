@@ -1,0 +1,41 @@
+{
+	"pluginsLeftOut": [],
+	"space-list": {
+		"spaces": [
+			{
+				"default": true,
+				"events": 0,
+				"head": "v0:garden:0",
+				"id": "garden",
+				"title": "garden"
+			}
+		]
+	},
+	"workspace-show": {
+		"access": {
+			"exact": ["library"],
+			"principals": "unverified"
+		},
+		"defaultSpace": "garden",
+		"deployment": {
+			"instances": "single",
+			"state": null
+		},
+		"name": "workspace",
+		"plugins": [],
+		"profile": "team",
+		"spaces": [
+			{
+				"backend": "embedded",
+				"backendKind": "embedded",
+				"id": "garden",
+				"title": "garden"
+			}
+		],
+		"surfaces": {
+			"firstClassTools": ["workspace-show", "event-list"],
+			"toolStrategy": "hybrid"
+		},
+		"workspace": "<workspace>"
+	}
+}

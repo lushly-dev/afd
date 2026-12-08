@@ -1,0 +1,8 @@
+{
+  "commands": [
+    "notes-capture",
+    "notes-find"
+  ],
+  "id": "notes",
+  "manifestVersion": 6
+}
