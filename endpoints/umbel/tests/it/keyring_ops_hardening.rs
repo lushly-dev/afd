@@ -9,6 +9,7 @@ use std::fs;
 use std::sync::Arc;
 
 use serde_json::json;
+#[cfg(unix)]
 use umbel::HostBuilder;
 use umbel_store::StoreError;
 use umbel_store::conformance::CertificationScope;

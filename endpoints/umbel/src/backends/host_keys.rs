@@ -16,7 +16,7 @@
 
 use std::io::Write;
 use std::path::Path;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use std::path::PathBuf;
 
 use umbel_store::StoreError;
