@@ -43,6 +43,7 @@ import {
 	isImportedPath,
 	MAX_OPEN_IMPORTS,
 	redactBuilderRecord,
+	renameAffordance,
 	renameManifest,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
@@ -393,6 +394,117 @@ describe('P7-A8: app-import', () => {
 		// A third copy takes the next free id.
 		const third = ok(await kernel.call<Imported>('app-import', { files: exported.files }));
 		expect(third.renamed).toEqual({ from: 'groceries', to: 'groceries3' });
+	});
+
+	it('P7-C1: a rename also renames the document types, the automations’ actions and the prompts’ expect (11.2, 13.3)', async () => {
+		const { kernel } = await makeKernel();
+		const toml = `${GROCERIES.files['loam-app.toml']}
+[[ui.documents]]
+id = "groceries-list"
+title = "List"
+editor = { kit = "table" }
+row_schema = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }
+
+[ui.automations]
+actions = ["groceries-item-add"]
+
+[[ui.automations.triggers]]
+event = "item-added"
+title = "Item added"
+schema = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }
+`;
+		const prompts = `{
+  "prompts": [
+    { "prompt": "Add milk to my groceries", "expect": "groceries-item-add", "input": { "name": "milk" } },
+    { "prompt": "What is on the list?", "expect": "groceries-item-list" }
+  ]
+}
+`;
+		const files = { ...GROCERIES.files, 'loam-app.toml': toml, 'tests/affordance.json': prompts };
+		ok(await kernel.call<Imported>('app-import', { files }));
+		const copy = ok(await kernel.call<Imported>('app-import', { files }));
+		expect(copy.renamed).toEqual({ from: 'groceries', to: 'groceries2' });
+		const read = ok(
+			await kernel.call<{ files: Record<string, string> }>('app-draft-read', {
+				artifact: copy.artifact.id,
+			})
+		);
+		const manifest = port.parseManifestToml(read.files['loam-app.toml'] as string) as {
+			ui: {
+				documents: Array<{ id: string }>;
+				automations: { actions: string[]; triggers: Array<{ event: string }> };
+			};
+		};
+		expect(manifest.ui.documents.map((type) => type.id)).toEqual(['groceries2-list']);
+		expect(manifest.ui.automations.actions).toEqual(['groceries2-item-add']);
+		// An event is published by its own name, which the plugin id prefixes: it is not renamed.
+		expect(manifest.ui.automations.triggers.map((trigger) => trigger.event)).toEqual([
+			'item-added',
+		]);
+		// Only `expect` changes, in place: the prompts' own words keep the old name.
+		expect(read.files['tests/affordance.json']).toBe(
+			prompts.replaceAll('"expect": "groceries-', '"expect": "groceries2-')
+		);
+	});
+
+	it('P7-C1: refuses a rename that grows tests/affordance.json past 224 KiB, naming that file', async () => {
+		const { kernel } = await makeKernel();
+		const entries = Array.from({ length: 50 }, () => ({
+			prompt: 'p',
+			expect: 'groceries-item-add',
+		}));
+		const bare = JSON.stringify({ prompts: [...entries, { prompt: '' }] });
+		const prompts = JSON.stringify({
+			prompts: [...entries, { prompt: 'x'.repeat(224 * 1024 - 10 - bare.length) }],
+		});
+		const files = { ...GROCERIES.files, 'tests/affordance.json': prompts };
+		ok(await kernel.call<Imported>('app-import', { files }));
+		const result = await kernel.call('app-import', { files });
+		expect(refused(result, 'APP_ARTIFACT_LIMIT').message).toContain('tests/affordance.json is');
+		expect(result.error?.details).toMatchObject({
+			limit: 'fileBytes',
+			path: 'tests/affordance.json',
+		});
+	});
+
+	it('P7-C1: renameAffordance renames in place, keeps what it should not rename, and rewrites a file it cannot rename in place', () => {
+		const at = (expectName: string) =>
+			`{ "prompts": [{ "prompt": "groceries-item-add", "expect": "${expectName}" }] }`;
+		expect(renameAffordance(at('groceries-item-add'), 'groceries', 'pantry')).toBe(
+			at('pantry-item-add')
+		);
+		// Another app's command, a name without the dash, and a file that does not parse are kept.
+		expect(renameAffordance(at('groceriesx-add'), 'groceries', 'pantry')).toBe(
+			at('groceriesx-add')
+		);
+		expect(renameAffordance('{ "prompts": [', 'groceries', 'pantry')).toBe('{ "prompts": [');
+		// An escaped key reads as `expect` though it is not written so: the file is written out again, renamed.
+		const escaped = '{ "prompts": [{ "prompt": "p", "\\u0065xpect": "groceries-item-add" }] }';
+		expect(JSON.parse(renameAffordance(escaped, 'groceries', 'pantry'))).toEqual({
+			prompts: [{ prompt: 'p', expect: 'pantry-item-add' }],
+		});
+		// A prompt's `input` holding an `expect` of its own: only the prompt's is renamed, the file kept indented as it was.
+		const nested = `${JSON.stringify(
+			{
+				prompts: [
+					{
+						prompt: 'p',
+						input: { expect: 'groceries-item-add' },
+						expect: 'groceries-item-add',
+					},
+				],
+			},
+			null,
+			2
+		)}\n`;
+		const renamed = renameAffordance(nested, 'groceries', 'pantry');
+		expect(JSON.parse(renamed)).toEqual({
+			prompts: [
+				{ prompt: 'p', input: { expect: 'groceries-item-add' }, expect: 'pantry-item-add' },
+			],
+		});
+		expect(renamed).toMatch(/^{\n {2}"prompts"/);
+		expect(renamed.endsWith('\n')).toBe(true);
 	});
 
 	it('P7-A8: a reserved plugin id is renamed as a taken one is', async () => {

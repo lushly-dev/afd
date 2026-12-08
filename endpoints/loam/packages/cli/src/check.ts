@@ -40,6 +40,8 @@ export interface Trust {
  */
 function templateFindings(manifest: ManifestV5): Finding[] {
 	return (manifest.ui?.documents ?? []).flatMap((type, index) => {
+		// A kit type has no templates or content schema: the shell holds both (phase 7 specification, 13.1).
+		if (type.templates === undefined || type.content_schema === undefined) return [];
 		let schema: z.ZodType;
 		try {
 			schema = fromJsonSchema(type.content_schema);

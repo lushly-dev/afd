@@ -50,8 +50,9 @@ export const ARTIFACT_BUNDLES = Object.freeze({
 /**
  * The only keys an artifact's manifest may hold (3.7), by table: the plugin's identity, title and domains; the core
  * schema's command keys of 3.7 (mutation derived from `effects`); grants with their reasons; `[view]` and
- * `ui.resources`. Anything else, and any key a later manifest version adds, is `APP_MANIFEST_KEY_REFUSED` until this
- * list names it. Milestone C's amendment adds document types and automations.
+ * `ui.resources`; and milestone C's (13.5; D229, D230): a kit document type, whose editor is a kit only, and
+ * `ui.automations`' triggers and actions. Anything else, and any key a later manifest version adds, is
+ * `APP_MANIFEST_KEY_REFUSED` until this list names it.
  */
 export const ARTIFACT_MANIFEST_KEYS = Object.freeze({
 	root: Object.freeze([
@@ -66,8 +67,12 @@ export const ARTIFACT_MANIFEST_KEYS = Object.freeze({
 	]),
 	plugin: Object.freeze(['id', 'title', 'version', 'description', 'kind', 'domains']),
 	view: Object.freeze(['runtime', 'handlers']),
-	ui: Object.freeze(['resources']),
+	ui: Object.freeze(['resources', 'documents', 'automations']),
 	resource: Object.freeze(['uri', 'path', 'title']),
+	document: Object.freeze(['id', 'title', 'icon', 'editor', 'scope_levels', 'row_schema']),
+	documentEditor: Object.freeze(['kit']),
+	automations: Object.freeze(['triggers', 'actions']),
+	trigger: Object.freeze(['event', 'title', 'description', 'schema']),
 	grant: Object.freeze(['name', 'reason', 'required']),
 	command: Object.freeze([
 		'name',
@@ -264,6 +269,17 @@ function manifestFindings(raw: Raw, source: string): AppCheckFindingV1[] {
 	resources.forEach((resource, index) => {
 		keys(resource, K.resource, `ui.resources[${index}].`);
 	});
+	// A document type is a kit type alone, its editor a kit (13.5): no element or resource of the author's to draw it.
+	const documents = isTable(raw.ui) ? listOf(raw.ui.documents) : [];
+	documents.forEach((type, index) => {
+		keys(type, K.document, `ui.documents[${index}].`);
+		if (isTable(type)) keys(type.editor, K.documentEditor, `ui.documents[${index}].editor.`);
+	});
+	const automations = isTable(raw.ui) ? raw.ui.automations : undefined;
+	keys(automations, K.automations, 'ui.automations.');
+	(isTable(automations) ? listOf(automations.triggers) : []).forEach((trigger, index) => {
+		keys(trigger, K.trigger, `ui.automations.triggers[${index}].`);
+	});
 	listOf(raw.grants).forEach((grant, index) => {
 		keys(grant, K.grant, `grants[${index}].`);
 	});
@@ -332,22 +348,34 @@ function manifestFindings(raw: Raw, source: string): AppCheckFindingV1[] {
 	return out;
 }
 
-/** Each input schema's findings (3.7), read from the manifest `checkApp` resolved, as the host reads it. */
+/**
+ * Each input schema's findings (3.7), read from the manifest `checkApp` resolved, as the host reads it; and, like them,
+ * each kit table's `row_schema` and each trigger's payload `schema` (13.5), whose names and values reach a person and,
+ * through a read that taints, a model.
+ */
 function inputSchemaFindings(manifest: unknown, source: string): AppCheckFindingV1[] {
 	const out: AppCheckFindingV1[] = [];
 	if (!isTable(manifest)) return out;
-	listOf(manifest.commands).forEach((command, index) => {
-		if (!isTable(command)) return;
-		schemaFindings(command.input_schema, `commands[${index}].input_schema`, (key, message) =>
+	const read = (schema: unknown, key: string) =>
+		schemaFindings(schema, key, (found, message) =>
 			out.push({
 				code: 'APP_MANIFEST_KEY_REFUSED',
-				key,
+				key: found,
 				path: ARTIFACT_MANIFEST,
-				line: keyLine(source, `commands[${index}].input_schema`),
+				line: keyLine(source, key),
 				message,
 				suggestion: `Use identifiers of ${ARTIFACT_IDENTIFIER.source} for property names and enum values, at most ${ARTIFACT_MAX_ENUM} enum values and at most ${ARTIFACT_MAX_SCHEMA_DEPTH} levels`,
 			})
 		);
+	listOf(manifest.commands).forEach((command, index) => {
+		if (isTable(command)) read(command.input_schema, `commands[${index}].input_schema`);
+	});
+	const ui = isTable(manifest.ui) ? manifest.ui : {};
+	listOf(ui.documents).forEach((type, index) => {
+		if (isTable(type)) read(type.row_schema, `ui.documents[${index}].row_schema`);
+	});
+	(isTable(ui.automations) ? listOf(ui.automations.triggers) : []).forEach((trigger, index) => {
+		if (isTable(trigger)) read(trigger.schema, `ui.automations.triggers[${index}].schema`);
 	});
 	return out;
 }

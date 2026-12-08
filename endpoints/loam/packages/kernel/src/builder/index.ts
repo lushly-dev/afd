@@ -17,6 +17,7 @@ export {
 	IMPORT_TTL_MS,
 	isImportedPath,
 	MAX_OPEN_IMPORTS,
+	renameAffordance,
 	renameManifest,
 	renameManifestText,
 } from './export.js';

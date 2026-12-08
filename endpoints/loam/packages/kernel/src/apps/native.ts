@@ -10,6 +10,7 @@ import {
 	type AppCallContextV1,
 	type AppDefinitionV1,
 	type AppStoreV1,
+	eventsOver,
 	type LoamClientV1,
 	projectsOver,
 	type ScopeV1,
@@ -17,6 +18,7 @@ import {
 } from '@lushly-dev/loam-sdk';
 import { kernelFailure, LoamKernelError } from '../errors.js';
 import type { KernelPorts } from '../types.js';
+import { type AppEventCallV1, type AppEventsV1, commitEvents } from './app-event-port.js';
 import { HANDLER_CALL_TIMEOUT_MS } from './handler-frame.js';
 import type { AppRecord } from './operations.js';
 import { createAppStore } from './store.js';
@@ -52,6 +54,8 @@ export interface NativeHostOptions {
 	commands: readonly string[];
 	/** A handler's `context.client`: its calls carry `parent`, and the call's effective scope (3.2). */
 	nestedClient(parent: string, scope: ScopeV1, actor: Actor | undefined): LoamClientV1;
+	/** The instance's publisher (phase 7 specification, 13.2): `context.events.publish`, with the `events` grant. */
+	events?: AppEventsV1;
 }
 
 export interface NativeHost {
@@ -127,7 +131,9 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 		name: string,
 		context: CommandContext,
 		signal: AbortSignal,
-		isActive: () => boolean
+		isActive: () => boolean,
+		published: AppEventCallV1 | undefined,
+		answered: () => boolean = () => false
 	): AppCallContextV1 {
 		const traceId = context.traceId ?? '';
 		const scope = scopeOf(context);
@@ -192,6 +198,27 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 			...(granted.has('projects') ? { projects: projectsOver(client, scope.project) } : {}),
 			// The app's own sections, through `setting-get` and `setting-list` (phase 4 specification, 3.8).
 			...(granted.has('settings') ? { settings: settingsOver(client) } : {}),
+			// `event-list`, and the call's own publishes (phase 7 specification, 13.2), held until it succeeds.
+			...(granted.has('events')
+				? {
+						events: {
+							...eventsOver(client),
+							// Refused once the call has answered, as the handler frame's is: its events were committed then (13.2).
+							publish: (event: string, payload?: unknown) =>
+								!isActive() || !published
+									? Promise.reject(expiredError())
+									: answered()
+										? Promise.reject(
+												new LoamKernelError({
+													code: 'HANDLER_NO_CALL',
+													message: `The call of '${name}' has answered, so it publishes nothing more`,
+													suggestion: 'Publish from inside a handler, before it returns',
+												})
+											)
+										: Promise.resolve().then(() => published.publish(event, payload)),
+						},
+					}
+				: {}),
 			...(context.actor !== undefined ? { actor: context.actor } : {}),
 			...(granted.has('clock') ? { now: () => readClock(context) } : {}),
 			...(granted.has('random') ? { random: () => readRandom(context) } : {}),
@@ -233,11 +260,22 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 			// `copilot/labels.ts`'s `APP_ANSWERED`: the app's own code runs from here, so the answer is no gate's of the kernel (5.3).
 			(context as unknown as Record<symbol, unknown>)[Symbol.for('dev.loam/app-answered')] = true;
 			let timedOut = false;
+			let answered = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
+			const published = granted.has('events')
+				? options.events?.call(context, host.isMutation(name))
+				: undefined;
 			const call = Promise.resolve().then(() =>
 				handler(
 					input,
-					callContext(name, context, signal, () => !timedOut)
+					callContext(
+						name,
+						context,
+						signal,
+						() => !timedOut,
+						published,
+						() => answered
+					)
 				)
 			);
 			const deadline = new Promise<never>((_, reject) => {
@@ -275,9 +313,12 @@ export function createNativeHost(options: NativeHostOptions): NativeHost {
 				}
 				return handlerThrew(name, cause);
 			} finally {
+				answered = true;
 				clearTimeout(timer);
 			}
-			return isCommandResult(result) ? result : resultInvalid(name);
+			if (!isCommandResult(result)) return resultInvalid(name);
+			if (result.success) await commitEvents(published);
+			return result;
 		},
 	};
 }

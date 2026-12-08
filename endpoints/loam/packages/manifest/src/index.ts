@@ -18,6 +18,8 @@ export {
 	SURFACE_CATALOG_V1,
 	type SurfaceEntry,
 } from './catalogs.js';
+// Phase 7's kit document types (its 13.1, D229): a declared type is a kit type or a native or view one.
+export type { KitDocumentType, NativeDocumentType } from './document-rules.js';
 // Phase 4's experiments (its 5.1, 5.3): the declaration, the gated surfaces and every gate a manifest declares.
 export {
 	type ExperimentStageV1,

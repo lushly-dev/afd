@@ -23,11 +23,13 @@ import {
 	clientFor,
 	type HandlerCallParams,
 	mulberry32,
+	publishFor,
 	refusal,
+	shellRefusalOf,
 	storeFor,
 } from './handler-call.js';
 import type { AppStoreV1, LoamClientV1, ScopeV1 } from './index.js';
-import { createPortPeer, RpcFailure, type RpcPeer } from './rpc.js';
+import { createPortPeer, type RpcPeer } from './rpc.js';
 
 /** The frame's start messages (`@lushly-dev/loam-renderer`'s `WORKER_VIEW_MESSAGE` and `WORKER_HANDLERS_MESSAGE`). */
 export const WORKER_VIEW_START = 'loam.worker-view';
@@ -110,14 +112,21 @@ export interface WorkerDocumentsV1 {
 	links(document: string): Promise<CommandResult>;
 }
 
-/** What the `events` grant gives a handler: `event-list`, answering a `CommandResult`. */
+/**
+ * What the `events` grant gives a handler: `event-list`, answering a `CommandResult`, and `publish` (phase 7
+ * specification, 13.2; D230), an event the manifest declares, named within the app, from a mutation's handler. The shell
+ * writes the call's events only when it succeeds. Answers `{ id }`, random; rejects with the refusal's `code` and
+ * `suggestion`.
+ */
 export interface WorkerEventsV1 {
 	list(options?: {
 		since?: string;
 		kinds?: string[];
 		instance?: string;
 		limit?: number;
+		consumer?: string;
 	}): Promise<CommandResult>;
+	publish(event: string, payload?: Record<string, unknown>): Promise<{ id: string }>;
 }
 
 /** A handler's context (D205): each part present only with its grant. */
@@ -734,7 +743,12 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 					}
 				: {}),
 			...(granted.has('events')
-				? { events: { list: (options?: object) => callClient.call('event-list', options ?? {}) } }
+				? {
+						events: {
+							list: (options?: object) => callClient.call('event-list', options ?? {}),
+							publish: publishFor(callPeer),
+						},
+					}
 				: {}),
 		};
 	};
@@ -769,12 +783,9 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 			try {
 				result = await handler(call.input as never, contextFor(callPeer, call));
 			} catch (cause) {
-				// The shell's own refusal of a request the handler made, as its store's `QUOTA_EXCEEDED`.
-				if (
-					cause instanceof RpcFailure &&
-					typeof (cause.data as { code?: unknown })?.code === 'string'
-				)
-					return failure(refusal(cause));
+				// The shell's own refusal of a request the handler made, as its store's `QUOTA_EXCEEDED` or a publish's.
+				const refused = shellRefusalOf(cause);
+				if (refused) return failure(refusal(refused));
 				// To the console and not the result, which is journaled: what a thrown value says is not the app's
 				// answer, and may hold what a log should not (phase 1's 9.7, as the handler frame does).
 				log('error', `The handler of \`${command}\` threw: ${thrownText(cause)}`);

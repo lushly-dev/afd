@@ -1025,6 +1025,7 @@ export async function createLateParts(
 			confirmations.settle,
 			...limitCommands.commands,
 			bus.command,
+			bus.ack,
 			shellOpen.command,
 			...packs.commands,
 			...builder.commands,

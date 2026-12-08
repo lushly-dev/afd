@@ -1964,7 +1964,7 @@ export interface ManifestV5 {
 		documents?: {
 			id: string;
 			title: string;
-			icon:
+			icon?:
 				| 'system/attach'
 				| 'system/calendar'
 				| 'system/checkmark'
@@ -1973,14 +1973,14 @@ export interface ManifestV5 {
 				| 'system/folder'
 				| 'system/search'
 				| 'system/warning';
-			content_schema:
+			content_schema?:
 				| string
 				| {
 						[k: string]: unknown;
 				  };
-			content_version: number;
+			content_version?: number;
 			autosave_ms?: number;
-			instance_commands: string[];
+			instance_commands?: string[];
 			export_command?: string;
 			import_command?: string;
 			/**
@@ -1990,6 +1990,7 @@ export interface ManifestV5 {
 			editor: {
 				element?: string;
 				resource?: string;
+				kit?: 'text' | 'table';
 			};
 			embed?: {
 				element?: string;
@@ -1998,13 +1999,13 @@ export interface ManifestV5 {
 			inspector?: {
 				element: string;
 			};
-			binding: {
+			binding?: {
 				model: 'command' | 'crdt';
 				selection: 'none' | 'text-range' | 'item';
 				locator: 'none' | 'text-range' | 'item';
 				conflict: 'last-writer-wins';
 			};
-			templates: {
+			templates?: {
 				id: string;
 				title: string;
 				content: unknown;
@@ -2016,6 +2017,9 @@ export interface ManifestV5 {
 							'create' | 'rename' | 'update' | 'move' | 'trash' | 'restore',
 							...('create' | 'rename' | 'update' | 'move' | 'trash' | 'restore')[]
 					  ];
+			};
+			row_schema?: {
+				[k: string]: unknown;
 			};
 		}[];
 		new?: {
@@ -2102,6 +2106,35 @@ export interface ManifestV5 {
 			ends: string;
 			stage: 'hidden' | 'visible' | 'graduated' | 'removed';
 		}[];
+		automations?: {
+			/**
+			 * @minItems 1
+			 * @maxItems 16
+			 */
+			triggers?: [
+				{
+					event: string;
+					title: string;
+					description?: string;
+					schema: {
+						[k: string]: unknown;
+					};
+				},
+				...{
+					event: string;
+					title: string;
+					description?: string;
+					schema: {
+						[k: string]: unknown;
+					};
+				}[]
+			];
+			/**
+			 * @minItems 1
+			 * @maxItems 32
+			 */
+			actions?: [string, ...string[]];
+		};
 	};
 	native?: {
 		entry: string;

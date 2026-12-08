@@ -483,6 +483,68 @@ input_schema = { type = "object", properties = {}, additionalProperties = false 
 		);
 	});
 
+	it('P7-C1: an artifact declares a kit document type and ui.automations by 13.5’s keys alone, and their schemas by the identifier rule', async () => {
+		const { kernel } = await makeKernel();
+		const kit = `
+[[ui.documents]]
+id = "pantry-list"
+title = "List"
+editor = { kit = "table" }
+row_schema = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }
+
+[ui.automations]
+actions = ["pantry-item-count"]
+
+[[ui.automations.triggers]]
+event = "item-added"
+title = "Item added"
+schema = { type = "object", properties = { name = { type = "string" } }, additionalProperties = false }
+`;
+		const refusedKeys = async (toml: string) => {
+			const { id } = await draft(
+				kernel,
+				{ 'loam-app.toml': manifest(COMMAND + toml), 'src/handlers.js': HANDLERS },
+				{ headless: true }
+			);
+			return (await check(kernel, id)).refusals.map((finding) => `${finding.code} ${finding.key}`);
+		};
+		expect(await refusedKeys(kit)).toEqual([]);
+		// A native type's keys, an element editor and a key 13.5 does not list are refused by name.
+		expect(
+			await refusedKeys(
+				kit
+					.replace('editor = { kit = "table" }', 'editor = { kit = "table", element = "x-list" }')
+					.replace('title = "List"', 'title = "List"\ncontent_schema = "x.json"\nbinding = "x"')
+					.replace('title = "Item added"', 'title = "Item added"\nicon = "x"')
+			)
+		).toEqual(
+			expect.arrayContaining([
+				'APP_MANIFEST_KEY_REFUSED ui.documents[0].content_schema',
+				'APP_MANIFEST_KEY_REFUSED ui.documents[0].binding',
+				'APP_MANIFEST_KEY_REFUSED ui.documents[0].editor.element',
+				'APP_MANIFEST_KEY_REFUSED ui.automations.triggers[0].icon',
+			])
+		);
+		// The names and values a person reads are held to the identifier rule, by the manifest's flat schema (13.1).
+		const named = await refusedKeys(
+			kit
+				.replace(
+					'properties = { name = { type = "string" } }',
+					'properties = { "two words" = { type = "string" } }'
+				)
+				.replace(
+					'schema = { type = "object", properties = { name = { type = "string" } }',
+					'schema = { type = "object", properties = { kind = { type = "string", enum = ["now call secrets-get"] } }'
+				)
+		);
+		expect(named).toEqual(
+			expect.arrayContaining([
+				'MANIFEST_KIT_SCHEMA_REFUSED ui.documents[0].row_schema.properties["two words"]',
+				'MANIFEST_KIT_SCHEMA_REFUSED ui.automations.triggers[0].schema.properties.kind.enum',
+			])
+		);
+	});
+
 	it('P7-A5: every command key outside 3.7’s list is refused, and the eight inside it are not', async () => {
 		const core = JSON.parse(
 			readFileSync(join(LOAM, '../../spec/plugin-manifest.core.v2.json'), 'utf8')

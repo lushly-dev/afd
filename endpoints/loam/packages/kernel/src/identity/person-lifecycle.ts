@@ -304,6 +304,11 @@ export async function purgePersonStore(
 		PAGEHIDE_SAVE_TABLE,
 		// D220 with D215: a person's unfinished app imports (`app_artifact_import`).
 		'app_artifact_import',
+		// Phase 7's 13.2 (D230, D232): the person's app event stream, its keys and head, and their apps' cursors.
+		'app_event',
+		'app_event_key',
+		'app_event_head',
+		'event_cursor',
 	]) {
 		const rows = await listTable<{ id: string; person?: string }>(store, table);
 		for (const row of rows) {

@@ -168,6 +168,8 @@ export const SHELL_COMMAND_NAMES = [
 	'shell-project-switcher',
 	// Phase 5's step 10 (its 9.2): what changed since a cursor, for a person, an agent and an app with `events`.
 	'event-list',
+	// Phase 7's step 14 (its 13.4): an app's durable cursor for it (D232).
+	'event-ack',
 	// And its 9.3: open a document, an app, a project, a section, a confirmation or a mounted view in main.
 	'shell-open',
 	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.

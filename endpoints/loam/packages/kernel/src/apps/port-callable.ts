@@ -34,6 +34,8 @@ export function appCallable(
 		'experiment-check',
 		// Phase 5's step 10 (9.2): whatever the grants, so an app without `events` hears `GRANT_REQUIRED` from its handler.
 		'event-list',
+		// Phase 7's 13.4: its durable cursor, on the same terms (`event-ack`, D232).
+		'event-ack',
 		// And its 9.3: the active app's or the active document editor's alone, which its handler checks.
 		'shell-open',
 		...(grants.has('projects') ? ['project-list', 'project-get'] : []),

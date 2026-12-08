@@ -3,6 +3,7 @@
  * has a case in `profile-cases.json`.
  */
 
+import { automationRules } from './automation-rules.js';
 import {
 	GRANT_CATALOG_V1,
 	keybindingWhenProblem,
@@ -117,10 +118,17 @@ export const VERSION_FOUR_KEYS: readonly VersionKey[] = [
 ];
 
 /**
- * The keys only a version 5 manifest may hold (phase 7 specification, 5.3, D194): `view.runtime`, whichever its value.
- * `manifest-version-keys` refuses it under `manifest_version` 1 to 4.
+ * The keys only a version 5 manifest may hold (phase 7 specification, 5.3, D194): `view.runtime`, whichever its value;
+ * `ui.automations` (13.2, D230); and a kit document type's `editor.kit` and `row_schema` (13.1, D229).
+ * `manifest-version-keys` refuses each under `manifest_version` 1 to 4.
  */
-export const VERSION_FIVE_KEYS: readonly VersionKey[] = [{ pointer: '/view/runtime' }];
+export const VERSION_FIVE_KEYS: readonly VersionKey[] = [
+	{ pointer: '/view/runtime' },
+	// Milestone C (13.1, 13.2; D229, D230): a kit document type and an app's automations.
+	{ pointer: '/ui/automations' },
+	{ pointer: '/ui/documents/*/editor/kit' },
+	{ pointer: '/ui/documents/*/row_schema' },
+];
 
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */
 const heldAt = (document: unknown, key: VersionKey): string[] => {
@@ -727,9 +735,13 @@ function textRules(manifest: ManifestV5, found: Findings): void {
 	});
 	(manifest.ui?.documents ?? []).forEach((type, index) => {
 		add(`/ui/documents/${index}/title`, type.title);
-		type.templates.forEach((template, at) => {
+		(type.templates ?? []).forEach((template, at) => {
 			add(`/ui/documents/${index}/templates/${at}/title`, template.title);
 		});
+	});
+	// An automation's trigger, which the person reads in the automations surface (13.2).
+	(manifest.ui?.automations?.triggers ?? []).forEach((trigger, index) => {
+		add(`/ui/automations/triggers/${index}/title`, trigger.title);
 	});
 }
 
@@ -1201,6 +1213,7 @@ export function loamRules(manifest: ManifestV5): { refusals: Finding[]; warnings
 	settingRules(manifest, found.refuse.bind(found), found.warnings);
 	experimentRules(manifest, found.refuse.bind(found), found.warnings);
 	documentRules(manifest, found.refuse.bind(found), elementCheck(found));
+	automationRules(manifest, found.refuse.bind(found));
 	textRules(manifest, found);
 	confirmRules(manifest, found);
 	agentRules(manifest, found);

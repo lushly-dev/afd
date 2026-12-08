@@ -152,12 +152,18 @@ export function renamedValue(value: string, from: string, to: string): string {
 /**
  * Whether a rename rewrites the string at `path`, the manifest's keys down to it with array places left out (11.2):
  * `plugin.id` and `plugin.domains`; the names of the app's own commands and skills, and the commands its surfaces name;
- * and its resources' URIs, wherever one is named. Never a grant's or a call's names, which are the host's or another
- * app's.
+ * its resources' URIs, wherever one is named; and its document types' ids and the actions its automations offer
+ * (13.5). Never a grant's or a call's names, which are the host's or another app's.
  */
 function isRenamedPath(path: readonly string[]): boolean {
 	const key = path[path.length - 1];
 	if (path[0] === 'grants' || path[0] === 'calls') return false;
+	// A document type's id (`<id>` or `<id>-…`) and each action `ui.automations` offers (13.5); a trigger's `event` is
+	// within the app, so it needs none (13.2).
+	if (path.length === 3 && path[0] === 'ui') {
+		if (path[1] === 'documents' && key === 'id') return true;
+		if (path[1] === 'automations' && key === 'actions') return true;
+	}
 	if (key === 'id' || key === 'domains') return path.length === 2 && path[0] === 'plugin';
 	return (
 		key === 'name' ||
@@ -166,6 +172,42 @@ function isRenamedPath(path: readonly string[]): boolean {
 		key === 'resource' ||
 		key === 'resourceUri'
 	);
+}
+
+/** Milestone C's prompts (5.3, 13.3), whose `expect` values a rename rewrites. */
+export const AFFORDANCE_PATH = 'tests/affordance.json';
+
+/**
+ * `tests/affordance.json` with each prompt's `expect` that begins `<from>-` renamed (13.3), so a renamed copy's prompts
+ * still name its commands. The text is kept as written but for those values when an in-place rewrite parses to exactly
+ * that; when it cannot (an `expect` key elsewhere, or one written with escapes), the renamed file is written out again,
+ * indented as the original. A file that does not parse, or has no `prompts` array, is kept as it is, for `app-check`.
+ */
+export function renameAffordance(text: string, from: string, to: string): string {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return text;
+	}
+	const prompts = (parsed as { prompts?: unknown } | null)?.prompts;
+	if (!Array.isArray(prompts)) return text;
+	const expected = structuredClone(parsed) as { prompts: unknown[] };
+	for (const prompt of expected.prompts) {
+		const each = prompt as { expect?: unknown } | null;
+		if (typeof each?.expect === 'string' && each.expect.startsWith(`${from}-`))
+			each.expect = `${to}${each.expect.slice(from.length)}`;
+	}
+	const renamed = text.replace(
+		new RegExp(`("expect"\\s*:\\s*")${from}-`, 'g'),
+		(_whole, head: string) => `${head}${to}-`
+	);
+	try {
+		if (canonical(JSON.parse(renamed)) === canonical(expected)) return renamed;
+	} catch {}
+	if (canonical(parsed) === canonical(expected)) return text;
+	const indent = /\n([ \t]+)\S/.exec(text)?.[1] ?? '\t';
+	return `${JSON.stringify(expected, null, indent)}${text.endsWith('\n') ? '\n' : ''}`;
 }
 
 const HEADER_LINE = /^\s*\[\[?([^[\]]+)\]\]?\s*(?:#.*)?$/;
@@ -592,23 +634,41 @@ export function createExportCommands(deps: ExportCommandDeps) {
 				`Rename the app in loam-app.toml yourself, to '${to}' or another id not taken, then import the package again`
 			);
 		// A longer id makes a longer manifest: the renamed one is held to the limits again.
-		const final = { ...kept.files, 'loam-app.toml': renamed };
-		const bytes = utf8Bytes(renamed);
+		const prompts = kept.files[AFFORDANCE_PATH];
+		const final: Record<string, string> = {
+			...kept.files,
+			'loam-app.toml': renamed,
+			...(prompts !== undefined ? { [AFFORDANCE_PATH]: renameAffordance(prompts, from, to) } : {}),
+		};
+		// Each rewritten file, the manifest and the prompts, then the package.
+		const rewritten = ['loam-app.toml', ...(prompts !== undefined ? [AFFORDANCE_PATH] : [])];
+		const large = rewritten
+			.map((path) => ({ path, bytes: utf8Bytes(final[path] ?? '') }))
+			.find((each) => each.bytes > ARTIFACT_LIMITS.maxFileBytes);
 		let total = 0;
 		for (const each of Object.values(final)) total += utf8Bytes(each);
-		const over =
-			bytes > ARTIFACT_LIMITS.maxFileBytes
-				? { limit: 'fileBytes', max: ARTIFACT_LIMITS.maxFileBytes, actual: bytes }
-				: total > ARTIFACT_LIMITS.maxDraftBytes
-					? { limit: 'draftBytes', max: ARTIFACT_LIMITS.maxDraftBytes, actual: total }
-					: undefined;
+		const over = large
+			? {
+					limit: 'fileBytes',
+					max: ARTIFACT_LIMITS.maxFileBytes,
+					actual: large.bytes,
+					path: large.path,
+				}
+			: total > ARTIFACT_LIMITS.maxDraftBytes
+				? {
+						limit: 'draftBytes',
+						max: ARTIFACT_LIMITS.maxDraftBytes,
+						actual: total,
+						path: 'loam-app.toml',
+					}
+				: undefined;
 		if (over)
 			return {
 				refusal: fail(
 					'APP_ARTIFACT_LIMIT',
-					`Renamed to '${to}', ${over.limit === 'fileBytes' ? 'loam-app.toml is' : "the package's kept files are"} ${over.actual} bytes, over the ${over.max}-byte limit`,
-					'Rename the app in loam-app.toml yourself, or shorten the manifest, then import the package again',
-					{ ...over, path: 'loam-app.toml' }
+					`Renamed to '${to}', ${over.limit === 'fileBytes' ? `${over.path} is` : "the package's kept files are"} ${over.actual} bytes, over the ${over.max}-byte limit`,
+					`Rename the app in loam-app.toml yourself, or shorten ${over.limit === 'fileBytes' ? over.path : 'the package'}, then import the package again`,
+					over
 				),
 			};
 		return { files: final, title: named, instance: to, renamed: { from, to } };

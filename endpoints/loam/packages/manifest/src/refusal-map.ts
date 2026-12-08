@@ -31,11 +31,6 @@ const deployer = (key: string): Row =>
 		`\`${key}\` is the deployer's, and never enters a manifest.`,
 		`Remove \`${key}\`, and set it in the deployment file's instance entry.`
 	);
-const later = (key: string, phase: number): Row => ({
-	code: 'MANIFEST_SURFACE_UNAVAILABLE',
-	message: `\`${key}\` is served from phase ${phase}.`,
-	suggestion: `Remove \`${key}\` until phase ${phase}.`,
-});
 const refused = (key: string, why: string): Row => ({
 	code: 'MANIFEST_KEY_REFUSED',
 	message: `Loam refuses \`${key}\`: ${why}.`,
@@ -114,7 +109,6 @@ const KEY_ROWS: Readonly<Record<string, Row>> = {
 			'`ui.menus` is not served yet: menus are deferred to a specification of their own (#2095).',
 		suggestion: 'Remove `ui.menus` until that specification adds it.',
 	},
-	'/ui/automations': later('ui.automations', 7),
 	'/commands/*/output_budget': {
 		code: 'MANIFEST_BUDGET_UNAVAILABLE',
 		message: 'TypeScript does not implement output budgets yet.',

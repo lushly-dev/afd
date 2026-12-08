@@ -4821,7 +4821,8 @@
 			"accepted": false,
 			"code": "MANIFEST_UNKNOWN_KEY",
 			"key": "ui.documents[0].editor.bogus",
-			"suggestion": "Admitted keys"
+			"suggestion": "Admitted keys",
+			"alsoKeys": ["ui.documents[0].editor"]
 		},
 		{
 			"id": "closed-documentInspector",
@@ -6865,7 +6866,7 @@
 			"accepted": false,
 			"code": "MANIFEST_SURFACE_UNAVAILABLE",
 			"key": "ui.automations",
-			"suggestion": "phase 7"
+			"suggestion": "Set manifest_version = 5."
 		},
 		{
 			"id": "later-agent",
@@ -9272,6 +9273,1674 @@
 			"code": "MANIFEST_UNKNOWN_SURFACE",
 			"key": "ui.surfaces[1]",
 			"suggestion": "`keybindings`"
+		},
+		{
+			"id": "p7-c1-kit-text-native",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						}
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"id": "p7-c1-kit-table-native",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						},
+						"icon": "system/document",
+						"scope_levels": ["project"]
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"id": "p7-c1-kit-table-view",
+			"base": "view",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"id": "p7-c1-kit-without-store",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						}
+					}
+				],
+				"/grants": [
+					{
+						"name": "clock",
+						"reason": "Stamps each greeting with the command context's clock."
+					}
+				],
+				"/commands": [
+					{
+						"name": "hello-list",
+						"title": "List greetings",
+						"description": "List the names greeted, as a sidebar list.",
+						"effects": ["inspect"],
+						"input_schema": {
+							"type": "object",
+							"properties": {},
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"remove": ["/ui/surfaces/keybindings"],
+			"accepted": true
+		},
+		{
+			"id": "p7-c1-editor-one-of-two",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text",
+							"element": "hello-editor"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.documents[0].editor"
+		},
+		{
+			"id": "p7-c1-editor-one-of-none",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"icon": "system/document",
+						"content_schema": {
+							"type": "object"
+						},
+						"content_version": 1,
+						"editor": {},
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [
+							{
+								"id": "blank",
+								"title": "Blank",
+								"content": {}
+							}
+						],
+						"instance_commands": []
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.documents[0].editor"
+		},
+		{
+			"id": "p7-c1-editor-kit-unknown",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "canvas"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.documents[0].editor.kit"
+		},
+		{
+			"id": "p7-c1-embed-refuses-kit",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						},
+						"embed": {
+							"kit": "text"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_UNKNOWN_KEY",
+			"key": "ui.documents[0].embed.kit"
+		},
+		{
+			"id": "p7-c1-kit-key-content-schema",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						},
+						"content_schema": {
+							"type": "object"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_KEY_REFUSED",
+			"key": "ui.documents[0].content_schema",
+			"suggestion": "Remove `content_schema`"
+		},
+		{
+			"id": "p7-c1-kit-key-binding",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						},
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_KEY_REFUSED",
+			"key": "ui.documents[0].binding"
+		},
+		{
+			"id": "p7-c1-kit-key-templates",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						},
+						"templates": [
+							{
+								"id": "blank",
+								"title": "Blank",
+								"content": {}
+							}
+						]
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_KEY_REFUSED",
+			"key": "ui.documents[0].templates"
+		},
+		{
+			"id": "p7-c1-kit-key-instance-commands",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						},
+						"instance_commands": ["hello-greet"]
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_KEY_REFUSED",
+			"key": "ui.documents[0].instance_commands"
+		},
+		{
+			"id": "p7-c1-kit-text-row-schema",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_KEY_REFUSED",
+			"key": "ui.documents[0].row_schema"
+		},
+		{
+			"id": "p7-c1-kit-table-without-row-schema",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "List",
+						"editor": {
+							"kit": "table"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema"
+		},
+		{
+			"id": "p7-c1-row-schema-nested",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "object"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties.item.type"
+		},
+		{
+			"id": "p7-c1-row-schema-array",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"tags": {
+									"type": "array"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties.tags.type"
+		},
+		{
+			"id": "p7-c1-row-schema-pattern",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"pattern": "^a"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties.item.pattern"
+		},
+		{
+			"id": "p7-c1-row-schema-ref",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false,
+							"$defs": {}
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.$defs"
+		},
+		{
+			"id": "p7-c1-row-schema-open",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": true
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.additionalProperties"
+		},
+		{
+			"id": "p7-c1-row-schema-too-many",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"p0": {
+									"type": "string"
+								},
+								"p1": {
+									"type": "string"
+								},
+								"p2": {
+									"type": "string"
+								},
+								"p3": {
+									"type": "string"
+								},
+								"p4": {
+									"type": "string"
+								},
+								"p5": {
+									"type": "string"
+								},
+								"p6": {
+									"type": "string"
+								},
+								"p7": {
+									"type": "string"
+								},
+								"p8": {
+									"type": "string"
+								},
+								"p9": {
+									"type": "string"
+								},
+								"p10": {
+									"type": "string"
+								},
+								"p11": {
+									"type": "string"
+								},
+								"p12": {
+									"type": "string"
+								},
+								"p13": {
+									"type": "string"
+								},
+								"p14": {
+									"type": "string"
+								},
+								"p15": {
+									"type": "string"
+								},
+								"p16": {
+									"type": "string"
+								},
+								"p17": {
+									"type": "string"
+								},
+								"p18": {
+									"type": "string"
+								},
+								"p19": {
+									"type": "string"
+								},
+								"p20": {
+									"type": "string"
+								},
+								"p21": {
+									"type": "string"
+								},
+								"p22": {
+									"type": "string"
+								},
+								"p23": {
+									"type": "string"
+								},
+								"p24": {
+									"type": "string"
+								},
+								"p25": {
+									"type": "string"
+								},
+								"p26": {
+									"type": "string"
+								},
+								"p27": {
+									"type": "string"
+								},
+								"p28": {
+									"type": "string"
+								},
+								"p29": {
+									"type": "string"
+								},
+								"p30": {
+									"type": "string"
+								},
+								"p31": {
+									"type": "string"
+								},
+								"p32": {
+									"type": "string"
+								}
+							},
+							"required": [],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties"
+		},
+		{
+			"id": "p7-c1-row-schema-name",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"an item": {
+									"type": "string"
+								}
+							},
+							"required": [],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties[\"an item\"]"
+		},
+		{
+			"id": "p7-c1-row-schema-enum-value",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"aisle": {
+									"type": "string",
+									"enum": ["fresh produce"]
+								}
+							},
+							"required": [],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties.aisle.enum"
+		},
+		{
+			"id": "p7-c1-row-schema-enum-type",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"qty": {
+									"type": "integer",
+									"enum": [1.5]
+								}
+							},
+							"required": [],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties.qty.enum"
+		},
+		{
+			"id": "p7-c1-row-schema-max-length",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"maxLength": 4097
+								}
+							},
+							"required": [],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.properties.item.maxLength"
+		},
+		{
+			"id": "p7-c1-row-schema-required-unknown",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "table"
+						},
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["nothing"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.documents[0].row_schema.required"
+		},
+		{
+			"id": "p7-c1-kit-scope-levels",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						},
+						"scope_levels": ["project"]
+					}
+				],
+				"/app/scope_levels": ["workspace"]
+			},
+			"accepted": false,
+			"code": "DOCUMENT_SCOPE_INVALID",
+			"key": "ui.documents[0].scope_levels"
+		},
+		{
+			"id": "p7-c1-kit-type-id",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "other-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "DOCUMENT_TYPE_ID_INVALID",
+			"key": "ui.documents[0].id"
+		},
+		{
+			"id": "p7-c1-kit-under-version-four",
+			"base": "native",
+			"set": {
+				"/manifest_version": 4,
+				"/ui/documents": [
+					{
+						"id": "hello-list",
+						"title": "Shopping list",
+						"editor": {
+							"kit": "text"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_SURFACE_UNAVAILABLE",
+			"key": "ui.documents[0].editor.kit",
+			"suggestion": "Set manifest_version = 5."
+		},
+		{
+			"id": "p7-c1-row-schema-under-version-four",
+			"base": "native",
+			"set": {
+				"/manifest_version": 4,
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"icon": "system/document",
+						"content_schema": {
+							"type": "object"
+						},
+						"content_version": 1,
+						"editor": {
+							"element": "hello-editor"
+						},
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [
+							{
+								"id": "blank",
+								"title": "Blank",
+								"content": {}
+							}
+						],
+						"instance_commands": [],
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_SURFACE_UNAVAILABLE",
+			"key": "ui.documents[0].row_schema",
+			"suggestion": "Set manifest_version = 5."
+		},
+		{
+			"id": "p7-c1-native-type-row-schema",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"icon": "system/document",
+						"content_schema": {
+							"type": "object"
+						},
+						"content_version": 1,
+						"editor": {
+							"element": "hello-editor"
+						},
+						"binding": {
+							"model": "command",
+							"selection": "none",
+							"locator": "none",
+							"conflict": "last-writer-wins"
+						},
+						"templates": [
+							{
+								"id": "blank",
+								"title": "Blank",
+								"content": {}
+							}
+						],
+						"instance_commands": [],
+						"row_schema": {
+							"type": "object",
+							"properties": {
+								"item": {
+									"type": "string",
+									"title": "Item",
+									"maxLength": 200
+								},
+								"qty": {
+									"type": "integer",
+									"minimum": 0,
+									"maximum": 999
+								},
+								"aisle": {
+									"type": "string",
+									"enum": ["produce", "dairy"]
+								},
+								"done": {
+									"type": "boolean"
+								}
+							},
+							"required": ["item"],
+							"additionalProperties": false
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_KEY_REFUSED",
+			"key": "ui.documents[0].row_schema"
+		},
+		{
+			"id": "p7-c1-native-type-keeps-required",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/documents": [
+					{
+						"id": "hello",
+						"title": "Greeting",
+						"editor": {
+							"element": "hello-editor"
+						}
+					}
+				]
+			},
+			"accepted": false,
+			"code": "MANIFEST_DOCUMENT_BINDING",
+			"key": "ui.documents[0].binding",
+			"alsoKeys": [
+				"ui.documents[0].content_schema",
+				"ui.documents[0].content_version",
+				"ui.documents[0].icon",
+				"ui.documents[0].instance_commands",
+				"ui.documents[0].templates"
+			]
+		},
+		{
+			"id": "p7-c1-automations-accepted",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					],
+					"actions": ["hello-greet"]
+				}
+			},
+			"accepted": true
+		},
+		{
+			"id": "p7-c1-automations-view",
+			"base": "view",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					]
+				}
+			},
+			"accepted": true
+		},
+		{
+			"id": "p7-c1-automations-under-version-four",
+			"base": "native",
+			"set": {
+				"/manifest_version": 4,
+				"/ui/automations": {
+					"actions": ["hello-greet"]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_SURFACE_UNAVAILABLE",
+			"key": "ui.automations",
+			"suggestion": "Set manifest_version = 5."
+		},
+		{
+			"id": "p7-c1-automations-event-pattern",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "Greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.automations.triggers[0].event"
+		},
+		{
+			"id": "p7-c1-automations-event-repeated",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_DUPLICATE",
+			"key": "ui.automations.triggers[1].event"
+		},
+		{
+			"id": "p7-c1-automations-too-many-triggers",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "e0",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e1",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e2",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e3",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e4",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e5",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e6",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e7",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e8",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e9",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e10",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e11",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e12",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e13",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e14",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e15",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						},
+						{
+							"event": "e16",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_INVALID",
+			"key": "ui.automations.triggers"
+		},
+		{
+			"id": "p7-c1-automations-schema-nested",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"who": {
+										"type": "object"
+									}
+								},
+								"additionalProperties": false
+							}
+						}
+					]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_KIT_SCHEMA_REFUSED",
+			"key": "ui.automations.triggers[0].schema.properties.who.type"
+		},
+		{
+			"id": "p7-c1-automations-unknown-key",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "greeted",
+							"title": "Someone was greeted",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					],
+					"schedules": []
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_UNKNOWN_KEY",
+			"key": "ui.automations.schedules"
+		},
+		{
+			"id": "p7-c1-automations-action-unknown",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"actions": ["hello-wave"]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_COMMAND_UNKNOWN",
+			"key": "ui.automations.actions[0]"
+		},
+		{
+			"id": "p7-c1-automations-action-destructive",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"actions": ["hello-forget"]
+				},
+				"/commands/2/destructive": true
+			},
+			"accepted": false,
+			"code": "MANIFEST_KEY_REFUSED",
+			"key": "ui.automations.actions[0]"
+		},
+		{
+			"id": "p7-c1-automations-action-not-agent",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"actions": ["hello-greet"]
+				},
+				"/commands/0/expose": {
+					"agent": false
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_KEY_REFUSED",
+			"key": "ui.automations.actions[0]"
+		},
+		{
+			"id": "p7-c1-automations-action-hidden-from-model",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"actions": ["hello-greet"]
+				},
+				"/commands/0/tool_meta": {
+					"ui": { "visibility": ["app"] }
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_KEY_REFUSED",
+			"key": "ui.automations.actions[0]"
+		},
+		{
+			"id": "p7-c1-automations-title-control",
+			"base": "native",
+			"set": {
+				"/manifest_version": 5,
+				"/ui/automations": {
+					"triggers": [
+						{
+							"event": "greeted",
+							"title": "Greeted\u0007",
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": {
+										"type": "string"
+									}
+								},
+								"required": ["name"],
+								"additionalProperties": false
+							}
+						}
+					]
+				}
+			},
+			"accepted": false,
+			"code": "MANIFEST_TEXT_INVALID",
+			"key": "ui.automations.triggers[0].title"
 		}
 	]
 }

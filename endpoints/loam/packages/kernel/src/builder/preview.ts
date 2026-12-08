@@ -13,6 +13,7 @@ import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { LoamClientV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
+import { refusedAppEvents } from '../apps/app-event-port.js';
 import { takeCall } from '../apps/call-rate.js';
 import { defineAppCommand } from '../apps/definitions.js';
 import { baseRecord } from '../apps/entry.js';
@@ -66,6 +67,7 @@ export const PREVIEW_GRANT_REFUSED: ReadonlySet<string> = new Set([
 	'project-list',
 	'project-get',
 	'event-list',
+	'event-ack',
 	'setting-set',
 	'setting-reset',
 ]);
@@ -359,6 +361,12 @@ export function createPreviewRuntime(host: PreviewHost) {
 			handlerName: names.short,
 			ownName: names.own,
 			workspaceOnly: true,
+			// A draft publishes nothing to the person's stream (D214, 13.2), whatever its grants.
+			events: refusedAppEvents(
+				'APP_PREVIEW_GRANT_REFUSED',
+				'A preview cannot publish an event: a draft never reads or writes your events',
+				'Publish the draft to yourself with app-publish to run it on your data'
+			),
 			storeFor: (context) =>
 				createArtifactStore({
 					adapter: host.store,

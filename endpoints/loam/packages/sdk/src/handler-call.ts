@@ -133,3 +133,41 @@ export function storeFor(peer: RpcPeer, callId: string): AppStoreV1 {
 		},
 	};
 }
+
+/**
+ * The shell's own refusal of a request a handler made, which a handler that throws it answers: an `RpcFailure` with a
+ * string code (the store's `QUOTA_EXCEEDED`), or the error `publishFor` rejected with, which keeps it as its `cause`.
+ */
+export function shellRefusalOf(cause: unknown): RpcFailure | undefined {
+	const failed = cause instanceof RpcFailure ? cause : (cause as { cause?: unknown } | null)?.cause;
+	return failed instanceof RpcFailure &&
+		typeof (failed.data as { code?: unknown })?.code === 'string'
+		? failed
+		: undefined;
+}
+
+/**
+ * `ctx.events.publish` over a handler call's own port (phase 7 specification, 13.2; D230): a `dev.loam/event` request
+ * bound to the call in flight, beside `dev.loam/store`. Answers `{ id }`; a refusal rejects with an error that carries
+ * its `code` and `suggestion`, as `eventsOver`'s do.
+ */
+export function publishFor(
+	peer: RpcPeer
+): (event: string, payload?: Record<string, unknown>) => Promise<{ id: string }> {
+	return async (event, payload) => {
+		try {
+			return (await peer.request('dev.loam/event', { event, payload: payload ?? {} })) as {
+				id: string;
+			};
+		} catch (cause) {
+			if (!(cause instanceof RpcFailure)) throw cause;
+			const refused = refusal(cause);
+			// The shell's refusal stays its `cause`, so a handler that lets it go answers that refusal (`shellRefusalOf`).
+			throw Object.assign(new Error(refused.message, { cause }), {
+				code: refused.code,
+				suggestion: refused.suggestion,
+				...(refused.details !== undefined ? { details: refused.details } : {}),
+			});
+		}
+	};
+}

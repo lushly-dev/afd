@@ -976,7 +976,10 @@ export async function createKernelParts(
 			}
 		}
 	};
-	const traceBase = `loam-${Math.floor(options.clock?.() ?? Date.now()).toString(36)}`;
+	// Random per boot, so two kernels on one store (two tabs) never share a trace ID, though they boot in the same
+	// millisecond: `app-event-append` keys a call's events by it (phase 7's 13.2). A host that gives its own clock, a
+	// test's, keeps the boot's time, so its runs repeat; a replay keeps each entry's recorded ID.
+	const traceBase = `loam-${Math.floor(options.clock?.() ?? Math.random() * 2 ** 52).toString(36)}`;
 	let calls = 0;
 	let disposed = false;
 

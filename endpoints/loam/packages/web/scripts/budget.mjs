@@ -57,7 +57,7 @@ export const CEILINGS = Object.freeze({
 	accountMenuMinified: 6_000,
 	accountMinified: 54_590, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 53,600 → 54,590, measured 53,510. After D115 (D161): phase 7 step 6's review fixes, 53,500 → 53,600, measured 53,510; D115: phase 5 step 10's 9.2 (the SDK's events): 40,241 to 40,951; #2784 (the agents tab's access dialog, against `main` at `2462564f`), 40,951 to 44,407; 44,467 with `main` at `f166dd38f` merged; 44,621 with the refused-save focus fix; #2781's Withdraw on the sponsor's row, 45,105 merged with acd726d0c; #2783's personas tab, 48,867 merged with 11ef07b83; #3017's avatar, defaults and emphasis fields, 48,867 to 51,825 against `main` at `9681fcce`; #3017's look (the personas form's columns, main's landing hidden under the section), 51,825 to 53,068 against `main` at `d88bd5e2`.
 	urlMinified: 7_010, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 6,900 → 7,010, measured 6,864.
-	appsMinified: 523_000, // D115: phase 5 step 10's 9.1–9.3, #2846 to 481,004; phase 5 step 11a manifest v4 `agents[]` validator, `agentRules`, and `app-get` `specialists` (measured 496,855); phase 5 step 11b pre-compiled specialist `input_schema` validators (measured 498,361); phase 5 step 13a plain-MCP `tools/list` fallback, `MOUNT_PLAIN_MCP_WHOLE_ONLY`, and `ui://` view discovery; phase 5 step 12 `projection.v5.json` validator (`manifestSha256` + reserved `packs`), `readPackManifest` (visited-set `$ref` + reserved `mountedInstance`), and lazy stage-B raw-byte `loadPackManifests`.
+	appsMinified: 528_570, // After D115 (D161): phase 7 step 14's manifest validator for kit document types and `ui.automations`, and the app event port, 523,000 → 528,570, measured 528,473 (spec 14.13). D115: phase 5 step 10's 9.1–9.3, #2846 to 481,004; phase 5 step 11a manifest v4 `agents[]` validator, `agentRules`, and `app-get` `specialists` (measured 496,855); phase 5 step 11b pre-compiled specialist `input_schema` validators (measured 498,361); phase 5 step 13a plain-MCP `tools/list` fallback, `MOUNT_PLAIN_MCP_WHOLE_ONLY`, and `ui://` view discovery; phase 5 step 12 `projection.v5.json` validator (`manifestSha256` + reserved `packs`), `readPackManifest` (visited-set `$ref` + reserved `mountedInstance`), and lazy stage-B raw-byte `loadPackManifests`.
 	refusalsMinified: 21_400, // #3143: the manifest's and projection's refusal mapping, loaded only on a refusal (measured 19,489).
 	surfacesMinified: 107_510, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 105,400 → 107,510, measured 105,398. After D115 (D161): phase 7 step 6's review fixes, 105,300 → 105,400, measured 105,311; #2755 (D174's floor): 103,036 at `7d0135d8`; phase 5 step 10's 9.2 to 103,680, raised; D115: its mounted-ui slot (#2719), 104,121 to 104,299; #2104's unified toast-region hover/focus timer hold and inbox re-read, 104,479 to 105,026.
 	viewMinified: 31_620, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 31,050 → 31,620, measured 30,991. After D115 (D161): phase 7 step 6's review fixes, 30,900 → 31,050, measured 30,991; After D115 (D161): phase 7 step 6's worker view and handler-worker seams, 30,100 → 30,900, measured 30,797.
@@ -83,6 +83,7 @@ export const CEILINGS = Object.freeze({
 	copilotBuilderMinified: 21_020, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 20,810 → 21,020, measured 20,607. After D115 (D161): phase 7 step 9's `builder` profile and its preamble, new, measured 20,450 (spec 14.9).
 	builderStageMinified: 8_135, // After D115 (D161): phase 7 step 11's Offer to the team, 7,780 → 8,135, measured 8,035 (spec 14.11); #4592's Export tab and the preview's console and view, chunks the stage loads, new, measured 7,622 (spec 14.10).
 	builderTeamMinified: 7_860, // After D115 (D161): phase 7 step 11's Team view and approval view (10.5), new, approved at 7,760, measured 7,780 after its review's fixes (spec 14.11).
+	appEventsMinified: 5_090, // After D115 (D161): phase 7 step 14's publish checks and `app-event-append`, new, measured 5,078 (spec 14.13).
 });
 
 /** Group a module id by the package it belongs to. */
@@ -282,6 +283,11 @@ async function measurePage() {
 	const afterApps = new Set([...afterLate, ...apps]);
 	// The refusal mapping (#3143): imported by `apps` or `deployment` only when a manifest or projection is refused,
 	// so a healthy deployment never loads it. Charged after `apps`, which is loaded by then, and left out of `afterApps`.
+	// Phase 7's app events (its 13.2 and 14.13): the publish checks and `app-event-append`, which `apps` loads on an
+	// instance's first publish. Charged after `apps`, and left out of `afterApps`.
+	const appEvents = closure(/^assets\/app-events-/, afterApps);
+	if (appEvents.size === 0)
+		throw new Error('budget: the build has no `app-events` chunk to measure');
 	const refusals = closure(/^assets\/refusals-/, afterApps);
 	if (refusals.size === 0) throw new Error('budget: the build has no `refusals` chunk to measure');
 	// The URL's chunk loads when stage B ends, after `apps` and before the surfaces start (6.3).
@@ -468,6 +474,7 @@ async function measurePage() {
 		builderMinified: sizeOf(builderChunk),
 		builderStageMinified: sizeOf(builderStage),
 		builderTeamMinified: sizeOf(builderTeam),
+		appEventsMinified: sizeOf(appEvents),
 		copilotBuilderMinified: sizeOf(copilotBuilder),
 		jsMinified: js.reduce((sum, code) => sum + code.length, 0),
 		jsGzip: js.reduce((sum, code) => sum + gzipOf(code), 0),
@@ -592,6 +599,10 @@ const ROWS = [
 		"The builder stage's `stage-export` and `preview-surface` chunks, minified",
 	],
 	['builderTeamMinified', "The builder's `stage-team` chunk, the Team view, minified"],
+	[
+		'appEventsMinified',
+		"The kernel's `app-events` chunk, an app's publish checks and `app-event-append`, minified",
+	],
 	[
 		'copilotBuilderMinified',
 		"The kernel's `copilot-builder` chunks, the copilot's `builder` profile and its preamble, minified",

@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/loam/schemas/app-manifest.v5.json",
 	"title": "Loam app manifest, version 5 (conforms to plugin manifest core version 2)",
-	"description": "Loam's closed profile of the plugin manifest core (spec/plugin-manifest.md, P1 to P6), version 5: version 4 on core version 2, adding `view.runtime` (`frame`, the default, or `worker`; phase 7 specification, 5.3, D194). With `runtime = \"worker\"`, `view.handlers` and each `ui.resources[].path` name built `.js` bundles; with `frame`, or no runtime, `.html` pages as before. One validator reads versions 1 to 5: the rule `manifest-version-keys` refuses a version 2 key under `manifest_version = 1`, a version 3 key (`commands[].expose.apps`) under `manifest_version` 1 or 2, a version 4 key (`agents`, `ui.route_reader`, `calls[].documents`, `ui.documents[].expose`) under `manifest_version` 1, 2 or 3, and a version 5 key (`view.runtime`) under `manifest_version` 1 to 4. Every object it admits is closed at its depth, conditionals sit in allOf, and a key it refuses is false. readManifest applies the rules beyond the schema.",
+	"description": "Loam's closed profile of the plugin manifest core (spec/plugin-manifest.md, P1 to P6), version 5: version 4 on core version 2, adding `view.runtime` (`frame`, the default, or `worker`; phase 7 specification, 5.3, D194), a kit document type (`ui.documents[].editor = { kit }` with `row_schema`; 13.1, D229) and `ui.automations` (13.2, D230). With `runtime = \"worker\"`, `view.handlers` and each `ui.resources[].path` name built `.js` bundles; with `frame`, or no runtime, `.html` pages as before. One validator reads versions 1 to 5: the rule `manifest-version-keys` refuses a version 2 key under `manifest_version = 1`, a version 3 key (`commands[].expose.apps`) under `manifest_version` 1 or 2, a version 4 key (`agents`, `ui.route_reader`, `calls[].documents`, `ui.documents[].expose`) under `manifest_version` 1, 2 or 3, and a version 5 key (`view.runtime`, `ui.automations`, `ui.documents[].editor.kit`, `ui.documents[].row_schema`) under `manifest_version` 1 to 4. Every object it admits is closed at its depth, conditionals sit in allOf, and a key it refuses is false. readManifest applies the rules beyond the schema.",
 	"type": "object",
 	"$ref": "https://afd.dev/spec/plugin-manifest.core.v2.json#/$defs/manifest",
 	"properties": {
@@ -485,6 +485,9 @@
 					"items": {
 						"$ref": "#/$defs/experiment"
 					}
+				},
+				"automations": {
+					"$ref": "#/$defs/automations"
 				}
 			},
 			"unevaluatedProperties": false
@@ -773,7 +776,7 @@
 					"$ref": "#/$defs/scopeLevels"
 				},
 				"editor": {
-					"$ref": "#/$defs/documentSurface"
+					"$ref": "#/$defs/documentEditor"
 				},
 				"embed": {
 					"$ref": "#/$defs/documentSurface"
@@ -793,19 +796,69 @@
 				},
 				"expose": {
 					"$ref": "#/$defs/documentExpose"
+				},
+				"row_schema": {
+					"description": "A kit table's row (phase 7 specification, 13.1, D229): a flat object of typed properties, whose rules are document-rules.ts's.",
+					"type": "object"
 				}
 			},
-			"required": [
-				"id",
-				"title",
-				"icon",
-				"content_schema",
-				"content_version",
-				"instance_commands",
-				"editor",
-				"binding",
-				"templates"
+			"required": ["id", "title", "editor"],
+			"allOf": [
+				{
+					"if": {
+						"type": "object",
+						"properties": {
+							"editor": {
+								"type": "object",
+								"properties": {
+									"kit": true
+								},
+								"required": ["kit"]
+							}
+						},
+						"required": ["editor"]
+					},
+					"else": {
+						"type": "object",
+						"properties": {
+							"icon": true,
+							"content_schema": true,
+							"content_version": true,
+							"instance_commands": true,
+							"binding": true,
+							"templates": true
+						},
+						"required": [
+							"icon",
+							"content_schema",
+							"content_version",
+							"instance_commands",
+							"binding",
+							"templates"
+						]
+					}
+				}
 			],
+			"unevaluatedProperties": false
+		},
+		"documentEditor": {
+			"description": "A document type's editor (phase 7 specification, 13.1, D229): exactly one of an element (native), a resource (view) or one of the shell's kit editors, so one key of the three. `embed` keeps `documentSurface`, which has no `kit`.",
+			"type": "object",
+			"properties": {
+				"element": {
+					"type": "string",
+					"minLength": 1
+				},
+				"resource": {
+					"type": "string",
+					"minLength": 1
+				},
+				"kit": {
+					"enum": ["text", "table"]
+				}
+			},
+			"minProperties": 1,
+			"maxProperties": 1,
 			"unevaluatedProperties": false
 		},
 		"documentSurface": {
@@ -867,6 +920,54 @@
 				"content": {}
 			},
 			"required": ["id", "title", "content"],
+			"unevaluatedProperties": false
+		},
+		"automations": {
+			"description": "An app's triggers and actions for the shell's automations (phase 7 specification, 13.2, D230): served from manifest version 5.",
+			"type": "object",
+			"properties": {
+				"triggers": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 16,
+					"items": {
+						"$ref": "#/$defs/automationTrigger"
+					}
+				},
+				"actions": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 32,
+					"uniqueItems": true,
+					"items": {
+						"$ref": "https://afd.dev/spec/plugin-manifest.core.v2.json#/$defs/commandName"
+					}
+				}
+			},
+			"unevaluatedProperties": false
+		},
+		"automationTrigger": {
+			"description": "An event the app publishes with `ctx.events.publish(event, payload)`: its name within the app, whose full name is `<plugin id>.<event>`, and its payload's flat schema (13.2).",
+			"type": "object",
+			"properties": {
+				"event": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,47}$"
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				},
+				"description": {
+					"type": "string",
+					"maxLength": 500
+				},
+				"schema": {
+					"type": "object"
+				}
+			},
+			"required": ["event", "title", "schema"],
 			"unevaluatedProperties": false
 		},
 		"surfaces": {

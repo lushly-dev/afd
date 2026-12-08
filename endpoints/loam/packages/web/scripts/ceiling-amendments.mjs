@@ -885,4 +885,28 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approvedOn: '2026-12-08',
 		headroom: true,
 	},
+	{
+		row: 'appsMinified',
+		from: 523_000,
+		to: 528_570,
+		measured: 528_473,
+		reason:
+			"Phase 7 step 14's manifest version 5 validator for kit document types and `ui.automations`, their rules in `document-rules.ts` and `automation-rules.ts`, and the app event port that loads the `app-events` chunk on a first publish",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1413-amended-2026-12-08-step-14',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7515786700',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'appEventsMinified',
+		from: null,
+		to: 5_090,
+		measured: 5_078,
+		reason:
+			"Phase 7 step 14's app events, lazily loaded on an instance's first publish: the publish checks, the rates and `app-event-append`",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1413-amended-2026-12-08-step-14',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7515786700',
+		approvedOn: '2026-12-08',
+	},
 ]);
