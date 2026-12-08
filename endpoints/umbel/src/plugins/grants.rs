@@ -1072,6 +1072,15 @@ impl RecordWriteServices for CallServices {
     }
 
     #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+    fn record_put_many(
+        &self,
+        space: &str,
+        puts: Vec<umbel_sdk::RecordPut>,
+    ) -> Result<Vec<Result<RecordMeta, ServiceError>>, ServiceError> {
+        self.svc_record_put_many(space, puts)
+    }
+
+    #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
     fn record_decide(
         &self,
         space: &str,

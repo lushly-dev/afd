@@ -19,6 +19,7 @@ mod import_memory_confirmation;
 mod import_rollback;
 mod index;
 mod index_suite_detects;
+mod lane_batch;
 mod lane_conformance;
 mod lane_delete_bytes;
 mod lane_query_direction;

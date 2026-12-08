@@ -535,6 +535,15 @@ impl DocumentStore for SqliteStore {
         self.lane_put(ns, decl, id, body, envelope, expect, lane, writer)
     }
 
+    fn put_declared_records(
+        &self,
+        ns: &str,
+        items: Vec<umbel_store::lane::DeclaredPutItem>,
+        writer: &ReaderFilter,
+    ) -> Result<Vec<Result<DeclaredPut, StoreError>>, StoreError> {
+        self.lane_put_many(ns, items, writer)
+    }
+
     fn put_record_vector(
         &self,
         ns: &str,

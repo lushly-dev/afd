@@ -1,10 +1,13 @@
 //! `put_declared_record`: a declared record and its lane rows in one transaction (records host
 //! specification, section 4.2, step 7).
 
+use std::borrow::Cow;
+
 use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use serde_json::Value as Json;
 use umbel_store::lane::{
-    DeclaredPut, Extracted, LaneWrite, RecordDecl, RecordRef, check_access_refs, extract,
+    DeclaredPut, DeclaredPutItem, Extracted, LaneWrite, RecordDecl, RecordRef, check_access_refs,
+    extract, refuses_one_put,
 };
 use umbel_store::{
     AccessSet, ContentHash, Envelope, Expect, ReaderFilter, RecordMeta, Rev, StoreError,
@@ -319,6 +322,294 @@ fn resolve_inherited_access(
     .into())
 }
 
+/// One declared put, checked as far as it can be before its transaction (steps 6 and 7's
+/// shape checks).
+struct Prepared<'a> {
+    ns: &'a str,
+    decl: Cow<'a, RecordDecl>,
+    id: Cow<'a, str>,
+    body: Json,
+    envelope: Envelope,
+    expect: Expect,
+    lane: LaneWrite,
+    hash: ContentHash,
+    access: AccessSet,
+    found: Extracted,
+    body_text: String,
+    flags: String,
+    target: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare<'a>(
+    space: &str,
+    ns: &'a str,
+    decl: Cow<'a, RecordDecl>,
+    id: Cow<'a, str>,
+    body: Json,
+    envelope: Envelope,
+    expect: Expect,
+    lane: LaneWrite,
+    writer: &ReaderFilter,
+) -> Result<Prepared<'a>, StoreError> {
+    refuse_derivation(writer)?;
+    check_access_refs(&lane.inherit_access_from)?;
+    if let Some(evidence) = &lane.evidence {
+        // Step 6: evidence is for a standing kind, and its shape is checked before anything
+        // is read.
+        if !decl.standing {
+            return Err(StoreError::invalid(
+                "evidence is for a record of a standing kind",
+            ));
+        }
+        evidence.check()?;
+    }
+    let kind = decl.kind.as_str();
+    let (hash, access) = check_record(ns, kind, &id, &body, &envelope, space)?;
+    let found = extract(&decl, &body)?;
+    let body_text = canonical_json(&body);
+    let flags = flags_text(&lane.flags);
+    let target = record_target(ns, kind, &id);
+    Ok(Prepared {
+        ns,
+        decl,
+        id,
+        body,
+        envelope,
+        expect,
+        lane,
+        hash,
+        access,
+        found,
+        body_text,
+        flags,
+        target,
+    })
+}
+
+/// What a put's checks inside its transaction found, before it writes anything.
+struct Checked {
+    stored: Option<(String, Rev, bool)>,
+    row: Option<LaneRow>,
+    wording_changed: bool,
+    inherited: Option<Vec<String>>,
+    match_changed: bool,
+}
+
+/// Step 7 inside `tx`. A refusal of this put ([`refuses_one_put`], met in the checks) is the
+/// inner `Err`; a failure of the store, or any failure once the put has begun to write, is the
+/// outer one. A refusal can follow the kind's declaration row (step 7.1), so a caller that goes
+/// on after one rolls the put back first: `lane_put` drops its transaction, and
+/// `lane_put_many` rolls back to the put's savepoint.
+fn put_in(
+    tx: &Transaction<'_>,
+    p: Prepared<'_>,
+    writer: &ReaderFilter,
+) -> Result<Result<DeclaredPut, StoreError>, Fail> {
+    let Prepared {
+        ns,
+        decl,
+        id,
+        body,
+        mut envelope,
+        expect,
+        lane,
+        hash,
+        access,
+        found,
+        body_text,
+        flags,
+        target,
+    } = p;
+    let decl = decl.as_ref();
+    let id = id.as_ref();
+    let kind = decl.kind.as_str();
+    let values = LaneValues::of(&found);
+    let checked = (|| -> Result<Checked, Fail> {
+        claim_kind(tx, ns, decl)?;
+        let stored = stored_record(tx, ns, kind, id, writer)?;
+        if matches!(stored, Some((_, _, false))) {
+            // To this writer the id is taken, and nothing more is said.
+            return Err(StoreError::Conflict { current: None }.into());
+        }
+        let (current_hash, current_rev) = match &stored {
+            Some((hash, rev, _)) => (Some(hash.as_str()), Some(*rev)),
+            None => (None, None),
+        };
+        check_expect(&expect, current_hash, current_rev)?;
+        let row = lane_row(tx, ns, kind, id)?;
+        let wording_changed = row
+            .as_ref()
+            .is_some_and(|row| row.wording_hash.as_deref() != values.wording);
+        if decl.standing && wording_changed {
+            return Err(StoreError::WordingFixed.into());
+        }
+        // Step 7.5: the cited document, as the writer may read it, in this transaction.
+        if let Some(evidence) = &lane.evidence {
+            check_evidence(tx, evidence, writer)?;
+        }
+        // Step 7.5b (D169, #3417): access inheritance targets, checked inside this transaction
+        // so existence and readability cannot race the write.
+        let inherited = if lane.inherit_access_from.is_empty() {
+            None
+        } else {
+            Some(resolve_inherited_access(
+                tx,
+                ns,
+                &lane.inherit_access_from,
+                writer,
+                envelope.principal.as_deref(),
+            )?)
+        };
+        // Step 7.5a (D212): the writer's records quota, before anything is written. The
+        // record is charged to the principal the host sealed into its envelope, with one
+        // posting a term of each text field, which is what `extract` found.
+        if let (Some(quota), Some(principal)) = (&lane.quota, envelope.principal.as_deref()) {
+            let postings = u64::try_from(found.terms.len()).unwrap_or(u64::MAX);
+            check_quota(
+                tx,
+                quota,
+                ns,
+                kind,
+                row.as_ref().map(|row| row.lane),
+                principal,
+                postings,
+            )?;
+        }
+        // The match value is one of the text values, so it moved only if the wording did.
+        let match_changed = match (&row, decl.match_pointer()) {
+            (Some(_), Some(pointer)) if wording_changed => {
+                let old: String = tx.query_row(
+                    "SELECT body FROM records WHERE ns = ?1 AND kind = ?2 AND id = ?3",
+                    params![ns, kind, id],
+                    |r| r.get(0),
+                )?;
+                let old: Json = parse_json(&old)?;
+                pointer.get(&old).and_then(Json::as_str)
+                    != pointer.get(&body).and_then(Json::as_str)
+            }
+            _ => false,
+        };
+        Ok(Checked {
+            stored,
+            row,
+            wording_changed,
+            inherited,
+            match_changed,
+        })
+    })();
+    let Checked {
+        stored,
+        row,
+        wording_changed,
+        inherited,
+        match_changed,
+    } = match checked {
+        Ok(checked) => checked,
+        Err(Fail::Store(error)) if refuses_one_put(&error) => return Ok(Err(error)),
+        Err(fail) => return Err(fail),
+    };
+    let rev = next_rev(tx)?;
+    // A record that exists keeps its access set, which its stored envelope then carries.
+    // A new record inherits the meet of its `inherit_access_from` targets' access sets
+    // when any were named (D169, #3417), else takes the host's default access set.
+    let tokens: Vec<String> = if stored.is_some() {
+        let mut select = tx.prepare_cached(
+            "SELECT token FROM record_access WHERE ns = ?1 AND kind = ?2 AND id = ?3 ORDER BY token",
+        )?;
+        let tokens = select
+            .query_map(params![ns, kind, id], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        envelope.access.clone_from(&tokens);
+        tokens
+    } else if let Some(inherited) = inherited {
+        envelope.access.clone_from(&inherited);
+        inherited
+    } else {
+        access.tokens().to_vec()
+    };
+    let envelope_text = serde_json::to_string(&envelope)
+        .map_err(|e| StoreError::Corrupt(format!("an envelope would not serialise: {e}")))?;
+    tx.execute(
+        "INSERT INTO records (ns, kind, id, rev, content_hash, body, envelope) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (ns, kind, id) DO UPDATE SET rev = excluded.rev,
+           content_hash = excluded.content_hash, body = excluded.body, envelope = excluded.envelope",
+        params![ns, kind, id, to_i64(rev)?, hash.as_str(), body_text, envelope_text],
+    )?;
+    if stored.is_none() {
+        for token in &tokens {
+            tx.execute(
+                "INSERT INTO record_access (ns, kind, id, token) VALUES (?1, ?2, ?3, ?4)",
+                params![ns, kind, id, token],
+            )?;
+        }
+    }
+    let lane_id = match &row {
+        Some(row) => {
+            update_lane(tx, row.lane, &values, &flags)?;
+            if wording_changed {
+                write_terms(tx, ns, kind, row.lane, &found)?;
+                // Only a kind without standing reaches here: what stood on the old
+                // wording, from a time when the kind had standing, goes (section 4.3).
+                clear_standing(tx, row.lane)?;
+            }
+            write_keys(tx, ns, kind, row.lane, &found)?;
+            if match_changed {
+                tx.execute("DELETE FROM record_vectors WHERE lane = ?1", [row.lane])?;
+            }
+            row.lane
+        }
+        None => {
+            // A record stored without a lane row is one a rebuild could not index: its
+            // first put is in the change log.
+            let (created_rev, created_at) = match stored {
+                Some(_) => first_put(tx, &target)?,
+                None => None,
+            }
+            .unwrap_or_else(|| (rev, envelope.observed_at.clone()));
+            let lane_id = insert_lane(tx, ns, kind, id, created_rev, &created_at, &values, &flags)?;
+            write_terms(tx, ns, kind, lane_id, &found)?;
+            write_keys(tx, ns, kind, lane_id, &found)?;
+            lane_id
+        }
+    };
+    set_charge(tx, lane_id, ns, kind, envelope.principal.as_deref())?;
+    if let Some(evidence) = &lane.evidence {
+        write_evidence(tx, lane_id, evidence)?;
+    }
+    insert_change(
+        tx,
+        rev,
+        "record",
+        &target,
+        hash.as_str(),
+        &envelope,
+        &tokens,
+    )?;
+    let embed = match (&lane.model, found.match_digest) {
+        (Some(model), Some(digest)) => {
+            let held: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM record_vectors WHERE lane = ?1 AND model = ?2)",
+                params![lane_id, model.as_str()],
+                |r| r.get(0),
+            )?;
+            (!held).then_some(digest)
+        }
+        _ => None,
+    };
+    Ok(Ok(DeclaredPut {
+        meta: RecordMeta {
+            ns: ns.to_owned(),
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            rev,
+            content_hash: hash,
+        },
+        embed,
+        access: tokens,
+    }))
+}
+
 impl SqliteStore {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lane_put(
@@ -327,190 +618,81 @@ impl SqliteStore {
         decl: &RecordDecl,
         id: &str,
         body: Json,
-        mut envelope: Envelope,
+        envelope: Envelope,
         expect: Expect,
         lane: LaneWrite,
         writer: &ReaderFilter,
     ) -> Result<DeclaredPut, StoreError> {
-        refuse_derivation(writer)?;
-        check_access_refs(&lane.inherit_access_from)?;
-        if let Some(evidence) = &lane.evidence {
-            // Step 6: evidence is for a standing kind, and its shape is checked before anything
-            // is read.
-            if !decl.standing {
-                return Err(StoreError::invalid(
-                    "evidence is for a record of a standing kind",
-                ));
-            }
-            evidence.check()?;
-        }
-        let kind = decl.kind.as_str();
-        let (hash, access) = check_record(ns, kind, id, &body, &envelope, self.space())?;
-        let found = extract(decl, &body)?;
-        let body_text = canonical_json(&body);
-        let flags = flags_text(&lane.flags);
-        let target = record_target(ns, kind, id);
+        let prepared = prepare(
+            self.space(),
+            ns,
+            Cow::Borrowed(decl),
+            Cow::Borrowed(id),
+            body,
+            envelope,
+            expect,
+            lane,
+            writer,
+        )?;
         self.pool().write_tx(|tx| {
-            claim_kind(&tx, ns, decl)?;
-            let stored = stored_record(&tx, ns, kind, id, writer)?;
-            if matches!(stored, Some((_, _, false))) {
-                // To this writer the id is taken, and nothing more is said.
-                return Err(StoreError::Conflict { current: None }.into());
-            }
-            let (current_hash, current_rev) = match &stored {
-                Some((hash, rev, _)) => (Some(hash.as_str()), Some(*rev)),
-                None => (None, None),
-            };
-            check_expect(&expect, current_hash, current_rev)?;
-            let row = lane_row(&tx, ns, kind, id)?;
-            let values = LaneValues::of(&found);
-            let wording_changed = row
-                .as_ref()
-                .is_some_and(|row| row.wording_hash.as_deref() != values.wording);
-            if decl.standing && wording_changed {
-                return Err(StoreError::WordingFixed.into());
-            }
-            // Step 7.5: the cited document, as the writer may read it, in this transaction.
-            if let Some(evidence) = &lane.evidence {
-                check_evidence(&tx, evidence, writer)?;
-            }
-            // Step 7.5b (D169, #3417): access inheritance targets, checked inside this transaction
-            // so existence and readability cannot race the write.
-            let inherited = if !lane.inherit_access_from.is_empty() {
-                Some(resolve_inherited_access(
-                    &tx,
-                    ns,
-                    &lane.inherit_access_from,
-                    writer,
-                    envelope.principal.as_deref(),
-                )?)
-            } else {
-                None
-            };
-            // Step 7.5a (D212): the writer's records quota, before anything is written. The
-            // record is charged to the principal the host sealed into its envelope, with one
-            // posting a term of each text field, which is what `extract` found.
-            if let (Some(quota), Some(principal)) = (&lane.quota, envelope.principal.as_deref()) {
-                let postings = u64::try_from(found.terms.len()).unwrap_or(u64::MAX);
-                check_quota(
-                    &tx,
-                    quota,
-                    ns,
-                    kind,
-                    row.as_ref().map(|row| row.lane),
-                    principal,
-                    postings,
-                )?;
-            }
-            // The match value is one of the text values, so it moved only if the wording did.
-            let match_changed = match (&row, decl.match_pointer()) {
-                (Some(_), Some(pointer)) if wording_changed => {
-                    let old: String = tx.query_row(
-                        "SELECT body FROM records WHERE ns = ?1 AND kind = ?2 AND id = ?3",
-                        params![ns, kind, id],
-                        |r| r.get(0),
-                    )?;
-                    let old: Json = parse_json(&old)?;
-                    pointer.get(&old).and_then(Json::as_str)
-                        != pointer.get(&body).and_then(Json::as_str)
-                }
-                _ => false,
-            };
-            let rev = next_rev(&tx)?;
-            // A record that exists keeps its access set, which its stored envelope then carries.
-            // A new record inherits the meet of its `inherit_access_from` targets' access sets
-            // when any were named (D169, #3417), else takes the host's default access set.
-            let tokens: Vec<String> = if stored.is_some() {
-                let mut select = tx.prepare_cached(
-                    "SELECT token FROM record_access WHERE ns = ?1 AND kind = ?2 AND id = ?3 ORDER BY token",
-                )?;
-                let tokens = select
-                    .query_map(params![ns, kind, id], |r| r.get(0))?
-                    .collect::<Result<Vec<String>, _>>()?;
-                envelope.access.clone_from(&tokens);
-                tokens
-            } else if let Some(inherited) = inherited {
-                envelope.access.clone_from(&inherited);
-                inherited
-            } else {
-                access.tokens().to_vec()
-            };
-            let envelope_text = serde_json::to_string(&envelope).map_err(|e| {
-                StoreError::Corrupt(format!("an envelope would not serialise: {e}"))
-            })?;
-            tx.execute(
-                "INSERT INTO records (ns, kind, id, rev, content_hash, body, envelope) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (ns, kind, id) DO UPDATE SET rev = excluded.rev,
-                   content_hash = excluded.content_hash, body = excluded.body, envelope = excluded.envelope",
-                params![ns, kind, id, to_i64(rev)?, hash.as_str(), body_text, envelope_text],
-            )?;
-            if stored.is_none() {
-                for token in &tokens {
-                    tx.execute(
-                        "INSERT INTO record_access (ns, kind, id, token) VALUES (?1, ?2, ?3, ?4)",
-                        params![ns, kind, id, token],
-                    )?;
-                }
-            }
-            let lane_id = match &row {
-                Some(row) => {
-                    update_lane(&tx, row.lane, &values, &flags)?;
-                    if wording_changed {
-                        write_terms(&tx, ns, kind, row.lane, &found)?;
-                        // Only a kind without standing reaches here: what stood on the old
-                        // wording, from a time when the kind had standing, goes (section 4.3).
-                        clear_standing(&tx, row.lane)?;
-                    }
-                    write_keys(&tx, ns, kind, row.lane, &found)?;
-                    if match_changed {
-                        tx.execute("DELETE FROM record_vectors WHERE lane = ?1", [row.lane])?;
-                    }
-                    row.lane
-                }
-                None => {
-                    // A record stored without a lane row is one a rebuild could not index: its
-                    // first put is in the change log.
-                    let (created_rev, created_at) = match stored {
-                        Some(_) => first_put(&tx, &target)?,
-                        None => None,
-                    }
-                    .unwrap_or_else(|| (rev, envelope.observed_at.clone()));
-                    let lane_id =
-                        insert_lane(&tx, ns, kind, id, created_rev, &created_at, &values, &flags)?;
-                    write_terms(&tx, ns, kind, lane_id, &found)?;
-                    write_keys(&tx, ns, kind, lane_id, &found)?;
-                    lane_id
-                }
-            };
-            set_charge(&tx, lane_id, ns, kind, envelope.principal.as_deref())?;
-            if let Some(evidence) = &lane.evidence {
-                write_evidence(&tx, lane_id, evidence)?;
-            }
-            insert_change(&tx, rev, "record", &target, hash.as_str(), &envelope, &tokens)?;
-            let embed = match (&lane.model, found.match_digest) {
-                (Some(model), Some(digest)) => {
-                    let held: bool = tx.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM record_vectors WHERE lane = ?1 AND model = ?2)",
-                        params![lane_id, model.as_str()],
-                        |r| r.get(0),
-                    )?;
-                    (!held).then_some(digest)
-                }
-                _ => None,
-            };
+            let done = put_in(&tx, prepared, writer)??;
             tx.commit()?;
-            Ok(DeclaredPut {
-                meta: RecordMeta {
-                    ns: ns.to_owned(),
-                    kind: kind.to_owned(),
-                    id: id.to_owned(),
-                    rev,
-                    content_hash: hash,
-                },
-                embed,
-                access: tokens,
-            })
+            Ok(done)
         })
+    }
+
+    /// `put_declared_records` (#4534): every item in one transaction, in order.
+    pub(crate) fn lane_put_many(
+        &self,
+        ns: &str,
+        items: Vec<DeclaredPutItem>,
+        writer: &ReaderFilter,
+    ) -> Result<Vec<Result<DeclaredPut, StoreError>>, StoreError> {
+        let mut results: Vec<Option<Result<DeclaredPut, StoreError>>> = Vec::new();
+        let mut prepared = Vec::new();
+        for item in items {
+            match prepare(
+                self.space(),
+                ns,
+                Cow::Owned(item.decl),
+                Cow::Owned(item.id),
+                item.body,
+                item.envelope,
+                item.expect,
+                item.lane,
+                writer,
+            ) {
+                Ok(p) => {
+                    prepared.push((results.len(), p));
+                    results.push(None);
+                }
+                Err(error) if refuses_one_put(&error) => results.push(Some(Err(error))),
+                Err(error) => return Err(error),
+            }
+        }
+        if !prepared.is_empty() {
+            let written = self.pool().write_tx(|tx| {
+                let mut written = Vec::with_capacity(prepared.len());
+                for (at, p) in prepared {
+                    // Each put is its own savepoint, so a refused one writes nothing, not even
+                    // its kind's declaration row, as a refused single put writes nothing.
+                    tx.execute_batch("SAVEPOINT umbel_put")?;
+                    let result = put_in(&tx, p, writer)?;
+                    tx.execute_batch(if result.is_ok() {
+                        "RELEASE umbel_put"
+                    } else {
+                        "ROLLBACK TO umbel_put; RELEASE umbel_put"
+                    })?;
+                    written.push((at, result));
+                }
+                tx.commit()?;
+                Ok(written)
+            })?;
+            for (at, result) in written {
+                results[at] = Some(result);
+            }
+        }
+        Ok(results.into_iter().flatten().collect())
     }
 
     /// Store `vector` for `(ns, decl.kind, id)` under `model` if its stored match digest still

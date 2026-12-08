@@ -72,7 +72,7 @@ fn open_forced(dir: &Path, space: &str, plan: QueryDirectionPlan) -> Result<Stor
 fn the_lane_and_matching_groups_pass_with_either_plan() {
     for plan in [QueryDirectionPlan::ByLane, QueryDirectionPlan::ByTerm] {
         let factory = move |dir: &Path, space: &str| open_forced(dir, space, plan);
-        for (group, cases) in [("lane", 19), ("matching", 18)] {
+        for (group, cases) in [("lane", 20), ("matching", 18)] {
             let report = umbel_store::conformance::run_groups(
                 &factory,
                 Some(support::spawn_writer),

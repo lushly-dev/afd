@@ -90,6 +90,12 @@ Code paths are relative to `endpoints/umbel/`.
     [#4022](https://github.com/lushly-dev/afd/issues/4022)), amended below ([#4022](#amendments-from-4022-capture-at-scale),
     A65 to A67): capture's 64-text match went from 4.8 s to 2.0 s at 25 000 ideas and from 7.4 s to 3.4 s at
     100 000, words alone, on an idle Apple M4, with the same answers and the same bounds.
+
+  - **Several puts in one transaction** (2026-12-07, branch `t3/umbel-records-put-many`,
+    [#4534](https://github.com/lushly-dev/afd/issues/4534), the owner's answer of 2026-12-07 to cut commits a capture
+    and keep `synchronous=FULL`), amended below ([#4534](#amendments-from-4534-several-puts-in-one-transaction), M1
+    to M5): `record_put_many` and `DocumentStore::put_declared_records`. The Ideas plugin's capture is to use it
+    in a pull request of its own, not yet written.
   - **Revised 2026-11-11 after an independent review** by one reviewer, whose verdict was "approve after the
     blockers": four blockers and nine improvements, about sixty citations sampled and found correct. All thirteen
     are taken, two of them in a different way from the one proposed.
@@ -1360,6 +1366,22 @@ beside the version 3 and 5 lists (`config.rs:52` to `57`, `hosted.rs:33`); `RECO
 init` writes version 6. `Config` gains `command_writable(space, collection) -> bool`, which both rules and 6.2 use.
 `schemas/workspace-config.v6.json` is version 5's with these keys.
 
+### Amendments from #4534, several puts in one transaction
+
+[#4534](https://github.com/lushly-dev/afd/issues/4534) found that on an idle Linux machine about 3.9 s of a 5.2 s
+empty-store `ideas-capture` of 64 items was `fsync`: each put is its own transaction, and the embedded store's
+connections run `synchronous=FULL`, so each commit syncs. The owner chose on 2026-12-07 to cut the commits a
+capture makes and keep `synchronous=FULL`. These rows are labelled M, not A, so they cannot collide with another
+change to this document.
+
+| # | Point | Decision |
+| --- | --- | --- |
+| M1 | The service | `record_put_many(space, puts)` on `Cx`, with `RecordPut` (a kind, an id, a body, an envelope, an `expect` and `RecordPutOptions`). Each put is one `record_put_with` of a declared kind, and the answer is one result a put, in order. The grant and the space (step 1) are checked once for the call; a put of an undeclared kind is refused for itself (`RECORD_KIND_NOT_DECLARED`). A call of more than 256 puts is refused whole (`RECORD_PUTS_TOO_MANY`, `Invalid`): the batch holds the space's write lock for all its puts, and the bound keeps another writer's wait near that for one capture (64 items make at most 128 puts). A store that answers another number of results than it was given puts is a `Corrupt` failure of the call, so no result is paired with the wrong put. `RecordWriteServices` gains it with a default that makes each put through `record_put_with` on its own, so a host or a test double that has `record_put_with` has it, without the one transaction |
+| M2 | Steps 2 to 6, then one step 7 | The host makes steps 2 to 6 of 4.2 for each put, as it does for one. A put refused there is that put's result and is not sent to the store. The rest go to `DocumentStore::put_declared_records(ns, items, writer)` together. Step 8 follows for each put that the store wrote, after the commit, as for one put, and the call's revisions and access sets are noted as for each put |
+| M3 | The store's batch | `put_declared_records` takes `DeclaredPutItem`s and answers `Result<Vec<Result<DeclaredPut>>>`. Each item is checked and written as `put_declared_record` would, in order, and sees the items before it: a later item's `expect`, its taken id and its `inherit_access_from` targets are read in the same transaction. An item refused in its checks (`refuses_one_put`: anything but `Busy`, `Io` and `Corrupt`) is rolled back to a savepoint taken before it, so it writes nothing of itself, not even its kind's declaration row (step 7.1), as a refused single put writes nothing; the items after it go on. Any other failure ends the batch with `Err` and nothing of it written: a failure of the store, what the write's gate refuses (a frozen, retired or moved space), and any failure once an item has begun to write. The trait's default puts each item in its own transaction, never answers `Err`, and leaves the items before a failure written. The embedded backend overrides it with one `BEGIN IMMEDIATE` transaction, so one gate check (`check_unlocked`) and one commit, and so one `fsync` of the WAL under `synchronous=FULL`, for the batch. `synchronous` is unchanged |
+| M4 | Versions | No required method is added: store traits stay at version 4 (`STORE_TRAITS_VERSION`) and the SDK's trait gains a provided method. The conformance suite gains one case, 251 in all, and a certification report records its suite's case count (`CertificationScope::suite_matches`): a PostgreSQL deployment certified by an earlier build runs `store-certify` again after upgrading, as after any added case. Nothing reaches a component or a mounted server, which cannot declare a kind (11.2). A put's checks and the quota (7.5a) are each item's own, inside the one transaction, so a batch passes no limit that its puts made one by one would not |
+| M5 | Tests | The conformance group `lane` gains `a_batch_puts_in_order_and_a_refused_put_leaves_the_rest` (20 cases): an item refused by `expect`, an item inheriting access from one written earlier in the batch, an item refused because an earlier item wrote its id, an item refused by the quota between two that pass, the order of revisions, and an empty batch. `store-embedded/tests/it/lane_batch.rs` holds the two the suite cannot see, since they read the embedded database: the batch is one transaction, so a store failure at its second item leaves the first unwritten, and a refused put of a new kind leaves no declaration row. A backend that overrides `put_declared_records` is held to the second by M3 alone until the suite can read a kind's declaration ([follow-up](#follow-ups)). `tests/it/records_put.rs` runs `record_put_many` through a compiled plugin: a conflict, an undeclared kind and an extract refusal each answered for their own put, the host's envelope and authority (D71) on a standing kind, inheritance within the call, one `dev.umbel/changes` for the call, and a call of 257 puts refused whole |
+
 ## 4. Writing a declared record
 
 ### 4.1 The services
@@ -1372,6 +1394,7 @@ One new service carries evidence:
 | `record_put(space, kind, id, body, envelope, expect)` | `records_write`, allowed for the space | Writes the record and its lane rows. Leaves any stored evidence as it is |
 | `record_put_cited(space, kind, id, body, envelope, expect, evidence)` | the same | The same, and replaces the record's evidence. Standing kinds only |
 | `record_put_with(space, kind, id, body, envelope, expect, options)` | the same | The same, carrying optional `evidence` (standing kinds only) and `inherit_access_from` target records ([#3417](https://github.com/lushly-dev/afd/issues/3417)) |
+| `record_put_many(space, puts)` | the same | Several `record_put_with` puts of declared kinds, in order, each answering its own result, committed in one transaction where the store can ([#4534](#amendments-from-4534-several-puts-in-one-transaction)) |
 
 ### 4.2 What the host does, in order
 
@@ -2935,6 +2958,7 @@ message, detail or log line holds a record's text or a key's value.
 | (none) | `Conflict { current: None }` | A put on an existing record the writer may not read (4.2, step 7.2) | | Use another id |
 | `RECORD_EVIDENCE_INVALID` | `Invalid` | The evidence's shape, or its document is absent, unreadable by the writer or has another content hash | `the evidence is not acceptable: <which rule>` | Read the document again and cite its current content |
 | `RECORD_ACCESS_TARGET_INVALID` | `Invalid` | 4.2, step 7.5b (#3417): `inherit_access_from` exceeds `MAX_ACCESS_REFS`, names an undeclared kind, or names a target record that is absent or unreadable by the writer | `the access target is not acceptable: <which rule>` | Ensure each target record exists and is readable by the caller |
+| `RECORD_PUTS_TOO_MANY` | `Invalid` | `record_put_many` with more than 256 puts ([M1](#amendments-from-4534-several-puts-in-one-transaction)) | `at most 256 puts may be made in one call` | Send the puts in several calls |
 | `RECORD_LANE_STALE` | `Invalid` | Section 2, any of four: the declaration changed; records predate it; a record was written while the kind was undeclared; **a rebuild is under way** | `the lane of <kind> is being rebuilt or must be rebuilt` | Retry once after a few seconds: a rebuild in chunks ends by itself. If it is still refused, ask the operator to run `umbel store-records-reindex`. The plugin's failure is retryable |
 | `RECORD_QUERY_INVALID` | `Invalid` | A find or match query that breaks a rule of section 7 or 8 | `<which rule>` | Fix the field named |
 | `RECORD_QUERY_TOO_BROAD` | `Invalid` | A match, or a find under order `rank`, of a kind that holds more than `MATCH_POSTINGS` postings (8.2, after step B4's reviews): every such call of the kind, whoever asks what. A find by id or by recency is never refused for it. Nothing is returned | `the kind holds more than <limit> postings, past what a match reads` | Find by id or by recency, or tell the operator the kind is past its matching size; a smaller call does not help |
@@ -3193,3 +3217,5 @@ and a date of writing for a source (row 17).
 | 2026-11-26 | D212 | The quota is one pair of limits for the workspace. A hosted deployment that wants a different limit for one space, or for one principal (an import service, say), has no key for it. The doctor names the kind where a writer is at its limit, but not the writer | When a deployment asks for it. A per-space `[spaces.<id>.limits]` override needs configuration version 9 |
 | 2026-11-26 | D212 | N principals who collude, or one person who can mint principals, still reach the bound together (section 14). Closing that needs a kind-wide write ceiling below the bound, which would refuse honest writers once others have filled the kind, or a bound per reader | The owner, if hosted multi-writer spaces need more than section 14's deployer rule |
 | 2026-11-26 | D212's review | `lane_status` now also groups the kind's `record_charges` by principal for `most_records` and `most_postings`, and a meaning-served match calls `lane_status` for its state alone (`src/plugins/record_services.rs`). One pass over an index of one row a record; not timed by B6's scale run | When the scale run is next made, or a match path reads the state without the counts |
+| 2026-12-07 | [#4534](#amendments-from-4534-several-puts-in-one-transaction) | The PostgreSQL backend keeps `put_declared_records`'s default, one transaction an item. Overriding it as the embedded backend does would give it the same atomicity and one commit a batch | The PostgreSQL backend's owner, when its write costs are measured |
+| 2026-12-07 | [#4534](#amendments-from-4534-several-puts-in-one-transaction)'s focused review | The suite cannot see a kind's declaration row, so a backend that overrides `put_declared_records` is not checked for M3's rule that a refused item leaves none. A case that refuses a put of a new kind and then puts the kind under another declaration, expecting no `LaneStale`, would hold every backend to it | The PostgreSQL backend's owner, with the follow-up above |

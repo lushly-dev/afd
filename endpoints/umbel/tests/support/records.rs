@@ -118,9 +118,9 @@ impl Notes {
     }
 }
 
-/// A failure that names the error's variant and carries the host's message.
-fn refused(error: &HostError) -> Outcome {
-    let code = match error {
+/// The code a refusal of `error` names.
+fn code_of(error: &HostError) -> &'static str {
+    match error {
         HostError::NotGranted(_) => "NOT_GRANTED",
         HostError::NotFound(_) => "NOT_FOUND",
         HostError::Invalid(_) => "INVALID",
@@ -128,8 +128,12 @@ fn refused(error: &HostError) -> Outcome {
         HostError::Conflict { .. } => "CONFLICT",
         HostError::Busy(_) => "BUSY",
         _ => "OTHER",
-    };
-    failure(code, &error.to_string(), "See the message.")
+    }
+}
+
+/// A failure that names the error's variant and carries the host's message.
+fn refused(error: &HostError) -> Outcome {
+    failure(code_of(error), &error.to_string(), "See the message.")
 }
 
 fn text<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -342,6 +346,57 @@ fn write(cx: &Cx, space: &str, op: &str, args: &Value) -> Result<Value, HostErro
                 )
             };
             result.map(|meta| json!({ "rev": meta.rev, "contentHash": meta.content_hash }))
+        }
+        // Several puts in one call (#4534): each answers its revision or its refusal's code.
+        "putMany" => {
+            let puts = args
+                .get("puts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|put| {
+                    let expect = match text(put, "expect") {
+                        "absent" => Expect::Absent,
+                        _ => Expect::Any,
+                    };
+                    let targets: Vec<umbel_store::lane::RecordRef> = put
+                        .get("inheritAccessFrom")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    Some(umbel_store::lane::RecordRef::new(
+                                        item.get("kind")?.as_str()?,
+                                        item.get("id")?.as_str()?,
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    umbel_sdk::RecordPut::new(
+                        text(put, "kind"),
+                        text(put, "id"),
+                        put.get("body").cloned().unwrap_or(json!({})),
+                        envelope(space, put),
+                        expect,
+                    )
+                    .with_options(
+                        umbel_sdk::RecordPutOptions::default().with_inherit_access_from(targets),
+                    )
+                })
+                .collect();
+            let results = cx.record_put_many(space, puts)?;
+            Ok(Value::from(
+                results
+                    .iter()
+                    .map(|result| match result {
+                        Ok(meta) => json!({ "rev": meta.rev }),
+                        Err(error) => json!({ "error": code_of(error) }),
+                    })
+                    .collect::<Vec<_>>(),
+            ))
         }
         // A successful call that writes nothing.
         "nothing" => Ok(json!({})),
