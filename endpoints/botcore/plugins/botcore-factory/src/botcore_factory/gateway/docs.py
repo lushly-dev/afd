@@ -42,7 +42,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
 - lane: reads, claims, issue-comment, issue-create, branch-push (refs/heads/*,
   refs/factory/queue/*, refs/factory/handoff/branches/*), ref-publish (inbox, handoff status,
   ejected), ref-delete (queue, inbox, handoff ejected/branches), pr-open, verification-record,
-  pr-merge, pr-revert, workflow-rerun, gateway-wait, lane-heartbeat.
+  pr-merge, pr-dequeue (the PR a queue final's attribution names, #4362), pr-revert,
+  workflow-rerun, gateway-wait, lane-heartbeat.
 - owner: everything, and issue-release with force.
 - heartbeat: gateway-status and lane-heartbeat only, for the token a lane's loop reads: a
   lane runs queued branches' code as its own process, so its health token must open nothing
@@ -187,7 +188,7 @@ labels it answers are GitHub's after its write (the read's set when nothing chan
    request queued) and answers what GitHub then shows, with dequeued saying whether it took
    it out, which the journal keeps (STILL_QUEUED if it is still set to merge).
    NOT_QUEUED: GitHub took the request and shows nothing for it.
-   pr-dequeue {number, head} (foreman and owner) is that cancel and nothing else: it turns
+   pr-dequeue {number, head} (foreman, lane and owner) is that cancel and nothing else: it turns
    auto-merge off and takes the pull request out of the queue, answering the same state,
    autoMerge, changed, dequeued and mergeQueue (STILL_QUEUED if it is still set to merge).
    Unlike cancel it is bound to head: read it with pr-status first. Any other head is

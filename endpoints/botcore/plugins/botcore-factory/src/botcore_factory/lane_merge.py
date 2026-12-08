@@ -46,7 +46,7 @@ import contextlib
 import re
 from typing import Any
 
-from botcore_factory import experience, lane_machine, loam_os
+from botcore_factory import experience, lane_attribution, lane_machine, loam_os
 from botcore_factory.adapter import matches
 from botcore_factory.body_check import (
     BODY_REFUSED,
@@ -638,6 +638,7 @@ class Merging(Advancing):
             waiting["state"], waiting["position"] = progress.queue_state, progress.position
             if progress.group_head:
                 waiting["groupHead"] = progress.group_head
+            lane_attribution.snapshot_ahead(self, waiting, int(entry["pr"]), progress.group_head)
         elif progress.waiting:
             waiting["state"] = "AUTO_MERGE"
 
@@ -731,7 +732,9 @@ class Merging(Advancing):
         A ``Co-authored-by:`` line in the commit the queue built is named: a rebasing queue keeps
         the branch's own message, a squashing one adds a line for every commit author who is not
         the pull request's, and a base that refuses co-authors fails the check for that alone,
-        whatever the branch's code does. Anything else (a
+        whatever the branch's code does. Otherwise the adapter's ``attribution`` hook, when set,
+        may name another queued pull request as the one that broke it: that one is taken out
+        and this entry queued again, once (``lane_attribution``). Anything else (a
         conflict in the queue, a person removing it, a reason GitHub does not give) is
         ``merge-failed``: GitHub refused the merge, and the branch may not need to change.
         """
@@ -770,6 +773,8 @@ class Merging(Advancing):
                 )
             elif reason:
                 detail += f" ({reason})"
+            if lane_attribution.attribute(self, entry, group, detail):
+                return
             self.eject(entry, "ci-failed", detail)
             return
         why = f": {reason}" if reason else "; GitHub gave no reason"
@@ -798,6 +803,8 @@ class Merging(Advancing):
         # Through a queue only if GitHub showed one: a read that trailed a direct merge also
         # waits a step in ``merge-queued``.
         waited = entry.get("mergeQueue") if (entry.get("mergeQueue") or {}).get("queue") else None
+        # Main moved through a merge since any dequeue: the attribution hook may dequeue again.
+        self.lane.pop("attributionDequeuedAt", None)
         self.world.git.delete_queue_ref(branch, entry["head"])
         with contextlib.suppress(WorldError):
             self.world.git.delete_handoff_ejection(branch)

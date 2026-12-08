@@ -5863,7 +5863,8 @@ def test_the_foreman_may_dequeue_but_never_merge():
     """#4047: the owner gave the foreman a way to stop a merge, never to make one."""
     assert "pr-dequeue" in ROUTES["foreman"] and "pr-dequeue" in ROUTES["owner"]
     assert "pr-merge" not in ROUTES["foreman"]
-    for route in ("cell", "session", "lane", "heartbeat"):
+    assert "pr-dequeue" in ROUTES["lane"]  # The PR a queue final's attribution names (#4362).
+    for route in ("cell", "session", "heartbeat"):
         assert "pr-dequeue" not in ROUTES[route]
 
 

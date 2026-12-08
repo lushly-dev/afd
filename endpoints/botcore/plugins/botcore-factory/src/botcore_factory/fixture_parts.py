@@ -28,7 +28,9 @@ from botcore_factory.world import (
     MergeOutcome,
     MergeProgress,
     Plan,
+    PrChange,
     PullRequest,
+    QueueEntry,
     WorldError,
 )
 
@@ -383,7 +385,10 @@ class FixtureGitHub:
 
     def _queue(self, pr: int, found: dict[str, Any], head: str) -> None:
         found["queuedHead"] = head
-        found.setdefault("queue", {"state": "QUEUED", "position": 1, "groupHead": f"group@{pr}"})
+        position = (self.store.data.get("mergeQueue") or {}).get("position", 1)
+        found.setdefault(
+            "queue", {"state": "QUEUED", "position": position, "groupHead": f"group@{pr}"}
+        )
 
     def _merge(self, pr: int, found: dict[str, Any], head: str, commit: str) -> None:
         found["state"] = "MERGED"
@@ -433,6 +438,67 @@ class FixtureGitHub:
     def commit_message(self, commit: str) -> str:
         """``commitMessages[commit]``: a commit's message (the commit a merge queue built)."""
         return str(self.store.data.get("commitMessages", {}).get(commit, ""))
+
+    def queue_entries(self, base: str) -> list[QueueEntry]:
+        """``mergeQueue.entries``: ``{pr, position, enqueuedAt, head}`` each, the pull
+        requests others queued, then the lane's own queued ones as GitHub shows them;
+        ``outcomes.queueEntries`` ``fail: ...`` refuses the read."""
+        _fail(self.store, "queueEntries")
+        rows = (self.store.data.get("mergeQueue") or {}).get("entries") or []
+        found = [
+            QueueEntry(
+                pr=int(row["pr"]),
+                position=row.get("position"),
+                enqueued_at=str(row.get("enqueuedAt") or ""),
+                head=str(row.get("head") or ""),
+            )
+            for row in rows
+        ]
+        listed = {q.pr for q in found}
+        for number, pull in self._prs().items():
+            queue = pull.get("queue")
+            if queue and pull.get("state") == "OPEN" and int(number) not in listed:
+                found.append(
+                    QueueEntry(
+                        pr=int(number),
+                        position=queue.get("position"),
+                        enqueued_at="",
+                        head=str(pull.get("queuedHead") or ""),
+                    )
+                )
+        return found
+
+    def pr_change(self, pr: int) -> PrChange:
+        """``prChanges[pr]``: ``{files, diff}``; ``outcomes.prChange`` ``fail: ...``."""
+        _fail(self.store, "prChange")
+        found = self.store.data.get("prChanges", {}).get(str(pr)) or {}
+        return PrChange(tuple(found.get("files") or ()), str(found.get("diff") or ""))
+
+    def failed_runs(self, commit: str) -> list[dict[str, Any]]:
+        """``failedRuns[commit]``; ``outcomes.failedRuns`` ``fail: ...`` refuses the read."""
+        _fail(self.store, "failedRuns")
+        return [dict(run) for run in self.store.data.get("failedRuns", {}).get(commit, [])]
+
+    def job_log(self, job: int) -> str:
+        """``jobLogs[job]``; ``outcomes.jobLog`` ``fail: ...`` refuses the read."""
+        _fail(self.store, "jobLog")
+        return str(self.store.data.get("jobLogs", {}).get(str(job), ""))
+
+    def dequeue_pr(self, pr: int, head: str) -> bool:
+        """Out of ``mergeQueue.entries`` and into ``dequeued``; False when it was not there.
+        ``outcomes.dequeuePr`` ``fail: ...`` refuses; ``gone`` answers False as GitHub does for
+        a pull request that left the queue between the read and the write."""
+        _fail(self.store, "dequeuePr")
+        if _outcome(self.store, "dequeuePr", None, "ok") == "gone":
+            return False
+        queue = self.store.data.setdefault("mergeQueue", {})
+        rows = queue.get("entries") or []
+        queue["entries"] = [row for row in rows if int(row["pr"]) != pr]
+        if len(queue["entries"]) == len(rows):
+            return False
+        self.store.data.setdefault("dequeued", []).append({"pr": pr, "head": head})
+        self.store.save()
+        return True
 
     def merge_commit(self, pr: int) -> str | None:
         val = self._prs()[str(pr)].get("mergeCommit")
@@ -1128,6 +1194,8 @@ class FixtureProcesses:
             return _preview_run(self.store, tuple(args), label.split(":", 1)[1])
         if label == "body-check":
             return _body_check_run(self.store, tuple(args), cwd)
+        if label == "attribution":
+            return _attribution_run(self.store, tuple(args), cwd)
         if label == "verify-record-check":
             scripted = _outcome(self.store, "verifyRecord", None, "ok")
             if scripted.startswith("refuse:"):
@@ -1202,6 +1270,38 @@ def _fail(store: FixtureWorld, kind: str, key: str | None = None) -> None:
     result = _outcome(store, kind, key, "ok")
     if result.startswith("fail"):
         raise WorldError(result.removeprefix("fail").lstrip(": ") or f"{kind} failed")
+
+
+def _attribution_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
+    """The adapter's ``attribution`` hook: records what it was handed (``attributions``: the
+    report, the entries and each log file's name, read from the files the lane wrote) and
+    answers ``outcomes.attribution``: a JSON verdict (the default ``{"action": "none"}``),
+    ``exit N: output``, or ``error: why`` (cannot run)."""
+
+    def after(flag: str) -> str | None:
+        return args[args.index(flag) + 1] if flag in args else None
+
+    seen: dict[str, Any] = {"args": list(args), "cwd": cwd}
+    for flag, key in (("--report", "report"), ("--entries", "entries")):
+        path = after(flag)
+        if path:
+            with open(path, encoding="utf-8") as file:
+                seen[key] = json.load(file)
+    logs = after("--logs")
+    if logs:
+        seen["logs"] = {}
+        for name in sorted(os.listdir(logs)):
+            with open(os.path.join(logs, name), encoding="utf-8") as file:
+                seen["logs"][name] = file.read()
+    store.data.setdefault("attributions", []).append(seen)
+    store.save()
+    scripted = _outcome(store, "attribution", None, '{"action": "none"}')
+    if scripted.startswith("error"):
+        raise WorldError(scripted.removeprefix("error").lstrip(": ") or "cannot run")
+    if scripted.startswith("exit "):
+        code, _, output = scripted.removeprefix("exit ").partition(":")
+        return Completed(args, int(code), output.strip(), "")
+    return Completed(args, 0, scripted, "")
 
 
 def _body_check_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
