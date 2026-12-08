@@ -19,6 +19,7 @@ import { findings, relativeImports } from './check-test-configs.mjs';
 import { globToRegExp, parseVitestConfig } from './check-test-discovery.mjs';
 import {
 	destructuredBindingsReads,
+	fileNamesReads,
 	findSuppressions,
 	maskSource,
 } from './check-test-quarantine.mjs';
@@ -844,6 +845,42 @@ test('quarantine #4254: destructured names are read once per file', () => {
 	const bound = pw(`const { reason } = cases;\n${skips.join('\n')}`);
 	assert.equal(kinds(bound).length, 50);
 	assert.equal(destructuredBindingsReads() - before, 2);
+});
+
+test('quarantine #4600: declared and imported names are read once per file', () => {
+	// Counted, not timed, as #4254's names are (#4531). The defect rebuilt the declaration
+	// pattern and reread the imports for each skip, so the cost grew with skips times file size.
+	const fns = Array.from({ length: 50 }, (_, i) => `function f${i}() {}`);
+	const skips = Array.from({ length: 50 }, () => 'test.skip(isMobile, reason);');
+	const imports = "import { helper } from './helper';\n";
+	const text = pw(`${imports}${fns.join('\n')}\nconst reason = 'x';\n${skips.join('\n')}`);
+	const before = fileNamesReads();
+	assert.deepEqual(kinds(text), []);
+	const reads = fileNamesReads() - before;
+	assert.equal(reads, 1, `the names were read ${reads} times, expected once`);
+	// Another file's names are read afresh: here `reason` is a function, so each skip is reported.
+	const declared = pw(`function reason() {}\n${skips.join('\n')}`);
+	assert.equal(kinds(declared).length, 50);
+	assert.equal(fileNamesReads() - before, 2);
+});
+
+test('quarantine #4600: a declaration nested inside another, and the outer one, both name a body', () => {
+	// The names are read in one pass, which must not skip a declaration inside another's match,
+	// nor lose the outer one.
+	const nested = 'const make = (x = function run() {}) => x;\n';
+	assert.deepEqual(kinds(pw(`${nested}test.skip(title, run);`)), ['3:skip']);
+	assert.deepEqual(kinds(pw(`${nested}test.skip(title, make);`)), ['3:skip']);
+});
+
+test('quarantine #4600: each declared or imported name, and only that name, names a body', () => {
+	assert.deepEqual(kinds(pw('const run = async () => {};\ntest.skip(title, run);')), ['3:skip']);
+	assert.deepEqual(kinds(pw("import { run } from './cases';\ntest.skip(title, run);")), ['3:skip']);
+	// A `$` in a name was escaped into the old per-name pattern; the set holds it as written.
+	assert.deepEqual(kinds(pw('const $run = () => {};\ntest.skip(title, $run);')), ['3:skip']);
+	assert.deepEqual(kinds(pw('function a$b() {}\ntest.skip(title, a$b);')), ['3:skip']);
+	// A longer or shorter name is another name.
+	assert.deepEqual(kinds(pw('const runner = () => {};\ntest.skip(title, run);')), []);
+	assert.deepEqual(kinds(pw('function run() {}\ntest.skip(title, runner);')), []);
 });
 
 const later4254 = "\nit.only('x', fn);\nconst s = '</Row>';\n";
