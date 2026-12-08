@@ -1058,8 +1058,7 @@ mod tests {
             std::fs::write(&ca, "dummy\n").unwrap();
             std::fs::write(
                 td.path().join("umbel.toml"),
-                format!(
-                    r#"config_version = 9
+                r#"config_version = 9
 default_space = "main"
 
 [spaces.main]
@@ -1071,18 +1070,14 @@ host = "127.0.0.1"
 port = 1
 database = "umbel"
 user = "umbel"
-password_file = {}
+password_file = "pg.pw"
 admin_user = "umbel_admin"
-admin_password_file = {}
-ca_file = {}
+admin_password_file = "pg.pw"
+ca_file = "ca.pem"
 
 [keyring]
 kind = "files"
 "#,
-                    serde_json::to_string(&pw.display().to_string()).unwrap(),
-                    serde_json::to_string(&pw.display().to_string()).unwrap(),
-                    serde_json::to_string(&ca.display().to_string()).unwrap(),
-                ),
             )
             .unwrap();
             let ws = Workspace::open(td.path()).expect("open workspace");

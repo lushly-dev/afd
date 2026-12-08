@@ -301,10 +301,11 @@ jobs:
       - name: Check
         run: cargo +1.97.0 check --locked --workspace --exclude umbel-store-embedded --all-targets
 
-  # Windows, daily and on demand: the workspace's clippy steps and the tests of the stores and the
-  # person store's migration, where Windows gaps reached main unseen (#2847: an unused `mut` off
-  # Unix, and a flush Windows refuses on a handle opened only to read). The rest of the suite is
-  # not yet run on Windows (the 2026-10-31 follow-up "Windows in the `umbel.yml` matrix").
+  # Windows, daily and on demand: the workspace's clippy steps and the tests of the stores, the
+  # person store's migration, the PostgreSQL store's file cleanup and the host's moves, where
+  # Windows gaps reached main unseen (#2847: an unused `mut` off Unix, and a flush Windows refuses
+  # on a handle opened only to read; #4612: move code no Windows build compiled). The rest of the
+  # suite is not yet run on Windows (the 2026-10-31 follow-up "Windows in the `umbel.yml` matrix").
   windows:
     name: Umbel (Windows stores and clippy)
     needs: queue
@@ -336,10 +337,26 @@ jobs:
         run: cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings
       - name: Clippy (stores)
         run: cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings
+      # The host's move code (`src/moves/`) is behind `store-postgres`, which no other step turns on
+      # for Windows (#4612).
+      - name: Clippy (the host with store-postgres)
+        run: cargo clippy --locked -p umbel --features store-postgres --all-targets -- -D warnings
       - name: Test (stores)
         run: cargo test --locked --no-fail-fast -p umbel-windows -p umbel-store -p umbel-store-embedded
       - name: Test (the person store)
         run: cargo test --locked --no-fail-fast -p umbel --lib shared::person
+      # The PostgreSQL store's file cleanup and the host's moves, with their Windows file identity
+      # tests (#4588, #4612). Neither needs a PostgreSQL server: `moves::guard_tests` starts one, so
+      # it is skipped. A filter that matches nothing passes, so each step also fails when no test ran
+      # (`--color never` keeps the result line free of escapes it would not match).
+      - name: Test (the PostgreSQL store's file cleanup)
+        run: |
+          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib state::fs_cleanup:: -- --color never 2>&1 | tee "$RUNNER_TEMP/fs-cleanup.log"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/fs-cleanup.log" || { echo "::error::no file cleanup test ran"; exit 1; }
+      - name: Test (the host's moves)
+        run: |
+          cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib moves:: -- --skip moves::guard_tests --color never 2>&1 | tee "$RUNNER_TEMP/moves.log"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/moves.log" || { echo "::error::no moves test ran"; exit 1; }
 
   # Windows clippy on every run that reaches the host: pull requests, merge groups, pushes, a
   # release tag's run, and the daily and manual runs, where the job
@@ -377,6 +394,8 @@ jobs:
         run: cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings
       - name: Clippy (stores)
         run: cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings
+      - name: Clippy (the host with store-postgres)
+        run: cargo clippy --locked -p umbel --features store-postgres --all-targets -- -D warnings
 
   # The knowledge stack's crates (phase 2 specification, section 12): the store traits and the
   # conformance suite, and the embedded backend with its bundled SQLite and tantivy builds. Each

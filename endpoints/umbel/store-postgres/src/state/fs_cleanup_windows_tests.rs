@@ -189,21 +189,29 @@ fn windows_sqlite_snapshot_and_delete_crosses_1gib_lock_byte_page() {
         .prepare_clean_close_for_verified_delete()
         .expect("prepare clean close on >1GiB db");
 
-    // Prove SQLite's Windows VFS genuinely holds a mandatory LockFileEx lock at 0x4000_0000
-    // that denies a naive second-handle read (ERROR_LOCK_VIOLATION = 33).
+    // Prove SQLite's Windows VFS holds a mandatory `LockFileEx` lock inside the lock-byte page
+    // that denies a second handle's read (ERROR_LOCK_VIOLATION = 33), so the snapshot below must
+    // skip the page. In WAL mode with `locking_mode = EXCLUSIVE` the lock goes straight from
+    // SHARED to EXCLUSIVE, taking neither the pending byte (`0x4000_0000`) nor the reserved byte
+    // (`0x4000_0001`), so exactly the shared range `[0x4000_0002, 0x4000_0200)` is locked.
     {
         let mut probe = std::fs::File::open(&db_path).expect("open probe handle");
-        probe
-            .seek(std::io::SeekFrom::Start(SQLITE_WIN_LOCK_BYTE_START))
-            .expect("seek to lock byte");
-        let mut byte = [0u8; 1];
-        let lock_err = probe
-            .read(&mut byte)
-            .expect_err("direct read at 0x4000_0000 MUST fail with ERROR_LOCK_VIOLATION");
+        let mut locked = Vec::new();
+        for offset in SQLITE_WIN_LOCK_BYTE_START..SQLITE_WIN_LOCK_BYTE_END {
+            probe
+                .seek(std::io::SeekFrom::Start(offset))
+                .expect("seek into the lock-byte page");
+            let mut byte = [0u8; 1];
+            match probe.read(&mut byte) {
+                Ok(_) => {}
+                Err(e) if e.raw_os_error() == Some(33) => locked.push(offset),
+                Err(e) => panic!("read at {offset:#x} failed other than by a lock: {e:?}"),
+            }
+        }
         assert_eq!(
-            lock_err.raw_os_error(),
-            Some(33),
-            "expected ERROR_LOCK_VIOLATION (33), got {lock_err:?}"
+            locked,
+            (SQLITE_WIN_LOCK_BYTE_START + 2..SQLITE_WIN_LOCK_BYTE_END).collect::<Vec<_>>(),
+            "a second handle's reads were refused at other bytes than SQLite's shared range"
         );
     }
 

@@ -17,10 +17,12 @@ use umbel_store::state::{CursorActor, CursorRecord, CursorStore};
 use umbel_store::{
     BackendKind, DocumentStore, Expect, ReaderFilter, STORE_TRAITS_VERSION, StoreError,
 };
+#[cfg(unix)]
+use umbel_store_postgres::PgKeyAdmin;
 use umbel_store_postgres::{
     ATTEST_KEY, CRATE_NAME, CRATE_VERSION, EpochState, FilesKeyring, Keyring, KeyringBackend,
-    NAMING_KEY, PgClock, PgCursorStore, PgDocumentStore, PgKeyAdmin, PgPool, PgSpaceContext,
-    PgStateContext, Pkcs11Config, Pkcs11KeyService, PostgresKeyring, RotationLease, SCHEMA_VERSION,
+    NAMING_KEY, PgClock, PgCursorStore, PgDocumentStore, PgPool, PgSpaceContext, PgStateContext,
+    Pkcs11Config, Pkcs11KeyService, PostgresKeyring, RotationLease, SCHEMA_VERSION,
     STATE_SPACE_NAME, SchemaName, StoredCertification, TestClock, record_certification,
 };
 use umbel_testkit_pg::PgCluster;
