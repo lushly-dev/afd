@@ -1,9 +1,11 @@
-# Draft JTBD scenario for Loam's phase 7 specification, milestone C, whose exact shapes its amendment
-# (C0) writes; checked, not run. Needs Loam's runner (tag loam-runner) on the seed p7-affordance
-# (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4 holding four prompts in
-# tests/affordance.json. The data is invented. The grade runs on phase 5's test provider with the
-# script grade-groceries (kernel/scenarios/model-scripts.ts), so it is deterministic (13.3): it picks
-# right for three of the four prompts and the wrong command for the fourth.
+# JTBD scenario for Loam's phase 7 specification, milestone C, exact by its amendment C0 (13.3,
+# D233); checked, not run until step 17. Needs Loam's runner (tag loam-runner) on the seed
+# p7-affordance (kernel/scenarios/p7-drafts.ts): p7-base with Groceries at revision 4 holding four
+# prompts in tests/affordance.json. The data is invented. The grade runs on phase 5's test provider
+# with the script grade-groceries (kernel/scenarios/model-scripts.ts), one round per prompt in the
+# file's order, so it is deterministic (13.3): it picks right for three of the four prompts and the
+# wrong command for the fourth. 3 of 4 is the threshold, 0.75, so the grade raises no
+# APP_AFFORDANCE_LOW warning.
 name: Grade whether a model can find my commands
 description: >-
   When I write an app's commands, I want a test that grades whether a model picks them from what it
@@ -11,16 +13,19 @@ description: >-
 job: affordance-graded
 tags: [loam-runner, seed:p7-affordance]
 steps:
-  - description: The check grades the draft's prompts
+  - description: The check grades the draft's prompts and names the miss
     command: app-check
     input: { artifact: art_groceriesaaaaaaaaaaa }
     expect:
       success: true
       data:
         report:
+          ok: true
           affordance:
             prompts: 4
             correct: 3
+            grade: 0.75
+            threshold: 0.75
             misses:
-              '0': { expected: groceries-item-list }
-              '1': { notExists: true }
+              - { prompt: 3, expected: groceries-item-list, picked: groceries-item-add }
+          warnings: { notContainsMatch: { code: APP_AFFORDANCE_LOW } }
