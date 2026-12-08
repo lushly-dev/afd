@@ -1,6 +1,7 @@
 //! The Loam OS host's integration tests, in one binary (as Umbel's crates keep theirs, #1774):
 //! `host-status` and the configuration checks, the machine commands, the runs, the limits, the
 //! network, clearing (the reaper and `host-prune`), the fakes, and the scenario harness.
+mod binary_exits;
 mod clearing;
 mod fakes;
 mod forward;

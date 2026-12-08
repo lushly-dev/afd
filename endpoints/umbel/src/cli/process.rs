@@ -2,9 +2,11 @@
 //! bounded teardown before `std::process::exit` runs C and C++ `atexit` destructors (SoftHSM,
 //! OpenSSL). Every binary of the Umbel workspace goes through [`run_main`], so none can skip that
 //! teardown again: #3810 fixed it in `umbel` alone, and `umbel-first-party` kept aborting with a
-//! double free (#3767, #3846, #4616). `loam-os`, which serves and forwards on its own, does not
-//! use it yet.
+//! double free (#3767, #3846, #4616). An embedder with a `serve` and a forwarder of its own
+//! (`loam-os`) goes through [`run_process`], the same runtime and teardown around its own work
+//! (#4624).
 
+use std::future::Future;
 use std::io::Write;
 use std::time::Duration;
 
@@ -20,8 +22,38 @@ pub fn run_main(
     binary: Option<(&'static str, &'static str)>,
     configure: impl FnOnce(HostBuilder) -> HostBuilder,
 ) -> ! {
+    run_process(
+        is_serve(std::env::args_os()),
+        move |environment, mut stdout| async move {
+            run_with(
+                binary,
+                std::env::args_os(),
+                &environment,
+                &mut stdout,
+                configure,
+                None,
+            )
+            .await
+        },
+    )
+}
+
+/// Run `work` on the runtime [`run_main`] uses and exit with its code through the same bounded
+/// teardown: for an embedder whose `main` runs its own `serve` or a forwarding command line
+/// ([`super::run_forwarding`]) instead of [`run_main`]'s.
+///
+/// `serve` says whether `work` is a server ([`is_serve`] of the arguments): a server handles
+/// SIGINT and SIGTERM itself, and its runtime is not waited for at exit; any other work stops at
+/// Ctrl+C with code 130. `work` gets the process's [`Environment`] and stdout, and its future is
+/// polled from the heap; one with a large future inside should box that too, since the future
+/// `work` returns is built on the main thread's stack first (#4523). Builds the runtime itself, so
+/// call it from a plain `fn main`, never inside `#[tokio::main]`.
+pub fn run_process<F, Fut>(serve: bool, work: F) -> !
+where
+    F: FnOnce(Environment, std::io::Stdout) -> Fut,
+    Fut: Future<Output = i32>,
+{
     let environment = Environment::from_process();
-    let serve = is_serve(std::env::args_os());
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -32,18 +64,10 @@ pub fn run_main(
             std::process::exit(1);
         }
     };
-    // Not `.lock()`: `umbel serve --stdio` writes JSON-RPC through the same stdout from another
-    // thread, which a lock held here for the whole run would block for good.
-    let mut stdout = std::io::stdout();
     let (code, interrupted) = runtime.block_on(async {
-        let mut work = Box::pin(run_with(
-            binary,
-            std::env::args_os(),
-            &environment,
-            &mut stdout,
-            configure,
-            None,
-        ));
+        // Not `.lock()`: `serve --stdio` writes JSON-RPC through the same stdout from another
+        // thread, which a lock held here for the whole run would block for good.
+        let mut work = Box::pin(work(environment, std::io::stdout()));
         if serve {
             // `serve` handles SIGINT and SIGTERM itself and exits 0.
             (work.await, false)
@@ -55,7 +79,7 @@ pub fn run_main(
             }
         }
     });
-    let _ = stdout.flush();
+    let _ = std::io::stdout().flush();
     if serve || interrupted {
         // Do not wait for a blocking read of stdin that nothing can cancel (a stdio server stopped
         // by a signal, a prompt interrupted by Ctrl+C).
