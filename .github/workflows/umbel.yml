@@ -63,9 +63,9 @@ on:
       - '.github/workflows/umbel.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
-  # The macOS leg, the MSRV check and the Windows stores job run daily and on demand; Windows
-  # clippy runs on every run that reaches the host, and the Loam OS host's Windows job on every
-  # run that reaches the Loam OS host.
+  # The macOS leg, the Linux PostgreSQL 17 backends leg, the MSRV check and the Windows stores
+  # job run daily and on demand; Windows clippy runs on every run that reaches the host, and the
+  # Loam OS host's Windows job on every run that reaches the Loam OS host.
   schedule:
     - cron: '53 7 * * *'
   workflow_dispatch:
@@ -603,7 +603,8 @@ jobs:
   # Phase 6 backends (D147): throwaway local PostgreSQL clusters and SoftHSM tokens, started from
   # the installed system binaries with no container, external service or credential. Runs against
   # PostgreSQL 16, 18 and 19 (released 2026-11-19) on Linux for every pull request and merge group,
-  # and adds Homebrew PostgreSQL 18 + SoftHSM on macOS daily and on demand. Runs `umbel-testkit-pg`,
+  # and adds PostgreSQL 17 on Linux (so every supported major runs D244's crash-marker canary,
+  # #4493) and Homebrew PostgreSQL 18 + SoftHSM on macOS daily and on demand. Runs `umbel-testkit-pg`,
   # `umbel-store-postgres`, the host's PostgreSQL backend integration tests, and the phase 6 exit
   # (`umbel-first-party`'s `exit_backends::`).
   backends:
@@ -615,7 +616,7 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-          && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
+          && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"17"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
           || '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"}]') }}
     runs-on: ${{ matrix.os }}
     # With the phase 6 exit step, green runs took 43-53 minutes on 2026-12-05 (run 47508608607),
