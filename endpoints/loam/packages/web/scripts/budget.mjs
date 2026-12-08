@@ -80,6 +80,7 @@ export const CEILINGS = Object.freeze({
 	inboxMinified: 13_400, // D115: #2801's cut preview, shown whole before Confirm: 12,366 to 13,076.
 	builderMinified: 21_330, // After D115 (D161): phase 7 step 9's "Ask the builder to fix", 20,800 → 21,330, measured 21,262 (spec 14.9); step 7's builder section, new, measured 20,398 (spec 14.7).
 	copilotBuilderMinified: 20_810, // After D115 (D161): phase 7 step 9's `builder` profile and its preamble, new, measured 20,450 (spec 14.9).
+	builderStageMinified: 7_780, // After D115 (D161): #4592's Export tab and the preview's console and view, chunks the stage loads, new, measured 7,622 (spec 14.10).
 });
 
 /** Group a module id by the package it belongs to. */
@@ -379,6 +380,14 @@ async function measurePage() {
 	const builderChunk = closure(/^assets\/builder-/, afterSurfaces);
 	if (builderChunk.size === 0)
 		throw new Error('budget: the build has no `builder` chunk to measure');
+	// The chunks the builder's stage loads when it needs them (14.10): the Export tab, and a running preview's console and view.
+	const builderStage = closure(
+		/^assets\/(stage-export|preview-surface)-/,
+		new Set([...afterSurfaces, ...builderChunk])
+	);
+	for (const name of ['stage-export', 'preview-surface'])
+		if (![...builderStage].some((file) => file.startsWith(`assets/${name}-`)))
+			throw new Error(`budget: the build has no \`${name}\` chunk to measure`);
 	// Phase 7's `builder` profile (its section 8 and 14.9): the copilot's tool lists, binding and preamble, loaded by a
 	// copilot session's first tool list or `app-*` call, after the late chunks.
 	const copilotBuilder = closure(/^assets\/copilot-builder-/, afterLate);
@@ -451,6 +460,7 @@ async function measurePage() {
 		overlaysMinified: sizeOf(overlaysChunk),
 		inboxMinified: sizeOf(inboxChunk),
 		builderMinified: sizeOf(builderChunk),
+		builderStageMinified: sizeOf(builderStage),
 		copilotBuilderMinified: sizeOf(copilotBuilder),
 		jsMinified: js.reduce((sum, code) => sum + code.length, 0),
 		jsGzip: js.reduce((sum, code) => sum + gzipOf(code), 0),
@@ -570,6 +580,10 @@ const ROWS = [
 	['overlaysMinified', "The chrome's `overlays` chunk, popovers and a toast's link, minified"],
 	['inboxMinified', "The chrome's `inbox` chunk, the inbox section, minified"],
 	['builderMinified', "The chrome's `builder` chunk, the builder section, minified"],
+	[
+		'builderStageMinified',
+		"The builder stage's `stage-export` and `preview-surface` chunks, minified",
+	],
 	[
 		'copilotBuilderMinified',
 		"The kernel's `copilot-builder` chunks, the copilot's `builder` profile and its preamble, minified",

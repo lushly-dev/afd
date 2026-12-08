@@ -4,8 +4,12 @@
  * the stage checks the draft, shows each finding with its suggestion, runs a checked revision with the person's
  * confirmation, and shows its console, whose commands run on the preview copy, its worker view in a renderer frame on
  * the sandbox origin, and its files, read only (7.2); a write ends the preview, and so does leaving the builder. Axe
- * scans the section with the stage open. Every person's action is a press, so each is the kernel's command.
+ * scans the section with the stage open. Every person's action is a press, so each is the kernel's command. Its Export
+ * tab downloads the draft or a version as a `.zip` written in the page, and Promote opens it on promotion's steps (11.1,
+ * 11.3, #4592).
  */
+
+import { readFile } from 'node:fs/promises';
 
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -13,26 +17,36 @@ import {
 	agentCall,
 	axe,
 	type DeploymentSite,
+	deploymentEntry,
+	deploymentFile,
 	ENGINE,
 	focused,
 	kernelCall,
 	launchEngine,
 	openShell,
+	packApp,
 	serveDeployment,
 } from '../harness';
 
 let browser: Browser;
 let site: DeploymentSite;
+/** A deployment that lists an app, so the shell loads the app runtime a publish installs with (step 8). */
+let listed: DeploymentSite;
 const POLL = { timeout: 15_000 };
 
 beforeAll(async () => {
 	site = await serveDeployment({ sandbox: true, config: 'deployment_version = 2\n\n[apps]\n' });
+	listed = await serveDeployment({
+		sandbox: true,
+		config: deploymentFile(deploymentEntry('hello', await packApp('hello'), { order: 10 })),
+	});
 	browser = await launchEngine();
 }, 120_000);
 
 afterAll(async () => {
 	await browser?.close();
 	await site?.close();
+	await listed?.close();
 });
 
 type Result = { success: boolean; data?: Record<string, unknown>; error?: { code: string } };
@@ -126,6 +140,27 @@ function previewCall(page: Page, name: string, input: unknown = {}) {
 		},
 		{ name, input }
 	);
+}
+
+/** A stored `.zip`'s entries, by its central directory, each entry's text from its local header (11.1). */
+function unzipStored(bytes: Buffer): Record<string, string> {
+	const end = bytes.length - 22;
+	expect(bytes.readUInt32LE(end)).toBe(0x06054b50);
+	const count = bytes.readUInt16LE(end + 10);
+	let at = bytes.readUInt32LE(end + 16);
+	const out: Record<string, string> = {};
+	for (let i = 0; i < count; i += 1) {
+		expect(bytes.readUInt32LE(at)).toBe(0x02014b50);
+		expect(bytes.readUInt16LE(at + 10)).toBe(0);
+		const size = bytes.readUInt32LE(at + 20);
+		const nameLength = bytes.readUInt16LE(at + 28);
+		const local = bytes.readUInt32LE(at + 42);
+		const name = bytes.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+		const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+		out[name] = bytes.subarray(start, start + size).toString('utf8');
+		at += 46 + nameLength + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32);
+	}
+	return out;
 }
 
 describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
@@ -386,9 +421,9 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 		await tab('Console').focus();
 		for (const [key, label] of [
 			['ArrowRight', 'View'],
-			['End', 'Files'],
+			['End', 'Export'],
 			['ArrowRight', 'Console'],
-			['ArrowLeft', 'Files'],
+			['ArrowLeft', 'Export'],
 			['Home', 'Console'],
 		]) {
 			await page.keyboard.press(key as string);
@@ -430,6 +465,248 @@ describe(`Phase 7 step 7: the builder section in ${ENGINE}`, () => {
 			true
 		);
 		await expect.poll(() => previewState(page, larder.id), POLL).toBe('APP_NOT_READY');
+		expect(errors).toEqual([]);
+	}, 180_000);
+
+	it('11.1: an Export tab whose chunk does not load says so in its panel, and loads when the person comes back to it', async () => {
+		const { page, errors } = await openShell(browser, listed.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Pantry shelf' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as { id: string };
+		expect(
+			(
+				(await kernelCall(page, 'section-open', {
+					section: 'builder',
+					path: artifact.id,
+				})) as Result
+			).success
+		).toBe(true);
+		await expect
+			.poll(
+				() => builder(page).getByRole('heading', { name: 'Pantry shelf', level: 2 }).count(),
+				POLL
+			)
+			.toBe(1);
+
+		const chunk = /\/assets\/stage-export-[^/]+\.js$/;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(chunk, async (route) => {
+			await held;
+			await route.abort();
+		});
+		const panel = builder(page).getByRole('tabpanel');
+		const status = () => builder(page).getByRole('status').first().textContent();
+		const failure = 'Export could not load. Reload to try again.';
+
+		// The load fails after the person has moved to Files: the status says so. (The Files panel draws no note, so
+		// this does not show the note kept to the Export tab; a running console's "Opening…" is the slot that would.)
+		await builder(page).getByRole('tab', { name: 'Export' }).click();
+		await expect.poll(() => panel.textContent(), POLL).toBe('Loading…');
+		await builder(page).getByRole('tab', { name: 'Files' }).click();
+		await expect.poll(() => panel.getAttribute('aria-labelledby'), POLL).toBe('builder-tab-files');
+		const files = await panel.textContent();
+		release();
+		await expect.poll(status, POLL).toBe(failure);
+		expect(await panel.textContent()).toBe(files);
+
+		// On the Export tab, the failure is drawn in place of "Loading…".
+		await builder(page).getByRole('tab', { name: 'Export' }).click();
+		await expect.poll(() => panel.textContent(), POLL).toBe(failure);
+		expect(errors.length).toBeGreaterThan(0);
+		errors.length = 0;
+
+		// Coming back to the tab forgets the failed load and tries again.
+		await page.unroute(chunk);
+		await builder(page).getByRole('tab', { name: 'Files' }).click();
+		await builder(page).getByRole('tab', { name: 'Export' }).click();
+		await expect
+			.poll(() => builder(page).getByRole('button', { name: 'Download .zip' }).count(), POLL)
+			.toBe(1);
+		expect(await panel.textContent()).not.toContain('could not load');
+		expect(errors).toEqual([]);
+	});
+
+	it("11.1, 11.3: Export downloads the draft or a version as a .zip of app-export's package, and Promote opens it on promotion's steps", async () => {
+		// Publishing installs the version, which needs the shell's app runtime: a deployment that lists an app (step 8).
+		const { page, errors } = await openShell(browser, listed.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Pantry shelf' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as {
+			id: string;
+			instance: string;
+			files: Record<string, string>;
+		};
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 1,
+			files: {
+				'loam-app.toml': `${artifact.files['loam-app.toml']}${command(artifact.instance)}`,
+				'src/handlers.js': HANDLERS,
+			},
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		expect(
+			((await kernelCall(page, 'app-check', { artifact: artifact.id })) as Result).success
+		).toBe(true);
+		const published = (await kernelCall(page, 'app-publish', {
+			artifact: artifact.id,
+			revision: 2,
+			changelog: '<b>First</b> shelf',
+		})) as Result;
+		expect(published.success, JSON.stringify(published)).toBe(true);
+		// The draft moves on past version 1, so the two exports differ.
+		const later = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 2,
+			files: { 'README.md': '# Pantry shelf\n\nLater.\n' },
+		})) as Result;
+		expect(later.success, JSON.stringify(later)).toBe(true);
+		expect(
+			(
+				(await kernelCall(page, 'section-open', {
+					section: 'builder',
+					path: artifact.id,
+				})) as Result
+			).success
+		).toBe(true);
+		await expect
+			.poll(
+				() => builder(page).getByRole('heading', { name: 'Pantry shelf', level: 2 }).count(),
+				POLL
+			)
+			.toBe(1);
+
+		// Promote is not a command (11.3): it opens Export, focus on its steps, and changes nothing.
+		await countPreviews(page);
+		await builder(page).getByRole('button', { name: 'Promote' }).click();
+		await expect
+			.poll(
+				() => builder(page).getByRole('tab', { name: 'Export' }).getAttribute('aria-selected'),
+				POLL
+			)
+			.toBe('true');
+		// The Promote button has the same name, so the poll waits for the heading itself, not the name alone.
+		await expect
+			.poll(async () => {
+				const at = await focused(page);
+				return `${at.tag} ${at.label}`;
+			}, POLL)
+			.toBe('h3 Promote');
+		expect(
+			await builder(page).getByRole('listitem').filter({ hasText: 'runtime = "frame"' }).count()
+		).toBe(1);
+		expect(await previews(page)).toBe(0);
+
+		// What to export: the draft, then each version newest first, a changelog as text (3.7).
+		const from = builder(page).getByLabel('What to export');
+		await expect
+			.poll(() => from.locator('option').allTextContents(), POLL)
+			.toEqual(['The draft, revision 3', 'Version 1: <b>First</b> shelf']);
+		expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBe(
+			undefined
+		);
+		expect(await axe(page)).toEqual([]);
+
+		// The draft's .zip: app-export's files under the app's folder.
+		const draft = (await kernelCall(page, 'app-export', { artifact: artifact.id })) as Result;
+		expect(draft.success, JSON.stringify(draft)).toBe(true);
+		const press = async () => {
+			const [download] = await Promise.all([
+				page.waitForEvent('download', POLL),
+				builder(page).getByRole('button', { name: 'Download .zip' }).click(),
+			]);
+			return {
+				name: download.suggestedFilename(),
+				files: unzipStored(await readFile((await download.path()) as string)),
+			};
+		};
+		const zipped = await press();
+		expect(zipped.name).toBe(`${artifact.instance}-draft-r3.zip`);
+		const under = (files: Record<string, string>) =>
+			Object.fromEntries(
+				Object.entries(files).map(([path, text]) => [`${artifact.instance}/${path}`, text])
+			);
+		expect(zipped.files).toEqual(under(draft.data?.files as Record<string, string>));
+		expect(zipped.files[`${artifact.instance}/README.md`]).toContain('Later.');
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe(`Downloaded ${artifact.instance}-draft-r3.zip`);
+		// Focus stays on the button while the tab is drawn again.
+		expect((await focused(page)).label).toBe('Download .zip');
+
+		// Version 1's .zip: the files it was published with, not the draft's.
+		await from.selectOption('1');
+		const version = (await kernelCall(page, 'app-export', {
+			artifact: artifact.id,
+			version: 1,
+		})) as Result;
+		expect(version.success, JSON.stringify(version)).toBe(true);
+		const zippedVersion = await press();
+		expect(zippedVersion.name).toBe(`${artifact.instance}-v1.zip`);
+		expect(zippedVersion.files).toEqual(under(version.data?.files as Record<string, string>));
+		expect(zippedVersion.files[`${artifact.instance}/README.md`] ?? '').not.toContain('Later.');
+
+		expect(errors).toEqual([]);
+	}, 180_000);
+
+	it('11.1: Run from the Export tab leaves Export and its panel as they are; the console opens in its own tab', async () => {
+		const { page, errors } = await openShell(browser, site.origin);
+		const created = (await kernelCall(page, 'app-create', { title: 'Pantry shelf' })) as Result;
+		expect(created.success, JSON.stringify(created)).toBe(true);
+		const artifact = created.data?.artifact as {
+			id: string;
+			instance: string;
+			files: Record<string, string>;
+		};
+		const written = (await kernelCall(page, 'app-draft-write', {
+			artifact: artifact.id,
+			expectedRevision: 1,
+			files: {
+				'loam-app.toml': `${artifact.files['loam-app.toml']}${command(artifact.instance)}`,
+				'src/handlers.js': HANDLERS,
+			},
+		})) as Result;
+		expect(written.success, JSON.stringify(written)).toBe(true);
+		expect(
+			((await kernelCall(page, 'app-check', { artifact: artifact.id })) as Result).success
+		).toBe(true);
+		expect(
+			(
+				(await kernelCall(page, 'section-open', {
+					section: 'builder',
+					path: artifact.id,
+				})) as Result
+			).success
+		).toBe(true);
+		await builder(page).getByRole('tab', { name: 'Export' }).click();
+		await expect
+			.poll(() => builder(page).getByRole('button', { name: 'Download .zip' }).count(), POLL)
+			.toBe(1);
+
+		// A preview shows only in Console or View.
+		const run = builder(page).locator('#builder-do-run');
+		await expect.poll(() => run.getAttribute('aria-disabled'), POLL).toBe(null);
+		await run.click();
+		await expect
+			.poll(() => builder(page).getByRole('status').first().textContent(), POLL)
+			.toBe('Running revision 2');
+		expect(
+			await builder(page).getByRole('tab', { name: 'Export' }).getAttribute('aria-selected')
+		).toBe('true');
+		expect(await builder(page).getByRole('button', { name: 'Download .zip' }).count()).toBe(1);
+		expect(
+			await builder(page).getByRole('region', { name: 'Console of Pantry shelf' }).count()
+		).toBe(0);
+		await builder(page).getByRole('tab', { name: 'Console' }).click();
+		await expect
+			.poll(
+				() => builder(page).getByRole('region', { name: 'Console of Pantry shelf' }).count(),
+				POLL
+			)
+			.toBe(1);
 		expect(errors).toEqual([]);
 	}, 180_000);
 });

@@ -581,6 +581,18 @@
 			"exportName": "BuilderFilesCompact"
 		},
 		{
+			"id": "builder-export",
+			"title": "Loam/Builder/Export",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderExport"
+		},
+		{
+			"id": "builder-export-compact",
+			"title": "Loam/Builder/ExportCompact",
+			"module": "./builder.specimens.ts",
+			"exportName": "BuilderExportCompact"
+		},
+		{
 			"id": "editor-area",
 			"title": "Loam/Editor/Area",
 			"module": "./editor.specimens.ts",

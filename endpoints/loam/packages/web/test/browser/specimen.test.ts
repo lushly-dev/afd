@@ -785,7 +785,7 @@ describe("P4-E13: Specimen captures of phase 4's parts", () => {
 /**
  * Phase 7 step 7 (its section 7): the builder section with no apps yet, its stage on a draft whose check failed (each
  * finding with its suggestion, Run held back by the check), and the stage's read-only files, each with an ARIA snapshot
- * and an axe scan, in both densities. A hostile title in the list is text (3.7).
+ * and an axe scan, in both densities, and its Export tab (11.1, 11.3). A hostile title or changelog is text (3.7).
  */
 const BUILDER_CAPTURES: [string, string[]][] = [
 	['builder-empty', ['heading "Builder" [level=1]', 'textbox "Title"', 'No apps yet']],
@@ -803,6 +803,16 @@ const BUILDER_CAPTURES: [string, string[]][] = [
 		],
 	],
 	['builder-files', ['tab "Files" [selected]', 'button "README.md" [pressed]', 'Read only']],
+	[
+		'builder-export',
+		[
+			'tab "Export" [selected]',
+			'combobox "What to export": The draft, revision 4',
+			'button "Download .zip"',
+			'heading "Promote" [level=3]',
+			'set runtime = ',
+		],
+	],
 ].flatMap(([id, expected]) => [
 	[id, expected] as [string, string[]],
 	[`${id}-compact`, expected] as [string, string[]],
