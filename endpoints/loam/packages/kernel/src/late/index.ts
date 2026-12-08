@@ -206,6 +206,9 @@ export async function createLateParts(
 			deps.gated
 				? undefined
 				: (shellPerson() ?? (deps.identity?.mode === 'provider' ? undefined : LOCAL_ACTOR)),
+		// Step 11: the hosted wiring and the shell's notices (phase 7's 10.1, 10.5).
+		trust: () => trust,
+		notice: (context, person, fields) => notifications.shellNotice(context, person, fields),
 	});
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
@@ -1067,6 +1070,7 @@ export async function createLateParts(
 		},
 		taintOf: (session: string) => copilot.taintOf(session),
 		noteInbox: (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true }),
+		team: builder.teamSettle,
 	};
 	trust = await wireTrustRecords(byName, deps, own);
 	// 8.1's precedence for kernel keybindings and overrides (8.3).

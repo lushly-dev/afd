@@ -264,7 +264,15 @@ export type LoamKernelErrorCode =
 	// Its step 10: export and import (section 11; D215's chunked import).
 	| 'APP_IMPORT_INVALID'
 	| 'APP_IMPORT_NOT_FOUND'
-	| 'APP_IMPORT_OUT_OF_ORDER';
+	| 'APP_IMPORT_OUT_OF_ORDER'
+	// Its step 11: team publication and approval (10.2 to 10.4; D206, D208, D209, D210).
+	| 'APP_TEAM_UNAVAILABLE'
+	| 'APP_TOO_LARGE_FOR_TEAM'
+	| 'APP_ID_TAKEN'
+	| 'APP_APPROVER_IS_PUBLISHER'
+	| 'APP_VERSION_NOT_PENDING'
+	| 'APP_VERSION_EXISTS'
+	| 'APP_VERSION_REVOKED';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

@@ -1,0 +1,261 @@
+/**
+ * P7-B1's hosted cases (phase 7 specification, 10.9 and section 19; step 11): team publication on the development
+ * profile at `/loam/`, with the built shell in Chromium and Ada (an owner) and Bea (a member) signed in two browser
+ * contexts. Bea offers a version from her builder's Export tab; Ada hears of it after her refresh, her approval view
+ * shows the files against the last approved version, and she approves it; `loam.sqlite` holds the record; and no
+ * entry of the team operations, in either browser's journal or the server's, holds the marker the version carries.
+ */
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { type DevHost, startDevHost } from '@lushly-dev/loam-host/testing';
+import { TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
+import type { Browser } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+	deploymentEntry,
+	hostedProviderDeployment,
+	kernelCall,
+	launchForDevHost,
+	openShell,
+	packApp,
+	type ShellPage,
+} from '../browser/harness';
+
+const BASE = '/loam/';
+const PASSWORD = 'correct horse battery staple';
+const MARKER = 'p7-team-marker';
+/** The team operations whose entries must never hold a version's content (10.3's journals). */
+const TEAM_OPERATIONS = new Set([
+	'app-publish-team',
+	'app-version-offer',
+	'app-version-files',
+	'app-publish-approve',
+]);
+
+let host: DevHost;
+let browser: Browser;
+const opened: ShellPage[] = [];
+
+beforeAll(async () => {
+	host = await startDevHost({
+		config: hostedProviderDeployment(
+			['password'],
+			// A listed app, so the shell loads the apps runtime a publish installs with (step 8).
+			deploymentEntry('hello', await packApp('hello'))
+		),
+		basePath: BASE,
+		organization: { slug: 'acme', name: 'Acme' },
+		people: [
+			{
+				email: 'ada@acme.example',
+				name: 'Ada',
+				role: 'owner',
+				methods: ['password'],
+				password: PASSWORD,
+			},
+			{
+				email: 'bea@acme.example',
+				name: 'Bea',
+				role: 'member',
+				methods: ['password'],
+				password: PASSWORD,
+			},
+		],
+		rateLimit: TEST_RATE_LIMIT,
+	});
+	browser = await launchForDevHost(host);
+}, 120_000);
+afterAll(async () => {
+	await Promise.all(opened.splice(0).map((page) => page.context.close()));
+	await browser?.close();
+	await host?.close();
+});
+
+type Answer<T = unknown> = {
+	success: boolean;
+	data?: T;
+	error?: { code: string; message?: string };
+};
+
+async function signedIn(email: string): Promise<ShellPage> {
+	const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const page = await openShell(browser, host.root, {}, context);
+	opened.push(page);
+	const answer = (await kernelCall(page.page, 'auth-sign-in', {
+		method: 'credentials',
+		email,
+		password: PASSWORD,
+	})) as Answer;
+	expect(answer.success, JSON.stringify(answer.error)).toBe(true);
+	return page;
+}
+
+const call = async <T = unknown>(page: ShellPage, name: string, input: unknown = {}) =>
+	(await kernelCall(page.page, name, input)) as Answer<T>;
+
+const must = async <T = unknown>(page: ShellPage, name: string, input: unknown = {}) => {
+	const answer = await call<T>(page, name, input);
+	expect(answer.success, `${name}: ${JSON.stringify(answer.error)}`).toBe(true);
+	return answer.data as T;
+};
+
+/** The rows of one table of the server's store. */
+const rows = <T>(table: string): T[] =>
+	(
+		host.db().loam.prepare('SELECT value FROM records WHERE tbl = ?').all(table) as Array<{
+			value: string;
+		}>
+	).map((row) => JSON.parse(row.value) as T);
+
+/** Each entry of a browser's journal, whole, as its text. */
+const browserEntries = (page: ShellPage) =>
+	page.page.evaluate(async () => {
+		const shell = document.querySelector('loam-shell') as unknown as {
+			journal: { read(): Promise<Array<Record<string, unknown>>> };
+		};
+		return (await shell.journal.read()).map((entry) => ({
+			command: String(entry.command),
+			text: JSON.stringify(entry),
+		}));
+	});
+
+/** Each entry of the server's journal, whole, as its text. */
+const serverEntries = () =>
+	readFileSync(join(host.data, 'journal.jsonl'), 'utf8')
+		.split('\n')
+		.filter((line) => line.trim() !== '')
+		.flatMap((line) => {
+			try {
+				return [{ command: String(JSON.parse(line).command), text: line }];
+			} catch {
+				return [];
+			}
+		});
+
+/** Bea's checked draft, its next revision written with `files`, published to herself as its next version. */
+async function publish(bea: ShellPage, artifact: string, files: Record<string, string | null>) {
+	const read = await must<{ revision: number }>(bea, 'app-draft-read', { artifact });
+	await must(bea, 'app-draft-write', { artifact, expectedRevision: read.revision, files });
+	const checked = await must<{ report: { ok: boolean; refusals: unknown[] } }>(bea, 'app-check', {
+		artifact,
+	});
+	expect(checked.report.ok, JSON.stringify(checked.report.refusals)).toBe(true);
+	return must<{ version: { version: number } }>(bea, 'app-publish', {
+		artifact,
+		revision: read.revision + 1,
+		changelog: 'A list for the team.',
+	});
+}
+
+describe('P7-B1: team publication on the hosted lane (10.9)', () => {
+	it('Bea offers from her builder, Ada hears after her refresh, reviews the changes and approves', async () => {
+		const ada = await signedIn('ada@acme.example');
+		const bea = await signedIn('bea@acme.example');
+		const adaId = (await must<{ id: string }>(ada, 'account-get')).id;
+
+		// Bea's app, its marker in a source file and in a grant's reason; version 1 approved for the team first.
+		const created = await must<{ artifact: { id: string; files: Record<string, string> } }>(
+			bea,
+			'app-create',
+			{ title: 'Groceries', headless: true }
+		);
+		const artifact = created.artifact.id;
+		const files = created.artifact.files;
+		await publish(bea, artifact, {
+			'loam-app.toml': `${files['loam-app.toml']}\n[[grants]]\nname = "store"\nreason = "Keeps the list. ${MARKER}"\n`,
+			'src/handlers.js': `// ${MARKER}\n${files['src/handlers.js']}`,
+		});
+		expect(
+			(
+				await must<{ version: { approval: { state: string } } }>(bea, 'app-publish-team', {
+					artifact,
+					version: 1,
+				})
+			).version.approval.state
+		).toBe('pending');
+		await must(ada, 'app-publish-approve', { artifact, version: 1 });
+
+		// Version 2 changes the README; Bea offers it from the stage's Export tab.
+		await publish(bea, artifact, { 'README.md': '# Groceries\n\nWhat the team buys.\n' });
+		await must(bea, 'section-open', { section: 'builder', path: artifact });
+		const builder = bea.page.locator('loam-main loam-builder');
+		await builder.locator('#builder-tab-export').click();
+		await builder.locator('#builder-export-from').selectOption('2');
+		await builder.locator('#builder-do-offer').click();
+		await expect
+			.poll(() =>
+				rows<{ version: number; approval: { state: string } }>('app_team_version')
+					.filter((row) => row.version === 2)
+					.map((row) => row.approval.state)
+			)
+			.toEqual(['pending']);
+
+		// Ada's notice comes with her refresh's settle (phase 3's 4.3; 10.5), naming the instance and version alone.
+		await ada.page.evaluate(() => window.dispatchEvent(new Event('online')));
+		await expect
+			.poll(
+				async () =>
+					(
+						(await call<{ notifications: Array<{ title: string }> }>(ada, 'notification-list', {}))
+							.data?.notifications ?? []
+					).map((notice) => notice.title),
+				{ timeout: 15_000 }
+			)
+			.toContain("groceries version 2 waits for an owner's approval");
+
+		// Her approval view: version 2's files against version 1's, then Approve.
+		await must(ada, 'section-open', { section: 'builder', path: 'team' });
+		const team = ada.page.locator('loam-main loam-builder');
+		const key = `${artifact}/2`.replace(/[^a-z0-9]/gi, '-');
+		await team.locator(`#team-review-${key}`).click();
+		await expect
+			.poll(() => team.locator('#team-review-heading').textContent())
+			.toContain('Version 2');
+		const changed = team.locator('ul[aria-label="Changed files"] > li');
+		await expect.poll(() => changed.count()).toBe(1);
+		expect(await changed.first().textContent()).toContain('README.md · changed');
+		const diff = (await changed.first().locator('pre').textContent()) ?? '';
+		expect(diff).toContain('+ What the team buys.');
+		expect(diff).toMatch(/^- /m);
+		await team.locator('#team-do-approve').click();
+
+		// `loam.sqlite` holds the record, approved by Ada, of the digest Bea's version had.
+		await expect
+			.poll(() =>
+				rows<{ version: number; approval: { state: string; by?: string } }>('app_team_version')
+					.filter((row) => row.version === 2)
+					.map((row) => [row.approval.state, row.approval.by])
+			)
+			.toEqual([['approved', adaId]]);
+		const own = await must<{ versions: Array<{ version: number; digest: string }> }>(
+			bea,
+			'app-version-list',
+			{ artifact }
+		);
+		const server = rows<{ version: number; digest: string }>('app_team_version');
+		expect(server.find((row) => row.version === 2)?.digest).toBe(
+			own.versions.find((row) => row.version === 2)?.digest
+		);
+		// Bea's artifact reads `team` once her copy settles.
+		await bea.page.evaluate(() => window.dispatchEvent(new Event('online')));
+		await expect
+			.poll(
+				async () =>
+					(await call<{ artifact: { publication: string } }>(bea, 'app-artifact-get', { artifact }))
+						.data?.artifact.publication,
+				{ timeout: 15_000 }
+			)
+			.toBe('team');
+
+		// No entry of the team operations, in either journal, holds the marker (`scanSecrets`'s way, 10.3).
+		let scanned = 0;
+		for (const entries of [await browserEntries(ada), await browserEntries(bea), serverEntries()])
+			for (const entry of entries) {
+				if (!TEAM_OPERATIONS.has(entry.command)) continue;
+				scanned++;
+				expect(entry.text, entry.command).not.toContain(MARKER);
+			}
+		expect(scanned).toBeGreaterThanOrEqual(6);
+	}, 180_000);
+});

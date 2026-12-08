@@ -2,8 +2,9 @@
  * @fileoverview The builder stage's Export tab (phase 7 specification, 11.1 and 11.3, #4592), a chunk of its own loaded
  * when the tab first opens, measured by its own row beside the section's `builder` chunk (14.2, 14.10). It chooses the draft or a
  * version (`app-version-list`), runs `app-export` and writes its package as a `.zip` in the page, saved as a download;
- * and it lists promotion's steps, which happen outside the shell, as the stage's Promote opens them. A version's
- * changelog is its author's text (3.7): an option's text, never markup.
+ * and it lists promotion's steps, which happen outside the shell, as the stage's Promote opens them. On the hosted
+ * lane it offers the version chosen to the team (`app-publish-team`, 10.5). A version's changelog is its author's text
+ * (3.7): an option's text, never markup.
  */
 
 import type { AppArtifactMetadataV1, AppVersionV1, LoamKernel } from '@lushly-dev/loam-kernel';
@@ -110,6 +111,8 @@ export class ExportPanel {
 	#exporting = false;
 	/** Counts reads of the versions, so an older answer never overwrites a newer one. */
 	#reads = 0;
+	/** The hosted lane, where a version may be offered to the team: `app-team-list` answers there alone. */
+	#team = false;
 
 	readonly host: ExportHost;
 	readonly artifact: string;
@@ -122,12 +125,12 @@ export class ExportPanel {
 	/** Read the versions again; a refused read is said, and leaves the draft alone to export. */
 	async read(): Promise<void> {
 		const mine = ++this.#reads;
-		const answer = (await this.host.kernel.call<{
-			versions: Array<Pick<AppVersionV1, 'version' | 'changelog'>>;
-		}>('app-version-list', { artifact: this.artifact })) as Answer<{
-			versions: Array<Pick<AppVersionV1, 'version' | 'changelog'>>;
-		}>;
+		const [answer, team] = (await Promise.all([
+			this.host.kernel.call('app-version-list', { artifact: this.artifact }),
+			this.host.kernel.call('app-team-list', {}),
+		])) as [Answer<{ versions: Array<Pick<AppVersionV1, 'version' | 'changelog'>> }>, Answer];
 		if (mine !== this.#reads) return;
+		this.#team = team.success;
 		if (!answer.success) this.host.say(this.host.failed(answer));
 		this.#versions = answer.success ? (answer.data?.versions ?? []) : [];
 		if (this.#from !== 'draft' && !this.#versions.some((v) => v.version === this.#from))
@@ -151,10 +154,14 @@ export class ExportPanel {
 		from.value = String(this.#from);
 		from.addEventListener('change', () => {
 			this.#from = from.value === 'draft' ? 'draft' : Number(from.value);
+			// Offer to the team shows for a version alone.
+			if (this.#team) this.host.rerender();
 		});
 		const save = this.host.button('Download .zip', () => this.run(), true);
 		save.id = 'builder-do-export';
 		if (this.#exporting) save.setAttribute('aria-disabled', 'true');
+		const offer = this.host.button('Offer to the team', () => this.offer());
+		offer.id = 'builder-do-offer';
 		return [
 			el(
 				'p',
@@ -162,7 +169,13 @@ export class ExportPanel {
 				`A package folder, ${zipFolder(record.instance)}, with package.json and vite.config.js. In it, run vite build, then loam app check and loam app pack.`
 			),
 			el('label', { for: 'builder-export-from' }, 'What to export'),
-			el('div', { class: 'row' }, from, save),
+			el(
+				'div',
+				{ class: 'row' },
+				from,
+				save,
+				...(this.#team && this.#from !== 'draft' ? [offer] : [])
+			),
 			el(
 				'section',
 				{ class: 'promote', 'aria-labelledby': 'builder-promote' },
@@ -190,6 +203,16 @@ export class ExportPanel {
 				)
 			),
 		];
+	}
+
+	/** `app-publish-team` of the version chosen (10.5), shown only for one: it waits for an owner in the Team view. */
+	async offer(): Promise<void> {
+		const host = this.host;
+		const answer = (await host.kernel.call('app-publish-team', {
+			artifact: this.artifact,
+			version: this.#from,
+		})) as Answer;
+		if (host.active()) host.say(answer.success ? 'Offered to the team' : host.failed(answer));
 	}
 
 	/** `app-export` of the draft or the version chosen, written as a `.zip` in the page and saved (11.1). */

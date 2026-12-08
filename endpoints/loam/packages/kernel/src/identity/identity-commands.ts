@@ -72,6 +72,11 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	'notification-act',
 	'confirmation-group-act',
 	'palette-run',
+	// Phase 7's step 11 (its 10.3): a person offers, withdraws and reads a team version's files.
+	'app-publish-team',
+	'app-version-offer',
+	'app-publish-withdraw',
+	'app-version-files',
 ]);
 
 /**

@@ -81,7 +81,7 @@ import {
 	mountedMailfix,
 } from './mailfix-mount.js';
 import { createScenarioProvider } from './model-scripts.js';
-import { GROCERIES, P7_AUTONOMY } from './p7-drafts.js';
+import { GROCERIES, P7_AUTONOMY, P7_OWNER, P7_SEEDS } from './p7-drafts.js';
 
 export interface SeededKernel {
 	kernel: LoamKernel;
@@ -99,6 +99,11 @@ export interface SeededKernel {
 	copilot?: { host: CopilotHostV1; provider: TestProviderV1 };
 	/** The Mock the kernel signs in through, for a test whose change of person no command makes (another tab's). */
 	auth?: MockAuthAdapter;
+	/**
+	 * A hosted seed's (phase 7's 10.9): the browser kernel of the person a `[person: <name>]` step names, after a focus,
+	 * which runs phase 3's 4.3 refresh.
+	 */
+	person?(name: string): Promise<LoamKernel>;
 	dispose(): Promise<void>;
 }
 
@@ -551,7 +556,7 @@ export async function p5Base(options: {
 }
 
 /** Phase 7's builder on a seed (step 6): the CLI's check, loaded by path (D213), and a Node handler worker. */
-async function builderOptions(gate?: () => Promise<void>): Promise<{
+export async function builderOptions(gate?: () => Promise<void>): Promise<{
 	appCheck: () => Promise<AppCheckPortV1>;
 	openHandlerWorker: NonNullable<KernelPorts['openHandlerWorker']>;
 }> {
@@ -642,4 +647,28 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p5-no-provider': () => p5Base({ provider: false }),
 	'p5-two-mounts': () => p5Base({ provider: true, mailfixb: true }),
 	'p7-base': p7Base,
+	'p7-team': () => p7Team('p7-team'),
 });
+
+/**
+ * A hosted seed of phase 7's milestone B (its 10.9), from step 11: one server and a browser for each of its people, the
+ * kernel a step with no `[person]` runs in being the owner's.
+ */
+async function p7Team(name: string): Promise<SeededKernel> {
+	const seed = P7_SEEDS[name];
+	if (!seed) throw new Error(`No phase 7 seed '${name}'`);
+	const { seedTeam } = await import('./team-harness.js');
+	const harness = await seedTeam(seed);
+	const owner = await harness.browser(seed.people?.[0]?.id ?? P7_OWNER);
+	return {
+		kernel: owner.parts.kernel,
+		journal: owner.journal,
+		store: owner.store,
+		async person(short) {
+			const browser = await harness.browser(`mock-user-${short}@example.com`);
+			await browser.focus();
+			return browser.parts.kernel;
+		},
+		dispose: () => harness.dispose(),
+	};
+}

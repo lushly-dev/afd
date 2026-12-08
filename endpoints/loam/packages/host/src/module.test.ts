@@ -14,12 +14,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedTestPeople, TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
+import { TEAM_SERVER_COMMANDS } from '@lushly-dev/loam-kernel';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { restrictAcls } from './acl.js';
 import { runBootstrap, withBootstrapProvider } from './bootstrap.js';
 import { type DevProfile, runDev } from './dev.js';
 import { INERT_POLICY } from './headers.js';
-import { KERNEL_JOURNAL } from './mcp.js';
+import { HOSTED_MCP_COMMANDS, KERNEL_JOURNAL } from './mcp.js';
 import {
 	type HostServices,
 	type ModulePrincipal,
@@ -409,6 +410,25 @@ describe('P5-C4: the HostModule seam on the real host (10.2.1, T37)', () => {
 			scope: { workspace: 'other' },
 		});
 		expect(JSON.parse(foreign.body).result.error.code).toBe('REQUEST_INVALID');
+	});
+
+	it("P7-B2: `callAs` refuses each of phase 7's team server commands for a signed-in owner", async () => {
+		const target = { artifact: 'art_groceriesaaaaaaaaaaa', version: 1 };
+		const inputs: Record<string, unknown> = {
+			'app-version-offer': { ...target, files: {}, changelog: 'x' },
+			'app-version-files': target,
+			'app-publish-approve': target,
+			'app-publish-decline': { ...target, reason: 'No' },
+			'app-publish-withdraw': target,
+		};
+		expect(Object.keys(inputs).sort()).toEqual([...TEAM_SERVER_COMMANDS].sort());
+		// No connected agent reaches one either: none is served over MCP (10.3).
+		for (const command of [...TEAM_SERVER_COMMANDS, 'app-publish-team'])
+			expect(HOSTED_MCP_COMMANDS, command).not.toContain(command);
+		for (const [command, input] of Object.entries(inputs)) {
+			const refused = await probe('/call', owner, { command, input, scope: { workspace: 'acme' } });
+			expect(JSON.parse(refused.body).result.error.code, command).toBe('SERVER_COMMAND_NOT_SERVED');
+		}
 	});
 
 	it("P5-C4: a member's refusal comes back as the server's own: `workspace-app-set` needs an owner", async () => {

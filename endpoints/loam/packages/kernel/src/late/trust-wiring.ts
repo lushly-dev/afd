@@ -28,6 +28,8 @@ export const SERVER_UNSETTLED: readonly string[] = Object.freeze([
 export const TRUST_COMMAND_NAMES: readonly string[] = Object.freeze([
 	'trust-record-snapshot',
 	'trust-record-migrate',
+	// Phase 7's step 11 (its 10.3): the offer `app-publish-team` sends, which no browser registers.
+	'app-version-offer',
 ]);
 
 /** What `late/` built that the wiring reads. */
@@ -64,6 +66,8 @@ export interface TrustWiringParts {
 	shellPerson(): string | undefined;
 	lateScope: Pick<LateScope, 'applyScopeChange'>;
 	sha256(text: string): Promise<string>;
+	/** Phase 7's team copy (its 10.5), the builder's. */
+	team?: HostedDeps['team'];
 }
 
 /** What `late/` asks of the wiring after it has run; absent where nothing is routed. */
@@ -78,6 +82,8 @@ export type TrustWiring = Pick<
 	| 'begin'
 	| 'stop'
 	| 'connected'
+	| 'send'
+	| 'ownCopy'
 >;
 
 /**
@@ -92,10 +98,15 @@ export async function wireTrustRecords(
 ): Promise<TrustWiring | undefined> {
 	const workspace = deps.scope.workspace.id;
 	if (deps.gated) {
-		const { createTrustMigrate, createTrustSnapshot, defaultPersonaOnly } = await import(
-			'../server/trust-records.js'
-		);
+		const { createTrustMigrate, createTrustSnapshot, defaultPersonaOnly, wireTeamVersions } =
+			await import('./server-parts.js');
+		// Phase 7's team versions (its 10.5), in a hosted `provider` deployment only: they replace the builder's names.
+		const team =
+			deps.identity?.mode === 'provider'
+				? wireTeamVersions(byName, deps, built.personKey)
+				: undefined;
 		const serverDeps = {
+			teamVersions: team,
 			definitionOf: (name: string) => byName.get(name),
 			workspace,
 			store: deps.store,
@@ -152,6 +163,7 @@ export async function wireTrustRecords(
 		},
 		onConfirmationSettled: built.onConfirmationSettled,
 		onConfirmationsRefreshed: built.onConfirmationsRefreshed,
+		team: built.team,
 		kit: DOCUMENT_KIT,
 	});
 	byName.set(parts.settle.name, parts.settle);

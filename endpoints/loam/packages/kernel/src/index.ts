@@ -155,6 +155,8 @@ export {
 	type ServerCallRequestV1,
 	type ServerCallV1,
 	type ServerCommandV1,
+	TEAM_SERVER_COMMANDS,
+	type TeamVersionV1,
 	TRUST_RECORDS_MAX_BYTES,
 	type TrustRecordMigrateInputV1,
 	type TrustRecordMigrateResultV1,

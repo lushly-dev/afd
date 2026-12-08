@@ -121,9 +121,12 @@ describe('the server kernel serves the trust records (phase 6, 6.1)', () => {
 			'personExperiments',
 			'projects',
 			'settings',
+			// Phase 7's step 11: what team versions this person may see (its 10.3), none here.
+			'teamVersions',
 			'workspaceApps',
 			'workspaceExperiments',
 		]);
+		expect(of(owner).teamVersions).toEqual([]);
 	});
 
 	it('P6-E4: digests a snapshot with out-of-order nested keys to an independently computed SHA-256', async () => {

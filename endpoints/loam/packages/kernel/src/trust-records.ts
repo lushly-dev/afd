@@ -32,6 +32,18 @@ export const ROUTED_WRITES_V1: readonly string[] = Object.freeze([
 	'agent-member-withdraw',
 ]);
 
+/**
+ * Phase 7's team commands the server serves (its 10.1, 10.3; step 11): routed whatever their input, and refused by
+ * `HostModule.callAs`. `app-revoke` joins them with step 13.
+ */
+export const TEAM_SERVER_COMMANDS = Object.freeze([
+	'app-version-offer',
+	'app-version-files',
+	'app-publish-approve',
+	'app-publish-decline',
+	'app-publish-withdraw',
+] as const);
+
 /** Run on the hosted server from a browser, in a hosted provider deployment (phase 6, 6.1; phase 5, 10.1). */
 export const SERVER_COMMANDS = Object.freeze([
 	'project-create',
@@ -55,6 +67,7 @@ export const SERVER_COMMANDS = Object.freeze([
 	'notification-act',
 	'notification-read',
 	'notification-archive',
+	...TEAM_SERVER_COMMANDS,
 ] as const);
 
 export type ServerCommandV1 = (typeof SERVER_COMMANDS)[number];
@@ -71,6 +84,7 @@ const ALWAYS_ROUTED: ReadonlySet<string> = new Set([
 	'autonomy-set',
 	'experiment-enable',
 	'experiment-disable',
+	...TEAM_SERVER_COMMANDS,
 ]);
 
 /**
@@ -150,6 +164,50 @@ export interface TrustRecordSnapshotV1 {
 	personExperiments?: Record<string, StoredSettingV1>;
 	/** The caller's own `sntf_*` confirmation rows for enterable scopes, stripped of `KERNEL_ONLY_FIELDS`. */
 	confirmations?: NotificationV1[];
+	/**
+	 * Phase 7's team versions (its 10.5): every approved one for every member, any other only for its publisher and the
+	 * owners. Absent from a server before phase 7's step 11, read as none.
+	 */
+	teamVersions?: TeamVersionV1[];
+}
+
+/**
+ * A version offered to the team (phase 7 specification, 10.2), as the server holds it and each copy shows it: an app
+ * version without its files, bundles and manifest, which only `app-version-files` reads.
+ */
+export interface TeamVersionV1 {
+	/** `<artifact>/<version>`: the copy's row id. */
+	id: string;
+	workspace: string;
+	artifact: string;
+	version: number;
+	/** The server's digest of the offered files, the bundles its check linked and its remote entry's version (5.3). */
+	digest: string;
+	changelog: string;
+	/** The offering person. */
+	publishedBy: string;
+	audience: 'team';
+	approval: {
+		state: 'pending' | 'approved' | 'declined' | 'withdrawn';
+		by?: string;
+		at?: string;
+		reason?: string;
+		selfApproved?: true;
+	};
+	revoked?: { by: string; at: string; reason: string };
+	/** When the server first recorded the offer, on its clock: it never reads the author's self version. */
+	at: string;
+	/** The manifest's `plugin.id`, claimed (D209). */
+	instance: string;
+	/** The manifest's `plugin.title`. */
+	title: string;
+	/** The manifest's grant names. */
+	grants: string[];
+	/** The manifest's command names, with the domain. */
+	commands: string[];
+	/** UTF-8 bytes: the files' JSON envelope, each bundle. */
+	sizes: { files: number; view?: number; handlers?: number };
+	offeredAt: string;
 }
 
 /** What `trust-record-migrate` accepts (phase 5, 10.1.3): browser-local cap and experiment entries to copy once. */

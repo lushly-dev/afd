@@ -37,6 +37,7 @@ import {
 	createSteppingClock,
 	replayKernel,
 } from '../testing.js';
+import type { TeamVersionV1 } from '../trust-records.js';
 import { APP_CALLABLE_SHELL_COMMANDS_V3, type LoamKernel } from '../types.js';
 import {
 	type AppArtifactMetadataV1,
@@ -59,9 +60,40 @@ import {
 	type StoredAppVersionV1,
 	sha256TextDigest,
 } from './index.js';
+import { TEAM_VERSION_TABLE } from './records.js';
 
 const ADA = 'mock-user-ada@example.com';
 const BEA = 'mock-user-bea@example.com';
+
+/** A team version in this browser's copy (10.1), as a settle writes it: the server's record, never a local one. */
+async function seedTeamCopy(
+	store: MemoryAdapter,
+	artifact: string,
+	version: number,
+	fields: Partial<TeamVersionV1> = {}
+): Promise<TeamVersionV1> {
+	const row: TeamVersionV1 = {
+		id: `${artifact}/${version}`,
+		workspace: 'personal',
+		artifact,
+		version,
+		digest: `sha256-${version}`,
+		changelog: 'Initial release',
+		publishedBy: ADA,
+		audience: 'team',
+		approval: { state: 'approved', by: BEA, at: '2026-12-05T00:00:00.000Z' },
+		at: '2026-12-05T00:00:00.000Z',
+		instance: 'team-tool',
+		title: 'Team Tool',
+		grants: [],
+		commands: [],
+		sizes: { files: 1 },
+		offeredAt: '2026-12-05T00:00:00.000Z',
+		...fields,
+	};
+	await store.create(TEAM_VERSION_TABLE, row as never);
+	return row;
+}
 
 const kernels: LoamKernel[] = [];
 afterEach(async () => {
@@ -221,8 +253,24 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		const createdArt = must(created.data, 'created.data').artifact;
 		const id = createdArt.id;
 
-		// Simulate a checked, self-published artifact to prove the two state fields stay independent (5.2).
+		// Simulate a checked, self-published artifact to prove the two state fields stay independent (5.2). Its
+		// `publication` is read from its versions (step 11's 10.1), so the self version is what makes it `self`.
 		const seeded = must(await store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, id), 'seeded');
+		await store.create(ARTIFACT_VERSION_TABLE, {
+			id: artifactVersionRecordId(id, 1),
+			workspace: 'personal',
+			artifact: id,
+			version: 1,
+			digest: 'sha256-test',
+			manifest: {},
+			files: createdArt.files,
+			bundles: { handlers: '// h' },
+			changelog: 'Initial release',
+			publishedBy: seeded.owner,
+			audience: 'self',
+			approval: { state: 'none' },
+			at: '2026-12-05T00:00:00.000Z',
+		} as never);
 		await store.update(ARTIFACT_TABLE, id, {
 			...seeded,
 			draft: 'checked',
@@ -416,8 +464,9 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		const createdArt = must(created.data, 'created.data').artifact;
 		const id = createdArt.id;
 
-		// Seed an approved team version, a self version, and store records for Ada (installed + preview) and Bea (installed).
-		const teamVer: StoredAppVersionV1 = {
+		// Seed a self version, its approved team version in the copy, and store records for Ada (installed + preview)
+		// and Bea (installed). A team version is the server's, read from the copy (step 11's 10.1).
+		const selfVer: StoredAppVersionV1 = {
 			id: artifactVersionRecordId(id, 1),
 			workspace: 'personal',
 			artifact: id,
@@ -428,19 +477,12 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 			bundles: { handlers: '// h' },
 			changelog: 'Initial release',
 			publishedBy: ADA,
-			audience: 'team',
-			approval: { state: 'approved', by: ADA, at: '2026-12-05T00:00:00.000Z' },
-			at: '2026-12-05T00:00:00.000Z',
-		};
-		const selfVer: StoredAppVersionV1 = {
-			...teamVer,
-			id: artifactVersionRecordId(id, 2),
-			version: 2,
 			audience: 'self',
 			approval: { state: 'none' },
+			at: '2026-12-05T00:00:00.000Z',
 		};
-		await store.create(ARTIFACT_VERSION_TABLE, teamVer as never);
 		await store.create(ARTIFACT_VERSION_TABLE, selfVer as never);
+		const teamVer = await seedTeamCopy(store, id, 1);
 
 		const makeStoreRow = (
 			person: string,
@@ -479,7 +521,7 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		expect(refused.error?.suggestion).toContain('app-revoke');
 
 		// Once the team version is revoked, delete succeeds.
-		await store.update(ARTIFACT_VERSION_TABLE, teamVer.id, {
+		await store.update(TEAM_VERSION_TABLE, teamVer.id, {
 			...teamVer,
 			revoked: { by: ADA, at: '2026-12-05T01:00:00.000Z', reason: 'Retired' },
 		} as never);
@@ -487,10 +529,10 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		const deleted = await kernel.call('app-artifact-delete', { artifact: id });
 		expect(deleted.success, JSON.stringify(deleted.error)).toBe(true);
 
-		// Artifact and self version are gone; team version stays.
+		// Artifact and self version are gone; the copy's team version is the server's and stays.
 		expect(await store.get(ARTIFACT_TABLE, id)).toBeNull();
 		expect(await store.get(ARTIFACT_VERSION_TABLE, selfVer.id)).toBeNull();
-		expect(await store.get(ARTIFACT_VERSION_TABLE, teamVer.id)).toBeDefined();
+		expect(await store.get(TEAM_VERSION_TABLE, teamVer.id)).not.toBeNull();
 
 		// Author's namespaces and all previews are gone; Bea's installed copy data stays!
 		expect(await store.get(ARTIFACT_STORE_TABLE, adaInstalled.id)).toBeNull();
@@ -501,7 +543,7 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		);
 	});
 
-	it('P7-A1: visibility and ownership (workspace owner sees record only, non-owner member sees team records only)', async () => {
+	it('P7-A1: visibility and ownership: each person sees only their own local artifacts, an owner too (step 11, 10.1)', async () => {
 		const store = new MemoryAdapter();
 		const { kernel: beaKernel } = await makeKernel({
 			provider: true,
@@ -527,35 +569,25 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		expect(adaArt.success).toBe(true);
 		const adaId = must(adaArt.data, 'adaArt.data').artifact.id;
 
-		// Ada (workspace owner) sees Bea's record via list and get, but cannot read, write or delete Bea's draft.
+		// Ada, the workspace owner, sees none of Bea's local record: each read answers it as a missing one.
 		const adaAll = await adaKernel.call<{ artifacts: AppArtifactSummaryV1[] }>(
 			'app-artifact-list',
 			{ owner: 'all' }
 		);
-		expect(adaAll.data?.artifacts.map((a) => a.id).sort()).toEqual([adaId, beaId].sort());
-		const adaMe = await adaKernel.call<{ artifacts: AppArtifactSummaryV1[] }>('app-artifact-list', {
-			owner: 'me',
-		});
-		expect(adaMe.data?.artifacts.map((a) => a.id)).toEqual([adaId]);
+		expect(adaAll.data?.artifacts.map((a) => a.id)).toEqual([adaId]);
+		for (const [command, input] of [
+			['app-artifact-get', { artifact: beaId }],
+			['app-draft-read', { artifact: beaId }],
+			['app-draft-write', { artifact: beaId, expectedRevision: 1, files: { 'README.md': 'x' } }],
+			['app-artifact-delete', { artifact: beaId }],
+			['app-version-list', { artifact: beaId }],
+		] as const) {
+			expect((await adaKernel.call(command, input)).error?.code, command).toBe(
+				'APP_ARTIFACT_NOT_FOUND'
+			);
+		}
 
-		expect((await adaKernel.call('app-artifact-get', { artifact: beaId })).success).toBe(true);
-		expect((await adaKernel.call('app-draft-read', { artifact: beaId })).error?.code).toBe(
-			'APP_NOT_OWNER'
-		);
-		expect(
-			(
-				await adaKernel.call('app-draft-write', {
-					artifact: beaId,
-					expectedRevision: 1,
-					files: { 'README.md': 'hijack' },
-				})
-			).error?.code
-		).toBe('APP_NOT_OWNER');
-		expect((await adaKernel.call('app-artifact-delete', { artifact: beaId })).error?.code).toBe(
-			'APP_NOT_OWNER'
-		);
-
-		// Bea (member) does NOT see Ada's private draft at all (APP_ARTIFACT_NOT_FOUND).
+		// Bea, a member, does not see Ada's either.
 		const beaAll = await beaKernel.call<{ artifacts: AppArtifactSummaryV1[] }>(
 			'app-artifact-list',
 			{ owner: 'all' }
@@ -564,25 +596,24 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		expect((await beaKernel.call('app-artifact-get', { artifact: adaId })).error?.code).toBe(
 			'APP_ARTIFACT_NOT_FOUND'
 		);
-		expect((await beaKernel.call('app-draft-read', { artifact: adaId })).error?.code).toBe(
-			'APP_ARTIFACT_NOT_FOUND'
-		);
 
-		// Once Ada's artifact is published to team, Bea can list/get it but still gets APP_NOT_OWNER on draft read/write.
-		const adaStored = must(
-			await store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, adaId),
-			'adaStored'
-		);
-		await store.update(ARTIFACT_TABLE, adaId, { ...adaStored, publication: 'team' } as never);
+		// Even with Ada's version approved for the team in the copy, Bea's local reads still miss Ada's artifact:
+		// another person's team versions are read from the copy alone (`app-team-list`, `app-version-files`).
+		await seedTeamCopy(store, adaId, 1);
 		const beaTeam = await beaKernel.call<{ artifacts: AppArtifactSummaryV1[] }>(
 			'app-artifact-list',
 			{ publication: 'team' }
 		);
-		expect(beaTeam.data?.artifacts.map((a) => a.id)).toEqual([adaId]);
-		expect((await beaKernel.call('app-artifact-get', { artifact: adaId })).success).toBe(true);
+		expect(beaTeam.data?.artifacts).toEqual([]);
 		expect((await beaKernel.call('app-draft-read', { artifact: adaId })).error?.code).toBe(
-			'APP_NOT_OWNER'
+			'APP_ARTIFACT_NOT_FOUND'
 		);
+		// Ada's own artifact reads its publication from that copy.
+		const adaTeam = await adaKernel.call<{ artifacts: AppArtifactSummaryV1[] }>(
+			'app-artifact-list',
+			{ publication: 'team' }
+		);
+		expect(adaTeam.data?.artifacts.map((a) => a.id)).toEqual([adaId]);
 	});
 
 	it('P7-A1: D215 redacts app-draft-read content to digests in the journal and replays cleanly', async () => {
@@ -855,8 +886,7 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 			headless: true,
 		});
 		const adaId = must(adaCreated.data, 'adaCreated.data').artifact.id;
-		const adaRow = must(await store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, adaId), 'adaRow');
-		await store.update(ARTIFACT_TABLE, adaId, { ...adaRow, publication: 'team' } as never);
+		await seedTeamCopy(store, adaId, 1);
 
 		// Omitted artifact on destructive app-artifact-delete -> VALIDATION_ERROR, never CONFIRMATION_PENDING.
 		const omitted = await adaKernel.agent.call('app-artifact-delete', {});
@@ -868,9 +898,9 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 		});
 		expect(missing.error?.code).toBe('APP_ARTIFACT_NOT_FOUND');
 
-		// Unowned artifact visible to hosted owner -> APP_NOT_OWNER.
+		// Another person's artifact, which even an owner's local reads answer as missing (step 11's 10.1).
 		const unowned = await adaKernel.agent.call('app-artifact-delete', { artifact: beaId });
-		expect(unowned.error?.code).toBe('APP_NOT_OWNER');
+		expect(unowned.error?.code).toBe('APP_ARTIFACT_NOT_FOUND');
 
 		// Live team version -> APP_ARTIFACT_INSTALLED.
 		const liveTeam = await adaKernel.agent.call('app-artifact-delete', { artifact: adaId });

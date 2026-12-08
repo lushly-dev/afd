@@ -38,6 +38,7 @@ import {
 	SERVER_NOTIFICATION_ID,
 	type ServerCallAnswerV1,
 	type ServerCallRequestV1,
+	TEAM_SERVER_COMMANDS,
 	type TrustRecordSnapshotV1,
 } from '../trust-records.js';
 import { MIGRATION_MARKER_PREFIX } from './hosted.js';
@@ -165,9 +166,14 @@ async function browserHosted(options: {
 
 describe('P5-C1: input-dependent routing predicates (10.1.1)', () => {
 	it('classifies every SERVER_COMMANDS entry and input-dependent rule accurately', () => {
-		expect(SERVER_COMMANDS).toHaveLength(21);
+		// Phase 7's step 11 adds five (its 10.3), every one routed whatever its input.
+		expect(SERVER_COMMANDS).toHaveLength(26);
 		expect(ROUTED_WRITES_V1).toHaveLength(11);
-		expect(ROUTED_WRITES).toHaveLength(19);
+		expect(ROUTED_WRITES).toHaveLength(24);
+		for (const name of TEAM_SERVER_COMMANDS) {
+			expect(isServerRoutedCall(name, {}), name).toBe(true);
+			expect(isServerCommandCall(name, {}), name).toBe(true);
+		}
 		expect(SERVER_NOTIFICATION_ID.test('sntf_0123456789abcdef')).toBe(true);
 		expect(SERVER_NOTIFICATION_ID.test('ntf_0123456789abcdef')).toBe(false);
 		expect(ANY_NOTIFICATION_ID.test('sntf_0123456789abcdef')).toBe(true);

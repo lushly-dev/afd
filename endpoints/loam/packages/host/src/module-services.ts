@@ -13,7 +13,11 @@
 import type { IncomingMessage } from 'node:http';
 import { failure } from '@lushly-dev/afd-core';
 import { membershipOf } from '@lushly-dev/loam-identity';
-import { isServerCommandCall, type ServerCallAnswerV1 } from '@lushly-dev/loam-kernel';
+import {
+	isServerCommandCall,
+	type ServerCallAnswerV1,
+	TEAM_SERVER_COMMANDS,
+} from '@lushly-dev/loam-kernel';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import {
 	type CopilotCall,
@@ -202,8 +206,16 @@ export function createHostServices(options: HostServicesOptions): MintedServices
 			return { ok: true, principal };
 		},
 		async callAs(principal, command, input, scope): Promise<ServerCallAnswerV1> {
-			const checked = await verified(principal, command, input, scope, (name, value) =>
-				isServerCommandCall(name, value)
+			// Phase 7's team commands (its 10.1): a deployer's module acts for a person but never offers, approves,
+			// declines, withdraws or reads a version's files for them.
+			const checked = await verified(
+				principal,
+				command,
+				input,
+				scope,
+				(name, value) =>
+					isServerCommandCall(name, value) &&
+					!(TEAM_SERVER_COMMANDS as readonly string[]).includes(name)
 			);
 			if ('result' in checked) return checked;
 			return run(checked.who, checked.name, checked.input, checked.scope);

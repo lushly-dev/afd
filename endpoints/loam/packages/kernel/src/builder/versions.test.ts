@@ -24,6 +24,8 @@ import {
 	artifactVersionRecordId,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
+	TEAM_VERSION_TABLE,
+	teamVersionKey,
 } from './records.js';
 import { installedManifest, structuralSchema, versionDigest } from './versions.js';
 
@@ -295,17 +297,31 @@ describe('P7-A7: publish to self and versions', () => {
 
 	it('P7-A7: keeps 20 versions, dropping the oldest that is not an approved team version, and numbers on', async () => {
 		const { kernel, store } = await seed();
-		// Version 1, as milestone B will mark it: approved for the team, which is never dropped.
+		// Version 1, approved for the team in the copy (step 11's 10.1), which is never dropped.
 		await publish(kernel, GROCERIES.revision, 'Version 1.');
 		const one = await storedVersion(store, 1);
+		const key = teamVersionKey(one.workspace, ART, 1);
 		await store?.batch([
 			{
 				method: 'PUT',
-				path: `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(one.id)}`,
+				path: `/${TEAM_VERSION_TABLE}/${encodeURIComponent(key)}`,
 				body: {
-					...one,
+					id: `${ART}/1`,
+					workspace: one.workspace,
+					artifact: ART,
+					version: 1,
+					digest: one.digest,
+					changelog: one.changelog,
+					publishedBy: one.publishedBy,
 					audience: 'team',
 					approval: { state: 'approved', by: 'owner', at: one.at },
+					at: one.at,
+					instance: 'groceries',
+					title: 'Groceries',
+					grants: [],
+					commands: [],
+					sizes: { files: 1 },
+					offeredAt: one.at,
 				},
 			},
 		]);

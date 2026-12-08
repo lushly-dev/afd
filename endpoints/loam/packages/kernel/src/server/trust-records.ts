@@ -33,6 +33,7 @@ import type { ProjectV1, ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
 import {
 	canonicalJson,
 	SERVER_NOTIFICATION_ID,
+	type TeamVersionV1,
 	type TrustRecordAgentV1,
 	type TrustRecordMigrateResultV1,
 	type TrustRecordSnapshotV1,
@@ -65,6 +66,8 @@ export interface ServerTrustDeps {
 	/** Current `changes` digest of a declared, non-removed experiment, or undefined. */
 	declaredDigest?: (fullId: string) => Promise<string | undefined>;
 	digest(text: string): Promise<string>;
+	/** Phase 7's team versions this call's person may see (its 10.5); absent off a hosted `provider` deployment. */
+	teamVersions?: ((context: CommandContext) => Promise<TeamVersionV1[]>) | undefined;
 	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z' | 'callNow'>;
 }
 
@@ -148,6 +151,7 @@ export function createTrustSnapshot(deps: ServerTrustDeps): ZodCommandDefinition
 				projects: projects.data?.projects ?? [],
 				workspaceApps: apps.data?.apps ?? [],
 				agents: agents.data?.agents ?? [],
+				...(deps.teamVersions ? { teamVersions: await deps.teamVersions(context) } : {}),
 			};
 			if (!deps.store || !deps.allows || !deps.personKey || !deps.recordId) {
 				return kit.success({ generation: await deps.digest(canonicalJson(base)), ...base });

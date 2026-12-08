@@ -433,9 +433,18 @@ describe('P6-E4: the browser routes the trust-record commands and keeps a copy (
 			'notification-act': { notification: serverNotice, answer: 'confirm' },
 			'notification-read': { notification: serverNotice },
 			'notification-archive': { notification: serverNotice },
+			// Phase 7's step 11 (its 10.3); `app-version-offer` is the server's alone, which no browser registers.
+			'app-version-files': TEAM_TARGET,
+			'app-publish-approve': TEAM_TARGET,
+			'app-publish-decline': { ...TEAM_TARGET, reason: 'Not yet' },
+			'app-publish-withdraw': TEAM_TARGET,
 		};
-		expect(Object.keys(inputs).sort()).toEqual([...ROUTED_WRITES].sort());
-		for (const command of ROUTED_WRITES) {
+		const browserWrites = ROUTED_WRITES.filter((name) => name !== 'app-version-offer');
+		expect(Object.keys(inputs).sort()).toEqual([...browserWrites].sort());
+		expect((await parts.kernel.agent.call('app-version-offer', {})).error?.code).toBe(
+			'COMMAND_NOT_FOUND'
+		);
+		for (const command of browserWrites) {
 			const write = await parts.kernel.agent.call(command, inputs[command]);
 			expect(write.error?.code, command).toBe('HUMAN_REQUIRED');
 			if (command.startsWith('project-'))
@@ -812,6 +821,9 @@ describe('P6-E3: nothing is routed in any other deployment (6.1)', () => {
 	});
 });
 
+/** A team version no store holds: phase 7's step 11 commands, which no other deployment serves. */
+const TEAM_TARGET = { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 };
+
 /** One server command's run: its outcome, and its result and journal slice, serialized. */
 interface CommandRun {
 	name: string;
@@ -836,6 +848,7 @@ async function runServerCommands(
 	const sponsor = mode === 'provider' ? BEA : OLU;
 	const pendingOutcome = mode === 'provider' ? 'ok' : 'AGENT_MEMBER_NOT_PENDING';
 	const autonomyOutcome = hostedNoTransport ? 'SHARED_RECORD_UNAVAILABLE' : 'ok';
+	const teamOutcome = 'APP_TEAM_UNAVAILABLE';
 	const steps: Array<[string, () => unknown, string, string?]> = [
 		['project-create', () => ({ name: 'Delta' }), 'ok'],
 		['project-update', () => ({ project: 'delta', name: 'Delta 2' }), 'ok'],
@@ -884,6 +897,13 @@ async function runServerCommands(
 			() => ({ notification: 'ntf_0000000000000001' }),
 			'NOTIFICATION_NOT_FOUND',
 		],
+		// Phase 7's step 11: off the hosted lane the four the browser defines are `APP_TEAM_UNAVAILABLE`, and the offer
+		// is the server's alone, so the browser registers none (its 10.3).
+		['app-version-offer', () => ({}), 'COMMAND_NOT_FOUND'],
+		['app-version-files', () => TEAM_TARGET, teamOutcome],
+		['app-publish-approve', () => TEAM_TARGET, teamOutcome],
+		['app-publish-decline', () => ({ ...TEAM_TARGET, reason: 'Not yet' }), teamOutcome],
+		['app-publish-withdraw', () => TEAM_TARGET, teamOutcome],
 		// Last so its P4-E17 refusal (`SHARED_RECORD_UNAVAILABLE`) on hosted-without-transport never shifts clock ticks of earlier commands.
 		['autonomy-set', () => ({ level: 'person', cap: 'ask' }), autonomyOutcome],
 	];
@@ -904,7 +924,11 @@ async function runServerCommands(
 		// Every write is journaled, refused or not; transport-only commands are the server's, so the browser has none to journal.
 		const own = slice.filter((entry) => entry.command === name);
 		expect(own.length, name).toBe(
-			name === 'trust-record-snapshot' || name === 'trust-record-migrate' ? 0 : 1
+			name === 'trust-record-snapshot' ||
+				name === 'trust-record-migrate' ||
+				name === 'app-version-offer'
+				? 0
+				: 1
 		);
 		runs.push({
 			name,
@@ -935,6 +959,11 @@ const SINCE_PINNED = [
 	'notification-act',
 	'notification-read',
 	'notification-archive',
+	'app-version-offer',
+	'app-version-files',
+	'app-publish-approve',
+	'app-publish-decline',
+	'app-publish-withdraw',
 	'autonomy-set',
 ];
 const PINNED = JSON.parse(
@@ -1084,10 +1113,18 @@ describe('P6-E3: in a hosted provider deployment, every routed write is the serv
 			['notification-act', { notification: serverNotice, answer: 'confirm' }],
 			['notification-read', { notification: serverNotice }],
 			['notification-archive', { notification: serverNotice }],
+			// Phase 7's step 11: `app-publish-team` sends the fifth, `app-version-offer` (team.test.ts).
+			['app-version-files', TEAM_TARGET],
+			['app-publish-approve', TEAM_TARGET],
+			['app-publish-decline', { ...TEAM_TARGET, reason: 'Not yet' }],
+			['app-publish-withdraw', TEAM_TARGET],
 		];
 		expect(writes.map(([name]) => name).sort()).toEqual(
 			SERVER_COMMANDS.filter(
-				(name) => name !== 'trust-record-snapshot' && name !== 'trust-record-migrate'
+				(name) =>
+					name !== 'trust-record-snapshot' &&
+					name !== 'trust-record-migrate' &&
+					name !== 'app-version-offer'
 			).sort()
 		);
 		// Each answered with the copy's own generation, so no settle follows and the store shows what the calls wrote.

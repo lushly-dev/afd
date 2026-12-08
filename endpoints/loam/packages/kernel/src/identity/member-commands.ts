@@ -181,6 +181,9 @@ export const OWNER_COMMANDS: readonly string[] = Object.freeze([
 	'agent-member-update',
 	'agent-member-remove',
 	'workspace-app-set',
+	// Phase 7's step 11 (its 10.3): an owner answers an offer to the team.
+	'app-publish-approve',
+	'app-publish-decline',
 ]);
 
 /** Step 4's commands whose whole effect is at the provider (3.4): recorded, answered from their entries in a replay. */
