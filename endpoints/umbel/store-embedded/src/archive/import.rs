@@ -12,15 +12,17 @@ use umbel_store::archive::{
     ArchiveItem, ArchiveMemoryKey, ArchiveSortKey, MemoryArchiveState, base64url_decode,
 };
 use umbel_store::{
-    AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, Rev, StoreError,
-    canonical_json, check_identifier, check_record, record_target,
+    AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
+    StoreError, canonical_json, check_identifier, check_record, record_target,
 };
 
 use super::checks::{
     check_key_file, cleanup_interrupted_import_locked, clear_import_mark, clear_memory,
     clear_store, remove_keys_files, remove_memory_files,
 };
-use super::import_memory::{insert_memory_change_item, insert_memory_item};
+use super::import_memory::{
+    check_memory_change_log, insert_memory_change_item, insert_memory_item,
+};
 use super::lane::{check_own, check_standing, import_own, import_standing};
 use super::wrapped;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
@@ -242,6 +244,7 @@ pub(crate) fn import_archive_verified(
         let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
         let mut kinds_with_missing_standing: HashSet<(String, String)> = HashSet::new();
         let mut inserted_memory_records: HashSet<String> = HashSet::new();
+        let mut max_created_rev: i64 = 0;
         let mut mem_store_id: Option<String> = expected_memory_store_id.map(str::to_owned);
         let mut max_change_rev: Rev = 0;
         let mut max_graph_rev: Rev = 0;
@@ -369,6 +372,12 @@ pub(crate) fn import_archive_verified(
                     check_identifier("a graph origin", &origin)?;
                     let graph: DocGraph = serde_json::from_value(contribution)
                         .map_err(|e| StoreError::invalid(format!("graph contribution: {e}")))?;
+                    // The checks a write meets, as PostgreSQL's importer applies them (#4539
+                    // row 18).
+                    GraphBatch {
+                        entries: vec![(origin.clone(), Some(graph.clone()))],
+                    }
+                    .check()?;
                     max_graph_rev = max_graph_rev.max(rev);
                     for node in &graph.nodes {
                         tx.execute(
@@ -449,6 +458,7 @@ pub(crate) fn import_archive_verified(
                         &sealed,
                         aad,
                         &mut inserted_memory_records,
+                        &mut max_created_rev,
                     )?;
                 }
                 ArchiveItem::MemoryChange {
@@ -570,6 +580,7 @@ pub(crate) fn import_archive_verified(
         )?;
 
         if let Some(pending) = pending_mem {
+            check_memory_change_log(pending.conn()?, max_created_rev)?;
             wrapped::verify_before_commit(pending.conn()?)?;
             if provided_keys.is_none() {
                 check_key_file(&keys_path, mem_store_id.as_deref(), timeout)?;

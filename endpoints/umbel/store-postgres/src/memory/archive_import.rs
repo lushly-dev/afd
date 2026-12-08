@@ -189,6 +189,10 @@ pub(crate) struct StreamingMemoryImporter<'a> {
     tombstones: Vec<String>,
     latest_tomb_at: i64,
     deferred_mem_changes: Vec<DeferredMemoryChange>,
+    /// Ids seen live and erased, so one id both live and erased is refused as the embedded
+    /// importer refuses it (#4539 row 22).
+    live_ids: HashSet<String>,
+    erased_ids: HashSet<String>,
 }
 
 impl<'a> StreamingMemoryImporter<'a> {
@@ -224,6 +228,8 @@ impl<'a> StreamingMemoryImporter<'a> {
             tombstones: Vec::new(),
             latest_tomb_at: 0,
             deferred_mem_changes: Vec::new(),
+            live_ids: HashSet::new(),
+            erased_ids: HashSet::new(),
         }
     }
 
@@ -243,6 +249,19 @@ impl<'a> StreamingMemoryImporter<'a> {
         aad: u32,
     ) -> Result<(), StoreError> {
         self.saw_any_memory_item = true;
+        let (seen, other) = if state == MemoryArchiveState::Live {
+            (&mut self.live_ids, &self.erased_ids)
+        } else {
+            (&mut self.erased_ids, &self.live_ids)
+        };
+        if other.contains(&id) {
+            return Err(StoreError::invalid(
+                "the archive holds a memory record both live and erased",
+            ));
+        }
+        if !seen.contains(&id) {
+            seen.insert(id.clone());
+        }
         if aad != 1 && aad != 2 {
             return Err(StoreError::invalid(format!(
                 "unsupported memory archive aad version {aad}"

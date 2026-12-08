@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use umbel_store::archive::{MemoryArchiveState, base64url_decode};
+use umbel_store::memory::MemoryFlag;
 use umbel_store::{AccessSet, Rev, StoreError};
 
 use super::wrapped;
@@ -20,6 +21,7 @@ pub(super) fn insert_memory_item(
     sealed: &BTreeMap<String, String>,
     aad: u32,
     inserted_records: &mut HashSet<String>,
+    max_created_rev: &mut i64,
 ) -> Result<(), Fail> {
     match state {
         MemoryArchiveState::Live => {
@@ -48,6 +50,8 @@ pub(super) fn insert_memory_item(
             let authority = req_str("authority")?;
             let expires = req_i64("expires")?;
             let created_rev = req_i64("createdRev")?;
+            // Every live version counts toward the head check, as on PostgreSQL (#4539 row 20).
+            *max_created_rev = (*max_created_rev).max(created_rev);
             let stored_bytes = req_i64("storedBytes")?;
             let valid_from = req_i64("validFrom")?;
             let recorded_at = req_i64("recordedAt")?;
@@ -81,11 +85,25 @@ pub(super) fn insert_memory_item(
                     .map(serde_json::to_string)
                     .transpose()
                     .map_err(|e| StoreError::invalid(format!("agent json: {e}")))?;
-                let flags_json =
-                    serde_json::to_string(obj.get("flags").unwrap_or(&Value::Array(Vec::new())))
-                        .map_err(|e| StoreError::invalid(format!("flags json: {e}")))?;
-                let flagged =
-                    i64::from(obj.get("flagged").and_then(Value::as_bool).unwrap_or(false));
+                // Each flag a finding this store knows, and a missing `flagged` read from the
+                // flags, as PostgreSQL's importer does (#4539 row 21).
+                let flag_names: Vec<String> = obj
+                    .get("flags")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| StoreError::invalid(format!("memory flags: {e}")))?
+                    .unwrap_or_default();
+                if let Some(unknown) = flag_names.iter().find(|n| MemoryFlag::parse(n).is_none()) {
+                    return Err(StoreError::invalid(format!("unknown flag `{unknown}`")).into());
+                }
+                let flags_json = serde_json::to_string(&flag_names)
+                    .map_err(|e| StoreError::invalid(format!("flags json: {e}")))?;
+                let flagged = i64::from(
+                    obj.get("flagged")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(!flag_names.is_empty()),
+                );
                 let access_json = serde_json::to_string(access_set.tokens())
                     .map_err(|e| StoreError::invalid(format!("access json: {e}")))?;
                 let supersedes_json = serde_json::to_string(
@@ -245,6 +263,36 @@ pub(super) fn insert_memory_change_item(
             "INSERT INTO change_access (rev, token) VALUES (?1, ?2)",
             params![rev_i, token],
         )?;
+    }
+    Ok(())
+}
+
+/// The memory change log's own checks once every item is in, as PostgreSQL's importer makes them
+/// (#4539 row 20): revisions 1 to n with none missing, and no live version's `createdRev`
+/// (`max_created`, the highest of them) past the head.
+pub(super) fn check_memory_change_log(conn: &Connection, max_created: i64) -> Result<(), Fail> {
+    let (count, max_rev): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(rev), 0) FROM changes",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if max_rev != count {
+        let missing: i64 = conn.query_row(
+            "SELECT COALESCE(MIN(c.rev + 1), 1) FROM (SELECT 0 AS rev UNION ALL SELECT rev FROM changes) c
+             WHERE NOT EXISTS (SELECT 1 FROM changes n WHERE n.rev = c.rev + 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        return Err(StoreError::invalid(format!(
+            "archive memory change log is not dense: missing rev {missing}"
+        ))
+        .into());
+    }
+    if max_created > count {
+        return Err(StoreError::invalid(format!(
+            "archived memory createdRev ({max_created}) exceeds memory change log head ({count})"
+        ))
+        .into());
     }
     Ok(())
 }
