@@ -586,7 +586,8 @@ pub trait TaskStore: Send + Sync {
     /// is held, reads `clock` and, at either limit, finishes expired-lease working tasks as
     /// `TASK_LOST` (so dead processes hold no slots, #3011) and evicts the oldest finished task:
     /// the owner's own for the owner's limit, the largest holder's for the total. An evicted
-    /// row goes as a purged row does, its input with it.
+    /// row goes as a purged row does, its input with it. A create refused at a limit commits
+    /// nothing: not its purge, the leases it settled or a row it evicted for the other limit.
     ///
     /// # Errors
     /// [`super::StateError::Conflict`] when the id is already in use (a broken random source);
@@ -630,9 +631,9 @@ pub trait TaskStore: Send + Sync {
     ) -> StateResult<Option<TaskRecord>>;
 
     /// Apply `change` to the unfinished task `id` owned by `owner_digest`, atomically, as
-    /// [`TaskRecord::apply`] does with `clock` read once the write lock is held, then purge what
-    /// has gone by `clock` (embedded SQLite reads it for the purge once the store is open, before
-    /// taking the write lock; PostgreSQL samples its clock inside the write transaction).
+    /// [`TaskRecord::apply`] does with `clock` read once the write lock is held; then, when the
+    /// task is found, purge what has gone by `clock`, even when the change is refused because the
+    /// task has finished.
     ///
     /// Returns whether the change applied: `false` for an unknown id, another owner's task, a
     /// finished task or a change [`TaskRecord::apply`] refuses. A terminal task is never

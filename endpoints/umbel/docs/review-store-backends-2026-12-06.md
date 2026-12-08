@@ -100,7 +100,7 @@ The largest single cases that move as they are:
 | Archived standing: checks and the keep-or-stale decision | `store-embedded/src/archive/lane.rs:237-422` | `store-postgres/src/lane/archive.rs:587-805` |
 | Match: pool, both-direction scoring, fused ranking | `store-embedded/src/lane/matching.rs:265-815` (parts) | `store-postgres/src/lane/matching.rs:45-605` (parts) |
 | Person: the decision core, `render`, the login proof | `store-embedded/src/state/person.rs:476-604, 1285-1351` | `store-postgres/src/state/person.rs:213-362, 776-847` |
-| Task change | calls `TaskRecord::apply` (`state/tasks.rs:922`) | rewrites a subset by hand (`state/tasks.rs:1310-1389`) |
+| Task change | calls `TaskRecord::apply` (`state/tasks.rs:921`) | rewrites a subset by hand (`state/tasks.rs:1318-1397`) |
 | Memory: BM25 and rank order, receipt JSON, stored formats | `store-embedded/src/memory/rank.rs`, `write.rs:513-572`, `rows.rs` | `store-postgres/src/memory/recall.rs:47-198`, `write.rs:1026-1087`, `codec.rs` |
 
 ## 4. Where the backends answer differently
@@ -116,9 +116,9 @@ anyone acts on them. Ten are checked: nine hold as first reported and one (row 2
 | 3 | Memory | A purge under a limit takes records in id order on embedded (`memory/erase.rs:449`) and in creation order on PostgreSQL (`memory/erase.rs:262`) | Checked |
 | 4 | Memory | Embedded's counts still include a record whose key is destroyed and whose rows are not yet removed; PostgreSQL erases in one transaction and never has that state | Reported |
 | 5 | Tasks | PostgreSQL does not keep a task's input (`keeps_input` is the trait's default `false`), so a shared deployment cannot ask a person inside a task. Known: STATUS.md's follow-up of 2026-12-03 | Checked |
-| 6 | Tasks | A refused create rolls everything back on embedded; PostgreSQL commits its purge and settlements | Reported |
+| 6 | Tasks | A refused create rolls everything back on embedded; PostgreSQL commits its purge and settlements | Settled on embedded's answer and pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 7 | Tasks | Ties in eviction break by task id on embedded and by lookup value on PostgreSQL | Reported |
-| 8 | Tasks | An update to a finished task still purges expired rows on embedded; PostgreSQL returns before purging | Reported |
+| 8 | Tasks | An update to a finished task still purges expired rows on embedded; PostgreSQL returns before purging | Settled on embedded's answer and pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 9 | Person | In a listing, a corrupt decision row is skipped on embedded and fails the call on PostgreSQL | Checked |
 | 10 | Usage | A duplicate usage id fails the whole batch on embedded (a `UNIQUE` column) and is skipped on PostgreSQL (`ON CONFLICT DO NOTHING`) | Checked |
 | 11 | Usage | Embedded accepts `+hh:mm` offsets and a lowercase `z` in timestamps; PostgreSQL requires `Z` | Checked |

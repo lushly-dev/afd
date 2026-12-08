@@ -8,7 +8,7 @@
 use crate::support;
 use support::{open, open_state, spawn_writer};
 use umbel_store::Backend;
-use umbel_store::conformance::{GROUP_NAMES, Suite, run_suite};
+use umbel_store::conformance::{GROUP_NAMES, Suite, run_settled, run_suite};
 use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
 
 #[test]
@@ -69,4 +69,18 @@ fn the_suite_certifies_the_embedded_backend() {
         let text = serde_json::to_string_pretty(&signed).expect("the report as JSON");
         std::fs::write(&path, format!("{text}\n")).expect("writing the report");
     }
+}
+
+/// The host-state rows of the store backends review settled so far (#4539), outside the
+/// certified groups until suite version 5 (#4543).
+#[test]
+fn the_settled_backend_rows_hold_on_the_embedded_backend() {
+    let report = run_settled(&open_state);
+    println!("{report}");
+    report.assert_passed();
+    assert!(
+        report.skipped().is_empty(),
+        "skipped: {:?}",
+        report.skipped()
+    );
 }
