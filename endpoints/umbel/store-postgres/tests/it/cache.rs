@@ -1057,9 +1057,12 @@ fn orphan_reconciliation_remote_check_bare_show_and_epoch_switch_upload() {
     let idx_a =
         PgIndex::open_with_delete_grace(ctx.clone(), cache_a.path(), Duration::from_secs(5), grace)
             .expect("idx_a");
-    let idx_b =
-        PgIndex::open_with_delete_grace(ctx.clone(), cache_b.path(), Duration::from_secs(5), grace)
-            .expect("idx_b");
+    // Step 4 reads `race-upload.dat` through `idx_b`, a segment that is never committed to
+    // `meta.json`. `idx_b`'s purge thread prunes every local file outside `meta.json` once it is
+    // `delete_grace` old, so with the short grace a cold read that stalled that long between
+    // publishing the file to `cache_b` and reopening it lost the file (#4637). Nothing here
+    // depends on `idx_b` pruning, so it keeps the default grace (600 s) for the whole test.
+    let idx_b = PgIndex::open(ctx.clone(), cache_b.path(), Duration::from_secs(5)).expect("idx_b");
 
     // 1. Instance A commits gen 1; Instance B commits gen 2 while Instance A is already open.
     //    `idx_a.check()` must refresh its ManagedDirectory and validate remote segments too!

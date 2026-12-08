@@ -18,9 +18,9 @@ use umbel_store::{
     BackendKind, DocumentStore, Expect, ReaderFilter, STORE_TRAITS_VERSION, StoreError,
 };
 use umbel_store_postgres::{
-    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, FilesKeyring, Keyring, KeyringBackend, NAMING_KEY,
-    PgClock, PgCursorStore, PgDocumentStore, PgKeyAdmin, PgPool, PgSpaceContext, PgStateContext,
-    Pkcs11Config, Pkcs11KeyService, PostgresKeyring, RotationLease, SCHEMA_VERSION,
+    ATTEST_KEY, CRATE_NAME, CRATE_VERSION, EpochState, FilesKeyring, Keyring, KeyringBackend,
+    NAMING_KEY, PgClock, PgCursorStore, PgDocumentStore, PgKeyAdmin, PgPool, PgSpaceContext,
+    PgStateContext, Pkcs11Config, Pkcs11KeyService, PostgresKeyring, RotationLease, SCHEMA_VERSION,
     STATE_SPACE_NAME, SchemaName, StoredCertification, TestClock, record_certification,
 };
 use umbel_testkit_pg::PgCluster;
@@ -89,6 +89,38 @@ fn seed_space_certification(pool: &PgPool, attest_key: &[u8; 32], now_ms: i64) {
         },
     )
     .expect("record signed certification");
+}
+
+/// Wait until the keyring holds `epoch` retired with a `retired_at` before the test advances its
+/// clock (#4658). The head shows the shrunken `live_epochs` once the retire transaction commits,
+/// but the scheduler stamps the keyring's `retired_at` only after that commit, and destruction
+/// reads the keyring's stamp (#3939). Advancing the clock in between stamps it at the advanced
+/// time, so the recovery window never elapses. Reading the keyring itself, rather than counting
+/// a finished tick, also covers a stamp that failed and is made by a later tick's reconcile.
+async fn wait_for_keyring_retired(kr: &Arc<Keyring>, schema: &SchemaName, epoch: u64) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let kr_read = Arc::clone(kr);
+        let schema_name = schema.as_str().to_owned();
+        let epochs = tokio::task::spawn_blocking(move || {
+            umbel_store::blocking::in_blocking(|| kr_read.backend().list_epochs("pg", &schema_name))
+        })
+        .await
+        .expect("list keyring epochs join")
+        .expect("list keyring epochs");
+        let entry = epochs.into_iter().find(|e| e.epoch == epoch);
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.state == EpochState::Retired && e.retired_at.is_some())
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the keyring to retire epoch {epoch} (got {entry:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[test]
@@ -248,6 +280,8 @@ fn rotation_scheduler_rotates_destroys_respects_lease_and_shuts_down_cleanly() {
             );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
+
+        wait_for_keyring_retired(&kr, &schema, 1).await;
 
         // Advance TestClock past recovery_days (31 days): scheduler destroys retired epoch 1!
         test_clock.advance_days(31);
@@ -870,6 +904,8 @@ namespace = "corp"
                     "retired",
                     "incompatible peer must NOT have destroyed @state epoch 1"
                 );
+
+                wait_for_keyring_retired(&kr, &state_schema, 1).await;
 
                 // 3. Advance the admitted host's clock past `recovery_days = 30`: `@state` epoch 1
                 //    is destroyed cleanly!
