@@ -25,12 +25,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use serde_json::Value;
-use umbel_sdk::{HostError as ServiceError, RecordPutOptions};
+use umbel_sdk::{HostError as ServiceError, RecordPut, RecordPutOptions};
 use umbel_store::lane::{
-    Decision, Evidence, FindPage, LaneRecord, LaneState, LaneWrite, MAX_MATCH_TEXTS, MatchPage,
-    MatchVectors, MeaningState, OwnCollection, OwnInfo, OwnMark, RecordDecision, RecordDecl,
-    RecordFind, RecordMatch, RecordRef, Standing, StandingLabel, StandingView, check_access_refs,
-    extract, is_speaker,
+    Decision, DeclaredPut, DeclaredPutItem, Evidence, FindPage, LaneRecord, LaneState, LaneWrite,
+    MAX_MATCH_TEXTS, MatchPage, MatchVectors, MeaningState, OwnCollection, OwnInfo, OwnMark,
+    RecordDecision, RecordDecl, RecordFind, RecordMatch, RecordRef, Standing, StandingLabel,
+    StandingView, check_access_refs, extract, is_speaker,
 };
 use umbel_store::{
     Assurance, ContentHash, Embedder, Envelope, Expect, MemoryFlag, RecordMeta, Rev, StoreError,
@@ -43,6 +43,9 @@ use crate::store::{SpaceStores, host_error, records};
 use crate::workspace::{DefaultAccess, SpaceConfig, VerifiedAdmits};
 
 type Result<T> = std::result::Result<T, ServiceError>;
+
+/// The most puts one `record_put_many` call may make (#4534).
+const MAX_PUTS: usize = 256;
 
 fn invalid(code: &str, message: impl std::fmt::Display) -> ServiceError {
     ServiceError::Invalid(format!("{code}: {message}"))
@@ -393,11 +396,65 @@ impl CallServices {
         decl: &RecordDecl,
         id: &str,
         body: Value,
-        mut envelope: Envelope,
+        envelope: Envelope,
         expect: Expect,
         evidence: Option<Evidence>,
         inherit_access_from: Vec<RecordRef>,
     ) -> Result<RecordMeta> {
+        let embedder = self.shared.meaning.space_embedder(space);
+        let (item, match_text) = self.prepare_declared(
+            space,
+            decl,
+            id,
+            body,
+            envelope,
+            expect,
+            evidence,
+            inherit_access_from,
+            embedder.as_deref(),
+        )?;
+        // 7. One transaction, as the writer: an existing record it may not read is taken, and
+        // evidence and access targets must name items it may read.
+        let writer = self.filter(space)?;
+        let done = stores
+            .documents
+            .put_declared_record(
+                &self.shared.instance,
+                decl,
+                id,
+                item.body,
+                item.envelope,
+                item.expect,
+                item.lane,
+                &writer,
+            )
+            .map_err(|error| lane_error(&decl.kind, error))?;
+        Ok(self.after_declared(
+            space,
+            stores,
+            decl,
+            id,
+            done,
+            match_text,
+            embedder.as_deref(),
+        ))
+    }
+
+    /// Steps 2 to 6 of a declared put (section 4.2), which every put of a batch makes before the
+    /// batch's one transaction: the put for the store, and its match value, for step 8.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_declared(
+        &self,
+        space: &str,
+        decl: &RecordDecl,
+        id: &str,
+        body: Value,
+        mut envelope: Envelope,
+        expect: Expect,
+        evidence: Option<Evidence>,
+        inherit_access_from: Vec<RecordRef>,
+        embedder: Option<&dyn Embedder>,
+    ) -> Result<(DeclaredPutItem, Option<String>)> {
         // 2. A principal.
         let principal = effective_principal_of(&self.context).ok_or_else(|| {
             invalid(
@@ -460,51 +517,147 @@ impl CallServices {
                 ));
             }
         }
-        // 7. One transaction, as the writer: an existing record it may not read is taken, and
-        // evidence and access targets must name items it may read.
-        let writer = self.filter(space)?;
-        let embedder = self.shared.meaning.space_embedder(space);
+        let match_text = decl
+            .matched
+            .and_then(|pos| found.texts.get(pos))
+            .cloned()
+            .flatten();
         let lane = LaneWrite {
             evidence,
             flags,
-            model: embedder.as_ref().map(|e| e.model().clone()),
+            model: embedder.map(|e| e.model().clone()),
             quota: Some(self.shared.workspace.record_quota()),
             inherit_access_from: deduped_refs,
         };
-        let done = stores
-            .documents
-            .put_declared_record(
-                &self.shared.instance,
-                decl,
-                id,
+        Ok((
+            DeclaredPutItem {
+                decl: decl.clone(),
+                id: id.to_owned(),
                 body,
                 envelope,
                 expect,
                 lane,
-                &writer,
-            )
-            .map_err(|error| lane_error(&decl.kind, error))?;
+            },
+            match_text,
+        ))
+    }
+
+    /// What follows a declared put that committed: the call's notes, and step 8, a vector, only
+    /// when step 7 says one is needed and the space's model loaded. No failure here fails the put.
+    #[allow(clippy::too_many_arguments)]
+    fn after_declared(
+        &self,
+        space: &str,
+        stores: &Arc<SpaceStores>,
+        decl: &RecordDecl,
+        id: &str,
+        done: DeclaredPut,
+        match_text: Option<String>,
+        embedder: Option<&dyn Embedder>,
+    ) -> RecordMeta {
         self.note_write(done.meta.rev);
         self.note_record_access(space, &done.access);
-        // 8. A vector, after the write (section 4.2, step 8): only when step 7 committed and says
-        // one is needed, and the space's model loaded. No failure here fails the put.
-        if let (Some(digest), Some(embedder)) = (done.embed, embedder)
-            && let Some(match_text) = decl
-                .matched
-                .and_then(|pos| found.texts.get(pos))
-                .and_then(Option::as_deref)
+        if let (Some(digest), Some(embedder), Some(match_text)) = (done.embed, embedder, match_text)
         {
             embed_after_put(
                 &self.shared.instance,
                 decl,
                 id,
                 &digest,
-                match_text,
-                embedder.as_ref(),
+                &match_text,
+                embedder,
                 stores.documents.as_ref(),
             );
         }
-        Ok(done.meta)
+        done.meta
+    }
+
+    /// `record_put_many` (#4534): several declared puts, each through steps 1 to 6, then one
+    /// transaction for those that passed, in order, then each one's step 8. Each put answers
+    /// its own result; a failure of the store ends the call with nothing of it written.
+    pub(super) fn svc_record_put_many(
+        &self,
+        space: &str,
+        puts: Vec<RecordPut>,
+    ) -> Result<Vec<Result<RecordMeta>>> {
+        let stores = self.writing("records_write", space, None)?;
+        // The batch holds the space's write lock for all its puts, so it is bounded: other
+        // writers wait for one batch as they would for one put.
+        if puts.len() > MAX_PUTS {
+            return Err(invalid(
+                records::RECORD_PUTS_TOO_MANY,
+                format!("at most {MAX_PUTS} puts may be made in one call"),
+            ));
+        }
+        let embedder = self.shared.meaning.space_embedder(space);
+        let writer = self.filter(space)?;
+        let mut results: Vec<Option<Result<RecordMeta>>> = Vec::with_capacity(puts.len());
+        let mut items = Vec::new();
+        let mut pending = Vec::new();
+        for put in puts {
+            let prepared = self.lane_kind(&put.kind).and_then(|decl| {
+                if put.options.evidence.is_some() && !decl.standing {
+                    return Err(invalid(
+                        records::RECORD_KIND_NOT_STANDING,
+                        format!("{} is not a standing kind", put.kind),
+                    ));
+                }
+                self.prepare_declared(
+                    space,
+                    decl,
+                    &put.id,
+                    put.body,
+                    put.envelope,
+                    put.expect,
+                    put.options.evidence,
+                    put.options.inherit_access_from,
+                    embedder.as_deref(),
+                )
+            });
+            match prepared {
+                Ok((item, match_text)) => {
+                    pending.push((results.len(), match_text));
+                    items.push(item);
+                    results.push(None);
+                }
+                Err(error) => results.push(Some(Err(error))),
+            }
+        }
+        if !items.is_empty() {
+            let decls: Vec<(RecordDecl, String)> = items
+                .iter()
+                .map(|item| (item.decl.clone(), item.id.clone()))
+                .collect();
+            let written = stores
+                .documents
+                .put_declared_records(&self.shared.instance, items, &writer)
+                .map_err(host_error)?;
+            // One result an item, or the answer cannot be paired with the puts.
+            if written.len() != pending.len() {
+                return Err(host_error(StoreError::Corrupt(format!(
+                    "the store answered {} results for {} puts",
+                    written.len(),
+                    pending.len()
+                ))));
+            }
+            for ((done, (at, match_text)), (decl, id)) in
+                written.into_iter().zip(pending).zip(decls)
+            {
+                results[at] = Some(match done {
+                    Ok(done) => Ok(self.after_declared(
+                        space,
+                        &stores,
+                        &decl,
+                        &id,
+                        done,
+                        match_text,
+                        embedder.as_deref(),
+                    )),
+                    Err(error) => Err(lane_error(&decl.kind, error)),
+                });
+            }
+        }
+        Ok(results.into_iter().flatten().collect())
     }
 
     pub(super) fn svc_record_read(

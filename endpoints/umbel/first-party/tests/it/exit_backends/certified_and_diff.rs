@@ -1,7 +1,7 @@
 //! Exit points 1 and 2 (phase 6 specification, section 9):
 //! - **Point 1 (Certified):** uncertified PostgreSQL space answers `STORE_BACKEND_UNCERTIFIED`
 //!   while embedded stays usable; `umbel-first-party call store-certify` runs the full 38-group /
-//!   250-case suite as the runtime role and records the MAC-signed `scope = "full"` report in
+//!   251-case suite as the runtime role and records the MAC-signed `scope = "full"` report in
 //!   `umbel_meta.certifications`; a single-byte tamper of either `report_json` or `mac` fails
 //!   verification with `STORE_CORRUPT`. The companion embedded backend conformance run and its
 //!   stored signed report (`UMBEL_CERTIFICATION_OUT`) run in `umbel.yml`'s `knowledge` job
@@ -169,7 +169,7 @@ fn point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal() {
             assert_eq!(data["outcome"], json!("passed"));
             assert_eq!(data["scope"], json!("full"));
             assert_eq!(data["suite"]["groups"], json!(38));
-            assert_eq!(data["suite"]["cases"], json!(250));
+            assert_eq!(data["suite"]["cases"], json!(251));
             assert_eq!(data["suite"]["storeTraits"], json!(4));
             assert_eq!(data["suite"]["suiteVersion"], json!(SUITE_VERSION));
             assert!(

@@ -50,7 +50,68 @@ impl RecordPutOptions {
     }
 }
 
+/// One put of [`Cx::record_put_many`]: the arguments of [`Cx::record_put_with`] but the space,
+/// which the batch shares (#4534).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordPut {
+    /// The record's declared kind.
+    pub kind: String,
+    /// The record's id.
+    pub id: String,
+    /// The record's body.
+    pub body: Value,
+    /// The record's envelope.
+    pub envelope: Envelope,
+    /// What the put expects of the stored record.
+    pub expect: Expect,
+    /// Evidence and access inheritance, as for [`Cx::record_put_with`].
+    pub options: RecordPutOptions,
+}
+
+impl RecordPut {
+    /// A put of `kind` and `id`, with no options.
+    #[must_use]
+    pub fn new(
+        kind: impl Into<String>,
+        id: impl Into<String>,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+    ) -> Self {
+        Self {
+            kind: kind.into(),
+            id: id.into(),
+            body,
+            envelope,
+            expect,
+            options: RecordPutOptions::default(),
+        }
+    }
+
+    /// The put with `options`.
+    #[must_use]
+    pub fn with_options(mut self, options: RecordPutOptions) -> Self {
+        self.options = options;
+        self
+    }
+}
+
 impl Cx {
+    /// Grant `records_write`: several puts of declared kinds, in order, which the host commits
+    /// together where its store can (#4534). Each put answers its own result, as
+    /// [`Cx::record_put_with`] would, and sees the puts before it.
+    ///
+    /// # Errors
+    /// See [`RecordWriteServices::record_put_many`](crate::RecordWriteServices::record_put_many).
+    pub fn record_put_many(
+        &self,
+        space: &str,
+        puts: Vec<RecordPut>,
+    ) -> Result<Vec<Result<RecordMeta, HostError>>, HostError> {
+        self.check_space(space)?;
+        self.host()?.record_put_many(space, puts)
+    }
+
     /// Grant `records_write`: write a record of a declared kind with optional evidence and
     /// record-to-record access inheritance (D169, #3417).
     ///

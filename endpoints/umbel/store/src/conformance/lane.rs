@@ -107,6 +107,10 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
         "a_declared_put_inherits_access_from_its_targets",
         super::lane_access::inherits_access,
     ),
+    (
+        "a_batch_puts_in_order_and_a_refused_put_leaves_the_rest",
+        super::lane_batch::a_batch,
+    ),
 ];
 
 pub(super) const NO_LANE: &str = "this backend has no record lane";
@@ -119,7 +123,7 @@ pub(super) fn pointer(text: &str) -> Result<Pointer, String> {
 }
 
 /// A kind `note` without standing: two text pointers, two key pointers, the first text matched.
-fn decl() -> Result<RecordDecl, String> {
+pub(super) fn decl() -> Result<RecordDecl, String> {
     Ok(RecordDecl {
         kind: "note".to_owned(),
         standing: false,
@@ -160,14 +164,14 @@ pub(super) fn lane(env: &Env<'_>) -> Result<Option<(Fresh, LaneOpen)>, String> {
     Ok(fresh.stores.lane.map(|open| (fresh, open)))
 }
 
-fn write(flags: &[MemoryFlag]) -> LaneWrite {
+pub(super) fn write(flags: &[MemoryFlag]) -> LaneWrite {
     LaneWrite {
         flags: flags.to_vec(),
         ..LaneWrite::default()
     }
 }
 
-fn put(
+pub(super) fn put(
     d: &dyn DocumentStore,
     decl: &RecordDecl,
     id: &str,
@@ -187,12 +191,12 @@ fn put(
 }
 
 /// A body with a statement, a bed and tags.
-fn note(statement: &str, bed: &str, tags: &[&str]) -> Value {
+pub(super) fn note(statement: &str, bed: &str, tags: &[&str]) -> Value {
     json!({ "statement": statement, "bed": bed, "tags": tags })
 }
 
 /// A find of everything of the kind, by id, counted.
-fn all(decl: &RecordDecl) -> RecordFind {
+pub(super) fn all(decl: &RecordDecl) -> RecordFind {
     RecordFind {
         kind: decl.kind.clone(),
         keys: Vec::new(),
@@ -227,7 +231,7 @@ pub(super) fn ids(page: &FindPage) -> Vec<&str> {
         .collect()
 }
 
-fn find(
+pub(super) fn find(
     d: &dyn DocumentStore,
     decl: &RecordDecl,
     query: &RecordFind,

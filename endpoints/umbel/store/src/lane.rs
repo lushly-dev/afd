@@ -6,6 +6,7 @@
 //! functions of [`score`] are pure, so every backend refuses alike and scores alike, as
 //! [`check_record`](crate::check_record) does. Nothing here reads a store.
 
+mod batch;
 mod bindings;
 mod extract;
 mod normalise;
@@ -25,6 +26,7 @@ use crate::envelope::Assurance;
 use crate::error::{Result, StoreError};
 use crate::memory::MemoryFlag;
 
+pub use batch::{DeclaredPutItem, refuses_one_put};
 pub use bindings::{
     ResolvedStaleBindings, lookup_affirmed_wording, resolve_stale_bindings, text_only_extract,
 };

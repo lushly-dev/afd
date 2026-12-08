@@ -1027,3 +1027,96 @@ version = "1"
     assert!(put(&host, agent("ada"), bed).await.success);
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
+
+/// `record_put_many` (#4534): each put is made as `record_put` makes it, in order and seeing
+/// the puts before it, and answers its own result; a refused put writes nothing of itself and
+/// leaves the rest, and the call's revisions are noted once.
+#[tokio::test]
+async fn several_puts_in_one_call_each_answer_and_a_refused_one_leaves_the_rest() {
+    let (dir, host) = make(&config("", ""));
+    let many = run(
+        &host,
+        agent("ada"),
+        "notes-write",
+        "putMany",
+        json!({ "puts": [
+            // A standing kind, whose envelope claims what only the host fills.
+            { "kind": "note", "id": "n1", "authority": "person", "version": 1,
+              "body": { "statement": STATEMENT, "bed": "north", "tags": ["roses"] } },
+            { "kind": "note", "id": "n1", "expect": "absent",
+              "body": { "statement": "Prune roses in summer.", "bed": "north", "tags": ["roses"] } },
+            { "kind": "plain", "id": "p1", "body": {} },
+            { "kind": "note", "id": "n2", "body": { "statement": 5 } },
+            { "kind": "bed", "id": "b1", "body": { "name": "North bed", "about": "Roses." },
+              "inheritAccessFrom": [{ "kind": "note", "id": "n1" }] },
+        ] }),
+    )
+    .await;
+    assert_eq!(
+        result(&many),
+        json!([
+            { "rev": 1 },
+            { "error": "CONFLICT" },
+            { "error": "INVALID" },
+            { "error": "INVALID" },
+            { "rev": 2 },
+        ])
+    );
+    assert_eq!(
+        metadata(&many)["dev.umbel/changes"],
+        json!({ "fromRev": 1, "toRev": 2, "count": 2 })
+    );
+    let n1 = read(&host, agent("ada"), "note", "n1").await;
+    assert_eq!(
+        n1["body"]["statement"], STATEMENT,
+        "the refused put left it"
+    );
+    assert_eq!(n1["envelope"]["access"], json!(["principal:agent:ada"]));
+    assert_eq!(
+        n1["envelope"]["principal"], "agent:ada",
+        "the host's envelope"
+    );
+    assert_eq!(
+        n1["envelope"]["authority"], "agent",
+        "the host's authority (D71)"
+    );
+    assert_eq!(n1["envelope"]["version"], 3);
+    let b1 = read(&host, agent("ada"), "bed", "b1").await;
+    assert_eq!(
+        b1["envelope"]["access"],
+        json!(["principal:agent:ada"]),
+        "a put inherits from a record written before it in the same call"
+    );
+    assert_eq!(read(&host, agent("bo"), "bed", "b1").await, Value::Null);
+    assert_eq!(count(dir.path(), "SELECT COUNT(*) FROM records"), 2);
+    assert_eq!(count(dir.path(), "SELECT COUNT(*) FROM record_lane"), 2);
+    // A call over the bound is refused whole, and writes nothing.
+    let puts: Vec<Value> = (0..257)
+        .map(|n| json!({ "kind": "bed", "id": format!("b-{n}"), "body": { "name": "A bed" } }))
+        .collect();
+    let over = run(
+        &host,
+        agent("ada"),
+        "notes-write",
+        "putMany",
+        json!({ "puts": puts }),
+    )
+    .await;
+    assert_eq!(code(&over), "INVALID");
+    assert!(
+        message(&over).contains("RECORD_PUTS_TOO_MANY"),
+        "{}",
+        message(&over)
+    );
+    assert_eq!(count(dir.path(), "SELECT COUNT(*) FROM records"), 2);
+    // An empty call writes nothing and answers nothing.
+    let none = run(
+        &host,
+        agent("ada"),
+        "notes-write",
+        "putMany",
+        json!({ "puts": [] }),
+    )
+    .await;
+    assert_eq!(result(&none), json!([]));
+}

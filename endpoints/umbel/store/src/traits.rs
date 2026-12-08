@@ -18,9 +18,9 @@ use crate::error::Result;
 use crate::graph::{Direction, Edge, EdgeKey, GraphBatch, Node, Subgraph};
 use crate::index::{ChunkHit, IndexChunk, IndexQuery};
 use crate::lane::{
-    Decided, DeclaredPut, FindPage, LaneRecord, LaneState, LaneStatus, LaneWrite, Marked,
-    MatchPage, MatchVectors, OwnInfo, OwnMark, RecordDecision, RecordDecl, RecordFind, RecordMatch,
-    ReindexReport, StandingView,
+    Decided, DeclaredPut, DeclaredPutItem, FindPage, LaneRecord, LaneState, LaneStatus, LaneWrite,
+    Marked, MatchPage, MatchVectors, OwnInfo, OwnMark, RecordDecision, RecordDecl, RecordFind,
+    RecordMatch, ReindexReport, StandingView,
 };
 use crate::memory::MemoryFlag;
 
@@ -229,6 +229,45 @@ pub trait DocumentStore: Send + Sync {
         lane: LaneWrite,
         writer: &ReaderFilter,
     ) -> Result<DeclaredPut>;
+
+    /// Several declared puts in one namespace by one writer, in order, so a command that
+    /// writes many records commits them together (#4534). Each item is checked and written as
+    /// [`DocumentStore::put_declared_record`] would, seeing the items before it, and answers
+    /// its own result: an item refused ([`crate::lane::refuses_one_put`]) writes nothing of
+    /// itself, and the items after it go on.
+    ///
+    /// A backend that overrides this writes the whole batch in one transaction, and a refused
+    /// item is rolled back alone. Any other failure ends the batch with `Err` and nothing of it
+    /// written: a failure of the store (`Busy`, `Io`, `Corrupt`), what the write's gate
+    /// refuses before any item (a frozen, retired or moved space, say), and any failure once an
+    /// item has begun to write. This default puts each item in its own transaction and never
+    /// answers `Err`: every failure is that item's result, and the items before it stay
+    /// written.
+    ///
+    /// # Errors
+    /// From a backend that overrides it, as above.
+    fn put_declared_records(
+        &self,
+        ns: &str,
+        items: Vec<DeclaredPutItem>,
+        writer: &ReaderFilter,
+    ) -> Result<Vec<Result<DeclaredPut>>> {
+        Ok(items
+            .into_iter()
+            .map(|item| {
+                self.put_declared_record(
+                    ns,
+                    &item.decl,
+                    &item.id,
+                    item.body,
+                    item.envelope,
+                    item.expect,
+                    item.lane,
+                    writer,
+                )
+            })
+            .collect())
+    }
 
     /// Store `vector` for the record if its match digest is still `digest`; answers whether it
     /// was stored (records host specification, section 4.2 step 8 and section 11.1).

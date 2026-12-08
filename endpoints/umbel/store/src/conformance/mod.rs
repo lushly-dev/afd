@@ -33,6 +33,7 @@ mod host_state;
 mod index;
 mod lane;
 mod lane_access;
+mod lane_batch;
 mod matching;
 mod memory;
 mod quota;

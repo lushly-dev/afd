@@ -33,7 +33,7 @@ use umbel_store::{
 
 use crate::cx::{HostError, Level, WalCheckpoint, not_granted};
 use crate::memory::{LeftOutQuery, MemoryWriteRequest};
-use crate::records::RecordPutOptions;
+use crate::records::{RecordPut, RecordPutOptions};
 use crate::store::{CollectionInfo, CollectionMeta, ContentEntry, Reader};
 
 /// Grant `config`: the instance's configuration.
@@ -465,6 +465,40 @@ pub trait RecordWriteServices {
         _options: RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
         not_granted("records_write")
+    }
+
+    /// Grant `records_write`: several puts of declared kinds in one space, in order (#4534).
+    /// Each answers what [`RecordWriteServices::record_put_with`] would, and sees the puts
+    /// before it. A host whose store can commits them in one transaction, and then answers a
+    /// failure of the store or of its write gate as the outer error ([`HostError::Busy`],
+    /// [`HostError::Io`], [`HostError::Corrupt`] and the others a put can answer for one), with
+    /// nothing of the batch written. The host refuses more than 256 puts in one call with
+    /// [`HostError::Invalid`], code `RECORD_PUTS_TOO_MANY`. This default makes each put through
+    /// [`RecordWriteServices::record_put_with`] on its own, so a put that failed leaves the puts
+    /// before it written, and a host without the grant answers `NotGranted` for each put.
+    ///
+    /// # Errors
+    /// [`HostError::NotGranted`] from a host that checks the grant first, and a store failure as
+    /// above; each put's own refusal is its result.
+    fn record_put_many(
+        &self,
+        space: &str,
+        puts: Vec<RecordPut>,
+    ) -> Result<Vec<Result<RecordMeta, HostError>>, HostError> {
+        Ok(puts
+            .into_iter()
+            .map(|put| {
+                self.record_put_with(
+                    space,
+                    &put.kind,
+                    &put.id,
+                    put.body,
+                    put.envelope,
+                    put.expect,
+                    put.options,
+                )
+            })
+            .collect())
     }
 
     /// Grant `records_write`: affirm a standing record's wording, or withdraw that, inside a

@@ -91,6 +91,10 @@
 			"reason": "Pages through changes, which every backend writes; a backend answers it in one query instead, and both in-tree backends do"
 		},
 		{
+			"method": "DocumentStore::put_declared_records",
+			"reason": "Calls put_declared_record for each item in order, each in its own transaction and seeing the ones before it, which every backend writes; a backend overrides it to put them in one transaction (#4534), as the embedded backend does"
+		},
+		{
 			"method": "DocumentStore::lane_state",
 			"reason": "The state of lane_status, which every backend writes; a backend with shared kind metadata overrides it to read less"
 		},

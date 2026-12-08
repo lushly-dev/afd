@@ -753,6 +753,7 @@ pub(crate) mod records {
     /// A declared put named an access-inheritance target that is malformed, undeclared, absent,
     /// or not readable by the writer (D169, #3417).
     pub(crate) const RECORD_ACCESS_TARGET_INVALID: &str = "RECORD_ACCESS_TARGET_INVALID";
+    pub(crate) const RECORD_PUTS_TOO_MANY: &str = "RECORD_PUTS_TOO_MANY";
     /// A decision on standing, or a mark, outside a call a person decided.
     pub(crate) const RECORD_DECISION_NOT_GATED: &str = "RECORD_DECISION_NOT_GATED";
     /// A decision on standing, or a mark, by a caller who is not the space's person.
