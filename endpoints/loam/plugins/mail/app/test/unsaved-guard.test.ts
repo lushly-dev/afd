@@ -1162,16 +1162,19 @@ describe('review pass 4 (#4338)', () => {
 		expect(field('.discard-writing')?.textContent?.trim()).toBe('Discard both and open thread 2');
 	});
 
-	it('finding 29: a queued open checks the writing again as it runs, so a newer edit is asked about', async () => {
-		const { element, field, question, body, read } = await onDraft();
-		typeInto(body, 'A better note.');
-		element.route = 'draft/5';
+	// On V9, where writing typed back to Mail's text is let go, so the open queues (review follow-up, finding 102).
+	it('finding 29, finding 102: a queued open checks the writing again as it runs, so a newer edit is asked about', async () => {
+		const { element, field, question, reply, read } = await onSet();
+		typeInto(reply, 'Draft three.');
+		element.route = 'replyset/2';
 		await until(question, 'the question');
-		typeInto(body, "Draft 3's text.");
-		typeInto(body, 'Another note.');
+		// Typed back to Mail's text, nothing is lost and the open queues; typed again before it runs, it is asked about.
+		typeInto(reply, 'Yes.');
+		typeInto(reply, 'Another three.');
 		await settle();
-		expect(read()).toEqual([3]);
-		expect(field('.draft-body')?.value).toBe('Another note.');
+		expect(read()).toEqual([1]);
+		expect(element.replysetTitle).toBe('Reply set 1');
+		expect(field(replyThree)?.value).toBe('Another three.');
 		expect(question()).not.toBeNull();
 		expect(field('.discard-writing')).not.toBeNull();
 	});
@@ -3288,5 +3291,91 @@ describe('review pass 14 (#4338)', () => {
 			() => element.shadowRoot?.activeElement === field('.keep-editing'),
 			'focus on Keep editing'
 		);
+	});
+});
+
+// Follow-ups of the review of #4338 (#4631): each failing on `1b2f3f8f0`, except `finding 1:`, which fails on `f41483651`.
+
+describe('review follow-ups (#4631)', () => {
+	it('finding 101: after a list discard answers, an open asked while the list is read again goes at once', async () => {
+		const reread = later();
+		let lists = 0;
+		const { element, field, question, named } = await mount('drafts', {
+			'mail-draft-list': [
+				(input) => {
+					if (input.discarded) return ok({ drafts: [], nextCursor: null });
+					lists++;
+					return lists === 1
+						? ok({ drafts: [draftData(3, 1)], nextCursor: null })
+						: reread.answer();
+				},
+			],
+			'mail-draft-show': [
+				(input) =>
+					ok(draftData(Number(input.draft), 2, { state: 'discarded', body: "Draft 3's text." })),
+			],
+			'mail-draft-discard': [ok(draftData(3, 2, { state: 'discarded' }))],
+		});
+		await until(() => field('.new-message') && !element.draftsLoading, 'the list');
+		element.discardDraft(3);
+		await until(() => lists === 2, 'the list read again after the discard');
+		// The discard is answered; only the list's read is pending. Draft 3, then Search, open unwaiting.
+		element.go('draft/3');
+		await until(() => element.draftState === 'discarded', 'draft 3, discarded');
+		element.go('search');
+		await until(() => element.view.view === 'search', 'search, not waiting');
+		expect(question()).toBeNull();
+		expect(named('mail-draft-discard')).toHaveLength(1);
+		reread.give(ok({ drafts: [], nextCursor: null }));
+	});
+
+	it('finding 2: V9’s reply field after a reattach shows the draft the guard holds, and another set is still asked about', async () => {
+		// The read asked while out of the page is held until the field is checked, so no newer read or time redraws the
+		// rows in its place (pass 1, finding 2).
+		const held = later();
+		let shows = 0;
+		const shown = await mount('replyset/1', {
+			'mail-replyset-show': [
+				(input) =>
+					++shows === 1 ? ok(replysetData(Number(input.replyset), 4, written(3))) : held.answer(),
+			],
+		});
+		const { element, field, question } = shown;
+		const read = () => shown.named('mail-replyset-show').map((call) => call.input.replyset);
+		const reply = await until(
+			() => (field(replyThree)?.value === 'Yes.' ? field(replyThree) : null),
+			'reply 3'
+		);
+		typeInto(reply, 'Draft three.');
+		element.remove();
+		element.replysetAct('recheck'); // A read asked while out of the page goes through the gate on reattach.
+		await settle();
+		expect(read()).toEqual([1]);
+		document.body.append(element);
+		await until(() => read().length === 2, 'the read on reattach');
+		await settle();
+		expect(field(replyThree)?.value).toBe('Draft three.');
+		held.give(ok(replysetData(1, 4, written(3))));
+		await settle();
+		expect(field(replyThree)?.value).toBe('Draft three.');
+		element.go('replyset/2');
+		await until(question, 'the question');
+		expect(field('#unsaved-text')?.textContent).toBe(
+			'Your writing in reply set 1 is not saved. If you open reply set 2, it is discarded.'
+		);
+		expect(read()).not.toContain(2);
+	});
+
+	it('finding 1: a keystroke made just after a reattach stays in V9’s reply field', async () => {
+		const { element, field, reply } = await onSet();
+		typeInto(reply, 'Draft three.');
+		element.remove();
+		document.body.append(element);
+		const back = field(replyThree);
+		if (!back) throw new Error('no reply field after the reattach');
+		typeInto(back, 'Draft three, more.');
+		await settle();
+		expect(field(replyThree)?.value).toBe('Draft three, more.');
+		expect(element.replysetSaving.replies).toEqual([3]);
 	});
 });

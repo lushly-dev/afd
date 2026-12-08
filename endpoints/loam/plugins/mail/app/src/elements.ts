@@ -413,6 +413,12 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	}
 
 	override connectedCallback(): void {
+		// Back after a pause: V9's rows are taken again before the template binds anew, so each field shows the draft the
+		// guard holds, never the rows last taken before what was typed since, nor a late update over a new keystroke (#4631).
+		if (this.#paused) {
+			this.#replysetShape = '';
+			this.#syncReplysets();
+		}
 		super.connectedCallback();
 		const context = this.context;
 		const client = context?.client;
