@@ -1,7 +1,0 @@
----
-"lushly-botcore": patch
----
-
-### Changed
-
-- **The factory gateway carries a review across a clean merge of main or a clean rebase onto it** (factory gateway G2, [#3470](https://github.com/lushly-dev/afd/issues/3470)): `branch-push` publishes `factory/review` on a head with no record of its own from the record of the nearest commit it was made from by clean merges of main, as a merge lane makes before it pushes. Each merge needs its second parent on `main` and the exact tree git's own merge writes, so a hand resolution, an edit in the merge or a merge of anything not on main carries nothing. A one-commit head made by a clean rebase onto main, as AFD's lane makes, carries the record of the newest reviewed head of the same branch it rebases ([#4595](https://github.com/lushly-dev/afd/issues/4595)): its parent must be on `main`, the reviewed commit's parent an ancestor of it, and git's own three-way merge of the reviewed commit onto that parent must write exactly its tree, so an edit, a hand resolution, a base not on main, a reviewed commit main already holds or another branch's record carries nothing. An expired upload's heads reviewed before it expired stay in the gateway's mirror under `refs/reviewed/` (the newest 256 per repository), since the lane pushes the rebase hours later from a bundle that holds only it; this needs git 2.40 or later on the gateway host (`merge-tree --merge-base`). `review-get` still answers only for the head recorded.

@@ -39,7 +39,7 @@ from botcore.registry import (
 )
 from botcore.server import build_docs, build_namespace, create_mcp_server
 
-__version__ = "0.21.0"
+__version__ = "0.22.0"
 
 __all__ = [
     "__version__",
