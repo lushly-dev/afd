@@ -534,6 +534,185 @@ fn a_call_that_stopped_part_way_is_finished_by_the_same_key() {
     assert_eq!(state.records.len(), 4, "and nothing else");
 }
 
+#[test]
+fn a_capture_puts_its_ideas_wordings_and_sightings_in_one_call() {
+    // Each put was its own commit, and under `synchronous = FULL` its own sync (#4534).
+    let stub = support::stub::Stub::default();
+    stub.state.lock().unwrap().match_identical = true;
+    data(&stub.call(
+        "ideas-capture",
+        json!({ "ideas": [idea(BEDS), idea(LIFTED)] }),
+    ));
+    let third = "Mulch keeps the soil of a bed cool, so it delays the spring warming.";
+    let again = stub.call(
+        "ideas-capture",
+        json!({ "ideas": [idea(BEDS), idea(third)] }),
+    );
+    let d = data(&again);
+    assert_eq!(
+        (d["captured"].as_u64(), d["sightings"].as_u64()),
+        (Some(1), Some(1)),
+        "{d}"
+    );
+    // Two ideas and their wordings, then a sighting with a new idea and its wording.
+    assert_eq!(stub.state.lock().unwrap().writes, vec![4, 3]);
+}
+
+#[test]
+fn a_sighting_another_writer_moved_is_counted_on_what_it_holds() {
+    // The batch's compare-and-set put loses to a write made after the idea was read, and the
+    // sighting is made again from the idea as stored.
+    let stub = support::stub::Stub::default();
+    stub.state.lock().unwrap().match_identical = true;
+    let first = stub.call("ideas-capture", json!({ "ideas": [idea(BEDS)] }));
+    let id = data(&first)["ideas"][0]["id"].as_str().unwrap().to_owned();
+    let before = stub.body("idea", &id).unwrap()["sightings"]
+        .as_u64()
+        .unwrap();
+    stub.state.lock().unwrap().on_put_many = Some(|state| {
+        for ((kind, _), body) in &mut state.records {
+            if kind == "idea" {
+                body["sightings"] = json!(body["sightings"].as_u64().unwrap() + 5);
+            }
+        }
+    });
+    let again = stub.call("ideas-capture", json!({ "ideas": [idea(BEDS)] }));
+    assert_eq!(data(&again)["sightings"], 1, "{again}");
+    let after = stub.body("idea", &id).unwrap()["sightings"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        after,
+        before + 5 + 1,
+        "the other writer's five and this call's one"
+    );
+    assert_eq!(stub.state.lock().unwrap().writes, vec![2, 1, 1]);
+}
+
+/// The records a keyed call sent at the same time wrote, which the stub puts before the batch.
+static TWIN: std::sync::Mutex<Vec<((String, String), Value)>> = std::sync::Mutex::new(Vec::new());
+
+#[test]
+fn a_keyed_twin_that_wrote_first_makes_the_call_a_replay() {
+    // The twin's idea and wording land after this call read the store and before its batch: the
+    // idea's put meets its own id, and the item answers as a replay, writing nothing.
+    let input = json!({ "ideas": [idea(BEDS)], "idempotencyKey": "chat-twin" });
+    let twin = support::stub::Stub::default();
+    twin.state.lock().unwrap().match_identical = true;
+    let first = twin.call("ideas-capture", input.clone());
+    let id = data(&first)["ideas"][0]["id"].clone();
+    let written = twin.state.lock().unwrap().records.clone();
+    *TWIN.lock().unwrap() = written.clone().into_iter().collect();
+    let stub = support::stub::Stub::default();
+    {
+        let mut state = stub.state.lock().unwrap();
+        state.match_identical = true;
+        state.on_put_many = Some(|state| state.records.extend(TWIN.lock().unwrap().clone()));
+    }
+    let again = stub.call("ideas-capture", input);
+    let d = data(&again);
+    assert_eq!(d["replayed"], true, "{d}");
+    assert_eq!(d["captured"], 1);
+    assert_eq!(d["ideas"][0]["outcome"], "replayed");
+    assert_eq!(d["ideas"][0]["id"], id);
+    let state = stub.state.lock().unwrap();
+    assert_eq!(state.records, written, "only the twin's records");
+    assert_eq!(state.writes, vec![2]);
+}
+
+/// A stub holding one idea with two wordings, `BEDS` and `LIFTED`, as a reword leaves them while
+/// it runs; and that idea's id and sightings.
+fn one_idea_two_wordings() -> (support::stub::Stub, String, u64) {
+    let stub = support::stub::Stub::default();
+    stub.state.lock().unwrap().match_identical = true;
+    let first = stub.call("ideas-capture", json!({ "ideas": [idea(BEDS)] }));
+    let id = data(&first)["ideas"][0]["id"].as_str().unwrap().to_owned();
+    let mut second = stub.body("wording", &format!("{id}.1")).unwrap();
+    second["statement"] = json!(LIFTED);
+    second["n"] = json!(2);
+    let sightings = stub.body("idea", &id).unwrap()["sightings"]
+        .as_u64()
+        .unwrap();
+    stub.state
+        .lock()
+        .unwrap()
+        .records
+        .insert(("wording".to_owned(), format!("{id}.2")), second);
+    (stub, id, sightings)
+}
+
+#[test]
+fn two_items_sighting_one_idea_answer_as_one_after_the_other() {
+    // Under a key, the first item's sighting adds the key's digest, so the second answers as a
+    // replay of it, as when each sighting was written before the next item was read.
+    let (stub, id, before) = one_idea_two_wordings();
+    let keyed = stub.call(
+        "ideas-capture",
+        json!({ "ideas": [idea(BEDS), idea(LIFTED)], "idempotencyKey": "chat-two" }),
+    );
+    let d = data(&keyed);
+    assert_eq!(d["ideas"][0]["outcome"], "sighting", "{d}");
+    assert_eq!(d["ideas"][1]["outcome"], "replayed");
+    assert_eq!(d["replayed"], true);
+    assert_eq!(d["ideas"][1]["id"], id.as_str());
+    let now = stub.body("idea", &id).unwrap()["sightings"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(now, before + 1);
+    // Without one, both are counted, in one put.
+    let plain = stub.call(
+        "ideas-capture",
+        json!({ "ideas": [idea(BEDS), idea(LIFTED)] }),
+    );
+    let d = data(&plain);
+    assert_eq!(d["ideas"][0]["outcome"], "sighting", "{d}");
+    assert_eq!(d["ideas"][1]["outcome"], "sighting");
+    let after = stub.body("idea", &id).unwrap()["sightings"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(after, now + 2);
+    assert_eq!(stub.state.lock().unwrap().writes, vec![2, 1, 1]);
+}
+
+#[test]
+fn a_put_refused_in_the_batch_fails_the_call_and_the_same_key_finishes_it() {
+    // The first item's idea is refused by the records quota. The puts after it in the batch are
+    // still written (W-3), and the call answers the refusal; sent again, it writes the rest.
+    let stub = support::stub::Stub::default();
+    {
+        let mut state = stub.state.lock().unwrap();
+        state.match_identical = true;
+        state.refuse_in_batch = Some((
+            0,
+            umbel_sdk::HostError::Invalid(
+                "RECORD_QUOTA_EXCEEDED: the records quota limits.kind_records is reached"
+                    .to_owned(),
+            ),
+        ));
+    }
+    let input = json!({ "ideas": [idea(BEDS), idea(LIFTED)], "idempotencyKey": "chat-quota" });
+    let refused = stub.call("ideas-capture", input.clone());
+    assert_eq!(code(&refused), "QUOTA_EXCEEDED", "{refused}");
+    assert!(
+        refused["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("idempotencyKey")
+    );
+    assert_eq!(
+        stub.state.lock().unwrap().records.len(),
+        2,
+        "the second item's idea and wording"
+    );
+    let again = stub.call("ideas-capture", input);
+    let d = data(&again);
+    assert_eq!(d["replayed"], true, "{d}");
+    assert_eq!(d["captured"], 2);
+    assert_eq!(d["ideas"][0]["outcome"], "captured");
+    assert_eq!(d["ideas"][1]["outcome"], "replayed");
+    assert_eq!(stub.state.lock().unwrap().records.len(), 4);
+}
+
 #[tokio::test]
 async fn a_key_sent_again_with_other_ideas_is_refused_and_writes_nothing() {
     let fx = Fx::new();

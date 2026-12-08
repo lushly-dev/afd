@@ -161,7 +161,7 @@ pub(crate) fn host(error: &HostError) -> Outcome {
                 // nothing of a record; only that key is passed on.
                 Some("RECORD_QUOTA_EXCEEDED") => failure(
                     "QUOTA_EXCEEDED",
-                    "the host's records quota for this writer is reached; records this call wrote before the refusal stay",
+                    "the host's records quota for this writer is reached; records this call wrote, other than the refused one, stay",
                     "Ask the operator to raise limits.kind_records or limits.kind_postings in umbel.toml (umbel workspace doctor names the kind), then send the call again with the same idempotencyKey to finish it; without one, find which ideas landed before sending the rest again",
                 )
                 .with_retryable(false)

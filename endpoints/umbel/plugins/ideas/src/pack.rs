@@ -70,11 +70,15 @@ pub(crate) struct Limits {
     pub(crate) report_min: u64,
 }
 
+/// `capture_max`'s hard ceiling: a capture puts at most twice this many records in one call, which
+/// must stay within the host's bound on `record_put_many` (`capture::HOST_PUTS_MAX`).
+pub(crate) const CAPTURE_MAX_CEILING: u64 = 64;
+
 /// Each limit's key and its hard ceiling in code: section 5's figures, but `statement_chars`
 /// 2000 and `ask_max` 200.
 const LIMIT_CEILINGS: [(&str, u64); 10] = [
     ("statement_chars", 2000),
-    ("capture_max", 64),
+    ("capture_max", CAPTURE_MAX_CEILING),
     ("stage_max", 500),
     ("review_max", 2000),
     ("part_max", 500),

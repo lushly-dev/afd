@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use umbel_sdk::{Cx, HostError, Level, Outcome, success};
+use umbel_sdk::{Cx, HostError, Level, Outcome, RecordPut, RecordPutOptions, success};
 use umbel_store::Expect;
 use umbel_store::lane::{MatchPage, RecordRef, match_digest};
 
@@ -25,7 +25,7 @@ use crate::pack::Limits;
 use crate::pack::Pack;
 use crate::pending::{count, pending};
 use crate::records::{
-    IDEA, IDEA_PREFIX, Idea, SEEN_MAX, StoredIdea, WORDING, Wording, now, origin_of, put,
+    IDEA, IDEA_PREFIX, Idea, SEEN_MAX, StoredIdea, WORDING, Wording, envelope, now, origin_of, put,
     put_absent_about, read, read_idea, split_wording_id, wording_id,
 };
 use crate::{Call, fail, ids, input};
@@ -34,8 +34,12 @@ use crate::{Call, fail, ids, input};
 pub(crate) const MAX_TAGS: usize = 8;
 /// The most candidates a wording keeps in `offered`.
 const OFFERED_MAX: usize = 10;
-/// The most times a sighting's compare-and-set write is tried.
+/// The most times a sighting's compare-and-set write is tried, the batch's put included.
 const CAS_TRIES: usize = 5;
+/// The most puts the host takes in one `record_put_many` (`RECORD_PUTS_TOO_MANY` past it, the
+/// records host specification's M1). A capture puts at most an idea and a wording an item.
+pub(crate) const HOST_PUTS_MAX: u64 = 256;
+const _: () = assert!(2 * crate::pack::CAPTURE_MAX_CEILING <= HOST_PUTS_MAX);
 
 /// One checked item.
 #[derive(Debug, Clone)]
@@ -178,7 +182,8 @@ enum Ended {
     },
 }
 
-/// Record `count` sightings on an idea, with the key's digest, by compare-and-set.
+/// Record `count` sightings on an idea, with the key's digest, by compare-and-set, after the
+/// batch's put of them lost to another writer: so at most `CAS_TRIES - 1` tries more.
 fn record_sightings(
     cx: &Cx,
     call: &Call,
@@ -187,16 +192,8 @@ fn record_sightings(
     digest: Option<&str>,
     observed_at: &str,
 ) -> Result<(), HostError> {
-    for _ in 0..CAS_TRIES {
-        let mut idea = stored.idea.clone();
-        idea.sightings += count;
-        if let Some(digest) = digest {
-            idea.seen.push(digest.to_owned());
-            if idea.seen.len() > SEEN_MAX {
-                let extra = idea.seen.len() - SEEN_MAX;
-                idea.seen.drain(..extra);
-            }
-        }
+    for _ in 1..CAS_TRIES {
+        let idea = with_sighting(&stored.idea, count, digest);
         match put(
             cx,
             call,
@@ -221,6 +218,31 @@ fn record_sightings(
         }
     }
     Err(HostError::Conflict { current: None })
+}
+
+/// `idea` with `count` more sightings and the key's digest.
+fn with_sighting(idea: &Idea, count: u64, digest: Option<&str>) -> Idea {
+    let mut idea = idea.clone();
+    idea.sightings += count;
+    if let Some(digest) = digest {
+        idea.seen.push(digest.to_owned());
+        if idea.seen.len() > SEEN_MAX {
+            let extra = idea.seen.len() - SEEN_MAX;
+            idea.seen.drain(..extra);
+        }
+    }
+    idea
+}
+
+/// What one put of a capture's batch is for, so its result can be read.
+enum Write {
+    /// A new idea, for the item at this index.
+    Idea(usize),
+    /// A new idea's first wording.
+    Wording,
+    /// A sighting of the idea with this id, held before the call, by this many items: on a
+    /// conflict it is made again by compare-and-set, from the idea as stored then.
+    Sighting(String, u64),
 }
 
 /// `offered`: the candidates the capture returned, at most 10.
@@ -370,8 +392,16 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         }
     }
 
-    // 4 and 5, in input order.
+    // 4 and 5, in input order. A new idea, its first wording and a sighting are gathered and
+    // written after the loop in one call.
     let mut ended: BTreeMap<usize, Ended> = BTreeMap::new();
+    let mut puts: Vec<RecordPut> = Vec::new();
+    let mut writes: Vec<Write> = Vec::new();
+    // Each idea a sighting puts in this call: its put's place and the idea as it will be written.
+    // A later item of the call sighting it answers as it did when each sighting was written
+    // before the next item was read: replayed under a key, whose digest the first put adds, and
+    // otherwise counted in the same put.
+    let mut sighted_here: BTreeMap<String, (usize, Idea)> = BTreeMap::new();
     for (position, &index) in distinct.iter().enumerate() {
         let item = &items[index];
         let idea_id = own[&index].clone();
@@ -424,22 +454,32 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
             }
         }
         if let Some((stored, hit)) = sighted {
-            let replayed = digest
-                .as_deref()
-                .is_some_and(|digest| stored.idea.seen.iter().any(|seen| seen == digest));
+            let earlier = sighted_here.get_mut(&stored.idea.id);
+            let replayed = digest.as_deref().is_some_and(|digest| {
+                earlier.is_some() || stored.idea.seen.iter().any(|seen| seen == digest)
+            });
             let idea = stored.idea.id.clone();
             let version = stored.idea.held;
             let declined = stored.idea.state == "declined";
             if !replayed {
-                record_sightings(
-                    cx,
-                    call,
-                    stored,
-                    size(index),
-                    digest.as_deref(),
-                    &observed_at,
-                )
-                .map_err(host)?;
+                if let Some((at, sum)) = earlier {
+                    sum.sightings += size(index);
+                    puts[*at].body = sum.to_json();
+                    if let Write::Sighting(_, count) = &mut writes[*at] {
+                        *count += size(index);
+                    }
+                } else {
+                    let sum = with_sighting(&stored.idea, size(index), digest.as_deref());
+                    puts.push(RecordPut::new(
+                        IDEA,
+                        sum.id.clone(),
+                        sum.to_json(),
+                        envelope(&call.space, &observed_at, origin_of("agent")),
+                        Expect::Hash(stored.hash.clone()),
+                    ));
+                    writes.push(Write::Sighting(sum.id.clone(), size(index)));
+                    sighted_here.insert(sum.id.clone(), (puts.len() - 1, sum));
+                }
             }
             let (standing, label) = pass(hit.label.as_ref());
             ended.insert(
@@ -459,35 +499,75 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
         // the capture is about (D169, #3417), so both the idea and its first wording inherit their
         // access sets and never expose private candidates under `default_access = "space"`.
         let idea = Idea::new(&idea_id, size(index), &observed_at);
-        let offered_targets = offered_refs(found[&index].as_deref());
-        let wrote = put_absent_about(
-            cx,
-            call,
-            IDEA,
-            &idea_id,
-            idea.to_json(),
-            origin_of(&item.said),
-            &observed_at,
-            offered_targets,
-        )
-        .map_err(host)?;
-        write_wording(
-            cx,
+        puts.push(
+            RecordPut::new(
+                IDEA,
+                idea_id.clone(),
+                idea.to_json(),
+                envelope(&call.space, &observed_at, origin_of(&item.said)),
+                Expect::Absent,
+            )
+            .with_options(
+                RecordPutOptions::default()
+                    .with_inherit_access_from(offered_refs(found[&index].as_deref())),
+            ),
+        );
+        writes.push(Write::Idea(index));
+        puts.push(wording_put(
             call,
             item,
             &idea_id,
             found[&index].as_deref(),
             &observed_at,
-        )
-        .map_err(host)?;
+        ));
+        writes.push(Write::Wording);
         ended.insert(
             index,
             Ended::Captured {
                 idea: idea_id,
-                // A keyed put that met its own id was written by a call sent at the same time.
-                replayed: !wrote && key.is_some(),
+                replayed: false,
             },
         );
+    }
+
+    // The writes, in one call the host commits together (#4534), each answering for itself.
+    if !puts.is_empty() {
+        let results = cx.record_put_many(&call.space, puts).map_err(host)?;
+        if results.len() != writes.len() {
+            return Err(host(HostError::Corrupt(format!(
+                "the host answered {} results for {} puts",
+                results.len(),
+                writes.len()
+            ))));
+        }
+        for (result, write) in results.into_iter().zip(writes) {
+            match (result, write) {
+                (Ok(_), _) | (Err(HostError::Conflict { .. }), Write::Wording) => {}
+                // A keyed put that met its own id was written by a call sent at the same time.
+                (Err(HostError::Conflict { .. }), Write::Idea(index)) => {
+                    if key.is_some()
+                        && let Some(Ended::Captured { replayed, .. }) = ended.get_mut(&index)
+                    {
+                        *replayed = true;
+                    }
+                }
+                // Another writer moved the idea since it was read: count again on what it holds.
+                (Err(HostError::Conflict { .. }), Write::Sighting(id, count)) => {
+                    let Some(stored) = read_idea(cx, call, &id).map_err(host)? else {
+                        continue;
+                    };
+                    if digest
+                        .as_deref()
+                        .is_some_and(|digest| stored.idea.seen.iter().any(|seen| seen == digest))
+                    {
+                        continue;
+                    }
+                    record_sightings(cx, call, stored, count, digest.as_deref(), &observed_at)
+                        .map_err(host)?;
+                }
+                (Err(error), _) => return Err(host(error)),
+            }
+        }
     }
 
     // The answer, one entry an item.
@@ -607,15 +687,15 @@ fn offered_refs(found: Option<&[Value]>) -> Vec<RecordRef> {
         .collect()
 }
 
-/// Put an item's first wording, held, with what the capture offered.
-fn write_wording(
-    cx: &Cx,
+/// The put of an item's first wording, held, with what the capture offered. It and the idea
+/// inherit access from the candidates offered (D169, #3417), and the wording from its idea too.
+fn wording_put(
     call: &Call,
     item: &Item,
     idea: &str,
     found: Option<&[Value]>,
     observed_at: &str,
-) -> Result<(), HostError> {
+) -> RecordPut {
     let wording = Wording {
         idea: idea.to_owned(),
         n: 1,
@@ -630,12 +710,33 @@ fn write_wording(
     };
     let mut targets = vec![RecordRef::new(IDEA, idea)];
     targets.extend(offered_refs(found));
+    RecordPut::new(
+        WORDING,
+        wording_id(idea, 1),
+        wording.to_json(),
+        envelope(&call.space, observed_at, origin_of(&item.said)),
+        Expect::Absent,
+    )
+    .with_options(RecordPutOptions::default().with_inherit_access_from(targets))
+}
+
+/// Put an item's first wording, when a replay finds its idea without it.
+fn write_wording(
+    cx: &Cx,
+    call: &Call,
+    item: &Item,
+    idea: &str,
+    found: Option<&[Value]>,
+    observed_at: &str,
+) -> Result<(), HostError> {
+    let put = wording_put(call, item, idea, found, observed_at);
+    let targets = put.options.inherit_access_from.clone();
     put_absent_about(
         cx,
         call,
         WORDING,
-        &wording_id(idea, 1),
-        wording.to_json(),
+        &put.id,
+        put.body,
         origin_of(&item.said),
         observed_at,
         targets,

@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use umbel_sdk::umbel_store::lane::{
-    Decision, FindPage, LaneRecord, MatchPage, RecordFind, RecordMatch, Standing, StandingLabel,
+    Decision, FindPage, LaneRecord, MatchHit, MatchPage, MatchResult, MeaningState, RecordFind,
+    RecordMatch, Standing, StandingLabel,
 };
 use umbel_sdk::umbel_store::{ContentHash, Envelope, Expect, Record, RecordMeta};
 use umbel_sdk::{
@@ -18,7 +19,8 @@ use umbel_sdk::{
     DeriveServices, DocumentServices, DocumentWriteServices, EventServices, GraphServices,
     GraphWriteServices, HostError, IndexServices, IndexWriteServices, Level, LogServices,
     MaintenanceServices, MemoryServices, MemoryWriteServices, PackServices, PersonDecision, Plugin,
-    RandomServices, ReaderServices, RecordPutOptions, RecordServices, RecordWriteServices,
+    RandomServices, ReaderServices, RecordPut, RecordPutOptions, RecordServices,
+    RecordWriteServices,
 };
 
 /// What the stub holds and answers.
@@ -28,6 +30,9 @@ pub struct State {
     pub records: BTreeMap<(String, String), Value>,
     /// The error `record_match` answers.
     pub match_error: Option<HostError>,
+    /// With no `match_error`, `record_match` answers each text with the wordings whose statement
+    /// is that text, as identical, and nothing nearest.
+    pub match_identical: bool,
     /// The error a find answers when it asks for the total of a whole kind, as a capture's
     /// count of wordings does (#4534).
     pub count_error: Option<HostError>,
@@ -41,6 +46,15 @@ pub struct State {
     pub decides: Vec<(String, Decision)>,
     /// Run inside each `record_decide`, to change the store in the middle of a call.
     pub on_decide: Option<fn(&mut State)>,
+    /// Every call that put records, as the number it put: one for `record_put` and
+    /// `record_put_with`, the batch's length for `record_put_many`, which the host commits as
+    /// one transaction (#4534).
+    pub writes: Vec<usize>,
+    /// Run at the start of each `record_put_many`, to change the store before its batch.
+    pub on_put_many: Option<fn(&mut State)>,
+    /// The put of the next `record_put_many`'s batch at this place is refused with this error
+    /// and writes nothing; the puts after it go on, as the host's batch does (#4534). Taken once.
+    pub refuse_in_batch: Option<(usize, HostError)>,
 }
 
 #[derive(Clone, Default)]
@@ -133,17 +147,18 @@ impl RandomServices for Stub {
     }
 }
 
-impl RecordWriteServices for Stub {
-    fn record_put(
+impl Stub {
+    /// One put, uncounted.
+    fn put_one(
         &self,
-        _space: &str,
         kind: &str,
         id: &str,
         body: Value,
-        _envelope: Envelope,
         expect: Expect,
+        options: &RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
         let mut state = self.state.lock().unwrap();
+        // The expectation first, then the access targets, as the embedded store checks them.
         let key = (kind.to_owned(), id.to_owned());
         match &expect {
             Expect::Absent if state.records.contains_key(&key) => {
@@ -164,6 +179,16 @@ impl RecordWriteServices for Stub {
             }
             _ => {}
         }
+        for target in &options.inherit_access_from {
+            if !state
+                .records
+                .contains_key(&(target.kind.clone(), target.id.clone()))
+            {
+                return Err(HostError::Invalid(
+                    "RECORD_ACCESS_TARGET_INVALID: target record does not exist".to_owned(),
+                ));
+            }
+        }
         let hash = ContentHash::of(body.to_string().as_bytes());
         state.records.insert(key, body);
         Ok(RecordMeta {
@@ -174,31 +199,57 @@ impl RecordWriteServices for Stub {
             content_hash: hash,
         })
     }
+}
 
-    fn record_put_with(
+impl RecordWriteServices for Stub {
+    fn record_put(
         &self,
-        space: &str,
+        _space: &str,
         kind: &str,
         id: &str,
         body: Value,
-        envelope: Envelope,
+        _envelope: Envelope,
+        expect: Expect,
+    ) -> Result<RecordMeta, HostError> {
+        self.state.lock().unwrap().writes.push(1);
+        self.put_one(kind, id, body, expect, &RecordPutOptions::default())
+    }
+
+    fn record_put_with(
+        &self,
+        _space: &str,
+        kind: &str,
+        id: &str,
+        body: Value,
+        _envelope: Envelope,
         expect: Expect,
         options: RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
-        {
-            let state = self.state.lock().unwrap();
-            for target in &options.inherit_access_from {
-                if !state
-                    .records
-                    .contains_key(&(target.kind.clone(), target.id.clone()))
-                {
-                    return Err(HostError::Invalid(
-                        "RECORD_ACCESS_TARGET_INVALID: target record does not exist".to_owned(),
-                    ));
-                }
+        self.state.lock().unwrap().writes.push(1);
+        self.put_one(kind, id, body, expect, &options)
+    }
+
+    fn record_put_many(
+        &self,
+        _space: &str,
+        puts: Vec<RecordPut>,
+    ) -> Result<Vec<Result<RecordMeta, HostError>>, HostError> {
+        let refused = {
+            let mut state = self.state.lock().unwrap();
+            state.writes.push(puts.len());
+            if let Some(hook) = state.on_put_many {
+                hook(&mut state);
             }
-        }
-        self.record_put(space, kind, id, body, envelope, expect)
+            state.refuse_in_batch.take()
+        };
+        Ok(puts
+            .into_iter()
+            .enumerate()
+            .map(|(at, put)| match &refused {
+                Some((place, error)) if *place == at => Err(error.clone()),
+                _ => self.put_one(&put.kind, &put.id, put.body, put.expect, &put.options),
+            })
+            .collect())
     }
 
     fn record_decide(
@@ -305,8 +356,38 @@ impl RecordServices for Stub {
         })
     }
 
-    fn record_match(&self, _space: &str, _query: &RecordMatch) -> Result<MatchPage, HostError> {
+    fn record_match(&self, _space: &str, query: &RecordMatch) -> Result<MatchPage, HostError> {
         let state = self.state.lock().unwrap();
+        if state.match_identical && state.match_error.is_none() {
+            let results = query
+                .texts
+                .iter()
+                .map(|text| MatchResult {
+                    identical: state
+                        .records
+                        .iter()
+                        .filter(|((kind, _), body)| kind == "wording" && body["statement"] == *text)
+                        .map(|((_, id), _)| MatchHit {
+                            id: id.clone(),
+                            rev: 1,
+                            text: text.clone(),
+                            flags: Vec::new(),
+                            label: None,
+                            words: None,
+                            meaning: None,
+                            fused: None,
+                        })
+                        .collect(),
+                    nearest: Vec::new(),
+                    cut: false,
+                })
+                .collect();
+            return Ok(MatchPage {
+                results,
+                admitted: Vec::new(),
+                meaning: MeaningState::Off,
+            });
+        }
         Err(state
             .match_error
             .clone()

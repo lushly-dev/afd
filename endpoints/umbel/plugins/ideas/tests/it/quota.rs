@@ -80,7 +80,10 @@ async fn past_its_postings_a_keyed_capture_keeps_what_it_wrote_and_finishes_once
     assert_eq!(code(&refused), "QUOTA_EXCEEDED", "{refused}");
     assert_eq!(refused["error"]["details"]["limit"], "kind_postings");
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("before the refusal stay"), "{message}");
+    assert!(
+        message.contains("other than the refused one, stay"),
+        "{message}"
+    );
     assert!(
         !message.contains("nothing was written"),
         "a capture may have written its idea: {message}"
