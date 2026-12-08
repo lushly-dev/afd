@@ -358,7 +358,7 @@ fn view(built: &Built, access: &[Vec<String>], reader: &ReaderFilter) -> Result<
                 weight
                     .unwrap_or(0)
                     .checked_add(row.weight)
-                    .ok_or_else(|| StoreError::Io("an edge's summed weight overflows".into()))?,
+                    .ok_or_else(umbel_store::summed_weight_overflows)?,
             );
         }
         if let Some(weight) = weight {

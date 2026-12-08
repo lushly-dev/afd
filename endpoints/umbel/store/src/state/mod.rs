@@ -27,7 +27,10 @@ use std::fmt;
 
 use crate::error::StoreError;
 
-pub use cursors::{CursorActor, CursorRecord, CursorStore, StoredCursor};
+pub use cursors::{
+    CURSOR_KEY_CHARS, CursorActor, CursorRecord, CursorStore, StoredCursor, check_cursor_key,
+    check_cursor_keys,
+};
 pub use events::{
     CaughtUp, EventLog, EventTail, EventView, JournalAppend, JournalEntryView, JournalScan,
     LineError, Projection, ReadableCount, ReadableRange, ReadableScan, event_readable,

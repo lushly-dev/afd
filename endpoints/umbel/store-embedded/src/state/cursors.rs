@@ -11,13 +11,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use umbel_store::state::{CursorRecord, CursorStore, StateError, StateResult, StoredCursor};
+use umbel_store::state::{
+    CursorRecord, CursorStore, StateError, StateResult, StoredCursor, check_cursor_key,
+    check_cursor_keys,
+};
 
 use super::{check_blocking, state_failed, valid_space};
 
 const STORE: &str = "cursors";
-/// The length of a cursor key: a SHA-256 in lowercase hex.
-const KEY_CHARS: usize = 64;
 
 /// The event cursors of one workspace, as files under `state/spaces/`.
 #[derive(Debug, Clone)]
@@ -48,19 +49,8 @@ impl FileCursors {
     /// # Errors
     /// [`StateError::Invalid`] for a space id or a key that is not one.
     pub fn file(&self, space: &str, key: &str) -> StateResult<PathBuf> {
-        valid_key(key)?;
+        check_cursor_key(key)?;
         Ok(self.dir(space)?.join(format!("{key}.json")))
-    }
-}
-
-/// A cursor key: 64 lowercase hex characters.
-fn valid_key(key: &str) -> StateResult<()> {
-    if key.len() == KEY_CHARS && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        Ok(())
-    } else {
-        Err(StateError::invalid(
-            "a cursor key is 64 lowercase hex characters",
-        ))
     }
 }
 
@@ -87,6 +77,9 @@ impl CursorStore for FileCursors {
         legacy_keys: &[String],
     ) -> StateResult<Option<StoredCursor>> {
         check_blocking(STORE)?;
+        // The space first, then every key, as on PostgreSQL (#4539 row 12).
+        valid_space(space)?;
+        check_cursor_keys(key, legacy_keys)?;
         for key in std::iter::once(key).chain(legacy_keys.iter().map(String::as_str)) {
             if let Some(record) = read_file(&self.file(space, key)?, key)? {
                 return Ok(Some(StoredCursor {

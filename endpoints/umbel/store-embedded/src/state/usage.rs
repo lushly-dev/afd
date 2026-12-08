@@ -476,8 +476,11 @@ impl UsageStore for SqliteUsage {
                 };
                 let body = serde_json::to_string(record).map_err(|e| state_failed(STORE, e))?;
                 tx.execute(
+                    // A record whose id is already stored is skipped, as on PostgreSQL (#4539
+                    // row 10), so a retried append does not lose the rest of its batch.
                     "INSERT INTO usage (id, at_ms, principal, actor, method, task, command, record)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT (id) DO NOTHING",
                     params![
                         id,
                         at,

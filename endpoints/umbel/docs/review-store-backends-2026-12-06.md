@@ -117,26 +117,26 @@ anyone acts on them. Ten are checked: nine hold as first reported and one (row 2
 | 4 | Memory | Embedded's counts still include a record whose key is destroyed and whose rows are not yet removed; PostgreSQL erases in one transaction and never has that state | Reported |
 | 5 | Tasks | PostgreSQL does not keep a task's input (`keeps_input` is the trait's default `false`), so a shared deployment cannot ask a person inside a task. Known: STATUS.md's follow-up of 2026-12-03 | Checked |
 | 6 | Tasks | A refused create rolls everything back on embedded; PostgreSQL commits its purge and settlements | Settled on embedded's answer and pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
-| 7 | Tasks | Ties in eviction break by task id on embedded and by lookup value on PostgreSQL | Reported |
+| 7 | Tasks | Ties in eviction break by task id on embedded and by lookup value on PostgreSQL | Settled: ties go to the least task id, embedded's answer, pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 8 | Tasks | An update to a finished task still purges expired rows on embedded; PostgreSQL returns before purging | Settled on embedded's answer and pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 9 | Person | In a listing, a corrupt decision row is skipped on embedded and fails the call on PostgreSQL | Checked |
-| 10 | Usage | A duplicate usage id fails the whole batch on embedded (a `UNIQUE` column) and is skipped on PostgreSQL (`ON CONFLICT DO NOTHING`) | Checked |
+| 10 | Usage | A duplicate usage id fails the whole batch on embedded (a `UNIQUE` column) and is skipped on PostgreSQL (`ON CONFLICT DO NOTHING`) | Settled: a stored usage id is skipped, PostgreSQL's answer, pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 11 | Usage | Embedded accepts `+hh:mm` offsets and a lowercase `z` in timestamps; PostgreSQL requires `Z` | Checked |
-| 12 | Cursors | PostgreSQL validates every legacy key up front; embedded validates each as it reaches it | Reported |
+| 12 | Cursors | PostgreSQL validates every legacy key up front; embedded validates each as it reaches it | Settled: every key is checked first, by one check in `umbel-store`, pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 13 | Lanes | PostgreSQL checks the declaration on every lane call; embedded's reads and status do not | Checked |
 | 14 | Lanes | With no kind row and records present, embedded answers stale and PostgreSQL ready | Checked |
-| 15 | Lanes | A refused derivation carries the same error code and a different message | Reported |
+| 15 | Lanes | A refused derivation carries the same error code and a different message | Settled: one error from `umbel-store`, pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 16 | Index | When a body becomes unindexable PostgreSQL clamps the postings count at zero; embedded does not. It matters only once the count has drifted | Reported |
-| 17 | Graph | An edge-weight overflow is an explicit `Io` error on PostgreSQL and SQLite's own error on embedded (inferred by the read, not seen) | Reported |
+| 17 | Graph | An edge-weight overflow is an explicit `Io` error on PostgreSQL and SQLite's own error on embedded (inferred by the read, not seen) | Settled: PostgreSQL's error, from `umbel-store`, pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 18 | Archive import | PostgreSQL runs `GraphBatch::check` on each graph item (`archive.rs:1139`); the embedded importer does not, so the size and text limits are not enforced there | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 19 | Archive import | PostgreSQL refuses unknown standing flags and evidence units that are not numbers; embedded checks only that each is an array | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 20 | Archive import | PostgreSQL refuses a memory change log with gaps and a `createdRev` past the head; embedded has no such check | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 21 | Archive import | PostgreSQL refuses unknown memory flags; embedded stores them as given | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 22 | Archive import | The embedded importer refuses a memory record that is both live and erased; no such check was found on PostgreSQL | Settled: both refuse such an archive, pinned on both ([D247](decisions.md), [#4539](https://github.com/lushly-dev/afd/issues/4539)) |
-| 23 | Archive import | PostgreSQL parses the freeze and retired timestamps; embedded checks only that they are not empty | Reported |
+| 23 | Archive import | PostgreSQL parses the freeze and retired timestamps; embedded checks only that they are not empty | Settled: one mark check in `umbel-store` parses the time on both, pinned on both ([#4539](https://github.com/lushly-dev/afd/issues/4539)) |
 | 24 | Move | PostgreSQL's move import requires strict canonical order; both archive importers accept any order, and embedded holds every change summary in memory | Reported |
-| 25 | Move | Embedded checks in the store that a move's state transition is legal; PostgreSQL compares only against the states the host passes in | Reported |
-| 26 | Restore and move | The same data restored into PostgreSQL keeps memory's associated data at version 1; moved, it is resealed at version 2. From PostgreSQL to embedded a missing key survives a restore and fails a move | Reported |
+| 25 | Move | Embedded checks in the store that a move's state transition is legal; PostgreSQL compares only against the states the host passes in | Decided ([D248](decisions.md)): one transition rule in `umbel-store`, with [#4540](https://github.com/lushly-dev/afd/issues/4540) |
+| 26 | Restore and move | The same data restored into PostgreSQL keeps memory's associated data at version 1; moved, it is resealed at version 2. From PostgreSQL to embedded a missing key survives a restore and fails a move | Open for the owner ([D248](decisions.md)): (a) a live record with no key descriptor, refused by `store-restore` but accepted by a direct import; (b) a descriptor without its key material, imported unreadable with a warning on both |
 
 Three notes on the table:
 

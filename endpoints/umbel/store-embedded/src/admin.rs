@@ -1404,19 +1404,9 @@ fn remove_if_exists(path: &Path) -> Result<(), StoreError> {
 }
 
 fn validate_freeze_mark(mark: &FreezeMark) -> Result<(), StoreError> {
-    if mark.move_id.is_empty() || mark.target_backend.is_empty() || mark.frozen_at.is_empty() {
-        return Err(StoreError::invalid(
-            "freeze mark requires non-empty moveId, targetBackend and frozenAt",
-        ));
-    }
-    Ok(())
+    mark.check().map(|_| ())
 }
 
 pub(crate) fn validate_retired_mark(mark: &RetiredMark) -> Result<(), StoreError> {
-    if mark.move_id.is_empty() || mark.target_backend.is_empty() || mark.retired_at.is_empty() {
-        return Err(StoreError::invalid(
-            "retired mark requires non-empty moveId, targetBackend and retiredAt",
-        ));
-    }
-    Ok(())
+    mark.check().map(|_| ())
 }

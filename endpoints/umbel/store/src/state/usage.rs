@@ -54,7 +54,8 @@ pub type UsageCreation = (Option<String>, Option<String>);
 pub trait UsageStore: Send + Sync {
     /// Append `records` (each a `usage-event.v1` JSON object) and add `dropped` to the drop count
     /// of the minute of `now_ms`, in one transaction; purge at most [`PURGE_BATCH`] rows older
-    /// than `keep_from_ms`.
+    /// than `keep_from_ms`. A record whose `id` is already stored, or repeats one earlier in
+    /// `records`, is skipped and the rest are appended.
     ///
     /// # Errors
     /// [`super::StateError`]; nothing is appended on failure.

@@ -585,7 +585,9 @@ pub trait TaskStore: Send + Sync {
     /// First purges rows whose retention ended by `record.created_ms`; then, once the write lock
     /// is held, reads `clock` and, at either limit, finishes expired-lease working tasks as
     /// `TASK_LOST` (so dead processes hold no slots, #3011) and evicts the oldest finished task:
-    /// the owner's own for the owner's limit, the largest holder's for the total. An evicted
+    /// the owner's own for the owner's limit, the largest holder's for the total. "Oldest" is the
+    /// least `updated_ms`, a tie going to the least task id; among owners holding as many finished
+    /// tasks, the least owner digest is the largest holder. An evicted
     /// row goes as a purged row does, its input with it. A create refused at a limit commits
     /// nothing: not its purge, the leases it settled or a row it evicted for the other limit.
     ///

@@ -33,15 +33,7 @@ pub(crate) struct KindRow {
     pub(crate) postings: i64,
 }
 
-/// Refuse `ReaderFilter::Derivation` on any record-lane read or declared write (D159).
-pub(crate) fn refuse_derivation(reader: &ReaderFilter) -> Result<(), StoreError> {
-    if reader.is_derivation() {
-        return Err(StoreError::invalid(
-            "the record lane refuses a derivation reader",
-        ));
-    }
-    Ok(())
-}
+pub(crate) use umbel_store::lane::refuse_derivation;
 
 /// Compute lookup values for all tokens in a non-derivation [`ReaderFilter`] across `live_epochs`.
 pub(crate) fn reader_token_lookups(
@@ -50,9 +42,7 @@ pub(crate) fn reader_token_lookups(
     keys: &crate::space::EpochKeyMap,
 ) -> Result<Vec<Vec<u8>>, StoreError> {
     let Some(tokens) = reader.token_list() else {
-        return Err(StoreError::invalid(
-            "the record lane refuses a derivation reader",
-        ));
+        return Err(umbel_store::lane::derivation_refused());
     };
     if tokens.is_empty() {
         return Ok(Vec::new());

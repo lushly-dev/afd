@@ -11,8 +11,10 @@ mod bindings;
 mod extract;
 mod normalise;
 mod query;
+mod reader;
 pub mod score;
 
+pub use reader::{derivation_refused, refuse_derivation};
 use std::collections::BTreeMap;
 use std::fmt;
 
