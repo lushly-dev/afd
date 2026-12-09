@@ -11,6 +11,8 @@
 //! - Lagging lexical index (doc deleted after `index.applied()`) & empty graph `graph.applied()`
 //! - Long-running `Host` handle reopening automatically after `embedded -> pg1 -> embedded`
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use umbel_testkit_idp::{Client as KitClient, TestIdp};
 use umbel_testkit_pg::PgCluster;
@@ -865,9 +867,11 @@ source = "compiled:sp"
 ///    `graph.applied() > 0` preserved across `embedded -> pg1 -> embedded`.
 /// 2. Long-running `Host` kept open across an out-of-process `embedded -> pg1 -> embedded` round
 ///    trip automatically detecting the new `store_id` and serving fresh reads & writes cleanly.
-/// 3. An embedded archive restored into PostgreSQL arrives at AD v2 (D252) and a PG->PG move keeps
-///    it there. The name still says `ad_v1`: no supported path leaves AD v1 memory in PostgreSQL
-///    now, so the move's own AD v1 reseal has no source this test can build.
+/// 3. An embedded archive restored into PostgreSQL arrives at AD v2 (D252), and one whose AD v1
+///    memory metadata is damaged is refused by that reseal as `STORE_RESTORE_INVALID`.
+/// 4. AD v1 memory in PostgreSQL, as a restore before D252 left it (#4809): a restore of its
+///    PostgreSQL archive on the same keyring keeps the wrapped AD v1 records at AD v1, verbatim on
+///    the same backend and rewrapped on another, and a PG->PG move reseals them at AD v2.
 #[test]
 fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
     let pg1 = PgCluster::start().expect("start pg1");
@@ -1128,12 +1132,9 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
         );
     });
 
-    // 2. A restored embedded archive moved between PostgreSQL spaces stays at AD v2.
-    //    Back up embedded space (emitting AD v1 live memory), restore it into `pg3` with
-    //    `keys=<memory.keys>`, which reseals it at AD v2 as a move from embedded does (D252), then
-    //    move `pg3 -> pg4` and assert `pg4` holds AD v2.
-    //    No supported path leaves AD v1 memory in PostgreSQL any more, so the move's own AD v1
-    //    reseal has no source to build here.
+    // 2. Back up the embedded space (emitting AD v1 live memory) and restore it into `pg3` with
+    //    `keys=<memory.keys>`, which reseals it at AD v2 as a move from embedded does (D252). A
+    //    copy with damaged metadata is refused by that reseal first.
     write_toml(ws.path(), &render_move_toml(&opts_cli("embedded")));
     let (bk_out, bk_json) = run_umbel_json_at(
         ws.path(),
@@ -1176,17 +1177,53 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
 
     // Copy backup directory into `ws_v1/backups/from-emb`.
     let dst_backup = ws_v1.path().join("backups/from-emb");
-    std::fs::create_dir_all(&dst_backup).expect("create backup dir");
-    for entry in std::fs::read_dir(ws.path().join("backups/from-emb")).expect("read backup") {
-        let entry = entry.expect("backup entry");
-        if entry.file_type().expect("ft").is_file() {
-            std::fs::copy(entry.path(), dst_backup.join(entry.file_name()))
-                .expect("copy backup file");
+    copy_backup_files(&ws.path().join("backups/from-emb"), &dst_backup);
+
+    write_toml(ws_v1.path(), &render_move_toml(&opts_v1("pg1", false)));
+
+    // A restore's AD v1 reseal maps damaged metadata to `STORE_RESTORE_INVALID` naming
+    // `memory.jsonl` (#4809). `prepare_for_postgres` does not read `authority`, so tamper it
+    // (re-hashing the manifest so the archive still verifies) and the reseal, which runs before
+    // the importer, is the first to refuse it; the importer's own refusal carries no
+    // `details.file`. A refused restore writes nothing, so `pg1` stays empty for what follows.
+    let tampered = ws_v1.path().join("backups/from-emb-tampered");
+    copy_backup_files(&dst_backup, &tampered);
+    rewrite_archive_file(&tampered, "memory.jsonl", |item| {
+        if item["kind"] == json!("memory") && item["aad"] == json!(1) {
+            item["metadata"]["authority"] = json!(7);
+            true
+        } else {
+            false
         }
-    }
+    });
+    let (tam_out, tam_json) = run_umbel_json_at(
+        ws_v1.path(),
+        &[
+            "call",
+            "store-restore",
+            "space=main",
+            "path=backups/from-emb-tampered",
+            &format!("keys={}", emb_keys_path.display()),
+        ],
+        Some(T0 + 5_500),
+    );
+    assert!(
+        !tam_out.status.success() && tam_json["error"]["code"] == json!("STORE_RESTORE_INVALID"),
+        "a restore whose AD v1 memory metadata is damaged must be refused: {tam_json}"
+    );
+    assert_eq!(
+        tam_json["error"]["details"]["file"],
+        json!("memory.jsonl"),
+        "the reseal's refusal names memory.jsonl: {tam_json}"
+    );
+    assert!(
+        tam_json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("authority")),
+        "the refusal is the damaged `authority`: {tam_json}"
+    );
 
     // Restore embedded archive (AD v1 live memory) + keys into `pg1` (`pg3`):
-    write_toml(ws_v1.path(), &render_move_toml(&opts_v1("pg1", false)));
     let (imp_out, imp_json) = run_umbel_json_at(
         ws_v1.path(),
         &[
@@ -1224,33 +1261,184 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
         "a restore into PostgreSQL reseals embedded AD v1 memory at AD v2 (D252), got: {src_aad}"
     );
 
-    // Move `pg1 -> pg2` (`pg3 -> pg4`) and assert the target holds AD v2.
+    // 3. A space restored before D252 can still hold AD v1 memory in PostgreSQL (#4809). Build one
+    //    the way that restore did: import the embedded archive with its keys but without the
+    //    reseal, straight through `PgSpaceAdmin::import_archive_verified`.
+    wipe_pg_space(&pg3, &schema_v1, ws_v1.path(), T0 + 6_500);
+    {
+        let exported = umbel_store_embedded::read_keyfile_entries(
+            &emb_keys_path,
+            None,
+            std::time::Duration::from_secs(5),
+        )
+        .expect("read embedded memory.keys");
+        let provided: HashMap<String, umbel_store_postgres::DataKey> = exported
+            .entries
+            .into_iter()
+            .filter_map(|(id, entry)| match entry {
+                umbel_store_embedded::ExportedKeyEntry::Live(rk) => Some((
+                    id,
+                    umbel_store_postgres::DataKey::from_bytes(*rk.as_bytes()),
+                )),
+                umbel_store_embedded::ExportedKeyEntry::Destroyed { .. } => None,
+            })
+            .collect();
+        assert!(
+            !provided.is_empty(),
+            "embedded memory.keys holds no live key"
+        );
+        let ctx = umbel_store_postgres::space::PgSpaceContext::new(
+            runtime_pool(&pg3),
+            std::sync::Arc::clone(&kr_v1),
+            "pg1",
+            "main",
+            schema_v1.clone(),
+            24,
+        );
+        let mut items = read_archive_items(&dst_backup).into_iter().map(Ok);
+        umbel_store_postgres::PgSpaceAdmin::new(ctx)
+            .import_archive_verified(&mut items, &provided, &HashMap::new(), None, None, None)
+            .expect("import the embedded archive at AD v1");
+    }
+    assert_eq!(
+        distinct_aad(&pg3, &schema_v1, "memory_records"),
+        "1",
+        "the seeded source must hold AD v1 memory"
+    );
+
+    // A PostgreSQL archive of that space carries the AD v1 records under wrapped keys. Restored
+    // into a space on the same keyring, they stay verbatim: only records whose key an embedded
+    // key file supplied are resealed (D252), so a same-keyring restore keeps them at AD v1.
+    let (pbk_out, pbk_json) = run_umbel_json_at(
+        ws_v1.path(),
+        &[
+            "call",
+            "store-backup",
+            "space=main",
+            "path=backups/from-pg-v1",
+        ],
+        Some(T0 + 6_600),
+    );
+    assert!(
+        pbk_out.status.success() && pbk_json["success"] == json!(true),
+        "store-backup of the AD v1 PostgreSQL space failed: {pbk_json}"
+    );
+    let pg_v1_archive = ws_v1.path().join("backups/from-pg-v1");
+    let pg_v1_memory = read_archive_items(&pg_v1_archive)
+        .into_iter()
+        .filter_map(|item| match item {
+            umbel_store::archive::ArchiveItem::Memory { id, aad, .. } => Some((id, aad)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        pg_v1_memory
+            .iter()
+            .any(|(id, aad)| *id == mem_id && *aad == 1),
+        "the PostgreSQL archive must carry the AD v1 record: {pg_v1_memory:?}"
+    );
+    let pg_v1_keys =
+        std::fs::read_to_string(pg_v1_archive.join("memory-keys.jsonl")).expect("memory-keys");
+    assert!(
+        pg_v1_keys.contains("\"kind\":\"wrapped\"") && !pg_v1_keys.contains("\"kind\":\"keyfile\""),
+        "the PostgreSQL archive's memory keys must all be wrapped: {pg_v1_keys}"
+    );
+    wipe_pg_space(&pg3, &schema_v1, ws_v1.path(), T0 + 6_700);
+    let (prs_out, prs_json) = run_umbel_json_at(
+        ws_v1.path(),
+        &[
+            "call",
+            "store-restore",
+            "space=main",
+            "path=backups/from-pg-v1",
+        ],
+        Some(T0 + 6_800),
+    );
+    assert!(
+        prs_out.status.success() && prs_json["success"] == json!(true),
+        "same-keyring restore of the AD v1 PostgreSQL archive failed: {prs_json}"
+    );
+    assert_eq!(
+        prs_json["data"]["memoryKeys"],
+        json!("present"),
+        "{prs_json}"
+    );
+    assert_eq!(
+        distinct_aad(&pg3, &schema_v1, "memory_records"),
+        "1",
+        "a same-keyring restore keeps wrapped AD v1 records verbatim"
+    );
+    assert_eq!(
+        distinct_aad(&pg3, &schema_v1, "memory_versions"),
+        "1",
+        "a same-keyring restore keeps wrapped AD v1 versions verbatim"
+    );
+
+    // Restored on another backend of the same keyring, the wrapped keys are rewrapped under the
+    //    target's epoch, so they reach the restore's key map; `pg_reseal_v1` still keeps those
+    //    records out of the reseal, and they stay at AD v1. `pg1`'s space is dropped first, since a
+    //    space with live data on one backend refuses another; the move below re-creates it.
+    drop_pg_space(&pg3, &schema_v1);
+    write_toml(ws_v1.path(), &render_move_toml(&opts_v1("pg2", false)));
+    let (init2_out, init2_json) =
+        run_umbel_json_at(ws_v1.path(), &["call", "store-init"], Some(T0 + 6_850));
+    assert!(
+        init2_out.status.success() && init2_json["success"] == json!(true),
+        "store-init on pg2 failed: {init2_json}"
+    );
+    let (rw_out, rw_json) = run_umbel_json_at(
+        ws_v1.path(),
+        &[
+            "call",
+            "store-restore",
+            "space=main",
+            "path=backups/from-pg-v1",
+        ],
+        Some(T0 + 6_900),
+    );
+    assert!(
+        rw_out.status.success() && rw_json["success"] == json!(true),
+        "cross-backend restore of the AD v1 PostgreSQL archive failed: {rw_json}"
+    );
+    assert_eq!(
+        rw_json["data"]["memoryKeys"],
+        json!("rewrapped"),
+        "{rw_json}"
+    );
+    assert_eq!(
+        distinct_aad(&pg4, &schema_v1, "memory_records"),
+        "1",
+        "rewrapped AD v1 records are not resealed"
+    );
+    assert_eq!(
+        distinct_aad(&pg4, &schema_v1, "memory_versions"),
+        "1",
+        "rewrapped AD v1 versions are not resealed"
+    );
+
+    // Move `pg2 -> pg1` (`pg4 -> pg3`, into the dropped space): the move's own reseal
+    //    (`reseal_v1_if_live_for_pg`) brings the AD v1 source to AD v2.
     let (mv_pg_out, mv_pg_json) = run_umbel_json_at(
         ws_v1.path(),
-        &["store", "move", "main", "--to", "pg2"],
+        &["store", "move", "main", "--to", "pg1"],
         Some(T0 + 7_000),
     );
     assert!(
         mv_pg_out.status.success() && mv_pg_json["data"]["state"] == json!("verified"),
         "PG->PG move of AD v1 source failed: {mv_pg_json}"
     );
-    let dst_aad = pg4
-        .run_sql_socket(
-            pg4.superuser(),
-            pg4.database(),
-            &format!(
-                "SELECT DISTINCT aad_version FROM {}.memory_records;",
-                schema_v1.as_str()
-            ),
-        )
-        .expect("query target aad_version");
     assert_eq!(
-        dst_aad.trim(),
+        distinct_aad(&pg3, &schema_v1, "memory_records"),
         "2",
-        "a PG->PG move keeps the restored memory at AD v2, got: {dst_aad}"
+        "a PG->PG move reseals AD v1 memory records at AD v2"
+    );
+    assert_eq!(
+        distinct_aad(&pg3, &schema_v1, "memory_versions"),
+        "2",
+        "a PG->PG move reseals AD v1 memory versions at AD v2"
     );
 
-    write_toml(ws_v1.path(), &render_move_toml(&opts_v1("pg2", true)));
+    write_toml(ws_v1.path(), &render_move_toml(&opts_v1("pg1", true)));
     rt.block_on(async {
         let host = seal_probes_at(ws_v1.path(), T0 + 8_000);
         let show = call(
@@ -1262,7 +1450,123 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
         .await;
         assert!(
             show.success,
-            "AD v2 resealed memory on pg2 unreadable: {show:?}"
+            "AD v2 resealed memory on pg1 unreadable: {show:?}"
         );
     });
+}
+
+/// Copy the files of the archive at `src` into a new directory `dst`.
+fn copy_backup_files(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("create archive copy");
+    for entry in std::fs::read_dir(src).expect("read archive") {
+        let entry = entry.expect("archive entry");
+        if entry.file_type().expect("archive entry type").is_file() {
+            std::fs::copy(entry.path(), dst.join(entry.file_name())).expect("copy archive file");
+        }
+    }
+}
+
+/// Every item of the archive at `dir`, file by file in canonical file order.
+fn read_archive_items(dir: &Path) -> Vec<umbel_store::archive::ArchiveItem> {
+    let mut items = Vec::new();
+    for name in umbel_store::archive::ARCHIVE_FILES {
+        let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
+            continue;
+        };
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            items
+                .push(umbel_store::archive::ArchiveItem::from_json(line).expect("an archive item"));
+        }
+    }
+    items
+}
+
+/// Apply `edit` to each item of `file` in the archive at `dir`, then re-hash the manifest (the
+/// file's `sha256` and the archive digest) so the edited archive still verifies.
+fn rewrite_archive_file(dir: &Path, file: &str, mut edit: impl FnMut(&mut Value) -> bool) {
+    use sha2::{Digest as _, Sha256};
+
+    let path = dir.join(file);
+    let mut edited = false;
+    let lines: Vec<String> = std::fs::read_to_string(&path)
+        .expect("read archive file")
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let mut item: Value = serde_json::from_str(line).expect("archive line");
+            edited |= edit(&mut item);
+            serde_json::to_string(&item).expect("archive line")
+        })
+        .collect();
+    assert!(edited, "nothing in {file} matched the edit");
+    let text = format!("{}\n", lines.join("\n"));
+    std::fs::write(&path, &text).expect("write archive file");
+
+    let sha: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
+    let manifest_path = dir.join("manifest.json");
+    let mut manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("read manifest"))
+            .expect("manifest json");
+    for entry in manifest["files"].as_array_mut().expect("manifest files") {
+        if entry["name"] == json!(file) {
+            entry["sha256"] = json!(sha);
+        }
+    }
+    let mut items = read_archive_items(dir);
+    items.sort_by_key(umbel_store::archive::ArchiveItem::sort_key);
+    let mut hasher = umbel_store::archive::ArchiveDigestHasher::new();
+    for item in &items {
+        hasher.push(item).expect("hash archive item");
+    }
+    manifest["digest"] = json!(hasher.finish().as_str());
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).expect("manifest json"),
+    )
+    .expect("write manifest");
+}
+
+/// The distinct `aad_version`s of `table` in `schema`, one per line.
+fn distinct_aad(cluster: &PgCluster, schema: &SchemaName, table: &str) -> String {
+    cluster
+        .run_sql_socket(
+            cluster.superuser(),
+            cluster.database(),
+            &format!(
+                "SELECT DISTINCT aad_version FROM {}.{table} ORDER BY 1;",
+                schema.as_str()
+            ),
+        )
+        .expect("query aad_version")
+        .trim()
+        .to_owned()
+}
+
+/// Drop the PostgreSQL space at `schema` and re-create it empty with `store-init`.
+fn wipe_pg_space(cluster: &PgCluster, schema: &SchemaName, ws: &Path, now_ms: i64) {
+    drop_pg_space(cluster, schema);
+    let (out, json) = run_umbel_json_at(ws, &["call", "store-init"], Some(now_ms));
+    assert!(
+        out.status.success() && json["success"] == json!(true),
+        "store-init after wipe failed: {json}"
+    );
+}
+
+/// Drop the PostgreSQL space at `schema`: its schema and its `umbel_meta.spaces` row.
+fn drop_pg_space(cluster: &PgCluster, schema: &SchemaName) {
+    cluster
+        .run_sql_tcp(
+            cluster.admin(),
+            &format!(
+                "DROP SCHEMA IF EXISTS \"{}\" CASCADE; DELETE FROM umbel_meta.spaces WHERE schema_name = '{}';",
+                schema.as_str(),
+                schema.as_str().replace('\'', "''")
+            ),
+        )
+        .expect("drop space schema and spaces row");
 }
