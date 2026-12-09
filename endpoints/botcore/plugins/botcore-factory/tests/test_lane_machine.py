@@ -2271,13 +2271,15 @@ def test_a_solo_machine_pass_budgets_a_slot_from_the_machine_limit_not_a_stale_s
 
     assert "measured host capacity: suggestedSlots=2" in actions
     measurement = run.state()["lane"]["hostMeasurement"]
-    # (min(60.5, 50.23) - 8) // (16 + 2) = 2; the slot-mode peak and count are dropped.
+    # (min(60.5, 50.23) - 8) // (16 + 2) = 2; the slot-mode peak and count are dropped. The
+    # 30.23 GB drop times 1.25 is above the limit plus overhead, so that budget stands (#4761).
     assert measurement == {
         "mode": "machine",
         "validations": 1,
         "peakMemoryGb": 18.0,
         "machineMemoryGb": 16.0,
         "overheadGb": 2.0,
+        "hostMemoryDropGb": 30.23,
         "availableMemoryGb": 50.23,
         "suggestedSlots": 2,
         "updatedAt": measurement["updatedAt"],
@@ -2364,7 +2366,46 @@ def test_a_held_log_keeps_the_host_reading_taken_when_the_run_ended(make_run, tm
     assert (validated["hostMemoryDropGb"], validated["availableMemoryGb"]) == (3.23, 50.23)
     entry = run.state()["queue"][0]
     assert not {"machineHostSample", "minFreeMemoryGb", "baselineFreeMemoryGb"} & set(entry)
-    assert run.state()["lane"]["hostMeasurement"]["suggestedSlots"] == 2
+    # The 3.23 GB drop budgets a slot at the 12 GB floor: (50.23 - 8) // 12 = 3. A reading
+    # stretched to 25 GB free would have budgeted 18 GB and given 2 (lushly-dev/afd#4761).
+    measurement = run.state()["lane"]["hostMeasurement"]
+    assert (measurement["hostMemoryDropGb"], measurement["suggestedSlots"]) == (3.23, 3)
+
+
+def test_a_drop_below_the_machines_own_unreclaimable_memory_budgets_nothing(
+    make_run, tmp_path: Path
+):
+    run = _ghostwheel_run(make_run)
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    host.machine_usage["mach-1"] = {"peakMemoryGb": 16.0, "peakAnonGb": 5.82, "oomKills": 0}
+    _step_machine(run, host)
+    # Something else freed memory while it ran: the host fell only 3.23 GB.
+    run.change_world(host={"freeMemoryGb": 47.0})
+    _step_machine(run, host, advance=15)
+    measurement = run.state()["lane"]["hostMeasurement"]
+    assert "hostMemoryDropGb" not in measurement
+    assert (measurement["peakMemoryGb"], measurement["suggestedSlots"]) == (18.0, 2)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["hostMemoryDropGb"] == 3.23
+
+
+def test_a_solo_machine_pass_budgets_a_slot_from_its_measured_host_drop(make_run, tmp_path: Path):
+    run = _ghostwheel_run(make_run)
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    _step_machine(run, host)
+    # The host's free memory falls 11.19 GB while the machine runs alone, as #4414's did.
+    run.change_world(host={"freeMemoryGb": 39.04})
+    _step_machine(run, host, advance=5)
+    run.change_world(host={"freeMemoryGb": 49.0})
+    actions = _step_machine(run, host, advance=10)
+
+    measurement = run.state()["lane"]["hostMeasurement"]
+    # 11.19 * 1.25 = 13.99 GB per slot, below 16 + 2: (50.23 - 8) // 13.99 = 3.
+    assert (measurement["hostMemoryDropGb"], measurement["peakMemoryGb"]) == (11.19, 13.99)
+    assert measurement["suggestedSlots"] == 3
+    assert "measured host capacity: suggestedSlots=3" in actions
 
 
 def test_a_run_adopted_after_a_restart_takes_no_host_reading(make_run, tmp_path: Path):

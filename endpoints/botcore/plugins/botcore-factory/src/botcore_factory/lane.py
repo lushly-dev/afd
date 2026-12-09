@@ -220,9 +220,11 @@ class Step(Merging, Coverage):
         available_memory_gb: float | None,
         *,
         machine_memory_gb: float | None = None,
+        host_drop_gb: float | None = None,
     ) -> None:
         """Update local validation measurements and republish ``suggestedSlots`` on change: a
-        solo slot process's peak, or a Loam OS machine's memory limit (``machine_memory_gb``)."""
+        solo slot process's peak, or a Loam OS machine's memory limit (``machine_memory_gb``) and,
+        when it ran alone, how far host free memory fell (``host_drop_gb``)."""
         try:
             cores = self.world.machine.cores()
             memory_gb = round(float(self.world.machine.memory_gb()), 1)
@@ -237,6 +239,7 @@ class Step(Merging, Coverage):
             peak_memory_gb=peak_memory_gb,
             available_memory_gb=available_memory_gb,
             machine_memory_gb=machine_memory_gb,
+            host_drop_gb=host_drop_gb,
             at=self.at,
         )
         self._slots_ceiling = None
