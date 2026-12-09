@@ -43,6 +43,7 @@ While a branch is in GitHub's queue:
 from __future__ import annotations
 
 import contextlib
+import inspect
 import re
 from typing import Any
 
@@ -85,6 +86,18 @@ MERGED_SETTLE_MINUTES = 5.0
 #: GitHub's word for a removal because the required check failed on the queue's commit.
 FAILED_CHECKS = "failed_checks"
 _CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+
+
+def _call_merge_op(op: Any, pr: int, head: str, allowed_closes: list[int]) -> None:
+    """Pass ``allowed_closes`` to implementations that declare it (real/fixture GitHub), while
+    staying compatible with 2-arg test doubles."""
+    params = inspect.signature(op).parameters
+    if "allowed_closes" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        op(pr, head, allowed_closes=allowed_closes)
+    else:
+        op(pr, head)
 
 
 def flaky_note(steps: list[str]) -> str:
@@ -395,6 +408,8 @@ class Merging(Advancing):
             # record. Asking again would change nothing, and ejecting it would forget a pull
             # request GitHub is about to merge. Only the head the lane validated is adopted.
             self.same_head(entry, progress)
+            if not self._closing_refs_accepted(entry, progress, dequeue=True):
+                return
             self.enter_queue(entry, progress, progress.removed_at)
             return
         pending_rerun = entry.get("cancelledRerunPending")
@@ -538,19 +553,57 @@ class Merging(Advancing):
         )
         self.actions.append(f"held {branch} (PR {pr}) for experience review")
 
+    def _closing_refs_accepted(
+        self, entry: dict[str, Any], before: MergeProgress, *, dequeue: bool = False
+    ) -> bool:
+        """Refuse hand-linked sidebar issues, cross-repository links, or truncated lists (#4682).
+        When ``dequeue`` is True, dequeue the pull request before ejecting."""
+        allowed = set(entry.get("issues", []))
+        extra_closes = [n for n in before.closes if n not in allowed]
+        if not (extra_closes or before.foreign_closes or before.closes_truncated):
+            return True
+        parts: list[str] = []
+        if extra_closes:
+            parts.append(", ".join(f"#{n}" for n in extra_closes))
+        if before.foreign_closes:
+            parts.append(", ".join(before.foreign_closes))
+        if before.closes_truncated:
+            parts.append("more than 20 linked closing references")
+        pr = entry["pr"]
+        if dequeue:
+            try:
+                self.world.github.dequeue_pr(pr, entry["pushedHead"])
+            except WorldError as exc:
+                raise LaneTrouble(
+                    f"PR {pr} links unlisted closing reference(s) ({'; '.join(parts)}) "
+                    f"and could not be dequeued: {exc}"
+                ) from exc
+        self.eject(
+            entry,
+            "body-invalid",
+            f"PR {pr} links closing reference(s) not listed on the queue entry "
+            f"({'; '.join(parts)}): unlink them from the pull request before merging",
+        )
+        return False
+
     def merge(self, entry: dict[str, Any], before: MergeProgress) -> None:
         pr, head = entry["pr"], entry["pushedHead"]
         if not self.follow_base(entry):
             return  # Never merge what main's move may have touched without validating it.
+        if not self._closing_refs_accepted(entry, before):
+            return
         host = self.world.github.get_variable(LANE_HOST_VARIABLE)
         me = self.world.machine.alias()
         if host not in self.world.machine.names():
             self.lane["stopRequested"] = "not-host"
             raise LaneTrouble(f"The lane host is {host}, not {me}: this lane merges nothing more")
         github = self.world.github
+        allowed_closes = list(entry.get("issues", []))
         try:
             if before.queue_required:
-                github.enqueue_pr(pr, head)  # Never auto-merge: the check passed on this head.
+                _call_merge_op(
+                    github.enqueue_pr, pr, head, allowed_closes
+                )  # Never auto-merge: the check passed on this head.
             elif entry.get("session") or (self.cell(entry["branch"]) or {}).get("session"):
                 self.eject(
                     entry,
@@ -560,8 +613,11 @@ class Merging(Advancing):
                 )
                 return
             else:
-                github.merge_pr(pr, head)
+                _call_merge_op(github.merge_pr, pr, head, allowed_closes)
         except WorldError as exc:
+            if "UNLISTED_CLOSING_REF" in str(exc):
+                self.eject(entry, "body-invalid", str(exc))
+                return
             try:
                 after = github.merge_progress(pr)
             except WorldError as again:
@@ -668,6 +724,8 @@ class Merging(Advancing):
                     f"PR {pr}'s head moved to {progress.head} after the lane asked to merge "
                     f"{entry['pushedHead']}",
                 )
+                return
+            if not self._closing_refs_accepted(entry, progress, dequeue=True):
                 return
             self.note_queue(entry, progress)
             if not progress.queued and self.check_failed(entry):

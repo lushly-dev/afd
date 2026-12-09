@@ -448,7 +448,16 @@ export function checkCeilingRaises({
 	const baseDate = baseAmendments === null ? { endsOn: null } : parseEndDate(baseAmendments);
 	if ('error' in baseDate) failures.push(`${AMENDMENTS_FILE} on the base: ${baseDate.error}`);
 	else failures.push(...checkEndDateChange(baseDate.endsOn, endsOn, decisions));
-	const seen = new Set();
+	const baseLedger = baseAmendments === null ? { amendments: [] } : loadLedger(baseAmendments);
+	if ('error' in baseLedger) failures.push(`${AMENDMENTS_FILE} on the base: ${baseLedger.error}`);
+	const baseEntries = 'amendments' in baseLedger ? baseLedger.amendments : [];
+	const spent = baseEntries.filter((old) => old?.headroom === true);
+	const approvalKey = (item) =>
+		JSON.stringify([item?.row, item?.from, item?.to, item?.approval, item?.approvedOn]);
+	const baseApprovalKeys = new Set(baseEntries.map(approvalKey));
+	const unmatchedBase = [...baseEntries];
+	const added = [];
+	const seenAdded = new Set();
 	const headroomRows = new Set();
 	for (const [index, entry] of amendments.entries()) {
 		// Read field by field, an entry must hold what it shows: no getter, `toJSON` or prototype to read otherwise.
@@ -458,8 +467,22 @@ export function checkCeilingRaises({
 			);
 		failures.push(...checkAmendment(entry, { readRepoFile, decisions, today, headroomDecisions }));
 		const key = JSON.stringify([entry?.row, entry?.from, entry?.to]);
-		if (seen.has(key)) failures.push(`CEILING_AMENDMENTS holds ${key} twice`);
-		seen.add(key);
+		const appKey = approvalKey(entry);
+		const exactDuplicate = amendments.slice(0, index).some((prev) => sameEntry(prev, entry));
+		const baseIndex = unmatchedBase.findIndex((old) => sameEntry(entry, old));
+		if (baseIndex >= 0) {
+			unmatchedBase.splice(baseIndex, 1);
+			if (exactDuplicate) failures.push(`CEILING_AMENDMENTS holds ${key} twice`);
+		} else {
+			if (baseApprovalKeys.has(appKey))
+				failures.push(
+					`CEILING_AMENDMENTS adds an entry for \`${entry?.row}\` (${entry?.from} to ${entry?.to}) reusing the base entry's approval (${entry?.approval}): a restore needs a new approval`
+				);
+			else added.push(entry);
+			if (exactDuplicate || seenAdded.has(appKey))
+				failures.push(`CEILING_AMENDMENTS holds ${key} twice`);
+			seenAdded.add(appKey);
+		}
 		// A decision grants a row its headroom once: a second entry, in this change or a later one, is refused (#4669).
 		if (entry?.headroom === true) {
 			if (headroomRows.has(entry.row))
@@ -469,23 +492,17 @@ export function checkCeilingRaises({
 			headroomRows.add(entry.row);
 		}
 	}
-	// A `headroom` entry the base's ledger holds is spent (#4669): it stays as it is, covers no raise again, and its row
-	// takes no new one. The base's ledger is read from git and loaded as a module, so this change cannot rewrite it.
-	const baseLedger = baseAmendments === null ? { amendments: [] } : loadLedger(baseAmendments);
-	if ('error' in baseLedger) failures.push(`${AMENDMENTS_FILE} on the base: ${baseLedger.error}`);
-	const spent =
-		'amendments' in baseLedger ? baseLedger.amendments.filter((old) => old?.headroom === true) : [];
-	for (const old of spent)
-		if (!amendments.some((entry) => entry?.headroom === true && sameEntry(entry, old)))
-			failures.push(
-				`the base's \`headroom\` entry for \`${old.row}\` (${old.from} to ${old.to}) is removed or edited: a spent entry stays in the ledger as it is`
-			);
-	for (const entry of amendments)
-		if (
-			entry?.headroom === true &&
-			!spent.some((old) => sameEntry(entry, old)) &&
-			spent.some((old) => old.row === entry.row)
-		)
+	// Every entry the base's ledger holds is spent (#4669, #4685): it stays as it is and covers no raise again, and a
+	// headroom row takes no new headroom entry. The base's ledger is read from git and loaded as a module, so this
+	// change cannot rewrite it.
+	for (const old of unmatchedBase)
+		failures.push(
+			old?.headroom === true
+				? `the base's \`headroom\` entry for \`${old.row}\` (${old.from} to ${old.to}) is removed or edited: a spent entry stays in the ledger as it is`
+				: `the base's entry for \`${old.row}\` (${old.from} to ${old.to}) is removed or edited: a spent entry stays in the ledger as it is`
+		);
+	for (const entry of added)
+		if (entry?.headroom === true && spent.some((old) => old.row === entry.row))
 			failures.push(
 				`CEILING_AMENDMENTS adds a \`headroom\` entry for \`${entry.row}\`, whose headroom the base's ledger has spent: a row takes planned headroom once`
 			);
@@ -544,11 +561,23 @@ export function checkCeilingRaises({
 				: change.to === null
 					? `removes \`${change.row}\` (${change.from})`
 					: `raises \`${change.row}\` from ${change.from} to ${change.to}`;
-		const entry = coveringEntries(amendments, change);
+		const entry = coveringEntries(added, change);
 		if (!entry) {
-			failures.push(
-				`this change ${what} after D115 ended (${endsOn}) with no CEILING_AMENDMENTS entry: record the amendment with its reason, approved by the coordinator or the owner (phase 0's 8.1, phase 2's 2.4, phase 3's 13), or move code out instead`
-			);
+			const stale = coveringEntries(amendments, change);
+			if (stale) {
+				const staleHeadroom = stale.some(
+					(step) => step.headroom === true && spent.some((old) => sameEntry(step, old))
+				);
+				failures.push(
+					staleHeadroom
+						? `this change ${what} through the base's \`headroom\` entry, which is spent: planned headroom covers the raise it was added with, once`
+						: `this change ${what} through an entry already on the base's ledger, which is spent: a raise after a lowering needs a new CEILING_AMENDMENTS entry with its own measurement and approval`
+				);
+			} else {
+				failures.push(
+					`this change ${what} after D115 ended (${endsOn}) with no CEILING_AMENDMENTS entry: record the amendment with its reason, approved by the coordinator or the owner (phase 0's 8.1, phase 2's 2.4, phase 3's 13), or move code out instead`
+				);
+			}
 			continue;
 		}
 		const headroomSteps = entry.filter((step) => step.headroom === true);
@@ -557,15 +586,11 @@ export function checkCeilingRaises({
 		const refused =
 			headroomSteps.length === 0
 				? []
-				: spent.some((old) => sameEntry(headroomSteps[0], old))
+				: entry.length > 1
 					? [
-							`this change ${what} through the base's \`headroom\` entry, which is spent: planned headroom covers the raise it was added with, once`,
+							`this change ${what} through a chain that holds a \`headroom\` entry: planned headroom covers its raise alone, as the build measures it`,
 						]
-					: entry.length > 1
-						? [
-								`this change ${what} through a chain that holds a \`headroom\` entry: planned headroom covers its raise alone, as the build measures it`,
-							]
-						: checkHeadroomMeasured(what, headroomSteps[0], sourceOf[change.row], measurements);
+					: checkHeadroomMeasured(what, headroomSteps[0], sourceOf[change.row], measurements);
 		failures.push(...refused);
 		if (refused.length === 0)
 			for (const step of entry)

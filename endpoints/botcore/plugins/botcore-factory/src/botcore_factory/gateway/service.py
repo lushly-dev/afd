@@ -631,6 +631,8 @@ class Gateway:
             "state": state,
             "head": pull["head"],
             "closes": pull.get("closes", []),
+            "foreignCloses": list(pull.get("foreignCloses", [])),
+            "closesTruncated": bool(pull.get("closesTruncated", False)),
             "autoMerge": bool(pull.get("autoMerge")),
             "settled": True,
         }
@@ -1340,9 +1342,24 @@ class Gateway:
         return bool(runs) and runs[-1].get("conclusion") == "success"
 
     def pr_merge(
-        self, repo: str, number: int, head: str, cancel: bool, *, enqueue_only: bool = False
+        self,
+        repo: str,
+        number: int,
+        head: str,
+        cancel: bool,
+        *,
+        enqueue_only: bool = False,
+        allowed_closes: list[int] | None = None,
     ) -> CommandResult[Any]:
-        return service_merge.pr_merge(self, repo, number, head, cancel, enqueue_only=enqueue_only)
+        return service_merge.pr_merge(
+            self,
+            repo,
+            number,
+            head,
+            cancel,
+            enqueue_only=enqueue_only,
+            allowed_closes=allowed_closes,
+        )
 
     def pr_dequeue(self, repo: str, number: int, head: str) -> CommandResult[Any]:
         return service_merge.pr_dequeue(self, repo, number, head)

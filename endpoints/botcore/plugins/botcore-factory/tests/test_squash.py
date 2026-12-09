@@ -140,3 +140,49 @@ def test_a_fix_is_told_by_gits_subject_of_the_commit():
     for message in ("\nfix: missing\n", "fix(one\ntwo): missing\n"):
         assert "has no Found-by: line" in found_by_refusal(message), message
     assert found_by_refusal("fix: m\n", "feat: m") == "", "the subject given decides"
+
+
+def test_fold_message_rewrites_closing_keywords_in_single_and_multi_commits():
+    """#4682: folded commits in GitHub mode must not close issues the queue entry did not list."""
+    single = fold_message(
+        [
+            "feat: quiet change\n\n"
+            "Closes #42\nFixes owner/other#99\n"
+            "Resolves https://github.com/o/r/issues/7\n"
+        ]
+    )
+    assert single == (
+        "feat: quiet change\n\n"
+        "Refs #42\nRefs owner/other#99\n"
+        "Refs https://github.com/o/r/issues/7\n"
+    )
+    multi = fold_message(
+        [
+            "feat: first\n\nFixes #10.\n\nCloses: #11",
+            "fix: closes #12 in subject\n\nResolves: #13",
+        ]
+    )
+    assert "Closes" not in multi and "Fixes" not in multi and "Resolves" not in multi
+    assert "Refs #10" in multi
+    assert "Refs: #11" in multi
+    assert "- fix: Refs #12 in subject" in multi
+    assert "Refs: #13" in multi
+
+
+def test_fold_preserves_conventional_fix_prefix_and_trailer_block():
+    """#4682 review: ``fix: #123`` stays classified as a fix for ``Found-by``, and trailer
+    ``Closes: #11`` keeps its colon so ``with_sessions`` stays in one trailer block."""
+    folded_fix = fold_message(["fix: #123\n"])
+    assert folded_fix == "fix: Refs #123\n"
+    assert "has no Found-by: line" in found_by_refusal(folded_fix)
+
+    scoped_fix = fold_message(["fix(lane)!: #456\n\nFound-by: review logic #456\n"])
+    assert scoped_fix.startswith("fix(lane)!: Refs #456\n")
+    assert found_by_refusal(scoped_fix) == ""
+
+    with_trailer = fold_message(["feat: change\n\nBody.\n\nCloses: #11\nAssisted-by: Codex\n"])
+    sessioned = with_sessions(with_trailer, ["t1"])
+    assert sessioned == (
+        "feat: change\n\nBody.\n\nRefs: #11\nAssisted-by: Codex\n"
+        f"Factory-session: {session_tag('t1')}\n"
+    )

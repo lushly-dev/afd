@@ -358,7 +358,7 @@ class GitHubApp:
     def pull(self, repo: str, number: int) -> dict[str, Any] | None:
         data = self._graphql(_PULL_QUERY, **_owner_name(repo), number=number)
         node = (data.get("repository") or {}).get("pullRequest")
-        return None if node is None else _pull_shape(node, self.bot)
+        return None if node is None else _pull_shape(node, self.bot, repo)
 
     def pulls(self, repo: str) -> list[dict[str, Any]]:
         found = {}
@@ -371,7 +371,7 @@ class GitHubApp:
                 states=states,
             )
             for node in nodes:
-                found[node["number"]] = _pull_shape(node, self.bot)
+                found[node["number"]] = _pull_shape(node, self.bot, repo)
         return [found[number] for number in sorted(found)]
 
     def branch_pulls(self, repo: str, branch: str) -> list[dict[str, Any]]:
@@ -382,7 +382,7 @@ class GitHubApp:
             **_owner_name(repo),
             branch=branch,
         )
-        shaped = (_pull_shape(node, self.bot) for node in nodes)
+        shaped = (_pull_shape(node, self.bot, repo) for node in nodes)
         return [pull for pull in shaped if pull["branch"] == branch]  # Not a fork's.
 
     def repo_labels(self, repo: str) -> list[str]:
@@ -1036,13 +1036,27 @@ def _rest_comment(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _pull_shape(node: dict[str, Any], bot: str) -> dict[str, Any]:
+def _pull_shape(node: dict[str, Any], bot: str, repo: str | None = None) -> dict[str, Any]:
     mergeable = node.get("mergeable") or "UNKNOWN"
     if mergeable != "CONFLICTING" and node.get("mergeStateStatus") == "BLOCKED":
         mergeable = "BLOCKED"
     fork = bool(node.get("isCrossRepository"))
     author = _login(node.get("author"))
-    shape = {
+    closing = node.get("closingIssuesReferences") or {}
+    local_closes: list[int] = []
+    foreign_closes: list[str] = []
+    for issue in closing.get("nodes") or []:
+        if issue is None:
+            foreign_closes.append("<unreadable>")
+            continue
+        num = issue["number"]
+        ref_repo = (issue.get("repository") or {}).get("nameWithOwner")
+        if repo and ref_repo and ref_repo.lower() != repo.lower():
+            foreign_closes.append(f"{ref_repo}#{num}")
+        else:
+            local_closes.append(num)
+    closes_truncated = bool((closing.get("pageInfo") or {}).get("hasNextPage"))
+    shape: dict[str, Any] = {
         "number": node["number"],
         "state": node["state"].lower(),
         # A fork's branch is not this repository's: ":" keeps it from matching any branch.
@@ -1056,7 +1070,9 @@ def _pull_shape(node: dict[str, Any], bot: str) -> dict[str, Any]:
         "mergeable": mergeable,
         "mergedAt": node.get("mergedAt"),
         "autoMerge": node.get("autoMergeRequest") is not None,
-        "closes": [issue["number"] for issue in node["closingIssuesReferences"]["nodes"]],
+        "closes": local_closes,
+        **({"foreignCloses": foreign_closes} if foreign_closes else {}),
+        **({"closesTruncated": True} if closes_truncated else {}),
         "checks": [],
     }
     entry = node.get("mergeQueueEntry") or {}
@@ -1202,7 +1218,10 @@ _PULL_FIELDS = """number state title body headRefName baseRefName headRefOid mer
     }
     isCrossRepository
     labels(first: 100) { nodes { name } }
-    closingIssuesReferences(first: 20) { nodes { number } }"""
+    closingIssuesReferences(first: 20) {
+      pageInfo { hasNextPage }
+      nodes { number repository { nameWithOwner } }
+    }"""
 
 #: Only the one-issue read asks who closes it, its type, parent and sub-issues, and when it
 #: was accepted and edited: in a scan they would multiply every page's cost.

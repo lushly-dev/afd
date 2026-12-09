@@ -489,6 +489,104 @@ describe('ceiling-raises: inert until the date, then the restored rules', () => 
 		});
 	});
 
+	describe('a spent ordinary entry, which the base holds (#4685)', () => {
+		const ledgerText = (entries: CeilingAmendment[]) =>
+			`export const D115_ENDS_ON = '2026-11-30';\n\nexport const CEILING_AMENDMENTS = Object.freeze(${JSON.stringify(entries, null, '\t')});\n`;
+		const spentOrdinary = entry();
+		const baseWith = (js: number, entries = [spentOrdinary]) =>
+			files(js, 1_275, undefined, { [AMENDMENTS_FILE]: ledgerText(entries) });
+
+		it('refuses a ceiling lowered and restored on an ordinary entry already on the base', () => {
+			const result = check({
+				base: baseWith(343_500),
+				head: files(344_000),
+				amendments: [spentOrdinary],
+			});
+			expect(result.failures.join('\n')).toContain("already on the base's ledger");
+		});
+
+		it('refuses a chain that reuses an ordinary entry already on the base', () => {
+			const head = files(344_500, 1_275, SECTION('jsMinified 344,000, then 344,500'));
+			const next = entry({ from: 344_000, to: 344_500, measured: 344_321 });
+			const result = check({
+				base: baseWith(343_500),
+				head,
+				amendments: [spentOrdinary, next],
+			});
+			expect(result.failures.join('\n')).toContain("already on the base's ledger");
+		});
+
+		it('refuses removing or editing an ordinary entry already on the base', () => {
+			const edited = entry({ reason: 'Edited reason text to bypass spent check on the base' });
+			expect(
+				check({
+					base: baseWith(344_000),
+					head: files(344_000),
+					amendments: [],
+				}).failures.join('\n')
+			).toContain('is removed or edited');
+			expect(
+				check({
+					base: baseWith(344_000),
+					head: files(344_000),
+					amendments: [edited],
+				}).failures.join('\n')
+			).toContain('is removed or edited');
+		});
+
+		it('passes a restore after a lowering when the base entry stays and a new entry covers the re-raise', () => {
+			const reRaise = entry({
+				measured: 343_900,
+				reason: 'A later step legitimately restores jsMinified with fresh evidence',
+				approval: 'https://github.com/lushly-dev/afd/pull/4685#issuecomment-2',
+				approvedOn: '2026-12-02',
+			});
+			const result = check({
+				base: baseWith(343_500),
+				head: files(344_000),
+				amendments: [spentOrdinary, reRaise],
+			});
+			expect(result.failures).toEqual([]);
+			expect(result.notes.join('\n')).toContain('pull/4685#issuecomment-2');
+		});
+
+		it('still refuses a duplicate of the same base entry', () => {
+			const result = check({
+				base: baseWith(344_000),
+				head: files(344_000),
+				amendments: [spentOrdinary, spentOrdinary],
+			});
+			expect(result.failures.join('\n')).toContain('twice');
+		});
+
+		it('refuses a reason-only copy of a base entry that reuses the original approval', () => {
+			const copied = entry({
+				reason: 'Reworded reason while reusing the same original approval and date',
+			});
+			const result = check({
+				base: baseWith(343_500),
+				head: files(344_000),
+				amendments: [spentOrdinary, copied],
+			});
+			expect(result.failures.join('\n')).toContain("reusing the base entry's approval");
+		});
+
+		it('allows two distinct approvals for the same transition when a comparison spans raise, lower, and restore', () => {
+			const secondApproval = entry({
+				measured: 343_900,
+				reason: 'A later step legitimately restores jsMinified with fresh evidence',
+				approval: 'https://github.com/lushly-dev/afd/pull/4685#issuecomment-2',
+				approvedOn: '2026-12-02',
+			});
+			const result = check({
+				base: files(343_500),
+				head: files(344_000),
+				amendments: [spentOrdinary, secondApproval],
+			});
+			expect(result.failures).toEqual([]);
+		});
+	});
+
 	it('fails a raise after the date with no amendment, naming the row, both figures and the rules', () => {
 		const result = check({});
 		expect(result.state).toBe('checked');

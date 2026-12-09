@@ -26,6 +26,7 @@ from botcore_factory.squash import (
     clean_message,
     fold_message,
     found_by_refusal,
+    rewrite_closing_keywords,
     split_trailers,
     with_sessions,
 )
@@ -39,14 +40,6 @@ CHANGE_TRAILER = "Change"
 _LOCK_RETRIES = 10
 _LOCK_SLEEP_SECONDS = 0.015
 
-#: Closing keywords GitHub recognizes (bare ``#N``, cross-repo ``owner/repo#N`` and issue URLs);
-#: rewritten to plain ``Refs <target>`` on landed commits so a mirror push never auto-closes an
-#: issue before the slow tier passes.
-_CLOSING_KEYWORD = re.compile(
-    r"\b(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
-    r"\s*:?\s*((?:[\w.-]+/[\w.-]+)?#\d+|https?://\S+/issues/\d+)(?!\d)",
-    re.IGNORECASE,
-)
 _CAS_MISMATCH = re.compile(
     r"is at [0-9a-f]+ but expected [0-9a-f]+|cannot lock ref|Unable to create .+\.lock",
     re.IGNORECASE,
@@ -55,11 +48,6 @@ _LOCK_CONTENTION = re.compile(r"Unable to create .+\.lock|File exists", re.IGNOR
 _REF_MISSING = re.compile(
     r"Needed a single revision|unknown revision|not a valid object", re.IGNORECASE
 )
-
-
-def rewrite_closing_keywords(message: str) -> str:
-    """Replace GitHub closing keywords (``Closes #123``, ``Fixes #4``) with plain ``Refs #N``."""
-    return _CLOSING_KEYWORD.sub(r"Refs \1", message)
 
 
 def with_change_trailers(

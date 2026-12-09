@@ -556,6 +556,7 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         head: Sha,
         cancel: bool = False,
         enqueue_only: bool = False,
+        allowed_closes: list[int] | None = None,
     ) -> CommandResult[Any]:
         """Merge a pull request at the head the lane validated, at once or by auto-merge bound
         to that head, by the repository's merge method; cancel turns auto-merge off. Where main
@@ -569,9 +570,18 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             cancel: Turn auto-merge off instead, as the lane does when it ejects a branch.
             enqueue_only: Behind a merge queue, enqueue only when the required check has passed
                 and never enable auto-merge (refuses CHECKS_NOT_PASSED if checks are pending).
+            allowed_closes: Optional list of same-repository issue numbers this merge may close;
+                refuses UNLISTED_CLOSING_REF if the PR links any other issue.
         """
         return await write(
-            lambda: get().pr_merge(repo, number, head, cancel, enqueue_only=enqueue_only)
+            lambda: get().pr_merge(
+                repo,
+                number,
+                head,
+                cancel,
+                enqueue_only=enqueue_only,
+                allowed_closes=allowed_closes,
+            )
         )
 
     async def pr_dequeue(repo: Repo, number: Number, head: Sha) -> CommandResult[Any]:

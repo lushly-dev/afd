@@ -21,6 +21,63 @@ from botcore.commands.gate_outcome.record import CHANNELS, CLASSES
 
 #: As ``commit-credit.mjs`` reads one: spacing before the colon still makes it a trailer.
 _CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:", re.IGNORECASE)
+#: Closing keywords GitHub recognizes (bare ``#N``, cross-repo ``owner/repo#N`` and issue URLs);
+#: rewritten to plain ``Refs <target>`` on folded commits so a merge closes only the issues the
+#: lane's pull request body declares (#4682), and a bare-trunk mirror never auto-closes early.
+_CLOSING_TARGET = r"(?:[\w.-]+/[\w.-]+)?#\d+|https?://\S+/issues/\d+"
+_CLOSING_WORD = r"(?:close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)"
+_CLOSING_KEYWORD = re.compile(
+    rf"\b{_CLOSING_WORD}\s*:?\s*({_CLOSING_TARGET})(?!\d)",
+    re.IGNORECASE,
+)
+#: Conventional-commit ``fix:`` / ``fix(scope):`` / ``fix!:`` subject prefix followed directly by
+#: an issue target (e.g. ``fix: #123``): keep the prefix so ``FIX`` still matches for ``Found-by``.
+_CONVENTIONAL_FIX_TARGET = re.compile(
+    rf"^([ \t\r\n]*fix(?:\([^)\r\n]*\))?!?:[ \t]+)({_CLOSING_TARGET})(?!\d)",
+    re.IGNORECASE,
+)
+#: Trailer-style closing line (``Closes: #12``) inside a closing trailer block: preserve the colon
+#: so ``split_trailers`` keeps the block intact when ``with_sessions`` appends ``Factory-session:``.
+_TRAILER_CLOSING = re.compile(
+    rf"^({_CLOSING_WORD})[ \t]*:[ \t]*({_CLOSING_TARGET})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def rewrite_closing_keywords(message: str) -> str:
+    """Replace GitHub closing keywords (``Closes #123``, ``Fixes #4``) with plain ``Refs #N``.
+
+    Preserves a conventional-commit ``fix:`` subject prefix (``fix: #123`` -> ``fix: Refs #123``)
+    so ``Found-by:`` validation still classifies the commit as a fix, and preserves the colon on
+    closing trailers (``Closes: #11`` -> ``Refs: #11``) so the git trailer block stays intact.
+    """
+    if not message:
+        return message
+    had_trailing_nl = message.endswith("\n")
+    text, trailers = split_trailers(message)
+    prefix_match = _CONVENTIONAL_FIX_TARGET.match(text)
+    if prefix_match:
+        prefix, target = prefix_match.group(1), prefix_match.group(2)
+        rewritten_text = f"{prefix}Refs {target}" + _CLOSING_KEYWORD.sub(
+            r"Refs \1", text[prefix_match.end() :]
+        )
+    else:
+        rewritten_text = _CLOSING_KEYWORD.sub(r"Refs \1", text)
+    if trailers:
+        rewritten_trailers = []
+        for trailer in trailers:
+            t_match = _TRAILER_CLOSING.match(trailer)
+            if t_match:
+                rewritten_trailer = f"Refs: {t_match.group(2)}" + _CLOSING_KEYWORD.sub(
+                    r"Refs \1", trailer[t_match.end() :]
+                )
+            else:
+                rewritten_trailer = _CLOSING_KEYWORD.sub(r"Refs \1", trailer)
+            rewritten_trailers.append(rewritten_trailer)
+        result = f"{rewritten_text}\n\n" + "\n".join(rewritten_trailers)
+    else:
+        result = rewritten_text
+    return result + ("\n" if had_trailing_nl and not result.endswith("\n") else "")
 
 
 def squash_body(commits: Iterable[dict[str, Any]]) -> str:
@@ -100,7 +157,7 @@ def fold_message(messages: Sequence[str]) -> str:
         for message in messages
     ]
     if len(kept) == 1:
-        return clean_message(kept[0])
+        return rewrite_closing_keywords(clean_message(kept[0]))
     parts = [split_trailers(message) for message in kept]
     subjects = [text.split("\n", 1)[0] for text, _ in parts[1:]]
     sections = [parts[0][0], "\n".join(f"- {subject}" for subject in subjects)]
@@ -113,7 +170,7 @@ def fold_message(messages: Sequence[str]) -> str:
                 trailers.append(trailer)
     if trailers:
         sections.append("\n".join(trailers))
-    return clean_message("\n\n".join(sections))
+    return rewrite_closing_keywords(clean_message("\n\n".join(sections)))
 
 
 #: git's own ``isspace``, which it trims a subject's lines by and tells a blank line by: unlike
