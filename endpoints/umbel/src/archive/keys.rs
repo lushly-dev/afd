@@ -61,6 +61,11 @@ pub(crate) struct PreparedRestoreKeys {
     pub(crate) pg_keys: HashMap<String, umbel_store_postgres::DataKey>,
     #[cfg(feature = "store-postgres")]
     pub(crate) pg_destroyed_keys: HashMap<String, umbel_store_postgres::DestroyedMemoryKey>,
+    /// Records whose key comes from an embedded key file: a live version sealed with associated
+    /// data version 1 is resealed at version 2 on the way into PostgreSQL, as a move reseals it
+    /// (D252, review section 4 row 26).
+    #[cfg(feature = "store-postgres")]
+    pub(crate) pg_reseal_v1: BTreeSet<String>,
 }
 
 /// Validate and resolve an optional `--keys` / `keys=` path argument.
@@ -175,6 +180,8 @@ pub(crate) fn prepare_restore_keys(
                         pg_keys: HashMap::new(),
                         #[cfg(feature = "store-postgres")]
                         pg_destroyed_keys: HashMap::new(),
+                        #[cfg(feature = "store-postgres")]
+                        pg_reseal_v1: BTreeSet::new(),
                     });
                 }
                 ArchiveMemoryKeys::Epochs { .. } => {
@@ -210,6 +217,8 @@ pub(crate) fn prepare_restore_keys(
                         pg_keys: HashMap::new(),
                         #[cfg(feature = "store-postgres")]
                         pg_destroyed_keys: HashMap::new(),
+                        #[cfg(feature = "store-postgres")]
+                        pg_reseal_v1: BTreeSet::new(),
                     });
                 }
             }
@@ -238,6 +247,8 @@ pub(crate) fn prepare_restore_keys(
             pg_keys: HashMap::new(),
             #[cfg(feature = "store-postgres")]
             pg_destroyed_keys: HashMap::new(),
+            #[cfg(feature = "store-postgres")]
+            pg_reseal_v1: BTreeSet::new(),
         });
     }
 
@@ -269,14 +280,20 @@ pub(crate) fn prepare_restore_keys(
 
 /// Transform one streamed [`ArchiveItem`] on the fly before handing it to the backend importer.
 ///
-/// Only PostgreSQL -> Embedded re-sealing mutates items (opening AD v2 and re-sealing to D82 AD v1
-/// for records whose epoch key was unwrapped, and updating those records' `MemoryKey` to the new
-/// embedded keyfile `storeId` while leaving unresolved/missing-epoch descriptors untouched).
+/// Two re-seals mutate items. Into PostgreSQL, a live AD v1 record whose key the embedded key file
+/// supplied is re-sealed at AD v2, as a move from embedded re-seals it (D252). Into embedded, AD v2
+/// is opened and re-sealed to D82 AD v1 for records whose epoch key was unwrapped, and those
+/// records' `MemoryKey` takes the new embedded keyfile `storeId`, leaving unresolved/missing-epoch
+/// descriptors untouched.
 pub(crate) fn transform_item_for_import(
     space: &str,
     item: ArchiveItem,
     prepared: &PreparedRestoreKeys,
 ) -> Result<ArchiveItem, CommandError> {
+    #[cfg(feature = "store-postgres")]
+    if prepared.target_kind == BackendKind::Postgres {
+        return super::reseal_pg::reseal_v1_for_postgres(space, item, prepared);
+    }
     #[cfg(all(feature = "store-embedded", feature = "store-postgres"))]
     {
         let Some(new_store_id) = &prepared.reseal_store_id else {
@@ -668,6 +685,7 @@ fn prepare_for_postgres(
         // same keyring (preserving section 6.1 same-key-source `archive_digest`); records from
         // non-live epochs, external keyrings, or embedded keyfiles are rewrapped under
         // `current_epoch` so readers find them immediately.
+        let pg_reseal_v1: BTreeSet<String> = keyfile_live.keys().cloned().collect();
         let mut pg_keys = keyfile_live;
         for (id, rk) in wrapped_unwrapped {
             if !preserved_wrapped_ids.contains(&id) {
@@ -702,6 +720,7 @@ fn prepare_for_postgres(
             reseal_store_id: None,
             pg_keys,
             pg_destroyed_keys,
+            pg_reseal_v1,
         })
     }
     #[cfg(not(feature = "store-postgres"))]
@@ -977,6 +996,8 @@ fn prepare_embedded_from_keyfile(
         pg_keys: HashMap::new(),
         #[cfg(feature = "store-postgres")]
         pg_destroyed_keys: HashMap::new(),
+        #[cfg(feature = "store-postgres")]
+        pg_reseal_v1: BTreeSet::new(),
     })
 }
 
@@ -1097,6 +1118,8 @@ fn prepare_embedded_from_epochs(
             reseal_store_id: Some(new_store_id),
             pg_keys: HashMap::new(),
             pg_destroyed_keys: HashMap::new(),
+            #[cfg(feature = "store-postgres")]
+            pg_reseal_v1: BTreeSet::new(),
         })
     }
     #[cfg(not(feature = "store-postgres"))]
@@ -1209,7 +1232,7 @@ fn map_keyfile_error(error: &StoreError) -> CommandError {
 }
 
 #[cfg(feature = "store-postgres")]
-fn map_unwrap_error(error: &StoreError, file: &str) -> CommandError {
+pub(super) fn map_unwrap_error(error: &StoreError, file: &str) -> CommandError {
     match error {
         StoreError::SealInvalid { id } => restore_invalid(
             format!("memory record `{id}` failed authentication during restore"),

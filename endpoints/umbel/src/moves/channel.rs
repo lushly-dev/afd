@@ -763,8 +763,9 @@ fn copy_pg_to_pg(
 
     // Unwrap every source record key under `source_backend`'s keyring epochs so the target
     // rewraps every key under its own `current_epoch` before source retirement destroys the
-    // source backend's epoch keys, and reseals any live AD v1 records restored from embedded into
-    // native PostgreSQL AD v2 (section 4.9).
+    // source backend's epoch keys, and reseals any live AD v1 records into native PostgreSQL AD v2
+    // (section 4.9). `store-restore` reseals embedded records itself since D252, so only a space
+    // restored before it, or written by a direct import, still holds them.
     let unwrapped_keys = if wrapped_entries.is_empty() {
         HashMap::new()
     } else {
