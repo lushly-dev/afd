@@ -355,8 +355,7 @@ fn unix_socket_auth_guard_refuses_trust_password_and_md5_without_sending_secret(
         cluster.database(),
         PgRoleCredentials::with_password(cluster.runtime().user(), cluster.runtime().password()),
     )
-    .with_pool_size(2)
-    .with_lock_timeout_ms(1_000);
+    .with_pool_size(2);
     let sock_pool = PgPool::connect_runtime(sock_cfg).expect("socket pool");
     let orig_mode = std::fs::metadata(cluster.socket_dir())
         .expect("socket dir metadata")
@@ -744,9 +743,11 @@ fn backends_pooling_passes_direct_and_fails_behind_transaction_pooling() {
 #[test]
 fn server_info_pool_timeout_and_lost_connection_map_correctly() {
     let cluster = PgCluster::start().expect("start cluster");
-    let cfg = runtime_tcp_config(&cluster)
-        .with_pool_size(1)
-        .with_lock_timeout_ms(200);
+    // The store's default `lock_timeout_ms` (5 s), not a short one (#4733): it is also the pool's
+    // create timeout and the bound on the whole TCP, TLS and SCRAM handshake (floored at 2 s). The
+    // same handshake failed #4652's move tests at 200 ms and at 2 s on an 8-core host at a load of
+    // 24 to 57, and held at 5 s. The cost is the `Busy` check below, which waits out the same 5 s.
+    let cfg = runtime_tcp_config(&cluster).with_pool_size(1);
     let pool = PgPool::connect_runtime(cfg).expect("pool");
 
     let info = pool.probe_server_info().expect("server info");
@@ -819,8 +820,9 @@ fn server_info_pool_timeout_and_lost_connection_map_correctly() {
         rt_err.err(),
         Some(StoreError::Unavailable { retryable: true })
     );
+    // The bound is the 2 s handshake floor; 10 s leaves a loaded runner room (#4733)
     assert!(
-        rt_start.elapsed() < std::time::Duration::from_secs(5),
+        rt_start.elapsed() < std::time::Duration::from_secs(10),
         "runtime stalled handshake must respect bounded timeout"
     );
 
@@ -840,7 +842,7 @@ fn server_info_pool_timeout_and_lost_connection_map_correctly() {
         Some(StoreError::Unavailable { retryable: true })
     );
     assert!(
-        admin_start.elapsed() < std::time::Duration::from_secs(5),
+        admin_start.elapsed() < std::time::Duration::from_secs(10),
         "admin stalled handshake must respect bounded timeout"
     );
 

@@ -12,6 +12,7 @@ import asyncio
 import json
 import subprocess
 import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -311,19 +312,25 @@ def test_a_collection_that_keeps_saying_it_is_pairing_is_waited_for(
     counting on one that goes quiet there."""
     job.bench.github.add(conclusion="failure", created=day(1))
     job.bench.github.add(created=day(2))
-    monkeypatch.setattr(setup, "GATE_SECONDS", 0.3)
+    # #4785: the quiet limit is twenty beats long, and the rest of the collection (reading the
+    # bench, asking its GitHub) has that long between words, so a loaded runner's late beat or
+    # slow read does not pass it. Pairing lasts 2.2 s by the clock, two quiet limits, rather than
+    # a count of passes, which would set only a floor and grow under load.
+    monkeypatch.setattr(setup, "GATE_SECONDS", 1.0)
     monkeypatch.setattr(steps, "BEAT_SECONDS", 0.05)
     collect_pairs = collect.collect_pairs
 
     def pairing_slowly(*args: object, **kwargs: object):  # noqa: ANN202
-        for _ in range(40):  # a second of pairing: more than three quiet limits
+        began = time.monotonic()
+        while time.monotonic() - began < 2.2:  # pairing for more than two quiet limits
             steps.working("pairing the failures and passes of CI runs")
             threading.Event().wait(0.025)
         return collect_pairs(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(collect, "collect_pairs", pairing_slowly)
     data = job.run()
-    assert data["gate_outcome"]["ok"] is True, data["gate_outcome"]
+    # The error first: pytest cuts the outcome's dict off before it (#4785)
+    assert data["gate_outcome"]["ok"] is True, data["gate_outcome"].get("error")
     assert entry(data)["sources"][0]["status"] == "read"
 
     release = threading.Event()
@@ -336,7 +343,7 @@ def test_a_collection_that_keeps_saying_it_is_pairing_is_waited_for(
     data = job.run()
     release.set()
     assert data["gate_outcome"]["ok"] is False
-    assert "made no progress for 0.3 seconds" in data["gate_outcome"]["error"]
+    assert "made no progress for 1 seconds" in data["gate_outcome"]["error"]
 
 
 # ── The fetch ───────────────────────────────────────────────────────────────

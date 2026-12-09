@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "71c863c6e28fbb7a68ad1f9c00039ea21188bfcf1ad630f631e19e509caff9fd",
+  "current_import_sha256": "f6f7110504506ddd8ccc46a3897f9e12487ca4b10f6e5c47bb09c5bd2d42a085",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Test hourly main source does not fetch into remote-tracking refs or FETCH_HEAD; Fetch origin remote-tracking branch when OWN_REF is ahead on manual main collection; Assert origin/HEAD or origin/main in manual tip fetch regression test; Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Test hourly main source does not fetch into remote-tracking refs or FETCH_HEAD; Fetch origin remote-tracking branch when OWN_REF is ahead on manual main collection; Assert origin/HEAD or origin/main in manual tip fetch regression test; Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); lushly-dev/afd#4785: the pairing-wait test's quiet limit is twenty beats long (1 s) and pairing lasts two limits by the clock, so a loaded runner's late beat does not fail it; its failure message leads with the error"
 }

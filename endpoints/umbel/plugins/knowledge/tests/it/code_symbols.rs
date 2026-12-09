@@ -20,6 +20,18 @@ fn analyse(path: &str, text: &str) -> Analysis {
     code::analyse(path, text, &Budget::default())
 }
 
+/// The default budget with generous time bounds, for tests about a shape, an error rate or a
+/// count rather than the clock: the parse and the query are bounded before anything else is
+/// measured, so on a loaded machine the default 2 s and 1 s could degrade such a file for a
+/// timeout first (#1043, #4765). The timeouts have tests of their own.
+fn patient() -> Budget {
+    Budget {
+        parse: Duration::from_secs(120),
+        query: Duration::from_secs(120),
+        ..Budget::default()
+    }
+}
+
 /// The invariants of any analysis: chunks in order, inside the text, within the byte cap, with
 /// lines that agree with their bytes, and one `code` field each.
 fn invariants(text: &str, analysis: &Analysis) {
@@ -244,7 +256,7 @@ fn a_definition_over_the_byte_cap_is_cut_into_plain_pieces_that_keep_their_names
         .collect();
     let text = format!("fn huge() {{\n{body}}}\n\nfn small() {{}}\n");
     assert!(text.len() > MAX_CHUNK_BYTES);
-    let analysis = analyse("a.rs", &text);
+    let analysis = code::analyse("a.rs", &text, &patient());
     assert_eq!(analysis.mode, Mode::Symbols);
     assert!(analysis.chunked.chunks.len() > 2);
     invariants(&text, &analysis);
@@ -283,12 +295,14 @@ fn a_file_with_a_few_errors_keeps_its_symbols_and_reports_them() {
 
 #[test]
 fn a_file_over_a_quarter_errors_is_plain_text_with_its_reason() {
+    // Up to 38 KB of malformed input: `patient`, so its parse is not cancelled first (#4765).
+    let patient = patient();
     for (path, text) in [
         ("a.rs", "@#$%^&*(){}[]<>;;; ".repeat(2000)),
         ("a.py", "def (((( :: \n".repeat(2000)),
         ("a.ts", "{ { { ) ) ] ] =>> ".repeat(2000)),
     ] {
-        let analysis = analyse(path, &text);
+        let analysis = code::analyse(path, &text, &patient);
         assert_eq!(analysis.mode, Mode::PlainText(Reason::ErrorRate), "{path}");
         assert!(analysis.symbols.is_empty());
         assert!(Reason::ErrorRate.degraded());
@@ -338,7 +352,7 @@ fn a_query_over_its_match_limit_is_plain_text() {
     // Exported constants and impls hold several matches open at once while the cursor descends.
     let budget = Budget {
         match_limit: 1,
-        ..Budget::default()
+        ..patient()
     };
     let typescript = "export const a = 1;\n".repeat(50);
     let analysis = code::analyse("a.ts", &typescript, &budget);
@@ -352,8 +366,9 @@ fn a_query_over_its_match_limit_is_plain_text() {
 
 #[test]
 fn more_definitions_than_the_symbol_limit_is_plain_text() {
+    let patient = patient();
     let text = "fn a() {} ".repeat(5001);
-    let analysis = analyse("a.rs", &text);
+    let analysis = code::analyse("a.rs", &text, &patient);
     assert_eq!(analysis.mode, Mode::PlainText(Reason::SymbolLimit));
     invariants(&text, &analysis);
 }
@@ -421,13 +436,8 @@ fn deep_nesting_is_a_clean_outcome_on_a_small_stack() {
 
 #[test]
 fn very_long_lines_and_many_definitions_on_one_line_are_bounded() {
-    // Generous time bounds: these cases are about the shape, not the clock, so a loaded machine
-    // must not reach a timeout first (#1043). The timeouts have tests of their own.
-    let patient = Budget {
-        parse: Duration::from_secs(120),
-        query: Duration::from_secs(120),
-        ..Budget::default()
-    };
+    // About the shape, not the clock (#1043).
+    let patient = patient();
     // One line, a megabyte of statements.
     let line = "x = 1; ".repeat(140_000);
     let analysis = analyse("a.py", &line);
