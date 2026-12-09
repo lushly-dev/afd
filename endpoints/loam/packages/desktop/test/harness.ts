@@ -115,9 +115,10 @@ export interface ScriptExecutor {
 }
 
 /**
- * A WebDriver command that went unanswered (#4432, #4461): the start or a poll of an in-page job stayed out for most of
- * the budget, so the session, not the page's job, is what stopped. WebKitWebDriver queues every later command behind
- * it, so a suite that keeps one session fails the rest at once on this error rather than waiting each out. `note`
+ * A WebDriver command that went unanswered (#4432, #4461): the start or a poll of an in-page job stayed out past the
+ * time one command gets, or for most of the budget, so the session, not the page's job, is what stopped. WebKitWebDriver
+ * queues every later command behind it, so a suite that keeps one session fails the rest at once on this error rather
+ * than waiting each out. `boundMs` is the bound it hit: the budget, `timeoutMs`, or the time one command gets. `note`
  * says, on Linux, what the app's and the drivers' processes were doing when it was raised (`processNote`).
  */
 export class WebDriverStallError extends Error {
@@ -126,10 +127,11 @@ export class WebDriverStallError extends Error {
 		readonly stage: 'start' | 'poll',
 		readonly timeoutMs: number,
 		readonly outstandingMs: number,
-		readonly note = ''
+		readonly note = '',
+		readonly boundMs = timeoutMs
 	) {
 		super(
-			`${label} timed out waiting on WebDriver ${stage} after ${timeoutMs} ms: the ${stage} had no answer for ${outstandingMs} ms${note ? `; ${note}` : ''}`
+			`${label} timed out waiting on WebDriver ${stage} after ${boundMs} ms: the ${stage} had no answer for ${outstandingMs} ms${note ? `; ${note}` : ''}`
 		);
 		this.name = 'WebDriverStallError';
 	}
@@ -163,10 +165,25 @@ function procStat(pid: string): { comm: string; state: string; ticks: number } |
 }
 
 /**
+ * Where a process's main thread sleeps in the kernel (`/proc/<pid>/wchan`), or undefined when it is running or cannot
+ * be read. An event loop that is only idle waits in a poll (`do_poll`, `ep_poll`, `poll_schedule_timeout.constprop.0`
+ * and the like); one blocked on a lock or a synchronous call waits in a futex or a read (#4432).
+ */
+export function mainWait(pid: string): string | undefined {
+	try {
+		const wchan = readFileSync(`/proc/${pid}/wchan`, 'utf8').trim();
+		return wchan && wchan !== '0' ? wchan : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
  * On Linux, what the app, its WebKit processes and the drivers are doing, over `sampleMs`: each one's state (`R`
- * running, `S` sleeping, `D` in I/O, `Z` gone) and its share of one CPU, with the host's load average. A web process
- * near 100% points at a page whose main thread is busy, every one asleep at a driver that stopped answering, and a
- * load average far over the CPUs at the runner. Empty elsewhere, or when nothing is found.
+ * running, `S` sleeping, `D` in I/O, `Z` gone), its share of one CPU and where its main thread sleeps, with the host's
+ * load average. A web process near 100% points at a page whose main thread is busy, every one asleep in its poll at a
+ * driver that stopped answering, a main thread asleep elsewhere at a process blocked on a call, and a load average far
+ * over the CPUs at the runner. Empty elsewhere, or when nothing is found.
  */
 export async function processNote(sampleMs = 500): Promise<string> {
 	if (process.platform !== 'linux') return '';
@@ -188,7 +205,8 @@ export async function processNote(sampleMs = 500): Promise<string> {
 		const after = procStat(pid);
 		if (!after) return `${before.comm}[${pid}] gone`;
 		const cpu = Math.round(((after.ticks - before.ticks) / 100 / (sampleMs / 1_000)) * 100);
-		return `${after.comm}[${pid}] ${after.state} ${cpu}% CPU`;
+		const wait = mainWait(pid);
+		return `${after.comm}[${pid}] ${after.state} ${cpu}% CPU${wait ? ` in ${wait}` : ''}`;
 	});
 	let load = '';
 	try {
@@ -212,6 +230,12 @@ export async function pollPageJob(
 		label: string;
 		timeoutMs?: number;
 		pollMs?: number;
+		/**
+		 * How long one WebDriver command may go unanswered before it is a stall, however much budget is left (#4432). A
+		 * start or a poll answers in milliseconds, whether the job is pending or not; one lost in WebKitWebDriver never
+		 * answers, so waiting out the budget only delays the failure. Default 30 s.
+		 */
+		answerMs?: number;
 		signal?: AbortSignal;
 		/** What to add to a stall's message, read only once a stall is raised; `processNote` when not given. */
 		onStall?: () => Promise<string>;
@@ -222,12 +246,15 @@ export async function pollPageJob(
 	}
 	const timeoutMs = options.timeoutMs ?? 120_000;
 	const basePollMs = options.pollMs ?? 25;
+	const answerMs = options.answerMs ?? 30_000;
+	if (!(answerMs > 0))
+		throw new RangeError(`${options.label}: answerMs must be a positive number of milliseconds`);
 	// Monotonic: a runner's wall clock can be stepped back, and a stall then read out shorter than its grace.
 	const now = () => performance.now();
 	const deadline = now() + timeoutMs;
 	// A command out this long when the budget ends is a stall of the session; one out less, a poll that happened to be
 	// running as a job still pending in the page ran out of time (#4432).
-	const stallMs = Math.min(5_000, timeoutMs / 2);
+	const stallMs = Math.min(5_000, timeoutMs / 2, answerMs);
 	let answered = 0;
 	const unsettled = (lateMs?: number) =>
 		new Error(
@@ -242,9 +269,11 @@ export async function pollPageJob(
 	const ranOut = async (
 		stage: 'start' | 'poll',
 		sentAt: number,
-		inFlight: Promise<unknown>
+		inFlight: Promise<unknown>,
+		/** True when the command outlived `answerMs` before the budget ended: a stall, with no grace. */
+		cut = false
 	): Promise<Error> => {
-		if (stage === 'poll' && now() - sentAt < stallMs) {
+		if (!cut && stage === 'poll' && now() - sentAt < stallMs) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			// A timer can fire up to a millisecond early by this clock, so it is re-armed until the whole grace has passed.
 			const graceOver = (resolve: (answered: boolean) => void) => {
@@ -264,7 +293,14 @@ export async function pollPageJob(
 		}
 		const outstandingMs = Math.round(now() - sentAt);
 		const note = await (options.onStall ?? (() => processNote()))().catch(() => '');
-		return new WebDriverStallError(options.label, stage, timeoutMs, outstandingMs, note);
+		return new WebDriverStallError(
+			options.label,
+			stage,
+			timeoutMs,
+			outstandingMs,
+			note,
+			cut ? answerMs : timeoutMs
+		);
 	};
 	const cleanup = (jobId: number) =>
 		browser
@@ -303,13 +339,15 @@ export async function pollPageJob(
 					onCancel?.();
 					reject(new Error(`${options.label} aborted while waiting on WebDriver ${stage}`));
 				});
+			// The first of the budget's end and the time one command gets: either way the command is abandoned.
+			const cut = answerMs < remaining;
 			const timer = setTimeout(
 				() =>
 					finish(() => {
 						onCancel?.();
-						void ranOut(stage, sentAt, promise).then(reject);
+						void ranOut(stage, sentAt, promise, cut).then(reject);
 					}),
-				remaining
+				cut ? answerMs : remaining
 			);
 			options.signal?.addEventListener('abort', onAbort, { once: true });
 			promise.then(
