@@ -75,6 +75,7 @@ export const CEILINGS = Object.freeze({
 	documentsMinified: 73_980, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 73,000 → 73,980, measured 72,520.
 	newMinified: 17_610, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 17,366 → 17,610, measured 17,261.
 	embedMinified: 7_000, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 6,334 to 6,838.
+	batchReviewMinified: 55_910, // After D115 (D161): Mail step F9a's `loam-batch-review` kit chunk, new, measured 54,811 (spec 14.20).
 	settingsMinified: 55_770, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 54,700 → 55,770, measured 54,671. D115: shell autonomy rules and storage status (53,660 on 5ade6c0f4); #2843's add-rule draft, 54,198.
 	editorMoveMinified: 7_100, // D115: #3074's move back held until done, a full area's tab held, 6,772.
 	overlaysMinified: 12_200, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 11,304 to 11,808.
@@ -398,6 +399,10 @@ async function measurePage() {
 	// embeds, since the `editor` chunk is at its ceiling: after the surfaces, which hold the kit's loader.
 	const embed = closure(/^assets\/embed-/, afterSurfaces);
 	if (embed.size === 0) throw new Error('budget: the build has no `embed` chunk to measure');
+	// `loam-batch-review` (Mail step F9a, BR1), a chunk of its own the kit loads for apps that review a batch.
+	const batchReview = closure(/^assets\/batch-review-/, afterSurfaces);
+	if (batchReview.size === 0)
+		throw new Error('budget: the build has no `batch-review` chunk to measure');
 	// The settings section (phase 4 specification, 3.5 and 14), loaded by the URL's chunk when main first shows it:
 	// the section, the console's schema form and the three custom editors, after the surfaces as the rest are.
 	const settingsSection = closure(/^assets\/settings-/, afterSurfaces);
@@ -500,6 +505,7 @@ async function measurePage() {
 		documentsMinified: sizeOf(documents),
 		newMinified: sizeOf(newMenu),
 		embedMinified: sizeOf(embed),
+		batchReviewMinified: sizeOf(batchReview),
 		settingsMinified: sizeOf(settingsSection),
 		editorMoveMinified: sizeOf(editorMove),
 		overlaysMinified: sizeOf(overlaysChunk),
@@ -620,6 +626,7 @@ const ROWS = [
 	['documentsMinified', 'The `documents` chunk, with `loam-tree` and `violet-tree`, minified'],
 	['newMinified', 'The `new` chunk, with `violet-menu`, minified'],
 	['embedMinified', 'The `embed` chunk, `loam-embed` and its link, minified'],
+	['batchReviewMinified', 'The `batch-review` chunk, `loam-batch-review`, minified'],
 	[
 		'settingsMinified',
 		'The `settings` chunk, the settings section, its form and three editors, minified',

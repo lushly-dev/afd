@@ -987,6 +987,126 @@
 			"title": "Loam/Settings/Confirmation",
 			"module": "./settings.specimens.ts",
 			"exportName": "SettingsConfirmation"
+		},
+		{
+			"id": "batch-review-review",
+			"title": "Loam/Apps/BatchReview/Review",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewReview"
+		},
+		{
+			"id": "batch-review-review-compact",
+			"title": "Loam/Apps/BatchReview/ReviewCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewReviewCompact"
+		},
+		{
+			"id": "batch-review-running",
+			"title": "Loam/Apps/BatchReview/Running",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewRunning"
+		},
+		{
+			"id": "batch-review-running-compact",
+			"title": "Loam/Apps/BatchReview/RunningCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewRunningCompact"
+		},
+		{
+			"id": "batch-review-waiting",
+			"title": "Loam/Apps/BatchReview/Waiting",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewWaiting"
+		},
+		{
+			"id": "batch-review-waiting-compact",
+			"title": "Loam/Apps/BatchReview/WaitingCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewWaitingCompact"
+		},
+		{
+			"id": "batch-review-declined",
+			"title": "Loam/Apps/BatchReview/Declined",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewDeclined"
+		},
+		{
+			"id": "batch-review-declined-compact",
+			"title": "Loam/Apps/BatchReview/DeclinedCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewDeclinedCompact"
+		},
+		{
+			"id": "batch-review-changed",
+			"title": "Loam/Apps/BatchReview/Changed",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewChanged"
+		},
+		{
+			"id": "batch-review-changed-compact",
+			"title": "Loam/Apps/BatchReview/ChangedCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewChangedCompact"
+		},
+		{
+			"id": "batch-review-partly-done",
+			"title": "Loam/Apps/BatchReview/PartlyDone",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewPartlyDone"
+		},
+		{
+			"id": "batch-review-partly-done-compact",
+			"title": "Loam/Apps/BatchReview/PartlyDoneCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewPartlyDoneCompact"
+		},
+		{
+			"id": "batch-review-done",
+			"title": "Loam/Apps/BatchReview/Done",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewDone"
+		},
+		{
+			"id": "batch-review-done-compact",
+			"title": "Loam/Apps/BatchReview/DoneCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewDoneCompact"
+		},
+		{
+			"id": "batch-review-empty",
+			"title": "Loam/Apps/BatchReview/Empty",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewEmpty"
+		},
+		{
+			"id": "batch-review-empty-compact",
+			"title": "Loam/Apps/BatchReview/EmptyCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewEmptyCompact"
+		},
+		{
+			"id": "batch-review-loading",
+			"title": "Loam/Apps/BatchReview/Loading",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewLoading"
+		},
+		{
+			"id": "batch-review-loading-compact",
+			"title": "Loam/Apps/BatchReview/LoadingCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewLoadingCompact"
+		},
+		{
+			"id": "batch-review-before-after",
+			"title": "Loam/Apps/BatchReview/BeforeAfter",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewBeforeAfter"
+		},
+		{
+			"id": "batch-review-before-after-compact",
+			"title": "Loam/Apps/BatchReview/BeforeAfterCompact",
+			"module": "./apps.specimens.ts",
+			"exportName": "BatchReviewBeforeAfterCompact"
 		}
 	],
 	"patterns": ["./patterns/*/pattern.json"],

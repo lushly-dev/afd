@@ -94,6 +94,8 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
 	...STATES.flatMap((state) =>
 		on([`color.state.${state}.text`], [`color.state.${state}.background`, PAGE, CARD], 'text')
 	),
+	// Selected-row warning caption in `loam-batch-review` (Mail step F9a).
+	...on(['color.state.warning.text'], ['color.control.selected.background'], 'text'),
 	...on(['color.control.selected.foreground'], ['color.control.selected.background'], 'text'),
 	// The editor area's selected tab: its block-end bar on the page, beside a tab strip on the subtle
 	// surface (documents specification, 5.8; step 10).

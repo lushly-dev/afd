@@ -19,6 +19,26 @@ export type {
 	SpecialistManifestV1,
 } from '@lushly-dev/loam-manifest';
 
+export type {
+	BatchCeilingV1,
+	BatchFieldV1,
+	BatchItemStateV1,
+	BatchItemV1,
+	BatchNoticeV1,
+	BatchOutcomeKindV1,
+	BatchOutcomeV1,
+	BatchPreviewV1,
+	BatchV1,
+	BatchVerbsV1,
+} from './batch-review.js';
+export { LOAM_CODES } from './codes.js';
+export {
+	measurePreview,
+	PREVIEW_LIMITS_V1,
+	type PreviewLimitsV1,
+	type PreviewMeasureV1,
+} from './preview.js';
+
 export const SDK_VERSION = 1;
 
 export function defineApp(definition: AppDefinitionV1): AppDefinitionV1 {
@@ -881,14 +901,16 @@ export const KIT_ELEMENT_NAMES_V1 = [
 	'loam-list',
 	'loam-status-item',
 	'loam-embed',
+	'loam-batch-review',
 ] as const;
 
 export type KitElementNameV1 = (typeof KIT_ELEMENT_NAMES_V1)[number];
 
 /**
  * The kit elements a worker view may draw (phase 7 specification, 4.2): `KIT_ELEMENT_NAMES_V1`'s 11 Violet elements,
- * without `loam-list`, `loam-status-item` and `loam-embed` (0.5). The renderer's allow-list holds exactly these; one
- * joins by an SDK minor, after a check that each of its inputs has an attribute or JSON form.
+ * without `loam-list`, `loam-status-item`, `loam-embed` and `loam-batch-review` (0.5; F9 BR1). The renderer's
+ * allow-list holds exactly these; one joins by an SDK minor, after a check that each of its inputs has an attribute
+ * or JSON form.
  */
 export const WORKER_KIT_ELEMENT_NAMES_V1 = [
 	'violet-badge',
