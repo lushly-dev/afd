@@ -29,3 +29,28 @@
 - #4284: no recurrence on heads with #4508 (102 successful `umbel.yml` runs since). Left open for
   the owner's call.
 - #1175: no recurrence in 33 failed runs from 2026-12-05 to 2026-12-07. Left open.
+
+## Later, 2026-12-08
+
+- #4612: landed in [#4641](https://github.com/lushly-dev/afd/pull/4641). Every pull request that
+  reaches the host runs the Windows Clippy job, which lints `umbel` with `store-postgres`. The daily Windows job lints it too and
+  runs the PostgreSQL store's `fs_cleanup` tests and the host's `moves::` tests, skipping
+  `moves::guard_tests`, which starts PostgreSQL. Each test step fails when its filter matched no
+  test. Building and running that code on Windows for the first time found four defects, all
+  fixed there: an unused `PathBuf` import in `host_keys.rs`; unix-only imports in two keyring
+  tests; the 1 GiB lock-byte test probing `0x4000_0000`, where SQLite in exclusive WAL mode locks
+  only `[0x4000_0002, 0x4000_0200)`, which the test now asserts exactly; and the empty-target scan
+  test writing `\` paths into `umbel.toml`. All of the #4588 Windows tests now pass on CI. Still no
+  ReFS run.
+- Unrelated failures met on the way, filed: [#4683](https://github.com/lushly-dev/afd/issues/4683)
+  (a macOS PostgreSQL move test found its backend unreachable) and
+  [#4691](https://github.com/lushly-dev/afd/issues/4691) (a Loam hosted passkey test read its
+  message before it rendered, in a merge group). The macOS throughput floor
+  ([#4476](https://github.com/lushly-dev/afd/issues/4476)) failed again and is noted there.
+- #4539 row 26: traced (restore refuses a live record with no key descriptor; importers do not;
+  a missing key file imports unreadable by design). The owner decided both importers refuse a live
+  record with no descriptor and a missing key keeps importing with a warning (D248). Row 25 is the
+  shared rule of #4540, not a PostgreSQL-only table. Rows 6 to 8, 10, 12, 15, 17 to 23
+  and 25 were settled or built by other sessions (#4648, #4680, #4693, #4701).
+- #4284: closed after a day with no recurrence (250 `umbel.yml` runs from 2026-12-07 20:40Z).
+- #4578: documented by another session in #4665 (processes share `store.lock_timeout_ms`).
