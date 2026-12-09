@@ -1,5 +1,7 @@
 # Feature Proposal: Public AFD Server
 
+> **Hosting deferred by the owner (2026-12-06, confirmed 2026-12-09).** The preparation already done stays: this proposal and the owner's answers on [#4215](https://github.com/lushly-dev/afd/issues/4215) to questions 1 to 6 and 8 to 10. Question 7 (spending and DNS) is unapproved and is not to be asked again until the owner resumes the work. Until then, nobody starts the step 0 trial ([#4374](https://github.com/lushly-dev/afd/issues/4374)), which needs a machine, or anything after it; #4215 and #4374 both carry `status:deferred`.
+>
 > **Status (2026-12-05, `main` at `74d6352`):** Proposed under epic [#4215](https://github.com/lushly-dev/afd/issues/4215), written for [#4356](https://github.com/lushly-dev/afd/issues/4356). Nothing is built. It follows [#3622](https://github.com/lushly-dev/afd/issues/3622), which closed on 2026-12-05 with `umbel-v0.1.0-preview.0` released and the [first hosted install guide](../../../../endpoints/umbel/docs/first-hosted-install.md) walked. This proposal is the first real deployment to use that guide. Facts about Umbel are read from this repository at the commit above. Anything marked **not tested** has not been run.
 
 ## Summary
@@ -11,7 +13,7 @@ Anyone connects their agent to one MCP address, signs in with GitHub (and later 
 - AFD gets a hosted Umbel instance of its own, open to anyone.
 - It serves knowledge, skills and tools from across AFD.
 
-Everything below is proposed and awaits the owner's review.
+Everything below is proposed; the owner's answers to its questions are on [#4215](https://github.com/lushly-dev/afd/issues/4215), and hosting is deferred (see the note at the top).
 
 ## Problem
 
