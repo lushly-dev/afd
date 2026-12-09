@@ -130,6 +130,7 @@ async function runOne(file) {
 				command: step.command,
 				outcome: step.outcome,
 				error: step.error?.message,
+				commandError: step.commandResult?.error,
 				failed: failures(step),
 			})),
 		};

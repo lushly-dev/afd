@@ -1451,6 +1451,17 @@
       "import_reason": "lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue"
     },
     {
+      "path": "plugins/botcore-factory/scenarios/run.mjs",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "1475c9dd1200baf9bda21749030d7378544c370fe8807f9e2b46be58221d46d0",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Include step commandError in scenario runner failure output (#4747)"
+    },
+    {
       "path": "plugins/botcore-factory/src/botcore_factory/__init__.py",
       "origin": "local-after-import",
       "upstream_sha256": null,
@@ -2358,10 +2369,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "122de71ca98aedb6a6bf369e6d5035b02e1fca5fa894ac917dbbab673f38e82a",
+      "current_import_sha256": "365f7f13650d401c55a7005f84c4bf3dc20d497f3f0e55c6c21e3917b1f8fdfa",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: the session lock goes on unlocked when the file system refuses flock, and a kept lapse at the earliest time is issued again"
+      "import_reason": "Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: the session lock goes on unlocked when the file system refuses flock, and a kept lapse at the earliest time is issued again; Guard fcntl lock on win32 so botcore-factory mypy passes on Windows (#4746)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/squash.py",
@@ -2908,10 +2919,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "854bcaf8f5e7324724c6667c9fd86dc9f7c7dbcba2e4ea2e32ef550b3df5c804",
+      "current_import_sha256": "025def7b35c1c04b5d44691547871f2267805759c386edb1f29adc8c00122ee0",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); Factory gateway: issue types and parents through issue-create and issue-set (#2729); lushly-dev/afd#3608: route queue-ref deletion and handoff refs through the gateway (rebased onto origin/main dd37f5201); Issue #3609: add /lane & /owner workflow-rerun gateway command and route github_rerun.py through GatewayBridge; Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; Writer tokens for the factory gateway, step 1a of #4365"
+      "import_reason": "factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); Factory gateway: issue types and parents through issue-create and issue-set (#2729); lushly-dev/afd#3608: route queue-ref deletion and handoff refs through the gateway (rebased onto origin/main dd37f5201); Issue #3609: add /lane & /owner workflow-rerun gateway command and route github_rerun.py through GatewayBridge; Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; Writer tokens for the factory gateway, step 1a of #4365; Run gateway scenarios under pytest private temp dir on Windows and report commandError (#4747)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_gateway_server.py",
@@ -3293,10 +3304,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "b21ee0b85bce27f90a83eb223d56579852476f475156de5c5e35742cad08fb06",
+      "current_import_sha256": "39ad1f3f984e1adc474118a4f30b5a0be750dbb7b7d14bf91b90e2dc6819bd78",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue; Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); lane-prioritize: move a lane entry to the front of the factory queue"
+      "import_reason": "Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue; Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); lane-prioritize: move a lane entry to the front of the factory queue; Include step commandError in factory scenario failure output (#4747)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_small_worlds.py",
@@ -3403,10 +3414,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "ed47d04df4d901f1c23b7b84c1ae019e5a46f6e7e617b2c28a2cbb249dcff29d",
+      "current_import_sha256": "4c2aaa324f2e03db6bb3f6824a51f919d9fc7ecd1e18ae23f2eca28f5d03513f",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands"
+      "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands; Include step commandError in trunk scenario failure output (#4747)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_validation_lock.py",
@@ -4206,10 +4217,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "ac826b2dbc142ccab84723afd3e5d87949aef90ef85c9e622f69bcc837ea8059",
+      "current_import_sha256": "fd42a9d92308dd46c2b577814c2d9ac55ccce7b8ef674a8733e19a4df301db63",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "The hourly job always ends and says what it waited for (#1902, #1903); Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
+      "import_reason": "The hourly job always ends and says what it waited for (#1902, #1903); Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199); Guard Step.where() frame walk against running threads and non-frame objects (#4742)"
     },
     {
       "path": "src/botcore/commands/disk/unclassified.py",
@@ -8782,10 +8793,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "5f9a12b7b445192e93a77971a331272e0af415e7338a5a0dab13aaa85e04f002",
+      "current_import_sha256": "14b6b5925150f8fe17e37af1cce4bd3286bb96cb33a63f2ea4eae1d366195f12",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-report review fixes: verify folders, protect before ready, nested checkouts (lushly-dev/afd#1688); disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Fix Windows disk-walk words, skill usage record line endings and file-as-folder handling (#2173); Teams task_status passes task_id (#2174); Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Use APFSVolumeGroupID for macOS APFS boot snapshots and migrate / on disk-setup (lushly-dev/afd#2267); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); Retry a check.json replace or read that a Windows handle holds up, so no update is lost and no reader sees an empty record (#2538); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Release a disk-setup test's waiting threads before a failure is reported (#4656); refuse every transport to an older git's lazy fetch in gate-outcome pairing (#4643); Release a disk-setup test's waiting threads before a failure is reported, and hold them still while the run reads their stack (#4656); refuse every transport to an older git's lazy fetch in gate-outcome pairing (#4643)"
+      "import_reason": "disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-report review fixes: verify folders, protect before ready, nested checkouts (lushly-dev/afd#1688); disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Fix Windows disk-walk words, skill usage record line endings and file-as-folder handling (#2173); Teams task_status passes task_id (#2174); Count step words monotonically for Windows clock ticks; handle read-only git objects and JSON-escaped Windows paths in tests (#2258, #2176); Use APFSVolumeGroupID for macOS APFS boot snapshots and migrate / on disk-setup (lushly-dev/afd#2267); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); Retry a check.json replace or read that a Windows handle holds up, so no update is lost and no reader sees an empty record (#2538); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Release a disk-setup test's waiting threads before a failure is reported (#4656); refuse every transport to an older git's lazy fetch in gate-outcome pairing (#4643); Release a disk-setup test's waiting threads before a failure is reported, and hold them still while the run reads their stack (#4656); refuse every transport to an older git's lazy fetch in gate-outcome pairing (#4643); Test Step.where() on a running thread and frames_text() on non-frame objects (#4742)"
     },
     {
       "path": "tests/test_disk_tier2.py",

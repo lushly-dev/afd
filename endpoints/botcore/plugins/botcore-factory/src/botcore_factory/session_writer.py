@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -71,11 +72,12 @@ def forget(worktree: Path) -> None:
 def _locked(worktree: Path) -> Iterator[None]:
     """Hold ``.factory/session-writer.lock`` while a writer is issued and kept, so two
     ``factory-cell`` calls in one worktree never issue two writers that replace each other."""
-    try:
-        import fcntl
-    except ImportError:  # Windows: no advisory lock; the replace is still recovered by renewal.
+    # Windows: no advisory lock; the replace is still recovered by renewal.
+    if sys.platform == "win32":
         yield
         return
+    import fcntl
+
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(cell_env.private_dir(worktree) / LOCK_NAME, flags, 0o600)
