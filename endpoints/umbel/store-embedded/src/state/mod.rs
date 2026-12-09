@@ -20,6 +20,7 @@ pub mod events;
 mod keys;
 #[cfg(feature = "sqlite")]
 mod limits;
+mod lock_guards;
 #[cfg(feature = "sqlite")]
 mod nonces;
 #[cfg(feature = "sqlite")]
@@ -34,6 +35,7 @@ pub use events::{FileEventLog, JournalOptions, JournalSync};
 pub use keys::FileKeys;
 #[cfg(feature = "sqlite")]
 pub use limits::SqliteLimits;
+pub use lock_guards::{SingleServeGuard, StateMoveWriteGuard};
 #[cfg(feature = "sqlite")]
 pub use nonces::SqliteNonces;
 #[cfg(feature = "sqlite")]
@@ -95,24 +97,6 @@ pub fn state_move_fenced(state_dir: &std::path::Path) -> bool {
         || state_cutover_fenced(state_dir)
 }
 
-/// Shared OS lock guard held by every local state writer (`FileKeys`, `FileCursors`,
-/// `FileEventLog`, workspace state initialization, and all five SQLite state stores) so
-/// `store-move --state`'s exclusive lock on `state/locks/state-move.lock` freezes ALL local writes
-/// — including first-time creation of absent key files, SQLite databases, and cursor files — and
-/// every writer fails closed once `state/state-move.json` or `state/state-moved.json` is written.
-pub struct StateMoveWriteGuard {
-    _file: std::fs::File,
-}
-
-/// OS lock guard fencing live `single`-mode servers against `store-move --state`:
-/// - Each live `single`-mode server (`HttpServer::serve`, `Host::serve_stdio`) holds a shared
-///   lock via [`acquire_single_serve_guard`] (concurrent listeners do not conflict).
-/// - `store-move --state` takes an exclusive non-blocking lock via [`try_lock_no_single_serve`],
-///   refusing to migrate while any `single`-mode server is running.
-pub struct SingleServeGuard {
-    _file: std::fs::File,
-}
-
 /// Acquire the shared `single`-mode serve guard for `state_dir`, failing closed if a state move
 /// is active (`state/locks/single-serve.lock` held exclusively), in progress
 /// (`state/state-move.json`), or already cut over (`state/state-moved.json`).
@@ -134,13 +118,14 @@ pub fn acquire_single_serve_guard(state_dir: &std::path::Path) -> StateResult<Si
                 .to_owned(),
         )
     })?;
+    let guard = SingleServeGuard::new(file);
     if state_move_fenced(state_dir) {
         return Err(StateError::Conflict(
             "single-mode serve refused: host state is being moved or has been moved to a shared backend"
                 .to_owned(),
         ));
     }
-    Ok(SingleServeGuard { _file: file })
+    Ok(guard)
 }
 
 /// Open `state_dir/locks/<lock_name>` for read/write creation strictly without following symlinks
@@ -451,7 +436,7 @@ pub fn try_lock_no_single_serve(state_dir: &std::path::Path) -> StateResult<Sing
                 .to_owned(),
         )
     })?;
-    Ok(SingleServeGuard { _file: file })
+    Ok(SingleServeGuard::new(file))
 }
 
 /// Acquire the shared local-state write guard for `state_dir`, failing with
@@ -471,11 +456,12 @@ pub fn acquire_state_write_guard(
     let file = open_state_lock_file_nofollow(state_dir, STATE_MOVE_LOCK_REL, store)?;
     file.try_lock_shared()
         .map_err(|_| StateError::Timeout { store })?;
+    let guard = StateMoveWriteGuard::new(file);
     // Re-check markers AFTER acquiring the shared lock to close any TOCTOU window.
     if state_move_fenced(state_dir) {
         return Err(StateError::Timeout { store });
     }
-    Ok(StateMoveWriteGuard { _file: file })
+    Ok(guard)
 }
 
 /// Acquire the shared `state/locks/state-move.lock` guard while failing closed if cutover has
@@ -496,10 +482,11 @@ pub fn acquire_state_cutover_guard(
     let file = open_state_lock_file_nofollow(state_dir, STATE_MOVE_LOCK_REL, store)?;
     file.try_lock_shared()
         .map_err(|_| StateError::Timeout { store })?;
+    let guard = StateMoveWriteGuard::new(file);
     if state_cutover_fenced(state_dir) {
         return Err(StateError::Timeout { store });
     }
-    Ok(StateMoveWriteGuard { _file: file })
+    Ok(guard)
 }
 
 #[cfg(feature = "sqlite")]

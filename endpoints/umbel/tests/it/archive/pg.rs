@@ -309,10 +309,89 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert_eq!(bind_json["data"]["keysBound"], json!(2));
             assert_eq!(bind_json["data"]["memoryKeys"], json!("rewrapped"));
             assert_eq!(bind_json["data"]["unreadableMemory"], json!(0));
+            // D250 / #4749: binding pending AD v1 records must reseal both `memory_records` and
+            // `memory_versions` to native AD v2.
+            {
+                let schema = space_schema_name(&keyring, "main");
+                let rec_aad = content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        &format!(
+                            "SELECT DISTINCT aad_version FROM \"{}\".memory_records;",
+                            schema.as_str()
+                        ),
+                    )
+                    .expect("query bound memory_records aad_version");
+                assert_eq!(
+                    rec_aad.trim(),
+                    "2",
+                    "pending-key bind must reseal memory_records to AD v2 (#4749), got: {rec_aad}"
+                );
+                let ver_aad = content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        &format!(
+                            "SELECT DISTINCT aad_version FROM \"{}\".memory_versions;",
+                            schema.as_str()
+                        ),
+                    )
+                    .expect("query bound memory_versions aad_version");
+                assert_eq!(
+                    ver_aad.trim(),
+                    "2",
+                    "pending-key bind must reseal memory_versions to AD v2 (#4749), got: {ver_aad}"
+                );
+            }
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
                 verify_seeded_reads(&host, "main", &id1, &id2, &id3).await;
             });
+
+            // 2a. Clean keyless restore followed by binding restore (without intervening graph
+            //     mutation) must keep `contentDigest` unchanged while resealing to AD v2 (#4749).
+            wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
+            let (clean_nk_out, clean_nk_json) = run_umbel_json(
+                ws_pg_cli.path(),
+                &["call", "store-restore", "path=backups/from-emb"],
+            );
+            assert_no_secrets_leaked(&clean_nk_out, &all_secrets);
+            assert!(
+                clean_nk_out.status.success() && clean_nk_json["success"] == json!(true),
+                "clean keyless restore failed: {clean_nk_json}"
+            );
+            assert!(
+                clean_nk_json["data"]["contentDigest"].is_null(),
+                "keyless restore with unreadable memory omits contentDigest: {clean_nk_json}"
+            );
+            let (clean_bind_out, clean_bind_json) = run_umbel_json(
+                ws_pg_cli.path(),
+                &[
+                    "call",
+                    "store-restore",
+                    "path=backups/from-emb",
+                    "--keys",
+                    &keyfile_arg,
+                ],
+            );
+            assert_no_secrets_leaked(&clean_bind_out, &all_secrets);
+            assert!(
+                clean_bind_out.status.success() && clean_bind_json["success"] == json!(true),
+                "clean pending bind failed: {clean_bind_json}"
+            );
+            let clean_bind_digest = clean_bind_json["data"]["contentDigest"]
+                .as_str()
+                .expect("post-bind contentDigest")
+                .to_owned();
+            assert!(clean_bind_digest.starts_with("sha256:"));
+            let (chk_out, chk_json) =
+                run_umbel_json(ws_pg_cli.path(), &["call", "store-check", "space=main"]);
+            assert_no_secrets_leaked(&chk_out, &all_secrets);
+            assert!(
+                chk_out.status.success() && chk_json["success"] == json!(true),
+                "store-check after AD v2 pending bind failed: {chk_json}"
+            );
 
             // 2b. Mixed `Keyfile` (pending embedded) + `Wrapped` (native PG) archive round trip:
             //     restore embedded archive without `--keys`, write a native PG record alongside
@@ -779,6 +858,10 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 .unwrap()
                 .to_owned();
             assert!(e2p_digest.starts_with("sha256:"));
+            assert_eq!(
+                clean_bind_digest, e2p_digest,
+                "pending-key bind reseal to AD v2 must preserve contentDigest (#4749)"
+            );
 
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);

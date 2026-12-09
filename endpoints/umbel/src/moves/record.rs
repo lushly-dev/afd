@@ -424,7 +424,16 @@ pub(crate) fn now_ms() -> i64 {
 /// `spaces.moves` doctor check across processes.
 #[cfg(feature = "store-postgres")]
 pub(crate) struct MoveLock {
-    _file: File,
+    file: File,
+}
+
+#[cfg(feature = "store-postgres")]
+impl Drop for MoveLock {
+    /// Unlock before the file closes so a child forked from another thread cannot hold the flock
+    /// until it execs (#4635), and so Windows releases the lock immediately.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 #[cfg(feature = "store-postgres")]
@@ -463,7 +472,7 @@ impl MoveLock {
         let deadline = Instant::now() + timeout;
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { file }),
                 Err(fs::TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
                         return Err(StoreError::Busy);
@@ -677,5 +686,62 @@ mod tests {
         let rec: MoveRecord = serde_json::from_str(raw).expect("parse example move record");
         rec.validate_shape()
             .expect("example satisfies schema rules");
+    }
+
+    #[cfg(all(unix, feature = "store-postgres"))]
+    #[test]
+    fn a_dropped_move_lock_is_free_while_another_thread_spawns() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Stop(Arc<AtomicBool>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let spawner = std::thread::spawn({
+            let stop = Arc::clone(&stop.0);
+            move || {
+                let mut spawned = 0_u32;
+                while !stop.load(Ordering::Relaxed) {
+                    if std::process::Command::new("true").status().is_ok() {
+                        spawned += 1;
+                    }
+                }
+                spawned
+            }
+        });
+        let lock_path = dir.path().join("state/locks/move-main.lock");
+        let mut held_after_drop = 0;
+        for _ in 0..2_000 {
+            let guard = MoveLock::lock_exclusive(dir.path(), "main", Duration::from_secs(5))
+                .expect("acquire move lock");
+            drop(guard);
+            let probe = OpenOptions::new().read(true).open(&lock_path).unwrap();
+            match probe.try_lock_shared() {
+                Ok(()) => {
+                    let _ = probe.unlock();
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    held_after_drop += 1;
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while matches!(probe.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        std::thread::yield_now();
+                    }
+                    let _ = probe.unlock();
+                }
+                Err(fs::TryLockError::Error(err)) => panic!("probe move lock: {err}"),
+            }
+        }
+        drop(stop);
+        assert!(spawner.join().unwrap() > 0, "no child was spawned");
+        assert_eq!(held_after_drop, 0, "drops whose lock was still held");
     }
 }

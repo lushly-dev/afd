@@ -471,13 +471,26 @@ fn pin_dir_windows(dir: &Path) -> Result<File, StoreError> {
     Ok(handle)
 }
 
+/// OS advisory file-lock guard that unlocks before closing its file descriptor (#4635).
+pub(super) struct StateLockGuard {
+    file: File,
+}
+
+impl Drop for StateLockGuard {
+    /// Unlock before the file closes so a child forked from another thread cannot hold the flock
+    /// until it execs (#4635), and so Windows releases the lock immediately.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 /// Acquire the workspace lock (`state/lock`) without following symlinks on `state/` or
 /// `state/lock` (so a dangling symlink at `state/lock` can never create or lock a target
 /// outside the workspace during `store-move --state` or `store-move-abort --state`).
 pub(super) fn acquire_workspace_lock_nofollow(
     state_dir: &Path,
     timeout_ms: u64,
-) -> Result<File, StoreError> {
+) -> Result<StateLockGuard, StoreError> {
     #[cfg(unix)]
     let file = {
         let (state_fd, _locks_fd) = open_state_and_locks_nofollow(state_dir)?;
@@ -494,7 +507,7 @@ pub(super) fn acquire_workspace_lock_nofollow(
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(1));
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(StateLockGuard { file }),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -509,7 +522,7 @@ pub(super) fn acquire_workspace_lock_nofollow(
     }
 }
 
-pub(super) fn acquire_state_move_lock(state_dir: &Path) -> Result<File, StoreError> {
+pub(super) fn acquire_state_move_lock(state_dir: &Path) -> Result<StateLockGuard, StoreError> {
     #[cfg(unix)]
     let file = {
         let (_state_fd, locks_fd) = open_state_and_locks_nofollow(state_dir)?;
@@ -530,7 +543,7 @@ pub(super) fn acquire_state_move_lock(state_dir: &Path) -> Result<File, StoreErr
         open_lock_file_non_unix(&state_dir.join(STATE_MOVE_LOCK_REL))?
     };
     file.try_lock().map_err(|_| StoreError::Busy)?;
-    Ok(file)
+    Ok(StateLockGuard { file })
 }
 
 pub(super) fn read_move_marker(state_dir: &Path) -> Result<Option<StateMoveMarker>, StoreError> {
@@ -1317,4 +1330,58 @@ pub(super) fn verify_equal(
         )));
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_dropped_state_move_lock_is_free_while_another_thread_spawns() {
+        struct Stop(Arc<AtomicBool>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let spawner = std::thread::spawn({
+            let stop = Arc::clone(&stop.0);
+            move || {
+                let mut spawned = 0_u32;
+                while !stop.load(Ordering::Relaxed) {
+                    if std::process::Command::new("true").status().is_ok() {
+                        spawned += 1;
+                    }
+                }
+                spawned
+            }
+        });
+
+        let mut held_after_drop = 0_u32;
+        for _ in 0..2_000 {
+            drop(acquire_state_move_lock(&state_dir).unwrap());
+            if umbel_store_embedded::state::acquire_state_write_guard(&state_dir, "test").is_err() {
+                held_after_drop += 1;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while umbel_store_embedded::state::acquire_state_write_guard(&state_dir, "test")
+                    .is_err()
+                {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+            }
+        }
+
+        drop(stop);
+        assert!(spawner.join().unwrap() > 0, "no child was spawned");
+        assert_eq!(held_after_drop, 0, "drops whose lock was still held");
+    }
 }
