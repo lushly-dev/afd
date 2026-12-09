@@ -172,26 +172,27 @@ TEST_CASE("spec/vectors/tool-strategies.json: the cap and the tool names") {
                                    std::end(afd::afd_context_command_names)));
 }
 
-TEST_CASE("spec/vectors/tool-strategies.json: servers") {
-    const Json file = vectors();
-    REQUIRE(file["servers"].size() == 4);
+/// Each server of `file`: its lists, ttlMs and calls.
+void check_servers(const Json& file) {
     for (const auto& entry : file["servers"]) {
         const std::string id = entry["id"].get<std::string>();
         CAPTURE(id);
         auto built = build(file, entry["config"]);
         for (const auto& expected : entry["lists"]) {
-            CAPTURE(expected["context"].dump());
-            const Json result = list(*built.server, expected["context"]);
+            const Json context = expected.value("context", Json(nullptr));
+            CAPTURE(context.dump());
+            const Json result = list(*built.server, context);
             CHECK(names(result["tools"]) == strings(expected["tools"]));
             CHECK(result["ttlMs"] == entry["ttlMs"]);
         }
         for (const auto& expected : entry["calls"]) {
             const std::string tool = expected["tool"].get<std::string>();
             CAPTURE(tool);
-            CAPTURE(expected["context"].dump());
+            const Json context = expected.value("context", Json(nullptr));
+            CAPTURE(context.dump());
             const Json arguments =
                 expected.contains("arguments") ? expected["arguments"] : Json::object();
-            const Json result = call(*built.server, tool, arguments, expected["context"]);
+            const Json result = call(*built.server, tool, arguments, context);
             CHECK(result["success"] == expected["expected"]["success"]);
             if (expected["expected"].contains("code")) {
                 CHECK(result["error"]["code"] == expected["expected"]["code"]);
@@ -210,9 +211,8 @@ TEST_CASE("spec/vectors/tool-strategies.json: servers") {
     }
 }
 
-TEST_CASE("spec/vectors/tool-strategies.json: construction failures") {
-    const Json file = vectors();
-    REQUIRE(file["constructionFailures"].size() == 10);
+/// Each construction failure of `file` fails to build, naming its entry.
+void check_construction_failures(const Json& file) {
     for (const auto& entry : file["constructionFailures"]) {
         const std::string id = entry["id"].get<std::string>();
         CAPTURE(id);
@@ -225,6 +225,66 @@ TEST_CASE("spec/vectors/tool-strategies.json: construction failures") {
             CHECK(server.error().find(wanted) != std::string::npos);
         }
     }
+}
+
+TEST_CASE("spec/vectors/tool-strategies.json: servers") {
+    const Json file = vectors();
+    REQUIRE(file["servers"].size() == 4);
+    check_servers(file);
+}
+
+TEST_CASE("spec/vectors/tool-strategies.json: construction failures") {
+    const Json file = vectors();
+    REQUIRE(file["constructionFailures"].size() == 10);
+    check_construction_failures(file);
+}
+
+TEST_CASE("spec/vectors/tool-strategies.json, the core alone, leaves out the profiles (#4414)") {
+    const Json core = afd_test::load_vectors_for("tool-strategies.json");
+    CHECK_FALSE(core.contains("contextTools"));
+    CHECK_FALSE(core.contains("contexts"));
+    for (const auto& command : core["commands"]) {
+        CHECK_FALSE(command.contains("contexts"));
+    }
+    std::vector<std::string> ids;
+    for (const auto& server : core["servers"]) {
+        ids.push_back(server["id"].get<std::string>());
+        CHECK_FALSE(server["config"].contains("contexts"));
+        CHECK_FALSE(server["config"].contains("confirmations"));
+        for (const auto& listed : server["lists"]) {
+            CHECK_FALSE(listed.contains("context"));
+            for (const auto& tool : strings(listed["tools"])) {
+                CHECK(tool.rfind("afd-context-", 0) == std::string::npos);
+            }
+        }
+        for (const auto& entry : server["calls"]) {
+            CHECK(entry["tool"] != "note-delete");
+        }
+    }
+    CHECK(ids == std::vector<std::string>{"no-contexts", "ttl", "cap"});
+    // Only `context-tool` leaves: the other failures still run.
+    const Json full = vectors();
+    std::vector<std::string> kept;
+    for (const auto& entry : full["constructionFailures"]) {
+        if (entry["id"] != "context-tool") {
+            kept.push_back(entry["id"].get<std::string>());
+        }
+    }
+    std::vector<std::string> failures;
+    for (const auto& entry : core["constructionFailures"]) {
+        failures.push_back(entry["id"].get<std::string>());
+    }
+    CHECK(failures == kept);
+    // The file on disk is not changed.
+    CHECK(afd_test::load_vectors("tool-strategies.json") == full);
+}
+
+TEST_CASE("spec/vectors/tool-strategies.json, the core alone: servers (#4414)") {
+    check_servers(afd_test::load_vectors_for("tool-strategies.json"));
+}
+
+TEST_CASE("spec/vectors/tool-strategies.json, the core alone: construction failures (#4414)") {
+    check_construction_failures(afd_test::load_vectors_for("tool-strategies.json"));
 }
 
 TEST_CASE("H3: each first-class tool is the individual strategy's tool, field for field") {

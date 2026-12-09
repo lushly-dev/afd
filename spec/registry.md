@@ -121,9 +121,11 @@ A runner's own setup that belongs to a profile is left off too: the MCP cases of
 run on a server that enforces confirmations, which is the `confirmations` profile's, so a core-only
 run serves them without it. An implementation that does not claim a profile runs those files with
 that profile's setup left out, and without the sections and entries `parts` gives the profile, and gets the expected results
-unchanged: the core's cases never depend on a profile. The TypeScript suites run each file both
-ways, so a core case whose result changes without a profile fails there. `check-spec-registry.mjs`
-checks that each path picks something in its file.
+unchanged: the core's cases never depend on a profile. The suites of all four languages run each
+file both ways (#4414), so a core case whose result changes without a profile fails there. Their
+loaders read paths of the forms `name`, `name[*]` and `name[key=value]`, with a string or integer
+`key` member, and nothing else; `check-spec-registry.mjs` checks that each path picks something in
+its file.
 
 ## What owns what
 

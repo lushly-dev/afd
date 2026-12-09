@@ -49,6 +49,11 @@ fn cases() -> Value {
     spec_vectors::load("tool-strategies.json")
 }
 
+/// The file as an implementation of the core alone runs it (#2904, #4414).
+fn core_cases() -> Value {
+    spec_vectors::load_for("tool-strategies.json", &[])
+}
+
 fn strategy(name: &str) -> ToolStrategy {
     match name {
         "individual" => ToolStrategy::Individual,
@@ -261,11 +266,83 @@ fn tool_names(response: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn the_lists_and_ttls_match_the_shared_cases() {
-    let cases = cases();
+    check_lists_and_ttls(&cases()).await;
+}
+
+#[tokio::test]
+async fn the_calls_match_the_shared_cases() {
+    check_calls(&cases()).await;
+}
+
+#[tokio::test]
+async fn construction_failures_match_the_shared_cases() {
+    check_construction_failures(&cases()).await;
+}
+
+#[test]
+fn the_core_alone_leaves_out_the_contexts_and_confirmations_setup_and_cases() {
+    let core = core_cases();
+    assert!(core.get("contextTools").is_none());
+    assert!(core.get("contexts").is_none());
+    let commands = core["commands"].as_array().unwrap();
+    assert!(commands
+        .iter()
+        .all(|command| command.get("contexts").is_none()));
+    let servers = core["servers"].as_array().unwrap();
+    let ids: Vec<&str> = servers
+        .iter()
+        .map(|server| server["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["no-contexts", "ttl", "cap"]);
+    for server in servers {
+        assert!(server["config"].get("contexts").is_none());
+        assert!(server["config"].get("confirmations").is_none());
+        for list in server["lists"].as_array().unwrap() {
+            assert!(list.get("context").is_none());
+            assert!(names(&list["tools"])
+                .iter()
+                .all(|tool| !tool.starts_with("afd-context-")));
+        }
+        let calls = server["calls"].as_array().unwrap();
+        assert!(calls.iter().all(|call| call["tool"] != "note-delete"));
+    }
+    // Only `context-tool` leaves: the other failures still run.
+    let ids = |file: &Value| -> Vec<Value> {
+        file["constructionFailures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|failure| failure["id"].clone())
+            .collect()
+    };
+    let mut kept = ids(&cases());
+    kept.retain(|id| id != "context-tool");
+    assert_eq!(ids(&core), kept);
+    // The file on disk is not changed.
+    assert_eq!(spec_vectors::load("tool-strategies.json"), cases());
+}
+
+/// Each core case keeps its expected lists, calls and failures with the profiles' setup removed.
+#[tokio::test]
+async fn the_lists_and_ttls_match_the_shared_cases_core_alone() {
+    check_lists_and_ttls(&core_cases()).await;
+}
+
+#[tokio::test]
+async fn the_calls_match_the_shared_cases_core_alone() {
+    check_calls(&core_cases()).await;
+}
+
+#[tokio::test]
+async fn construction_failures_match_the_shared_cases_core_alone() {
+    check_construction_failures(&core_cases()).await;
+}
+
+async fn check_lists_and_ttls(cases: &Value) {
     for case in cases["servers"].as_array().unwrap() {
         for lane in LANES {
             let runs = Arc::new(AtomicUsize::new(0));
-            let mut client = Client::connect(build(&cases, &case["config"], &runs), lane).await;
+            let mut client = Client::connect(build(cases, &case["config"], &runs), lane).await;
             for list in case["lists"].as_array().unwrap() {
                 let context = list["context"].as_str();
                 let Some(response) = client.in_context("tools/list", json!({}), context).await
@@ -290,13 +367,11 @@ async fn the_lists_and_ttls_match_the_shared_cases() {
     }
 }
 
-#[tokio::test]
-async fn the_calls_match_the_shared_cases() {
-    let cases = cases();
+async fn check_calls(cases: &Value) {
     for case in cases["servers"].as_array().unwrap() {
         for lane in LANES {
             let runs = Arc::new(AtomicUsize::new(0));
-            let mut client = Client::connect(build(&cases, &case["config"], &runs), lane).await;
+            let mut client = Client::connect(build(cases, &case["config"], &runs), lane).await;
             for call in case["calls"].as_array().unwrap() {
                 let context = call["context"].as_str();
                 let arguments = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -322,12 +397,10 @@ async fn the_calls_match_the_shared_cases() {
     }
 }
 
-#[tokio::test]
-async fn construction_failures_match_the_shared_cases() {
-    let cases = cases();
+async fn check_construction_failures(cases: &Value) {
     for failure in cases["constructionFailures"].as_array().unwrap() {
         let runs = Arc::new(AtomicUsize::new(0));
-        let server = build(&cases, &failure["config"], &runs);
+        let server = build(cases, &failure["config"], &runs);
         let id = &failure["id"];
         let error = server.validate().expect_err(&format!("{id} must fail"));
         let error_text = error.to_string();

@@ -11,6 +11,7 @@ from tests.vector_support import (
     cases,
     is_subset,
     load,
+    load_for,
     python_gap,
     tool_result,
 )
@@ -108,3 +109,46 @@ def test_tool_result_unwraps_each_shape():
         structured_content = None
 
     assert tool_result(_CallToolResult()) == value
+
+
+def test_registry_paths_pick_members_every_element_and_keyed_elements():
+    from tests.vector_support import _remove, _select
+
+    data = {
+        "a": [{"id": "x", "b": 1, "n": [1, 2]}, {"id": "y", "b": 2}, {"id": 3}, "text"],
+        "c": {"d": 4},
+    }
+    assert [key for _, key in _select(data, "c/d")] == ["d"]
+    assert [key for _, key in _select(data, "a[*]/b")] == ["b", "b"]
+    assert [key for _, key in _select(data, "a[id=y]")] == [1]
+    assert [key for _, key in _select(data, "a[id=3]")] == [2]
+    assert _select(data, "missing/b") == []
+    assert _select(data, "c[*]") == []
+    _remove(_select(data, "a[*]/b") + _select(data, "c/d"))
+    assert data == {"a": [{"id": "x", "n": [1, 2]}, {"id": "y"}, {"id": 3}, "text"], "c": {}}
+    _remove(_select(data, "a[*]"))
+    assert data["a"] == []
+
+
+def test_load_for_strips_what_registry_gives_the_unclaimed_profiles():
+    full = load("tool-strategies.json")
+    core = load_for("tool-strategies.json")
+    assert "contextTools" not in core
+    # removeNames: the context tools leave each list, and nothing else does.
+    for server, core_server in zip(
+        [server for server in full["servers"] if server["id"] != "contexts"],
+        core["servers"],
+        strict=True,
+    ):
+        for listing, core_listing in zip(server["lists"], core_server["lists"], strict=True):
+            assert core_listing["tools"] == [
+                tool for tool in listing["tools"] if tool not in full["contextTools"]
+            ]
+    # A claimed profile keeps its setup.
+    with_contexts = load_for("tool-strategies.json", ["contexts"])
+    assert with_contexts["contextTools"] == full["contextTools"]
+    no_contexts = next(
+        server for server in with_contexts["servers"] if server["id"] == "no-contexts"
+    )
+    assert "confirmations" not in no_contexts["config"]
+    assert load_for("tool-strategies.json", ["contexts", "confirmations"]) == full
