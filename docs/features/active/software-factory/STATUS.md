@@ -557,6 +557,26 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### A host drop beside other work no longer pins the machine slot budget, 2026-12-09
+
+Pull request for [#4804](https://github.com/lushly-dev/afd/issues/4804), after #4777:
+
+- **Problem:** #4359's run read an 18.56 GB host drop on a 16 GB machine while Lushly's
+  merge-queue finals ran on ghostwheel, and the all-time-high drop pinned the slot at 18 GB:
+  `suggestedSlots` 3 → 2, and 1 at about 42 GB free.
+- **Contention:** a machine run reads no drop when a GitHub Actions runner job (a
+  `Runner.Worker` process, seen in `/proc` on Linux) ran on the host at any sample during it, as
+  with the lane's own overlapping validations and coverage; a slot-mode run measures nothing then.
+  A drop above the limit plus the 2 GB overhead is not used, nor a carried rerun's.
+- **Decay:** the budget is 1.25 × the highest of the latest 10 usable drops
+  (`hostMeasurement.hostMemoryDrops`), so a higher solo drop raises it at once and an inflated
+  one that passed both tests ages out after 10 usable readings. ghostwheel's stored 18.56 fails
+  the over-limit test and drops out on the next passed machine run, but the slot stays at
+  limit + 2 GB (`suggestedSlots` 2) until a run with no runner job beside it reads a drop.
+- **Live:** takes effect after the foreman fast-forwards ghostwheel's lane checkout
+  (`/dev-work/repos/afd`). Checked with `test_capacity.py`, `test_lane_machine.py` and
+  `test_real_world.py`; not yet seen live.
+
 #### Machine slots budgeted from the measured host drop, 2026-12-09
 
 Pull request [#4777](https://github.com/lushly-dev/afd/pull/4777), for [#4761](https://github.com/lushly-dev/afd/issues/4761), after #4716 (sub-issue of

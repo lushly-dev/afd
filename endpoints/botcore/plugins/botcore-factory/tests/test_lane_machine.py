@@ -2278,14 +2278,13 @@ def test_a_solo_machine_pass_budgets_a_slot_from_the_machine_limit_not_a_stale_s
     assert "measured host capacity: suggestedSlots=2" in actions
     measurement = run.state()["lane"]["hostMeasurement"]
     # (min(60.5, 50.23) - 8) // (16 + 2) = 2; the slot-mode peak and count are dropped. The
-    # 30.23 GB drop times 1.25 is above the limit plus overhead, so that budget stands (#4761).
+    # 30.23 GB drop is above the limit plus overhead, so it budgets nothing (#4761, #4804).
     assert measurement == {
         "mode": "machine",
         "validations": 1,
         "peakMemoryGb": 18.0,
         "machineMemoryGb": 16.0,
         "overheadGb": 2.0,
-        "hostMemoryDropGb": 30.23,
         "availableMemoryGb": 50.23,
         "suggestedSlots": 2,
         "updatedAt": measurement["updatedAt"],
@@ -2412,6 +2411,42 @@ def test_a_solo_machine_pass_budgets_a_slot_from_its_measured_host_drop(make_run
     assert (measurement["hostMemoryDropGb"], measurement["peakMemoryGb"]) == (11.19, 13.99)
     assert measurement["suggestedSlots"] == 3
     assert "measured host capacity: suggestedSlots=3" in actions
+
+
+@pytest.mark.parametrize("when", ["start", "during"])
+def test_a_runner_job_beside_the_machine_run_discards_its_drop(make_run, tmp_path: Path, when):
+    run = _ghostwheel_run(make_run)
+    # An earlier solo run read 6.48 GB, as #4414's 14:48Z run did on 2026-12-09 (#4804).
+    with run.store.update("earlier solo reading") as state:
+        state["lane"]["hostMeasurement"] = {
+            "mode": "machine",
+            "validations": 1,
+            "peakMemoryGb": 8.1,
+            "machineMemoryGb": 16.0,
+            "overheadGb": 2.0,
+            "hostMemoryDropGb": 6.48,
+            "hostMemoryDrops": [6.48],
+            "availableMemoryGb": 50.23,
+            "suggestedSlots": 3,
+            "updatedAt": "2030-01-01T00:00:00Z",
+        }
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    if when == "start":
+        run.change_world(host={"runnerJobs": 1})
+    _step_machine(run, host)
+    # A Lushly merge-queue final runs on the host beside the machine (#4359 on 2026-12-09): the
+    # host falls 14 GB, under the 18 GB the machine alone could take, so only the job shows it.
+    # A job seen only at the start must count on its own.
+    run.change_world(host={"freeMemoryGb": 36.23, "runnerJobs": 0 if when == "start" else 1})
+    _step_machine(run, host, advance=5)
+    run.change_world(host={"freeMemoryGb": 49.0, "runnerJobs": 0})
+    _step_machine(run, host, advance=10)
+
+    measurement = run.state()["lane"]["hostMeasurement"]
+    assert (measurement["hostMemoryDrops"], measurement["suggestedSlots"]) == ([6.48], 3)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert "hostMemoryDropGb" not in validated
 
 
 def test_a_run_adopted_after_a_restart_takes_no_host_reading(make_run, tmp_path: Path):

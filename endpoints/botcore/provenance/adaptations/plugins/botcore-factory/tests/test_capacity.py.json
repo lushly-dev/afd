@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "9008d97114ce900687f01d5711ea72fa4881553966fd48b822f547d4fe4ccf40",
+  "current_import_sha256": "82e69a6f230c4c297c89c00333c967e28ca09b91291c86bbded8d40581361a2b",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Measure solo validation capacity and update host suggestedSlots (#3485); Cap running lane admissions at min(lane.slots, suggestedSlots) and budget slot memory from starting available memory (#3595, #3596); Machine-mode lane validations measure the host for suggestedSlots (lushly-dev/afd#4716); Budget machine-mode lane slots from the highest measured host memory drop times 1.25, capped at the memory limit plus 2 GB (#4761)"
+  "import_reason": "Measure solo validation capacity and update host suggestedSlots (#3485); Cap running lane admissions at min(lane.slots, suggestedSlots) and budget slot memory from starting available memory (#3595, #3596); Machine-mode lane validations measure the host for suggestedSlots (lushly-dev/afd#4716); Budget machine-mode lane slots from the highest measured host memory drop times 1.25, capped at the memory limit plus 2 GB (#4761); Discard machine host drops read beside runner jobs or above the limit plus overhead, and budget from the latest 10 usable drops (lushly-dev/afd#4804)"
 }

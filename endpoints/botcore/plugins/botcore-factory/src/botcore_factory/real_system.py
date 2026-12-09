@@ -68,6 +68,25 @@ class HttpWebhook:
             raise WorldError(type(exc).__name__) from None
 
 
+#: The process a GitHub Actions self-hosted runner runs each job in (its ``/proc/<pid>/comm``).
+RUNNER_WORKER = b"Runner.Worker"
+
+
+def count_runner_jobs(proc: Path) -> int:
+    """``Runner.Worker`` processes under ``proc`` (``/proc``); 0 on a machine without one (macOS,
+    Windows), where the lane's own overlap and the over-limit test still apply."""
+    count = 0
+    with contextlib.suppress(OSError):
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            with contextlib.suppress(OSError):  # A process may exit while it is read.
+                # Bytes: a process may name itself in anything, not only UTF-8.
+                if (entry / "comm").read_bytes().strip() == RUNNER_WORKER:
+                    count += 1
+    return count
+
+
 class SystemClock:
     def now(self) -> datetime:
         return datetime.now(UTC)
@@ -105,6 +124,9 @@ class LocalMachine:
 
     def free_memory_gb(self) -> float:
         return self._memory()[1] / GIB
+
+    def runner_jobs(self) -> int:
+        return count_runner_jobs(Path("/proc"))
 
     def free_disk_gb(self, path: str) -> float:
         """Free space on the volume that holds ``path``, or would: its nearest existing parent

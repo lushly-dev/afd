@@ -10,6 +10,7 @@ from test_lane import entry_of, run_steps
 
 from botcore_factory.capacity import (
     MACHINE_DROP_MARGIN,
+    MACHINE_DROP_WINDOW,
     MACHINE_OVERHEAD_GB,
     MAX_SUGGESTED_SLOTS,
     publish_measurement,
@@ -163,6 +164,31 @@ async def test_solo_validation_measures_host_and_unlocks_lane_slots(make_run):
     # Now dial-set lane.slots 2 succeeds.
     opened = await run.call("dial_set", key="lane.slots", value=2)
     assert opened.success and opened.data["value"] == 2
+
+
+def test_a_runner_job_beside_a_slot_validation_leaves_it_unmeasured(make_run):
+    run = make_run(
+        "running",
+        thisMachine="host-5a3b5793",
+        laneHost="host-5a3b5793",
+        machines=[HERO_UNMEASURED],
+        host={"freeMemoryGb": 45.0},
+    )
+    run.change_world(outcomes={"validate": {"feat/export-csv": "running"}})
+    run_steps(run, 1)
+    # A runner job takes 20 GiB beside the slot process (lushly-dev/afd#4804): its peak would
+    # ratchet the slot budget up for good, so the run measures nothing.
+    run.change_world(host={"freeMemoryGb": 25.0, "runnerJobs": 1})
+    run_steps(run, 1)
+    run.change_world(
+        host={"freeMemoryGb": 42.0, "runnerJobs": 0},
+        outcomes={"validate": {"feat/export-csv": "pass"}},
+    )
+    actions = run_steps(run, 1)
+    assert not any("measured host capacity" in action for action in actions)
+    assert "hostMeasurement" not in run.state()["lane"]
+    validated = [r for r in run.store.read_records() if r["kind"] == "validated"]
+    assert "peakMemoryGb" not in validated[-1]
 
 
 async def test_small_host_flips_measured_true_at_one_slot_and_skips_unchanged_republish(
@@ -1121,7 +1147,7 @@ def test_an_unrounded_limit_keeps_its_drop():
     assert lane["hostMeasurement"]["hostMemoryDropGb"] == 11.19
 
 
-def test_a_drop_reading_above_the_limit_keeps_limit_plus_overhead():
+def test_a_drop_reading_above_the_limit_plus_overhead_is_not_used():
     lane: dict = {}
     # Something else on the host took memory while the machine ran: the drop overstates it.
     suggested = update_measurement(
@@ -1135,7 +1161,7 @@ def test_a_drop_reading_above_the_limit_keeps_limit_plus_overhead():
     assert suggested == 1
     measurement = lane["hostMeasurement"]
     assert measurement["peakMemoryGb"] == 18.0
-    assert measurement["hostMemoryDropGb"] == 30.23
+    assert "hostMemoryDropGb" not in measurement and "hostMemoryDrops" not in measurement
 
 
 def test_the_drop_ratchets_up_and_survives_runs_without_a_reading():
@@ -1152,6 +1178,7 @@ def test_the_drop_ratchets_up_and_survives_runs_without_a_reading():
     assert lane["hostMeasurement"]["hostMemoryDropGb"] == 13.0
     assert lane["hostMeasurement"]["peakMemoryGb"] == 16.25
     assert (lane["hostMeasurement"]["validations"], suggested) == (4, 1)
+    assert lane["hostMeasurement"]["hostMemoryDrops"] == [11.19, 6.0, 13.0]
 
 
 def test_a_lower_limit_still_caps_a_machine_slot_below_its_drop_budget():
@@ -1195,3 +1222,114 @@ def test_a_slot_mode_reading_drops_the_machine_drop():
     # And a machine reading after it starts its drop over.
     update_measurement(lane, **GHOSTWHEEL_NOW, machine_memory_gb=16.0, at="c")
     assert lane["hostMeasurement"]["peakMemoryGb"] == 18.0
+
+
+# A drop that counted other work on the host (lushly-dev/afd#4804): #4359's run on 2026-12-09 read
+# 18.56 GB on a 16 GB machine while Lushly's merge-queue finals ran beside it.
+SOLO = {"machine_memory_gb": 16.0, "available_memory_gb": 52.0}
+
+
+def test_an_over_limit_reading_is_discarded_and_the_solo_budget_stands():
+    lane: dict = {}
+    update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.48, at="a")
+    suggested = update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=18.56, at="b")
+    measurement = lane["hostMeasurement"]
+    # 6.48 * 1.25 = 8.1, floored at 12: (52 - 12) // 12 = 3, as before 4359's run.
+    assert (measurement["hostMemoryDropGb"], measurement["hostMemoryDrops"]) == (6.48, [6.48])
+    assert (measurement["peakMemoryGb"], suggested) == (8.1, 3)
+
+
+def test_a_reading_at_the_limit_plus_overhead_is_still_used():
+    lane: dict = {}
+    # The machine alone may take its limit and the overhead allowance: that much is believed.
+    update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=18.0, at="a")
+    assert lane["hostMeasurement"]["hostMemoryDropGb"] == 18.0
+    assert lane["hostMeasurement"]["peakMemoryGb"] == 18.0
+
+
+def test_a_kept_over_limit_reading_drops_out_on_the_next_measurement():
+    # ghostwheel's stored measurement after 4359, from before the window was kept.
+    lane: dict = {
+        "hostMeasurement": {
+            "mode": "machine",
+            "validations": 4,
+            "peakMemoryGb": 18.0,
+            "machineMemoryGb": 16.0,
+            "overheadGb": 2.0,
+            "hostMemoryDropGb": 18.56,
+            "availableMemoryGb": 52.0,
+            "suggestedSlots": 2,
+            "updatedAt": "a",
+        }
+    }
+    suggested = update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.48, at="b")
+    assert lane["hostMeasurement"]["hostMemoryDrops"] == [6.48]
+    assert suggested == 3
+    # A run that overlapped other work (no drop of its own) clears it too, keeping the budget.
+    lane["hostMeasurement"].pop("hostMemoryDrops")
+    lane["hostMeasurement"]["hostMemoryDropGb"] = 18.56
+    update_measurement(lane, **GHOSTWHEEL_NOW, machine_memory_gb=16.0, at="c")
+    assert "hostMemoryDropGb" not in lane["hostMeasurement"]
+    assert lane["hostMeasurement"]["peakMemoryGb"] == 18.0
+
+
+def test_a_kept_single_drop_from_before_the_window_seeds_it():
+    lane: dict = {
+        "hostMeasurement": {
+            "mode": "machine",
+            "machineMemoryGb": 16.0,
+            "hostMemoryDropGb": 11.19,
+            "availableMemoryGb": 52.0,
+        }
+    }
+    update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.48, at="a")
+    assert lane["hostMeasurement"]["hostMemoryDrops"] == [11.19, 6.48]
+    assert lane["hostMeasurement"]["peakMemoryGb"] == 13.99
+
+
+def test_the_highest_drop_decays_back_to_the_solo_drop_after_the_window():
+    lane: dict = {}
+    # A high reading the contention tests did not catch (under the limit plus overhead)...
+    update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=14.4, at="a")
+    assert (lane["hostMeasurement"]["peakMemoryGb"], lane["hostMeasurement"]["suggestedSlots"]) == (
+        18.0,
+        2,
+    )
+    # ...holds while it is among the latest readings, so a real high drop is never undercut...
+    for i in range(MACHINE_DROP_WINDOW - 1):
+        update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.48, at=f"b{i}")
+        assert lane["hostMeasurement"]["hostMemoryDropGb"] == 14.4
+    # ...and runs without a reading of their own do not age it out.
+    update_measurement(lane, **GHOSTWHEEL_NOW, machine_memory_gb=16.0, at="c")
+    assert lane["hostMeasurement"]["hostMemoryDropGb"] == 14.4
+    # The next solo reading pushes it out: the budget is back on the solo drop.
+    suggested = update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.48, at="d")
+    measurement = lane["hostMeasurement"]
+    assert measurement["hostMemoryDrops"] == [6.48] * MACHINE_DROP_WINDOW
+    assert (measurement["hostMemoryDropGb"], measurement["peakMemoryGb"], suggested) == (
+        6.48,
+        8.1,
+        3,
+    )
+
+
+def test_a_genuine_solo_increase_raises_the_budget_at_once():
+    lane: dict = {}
+    for i in range(MACHINE_DROP_WINDOW):
+        update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.48, at=f"a{i}")
+    assert lane["hostMeasurement"]["suggestedSlots"] == 3
+    # A heavier branch takes 11.19 GB alone: the budget rises on that one reading.
+    suggested = update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=11.19, at="b")
+    measurement = lane["hostMeasurement"]
+    assert (measurement["hostMemoryDropGb"], measurement["peakMemoryGb"]) == (11.19, 13.99)
+    assert suggested == 2  # (52 - 12) // 13.99
+    assert len(measurement["hostMemoryDrops"]) == MACHINE_DROP_WINDOW
+
+
+def test_a_lowered_limit_drops_kept_readings_above_its_own_allowance():
+    lane: dict = {}
+    update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=14.0, at="a")
+    update_measurement(lane, **GHOSTWHEEL_NOW, **SOLO, host_drop_gb=6.0, at="b")
+    # An 8 GB machine cannot take 14 GB from the host: only the 6 GB reading carries over.
+    update_measurement(lane, **GHOSTWHEEL_NOW, machine_memory_gb=8.0, at="c")
+    assert lane["hostMeasurement"]["hostMemoryDrops"] == [6.0]

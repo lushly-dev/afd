@@ -991,6 +991,9 @@ class FixtureMachine:
             raise WorldError("The fixture does not say how much memory is free (host.freeMemoryGb)")
         return float(host["freeMemoryGb"])
 
+    def runner_jobs(self) -> int:  # ``host.runnerJobs``, else 0.
+        return int(self.store.data.get("host", {}).get("runnerJobs", 0))
+
     def is_dir(self, path: str) -> bool:
         """True unless ``host.missingDirs`` lists ``path``."""
         return path not in self.store.data.get("host", {}).get("missingDirs", [])
