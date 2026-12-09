@@ -1430,6 +1430,54 @@ def test_the_lane_host_drops_an_inbox_hand_off_of_unaccepted_outside_work(make_r
     assert not run.world_data().get("handoffInbox")
 
 
+def test_the_lane_host_keeps_a_hand_off_while_its_trusted_author_list_cannot_be_read(
+    make_run, tmp_path
+):
+    """#4813: a list that cannot be read refuses every author, the owner's too. Ingest judges
+    nothing with it: the request and the branch's queue ref wait for a later tick."""
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    (target / "trusted-authors.json").write_text("{not json", encoding="utf-8")
+    owner = {**_outside_issue(43, ["status:triage"]), "author": {"login": "example-owner"}}
+    request = {
+        "id": "req-owner",
+        "branch": "feat/owner",
+        "head": "a" * 40,
+        "machine": "laptop",
+        "session": True,
+        "gatewayRoute": "session",
+        "issues": [43],
+        "requestedAt": "2030-01-01T12:00:00Z",
+    }
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[owner],
+        originQueueRefs=[{"branch": "feat/owner", "head": "a" * 40}],
+    )
+    run.change_world(handoffInbox={"req-owner": request})
+    actions: list[str] = []
+    with run.store.update("ingest-unreadable-list") as state:
+        ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions)
+    assert ingested == 0
+    assert any(
+        "held handoff req-owner" in a and "cannot use the trusted-author list" in a for a in actions
+    ), actions
+    assert not any("dropped handoff req-owner" in a for a in actions), actions
+    assert run.world_data()["handoffInbox"] == {"req-owner": request}
+    assert run.world_data()["originQueueRefs"] == [{"branch": "feat/owner", "head": "a" * 40}]
+    assert "req-owner" not in json.dumps(run.state())
+
+    # Mended, the list admits the owner's work on the next tick.
+    listed = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]}
+    (target / "trusted-authors.json").write_text(json.dumps(listed), encoding="utf-8")
+    with run.store.update("ingest-mended-list") as state:
+        ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:03:00Z", [])
+    assert ingested == 1
+    assert [e["branch"] for e in run.state()["queue"]] == ["feat/owner"]
+
+
 def test_the_newest_hand_off_decides_even_when_the_author_rule_refuses_it(make_run, tmp_path):
     """#4343 item 5: the sender pushed the newer head to the branch's queue ref before its
     request, so the older request names a head the sender replaced. A refused newest request

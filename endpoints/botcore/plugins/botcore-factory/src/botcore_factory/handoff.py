@@ -878,9 +878,15 @@ def _admits_its_issues(
 ) -> bool:
     """Judge a request's issues by the author rule again, on the lane host, with its own list:
     the sending machine's check ran on that machine's tree (#4149). A failed read leaves the
-    request for the next tick; outside work the owner has not accepted drops it."""
-    if factory.trust() is None or not issues:
+    request for the next tick; outside work the owner has not accepted drops it. A list that
+    cannot be read trusts no one, so it judges nothing: the request waits, as a failed read's
+    does, rather than lose the owner's own work to a broken file (#4813)."""
+    trust = factory.trust()
+    if trust is None or not issues:
         return True
+    if trust.problem:
+        actions.append(f"held handoff {req_id} for {branch}: {trust.problem}")
+        return False
     try:
         rows = [factory.world.github.get_issue(number) for number in issues]
     except WorldError:
