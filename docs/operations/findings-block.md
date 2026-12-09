@@ -247,9 +247,10 @@ it does not know, so a new version reaches the script, and the collector, before
 uses it. `parts` and `digest` came within version 1 because a block without them reads as
 before, and a reader from before them refuses a header with them as keys it does not know, which
 is the same refusal a new version would get. A declined blocker came within version 1 the same
-way (lushly-dev/afd#4714): a reader from before it refuses the finding. A collector keeps its first
-reading of a pull request, so one recorded as unreadable then stays so after the upgrade
-(lushly-dev/afd#4715).
+way (lushly-dev/afd#4714): a reader from before it refuses the finding. From `REVIEW_RULES = 2` on
+(lushly-dev/afd#4715), an upgraded collector re-reads older `unreadable` lines whose reason a newer
+reader may resolve (`finding`, `header`, `parts-unread`, `parts-failed`), revisiting pull requests
+past the listing window so a resolved read wins in the record.
 
 ## The record behind it
 
