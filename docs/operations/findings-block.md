@@ -100,7 +100,7 @@ They live in `scripts/findings-lists.mjs`, which `findings.mjs` and the pieces a
 | Class | `logic`, `contract`, `parity`, `claim`, `security`, `concurrency`, `interface`, `other` |
 | Request for a test | `missing-test`: a test asked for where behaviour is new. Counted apart, never a defect, and never given a decision |
 | Label | `blocker`, `improvement` |
-| Disposition | `valid`, `overlap` (the other reviewer found it too), `noise`, `declined` (an improvement skipped, with its reason; a blocker cannot be declined) |
+| Disposition | `valid`, `overlap` (the other reviewer found it too), `noise` (the reviewer was wrong: there is no such defect), `declined` (a real finding the session chose not to act on, blocker or improvement, with its reason) |
 | Decision, for a `valid` finding of a defect | `check-added`, `no-check`, `deferred`, `open` |
 | Reason for `no-check` | `covered` (by a named check), `judgment`, `one-off` |
 | Proof result | `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`, `could-not-replay`, `timed-out` |
@@ -154,7 +154,7 @@ The rest depend on the finding's state, and a finding carries those keys and no 
 
 | State | Keys |
 | --- | --- |
-| `declined` | `reason`: why the improvement was skipped |
+| `declined` | `reason`: why the finding was not acted on |
 | `valid`, not `missing-test` | `decision` |
 | `decision: check-added` | `added`: `{"tests": [paths]}` (test files) or `{"command": "<command>"}` (a lint rule or gate that must fail on the reviewed state); `proof` |
 | `decision: no-check` | `reason`: from the reasons for `no-check` |
@@ -246,7 +246,10 @@ Any change to a key, a list or what a value means is a new version. `check-body`
 it does not know, so a new version reaches the script, and the collector, before any pull request
 uses it. `parts` and `digest` came within version 1 because a block without them reads as
 before, and a reader from before them refuses a header with them as keys it does not know, which
-is the same refusal a new version would get.
+is the same refusal a new version would get. A declined blocker came within version 1 the same
+way (lushly-dev/afd#4714): a reader from before it refuses the finding. A collector keeps its first
+reading of a pull request, so one recorded as unreadable then stays so after the upgrade
+(lushly-dev/afd#4715).
 
 ## The record behind it
 

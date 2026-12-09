@@ -181,10 +181,8 @@ def finding_problem(finding: object) -> bool:  # noqa: C901, PLR0911, PLR0912 - 
         return True
     if _lines_problem(finding.get("lines")) or finding.get("disposition") not in DISPOSITIONS:
         return True
-    if finding["disposition"] == "declined" and (
-        finding["label"] == "blocker" or not _text(finding.get("reason"), 300)
-    ):
-        return True
+    if finding["disposition"] == "declined" and not _text(finding.get("reason"), 300):
+        return True  # a declined blocker is allowed, as findings.mjs allows it
     if _decides(finding):
         if finding.get("decision") not in DECISIONS:
             return True

@@ -82,6 +82,7 @@ BODIES = {
         [header([f := one(label="improvement", disposition="declined", reason="later")]), f]
     ),  # fmt: skip
     "declined blocker": fenced([header([f := one(disposition="declined", reason="no")]), f]),
+    "declined, no reason": fenced([header([f := one(disposition="declined")]), f]),
     "version 2": fenced([header([], version=2)]),
     "tildes": fenced([header([])], "~~~afd-findings"),
     "more words": fenced([header([])], "```afd-findings extra"),
@@ -172,8 +173,12 @@ def test_a_body_reads_as_findings_mjs_reads_it() -> None:
 def test_a_block_keeps_no_prose() -> None:
     read = block.read_body(BODIES["declined"])
     assert read.status == "reviewed"
-    assert "reason" not in read.findings[0]  # a declined improvement's reason is a person's text
+    assert "reason" not in read.findings[0]  # a declined finding's reason is a person's text
     assert read.passes == [{"pass": 1, "tree": TREE, "reviewer": "Bench", "effort": "high"}]
+    blocker = block.read_body(BODIES["declined blocker"])  # the session's call, with its reason
+    assert blocker.status == "reviewed"
+    assert blocker.findings[0]["label"] == "blocker"
+    assert "reason" not in blocker.findings[0]
     assert block.read_body(BODIES["version 2"]).why == "version"
     assert block.read_body(BODIES["two blocks"]).why == "several-blocks"
 
@@ -743,6 +748,18 @@ def test_a_standing_decision_settles_its_finding_and_a_replaced_one_does_not() -
     (finding,) = evidence_of(held, found).findings
     assert (finding.cls, finding.bucket, finding.settled_by) == ("parity", "deferred",
                                                                  "second-answer")  # fmt: skip
+
+
+def test_a_standing_decision_may_decline_a_blocker() -> None:
+    sets = {"class": "logic", "disposition": "declined", "reason": "needs a clock that runs back"}
+    declined = decisions.Entry(entry("declined-blocker", sets=sets))
+    held = Record()
+    held.add(review(7, [one()], merged=NOW - timedelta(days=2)), "bench")
+    read = evidence_of(held, decisions.Decisions(entries=[declined]))
+    (finding,) = read.findings
+    assert (finding.label, finding.disposition, finding.settled_by) == (
+        "blocker", "declined", "declined-blocker")  # fmt: skip
+    assert read.warnings == []
 
 
 # ── The verify runs ─────────────────────────────────────────────────────────
