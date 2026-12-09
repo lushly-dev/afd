@@ -543,34 +543,49 @@ def _exited_zero(run: dict[str, Any], label: str | None) -> bool:
     return False
 
 
+#: A passed run's host reading ``[hostMemoryDropGb, availableMemoryGb]``, kept while its log is
+#: held so the reading stays the one taken when the run ended (lushly-dev/afd#4716).
+HOST_SAMPLE = "machineHostSample"
 #: ``machine-get``'s ``machine.usage`` fields the ``validated`` record carries, as they are.
 _USAGE_FIELDS = ("peakMemoryGb", "peakAnonGb", "oomKills")
 
 
-def _machine_memory(host: LoamOsHost, machine_id: str | None) -> dict[str, float | int]:
+def _machine_memory(
+    host: LoamOsHost, machine_id: str | None
+) -> tuple[dict[str, float | int], float | None]:
     """Read ``machine.usage``'s memory from ``machine-get`` (runs.rs omits run.usage):
     ``peakMemoryGb`` (the control group's peak, page cache and all, so a busy machine reads its
     whole limit), ``peakAnonGb`` (the most a measure found it using that the kernel cannot give
     back: a sampled lower bound on its demand) and ``oomKills`` (the kernel's kills at the
-    limit). Only the fields the host gave."""
+    limit). Only the fields the host gave. Second, the machine's memory limit
+    (``limits.memoryGb``), which sizes a lane slot (lushly-dev/afd#4716), or None."""
     if not machine_id:
-        return {}
+        return {}, None
     with contextlib.suppress(WorldError):
         got = host.machine_get(machine_id)
         if not got.success:
-            return {}
+            return {}, None
         mach = got.data.get("machine") if isinstance(got.data.get("machine"), dict) else got.data
         if isinstance(mach, dict):
+            limits = mach.get("limits")
+            raw_limit = limits.get("memoryGb") if isinstance(limits, dict) else None
+            limit = (
+                round(float(raw_limit), 2)
+                if isinstance(raw_limit, (int, float))
+                and not isinstance(raw_limit, bool)
+                and raw_limit > 0
+                else None
+            )
+            memory: dict[str, float | int] = {}
             usage = mach.get("usage")
             if isinstance(usage, dict):
-                memory: dict[str, float | int] = {}
                 for key in _USAGE_FIELDS:
                     value = usage.get(key)
                     if isinstance(value, bool) or not isinstance(value, (int, float)):
                         continue
                     memory[key] = int(value) if key == "oomKills" else round(float(value), 2)
-                return memory
-    return {}
+            return memory, limit
+    return {}, None
 
 
 def _validate_flaky(
@@ -633,14 +648,29 @@ def _record_passed_validation(
     run_id: str,
     log_loc: str,
     memory: dict[str, float | int],
+    limit_gb: float | None = None,
 ) -> None:
     """Record a passed machine run on ``entry`` and release the host validation lock. Suites
     that passed only on their single retry go on the record, wake the foreman and are named on
     the pull request (``entry["flaky"]``), as the slot path does (lushly-dev/afd#2997, #3313);
     while the host cannot give the validate log, the entry holds unrecorded."""
+    # The host's own reading around the run: free memory at its start and, when it ran alone,
+    # how far that fell, which bounds the machine's overhead beyond its limit (#4716). Taken
+    # when the run first reads as ended, so a hold on its log below does not stretch it.
+    held = entry.pop(HOST_SAMPLE, None)
+    host_sample = (
+        (float(held[0]), float(held[1]))
+        if isinstance(held, list) and len(held) == 2
+        else step.finish_memory_tracking(entry)
+    )
+    if host_sample is not None:
+        # Kept until the run is recorded: a held or refused log read returns or raises here.
+        entry[HOST_SAMPLE] = list(host_sample)
     flaky = _validate_flaky(step, entry, host, run_id)
     if flaky is None:
         return
+    for key in (HOST_SAMPLE, "baselineFreeMemoryGb", "minFreeMemoryGb", "validationConcurrent"):
+        entry.pop(key, None)
     step.record(
         "validated",
         branch=entry["branch"],
@@ -655,6 +685,12 @@ def _record_passed_validation(
         machineRun=run_id,
         machineId=entry.get("machineId"),
         **memory,
+        **({"memoryLimitGb": limit_gb} if limit_gb is not None else {}),
+        **(
+            {"hostMemoryDropGb": host_sample[0], "availableMemoryGb": host_sample[1]}
+            if host_sample is not None
+            else {}
+        ),
         **({"flaky": flaky} if flaky else {}),
         **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
     )
@@ -674,6 +710,16 @@ def _record_passed_validation(
     if entry.get("slot"):
         step.release_host_hold(f"slot:{entry['slot']}")
     step.actions.append(f"validated {entry['branch']} in machine ({run_id})")
+    # A run that overlapped another reads no available memory of its own: it only measures when
+    # an earlier solo run gave one, never budgeting from the host's whole RAM.
+    prior = step.lane.get("hostMeasurement")
+    known_available = isinstance(prior, dict) and prior.get("availableMemoryGb") is not None
+    if limit_gb is not None and (host_sample is not None or known_available):
+        step.record_host_measurement(
+            None,
+            host_sample[1] if host_sample is not None else None,
+            machine_memory_gb=limit_gb,
+        )
 
 
 def _count_host_fault(step: Step, entry: dict[str, Any], run_id: str, why: str) -> None:
@@ -789,7 +835,7 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
     if state == "running" or run.get("ended") is False:
         return
 
-    memory = _machine_memory(host, entry.get("machineId"))
+    memory, limit_gb = _machine_memory(host, entry.get("machineId"))
     fault = str(run.get("fault") or ("host" if state == "lost" else "branch"))
     limit = str(run.get("limit") or "")
     reason = str(run.get("reason") or "")
@@ -805,7 +851,7 @@ def poll_validation(step: Step, entry: dict[str, Any]) -> None:
         if run.get("stopUnconfirmed") is True:
             _rerun_unconfirmed_pass(step, entry, host, run_id)
             return
-        _record_passed_validation(step, entry, host, run_id, log_loc, memory)
+        _record_passed_validation(step, entry, host, run_id, log_loc, memory, limit_gb)
         return
 
     output = _run_log_text(host, run_id, run)
@@ -1128,6 +1174,9 @@ def adopt_on_resume(factory: Factory, state: dict[str, Any], actions: list[str])
         if not machine_id or not run_id:
             continue
         entry.pop("lastMachinePollAt", None)  # Poll immediately on the first step after restart.
+        # Nobody watched the host's memory while the lane was stopped: this run's host reading
+        # is incomplete, so it measures nothing of its own (lushly-dev/afd#4716).
+        entry["validationConcurrent"] = True
         with contextlib.suppress(WorldError):
             got = host.machine_get(str(machine_id))
             if got.success:

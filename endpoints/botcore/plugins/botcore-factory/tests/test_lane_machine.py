@@ -71,6 +71,8 @@ class FakeLoamOsHost:
         self.foreign_runs: dict[str, list[str]] = {}
         self.extra_runs_total: dict[str, int] = {}
         self.machine_usage: dict[str, dict[str, float | int | None]] = {}
+        #: ``machine.limits.memoryGb`` machine-get reports; None leaves ``limits`` out.
+        self.machine_memory_limit: float | None = None
         self.log_lines: dict[str, list[str]] = {}
         self.log_outcomes: dict[str, list[HostCallResult | Exception]] = {}
         self._mseq = 0
@@ -151,6 +153,11 @@ class FakeLoamOsHost:
         total = len(runs) + self.extra_runs_total.get(machine_id, 0)
         machine_view = {
             **mach,
+            **(
+                {"limits": {"cpus": 4, "memoryGb": self.machine_memory_limit, "diskGb": 40}}
+                if self.machine_memory_limit is not None
+                else {}
+            ),
             "runs": runs,
             "runsTotal": total,
             "usage": self.machine_usage.get(
@@ -2207,3 +2214,168 @@ def test_a_failed_run_that_never_reached_validate_reads_no_validate_log(make_run
     _step_machine(run, host, advance=15)
     assert ("run-log", {"id": "run-1", "step": "validate", "cursor": None}) not in host.calls
     assert any(e["type"] == "ejected" for e in run.state()["events"])
+
+
+# ---------------------------------------------------------------------------
+# Host measurement in machine mode (lushly-dev/afd#4716)
+# ---------------------------------------------------------------------------
+
+GHOSTWHEEL_UNMEASURED = {
+    "id": "host-ghostwheel",
+    "name": "ghostwheel",
+    "cores": 24,
+    "memoryGb": 60.5,
+    "freeDiskGb": 900.0,
+    "missing": [],
+    "measured": False,
+    "suggestedSlots": 1,
+    "probedAt": "2030-01-01T00:00:00Z",
+}
+
+
+def _ghostwheel_run(make_run, **overrides):
+    run = make_run(
+        "running",
+        thisMachine="host-ghostwheel",
+        laneHost="host-ghostwheel",
+        machines=[GHOSTWHEEL_UNMEASURED],
+        host={"freeMemoryGb": 50.23},
+        **overrides,
+    )
+    _single_branch(run)
+    return run
+
+
+def test_a_solo_machine_pass_budgets_a_slot_from_the_machine_limit_not_a_stale_slot_peak(
+    make_run, tmp_path: Path
+):
+    run = _ghostwheel_run(make_run)
+    # The reading slot mode left on ghostwheel: 19 runs at a 21.79 GB peak gave one slot.
+    with run.store.update("stale slot-mode reading") as state:
+        state["lane"]["hostMeasurement"] = {
+            "validations": 19,
+            "peakMemoryGb": 21.79,
+            "availableMemoryGb": 50.23,
+            "suggestedSlots": 1,
+            "updatedAt": "2030-01-01T00:00:00Z",
+        }
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    _step_machine(run, host)
+    # The host's free memory falls well past the machine's limit while it runs (Lushly's lane,
+    # say): the slot budget must not follow it.
+    run.change_world(host={"freeMemoryGb": 20.0})
+    _step_machine(run, host, advance=5)
+    run.change_world(host={"freeMemoryGb": 48.0})
+    actions = _step_machine(run, host, advance=10)
+
+    assert "measured host capacity: suggestedSlots=2" in actions
+    measurement = run.state()["lane"]["hostMeasurement"]
+    # (min(60.5, 50.23) - 8) // (16 + 2) = 2; the slot-mode peak and count are dropped.
+    assert measurement == {
+        "mode": "machine",
+        "validations": 1,
+        "peakMemoryGb": 18.0,
+        "machineMemoryGb": 16.0,
+        "overheadGb": 2.0,
+        "availableMemoryGb": 50.23,
+        "suggestedSlots": 2,
+        "updatedAt": measurement["updatedAt"],
+    }
+    [record] = [r for r in run.factory().world.git.host_records() if r.id == "host-ghostwheel"]
+    assert (record.measured, record.suggested_slots) == (True, 2)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["memoryLimitGb"] == 16.0
+    assert validated["hostMemoryDropGb"] == 30.23
+    assert validated["availableMemoryGb"] == 50.23
+    entry = run.state()["queue"][0]
+    assert not {"baselineFreeMemoryGb", "minFreeMemoryGb", "validationConcurrent"} & set(entry)
+
+
+def test_an_overlapping_machine_pass_keeps_the_last_solo_available_memory(make_run, tmp_path: Path):
+    run = _ghostwheel_run(make_run)
+    with run.store.update("an earlier solo machine reading") as state:
+        state["lane"]["hostMeasurement"] = {
+            "mode": "machine",
+            "validations": 3,
+            "peakMemoryGb": 18.0,
+            "machineMemoryGb": 16.0,
+            "overheadGb": 2.0,
+            "availableMemoryGb": 50.23,
+            "suggestedSlots": 2,
+            "updatedAt": "2030-01-01T00:00:00Z",
+        }
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 12.0
+    run.change_world(host={"freeMemoryGb": 30.0})
+    _step_machine(run, host)
+    # Another validation or base coverage overlapped it, so its start did not read the host's
+    # memory alone.
+    with run.store.update("overlapped") as state:
+        state["queue"][0]["validationConcurrent"] = True
+    _step_machine(run, host, advance=15)
+
+    measurement = run.state()["lane"]["hostMeasurement"]
+    # The limit is configuration: the new, lower one applies at once.
+    assert (measurement["validations"], measurement["peakMemoryGb"]) == (4, 14.0)
+    assert measurement["availableMemoryGb"] == 50.23
+    assert measurement["suggestedSlots"] == 3
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert "hostMemoryDropGb" not in validated and validated["memoryLimitGb"] == 12.0
+
+
+def test_a_machine_without_a_reported_limit_leaves_the_measurement_alone(make_run, tmp_path: Path):
+    run = _ghostwheel_run(make_run)
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    _step_machine(run, host, advance=15)
+    assert "hostMeasurement" not in run.state()["lane"]
+
+
+def test_an_overlapping_first_machine_pass_does_not_budget_from_the_hosts_whole_ram(
+    make_run, tmp_path: Path
+):
+    run = _ghostwheel_run(make_run)
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    _step_machine(run, host)
+    with run.store.update("overlapped") as state:
+        state["queue"][0]["validationConcurrent"] = True
+    _step_machine(run, host, advance=15)
+    # No solo reading of free memory yet: nothing to budget from but total RAM, so no reading.
+    assert "hostMeasurement" not in run.state()["lane"]
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["memoryLimitGb"] == 16.0 and "hostMemoryDropGb" not in validated
+
+
+def test_a_held_log_keeps_the_host_reading_taken_when_the_run_ended(make_run, tmp_path: Path):
+    run = _ghostwheel_run(make_run)
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    host.log_outcomes["run-1"] = [WorldError("loopback reset")]
+    _step_machine(run, host)
+    run.change_world(host={"freeMemoryGb": 47.0})
+    _step_machine(run, host, advance=15)
+    assert run.state()["queue"][0]["machineHostSample"] == [3.23, 50.23]
+    # While the log is held, the host does something else: the reading is not stretched.
+    run.change_world(host={"freeMemoryGb": 25.0})
+    _step_machine(run, host, advance=15)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert (validated["hostMemoryDropGb"], validated["availableMemoryGb"]) == (3.23, 50.23)
+    entry = run.state()["queue"][0]
+    assert not {"machineHostSample", "minFreeMemoryGb", "baselineFreeMemoryGb"} & set(entry)
+    assert run.state()["lane"]["hostMeasurement"]["suggestedSlots"] == 2
+
+
+def test_a_run_adopted_after_a_restart_takes_no_host_reading(make_run, tmp_path: Path):
+    run = _ghostwheel_run(make_run)
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    _step_machine(run, host)
+    # The lane was stopped meanwhile: the host's low point during the run went unseen.
+    lane_process.resume(_machine_factory(run, host))
+    _step_machine(run, host, advance=15)
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert "hostMemoryDropGb" not in validated and validated["memoryLimitGb"] == 16.0
+    # No solo reading and none before it: nothing is measured.
+    assert "hostMeasurement" not in run.state()["lane"]

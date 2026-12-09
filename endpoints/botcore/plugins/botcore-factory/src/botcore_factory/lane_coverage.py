@@ -179,6 +179,11 @@ class Coverage(StepBase):
             if lane_machine.is_machine_mode(self.config):
                 lane_machine.start_coverage(self)  # type: ignore[arg-type]
                 started = bool(self.lane.get("coverage"))
+                if started:
+                    # A machine validation beside it no longer reads the host alone (#4716).
+                    for item in self.state["queue"]:
+                        if item.get("state") == "validating":
+                            item["validationConcurrent"] = True
                 return
             base = self.base_head(fresh=True)
             path = self.world.git.prepare_slot("coverage", "", base)

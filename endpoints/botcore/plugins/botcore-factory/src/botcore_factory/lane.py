@@ -203,7 +203,7 @@ class Step(Merging, Coverage):
                 item["minFreeMemoryGb"] = free_mem
 
     @staticmethod
-    def _finish_memory_tracking(entry: dict[str, Any]) -> tuple[float, float] | None:
+    def finish_memory_tracking(entry: dict[str, Any]) -> tuple[float, float] | None:
         """Compute solo ``(peakMemoryGb, availableMemoryGb)`` and pop transient tracking keys."""
         concurrent = bool(entry.pop("validationConcurrent", False))
         baseline = entry.pop("baselineFreeMemoryGb", None)
@@ -214,8 +214,15 @@ class Step(Merging, Coverage):
         peak = round(max(0.0, float(baseline) - float(minimum)), 2)
         return peak, available
 
-    def _record_host_measurement(self, peak_memory_gb: float, available_memory_gb: float) -> None:
-        """Update local solo validation measurements and republish ``suggestedSlots`` on change."""
+    def record_host_measurement(
+        self,
+        peak_memory_gb: float | None,
+        available_memory_gb: float | None,
+        *,
+        machine_memory_gb: float | None = None,
+    ) -> None:
+        """Update local validation measurements and republish ``suggestedSlots`` on change: a
+        solo slot process's peak, or a Loam OS machine's memory limit (``machine_memory_gb``)."""
         try:
             cores = self.world.machine.cores()
             memory_gb = round(float(self.world.machine.memory_gb()), 1)
@@ -229,6 +236,7 @@ class Step(Merging, Coverage):
             min_free_gb=float(self.dial("host.minFreeGb")),
             peak_memory_gb=peak_memory_gb,
             available_memory_gb=available_memory_gb,
+            machine_memory_gb=machine_memory_gb,
             at=self.at,
         )
         self._slots_ceiling = None
@@ -253,7 +261,9 @@ class Step(Merging, Coverage):
 
     def poll_validations(self) -> None:
         validating = [e for e in self.state["queue"] if e.get("state") == "validating"]
-        self._sample_validating_memory([e for e in validating if not e.get("machineRun")])
+        # Machine runs are sampled too: their host reading is what a solo run's available
+        # memory and overhead come from (lushly-dev/afd#4716).
+        self._sample_validating_memory(validating)
         # In reverse, so entries a restart sends to the front keep their order there.
         for entry in reversed(validating):
             if entry.get("machineRun"):
@@ -295,7 +305,7 @@ class Step(Merging, Coverage):
                 self.eject(entry, "entry-invalid", output, entry.get("logPath"))
                 continue
             passed = done.returncode == 0
-            memory_sample = self._finish_memory_tracking(entry)
+            memory_sample = self.finish_memory_tracking(entry)
             peak_memory_gb = memory_sample[0] if memory_sample is not None else None
             available_memory_gb = memory_sample[1] if memory_sample is not None else None
             # Suites that passed only on their single retry: recorded, never a silent pass (#2997).
@@ -337,7 +347,7 @@ class Step(Merging, Coverage):
                     self.release_host_hold(f"slot:{entry['slot']}")
                 self.actions.append(f"validated {entry['branch']}")
                 if peak_memory_gb is not None and available_memory_gb is not None:
-                    self._record_host_measurement(peak_memory_gb, available_memory_gb)
+                    self.record_host_measurement(peak_memory_gb, available_memory_gb)
             else:
                 verify_run_id = entry.get("verifyRunId")
                 tests = list(done.failures) if done.failures is not None else failing_tests(output)
@@ -739,6 +749,7 @@ class Step(Merging, Coverage):
         )
         if run_id is None:
             return False
+        tracking = self._begin_memory_tracking(entry)
         entry.update(
             state="validating",
             slot=slot,
@@ -752,6 +763,7 @@ class Step(Merging, Coverage):
             machineId=machine_id,
             machineRun=run_id,
             logPath=log,
+            **tracking,
             **({"testChanges": report} if report is not None else {}),
         )
         self.record(

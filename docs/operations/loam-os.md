@@ -55,6 +55,15 @@ disk_gb = 30
   (or the sum of `lane.slots` across every lane sharing the host, plus one seat for a cell).
   `lane-start` refuses with `HOST_CAPACITY_TOO_LOW` if `capacity.machines.max < lane.slots + 1`
   (or if `runtime.reachable` is `false`).
+- **Measured slots:** in machine mode the lane sizes `suggestedSlots` from the lane size's
+  `memory_gb` plus a 2 GB per-machine overhead allowance, not from how far the host's free memory
+  falls (lushly-dev/afd#4716): `(min(host RAM, free memory at the last solo start) −
+  host.minFreeGb) // max(12, memory_gb + 2)`, capped at one slot per 4 cores. The first machine
+  run that passes replaces a reading slot mode left (`hostMeasurement.mode`). Each passed machine
+  run's `validated` record carries `memoryLimitGb` and, when it ran alone, `hostMemoryDropGb`, the
+  host's own reading to check the allowance against. The formula budgets only the lane's slots:
+  raise `host.minFreeGb` to cover the cell seat (`sizes.cell` memory) and anything else the host
+  runs, such as another repository's lane.
 - **Step timeout (`[plugins.loamos.config.steps]`):** keep `max_timeout_seconds = 21600` (6 hours)
   so cold `pnpm verify --all` runs on the lane host fit within the ceiling.
 - **Policies (`[plugins.loamos.config.policies.*]`):** keep `none` (`hosts = []`) and `registries`

@@ -518,7 +518,8 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   gateway's `ref-publish` (GATEWAY_UNAVAILABLE without one; no `git push`); `id` is the
   machine's alias (FACTORY_MACHINE_ALIAS, else ~/.config/factory/machine-alias), never its host
   name. `measured` and `suggestedSlots` are computed from local solo validation memory
-  measurements (`hostMeasurement`, with a 4-cores-per-slot floor) when present, falling back to
+  measurements (`hostMeasurement`, with a 4-cores-per-slot floor; in machine mode a slot is the
+  machine's memory limit plus a 2 GB overhead allowance) when present, falling back to
   the previous published record otherwise. `moved {records[], laneHost {from, to}}` when the
   probe moved a record or FACTORY_LANE_HOST off this machine's host name.
 - `lane_host_list()` -> `machines[]` (the records, with `reachable`: probed in the last 24
