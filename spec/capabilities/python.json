@@ -878,9 +878,10 @@
 		},
 		"tooling.cli-agent-contract": {
 			"status": "yes",
-			"note": "opt-in through `AFD_FORMAT` ([#4198](https://github.com/lushly-dev/afd/issues/4198)); `McpClientConfig.refresh_tools_on_connect`. A lost `afd call` result is always `OUTCOME_UNKNOWN`: the CLI does not list tools to tell a read-only one ([#4561](https://github.com/lushly-dev/afd/issues/4561))",
+			"note": "opt-in through `AFD_FORMAT` ([#4198](https://github.com/lushly-dev/afd/issues/4198)); `McpClientConfig.refresh_tools_on_connect`",
 			"evidence": [
 				"python/src/afd/cli/agent_contract.py",
+				"python/src/afd/cli/failures.py",
 				"python/src/afd/cli/main.py",
 				"python/src/afd/client.py",
 				"python/tests/test_cli_agent_contract.py",

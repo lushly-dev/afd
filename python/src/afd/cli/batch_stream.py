@@ -344,6 +344,10 @@ def failure_cause(exc: Exception) -> dict[str, Any]:
     cause = getattr(exc, "cause", None)
     cause_code = getattr(cause, "code", None)
     if type(cause).__name__ == "MCPError" and isinstance(cause_code, int):
+        if cause_code == 408:
+            return {"cause": "TIMEOUT"}
+        if cause_code == -32000:
+            return {"cause": "CONNECTION_ERROR"}
         mapping = JSON_RPC_ERRORS.get(cause_code, {})
         return {"cause": mapping.get("code", "JSON_RPC_ERROR"), "jsonRpcCode": cause_code}
     status = exc.status if isinstance(exc, HttpStatusError) else _http_status(cause)

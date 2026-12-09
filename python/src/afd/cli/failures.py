@@ -8,6 +8,7 @@ before the contract.
 """
 
 import sys
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import NoReturn
 
 import click
@@ -18,6 +19,7 @@ from afd.cli.credentials import redact_url
 from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.terminal import terminal_text
 from afd.cli.token_store import TokenStoreError
+from afd.transports.base import ToolInfo
 
 
 def _fail(message: str) -> None:
@@ -96,6 +98,66 @@ def _call_failure(exc: Exception, tool: str, url: str | None) -> CliFailure:
         "Check whether the call took effect before repeating it, or repeat it with the same "
         "--idempotency-key",
         details=failure_cause(exc),
+    )
+
+
+def is_read_only_listed_tool(tools: Sequence[ToolInfo], name: str) -> bool:
+    """Whether ``tools`` marks ``name`` read-only, with no contradicting marker.
+
+    Mirrors ``isReadOnlyListedTool`` in ``packages/cli/src/connection.ts``.
+    """
+    tool = next((item for item in tools if item.name == name), None)
+    if tool is None:
+        return False
+    meta = tool.meta if isinstance(tool.meta, Mapping) else None
+    annotations = tool.annotations if isinstance(tool.annotations, Mapping) else None
+    if (meta is not None and (meta.get("mutation") is True or meta.get("destructive") is True)) or (
+        annotations is not None
+        and (annotations.get("destructiveHint") is True or annotations.get("readOnlyHint") is False)
+    ):
+        return False
+    return (annotations is not None and annotations.get("readOnlyHint") is True) or (
+        meta is not None and meta.get("mutation") is False
+    )
+
+
+async def retryable_if_read_only(
+    list_tools: Callable[[], Awaitable[Sequence[ToolInfo]]],
+    tool: str,
+    failure: CliFailure,
+) -> CliFailure:
+    """List the tools after a lost ``afd call`` result and, for a read-only tool, report
+    the transport's error as retryable (exit 1) instead of ``OUTCOME_UNKNOWN`` (exit 4).
+
+    Mirrors ``retryableIfReadOnly`` in ``packages/cli/src/commands/call.ts``. If the tools
+    cannot be listed, ``failure`` stays ``OUTCOME_UNKNOWN``.
+    """
+    if failure.error.get("code") != "OUTCOME_UNKNOWN":
+        return failure
+    details = failure.error.get("details")
+    cause = details.get("cause") if isinstance(details, Mapping) else None
+    if isinstance(cause, str) and cause:
+        code: str | None = cause
+    elif isinstance(cause, Mapping) and isinstance(cause.get("code"), str) and cause["code"]:
+        code = cause["code"]
+    else:
+        code = None
+    if code is None:
+        return failure
+    try:
+        tools = await list_tools()
+    except Exception:
+        return failure
+    if not is_read_only_listed_tool(tools, tool):
+        return failure
+    message = str(failure.error.get("message", "")).removesuffix(" The server may have run it.")
+    return CliFailure(
+        "failure",
+        code,
+        message,
+        f"{tool} is read-only, so repeating the call is safe",
+        retryable=True,
+        details=details if isinstance(details, Mapping) else None,
     )
 
 

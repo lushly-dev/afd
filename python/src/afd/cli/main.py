@@ -58,6 +58,7 @@ from afd.cli.failures import (
     _exit_usage,
     _fail,
     _fail_with_hint,
+    retryable_if_read_only,
 )
 from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.output import (
@@ -770,7 +771,16 @@ def call(
             except Exception as exc:
                 if not opted_in():
                     raise
-                raise _call_failure(exc, tool, conn.url or target_url) from exc
+                failure = _call_failure(exc, tool, conn.url or target_url)
+
+                async def _list_tools() -> Any:
+                    nonlocal conn
+                    listed, conn = await run_with_oauth_retry(
+                        conn, lambda t: t.list_tools(), factory
+                    )
+                    return listed
+
+                raise await retryable_if_read_only(_list_tools, tool, failure) from exc
             if opted_in() and not is_afd_result(result):
                 # A tool's other content, as McpClient.call and TypeScript's client wrap it.
                 result = {"success": True, "data": result}
