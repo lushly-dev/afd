@@ -69,7 +69,7 @@ export const QUEUE_WORKFLOW = 'queue.yml';
 
 /**
  * The workflows that read the event to know which commits to check: the verdict, and the author
- * gate, which an organization ruleset is to require from main's copy (#4230). Each runs every
+ * gate, which an organization ruleset requires from main's copy (#4230). Each runs every
  * step for a pull request and for its merge group.
  */
 const EVENT_READERS = new Set(['ci-ok.yml', 'author-gate.yml']);

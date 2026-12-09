@@ -10,7 +10,7 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 | --- | --- |
 | Asked for | 2026-12-04, by the owner, before AFD is publicised |
 | Trusted authors | `scripts/policy/trusted-authors.json`: `issues` names `Falkicon` (user), `lushly-factory-gateway` and `github-actions` (Apps) for intake; `pullRequests` names who may open a pull request that merges, for `ci-ok` |
-| Last verified | 2026-12-07 |
+| Last verified | 2026-12-09 |
 
 ## Done
 
@@ -53,6 +53,13 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 - **Pull requests** ([#4150](https://github.com/lushly-dev/afd/issues/4150), #4236): `ci-ok`
   fails a pull request from a fork or from an author off the `pullRequests` list, and one that
   changes the list without the owner's approval comment at its head.
+- **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)):
+  `author-gate.yml` runs `ci-ok`'s author step, from the base commit, on every pull request and
+  merge group, and the organization ruleset "author gate" requires it on `main` from `main`'s
+  copy, active since 2026-12-09, with no bypass. Before that, in Evaluate mode, the ruleset passed
+  #4629's merge, and #4625, which removed the step from `ci-ok.yml` and edited the list without
+  approval, failed the repository's own `Author gate` run. No pull request has yet met the
+  ruleset's run since it became active.
 - **Comments** ([#4151](https://github.com/lushly-dev/afd/issues/4151), #4232): only the owner's
   comment answers, objects or plans, in triage, the cell brief and session intake.
 - **Fork workflow runs** ([#4152](https://github.com/lushly-dev/afd/issues/4152)): set to
@@ -73,10 +80,6 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 - **The rest of [#4343](https://github.com/lushly-dev/afd/issues/4343)**: lane-host recovery that
   does not recheck acceptance; ingest that supersedes an older hand-off before the newer one's
   check; and the dated read's 100-event timeline depth.
-- **The author check from a workflow the change cannot edit** ([#4230](https://github.com/lushly-dev/afd/issues/4230)):
-  `author-gate.yml` runs `ci-ok`'s author step, from the base commit, on every pull request and
-  merge group. It holds once the owner's organization ruleset requires it on `main` from `main`'s
-  copy, then a pull request that deletes the step from `ci-ok.yml` is checked to fail it.
 - **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
 
 ## Before #4343's claim check holds in production
