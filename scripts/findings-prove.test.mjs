@@ -1084,6 +1084,64 @@ describe("telling a finding's failures apart", () => {
 		);
 	});
 
+	// #4575: a passing check may quote ERR_MODULE_NOT_FOUND; it shows nothing missing.
+	it('reads a passing line quoting a missing module as no evidence of one', () => {
+		const none = { reasons: [], tests: [] };
+		for (const [at, pass] of [
+			'ok - integration absent: @lushly-dev/violet-afd is ERR_MODULE_NOT_FOUND, core ./commands is ERR_PACKAGE_PATH_NOT_EXPORTED',
+			'ok 3 - reports ERR_MODULE_NOT_FOUND for the absent package',
+			' ✓ src/absent.test.ts > rejects with ERR_MODULE_NOT_FOUND 2ms',
+			'packages/x test:  ✓ throws Cannot find module for the integration',
+			'# Subtest: reports ERR_MODULE_NOT_FOUND\nok 1 - reports ERR_MODULE_NOT_FOUND',
+			'✔ rejects with ERR_MODULE_NOT_FOUND (1.2ms)',
+			'  √ rejects with ENOENT',
+			'\x1b[32m✓\x1b[39m src/absent.test.ts > rejects with ERR_MODULE_NOT_FOUND',
+		].entries()) {
+			const log = `$ node tests/consumers/violet/verify-artifacts.mjs\n${pass}\nconsumer.ts(11,1): error TS2578: Unused '@ts-expect-error' directive.\n`;
+			assert.equal(
+				commandResult({ code: 1 }, none, log).result,
+				'failed-as-expected',
+				`line ${at}`
+			);
+		}
+	});
+
+	it('reads a passing line quoting a missing module beside a named failing case as a catch', () => {
+		const named = { reasons: [], tests: ['src/a.test.ts > x'] };
+		for (const [at, log] of [
+			'ok - absent: x is ERR_MODULE_NOT_FOUND\nnot ok 1 - x\n',
+			' ✓ src/b.test.ts > rejects ERR_MODULE_NOT_FOUND\n × src/a.test.ts > x\n',
+			' \x1b[32m✓\x1b[39m src/b.test.ts > rejects ERR_MODULE_NOT_FOUND\n × src/a.test.ts > x\n',
+		].entries())
+			assert.equal(
+				commandResult({ code: 1 }, named, `$ vitest\n${log}`).result,
+				'failed-as-expected',
+				`log ${at}`
+			);
+	});
+
+	it('reads a real missing module as failed-otherwise beside a passing line', () => {
+		const log = [
+			'$ node tests/consumers/violet/verify-artifacts.mjs',
+			'ok - core exports resolve',
+			"Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@lushly-dev/violet-afd' imported from /r/consumer.mjs",
+			'not ok - integration import',
+		].join('\n');
+		assert.match(
+			commandResult({ code: 1 }, { reasons: [], tests: [] }, `${log}\n`).why ?? '',
+			/want of a module or file/
+		);
+		// The command's own first line is output, not a second `$ <label>` header.
+		assert.match(
+			commandResult(
+				{ code: 1 },
+				{ reasons: [], tests: [] },
+				'$ node t.mjs\n$ sh: Cannot find module x\n'
+			).why ?? '',
+			/want of a module or file/
+		);
+	});
+
 	it('reads a missing module or file outside a quotation as failed-otherwise beside a named case', () => {
 		for (const [at, [name, log]] of [
 			// node:test's spec reporter names a file that did not load as itself; TAP, bare
