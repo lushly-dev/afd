@@ -529,8 +529,10 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   machine's alias (FACTORY_MACHINE_ALIAS, else ~/.config/factory/machine-alias), never its host
   name. `measured` and `suggestedSlots` are computed from local solo validation memory
   measurements (`hostMeasurement`, with a 4-cores-per-slot floor; in machine mode a slot is the
-  machine's memory limit plus a 2 GB overhead allowance, or 1.25 times the highest host
-  free-memory drop a solo machine run has shown if that is lower) when present, falling back to
+  machine's memory limit plus a 2 GB overhead allowance, or 1.25 times the highest of the last
+  10 usable host free-memory drops solo machine runs have shown if that is lower; a run beside a
+  GitHub Actions runner job, or a drop above the limit plus 2 GB, gives none) when present,
+  falling back to
   the previous published record otherwise. `moved {records[], laneHost {from, to}}` when the
   probe moved a record or FACTORY_LANE_HOST off this machine's host name.
 - `lane_host_list()` -> `machines[]` (the records, with `reachable`: probed in the last 24

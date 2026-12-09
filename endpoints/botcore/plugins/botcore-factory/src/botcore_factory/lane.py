@@ -170,15 +170,25 @@ class Step(Merging, Coverage):
         except (WorldError, OSError, ValueError, KeyError, IndexError):
             return None
 
+    def _host_busy(self) -> bool:
+        """Whether work outside the lane runs on the host now (a GitHub Actions runner job), so a
+        memory reading taken beside it would count that work too (lushly-dev/afd#4804). A failed
+        read says no: the over-limit test in ``capacity`` still applies."""
+        try:
+            return self.world.machine.runner_jobs() > 0
+        except (WorldError, OSError, ValueError, KeyError, IndexError):
+            return False
+
     def _begin_memory_tracking(self, entry: dict[str, Any]) -> dict[str, Any]:
-        """Record baseline host memory and flag any overlapping validations or coverage."""
+        """Record baseline host memory and flag any overlapping validations, coverage or runner
+        jobs."""
         baseline_free = self._sample_free_memory()
         other_validating = [
             e for e in self.state["queue"] if e is not entry and e.get("state") == "validating"
         ]
         for other in other_validating:
             other["validationConcurrent"] = True
-        concurrent = bool(other_validating) or bool(self.lane.get("coverage"))
+        concurrent = bool(other_validating) or bool(self.lane.get("coverage")) or self._host_busy()
         tracking: dict[str, Any] = {"validationConcurrent": concurrent}
         if baseline_free is not None:
             tracking["baselineFreeMemoryGb"] = baseline_free
@@ -189,10 +199,19 @@ class Step(Merging, Coverage):
         return tracking
 
     def _sample_validating_memory(self, validating: list[dict[str, Any]]) -> None:
-        """Sample free host memory and flag overlapping validations or active base coverage."""
+        """Sample free host memory and flag overlapping validations, active base coverage or a
+        runner job on the host."""
         if not validating:
             return
-        if len(validating) > 1 or bool(self.lane.get("coverage")):
+        # The /proc scan runs only while some run could still read the host alone.
+        if (
+            len(validating) > 1
+            or bool(self.lane.get("coverage"))
+            or (
+                not all(item.get("validationConcurrent") for item in validating)
+                and self._host_busy()
+            )
+        ):
             for item in validating:
                 item["validationConcurrent"] = True
         free_mem = self._sample_free_memory()

@@ -827,6 +827,12 @@ class Machine(Protocol):
 
     def free_memory_gb(self) -> float: ...
 
+    def runner_jobs(self) -> int:
+        """How many GitHub Actions runner jobs run on this machine now (``Runner.Worker``
+        processes), such as another repository's merge-queue finals: work outside the lane that a
+        host memory reading would count (lushly-dev/afd#4804). 0 where it cannot tell."""
+        ...
+
     def free_disk_gb(self, path: str) -> float: ...
 
     def is_dir(self, path: str) -> bool:

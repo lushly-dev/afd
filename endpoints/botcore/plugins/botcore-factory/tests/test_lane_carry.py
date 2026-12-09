@@ -271,3 +271,22 @@ def test_a_move_after_the_push_carries_from_the_pass_that_was_pushed(make_run, t
     entry = _entry(run)
     assert entry["anchor"]["run"] == "run-1" and entry["carryFrom"] == FIRST
     assert _validate_args(host)[-1][-4:] == ["--carry-from", FIRST, "--moved", "a.ts"]
+
+
+def test_a_carried_rerun_adds_no_drop_to_the_slot_budget(make_run, tmp_path: Path):
+    run = make_run("running", host={"freeMemoryGb": 50.0})
+    host = FakeLoamOsHost(tmp_path)
+    host.machine_memory_limit = 16.0
+    checks: list[list[str]] = []
+    _step(run, host, checks)
+    # The full run takes 10 GB from the host.
+    run.change_world(host={"freeMemoryGb": 40.0})
+    _moved_twice(run, host, checks, moved=["a.ts"])
+    assert _entry(run)["carryFrom"] == FIRST
+    # The rerun runs only what main's changes reach and takes 4 GB: it must not age the full
+    # run's drop out of the window (lushly-dev/afd#4804).
+    run.change_world(host={"freeMemoryGb": 36.0})
+    _step(run, host, checks, advance=15)
+    validated = [r for r in run.store.read_records() if r["kind"] == "validated"]
+    assert [v.get("hostMemoryDropGb") for v in validated] == [10.0, 4.0]
+    assert run.state()["lane"]["hostMeasurement"]["hostMemoryDrops"] == [10.0]

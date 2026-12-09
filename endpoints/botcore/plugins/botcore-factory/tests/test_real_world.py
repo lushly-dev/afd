@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from botcore_factory.real_system import find_node_bin, node_roots
+from botcore_factory.real_system import count_runner_jobs, find_node_bin, node_roots
 from botcore_factory.real_world import (
     _PLAIN_DIFF,
     CliGit,
@@ -298,6 +298,24 @@ def test_this_machine_reports_itself():
     assert machine.cores() >= 1
     assert machine.memory_gb() > 0 and 0 < machine.free_memory_gb() <= machine.memory_gb()
     assert machine.free_disk_gb(".") > 0
+
+
+def test_runner_jobs_count_runner_worker_processes(tmp_path: Path):
+    # A /proc with two runner jobs, the runner's listener, a shell and a non-process entry.
+    for pid, comm in (("101", "Runner.Worker"), ("102", "Runner.Listener"), ("103", "bash")):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "comm").write_text(f"{comm}\n")
+    (tmp_path / "104").mkdir()  # Exited while it was read: no comm.
+    (tmp_path / "105").mkdir()
+    (tmp_path / "105" / "comm").write_text("Runner.Worker\n")
+    (tmp_path / "106").mkdir()  # A name that is not UTF-8 does not stop the count.
+    (tmp_path / "106" / "comm").write_bytes(b"\xff\xfeodd\n")
+    (tmp_path / "107").mkdir()
+    (tmp_path / "107" / "comm").write_text("Runner.Worker\n")
+    (tmp_path / "meminfo").write_text("MemTotal: 1 kB\n")
+    assert count_runner_jobs(tmp_path) == 3
+    assert count_runner_jobs(tmp_path / "missing") == 0
+    assert LocalMachine().runner_jobs() >= 0
 
 
 def test_processes_are_alive_until_they_exit():
