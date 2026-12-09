@@ -4,9 +4,11 @@
  * key, surface page failures and navigations cleanly, bound stalled start/poll WebDriver requests,
  * and keep `__loamJobs` clean even when a job completes after timeout or abort (#2656, #2811).
  */
+import { spawn } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	type LeftExecutor,
+	mainWait,
 	type PageJobState,
 	pollPageJob,
 	processNote,
@@ -248,6 +250,39 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 		);
 	});
 
+	it('raises a poll unanswered for answerMs as a stall at once, not at the end of the budget (#4432)', async () => {
+		const { fakeWindow, browser } = createFakeBrowser();
+		let polls = 0;
+		// The start is not sent through `losing`; three polls answer and the fourth is lost, as WebKitWebDriver's are.
+		const losing: ScriptExecutor = {
+			execute: (script, jobId) =>
+				++polls >= 4 ? new Promise(() => {}) : browser.execute(script, jobId),
+		};
+		const began = performance.now();
+		const failure = await pollPageJob(
+			losing,
+			async () => {
+				const id = ++fakeWindow.__loamJobSeq;
+				fakeWindow.__loamJobs.set(id, { status: 'pending' });
+				return id;
+			},
+			{
+				label: 'copilot-message-send',
+				timeoutMs: 10_000,
+				answerMs: 60,
+				pollMs: 5,
+				onStall: async () => '',
+			}
+		).catch((cause: unknown) => cause);
+		expect(failure).toBeInstanceOf(WebDriverStallError);
+		expect(failure).toMatchObject({ stage: 'poll', timeoutMs: 10_000, boundMs: 60 });
+		expect((failure as WebDriverStallError).outstandingMs).toBeGreaterThanOrEqual(59);
+		expect(String((failure as Error).message)).toMatch(
+			/^copilot-message-send timed out waiting on WebDriver poll after 60 ms: the poll had no answer for \d+ ms$/
+		);
+		expect(performance.now() - began).toBeLessThan(5_000);
+	});
+
 	it('raises a poll sent late in the budget that never answers as a stall, not a pending job', async () => {
 		const { fakeWindow, browser } = createFakeBrowser();
 		const began = performance.now();
@@ -307,6 +342,49 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 		const note = await processNote(10);
 		expect(typeof note).toBe('string');
 		if (note) expect(note).toMatch(/^processes: /);
+	});
+
+	it("reads where a sleeping process's main thread waits on Linux, and nothing elsewhere or for one gone (#4432)", async () => {
+		// A Node child that only sleeps, so the test needs no `sleep` program on any runner.
+		const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], {
+			stdio: 'ignore',
+		});
+		try {
+			// Until the child has reached its sleep: before that it reads as running, with no wait channel.
+			let wait: string | undefined;
+			for (let tries = 0; tries < 300 && wait === undefined; tries += 1) {
+				wait = mainWait(String(child.pid));
+				if (wait === undefined) await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			if (process.platform === 'linux') {
+				// A kernel symbol, perhaps with a compiler's suffix (`poll_schedule_timeout.constprop.0`).
+				expect(wait).toMatch(/^[\w.]+$/);
+				expect(wait).not.toBe('0');
+			} else {
+				// No `/proc`, so no wait channel: the stall note is what it was before.
+				expect(wait).toBeUndefined();
+			}
+		} finally {
+			child.kill('SIGKILL');
+		}
+		expect(mainWait('0')).toBeUndefined();
+	});
+
+	it('bounds a start that is never answered by answerMs too, and refuses an answerMs that is not positive (#4432)', async () => {
+		const { browser } = createFakeBrowser();
+		const failure = await pollPageJob(browser, () => new Promise<number>(() => {}), {
+			label: 'person:project-create',
+			timeoutMs: 10_000,
+			answerMs: 50,
+			onStall: async () => '',
+		}).catch((cause: unknown) => cause);
+		expect(failure).toBeInstanceOf(WebDriverStallError);
+		expect(failure).toMatchObject({ stage: 'start', timeoutMs: 10_000, boundMs: 50 });
+		for (const answerMs of [0, -1, Number.NaN]) {
+			await expect(
+				pollPageJob(browser, async () => 1, { label: 'x', answerMs, onStall: async () => '' })
+			).rejects.toThrow(/answerMs must be a positive number/);
+		}
 	});
 
 	it('bounds a stalled poll execute request within timeoutMs', async () => {
