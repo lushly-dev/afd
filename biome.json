@@ -17,6 +17,7 @@
 			"!**/.clang-format",
 			"!**/_generated",
 			"!**/alfred",
+			"!.claude/workflows",
 			"!**/site",
 			"!!foundations/fast-af",
 			"!!foundations/violet",
