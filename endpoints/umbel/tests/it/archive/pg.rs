@@ -285,6 +285,41 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert_eq!(bind_json["data"]["memoryKeys"], json!("rewrapped"));
             assert!(bind_json["data"].get("unreadableMemory").is_none());
             assert!(bind_json["data"].get("keysBound").is_none());
+            // Row 26: a keyed restore into PostgreSQL reseals the embedded AD v1 records at AD v2 in
+            // both `memory_records` and `memory_versions`, as a move from embedded does (D252).
+            {
+                let schema = space_schema_name(&keyring, "main");
+                let rec_aad = content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        &format!(
+                            "SELECT DISTINCT aad_version FROM \"{}\".memory_records;",
+                            schema.as_str()
+                        ),
+                    )
+                    .expect("query restored memory_records aad_version");
+                assert_eq!(
+                    rec_aad.trim(),
+                    "2",
+                    "a keyed restore must reseal memory_records at AD v2 (D252), got: {rec_aad}"
+                );
+                let ver_aad = content
+                    .run_sql_socket(
+                        content.superuser(),
+                        content.database(),
+                        &format!(
+                            "SELECT DISTINCT aad_version FROM \"{}\".memory_versions;",
+                            schema.as_str()
+                        ),
+                    )
+                    .expect("query restored memory_versions aad_version");
+                assert_eq!(
+                    ver_aad.trim(),
+                    "2",
+                    "a keyed restore must reseal memory_versions at AD v2 (D252), got: {ver_aad}"
+                );
+            }
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
                 verify_seeded_reads(&host, "main", &id1, &id2, &id3).await;
@@ -791,6 +826,38 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             let pg_archive = ws_pg_cli.path().join("backups/from-pg");
             validate_archive_schemas(&pg_archive);
             assert_dir_contains_no_secrets(&pg_archive, &all_secret_owned);
+
+            // Row 26 (D252): the records restored from embedded in step 3 were resealed with
+            // associated data version 2, as a move from embedded reseals them, so every live
+            // memory record PostgreSQL holds is at version 2.
+            let live_aad: Vec<(String, u32)> =
+                std::fs::read_to_string(pg_archive.join("memory.jsonl"))
+                    .unwrap()
+                    .lines()
+                    .filter_map(|line| {
+                        match serde_json::from_str::<umbel_store::archive::ArchiveItem>(line)
+                            .unwrap()
+                        {
+                            umbel_store::archive::ArchiveItem::Memory {
+                                id,
+                                state: umbel_store::archive::MemoryArchiveState::Live,
+                                aad,
+                                ..
+                            } => Some((id, aad)),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+            for restored in [&id1, &id2] {
+                assert!(
+                    live_aad.iter().any(|(id, _)| id == restored),
+                    "restored record {restored} missing from {live_aad:?}"
+                );
+            }
+            assert!(
+                live_aad.iter().all(|(_, aad)| *aad == 2),
+                "live memory not resealed at version 2: {live_aad:?}"
+            );
 
             let pg_manifest: Value = serde_json::from_str(
                 &std::fs::read_to_string(pg_archive.join("manifest.json")).unwrap(),

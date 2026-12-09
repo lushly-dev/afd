@@ -15,6 +15,8 @@
 
 pub(crate) mod backup;
 pub(crate) mod keys;
+#[cfg(feature = "store-postgres")]
+mod reseal_pg;
 pub(crate) mod restore;
 pub(crate) mod stream;
 

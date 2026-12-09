@@ -867,7 +867,9 @@ source = "compiled:sp"
 ///    `graph.applied() > 0` preserved across `embedded -> pg1 -> embedded`.
 /// 2. Long-running `Host` kept open across an out-of-process `embedded -> pg1 -> embedded` round
 ///    trip automatically detecting the new `store_id` and serving fresh reads & writes cleanly.
-/// 3. PG->PG move resealing a live AD v1 memory record (restored from embedded archive) to AD v2.
+/// 3. An embedded archive restored into PostgreSQL arrives at AD v2 (D252) and a PG->PG move keeps
+///    it there. The name still says `ad_v1`: no supported path leaves AD v1 memory in PostgreSQL
+///    now, so the move's own AD v1 reseal has no source this test can build.
 #[test]
 fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
     let pg1 = PgCluster::start().expect("start pg1");
@@ -1128,10 +1130,12 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
         );
     });
 
-    // 2. Test PG->PG re-sealing of a restored AD v1 live memory record to AD v2!
+    // 2. A restored embedded archive moved between PostgreSQL spaces stays at AD v2.
     //    Back up embedded space (emitting AD v1 live memory), restore it into `pg3` with
-    //    `store-restore` + `keys=<memory.keys>` (preserving AD v1 on `pg3`), then move `pg3 -> pg4`
-    //    and assert `pg4` has `aad_version = 2`!
+    //    `keys=<memory.keys>`, which reseals it at AD v2 as a move from embedded does (D252), then
+    //    move `pg3 -> pg4` and assert `pg4` holds AD v2.
+    //    No supported path leaves AD v1 memory in PostgreSQL any more, so the move's own AD v1
+    //    reseal has no source to build here.
     write_toml(ws.path(), &render_move_toml(&opts_cli("embedded")));
     let (bk_out, bk_json) = run_umbel_json_at(
         ws.path(),
@@ -1197,8 +1201,10 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
         Some(T0 + 6_000),
     );
     assert!(
-        imp_out.status.success() && imp_json["success"] == json!(true),
-        "store-restore AD v1 into pg1 failed: {imp_json}"
+        imp_out.status.success()
+            && imp_json["success"] == json!(true)
+            && imp_json["data"].get("unreadableMemory").is_none(),
+        "store-restore of the embedded archive into pg1 failed: {imp_json}"
     );
     let kr_v1 = std::sync::Arc::new(Keyring::new(std::sync::Arc::new(
         FilesKeyring::open(ws_v1.path().join("state/keys/keyring")).expect("open v1 keyring"),
@@ -1216,11 +1222,11 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
         .expect("query source aad_version");
     assert_eq!(
         src_aad.trim(),
-        "1",
-        "restored embedded archive on PG source should hold AD v1 before PG->PG move, got: {src_aad}"
+        "2",
+        "a restore into PostgreSQL reseals embedded AD v1 memory at AD v2 (D252), got: {src_aad}"
     );
 
-    // Move `pg1 -> pg2` (`pg3 -> pg4`) and assert target re-sealed AD v1 -> AD v2!
+    // Move `pg1 -> pg2` (`pg3 -> pg4`) and assert the target holds AD v2.
     let (mv_pg_out, mv_pg_json) = run_umbel_json_at(
         ws_v1.path(),
         &["store", "move", "main", "--to", "pg2"],
@@ -1243,7 +1249,7 @@ fn parity_pg_to_pg_ad_v1_lagging_index_empty_graph_and_long_lived_host() {
     assert_eq!(
         dst_aad.trim(),
         "2",
-        "PG->PG move must re-seal restored AD v1 live memory to native AD v2, got: {dst_aad}"
+        "a PG->PG move keeps the restored memory at AD v2, got: {dst_aad}"
     );
 
     write_toml(ws_v1.path(), &render_move_toml(&opts_v1("pg2", true)));
