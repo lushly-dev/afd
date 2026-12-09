@@ -16,6 +16,7 @@ import {
 	reloadLeaving,
 	reloadPage,
 	type ScriptExecutor,
+	stallNote,
 	untilPageLeft,
 	WebDriverStallError,
 } from './harness';
@@ -400,6 +401,33 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 				{ label: 'copilot-session-get', timeoutMs: 40, pollMs: 5 }
 			)
 		).rejects.toThrow(/timed out waiting on WebDriver poll after 40 ms/);
+	});
+
+	it('includes recent driver stderr alongside process state in a start stall note (#4461)', async () => {
+		const { browser } = createFakeBrowser();
+		const stderr = {
+			lines: ['line 1', 'line 2', '   ', 'tauri-driver: connection reset by WebKitWebDriver'],
+		};
+		const failure = await pollPageJob(browser, () => new Promise<number>(() => {}), {
+			label: 'mail-thread-list',
+			timeoutMs: 10_000,
+			answerMs: 50,
+			onStall: () =>
+				stallNote(stderr, async () => 'processes: WebKitWebDriver[7] S 0% CPU in ep_poll', 2),
+		}).catch((cause: unknown) => cause);
+		expect(failure).toBeInstanceOf(WebDriverStallError);
+		expect(String((failure as Error).message)).toContain(
+			'processes: WebKitWebDriver[7] S 0% CPU in ep_poll; stderr (last 2/3): line 2 | tauri-driver: connection reset by WebKitWebDriver'
+		);
+		// Empty stderr leaves only the process note.
+		expect(await stallNote({ lines: ['  '] }, async () => 'processes: ok')).toBe('processes: ok');
+		// Long stderr keeps the newest lines closest to the stall.
+		const longNote = await stallNote(
+			{ lines: ['a'.repeat(500), 'b'.repeat(500), 'newest-driver-error'] },
+			async () => ''
+		);
+		expect(longNote).toContain('newest-driver-error');
+		expect(longNote).toMatch(/\.\.\./);
 	});
 });
 

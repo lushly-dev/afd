@@ -23,9 +23,14 @@ export interface AppEventsV1 {
 	call(context: CommandContext, mutation: boolean): AppEventCallV1;
 }
 
-/** The rates (13.2), one per apps runtime: each instance's publishes in a second, each person's in a minute. */
+/** The rates (13.2): each instance's publishes in a second, each person's in a minute. */
 export interface AppEventRatesV1 {
-	charge(instance: string, person: string, at: number): boolean;
+	charge(
+		instance: string,
+		person: string,
+		at: number,
+		workspace?: string
+	): boolean | Promise<boolean>;
 }
 
 export interface LazyAppEventsOptionsV1 {
@@ -61,7 +66,7 @@ export function lazyAppEvents(options: LazyAppEventsOptionsV1): AppEventsV1 {
 	const load = () => {
 		loaded ??= import('./app-events.js').then(
 			(module) => {
-				options.rates.current ??= module.createAppEventRates();
+				options.rates.current ??= module.createAppEventRates(options.store);
 				return module.createAppEvents({
 					record: options.record,
 					manifest: options.manifest,

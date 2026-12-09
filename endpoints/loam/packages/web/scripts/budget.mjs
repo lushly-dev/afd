@@ -86,7 +86,7 @@ export const CEILINGS = Object.freeze({
 	builderTeamMinified: 9_200, // After D115 (D161): phase 7 step 13's Revoke, with its reason and the confirmation naming what stops, 8,025 → 9,200, measured 9,095 (spec 14.16); phase 7 step 12's Install, 7,860 → 8,025, measured 7,924 (spec 14.14); phase 7 step 11's Team view and approval view (10.5), new, approved at 7,760, measured 7,780 after its review's fixes (spec 14.11).
 	kitContentMinified: 8_540, // After D115 (D161): phase 7 step 15's `document-content-get` and `-set`, new, measured 8,370 (spec 14.15).
 	kitEditorsMinified: 232_560, // After D115 (D161): phase 7 step 15's text and table editors with `violet-data-grid`, new, measured 228,383 (spec 14.15).
-	appEventsMinified: 5_090, // After D115 (D161): phase 7 step 14's publish checks and `app-event-append`, new, measured 5,078 (spec 14.13).
+	appEventsMinified: 7_350, // After D115 (D161): #4690 cross-tab `app_event_rate` CAS and bounded `app_event_tombstone` replay keys, measured 7,188 (spec 14.21).
 	automationsMinified: 32_700, // After D115 (D161): phase 7 step 16's automations' commands, wiring and executor, new, measured 32,618 (spec 14.18).
 	automationsSectionMinified: 4_415, // After D115 (D161): phase 7 step 16's Automations settings entry, new, measured 4,326 (spec 14.18).
 });

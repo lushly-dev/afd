@@ -216,6 +216,24 @@ export async function processNote(sampleMs = 500): Promise<string> {
 }
 
 /**
+ * Combines `processNote()` with the tail of the redacted driver/app stderr captured by `openDesktop`,
+ * so a WebDriver `start` or `poll` stall names any driver or WebKit error alongside process state (#4461).
+ */
+export async function stallNote(
+	stderr: { readonly lines: readonly string[] },
+	sample: () => Promise<string> = () => processNote(),
+	maxLines = 8
+): Promise<string> {
+	const proc = await sample().catch(() => '');
+	const nonEmpty = stderr.lines.map((line) => line.trim()).filter((line) => line.length > 0);
+	const tail = nonEmpty.slice(-Math.max(1, maxLines));
+	const joined = tail.join(' | ');
+	const clipped = joined.length > 800 ? `...${joined.slice(-797)}` : joined;
+	const log = tail.length > 0 ? `stderr (last ${tail.length}/${nonEmpty.length}): ${clipped}` : '';
+	return [proc, log].filter(Boolean).join('; ');
+}
+
+/**
  * Polls an in-page async job started by a synchronous `browser.execute(...)` call (`POST /execute/sync`).
  *
  * WebKitWebDriver on Linux intermittently hangs forever on `POST /execute/async` (the path WebdriverIO
@@ -495,7 +513,12 @@ export async function openDesktop(options: OpenOptions = {}): Promise<Desktop> {
 					...(native ? ['--native-driver', native] : []),
 				],
 				{
-					env: { ...process.env, LOAM_DESKTOP_DATA_DIR: data },
+					env: {
+						...process.env,
+						LOAM_DESKTOP_DATA_DIR: data,
+						// Isolate OS login-service registration in desktop E2E runs (#4745).
+						LOAM_TEST_SERVICE_DIR: process.env.LOAM_TEST_SERVICE_DIR || join(data, 'test-services'),
+					},
 					stdio: ['ignore', 'ignore', 'pipe'],
 					detached,
 				}
@@ -507,6 +530,7 @@ export async function openDesktop(options: OpenOptions = {}): Promise<Desktop> {
 
 	const { browser, stderr, data, began, getAppPid, close } = started;
 	dataOf.set(browser, data);
+	stderrOf.set(browser, stderr);
 	const ready = async () => {
 		await browser.waitUntil(
 			async () =>
@@ -630,6 +654,7 @@ export async function openDesktop(options: OpenOptions = {}): Promise<Desktop> {
 					label: `${agent ? 'agent ' : ''}${name}`,
 					...(callOptions.timeoutMs !== undefined ? { timeoutMs: callOptions.timeoutMs } : {}),
 					...(callOptions.signal !== undefined ? { signal: callOptions.signal } : {}),
+					onStall: () => stallNote(stderr),
 				}
 			);
 			return JSON.parse(text) as CommandResultLike;
@@ -729,6 +754,8 @@ export function pageText(browser: Browser): Promise<string> {
 
 /** Each session's data directory, so `storedText` reads the store file beside the webview's own storage. */
 const dataOf = new WeakMap<Browser, string>();
+/** Each session's redacted driver/app stderr, so `webviewStoredText` attaches it to stall errors (#4461). */
+const stderrOf = new WeakMap<Browser, { lines: string[]; keyRefusals: number }>();
 
 /**
  * The store file's records and journal (phase 6 specification, 10.5), read as a tool outside the app reads them, in
@@ -819,6 +846,7 @@ function webviewStoredText(browser: Browser, options: CallOptions = {}): Promise
 			label: 'storedText',
 			...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
 			...(options.signal !== undefined ? { signal: options.signal } : {}),
+			onStall: () => stallNote(stderrOf.get(browser) ?? { lines: [] }),
 		}
 	);
 }

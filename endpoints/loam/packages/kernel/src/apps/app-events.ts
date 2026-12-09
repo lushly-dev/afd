@@ -30,14 +30,22 @@ export const APP_EVENT_TABLE = 'app_event';
 export const APP_EVENT_KEY_TABLE = 'app_event_key';
 /** Each stream's head and oldest kept `seq`. */
 export const APP_EVENT_HEAD_TABLE = 'app_event_head';
+/** Pruned event keys kept past event retention (bounded) so replaying a pruned call writes nothing again (#4690). */
+export const APP_EVENT_TOMBSTONE_TABLE = 'app_event_tombstone';
+/** Shared per-instance and per-person publish-rate windows across tabs on one store (#4690). */
+export const APP_EVENT_RATE_TABLE = 'app_event_rate';
 /** Each person's stream keeps its newest 10,000 (`EVENT_RETENTION`'s figure, 13.2). */
 export const APP_EVENT_RETENTION = 10_000;
+/** Pruned event keys kept beyond {@link APP_EVENT_RETENTION} before evicting the oldest tombstones (#4690). */
+export const APP_EVENT_TOMBSTONE_RETENTION = 50_000;
 /** A payload's bound as encoded JSON (13.2). */
 export const APP_EVENT_PAYLOAD_BYTES = 4096;
 /** 20 publishes a second for an instance, and 600 a minute for a person (13.2). */
 export const APP_EVENT_RATE = Object.freeze({ instance: 20, person: 600 });
 /** A lost race for the head is tried again this many times. */
 const APPEND_ATTEMPTS = 8;
+/** A lost race for a shared rate window is tried again this many times. */
+const RATE_ATTEMPTS = 32;
 
 /** A row of a person's stream (13.2). `seq` is internal: no command or result holds it. */
 export interface AppEventRowV1 {
@@ -87,17 +95,32 @@ export interface AppEventAppendV1 {
 	events: readonly HeldAppEventV1[];
 }
 
+/** Synchronous rates (in-memory, single runtime). */
+export interface SyncAppEventRatesV1 extends AppEventRatesV1 {
+	charge(instance: string, person: string, at: number, workspace?: string): boolean;
+}
+
 /** A call's publishes as this module checks them: each at once, then written by `commit` on success. */
 export interface AppEventCallInnerV1 {
-	/** Check and hold one event; throws the refusal as a {@link LoamKernelError}. */
-	publish(event: unknown, payload: unknown): { id: string };
+	/** Check and hold one event; throws or rejects with the refusal as a {@link LoamKernelError}. */
+	publish(event: unknown, payload: unknown): { id: string } | Promise<{ id: string }>;
 	/** Write the held events, once, when the call succeeded. */
 	commit(): Promise<void>;
+}
+
+/** A synchronous call's publishes when backed by in-memory rates. */
+export interface SyncAppEventCallInnerV1 extends AppEventCallInnerV1 {
+	publish(event: unknown, payload: unknown): { id: string };
 }
 
 /** An instance's publisher, which `lazyAppEvents` wraps. */
 export interface AppEventsInnerV1 {
 	call(context: CommandContext, mutation: boolean): AppEventCallInnerV1;
+}
+
+/** A synchronous publisher when backed by in-memory rates. */
+export interface SyncAppEventsInnerV1 extends AppEventsInnerV1 {
+	call(context: CommandContext, mutation: boolean): SyncAppEventCallInnerV1;
 }
 
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
@@ -170,23 +193,132 @@ export function payloadProblem(schema: unknown, payload: unknown): string | unde
 
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length;
 
-/** The rates (13.2), one per apps runtime: each instance's publishes in a second, each person's in a minute. */
-export function createAppEventRates(): AppEventRatesV1 {
-	const windows = new Map<string, number[]>();
-	const within = (key: string, at: number, span: number, max: number): boolean => {
-		const kept = (windows.get(key) ?? []).filter((time) => time > at - span);
-		windows.set(key, kept);
-		return kept.length < max;
+interface RateWindowRowV1 {
+	id: string;
+	person: string;
+	times: number[];
+	rev: number;
+}
+
+const isCasConflict = (status: number): boolean => status === 409 || status === 404;
+
+/**
+ * The rates (13.2): each instance's publishes in a second, each person's in a minute.
+ *
+ * When given a `store`, the windows live in {@link APP_EVENT_RATE_TABLE} and are updated atomically
+ * with ABA-safe revision guards (`createOnly` on `0 -> 1`, `PATCH` + `DELETE` + `createOnly` on
+ * `N -> N+1`) so multiple tabs sharing a store enforce one shared limit (#4690).
+ * Without a store, keeps windows in memory for one runtime.
+ */
+export function createAppEventRates(): SyncAppEventRatesV1;
+export function createAppEventRates(store: DataAdapter): AppEventRatesV1;
+export function createAppEventRates(store?: DataAdapter): AppEventRatesV1 {
+	if (!store) {
+		const windows = new Map<string, number[]>();
+		const within = (key: string, at: number, span: number, max: number): boolean => {
+			const kept = (windows.get(key) ?? []).filter((time) => time > at - span);
+			windows.set(key, kept);
+			return kept.length < max;
+		};
+		return {
+			charge(instance, person, at, workspace = '') {
+				const one = `i\u0000${workspace}\u0000${instance}`;
+				const all = `p\u0000${person}`;
+				if (!within(one, at, 1000, APP_EVENT_RATE.instance)) return false;
+				if (!within(all, at, 60_000, APP_EVENT_RATE.person)) return false;
+				windows.get(one)?.push(at);
+				windows.get(all)?.push(at);
+				return true;
+			},
+		};
+	}
+	let queue: Promise<unknown> = Promise.resolve();
+	const casBucketOps = (
+		key: string,
+		person: string,
+		kept: number[],
+		at: number,
+		prevRev: number
+	): BatchOperation[] => {
+		const nextRev = prevRev + 1;
+		const nextRow: RateWindowRowV1 = { id: key, person, times: [...kept, at], rev: nextRev };
+		const nextMarker = { id: `r\u0000${key}\u0000${nextRev}`, person };
+		if (prevRev === 0) {
+			// `createOnly` on the bucket row itself guarantees `0 -> 1` can succeed at most once (no ABA).
+			return [
+				{ method: 'POST', path: `/${APP_EVENT_RATE_TABLE}`, body: nextRow, createOnly: true },
+				{ method: 'POST', path: `/${APP_EVENT_RATE_TABLE}`, body: nextMarker, createOnly: true },
+			];
+		}
+		// `PATCH` requires the exact `prevRev` marker to still exist before deleting it and creating `nextRev`,
+		// so a stale reader whose `prevRev` was already advanced and deleted fails with 404 and retries (no ABA).
+		const prevMarkerPath = `/${APP_EVENT_RATE_TABLE}/${enc(`r\u0000${key}\u0000${prevRev}`)}`;
+		return [
+			{ method: 'PATCH', path: prevMarkerPath, body: { person } },
+			{ method: 'DELETE', path: prevMarkerPath },
+			{ method: 'POST', path: `/${APP_EVENT_RATE_TABLE}`, body: nextMarker, createOnly: true },
+			{ method: 'PUT', path: `/${APP_EVENT_RATE_TABLE}/${enc(key)}`, body: nextRow },
+		];
+	};
+	const chargeOnce = async (
+		instance: string,
+		person: string,
+		at: number,
+		workspace: string
+	): Promise<boolean> => {
+		const one = `i\u0000${workspace}\u0000${instance}`;
+		const all = `p\u0000${person}`;
+		for (let attempt = 0; attempt < RATE_ATTEMPTS; attempt++) {
+			try {
+				const [oneRow, allRow] = await Promise.all([
+					store.get<RateWindowRowV1>(APP_EVENT_RATE_TABLE, one),
+					store.get<RateWindowRowV1>(APP_EVENT_RATE_TABLE, all),
+				]);
+				const oneKept = (oneRow?.times ?? []).filter((time) => time > at - 1000);
+				if (oneKept.length >= APP_EVENT_RATE.instance) return false;
+				const allKept = (allRow?.times ?? []).filter((time) => time > at - 60_000);
+				if (allKept.length >= APP_EVENT_RATE.person) return false;
+				const ops: BatchOperation[] = [
+					...casBucketOps(one, person, oneKept, at, oneRow?.rev ?? 0),
+					...casBucketOps(all, person, allKept, at, allRow?.rev ?? 0),
+				];
+				const result = await store.batch(ops);
+				if (result.summary.failed === 0) return true;
+				if (!result.results.some((each) => isCasConflict(each.status)))
+					throw refusal(
+						'APP_RUNTIME_UNAVAILABLE',
+						result.results.find((each) => each.status >= 400 && each.status !== 424)?.error ??
+							'The app event rate window could not be updated',
+						'Publish again',
+						{ retryable: true }
+					);
+			} catch (cause) {
+				if (cause instanceof LoamKernelError) throw cause;
+				const status = (cause as { status?: number })?.status;
+				if (status === undefined || !isCasConflict(status))
+					throw refusal(
+						'APP_RUNTIME_UNAVAILABLE',
+						'The app event rate window could not be updated',
+						'Publish again',
+						{ retryable: true }
+					);
+			}
+		}
+		throw refusal(
+			'APP_RUNTIME_UNAVAILABLE',
+			'The app event rate window stayed contended',
+			'Publish again',
+			{ retryable: true }
+		);
 	};
 	return {
-		charge(instance, person, at) {
-			const one = `i\u0000${instance}`;
-			const all = `p\u0000${person}`;
-			if (!within(one, at, 1000, APP_EVENT_RATE.instance)) return false;
-			if (!within(all, at, 60_000, APP_EVENT_RATE.person)) return false;
-			windows.get(one)?.push(at);
-			windows.get(all)?.push(at);
-			return true;
+		charge(instance, person, at, workspace = '') {
+			const next = queue.then(
+				() => chargeOnce(instance, person, at, workspace),
+				() => chargeOnce(instance, person, at, workspace)
+			);
+			queue = next.catch(() => {});
+			return next;
 		},
 	};
 }
@@ -203,6 +335,10 @@ export interface AppEventsOptionsV1 {
 }
 
 /** An instance's publisher (13.2). */
+export function createAppEvents(
+	options: AppEventsOptionsV1 & { rates: SyncAppEventRatesV1 }
+): SyncAppEventsInnerV1;
+export function createAppEvents(options: AppEventsOptionsV1): AppEventsInnerV1;
 export function createAppEvents(options: AppEventsOptionsV1): AppEventsInnerV1 {
 	const { record, manifest } = options;
 	const triggers = new Map(
@@ -211,6 +347,7 @@ export function createAppEvents(options: AppEventsOptionsV1): AppEventsInnerV1 {
 	return {
 		call(context, mutation) {
 			const held: HeldAppEventV1[] = [];
+			const pending = new Set<Promise<unknown>>();
 			let committed = false;
 			return {
 				publish(event, payload) {
@@ -253,23 +390,45 @@ export function createAppEvents(options: AppEventsOptionsV1): AppEventsInnerV1 {
 							"Send what the trigger's schema declares, at most 4,096 bytes as JSON"
 						);
 					const at = readClock(context);
-					if (!options.rates.charge(record.instance, personOf(context), at))
-						throw refusal(
-							'EVENT_PUBLISH_RATE',
-							'Too many events: at most 20 a second for an app, and 600 a minute for a person',
-							'Publish again after a second',
-							{ retryable: true }
-						);
-					const eventId = appEventId(() => readRandom(context));
-					held.push({
-						eventId,
-						event: `${manifest.plugin.id}.${trigger.event}`,
-						payload: value as Record<string, unknown>,
+					const admit = (allowed: boolean): { id: string } => {
+						if (!allowed)
+							throw refusal(
+								'EVENT_PUBLISH_RATE',
+								'Too many events: at most 20 a second for an app, and 600 a minute for a person',
+								'Publish again after a second',
+								{ retryable: true }
+							);
+						const eventId = appEventId(() => readRandom(context));
+						held.push({
+							eventId,
+							event: `${manifest.plugin.id}.${trigger.event}`,
+							payload: value as Record<string, unknown>,
+							at,
+						});
+						return { id: eventId };
+					};
+					const charged = options.rates.charge(
+						record.instance,
+						personOf(context),
 						at,
-					});
-					return { id: eventId };
+						scopeOf(context).workspace
+					);
+					if (typeof charged === 'boolean') return admit(charged);
+					const admitted = charged.then(admit);
+					const done = admitted.then(
+						() => {
+							pending.delete(done);
+						},
+						() => {
+							pending.delete(done);
+						}
+					);
+					pending.add(done);
+					return admitted;
 				},
 				async commit() {
+					if (committed) return;
+					while (pending.size > 0) await Promise.allSettled([...pending]);
 					if (committed || held.length === 0) return;
 					committed = true;
 					const scope = scopeOf(context);
@@ -316,7 +475,9 @@ const isConflict = (cause: unknown): boolean => (cause as { status?: number })?.
 /**
  * `app-event-append` (13.2), on the kernel's own store: each event not written yet, by its `(stream, trace ID, index)`
  * key, so on the server's shared table one person's trace ID never stands for another's event; at the person's next
- * `seq`, the head moved and the oldest pruned past 10,000, in one batch. A lost race for a `seq` (another tab of the
+ * `seq`, the head moved and the oldest pruned past 10,000, in one batch. Pruned keys move to
+ * {@link APP_EVENT_TOMBSTONE_TABLE} (bounded by {@link APP_EVENT_TOMBSTONE_RETENTION}) so replaying a pruned call
+ * writes nothing again without depending on wall-clock order (#4690). A lost race for a `seq` (another tab of the
  * same person) conflicts on its `createOnly` row, and the batch is tried again from the head.
  */
 export async function appendAppEvents(store: DataAdapter, append: AppEventAppendV1): Promise<void> {
@@ -328,6 +489,7 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 		for (let i = 0; i < events.length; i++) {
 			const key = keyOf(i);
 			if (await store.get(APP_EVENT_KEY_TABLE, key)) continue;
+			if (await store.get(APP_EVENT_TOMBSTONE_TABLE, key)) continue;
 			const old = await store.get<{ workspace?: string; person?: string }>(
 				APP_EVENT_KEY_TABLE,
 				`${traceId}\u0000${i}`
@@ -375,15 +537,41 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 				}
 			);
 		}
-		// Retention (13.2): the oldest go in the batch that writes, with their keys, so one person's apps push out only
-		// their own person's events.
+		// Retention (13.2): the oldest go in the batch that writes, with their keys moved to bounded tombstones so
+		// one person's apps push out only their own person's events and replaying a pruned call writes nothing (#4690).
 		const oldest = Math.max(head.oldest, seq - APP_EVENT_RETENTION + 1);
 		for (let at = head.oldest; at < oldest; at++) {
 			const rid = rowId(workspace, person, at);
-			const key = (await store.get<AppEventRowV1>(APP_EVENT_TABLE, rid))?.key;
+			const row = await store.get<AppEventRowV1>(APP_EVENT_TABLE, rid);
 			operations.push({ method: 'DELETE', path: `/${APP_EVENT_TABLE}/${enc(rid)}` });
-			if (key !== undefined)
-				operations.push({ method: 'DELETE', path: `/${APP_EVENT_KEY_TABLE}/${enc(key)}` });
+			if (row !== null) {
+				operations.push(
+					{ method: 'DELETE', path: `/${APP_EVENT_KEY_TABLE}/${enc(row.key)}` },
+					{
+						method: 'PUT',
+						path: `/${APP_EVENT_TOMBSTONE_TABLE}/${enc(row.key)}`,
+						body: { id: row.key, workspace, person, seq: row.seq },
+					}
+				);
+			}
+		}
+		if (oldest - 1 > APP_EVENT_TOMBSTONE_RETENTION) {
+			const cutoff = oldest - 1 - APP_EVENT_TOMBSTONE_RETENTION;
+			const expired = (
+				await store.list<{ id: string; seq: number }>(APP_EVENT_TOMBSTONE_TABLE, {
+					workspace,
+					person,
+					sort: 'seq',
+					order: 'asc',
+					limit: Math.max(oldest - head.oldest, 32),
+				})
+			).data.filter((each) => each.seq <= cutoff);
+			for (const each of expired) {
+				operations.push({
+					method: 'DELETE',
+					path: `/${APP_EVENT_TOMBSTONE_TABLE}/${enc(each.id)}`,
+				});
+			}
 		}
 		operations.push({
 			method: 'PUT',

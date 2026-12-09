@@ -316,8 +316,11 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 		await careless.add(beaCredential);
 		await shadow(page.page, 'loam-main .sign-in').click();
 		await shadow(page.page, 'loam-sign-in-dialog .passkey').click();
+		// The ceremony fetches authentication options over HTTPS before failing, which can outlast `expect.poll`'s 1 s (#4691).
 		await expect
-			.poll(() => shadow(page.page, 'loam-sign-in-dialog .message').textContent())
+			.poll(() => shadow(page.page, 'loam-sign-in-dialog .message').textContent(), {
+				timeout: 10_000,
+			})
 			.not.toBe('');
 		// The failed ceremony keeps focus on its button.
 		expect((await focused(page.page)).label).toBe('Sign in with a passkey');
@@ -345,8 +348,11 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 		});
 		await shadow(page.page, 'loam-main .sign-in').click();
 		await shadow(page.page, 'loam-sign-in-dialog .passkey').click();
+		// Fetching passkey options over HTTPS and rendering the cancellation message can outlast `expect.poll`'s 1 s (#4691).
 		await expect
-			.poll(() => shadow(page.page, 'loam-sign-in-dialog .message').textContent())
+			.poll(() => shadow(page.page, 'loam-sign-in-dialog .message').textContent(), {
+				timeout: 10_000,
+			})
 			.toBe('The passkey prompt was closed. Try again, or choose another way to sign in.');
 		expect((await focused(page.page)).label).toBe('Sign in with a passkey');
 		expect(await accountOf(page.page)).toBe('');
@@ -417,7 +423,9 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 		await invitee.page.waitForFunction(() => document.documentElement.dataset.loamHost === 'link');
 		expect(await invitee.context.cookies(host.origin)).toEqual([]);
 		await addVirtualAuthenticator(invitee.page, { userVerified: true });
-		await expect.poll(() => link(invitee.page).locator('h1').textContent()).toBe('Join Acme');
+		await expect
+			.poll(() => link(invitee.page).locator('h1').textContent(), { timeout: 10_000 })
+			.toBe('Join Acme');
 		await link(invitee.page).locator('#link-name').fill('Newcomer Person');
 		await link(invitee.page).getByRole('button', { name: 'Create a passkey' }).click();
 		await link(invitee.page).locator('h1', { hasText: 'Welcome to Acme' }).waitFor();
@@ -439,13 +447,13 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 		// Signed in by that ceremony: the shell in the same browser is the member's.
 		await invitee.page.goto(host.root);
 		await invitee.page.waitForFunction(() => document.documentElement.dataset.loamHost === 'web');
-		await expect.poll(() => accountOf(invitee.page)).toBe('Newcomer Person');
+		await expect.poll(() => accountOf(invitee.page), { timeout: 10_000 }).toBe('Newcomer Person');
 		// The link a second time, in another browser profile.
 		const again = await openPage(browser, url as string);
 		opened.push(again);
 		await again.page.waitForFunction(() => document.documentElement.dataset.loamHost === 'link');
 		await expect
-			.poll(() => link(again.page).locator('h1').textContent())
+			.poll(() => link(again.page).locator('h1').textContent(), { timeout: 10_000 })
 			.toBe('This link does not work');
 	});
 
@@ -492,7 +500,7 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 			);
 			await addVirtualAuthenticator(expired.page, { userVerified: true });
 			await expect
-				.poll(() => link(expired.page).locator('h1').textContent())
+				.poll(() => link(expired.page).locator('h1').textContent(), { timeout: 10_000 })
 				.toBe('This link does not work');
 			expect(
 				host
@@ -539,7 +547,9 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 			// The owner's own browser holds a session: the join page asks to sign out first, and enrols no one.
 			await owner.page.goto(await mailedTo('second@acme.example'));
 			await owner.page.waitForFunction(() => document.documentElement.dataset.loamHost === 'link');
-			await expect.poll(() => link(owner.page).locator('h1').textContent()).toBe('Sign out first');
+			await expect
+				.poll(() => link(owner.page).locator('h1').textContent(), { timeout: 10_000 })
+				.toBe('Sign out first');
 			expect(
 				host
 					.db()
@@ -552,7 +562,7 @@ describe('P3-H2: a person signs in with a passkey on the hosted lane', () => {
 				() => document.documentElement.dataset.loamHost === 'link'
 			);
 			await expect
-				.poll(() => link(existing.page).locator('h1').textContent())
+				.poll(() => link(existing.page).locator('h1').textContent(), { timeout: 10_000 })
 				.toBe('You already have an account');
 			// It enrols nothing: no passkey, no membership, and her invitation still pending.
 			expect(

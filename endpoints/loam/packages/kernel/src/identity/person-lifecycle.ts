@@ -308,10 +308,12 @@ export async function purgePersonStore(
 		PAGEHIDE_SAVE_TABLE,
 		// D220 with D215: a person's unfinished app imports (`app_artifact_import`).
 		'app_artifact_import',
-		// Phase 7's 13.2 (D230, D232): the person's app event stream, its keys and head, and their apps' cursors.
+		// Phase 7's 13.2 (D230, D232): the person's app event stream, its keys, tombstones, head, rate windows and cursors.
 		'app_event',
 		'app_event_key',
+		'app_event_tombstone',
 		'app_event_head',
+		'app_event_rate',
 		'event_cursor',
 		// Phase 7's step 16 (D220, D231): the person's automations, their state, claims, runs and ends, and the taint
 		// their deletes kept for an undo.

@@ -222,3 +222,118 @@ fn a_service_entry_point_without_a_test_folder_panics_before_touching_the_host()
     let data = crate::test_dir();
     let _ = stop_service(data.path(), None, "mail");
 }
+
+#[test]
+fn is_temp_path_detects_temporary_directories() {
+    let temp = crate::test_dir();
+    assert!(is_temp_path(
+        &temp
+            .path()
+            .join("plugins/mail/3333/engines/linux-x64/mail-engine")
+    ));
+    assert!(is_temp_path(&std::env::temp_dir().join("loam-mail-engine")));
+    #[cfg(unix)]
+    {
+        assert!(is_temp_path(Path::new(
+            "/tmp/.tmpDAPXzx/plugins/mail/3333/engines/linux-x64/mail-engine"
+        )));
+        assert!(is_temp_path(Path::new("/var/tmp/loam/mail-engine")));
+        assert!(!is_temp_path(Path::new(
+            "/home/alice/.local/share/dev.lushly.loam/plugins/mail/abc/engines/linux-x64/mail-engine"
+        )));
+    }
+    #[cfg(windows)]
+    {
+        assert!(!is_temp_path(Path::new(
+            r"C:\Users\alice\AppData\Local\dev.lushly.loam\plugins\mail\abc\engines\win32-x64\mail-engine.exe"
+        )));
+    }
+}
+
+#[test]
+fn systemd_enable_refuses_temp_exec_and_uses_fake_dir_and_stub_runner() {
+    // #4745: refuse to write or enable a systemd unit whose ExecStart is under a temporary folder,
+    // and verify unit writing + systemctl invocation against a fake unit folder and stubbed runner.
+    let data = crate::test_dir();
+    let unit_dir = crate::test_dir();
+    let sha = "3".repeat(64);
+    let temp_bin = data
+        .path()
+        .join("plugins/mail")
+        .join(&sha)
+        .join("engines/linux-x64/mail-engine");
+    let temp_spec = ServiceSpec {
+        data: data.path(),
+        custom_data_dir: None,
+        plugin_id: "mail",
+        title: "Mail",
+        bundle_sha256: &sha,
+        binary_path: &temp_bin,
+        port: 17405,
+        supervisor_exe: None,
+    };
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    let err = write_and_enable_systemd_with("mail", &temp_spec, unit_dir.path(), |args| {
+        calls.push(args.iter().map(|s| (*s).to_owned()).collect());
+        Ok(true)
+    })
+    .unwrap_err();
+    assert_eq!(err.code, PLUGIN_SERVICE_FAILED);
+    assert!(
+        calls.is_empty(),
+        "systemctl must not be called for temp ExecStart"
+    );
+    assert!(
+        !unit_dir.path().join("loam-plugin-mail.service").exists(),
+        "unit file must not be written for temp ExecStart"
+    );
+
+    let non_temp_bin = if cfg!(windows) {
+        PathBuf::from(
+            r"C:\Users\alice\AppData\Local\dev.lushly.loam\plugins\mail\abc\mail-engine.exe",
+        )
+    } else {
+        PathBuf::from(
+            "/home/alice/.local/share/dev.lushly.loam/plugins/mail/abc/engines/linux-x64/mail-engine",
+        )
+    };
+    let real_spec = ServiceSpec {
+        binary_path: &non_temp_bin,
+        ..temp_spec
+    };
+    write_and_enable_systemd_with("mail", &real_spec, unit_dir.path(), |args| {
+        calls.push(args.iter().map(|s| (*s).to_owned()).collect());
+        Ok(true)
+    })
+    .unwrap();
+    let written =
+        std::fs::read_to_string(unit_dir.path().join("loam-plugin-mail.service")).unwrap();
+    assert!(written.contains("ExecStart=/usr/bin/env -i"));
+    assert!(written.contains("mail-engine"));
+    assert_eq!(
+        calls,
+        vec![
+            vec!["--user".to_owned(), "daemon-reload".to_owned()],
+            vec![
+                "--user".to_owned(),
+                "enable".to_owned(),
+                "--now".to_owned(),
+                "loam-plugin-mail.service".to_owned(),
+            ],
+        ]
+    );
+
+    // If `systemctl` fails during daemon-reload or enable, remove the written unit file.
+    let fail_dir = crate::test_dir();
+    let mut enable_calls = 0usize;
+    let err = write_and_enable_systemd_with("mail", &real_spec, fail_dir.path(), |_args| {
+        enable_calls += 1;
+        Ok(enable_calls == 1)
+    })
+    .unwrap_err();
+    assert_eq!(err.code, PLUGIN_SERVICE_FAILED);
+    assert!(
+        !fail_dir.path().join("loam-plugin-mail.service").exists(),
+        "unit file must be cleaned up when systemctl enable fails"
+    );
+}

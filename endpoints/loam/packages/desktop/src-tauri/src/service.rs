@@ -495,6 +495,67 @@ impl<'a> ServiceSpec<'a> {
     }
 }
 
+/// Returns `true` when `path` sits inside a temporary directory (`std::env::temp_dir()`,
+/// `$TMPDIR`, `$TEMP`, `$TMP`, `/tmp`, or `/var/tmp`). Real OS login services must never be
+/// registered for binaries under a temporary folder (#4745).
+pub(crate) fn is_temp_path(path: &Path) -> bool {
+    let mut roots: Vec<PathBuf> = vec![std::env::temp_dir()];
+    for var in ["TMPDIR", "TEMP", "TMP"] {
+        if let Some(val) = std::env::var_os(var)
+            && !val.is_empty()
+        {
+            roots.push(PathBuf::from(val));
+        }
+    }
+    #[cfg(unix)]
+    {
+        roots.push(PathBuf::from("/tmp"));
+        roots.push(PathBuf::from("/var/tmp"));
+        #[cfg(target_os = "macos")]
+        {
+            roots.push(PathBuf::from("/private/tmp"));
+            roots.push(PathBuf::from("/private/var/tmp"));
+        }
+    }
+    let clean_path = strip_verbatim_prefix(path);
+    let canon_path = canonicalize_existing_ancestor(&clean_path);
+    roots.into_iter().any(|root| {
+        let clean_root = strip_verbatim_prefix(&root);
+        if clean_path.starts_with(&clean_root) {
+            return true;
+        }
+        if let (Some(cp), Ok(cr)) = (&canon_path, std::fs::canonicalize(&clean_root)) {
+            let clean_cp = strip_verbatim_prefix(cp);
+            let clean_cr = strip_verbatim_prefix(&cr);
+            if clean_cp.starts_with(&clean_cr) {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+fn canonicalize_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    if let Ok(c) = std::fs::canonicalize(path) {
+        return Some(c);
+    }
+    let mut cur = path;
+    let mut tail = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(mut base) = std::fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                base.push(part);
+            }
+            return Some(base);
+        }
+        cur = parent;
+    }
+    None
+}
+
 /// Starts a pending service during Phase 3 commit BEFORE `desktop-state.json` is written (§7.3 step 7).
 pub fn start_pending(spec: &ServiceSpec<'_>) -> Result<(), PluginError> {
     let svc = service_id(spec.plugin_id, spec.custom_data_dir)?;
@@ -503,6 +564,9 @@ pub fn start_pending(spec: &ServiceSpec<'_>) -> Result<(), PluginError> {
         write_launch_descriptor(spec.data, &spec.descriptor(), true)?;
         write_test_service_descriptors(&test_dir, &svc, spec)?;
         return spawn_engine_run(spec, true);
+    }
+    if is_temp_path(spec.binary_path) {
+        return Err(PluginError::from_code(PLUGIN_SERVICE_FAILED));
     }
     #[cfg(target_os = "macos")]
     {
@@ -540,6 +604,9 @@ pub fn promote_pending(spec: &ServiceSpec<'_>) -> Result<bool, PluginError> {
         remove_launch_descriptor(spec.data, spec.plugin_id, true);
         spawn_engine_run(spec, false)?;
         return Ok(true);
+    }
+    if is_temp_path(spec.binary_path) {
+        return Err(PluginError::from_code(PLUGIN_SERVICE_FAILED));
     }
     #[cfg(target_os = "macos")]
     {
@@ -640,6 +707,9 @@ pub fn register_and_start(spec: &ServiceSpec<'_>) -> Result<(), PluginError> {
         write_launch_descriptor(spec.data, &spec.descriptor(), false)?;
         write_test_service_descriptors(&test_dir, &svc, spec)?;
         return spawn_engine_run(spec, false);
+    }
+    if is_temp_path(spec.binary_path) {
+        return Err(PluginError::from_code(PLUGIN_SERVICE_FAILED));
     }
     #[cfg(target_os = "macos")]
     {
@@ -818,6 +888,9 @@ pub fn reconcile_startup_services(
                 let _ = write_launch_descriptor(data, &expected_desc, false);
                 let _ = write_test_service_descriptors(&test_dir, &svc, &spec);
             }
+            continue;
+        }
+        if is_temp_path(spec.binary_path) {
             continue;
         }
 
@@ -1126,12 +1199,20 @@ fn systemd_user_active() -> bool {
         .is_some_and(|text| is_live_systemd_state(&text))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn write_and_enable_systemd(svc: &str, spec: &ServiceSpec<'_>) -> Result<(), PluginError> {
-    let config = xdg_config_home().ok_or_else(|| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
-    let unit_dir = config.join("systemd").join("user");
-    std::fs::create_dir_all(&unit_dir)
-        .map_err(|_| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+pub(crate) fn write_and_enable_systemd_with<F>(
+    svc: &str,
+    spec: &ServiceSpec<'_>,
+    unit_dir: &Path,
+    mut run_systemctl: F,
+) -> Result<(), PluginError>
+where
+    F: FnMut(&[&str]) -> Result<bool, PluginError>,
+{
+    if is_temp_path(spec.binary_path) {
+        return Err(PluginError::from_code(PLUGIN_SERVICE_FAILED));
+    }
+    std::fs::create_dir_all(unit_dir).map_err(|_| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
     let unit_name = format!("loam-plugin-{svc}.service");
     let unit_path = unit_dir.join(&unit_name);
     let home = std::env::var("HOME").ok();
@@ -1155,27 +1236,33 @@ fn write_and_enable_systemd(svc: &str, spec: &ServiceSpec<'_>) -> Result<(), Plu
     );
     write_owner_only(&unit_path, unit.as_bytes())
         .map_err(|_| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
-    let reload = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
-    if !reload.success() {
+    let reload_ok = run_systemctl(&["--user", "daemon-reload"]).unwrap_or(false);
+    if !reload_ok {
+        let _ = std::fs::remove_file(&unit_path);
         return Err(PluginError::from_code(PLUGIN_SERVICE_FAILED));
     }
-    let enable = Command::new("systemctl")
-        .args(["--user", "enable", "--now", &unit_name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
-    if !enable.success() {
+    let enable_ok = run_systemctl(&["--user", "enable", "--now", &unit_name]).unwrap_or(false);
+    if !enable_ok {
+        let _ = std::fs::remove_file(&unit_path);
         return Err(PluginError::from_code(PLUGIN_SERVICE_FAILED));
     }
     Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_and_enable_systemd(svc: &str, spec: &ServiceSpec<'_>) -> Result<(), PluginError> {
+    let config = xdg_config_home().ok_or_else(|| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
+    let unit_dir = config.join("systemd").join("user");
+    write_and_enable_systemd_with(svc, spec, &unit_dir, |args| {
+        let status = Command::new("systemctl")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| PluginError::from_code(PLUGIN_SERVICE_FAILED))?;
+        Ok(status.success())
+    })
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
