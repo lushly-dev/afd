@@ -23,7 +23,9 @@ from botcore.commands.disk.steps import command, doing
 
 TIMEOUT = 60.0
 CHECK_EVERY = 100  # requests between two looks at the account's allowance
-_STATUS = re.compile(r"\(HTTP (\d{3})\)")
+# gh names the status as "Not Found (HTTP 404)", or, for an answer with no message (a job's log
+# that is gone), as a bare "gh: HTTP 404" (#4769)
+_STATUS = re.compile(r"\(HTTP (\d{3})\)|^gh: HTTP (\d{3})$", re.MULTILINE)
 _RATE = re.compile(r"rate limit", re.IGNORECASE)
 # gh 2.104 and later refuse to print a response that holds terminal escape sequences (a job's
 # log, with its colours) unless told to; earlier versions do not know the flag
@@ -93,7 +95,7 @@ def call(endpoint: str, query: str | None = None) -> Answer:
         return Answer(200, body, message=stderr if done.returncode else "", text=stdout)
     if found is None:  # no HTTP answer: not signed in, no network
         raise NoAnswer(stderr.splitlines()[-1] if stderr else "gh api failed")
-    return Answer(int(found.group(1)), body, stderr)
+    return Answer(int(found.group(1) or found.group(2)), body, stderr)
 
 
 def _run(endpoint: str, query: str | None, *, allow_escapes: bool) -> subprocess.CompletedProcess:

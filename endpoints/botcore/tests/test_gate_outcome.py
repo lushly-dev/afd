@@ -1116,6 +1116,16 @@ def test_gh_with_no_http_answer_is_no_answer_and_an_http_failure_is_not(
         github.call("repos/o/n/actions/runs")
     monkeypatch.setattr(subprocess, "run", run(b"gh: Server Error (HTTP 502)"))
     assert github.call("repos/o/n/actions/runs").status == 502  # noqa: PLR2004
+    # a job's log that is gone has no message: gh prints the bare status (#4769)
+    monkeypatch.setattr(subprocess, "run", run(b"gh: HTTP 404\n"))
+    assert github.call("repos/o/n/actions/jobs/1/logs").status == 404  # noqa: PLR2004
+    with pytest.raises(github.NotFound):
+        github.GitHub("o/n", limit=10, checked_at=0).log(1)
+    monkeypatch.setattr(subprocess, "run", run(b"warning: slow network\ngh: HTTP 404\n"))
+    assert github.call("repos/o/n/actions/jobs/1/logs").status == 404  # noqa: PLR2004
+    monkeypatch.setattr(subprocess, "run", run(b"proxy returned HTTP 404\n"))
+    with pytest.raises(github.NoAnswer):  # the bare status only on a line of its own
+        github.call("repos/o/n/actions/jobs/1/logs")
     monkeypatch.setattr(
         subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(FileNotFoundError())
     )
