@@ -365,8 +365,13 @@ def _rust_test_classification(
 def _git_env() -> dict[str, str]:
     """The environment for git here: a commit another machine recorded is often missing, and in
     a partial clone git would fetch each missing object from its promisor remote, one request at
-    a time, sending the commit ids out. Pairing only asks whether this checkout holds them."""
-    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    a time, sending the commit ids out. Pairing only asks whether this checkout holds them.
+
+    `GIT_NO_LAZY_FETCH` stops that from git 2.44. An older git ignores it and starts the fetch,
+    which then fails at once: `GIT_ALLOW_PROTOCOL` names no real transport, and git refuses
+    any transport it does not list, whatever a `protocol.*.allow` setting says. The fetch git
+    starts inherits it (lushly-dev/afd#4643)."""
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
 
 def _git_run(root: Path, args: list[str]) -> str | None:

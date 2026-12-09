@@ -413,6 +413,7 @@ def test_collection_never_holds_or_fails_the_disk_work(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    let_go,
 ) -> None:
     order: list[str] = []
 
@@ -439,7 +440,7 @@ def test_collection_never_holds_or_fails_the_disk_work(
     monkeypatch.setattr(usage, "skill_usage_collect", raises)
     assert job()["error"] == "RuntimeError: the store fell over" and order[1:] == ["collect"]
 
-    release = threading.Event()
+    release = let_go()
 
     async def hangs() -> None:
         order.append("collect")
@@ -505,6 +506,16 @@ class Looks:
             return look, None, None
         return look, seen[:3], seen[4]
 
+    def hold(self, release, *names: str) -> None:
+        """In a step's thread: say the named steps have gone quiet, then wait for `release`, a
+        `let_go` event. Once a step is seen waiting the run reads its stack (`Step.where`), and
+        it must not change under that read: CPython walking a thread's frames while they change
+        handed back a stale object (lushly-dev/afd#4656). So from here the thread makes one C
+        call, and wakes only when the test lets it go."""
+        self.held = self.held | set(names)
+        if release.gate.acquire(timeout=30):
+            release.gate.release()  # the next waiter goes on too
+
 
 @pytest.fixture
 def alive(monkeypatch: pytest.MonkeyPatch):
@@ -553,21 +564,21 @@ def test_a_disk_step_that_only_waits_is_left_and_the_status_says_where(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
 
-    release = threading.Event()
+    release = let_go()
     order: list[str] = []
     held = "/Volumes/Shed/worktrees/a"
     looks = Looks(monkeypatch)
 
     async def held_by_the_system(**_kwargs):
         steps.doing("reading", held)  # as a read macOS holds for the owner's answer does
+        order.append("reclaim")  # before the run can see it waiting, and start the collection
         if not release.is_set():
-            looks.held = {"disk-work"}  # and from here on it says nothing
-        order.append("reclaim")
-        release.wait(30)
+            looks.hold(release, "disk-work")  # and from here on it says nothing
         return SimpleNamespace(success=True, data={"still_low": []})
 
     seen: list[dict] = []
@@ -604,6 +615,7 @@ def test_a_disk_step_that_only_waits_is_left_and_the_status_says_where(
     assert told and held in told[0] and "hours" not in told[0]  # at once: it needs the owner
     since = work["failing_since"]
 
+    looks.held = set()  # the next run's step is held only once it waits, as the first was
     asyncio.run(setup.disk_run(force=True, own_process=True))  # an hour later it still waits
     assert check_file(state)["disk_work"]["failing_since"] == since  # since when is kept
     check = check_file(state)
@@ -625,11 +637,12 @@ def test_disk_work_that_is_working_is_waited_for_and_never_recorded_as_waiting(
     repo: dict[str, Path],
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
 
-    finish = threading.Event()
+    finish = let_go()
     order: list[str] = []
     looks = Looks(monkeypatch)
     records: list[dict] = []
@@ -673,18 +686,18 @@ def test_a_step_that_was_left_starts_nothing_more(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     alive,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
 
-    release, told = threading.Event(), threading.Event()
+    release, told = let_go(), threading.Event()
     begun: list[str] = []
     looks = Looks(monkeypatch)
 
     async def waits_then_would_work(**_kwargs):
         steps.doing("reading", "/Volumes/Shed")
-        looks.held = {"disk-work"}
-        release.wait(30)
+        looks.hold(release, "disk-work")
         try:  # the owner answers, after the run has gone on without this step
             steps.doing("removing", "/Volumes/Shed/worktrees/a/dist")
         except steps.Left:
@@ -749,13 +762,14 @@ def test_a_collection_that_stops_making_progress_is_left_and_writes_nothing_more
     repo: dict[str, Path],
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     """lushly-dev/afd#2160: a collection that goes quiet for USAGE_SECONDS (truly waiting) is
     left, recorded with what it was waiting on, and stopped at its next word."""
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
 
-    release, told = threading.Event(), threading.Event()
+    release, told = let_go(), threading.Event()
     wrote: list[str] = []
     looks = Looks(monkeypatch)
 
@@ -792,26 +806,25 @@ def test_in_a_process_that_lives_on_nothing_is_left_running(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     alive,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
 
-    release, finish = threading.Event(), threading.Event()
+    release, finish = let_go(), let_go()
     looks = Looks(monkeypatch)
     calls: list[threading.Thread] = []
     try:
 
         async def waits(**_kwargs):
             steps.doing("reading", "/Volumes/Shed")
-            looks.held = {"disk-work"}
-            release.wait(30)
+            looks.hold(release, "disk-work")
             steps.doing("removing", "/Volumes/Shed/build")  # it was not left: it goes on
             return SimpleNamespace(success=True, data={"still_low": []})
 
         async def waits_too():
             steps.doing("reading T3 Code's store", "/stores/t3.sqlite")
-            looks.held.add("skill-usage-collect")
-            release.wait(30)
+            looks.hold(release, "skill-usage-collect")
             return SimpleNamespace(success=True, data={"added": 1})
 
         monkeypatch.setattr(reclaim, "run_reclaim", waits)
@@ -846,8 +859,7 @@ def test_in_a_process_that_lives_on_nothing_is_left_running(
 
         async def waits_then_works(**_kwargs):
             steps.doing("reading", "/Volumes/Shed")
-            looks.held = {"disk-work"}
-            release.wait(30)
+            looks.hold(release, "disk-work")
             steps.doing("removing", "/Volumes/Shed/build")
             finish.wait(30)
             return SimpleNamespace(success=True, data={"still_low": []})
@@ -929,10 +941,11 @@ def test_the_jobs_own_files_cannot_hold_the_scheduled_run(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     at_once,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
 
-    release = threading.Event()
+    release = let_go()
 
     async def fake_reclaim(**_kwargs):
         return SimpleNamespace(success=True, data={"still_low": []})
@@ -987,6 +1000,7 @@ def test_every_run_on_macos_reads_the_folders_it_will_need_before_anything_else(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
 
@@ -1050,15 +1064,14 @@ def test_every_run_on_macos_reads_the_folders_it_will_need_before_anything_else(
 
     monkeypatch.setattr(reclaim, "run_reclaim", fake_reclaim)
     read: list[str] = []
-    release = threading.Event()
+    release = let_go()
     peek = setup._peek
     looks = Looks(monkeypatch)
 
     def held(folder):
         read.append(str(folder))
         if str(folder) == str(repo["old"]):
-            looks.held = {"disk-work"}
-            release.wait(30)  # the system wants the owner's answer before this one is read
+            looks.hold(release, "disk-work")  # the system wants the owner's answer first
         return peek(folder)
 
     assert run(setup.disk_run())["ran"] is True
@@ -1164,6 +1177,7 @@ def test_a_shared_folder_that_does_not_answer_is_told_apart_from_a_collection_th
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     at_once,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
@@ -1181,7 +1195,7 @@ def test_a_shared_folder_that_does_not_answer_is_told_apart_from_a_collection_th
     monkeypatch.setenv(usage_store.T3_STORE_ENV, str(built.path))
     monkeypatch.setenv(usage_store.SHARED_ENV, str(shared))
     publish, collecting = collect.publish, usage.skill_usage_collect
-    release, ended = threading.Event(), threading.Event()
+    release, ended = let_go(), threading.Event()
 
     def held_by_the_system(*args):
         at_once("USAGE_SECONDS")
@@ -1257,6 +1271,7 @@ def test_the_status_does_not_wait_at_what_it_is_asked_about(
     monkeypatch: pytest.MonkeyPatch,
     at_once,
     alive,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
 
@@ -1305,7 +1320,7 @@ def test_the_status_does_not_wait_at_what_it_is_asked_about(
     assert not any("checked in" in found for found in status["warnings"])
     assert "the schedule is not installed: run disk-setup" in status["problems"]
 
-    release = threading.Event()
+    release = let_go()
     live = setup._live
 
     def waits(settings, status):
@@ -1363,8 +1378,9 @@ def test_the_status_does_not_wait_at_its_own_files(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     at_once,
+    let_go,
 ) -> None:
-    release = threading.Event()
+    release = let_go()
     saved_files = setup._saved
 
     def files_on_a_drive_that_is_away():
@@ -1389,6 +1405,7 @@ def test_check_json_keeps_every_writers_update(
     state: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     writers = [
         threading.Thread(target=setup._write_check, args=({f"thread{n}": n},)) for n in range(12)
@@ -1412,7 +1429,7 @@ def test_check_json_keeps_every_writers_update(
     assert {f"a{n}" for n in range(40)} | {f"b{n}" for n in range(40)} <= kept
 
     held, path = threading.Event(), state / "check.lock"
-    release = threading.Event()
+    release = let_go()
 
     def holds() -> None:
         with lock.waited_lock(path, 5) as mine:
@@ -1537,9 +1554,10 @@ class Clock:
 
 def test_a_step_keeps_what_it_did_and_says_how_long_it_has_been_silent(
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     clock = Clock(monkeypatch)
-    said, go = threading.Event(), threading.Event()
+    said, go = threading.Event(), let_go()
 
     def pause() -> None:  # tell the test, then wait for it
         go.clear()
@@ -1612,8 +1630,10 @@ def test_a_step_keeps_what_it_did_and_says_how_long_it_has_been_silent(
     assert other.wait(5) and isinstance(other.outcome["raised"], KeyboardInterrupt)
 
 
-def test_a_step_that_is_left_stops_at_its_next_word(monkeypatch: pytest.MonkeyPatch) -> None:
-    said, go = threading.Event(), threading.Event()
+def test_a_step_that_is_left_stops_at_its_next_word(
+    monkeypatch: pytest.MonkeyPatch, let_go
+) -> None:
+    said, go = threading.Event(), let_go()
     begun: list[str] = []
 
     def work() -> None:
@@ -1643,7 +1663,7 @@ def test_a_step_that_is_left_stops_at_its_next_word(monkeypatch: pytest.MonkeyPa
     assert listed == ["one", "two"]
 
     # one that is left before its first word is kept as a step that was left, like any other
-    doing, starting, release = steps.doing, threading.Event(), threading.Event()
+    doing, starting, release = steps.doing, threading.Event(), let_go()
 
     def held_before_its_first_word(what, path="", allow=0.0):
         if what == "starting":
@@ -1662,9 +1682,10 @@ def test_a_step_that_is_left_stops_at_its_next_word(monkeypatch: pytest.MonkeyPa
 
 def test_a_step_is_waiting_once_it_has_said_nothing_for_long_enough(
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     clock = Clock(monkeypatch)
-    said, go = threading.Event(), threading.Event()
+    said, go = threading.Event(), let_go()
 
     def work() -> None:
         steps.doing("reading", "/Volumes/Shed")
@@ -1732,9 +1753,10 @@ def test_the_disk_work_says_what_it_does_as_it_goes(
 
 def test_a_step_is_left_only_if_it_has_said_nothing_since_it_was_seen(
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     clock = Clock(monkeypatch)
-    said, go = threading.Event(), threading.Event()
+    said, go = threading.Event(), let_go()
     begun: list[str] = []
 
     def pause() -> None:
@@ -1785,6 +1807,7 @@ def test_a_step_left_in_a_read_removes_and_shares_nothing_when_the_read_comes_ba
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     handles: bool,
+    let_go,
 ) -> None:
     """A read the system holds cannot be told anything. When it comes back, the step is
     told before it does what the read was for."""
@@ -1796,7 +1819,7 @@ def test_a_step_left_in_a_read_removes_and_shares_nothing_when_the_read_comes_ba
     folder = tmp_path / "trees" / "dist"
     folder.mkdir(parents=True)
     (folder / "bundle.js").write_bytes(b"x" * 100)
-    held, release = threading.Event(), threading.Event()
+    held, release = threading.Event(), let_go()
 
     class Held:  # a folder entry whose metadata the system holds
         def __init__(self, entry) -> None:
@@ -1858,11 +1881,12 @@ def test_every_removal_and_every_shared_write_asks_first_whether_the_step_was_le
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    let_go,
 ) -> None:
     import botcore.commands.disk.remove as remove
     import botcore.commands.skill_usage.collect as collect
 
-    held, release = threading.Event(), threading.Event()
+    held, release = threading.Event(), let_go()
 
     def left_while(work, hold) -> steps.Step:
         """Run `work` as a step, leave it while `hold` has it waiting, then let it go."""
@@ -1946,11 +1970,12 @@ def test_a_left_step_writes_no_receipt_replaces_no_copy_and_retries_no_removal(
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.disk.remove as remove
 
-    held, release = threading.Event(), threading.Event()
+    held, release = threading.Event(), let_go()
 
     def waits() -> None:
         held.set()
@@ -2049,21 +2074,22 @@ def test_disk_work_that_speaks_again_as_the_job_decides_is_not_left(
     repo: dict[str, Path],
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
 
-    first, second = threading.Event(), threading.Event()
+    first, second = let_go(), let_go()
     looks = Looks(monkeypatch)
     did: list[str] = []
 
     async def waits_then_works(**_kwargs):
         steps.doing("reading", "/Volumes/Shed")
-        looks.held = {"disk-work"}
-        first.wait(30)  # the owner answers at the moment the job looks
+        looks.hold(first, "disk-work")  # the owner answers at the moment the job looks
         steps.doing("removing", "/Volumes/Shed/build")
         looks.held = set()
         did.append("removing")
-        second.wait(30)
+        if second.gate.acquire(timeout=30):  # held still from here: the run reads this stack
+            second.gate.release()
         return SimpleNamespace(success=True, data={"still_low": []})
 
     def the_owner_answers(step: steps.Step, look: str) -> None:
@@ -2074,7 +2100,7 @@ def test_disk_work_that_speaks_again_as_the_job_decides_is_not_left(
             # can leave it
             first.set()
             until = time.monotonic() + 10
-            while time.monotonic() < until and (step.now() or ("",))[0] != "removing":
+            while time.monotonic() < until and not did:  # it has spoken, and holds still
                 time.sleep(0.005)
         elif did:
             second.set()
@@ -2091,18 +2117,18 @@ def test_disk_work_that_ends_just_after_it_was_seen_waiting_is_recorded_as_it_en
     state: Path,
     monkeypatch: pytest.MonkeyPatch,
     alive,
+    let_go,
 ) -> None:
     import botcore.commands.disk.reclaim as reclaim
     import botcore.commands.skill_usage as usage
 
-    release = threading.Event()
+    release = let_go()
     looks = Looks(monkeypatch)
     collected = threading.Event()
 
     async def waits(**_kwargs):
         steps.doing("reading", "/Volumes/Shed")
-        looks.held = {"disk-work"}
-        release.wait(30)
+        looks.hold(release, "disk-work")
         return SimpleNamespace(success=True, data={"still_low": []})
 
     async def collect():
@@ -2129,6 +2155,7 @@ def test_the_status_of_a_machine_that_does_not_answer_reads_no_path(
     tmp_path: Path,
     at_once,
     alive,
+    let_go,
 ) -> None:
     state.mkdir(parents=True, exist_ok=True)
     now = setup.datetime.now(setup.UTC).isoformat()
@@ -2178,7 +2205,7 @@ def test_the_status_of_a_machine_that_does_not_answer_reads_no_path(
     monkeypatch.setattr(
         setup, "path_key", lambda path: resolved.append(str(path)) or path_key(path)
     )
-    release = threading.Event()
+    release = let_go()
     live = setup._live
 
     def waits(settings, saved):

@@ -4,12 +4,13 @@ Heads in a gate-outcome record come from every collecting machine, so a checkout
 some. In a partial clone, git fetches a missing object from the promisor remote when asked
 about it: one request per object, sending the commit id out, which on Hero's checkout slowed
 the first 0.19.0 collection to about a second a head. Pairing only asks whether the checkout
-holds a commit, so it reads a missing one as missing.
+holds a commit, so it reads a missing one as missing: on git 2.44 and later because it sets
+`GIT_NO_LAZY_FETCH`, and on an older git, which ignores that, because the fetch git starts is
+refused every transport (lushly-dev/afd#4643).
 """
 
 from __future__ import annotations
 
-import os
 import subprocess
 from pathlib import Path
 
@@ -21,13 +22,25 @@ GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 GIT += ["-c", "commit.gpgsign=false"]
 
 
-def _git_version() -> tuple[int, ...]:
-    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
-    return tuple(int(part) for part in out.split()[2].split(".")[:2])
+_REAL_ENV = pairs_diff._git_env  # noqa: SLF001
 
 
-# git ignores GIT_NO_LAZY_FETCH before 2.44, and fetches as it always did
-pytestmark = pytest.mark.skipif(_git_version() < (2, 44), reason="GIT_NO_LAZY_FETCH needs git 2.44")
+@pytest.fixture(params=["as set", "ignored"])
+def lazy_fetch_variable(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Each test runs as this machine's git takes `GIT_NO_LAZY_FETCH`, and once as a git older
+    than 2.44 does, which ignores it: the variable is not given at all. There the caller also
+    allows the transport in every way it can, and pairing's refusal still stands."""
+    if request.param == "ignored":
+        monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'protocol.file.allow'='always'")
+
+        def without() -> dict[str, str]:
+            env = _REAL_ENV()
+            del env["GIT_NO_LAZY_FETCH"]
+            return env
+
+        monkeypatch.setattr(pairs_diff, "_git_env", without)
+    return str(request.param)
 
 
 def _commit(repo: Path, message: str) -> str:
@@ -52,27 +65,27 @@ def _partial_clone_missing_a_commit(tmp_path: Path) -> tuple[Path, str, str]:
 
 
 def _holds(repo: Path, sha: str) -> bool:
-    return (
-        subprocess.run(
-            ["git", "cat-file", "-e", f"{sha}^{{object}}"],
-            cwd=repo,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
-            capture_output=True,
-            check=False,
-        ).returncode
-        == 0
-    )
+    """Whether `repo` has `sha` in its own object store. Listing the store fetches nothing,
+    on any git."""
+    listed = subprocess.run(
+        ["git", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return sha in listed.split()
 
 
-def test_a_missing_commit_is_missing_and_never_fetched(tmp_path: Path) -> None:
+def test_a_missing_commit_is_missing_and_never_fetched(tmp_path: Path, lazy_fetch_variable) -> None:
     clone, held, missing = _partial_clone_missing_a_commit(tmp_path)
     assert pairs_diff.git_has_object(clone, held) is True
     assert pairs_diff.git_has_object(clone, missing) is False
     assert pairs_diff.git_is_ancestor(clone, held, missing) is None
-    assert not _holds(clone, missing)  # the checks above fetched nothing
+    assert _holds(clone, held) and not _holds(clone, missing)  # the checks fetched nothing
 
 
-def test_head_ancestry_reads_a_missing_head_as_missing(tmp_path: Path) -> None:
+def test_head_ancestry_reads_a_missing_head_as_missing(tmp_path: Path, lazy_fetch_variable) -> None:
     clone, held, missing = _partial_clone_missing_a_commit(tmp_path)
     is_ancestor = pairs_diff.head_ancestry(clone, [held, missing])
     assert is_ancestor is not None
