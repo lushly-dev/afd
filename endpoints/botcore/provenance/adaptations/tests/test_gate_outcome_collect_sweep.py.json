@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "df68f95bff3c0bcc02fc89dbef32449985a6be66d9e8e0811bf8f43b79ae3191",
+  "current_import_sha256": "fce77d01945a7441e4db48a7b3501eacc40b4c401ffa8dc853fe2442e54d365c",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472); gate-outcome: leave out a superseded or unresolved pair while a later run of its workflow on its pull request is unread (#4527)"
+  "import_reason": "gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472); gate-outcome: leave out a superseded or unresolved pair while a later run of its workflow on its pull request is unread (#4527); Read failed jobs' logs before the jobs of attempts that ran no tests (lushly-dev/afd#4799)"
 }

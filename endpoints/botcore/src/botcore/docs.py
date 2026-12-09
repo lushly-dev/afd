@@ -373,8 +373,10 @@ repositories' records are never mixed. Design:
 ## gate_outcome_collect(since_days=7, sources=["ci"], requests=1000, rebuild=False)
 Reads, through `gh api`, the Actions runs created in the last `since_days` whole UTC days
 (today included), then the earlier attempts of each run that has more than one, then the jobs
-and steps of each attempt: those that did not pass first, then the others, newest first. An
-attempt that ended `action_required` or `skipped` ran no step, and its jobs are not asked for.
+and steps of each attempt, newest first within each group: those that did not pass, then the
+failed jobs' logs for their test names, then the attempts that ended `startup_failure` (they
+ran no tests) and those that passed (#4472, #4799). An attempt that ended `action_required` or
+`skipped` ran no step, and its jobs are not asked for.
 Where a hook group step failed (a step whose command comes down, through the root
 `package.json` scripts, to `lefthook run <group>`), that job's log is read once, with its jobs,
 for Lefthook's closing summary; last of all, the logs of jobs whose group step passed, newest

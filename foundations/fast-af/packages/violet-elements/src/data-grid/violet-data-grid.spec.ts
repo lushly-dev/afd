@@ -2161,13 +2161,17 @@ describe("violet-data-grid", () => {
     expect(sortValueReads).toBe(beforeSelectionReads);
     expect(serializations).toBe(beforeSelectionSerializations);
 
+    // The work is bounded by counting it, not by a wall clock: a time limit
+    // fails whenever a shared host is busy (#4823).
     const beforeReverseReads = sortValueReads;
-    const reverseStarted = performance.now();
+    const beforeReverseSerializations = serializations;
     grid.sort = { columnId: "column-0", direction: "descending" };
     await nextFrames(2);
-    const reverseElapsed = performance.now() - reverseStarted;
     expect(sortValueReads - beforeReverseReads).toBeLessThanOrEqual(grid.renderedRows.length);
-    expect(reverseElapsed).toBeLessThan(500);
+    expect(serializations - beforeReverseSerializations).toBeLessThanOrEqual(
+      grid.renderedRows.length * columns.length,
+    );
+    expect(grid.presentedRows[0]?.id).toBe("row-0");
   });
 
   it("keeps public offscreen presented rows interaction-aware without eager decoration", async () => {

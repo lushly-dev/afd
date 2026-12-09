@@ -1,10 +1,10 @@
 use super::*;
 #[cfg(not(unix))]
+use crate::keyring::NAMING_KEY;
+#[cfg(not(unix))]
 use crate::keyring::files::epoch_map_key;
 use crate::keyring::files::{StoredEpochLifecycle, StoredEpochRecord};
 use crate::keyring::files_ops::{load_state, save_state};
-#[cfg(not(unix))]
-use crate::keyring::{ATTEST_KEY, NAMING_KEY, STATE_LOOKUP_KEY};
 use crate::keyring::{KeyringBackend, PeriodAllocation};
 
 #[test]
@@ -42,6 +42,24 @@ fn save_state_rejects_oversized_state_before_replacing_readable_state() {
     );
 }
 
+/// Backup verification is refused off Unix (hard-link identity cannot be read from open
+/// handles there), so the copy is never verified and there is no report to record (#4065).
+#[cfg(not(unix))]
+#[test]
+fn backup_verification_is_refused_off_unix() {
+    let live_dir = tempfile::tempdir().expect("live dir");
+    let copy_dir = tempfile::tempdir().expect("copy dir");
+    let kr = FilesKeyring::open(live_dir.path()).expect("open live");
+    let naming = kr.get_or_create_long_lived(NAMING_KEY).expect("naming");
+    let res = verify_files_keyring_copy_inner(copy_dir.path(), &kr, &naming, &[]);
+    assert!(
+        matches!(&res, Err(StoreError::Invalid(message)) if message.contains("unsupported on non-Unix")),
+        "backup verification must be refused off Unix: {res:?}"
+    );
+}
+
+// Unix only: it records a verified backup, and verification is refused off Unix (above).
+#[cfg(unix)]
 #[test]
 fn record_backup_verified_rejects_long_lived_byte_drift_without_generation_bump() {
     use crate::keyring::KeyringBackend;
