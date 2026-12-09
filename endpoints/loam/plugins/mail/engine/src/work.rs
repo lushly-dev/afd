@@ -18,18 +18,20 @@
 //!   ended, in ids, counts and the engine's own words.
 //! - Without a server nothing here runs, and the two commands work inline.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use afd::{Clock, SystemClock};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::engine::Engine;
+use crate::sync::SyncCounts;
 
 /// Which accounts a pass of sync covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,14 +57,114 @@ impl Accounts {
             Self::One(id) => Some(id),
         }
     }
+
+    /// Human-readable id prefix for task status messages (never names or addresses).
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::All => "all accounts".to_string(),
+            Self::One(id) => format!("account {id}"),
+        }
+    }
+}
+
+/// Live state of a sync pass, observed by MCP tasks waiting on it.
+#[derive(Debug, Clone, Default)]
+pub struct PassSnapshot {
+    /// Latest progress message in ids and counts only, if any.
+    pub message: Option<String>,
+    /// Latest structured counts for the pass.
+    pub counts: SyncCounts,
+    /// The pass's ending outcome once it has finished.
+    pub ended: Option<Value>,
+}
+
+/// What a task waiting on a sync pass holds.
+#[derive(Debug)]
+pub struct SyncTaskHandle {
+    /// The pass this waiter is attached to.
+    pub pass_id: u64,
+    /// This task's unique waiter id on that pass.
+    pub waiter_id: u64,
+    /// Live progress and completion receiver.
+    pub rx: watch::Receiver<PassSnapshot>,
+}
+
+/// What happened when a cancelled task withdrew its request from a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithdrawOutcome {
+    /// Nothing else waited on the pass, so it was stopped (or unqueued).
+    Stopped,
+    /// Another task, a direct request, or the schedule still waits on it.
+    Continues,
+    /// The pass had already ended.
+    AlreadyEnded,
+}
+
+#[derive(Debug)]
+struct PassWatch {
+    tx: watch::Sender<PassSnapshot>,
+}
+
+impl PassWatch {
+    fn new(initial_message: String) -> Self {
+        let (tx, _) = watch::channel(PassSnapshot {
+            message: Some(initial_message),
+            counts: SyncCounts::default(),
+            ended: None,
+        });
+        Self { tx }
+    }
+
+    fn update_progress(&self, counts: SyncCounts, message: String) {
+        self.tx.send_modify(|snapshot| {
+            snapshot.counts = counts;
+            snapshot.message = Some(message);
+        });
+    }
+
+    fn finish(&self, outcome: Value) {
+        self.tx.send_modify(|snapshot| {
+            snapshot.ended = Some(outcome);
+        });
+    }
+}
+
+#[derive(Debug)]
+struct QueuedSync {
+    pass_id: u64,
+    accounts: Accounts,
+    direct: bool,
+    scheduled: bool,
+    tasks: HashSet<u64>,
+    watch: Arc<PassWatch>,
+}
+
+impl QueuedSync {
+    fn new(pass_id: u64, accounts: Accounts, direct: bool, scheduled: bool) -> Self {
+        Self {
+            pass_id,
+            accounts,
+            direct,
+            scheduled,
+            tasks: HashSet::new(),
+            watch: Arc::new(PassWatch::new(format!("{}: queued", accounts.label()))),
+        }
+    }
 }
 
 /// What runs now.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum Running {
     Sync {
+        pass_id: u64,
         accounts: Accounts,
         started_at: i64,
+        direct: bool,
+        scheduled: bool,
+        tasks: HashSet<u64>,
+        stop: Arc<AtomicBool>,
+        watch: Arc<PassWatch>,
     },
     Rebuild {
         started_at: i64,
@@ -89,7 +191,7 @@ struct State {
     /// Nothing new starts: a command that must not run beside the work,
     /// such as removing an account, holds it back.
     paused: bool,
-    sync_asked: Option<Accounts>,
+    sync_asked: Option<QueuedSync>,
     /// A rebuild waits; `true` when it carries on one begun before.
     rebuild_asked: Option<bool>,
     running: Option<Running>,
@@ -106,6 +208,12 @@ struct State {
     /// When a rebuild that failed and left the store rebuilding is tried
     /// again.
     rebuild_retry: Option<Instant>,
+    /// Monotonic id for each sync pass.
+    next_pass_id: u64,
+    /// Monotonic id for each task waiter on a sync pass.
+    next_waiter_id: u64,
+    /// Final status messages recorded by cancelled sync tasks, keyed by trace id.
+    cancel_messages: HashMap<String, String>,
 }
 
 impl Default for State {
@@ -123,7 +231,24 @@ impl Default for State {
             next_sync_at: 0,
             next_due: Instant::now(),
             rebuild_retry: None,
+            next_pass_id: 1,
+            next_waiter_id: 1,
+            cancel_messages: HashMap::new(),
         }
+    }
+}
+
+impl State {
+    fn next_pass_id(&mut self) -> u64 {
+        let id = self.next_pass_id;
+        self.next_pass_id = self.next_pass_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn next_waiter_id(&mut self) -> u64 {
+        let id = self.next_waiter_id;
+        self.next_waiter_id = self.next_waiter_id.wrapping_add(1).max(1);
+        id
     }
 }
 
@@ -166,9 +291,13 @@ impl Drop for Paused<'_> {
 }
 
 /// The piece of work the worker takes next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum Job {
-    Sync(Accounts),
+    Sync {
+        pass_id: u64,
+        accounts: Accounts,
+        stop: Arc<AtomicBool>,
+    },
     /// `true` when it carries on a rebuild begun before.
     Rebuild(bool),
     /// A slice of an operation's batches.
@@ -191,18 +320,139 @@ impl Work {
     pub fn ask_sync(&self, accounts: Accounts) -> Asked {
         let asked = {
             let mut state = self.state();
+            let running = matches!(state.running, Some(Running::Sync { .. }));
             let queued = state.sync_asked.is_none();
-            state.sync_asked = Some(match state.sync_asked {
-                Some(before) => before.with(accounts),
-                None => accounts,
-            });
-            Asked {
-                queued,
-                running: matches!(state.running, Some(Running::Sync { .. })),
+            match &mut state.sync_asked {
+                Some(before) => {
+                    before.accounts = before.accounts.with(accounts);
+                    before.direct = true;
+                }
+                None => {
+                    let pass_id = state.next_pass_id();
+                    state.sync_asked = Some(QueuedSync::new(pass_id, accounts, true, false));
+                }
             }
+            Asked { queued, running }
         };
         self.wake.notify_one();
         asked
+    }
+
+    /// Asks for a pass of sync on behalf of an MCP task and returns a handle
+    /// to watch its progress and completion. Always merges into the queued
+    /// pass (after any pass that runs now), matching [`Self::ask_sync`].
+    #[must_use]
+    pub fn ask_sync_task(&self, accounts: Accounts) -> SyncTaskHandle {
+        let handle = {
+            let mut state = self.state();
+            let waiter_id = state.next_waiter_id();
+            let (pass_id, rx) = match &mut state.sync_asked {
+                Some(before) => {
+                    before.accounts = before.accounts.with(accounts);
+                    before.tasks.insert(waiter_id);
+                    (before.pass_id, before.watch.tx.subscribe())
+                }
+                None => {
+                    let pass_id = state.next_pass_id();
+                    let mut queued = QueuedSync::new(pass_id, accounts, false, false);
+                    queued.tasks.insert(waiter_id);
+                    let rx = queued.watch.tx.subscribe();
+                    state.sync_asked = Some(queued);
+                    (pass_id, rx)
+                }
+            };
+            SyncTaskHandle {
+                pass_id,
+                waiter_id,
+                rx,
+            }
+        };
+        self.wake.notify_one();
+        handle
+    }
+
+    /// Withdraws a cancelled task's request from pass `pass_id`. Stops the
+    /// pass at its next step (or drops it from the queue) only when nothing
+    /// else waits on it and it is not the scheduled pass.
+    pub fn withdraw_sync_task(&self, pass_id: u64, waiter_id: u64) -> WithdrawOutcome {
+        let mut state = self.state();
+        if let Some(Running::Sync {
+            pass_id: running_id,
+            direct,
+            scheduled,
+            tasks,
+            stop,
+            ..
+        }) = &mut state.running
+            && *running_id == pass_id
+        {
+            tasks.remove(&waiter_id);
+            if tasks.is_empty() && !*direct && !*scheduled {
+                stop.store(true, Ordering::Release);
+                return WithdrawOutcome::Stopped;
+            }
+            return WithdrawOutcome::Continues;
+        }
+        if let Some(queued) = &mut state.sync_asked
+            && queued.pass_id == pass_id
+        {
+            queued.tasks.remove(&waiter_id);
+            if queued.tasks.is_empty() && !queued.direct && !queued.scheduled {
+                state.sync_asked = None;
+                return WithdrawOutcome::Stopped;
+            }
+            return WithdrawOutcome::Continues;
+        }
+        WithdrawOutcome::AlreadyEnded
+    }
+
+    /// Detaches a task whose wait ended before its run budget (`finished: false`):
+    /// removes the task waiter without stopping the pass.
+    pub fn detach_sync_task(&self, pass_id: u64, waiter_id: u64) {
+        let mut state = self.state();
+        if let Some(Running::Sync {
+            pass_id: running_id,
+            tasks,
+            ..
+        }) = &mut state.running
+            && *running_id == pass_id
+        {
+            tasks.remove(&waiter_id);
+            return;
+        }
+        if let Some(queued) = &mut state.sync_asked
+            && queued.pass_id == pass_id
+        {
+            queued.tasks.remove(&waiter_id);
+        }
+    }
+
+    /// Publishes structured progress for the running sync pass `pass_id`.
+    pub fn sync_progress(&self, pass_id: u64, counts: SyncCounts, message: String) {
+        let state = self.state();
+        if let Some(Running::Sync {
+            pass_id: running_id,
+            watch,
+            ..
+        }) = &state.running
+            && *running_id == pass_id
+        {
+            watch.update_progress(counts, message);
+        }
+    }
+
+    /// Records the final `statusMessage` of a cancelled sync task for its
+    /// `trace_id`, consumed when the task store applies `Cancelled`.
+    pub fn record_cancel_message(&self, trace_id: &str, message: String) {
+        self.state()
+            .cancel_messages
+            .insert(trace_id.to_string(), message);
+    }
+
+    /// Takes the final `statusMessage` recorded for a cancelled sync task.
+    #[must_use]
+    pub fn take_cancel_message(&self, trace_id: &str) -> Option<String> {
+        self.state().cancel_messages.remove(trace_id)
     }
 
     /// Asks for a rebuild, after the work that runs now. The caller has
@@ -253,8 +503,16 @@ impl Work {
     /// Drops a pass asked for `account` alone, once the account is gone.
     pub fn forget_account(&self, account: i64) {
         let mut state = self.state();
-        if state.sync_asked == Some(Accounts::One(account)) {
-            state.sync_asked = None;
+        if state
+            .sync_asked
+            .as_ref()
+            .is_some_and(|queued| queued.accounts == Accounts::One(account))
+            && let Some(queued) = state.sync_asked.take()
+        {
+            queued.watch.finish(failed(&afd::CommandError::new(
+                "ACCOUNT_NOT_FOUND",
+                format!("account {account} was removed before sync started"),
+            )));
         }
     }
 
@@ -288,10 +546,11 @@ impl Work {
         };
         let (mut sync_running, mut rebuild_running, mut operation_running) =
             (Value::Null, Value::Null, Value::Null);
-        match state.running {
+        match &state.running {
             Some(Running::Sync {
                 accounts,
                 started_at,
+                ..
             }) => sync_running = json!({ "account": accounts.id(), "startedAt": started_at }),
             Some(Running::Rebuild {
                 started_at,
@@ -310,7 +569,7 @@ impl Work {
             "paused": state.paused,
             "sync": {
                 "running": sync_running,
-                "queued": state.sync_asked.map(|accounts| json!({ "account": accounts.id() })),
+                "queued": state.sync_asked.as_ref().map(|queued| json!({ "account": queued.accounts.id() })),
                 "everyAccountDueAt": state.next_sync_at,
                 "last": ended(&state.last_sync),
             },
@@ -352,14 +611,36 @@ impl Work {
             return Some(Job::Rebuild(resumed));
         }
         if at >= state.next_due {
-            state.sync_asked = Some(Accounts::All);
+            match &mut state.sync_asked {
+                Some(queued) => {
+                    queued.accounts = Accounts::All;
+                    queued.scheduled = true;
+                }
+                None => {
+                    let pass_id = state.next_pass_id();
+                    state.sync_asked = Some(QueuedSync::new(pass_id, Accounts::All, false, true));
+                }
+            }
         }
-        if let Some(accounts) = state.sync_asked.take() {
+        if let Some(queued) = state.sync_asked.take() {
+            let stop = Arc::new(AtomicBool::new(false));
+            let pass_id = queued.pass_id;
+            let accounts = queued.accounts;
             state.running = Some(Running::Sync {
+                pass_id,
                 accounts,
                 started_at: now,
+                direct: queued.direct,
+                scheduled: queued.scheduled,
+                tasks: queued.tasks,
+                stop: Arc::clone(&stop),
+                watch: queued.watch,
             });
-            return Some(Job::Sync(accounts));
+            return Some(Job::Sync {
+                pass_id,
+                accounts,
+                stop,
+            });
         }
         let id = state.operations.pop_front()?;
         state.running = Some(Running::Operation {
@@ -413,7 +694,10 @@ impl Work {
             Some(Running::Sync {
                 accounts,
                 started_at,
+                watch,
+                ..
             }) => {
+                watch.finish(outcome.clone());
                 state.last_sync = Some(Ended {
                     started_at,
                     ended_at: now,
@@ -465,8 +749,19 @@ impl Work {
     fn end(&self) {
         let mut state = self.state();
         state.serving = false;
-        state.running = None;
+        let stopped = failed(&afd::CommandError::new(
+            "SERVER_STOPPED",
+            "the server stopped before the sync pass finished",
+        ));
+        if let Some(Running::Sync { stop, watch, .. }) = state.running.take() {
+            stop.store(true, Ordering::Release);
+            watch.finish(stopped.clone());
+        }
+        if let Some(queued) = state.sync_asked.take() {
+            queued.watch.finish(stopped);
+        }
         state.operations.clear();
+        state.cancel_messages.clear();
     }
 }
 
@@ -549,9 +844,21 @@ async fn run(engine: Arc<Engine>) {
         woken.as_mut().enable();
         let job = work.take(clock.now(), Instant::now());
         let outcome = match job {
-            Some(Job::Sync(accounts)) => {
+            Some(Job::Sync {
+                pass_id,
+                accounts,
+                ref stop,
+            }) => {
                 guarded(async {
-                    match crate::commands::sync_now(&engine, accounts.id(), &clock).await {
+                    match crate::commands::sync_now_for_work(
+                        &engine,
+                        accounts.id(),
+                        &clock,
+                        pass_id,
+                        stop,
+                    )
+                    .await
+                    {
                         Ok(report) => report,
                         Err(error) => failed(&error),
                     }
@@ -628,6 +935,17 @@ mod tests {
         assert!(bare["error"].get("suggestion").is_none(), "{bare}");
     }
 
+    fn sync_accounts(job: Option<Job>) -> Option<Accounts> {
+        match job {
+            Some(Job::Sync { accounts, .. }) => Some(accounts),
+            _ => None,
+        }
+    }
+
+    fn is_rebuild(job: Option<Job>, expected: bool) -> bool {
+        matches!(job, Some(Job::Rebuild(resumed)) if resumed == expected)
+    }
+
     #[test]
     fn requests_merge_and_a_rebuild_goes_first() {
         let work = Work::default();
@@ -639,7 +957,7 @@ mod tests {
         assert!(!work.ask_sync(Accounts::One(2)).queued, "it already waits");
         assert!(work.ask_rebuild(false).queued);
         assert!(!work.ask_rebuild(true).queued);
-        assert_eq!(work.take(0, start), Some(Job::Rebuild(false)));
+        assert!(is_rebuild(work.take(0, start), false));
         // Asked again while it runs: it covers the request.
         let asked = work.ask_rebuild(true);
         assert!(asked.running && !asked.queued);
@@ -647,14 +965,14 @@ mod tests {
         let asked = work.ask_rebuild(false);
         assert!(asked.running && asked.queued);
         work.ended(5, start, json!({ "messages": 0 }), EVERY);
-        assert_eq!(work.take(6, start), Some(Job::Rebuild(false)));
+        assert!(is_rebuild(work.take(6, start), false));
         work.ended(7, start, json!({}), EVERY);
         // Two accounts asked for become one pass of every account; it is due
         // at once in any case.
-        assert_eq!(work.take(8, start), Some(Job::Sync(Accounts::All)));
+        assert_eq!(sync_accounts(work.take(8, start)), Some(Accounts::All));
         assert!(work.ask_sync(Accounts::One(1)).running);
         work.ended(10, start, json!({}), EVERY);
-        assert_eq!(work.take(11, start), Some(Job::Sync(Accounts::One(1))));
+        assert_eq!(sync_accounts(work.take(11, start)), Some(Accounts::One(1)));
         work.ended(20, start, json!({}), EVERY);
         // Nothing waits, and the next pass of every account is due five
         // minutes after the last one, not after the pass of one.
@@ -662,8 +980,8 @@ mod tests {
         assert_eq!(work.until_due(start), EVERY);
         assert_eq!(work.status()["sync"]["everyAccountDueAt"], json!(300_010));
         assert_eq!(
-            work.take(300_010, start + EVERY),
-            Some(Job::Sync(Accounts::All))
+            sync_accounts(work.take(300_010, start + EVERY)),
+            Some(Accounts::All)
         );
         assert_eq!(work.status()["rebuild"]["last"]["outcome"], json!({}));
     }
@@ -673,16 +991,22 @@ mod tests {
         let work = Work::default();
         let start = Instant::now();
         work.begin(0, start, false);
-        assert_eq!(work.take(0, start), Some(Job::Sync(Accounts::All)));
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
         work.ended(1, start, json!({}), EVERY);
         // Account 1 asked for just before every account is due, again and
         // again: every account's pass still comes when it is due.
         let just_before = start + EVERY - Duration::from_secs(1);
         work.ask_sync(Accounts::One(1));
-        assert_eq!(work.take(2, just_before), Some(Job::Sync(Accounts::One(1))));
+        assert_eq!(
+            sync_accounts(work.take(2, just_before)),
+            Some(Accounts::One(1))
+        );
         work.ended(3, just_before, json!({}), EVERY);
         work.ask_sync(Accounts::One(1));
-        assert_eq!(work.take(4, start + EVERY), Some(Job::Sync(Accounts::All)));
+        assert_eq!(
+            sync_accounts(work.take(4, start + EVERY)),
+            Some(Accounts::All)
+        );
     }
 
     #[test]
@@ -690,9 +1014,9 @@ mod tests {
         let work = Work::default();
         let start = Instant::now();
         work.begin(0, start, true);
-        assert_eq!(work.take(0, start), Some(Job::Rebuild(true)));
+        assert!(is_rebuild(work.take(0, start), true));
         work.ended(1, start, json!({}), EVERY);
-        assert_eq!(work.take(2, start), Some(Job::Sync(Accounts::All)));
+        assert_eq!(sync_accounts(work.take(2, start)), Some(Accounts::All));
         work.end();
         assert_eq!(work.status(), Value::Null);
     }
@@ -716,7 +1040,7 @@ mod tests {
         let work = Work::default();
         let start = Instant::now();
         work.begin(0, start, true);
-        assert_eq!(work.take(0, start), Some(Job::Rebuild(true)));
+        assert!(is_rebuild(work.take(0, start), true));
         work.ended(
             1,
             start,
@@ -725,11 +1049,11 @@ mod tests {
         );
         work.retry_rebuild(start + EVERY);
         assert_eq!(work.status()["rebuild"]["retryQueued"], json!(true));
-        assert_eq!(work.take(2, start), Some(Job::Sync(Accounts::All)));
+        assert_eq!(sync_accounts(work.take(2, start)), Some(Accounts::All));
         work.ended(3, start, json!({}), EVERY);
         assert!(work.take(4, start).is_none());
         assert_eq!(work.until_due(start), EVERY);
-        assert_eq!(work.take(5, start + EVERY), Some(Job::Rebuild(true)));
+        assert!(is_rebuild(work.take(5, start + EVERY), true));
         assert_eq!(work.status()["rebuild"]["retryQueued"], json!(false));
     }
 
@@ -744,7 +1068,7 @@ mod tests {
         assert!(work.take(0, start).is_none());
         assert_eq!(work.until_due(start), Duration::from_secs(3600));
         drop(paused);
-        assert_eq!(work.take(1, start), Some(Job::Rebuild(false)));
+        assert!(is_rebuild(work.take(1, start), false));
         assert!(work.pause().is_none(), "work runs");
     }
 
@@ -753,7 +1077,7 @@ mod tests {
         let work = Work::default();
         let start = Instant::now();
         work.begin(0, start, false);
-        assert_eq!(work.take(0, start), Some(Job::Sync(Accounts::All)));
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
         work.ended(1, start, json!({}), EVERY);
         work.ask_sync(Accounts::One(3));
         work.forget_account(4);
@@ -762,6 +1086,210 @@ mod tests {
         // A pass of every account stays.
         work.ask_sync(Accounts::All);
         work.forget_account(3);
-        assert_eq!(work.take(3, start), Some(Job::Sync(Accounts::All)));
+        assert_eq!(sync_accounts(work.take(3, start)), Some(Accounts::All));
+    }
+
+    #[test]
+    fn task_cancel_stops_only_when_nothing_else_waits() {
+        let work = Work::default();
+        let start = Instant::now();
+        work.begin(0, start, false);
+        // Complete the initial scheduled pass so the next is 5 min away.
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
+        work.ended(10, start, json!({}), EVERY);
+        assert_eq!(work.status()["sync"]["everyAccountDueAt"], json!(300_010));
+
+        // Alone: cancelling stops the pass and leaves everyAccountDueAt unchanged.
+        let solo = work.ask_sync_task(Accounts::One(1));
+        let Some(Job::Sync { stop, .. }) = work.take(20, start) else {
+            panic!("expected sync job");
+        };
+        assert!(!stop.load(Ordering::Acquire));
+        assert_eq!(
+            work.withdraw_sync_task(solo.pass_id, solo.waiter_id),
+            WithdrawOutcome::Stopped
+        );
+        assert!(stop.load(Ordering::Acquire));
+        work.ended(30, start, json!({}), EVERY);
+        assert_eq!(work.status()["sync"]["everyAccountDueAt"], json!(300_010));
+
+        // Two tasks merged into the same queued pass: cancelling the first leaves it running.
+        let first = work.ask_sync_task(Accounts::One(1));
+        let second = work.ask_sync_task(Accounts::One(1));
+        assert_eq!(first.pass_id, second.pass_id);
+        let Some(Job::Sync { stop, .. }) = work.take(40, start) else {
+            panic!("expected sync job");
+        };
+        assert_eq!(
+            work.withdraw_sync_task(first.pass_id, first.waiter_id),
+            WithdrawOutcome::Continues
+        );
+        assert!(!stop.load(Ordering::Acquire));
+        assert_eq!(
+            work.withdraw_sync_task(second.pass_id, second.waiter_id),
+            WithdrawOutcome::Stopped
+        );
+        assert!(stop.load(Ordering::Acquire));
+        work.ended(50, start, json!({}), EVERY);
+
+        // A direct request merged into the same queued pass: cancelling the task leaves it running.
+        let task = work.ask_sync_task(Accounts::One(2));
+        work.ask_sync(Accounts::One(2));
+        let Some(Job::Sync { stop, .. }) = work.take(60, start) else {
+            panic!("expected sync job");
+        };
+        assert_eq!(
+            work.withdraw_sync_task(task.pass_id, task.waiter_id),
+            WithdrawOutcome::Continues
+        );
+        assert!(!stop.load(Ordering::Acquire));
+        work.ended(70, start, json!({}), EVERY);
+
+        // Scheduled pass: a task queued when the schedule is due merges into it,
+        // and cancelling the task leaves the scheduled pass running.
+        let joined = work.ask_sync_task(Accounts::One(1));
+        let Some(Job::Sync {
+            pass_id,
+            accounts,
+            stop,
+        }) = work.take(300_010, start + EVERY)
+        else {
+            panic!("expected scheduled sync job");
+        };
+        assert_eq!(pass_id, joined.pass_id);
+        assert_eq!(accounts, Accounts::All);
+        assert_eq!(
+            work.withdraw_sync_task(joined.pass_id, joined.waiter_id),
+            WithdrawOutcome::Continues
+        );
+        assert!(!stop.load(Ordering::Acquire));
+        work.ended(300_020, start + EVERY, json!({}), EVERY);
+        assert_eq!(work.status()["sync"]["everyAccountDueAt"], json!(600_020));
+    }
+
+    #[test]
+    fn task_asked_while_running_waits_for_fresh_queued_pass() {
+        let work = Work::default();
+        let start = Instant::now();
+        work.begin(0, start, false);
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
+        work.ended(10, start, json!({}), EVERY);
+
+        let first = work.ask_sync_task(Accounts::One(1));
+        let Some(Job::Sync {
+            pass_id: first_id, ..
+        }) = work.take(20, start)
+        else {
+            panic!("expected first sync job");
+        };
+        assert_eq!(first_id, first.pass_id);
+
+        // Asking while a pass is already running must queue a fresh pass, never
+        // attach to the pass that started before this request.
+        let second = work.ask_sync_task(Accounts::One(1));
+        assert_ne!(second.pass_id, first.pass_id);
+
+        work.ended(30, start, json!({ "pass": 1 }), EVERY);
+        assert_eq!(first.rx.borrow().ended, Some(json!({ "pass": 1 })));
+        assert!(second.rx.borrow().ended.is_none());
+
+        let Some(Job::Sync {
+            pass_id: second_id, ..
+        }) = work.take(40, start)
+        else {
+            panic!("expected queued second sync job");
+        };
+        assert_eq!(second_id, second.pass_id);
+        work.ended(50, start, json!({ "pass": 2 }), EVERY);
+        assert_eq!(second.rx.borrow().ended, Some(json!({ "pass": 2 })));
+    }
+
+    #[test]
+    fn direct_ask_while_running_does_not_keep_solo_task_pass_alive() {
+        let work = Work::default();
+        let start = Instant::now();
+        work.begin(0, start, false);
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
+        work.ended(10, start, json!({}), EVERY);
+
+        let task = work.ask_sync_task(Accounts::One(2));
+        let Some(Job::Sync { stop, .. }) = work.take(20, start) else {
+            panic!("expected sync job");
+        };
+        // A direct ask while running queues a follow-up pass; it does not merge
+        // into the running task-only pass.
+        let asked = work.ask_sync(Accounts::One(2));
+        assert!(asked.running && asked.queued);
+        assert_eq!(
+            work.withdraw_sync_task(task.pass_id, task.waiter_id),
+            WithdrawOutcome::Stopped
+        );
+        assert!(stop.load(Ordering::Acquire));
+        work.ended(30, start, json!({ "stopped": true }), EVERY);
+        // The queued direct pass still runs next.
+        assert_eq!(sync_accounts(work.take(40, start)), Some(Accounts::One(2)));
+        work.ended(50, start, json!({}), EVERY);
+    }
+
+    #[test]
+    fn solo_all_accounts_stop_advances_due_and_queued_task_cancel_withdraws() {
+        let work = Work::default();
+        let start = Instant::now();
+        work.begin(0, start, false);
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
+        work.ended(10, start, json!({}), EVERY);
+        assert_eq!(work.status()["sync"]["everyAccountDueAt"], json!(300_010));
+
+        // Stopping a solo non-scheduled Accounts::All pass sets everyAccountDueAt
+        // five minutes on from when it ended (Q5).
+        let all_solo = work.ask_sync_task(Accounts::All);
+        let Some(Job::Sync { accounts, stop, .. }) = work.take(20, start) else {
+            panic!("expected all-accounts sync job");
+        };
+        assert_eq!(accounts, Accounts::All);
+        assert_eq!(
+            work.withdraw_sync_task(all_solo.pass_id, all_solo.waiter_id),
+            WithdrawOutcome::Stopped
+        );
+        assert!(stop.load(Ordering::Acquire));
+        work.ended(40, start, json!({ "stopped": true }), EVERY);
+        assert_eq!(work.status()["sync"]["everyAccountDueAt"], json!(300_040));
+
+        // Cancelling a task while still queued withdraws it cleanly.
+        let queued = work.ask_sync_task(Accounts::One(1));
+        assert!(!work.status()["sync"]["queued"].is_null());
+        assert_eq!(
+            work.withdraw_sync_task(queued.pass_id, queued.waiter_id),
+            WithdrawOutcome::Stopped
+        );
+        assert!(work.status()["sync"]["queued"].is_null());
+        assert!(work.take(50, start).is_none());
+    }
+
+    #[test]
+    fn detach_sync_task_does_not_mark_pass_direct() {
+        let work = Work::default();
+        let start = Instant::now();
+        work.begin(0, start, false);
+        assert_eq!(sync_accounts(work.take(0, start)), Some(Accounts::All));
+        work.ended(10, start, json!({}), EVERY);
+
+        let first = work.ask_sync_task(Accounts::One(1));
+        let second = work.ask_sync_task(Accounts::One(1));
+        assert_eq!(first.pass_id, second.pass_id);
+        let Some(Job::Sync { stop, .. }) = work.take(20, start) else {
+            panic!("expected sync job");
+        };
+        // Detaching the first task (lead-time completion) leaves the pass running
+        // without marking it `direct = true`, so cancelling the remaining task
+        // still stops the pass.
+        work.detach_sync_task(first.pass_id, first.waiter_id);
+        assert!(!stop.load(Ordering::Acquire));
+        assert_eq!(
+            work.withdraw_sync_task(second.pass_id, second.waiter_id),
+            WithdrawOutcome::Stopped
+        );
+        assert!(stop.load(Ordering::Acquire));
+        work.ended(30, start, json!({ "stopped": true }), EVERY);
     }
 }

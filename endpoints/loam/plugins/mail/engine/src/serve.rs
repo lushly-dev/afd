@@ -15,13 +15,18 @@
 //! writes it and `server.json` (its process id and port) to the data
 //! directory, readable by the person alone, and removes both when it stops.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use afd::server::{HttpOptions, McpServer};
-use afd::{Actor, ActorKind, CommandError, CommandRegistry};
+use afd::server::{
+    HttpOptions, InMemoryTaskStore, McpServer, TaskCall, TaskChange, TaskOptions, TaskOwner,
+    TaskRecord, TaskStore, TaskStoreError,
+};
+use afd::{Actor, ActorKind, CommandContext, CommandError, CommandRegistry};
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Request, State};
@@ -80,10 +85,179 @@ pub fn cli_token_file(home: &Home) -> PathBuf {
     home.root().join("cli.token")
 }
 
+/// The poll interval advertised on every MCP task (2 seconds, `tasks/spec.md`, 8.1).
+const TASK_POLL_INTERVAL_MS: u64 = 2_000;
+
+/// Post-completion retention for MCP tasks (1 hour, `tasks/spec.md`, 8.1).
+const TASK_TTL_MS: u64 = 60 * 60 * 1_000;
+
+/// Thin wrapper over [`InMemoryTaskStore`] that attaches the final cancel
+/// `statusMessage` recorded by a cancelled `mail-sync` task when its future
+/// drops, right before `Cancelled` is applied to the record (`tasks/spec.md`, 8.1).
+struct MailTaskStore {
+    inner: InMemoryTaskStore,
+    engine: Arc<Engine>,
+    /// Maps each active task id to `(trace_id, owner)` so `update`/`apply_update`
+    /// can attach the final cancel `statusMessage` and `expire` can prune entries
+    /// whose records the inner store dropped (for example via `Stop::TtlEnded` or
+    /// `Stop::Lost`). When a request carries no `trace_id`, nothing is recorded
+    /// here or in `Work::cancel_messages`.
+    traces: Mutex<HashMap<String, (String, TaskOwner)>>,
+}
+
+impl MailTaskStore {
+    fn new(engine: Arc<Engine>) -> Self {
+        Self {
+            inner: InMemoryTaskStore::new(),
+            engine,
+            traces: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn take_trace(&self, id: &str) -> Option<String> {
+        self.traces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id)
+            .map(|(trace_id, _)| trace_id)
+    }
+}
+
+#[async_trait]
+impl TaskStore for MailTaskStore {
+    fn keeps_input(&self) -> bool {
+        false
+    }
+
+    async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
+        self.inner.create(record).await
+    }
+
+    async fn create_for(
+        &self,
+        record: TaskRecord,
+        call: TaskCall<'_>,
+    ) -> Result<(), TaskStoreError> {
+        let id = record.id.clone();
+        let owner = record.owner.clone();
+        let trace_id = call.context.trace_id.clone();
+        self.inner.create_for(record, call).await?;
+        // When `trace_id` is `None`, `SyncTaskGuard` also has no key to record
+        // a cancel message under, so nothing is stored here.
+        if let Some(trace_id) = trace_id {
+            self.traces
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, (trace_id, owner));
+        }
+        Ok(())
+    }
+
+    async fn get(&self, id: &str, owner: &TaskOwner) -> Result<Option<TaskRecord>, TaskStoreError> {
+        self.inner.get(id, owner).await
+    }
+
+    async fn get_for(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        caller: &CommandContext,
+    ) -> Result<Option<TaskRecord>, TaskStoreError> {
+        self.inner.get_for(id, owner, caller).await
+    }
+
+    async fn update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<(), TaskStoreError> {
+        match &change {
+            TaskChange::Cancelled { at, .. } => {
+                if let Some(trace_id) = self.take_trace(id)
+                    && let Some(message) = self.engine.work().take_cancel_message(&trace_id)
+                {
+                    let _ = self
+                        .inner
+                        .update(id, owner, TaskChange::Progress { message, at: *at })
+                        .await;
+                }
+            }
+            TaskChange::Completed { .. }
+            | TaskChange::CompletedApprovalRefusal { .. }
+            | TaskChange::Failed { .. } => {
+                if let Some(trace_id) = self.take_trace(id) {
+                    let _ = self.engine.work().take_cancel_message(&trace_id);
+                }
+            }
+            _ => {}
+        }
+        self.inner.update(id, owner, change).await
+    }
+
+    async fn apply_update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<Option<bool>, TaskStoreError> {
+        match &change {
+            TaskChange::Cancelled { at, .. } => {
+                if let Some(trace_id) = self.take_trace(id)
+                    && let Some(message) = self.engine.work().take_cancel_message(&trace_id)
+                {
+                    let _ = self
+                        .inner
+                        .update(id, owner, TaskChange::Progress { message, at: *at })
+                        .await;
+                }
+            }
+            TaskChange::Completed { .. }
+            | TaskChange::CompletedApprovalRefusal { .. }
+            | TaskChange::Failed { .. } => {
+                if let Some(trace_id) = self.take_trace(id) {
+                    let _ = self.engine.work().take_cancel_message(&trace_id);
+                }
+            }
+            _ => {}
+        }
+        self.inner.apply_update(id, owner, change).await
+    }
+
+    async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
+        let expired = self.inner.expire(now).await?;
+        let tracked: Vec<(String, TaskOwner)> = self
+            .traces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, (_, owner))| (id.clone(), owner.clone()))
+            .collect();
+        let mut dropped_traces = Vec::new();
+        for (id, owner) in tracked {
+            if self.inner.get(&id, &owner).await?.is_none()
+                && let Some(trace_id) = self.take_trace(&id)
+            {
+                dropped_traces.push(trace_id);
+            }
+        }
+        for trace_id in dropped_traces {
+            let _ = self.engine.work().take_cancel_message(&trace_id);
+        }
+        Ok(expired)
+    }
+
+    async fn heartbeat(&self, id: &str, owner: &TaskOwner, now: i64) -> Result<(), TaskStoreError> {
+        self.inner.heartbeat(id, owner, now).await
+    }
+}
+
 /// The MCP server over `registry`: its MCP-exposed commands, the crate's
 /// default tool strategy with the meta-tools, over HTTP each agent's
-/// token's id as the actor's, and `with_approver` wired to HTTP tokens with
-/// role `approver` (plugin.spec.md, section 4.2). Each call runs within `call`.
+/// token's id as the actor's, `with_approver` wired to HTTP tokens with
+/// role `approver` (plugin.spec.md, section 4.2), and MCP Tasks profile 1.0
+/// (`tasks/spec.md`, section 8.1). Each inline call runs within `call`, while
+/// tasks run under the engine's task run budget.
 #[must_use]
 pub fn mcp_server(
     registry: Arc<CommandRegistry>,
@@ -91,8 +265,19 @@ pub fn mcp_server(
     call: Duration,
 ) -> McpServer {
     let call_ms = milliseconds(call);
+    let limits = engine.limits();
+    let task_options = TaskOptions::new()
+        .with_callers_identified_by_hook()
+        .with_allow_input(false)
+        .with_max_run_ms(milliseconds(limits.task_run))
+        .with_poll_interval_ms(TASK_POLL_INTERVAL_MS)
+        .with_ttl_ms(TASK_TTL_MS);
+    let task_store = Arc::new(MailTaskStore::new(Arc::clone(&engine)));
     McpServer::new(registry, crate::PROGRAM, env!("CARGO_PKG_VERSION"))
         .with_instructions(INSTRUCTIONS)
+        .with_default_timeout_ms(Some(call_ms))
+        .with_task_store(task_store)
+        .with_task_options(task_options)
         .with_approver(move |context| crate::is_approver(&engine, context))
         .with_context_hook(move |request, context| async move {
             // A batch or a pipeline runs many commands in one call, each
@@ -104,7 +289,6 @@ pub fn mcp_server(
                 )
                 .with_suggestion("Call each command on its own, with afd-call or its tool."));
             }
-            let context = context.with_timeout(call_ms);
             // Over stdio there is no request: the process boundary is the
             // trust boundary, and there is one caller.
             let Some(parts) = request.http_parts() else {
@@ -513,6 +697,7 @@ pub async fn serve(
         .map_err(|error| error.to_string());
     worker.stop().await;
     drop(entries);
+    engine.close_store();
     served
 }
 
@@ -548,5 +733,59 @@ pub async fn serve_stdio(
         .serve_stdio()
         .await;
     worker.stop().await;
+    engine.close_store();
     served.map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use afd::{CommandDefinition, CommandHandler, CommandResult, success};
+
+    struct DummyHandler;
+
+    #[async_trait]
+    impl CommandHandler for DummyHandler {
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: CommandContext,
+        ) -> CommandResult<serde_json::Value> {
+            success(json!({}))
+        }
+    }
+
+    #[tokio::test]
+    async fn mail_task_store_expire_prunes_traces_and_cancel_messages() {
+        let engine = Arc::new(Engine::new(None));
+        let store = MailTaskStore::new(Arc::clone(&engine));
+        let def = CommandDefinition::new("mail-sync", "sync", vec![], DummyHandler);
+        let input = json!({});
+        let context = CommandContext::new().with_trace_id("trace-expired");
+        let owner = TaskOwner::from_binding("agent-1");
+        let record = TaskRecord::new("task-1", owner, "mail-sync", 1_000, 500, 100);
+        store
+            .create_for(record, TaskCall::new(&def, &input, &context))
+            .await
+            .unwrap();
+        engine.work().record_cancel_message(
+            "trace-expired",
+            "account 1: cancelled; the pass stopped".into(),
+        );
+
+        // Before expiry: both the trace entry and cancel message remain.
+        assert_eq!(store.expire(1_200).await.unwrap(), 0);
+        assert!(!store.traces.lock().unwrap().is_empty());
+
+        // After expiry (created_at 1_000 + ttl_ms 500 = 1_500): both are pruned.
+        assert_eq!(store.expire(2_000).await.unwrap(), 1);
+        assert!(
+            store.traces.lock().unwrap().is_empty(),
+            "expire() must prune dropped task ids from traces"
+        );
+        assert!(
+            engine.work().take_cancel_message("trace-expired").is_none(),
+            "expire() must prune dropped task cancel messages"
+        );
+    }
 }

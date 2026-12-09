@@ -270,8 +270,11 @@ directly at a terminal, with no server, may run for longer, printing its progres
 - A rebuild takes the store for one batch at a time, the same way at the command line, so that on
   a server other commands run between its batches. While it runs, lists and search show what it
   has derived so far.
-- **A call's limits.** Each command a call runs, on either route, has a 60-second deadline; one
-  that outlasts it is stopped and fails with the `afd` crate's `TIMEOUT`.
+- **A call's limits.** Each command a call runs, on either route, has a 60-second deadline, set as
+  the server's default, not in its context hook, except for a command the server runs as an MCP task
+  (step F8b), whose handler is held to the task's run budget, six hours; the call that creates the
+  task, and every `tasks/get` and `tasks/cancel`, are answered within the 60 seconds. One that
+  outlasts its deadline is stopped and fails with the `afd` crate's `TIMEOUT`.
   - The server refuses `afd-batch` and `afd-pipe` with `ONE_COMMAND_PER_CALL`, because they would
     run several commands, each within the limits, in one call.
   - A reply larger than 4 MiB fails with `REPLY_TOO_LARGE`, which says that a command that changes
@@ -300,7 +303,9 @@ directly at a terminal, with no server, may run for longer, printing its progres
   actor's id, so a token made later with a revoked token's name is a different caller and
   inherits nothing.
 - Each token is a distinct caller, which is what lets the server create tasks over HTTP
-  (`TaskOptions::with_callers_identified_by_hook`). Over stdio there is one caller.
+  (`TaskOptions::with_callers_identified_by_hook`). Loam reaches the engine with one token, so every
+  task Loam starts has that one owner, and Loam keeps who started each
+  ([`tasks/spec.md`](tasks/spec.md#62-who-reads-and-cancels), 6.2). Over stdio there is one caller.
 - Whether the command line has a terminal is the command line's own report. A server that
   receives a forwarded call cannot check it ([3.5](#35-commands-only-a-person-may-run)).
 - **As step B5 built it.** An agent's token is `lmail_agent_` and 64 hex digits from the
@@ -1857,7 +1862,10 @@ message its place and state before, and its outcome.
 - **Beside a pass of sync.** A change inside a call can run while a pass does. A pass that
   listed a mailbox in full before a change and compares after it may take a copy the change just
   recorded for gone; the next pass finds it again. Nothing is lost at the provider, which is the
-  record.
+  record. A pass records whether a direct request merged into it, and which tasks wait on it; a
+  task's cancel withdraws its request, stops the pass only when nothing else waits on it and it is
+  not the scheduled pass, and leaves the task a last status saying whether the pass stopped or goes
+  on ([`tasks/spec.md`](tasks/spec.md#81-what-changes), 8.1).
 
 ### 9.2 The commands
 
@@ -2772,7 +2780,7 @@ says otherwise.
 | `mail-account-add`, `mail-account-remove` | B | Local; a person; removing is destructive | cli | Removing an account deletes its mail from the store, not from the provider, and its preview says so. Adding is step B3's; removing is step B5's ([3.5](#35-commands-only-a-person-may-run)) |
 | `mail-token-create`, `mail-token-revoke` | B | Local; a person; revoking is destructive | cli | The new token is shown once (or written to a new owner-only file via `--out`). Its result is removed from the journal ([13.1](#131-the-journal)). Step B5: creating asks for approval and refuses a name another token has; revoking an id that is not there is `TOKEN_NOT_FOUND`. Step F1: `role` (`agent` or `approver`, `lmail_approver_` prefix) |
 | `mail-token-list` | B | Read | cli | Each token's id, name, `role` (step F1) and when it was made; never the token, which the store does not have. A read, so no approval (step B5) |
-| `mail-sync` | B | Local | cli, mcp | Returns counts only ([5.7](#57-what-synced-means)). On a server it asks for a pass and returns at once (step B5) |
+| `mail-sync` | B | Local | cli, mcp | Returns counts only ([5.7](#57-what-synced-means)). On a server it asks for a pass and returns at once (step B5). Step F8b: `task: optional`; as a task it waits for its pass and reports counts ([`tasks/spec.md`](tasks/spec.md#81-what-changes), 8.1) |
 | `mail-thread-list`, `mail-thread-open`, `mail-message-open` | B | Read | cli, mcp | An output budget on each; lists are paged by cursor. Step B4: `mail-thread-list` takes a mailbox's id and gives its threads newest first; `mail-thread-open` a thread's messages oldest first, with each message's evidence; `mail-message-open` fetches a message's body when it is not held, whole when it is 1 MiB or less and in parts when it is larger (M20), trying each mailbox that shows it, and gives its recipients, evidence, links, files and a window of its visible text, with where the next window starts. The window is fitted to the budget as the budget measures the result; when even a small window does not fit, the HTML, then the hidden text, then half the links are left out and named in `leftOut`, and past that the call fails rather than give an empty window. A person at a terminal gets each command's largest budget. Step F7b (the app's amendment, E6): each of `mail-thread-list`'s threads gains `lastSenderAddress` beside `lastSender` in its content part, and each of `mail-thread-open`'s messages gains `account` ([12.1](#121-content-labels)) |
 | `mail-attachment-open` | B | Read | cli, mcp | Fetches the attachment if it is not held. Returns a path in the data directory to the command line, and bytes within the budget over MCP. Step B4 opens a file of a message held whole, fetching the message first, and a file of a message held in parts, fetching that part alone when it is not held, up to 256 MiB; its bytes are then decoded on their own (a part of a forwarded message held whole is read from that message), its type read from them and the message derived again. The file at the command line is named by the engine (the part's place, and an ending for what its bytes show), never by the message; over MCP the bytes are base64 inside the content part, a window at a time from `from`, with where the next starts |
 | `mail-search` | B | Read | cli, mcp | Step B4: the best matches first, paged by cursor up to the first 1 000. Step F7b (the app's amendment, E6): each hit gains `account`, and `senderAddress` beside `sender` in its content part ([12.1](#121-content-labels)) |
@@ -2829,10 +2837,12 @@ Differences from the proposal's draft list:
   `mail-story-propose` and `mail-story-dismiss`.
 - The extractor commands are deferred.
 
-No command here declares task support. The crate refuses `task` beside an approval policy, the
-command line always runs inline, and a call must return within a mount's 60 seconds, so long
-work is the server's and is read by its state. Tasks may be added to `mail-sync` and the
-operation commands when Loam has a surface for them (L3).
+`mail-sync` alone declares task support (step F8b). The engine serves the `tasks` profile at 1.0
+(`TaskOptions::with_allow_input(false)`): under 1.1, the crate's default with its in-memory store, a
+held command may be a task that asks its person through `input_required` and `tasks/update`, which
+Loam's mount neither forwards nor answers, so no held command declares a task, and one that did
+would stop the engine's build. The command line always runs inline. Every other long piece of work
+stays the server's, read by its state: a rebuild through `mail-status`, an operation through its id.
 
 ## 12. Results
 
@@ -3064,7 +3074,7 @@ Beside the proposal's [section 12](../../../../../docs/features/active/mail/mail
 - Extractors ([10.4](#104-extractors-deferred)).
 - Syncing drafts with the provider.
 - Encryption of the engine's own (M21).
-- Task support on any command, until Loam has a surface for tasks (L3).
+- Task support on any command but `mail-sync`.
 - Windows and Linux are not excluded, and nothing here is specific to macOS but the path named
   in [3.1](#31-the-data-directory). Linux runs every test. On Windows, Loam's desktop workflow runs
   the owner-only files' tests and the engine's test build against Loam (P5-A9), daily and by hand.

@@ -25,6 +25,7 @@
 //!   cannot read never holds back a mailbox.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use afd::Clock;
@@ -154,6 +155,39 @@ pub struct MailboxReport {
     pub error: Option<String>,
 }
 
+/// Structured progress counts for a sync pass: ids and counts only, never
+/// names, subjects or addresses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyncCounts {
+    /// The account currently being synced, if any.
+    pub account: Option<i64>,
+    /// Headers fetched so far in this pass.
+    pub headers: u64,
+    /// Total headers known to fetch (fetched plus remaining in queue).
+    pub headers_total: u64,
+    /// Bodies fetched so far in this pass.
+    pub bodies: u64,
+    /// Messages derived again so far in this pass.
+    pub rederived: u64,
+}
+
+impl SyncCounts {
+    /// Formats progress in ids and counts only (never names, subjects or addresses).
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self.account {
+            Some(id) => format!(
+                "account {id}: {} of {} headers, {} bodies",
+                self.headers, self.headers_total, self.bodies
+            ),
+            None => format!(
+                "all accounts: {} of {} headers, {} bodies",
+                self.headers, self.headers_total, self.bodies
+            ),
+        }
+    }
+}
+
 /// What a pass did in an account.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountReport {
@@ -228,6 +262,45 @@ pub async fn sync_account(
     clock: &dyn Clock,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<AccountReport, SyncError> {
+    sync_account_with_hooks(
+        engine,
+        connector,
+        account,
+        options,
+        clock,
+        progress,
+        &|_| {},
+        None,
+    )
+    .await
+}
+
+/// Runs one pass over `account`, reporting structured counts after each step
+/// and stopping cleanly at the next step when `stop` is set. What was fetched
+/// before a stop stays in the store.
+///
+/// # Errors
+/// [`SyncError::Provider`] when the provider refuses the sign-in, or cannot
+/// be reached after [`Options::retries`] new connections, and
+/// [`SyncError::Store`] when the store refuses.
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_account_with_hooks(
+    engine: &Engine,
+    connector: &dyn Connector,
+    account: &AccountRow,
+    options: &Options,
+    clock: &dyn Clock,
+    progress: &(dyn Fn(&str) + Sync),
+    on_counts: &(dyn Fn(SyncCounts) + Sync),
+    stop: Option<&AtomicBool>,
+) -> Result<AccountReport, SyncError> {
+    let should_stop = || stop.is_some_and(|flag| flag.load(Ordering::Acquire));
+    if should_stop() {
+        return Ok(AccountReport {
+            account: account.id.0,
+            mailboxes: Vec::new(),
+        });
+    }
     let mut connection = Connection {
         connector,
         account,
@@ -237,23 +310,27 @@ pub async fn sync_account(
         failures: 0,
         batch_failures: 0,
     };
-    let plans = mailboxes(engine, &mut connection, clock).await?;
+    let plans = mailboxes(engine, &mut connection, clock, stop).await?;
     let mut plans: Vec<Plan> = plans;
-    loop {
+    'pass: loop {
         let mut working = false;
-        for plan in &mut plans {
-            if matches!(plan.stage, Stage::Done) {
+        for index in 0..plans.len() {
+            if should_stop() {
+                break 'pass;
+            }
+            if matches!(plans[index].stage, Stage::Done) {
                 continue;
             }
             working = true;
-            let step = step(engine, &mut connection, plan, options, clock).await;
+            let step = step(engine, &mut connection, &mut plans[index], options, clock).await;
             match step {
                 Ok(()) => {
                     connection.failures = 0;
                     connection.batch_failures = 0;
-                    plan.batch_failures = 0;
-                    plan.open_failures = 0;
-                    progress(&describe(plan));
+                    plans[index].batch_failures = 0;
+                    plans[index].open_failures = 0;
+                    on_counts(account_counts(account.id.0, &plans));
+                    progress(&describe(&plans[index]));
                 }
                 Err(Failure::Batch(error)) => {
                     // The connection worked and the request failed. A new
@@ -262,9 +339,16 @@ pub async fn sync_account(
                     // does; a request that keeps failing is narrowed instead.
                     connection.drop_connection();
                     connection.batch_failures += 1;
+                    if should_stop() {
+                        break 'pass;
+                    }
                     // A short wait, so that a provider that accepts sign-ins
                     // and fails every request is not signed in to at once.
                     tokio::time::sleep(options.backoff).await;
+                    if should_stop() {
+                        break 'pass;
+                    }
+                    let plan = &mut plans[index];
                     if connection.batch_failures > MOST_BATCH_FAILURES {
                         let message = error.to_string();
                         engine.with_store(|store| store.set_error(plan.row.id, &message))?;
@@ -287,6 +371,7 @@ pub async fn sync_account(
                     // A mailbox whose opening keeps failing on connections
                     // that could be made stops for this pass. A connection
                     // that cannot be made is the account's failure, below.
+                    let plan = &mut plans[index];
                     if connection.provider.is_some() {
                         plan.open_failures += 1;
                     }
@@ -297,6 +382,9 @@ pub async fn sync_account(
                         plan.stage = Stage::Done;
                         connection.drop_connection();
                         continue;
+                    }
+                    if should_stop() {
+                        break 'pass;
                     }
                     if let Err(error) = connection.recover(error).await {
                         let message = error.to_string();
@@ -309,6 +397,7 @@ pub async fn sync_account(
                     if error == ProviderError::TooDeep {
                         connection.drop_connection();
                     }
+                    let plan = &mut plans[index];
                     let message = error.to_string();
                     engine.with_store(|store| store.set_error(plan.row.id, &message))?;
                     plan.report.error = Some(message);
@@ -317,7 +406,8 @@ pub async fn sync_account(
                 Err(Failure::Stop(error)) => {
                     if let SyncError::Provider(provider) = &error {
                         let message = provider.to_string();
-                        engine.with_store(|store| store.set_error(plan.row.id, &message))?;
+                        engine
+                            .with_store(|store| store.set_error(plans[index].row.id, &message))?;
                     }
                     connection.close().await;
                     return Err(error);
@@ -335,6 +425,25 @@ pub async fn sync_account(
         account: account.id.0,
         mailboxes: plans.into_iter().map(|plan| plan.report).collect(),
     })
+}
+
+fn account_counts(account: i64, plans: &[Plan]) -> SyncCounts {
+    let headers: u64 = plans.iter().map(|plan| plan.report.added).sum();
+    let remaining: u64 = plans
+        .iter()
+        .map(|plan| match &plan.stage {
+            Stage::Headers { queue, .. } => u64::try_from(queue.len()).unwrap_or(u64::MAX),
+            _ => 0,
+        })
+        .sum();
+    let bodies: u64 = plans.iter().map(|plan| plan.report.bodies).sum();
+    SyncCounts {
+        account: Some(account),
+        headers,
+        headers_total: headers.saturating_add(remaining),
+        bodies,
+        rederived: 0,
+    }
 }
 
 /// How a step failed.
@@ -453,8 +562,13 @@ async fn mailboxes(
     engine: &Engine,
     connection: &mut Connection<'_>,
     clock: &dyn Clock,
+    stop: Option<&AtomicBool>,
 ) -> Result<Vec<Plan>, SyncError> {
+    let should_stop = || stop.is_some_and(|flag| flag.load(Ordering::Acquire));
     let remote = loop {
+        if should_stop() {
+            return Ok(Vec::new());
+        }
         let listed = match connection.provider().await {
             Ok(provider) => provider.mailboxes().await,
             Err(error) => Err(error),
@@ -463,6 +577,9 @@ async fn mailboxes(
             Ok(remote) => break remote,
             Err(error) => match Failure::from(error) {
                 Failure::Again(error) | Failure::Batch(error) | Failure::Mailbox(error) => {
+                    if should_stop() {
+                        return Ok(Vec::new());
+                    }
                     connection
                         .recover(error)
                         .await
@@ -1225,4 +1342,80 @@ fn describe(plan: &Plan) -> String {
         "mailbox {} ({}): {} added, {} bodies, {} not returned; {stage}",
         report.mailbox, report.role, report.added, report.bodies, report.not_returned
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::Home;
+    use afd::SystemClock;
+    use async_trait::async_trait;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    struct StopOnFirstConnect {
+        stop: Arc<AtomicBool>,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Connector for StopOnFirstConnect {
+        async fn connect(&self, _account: &AccountRow) -> Result<Box<dyn Provider>, ProviderError> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            self.stop.store(true, Ordering::Release);
+            Err(ProviderError::Unavailable("offline"))
+        }
+    }
+
+    #[tokio::test]
+    async fn mailboxes_retry_stops_when_stop_flag_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("data"));
+        let engine = Engine::new(Some(home));
+        let account_id = engine
+            .with_store(|store| store.add_account("icloud", "u@example.com", 0))
+            .unwrap();
+        let account = engine
+            .with_store(|store| {
+                store
+                    .accounts()
+                    .map(|rows| rows.into_iter().find(|r| r.id == account_id))
+            })
+            .unwrap()
+            .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let connector = StopOnFirstConnect {
+            stop: Arc::clone(&stop),
+            attempts: Arc::clone(&attempts),
+        };
+        let options = Options {
+            retries: 2,
+            backoff: Duration::from_millis(20),
+            ..Options::default()
+        };
+
+        let result = sync_account_with_hooks(
+            &engine,
+            &connector,
+            &account,
+            &options,
+            &SystemClock,
+            &|_| {},
+            &|_| {},
+            Some(stop.as_ref()),
+        )
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "mailboxes() must stop cleanly when stop flag is set"
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "mailboxes() must not retry after stop flag is set"
+        );
+    }
 }
