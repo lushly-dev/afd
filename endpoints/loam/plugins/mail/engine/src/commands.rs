@@ -1,11 +1,12 @@
 //! The engine's commands (the specification's section 11), a step at a time.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use afd::{
     ApprovalDecision, ApprovalPolicy, CommandContext, CommandDefinition, CommandError,
     CommandHandler, CommandInterface, CommandParameter, CommandResult, ExposeOptions,
-    JsonSchemaType, failure, success,
+    JsonSchemaType, TaskSupport, failure, success,
 };
 use async_trait::async_trait;
 use serde_json::json;
@@ -14,8 +15,8 @@ use crate::engine::Engine;
 use crate::provider::ProviderError;
 use crate::secrets::account_key;
 use crate::store::{AccountRow, MailboxRow, MailboxStatus, RebuildProgress, StoreError, TokenRole};
-use crate::sync::{AccountReport, SyncError, sync_account};
-use crate::work::Accounts;
+use crate::sync::{AccountReport, SyncCounts, SyncError, sync_account_with_hooks};
+use crate::work::{Accounts, WithdrawOutcome};
 
 /// A store's refusal as a command's failure, in the engine's own words.
 #[must_use]
@@ -268,29 +269,89 @@ pub(crate) async fn sync_now(
     named: Option<i64>,
     clock: &dyn afd::Clock,
 ) -> Result<serde_json::Value, Box<CommandError>> {
+    sync_now_inner(engine, named, clock, None, None).await
+}
+
+/// One pass of sync run by the background worker, reporting structured counts
+/// for task waiters on `pass_id` and stopping cleanly when `stop` is set.
+pub(crate) async fn sync_now_for_work(
+    engine: &Engine,
+    named: Option<i64>,
+    clock: &dyn afd::Clock,
+    pass_id: u64,
+    stop: &AtomicBool,
+) -> Result<serde_json::Value, Box<CommandError>> {
+    sync_now_inner(engine, named, clock, Some(pass_id), Some(stop)).await
+}
+
+async fn sync_now_inner(
+    engine: &Engine,
+    named: Option<i64>,
+    clock: &dyn afd::Clock,
+    pass_id: Option<u64>,
+    stop: Option<&AtomicBool>,
+) -> Result<serde_json::Value, Box<CommandError>> {
     let Some(connector) = engine.connector().cloned() else {
         return Err(Box::new(CommandError::new(
             "PROVIDER_UNAVAILABLE",
             "this build of the engine cannot reach a provider",
         )));
     };
+    let should_stop = || stop.is_some_and(|flag| flag.load(Ordering::Acquire));
     let accounts = accounts_for(engine, named)?;
     let mut reports = Vec::new();
+    let mut completed_headers: u64 = 0;
+    let mut completed_bodies: u64 = 0;
+    let mut last_counts = SyncCounts::default();
     for account in &accounts {
+        if should_stop() {
+            break;
+        }
         let progress = |line: &str| {
             engine.report(&format!("account {}: {line}", account.id.0));
         };
-        match sync_account(
+        let prior_headers = completed_headers;
+        let prior_bodies = completed_bodies;
+        let on_counts = |counts: SyncCounts| {
+            if let Some(pid) = pass_id {
+                let cumulative = SyncCounts {
+                    account: counts.account,
+                    headers: prior_headers.saturating_add(counts.headers),
+                    headers_total: prior_headers.saturating_add(counts.headers_total),
+                    bodies: prior_bodies.saturating_add(counts.bodies),
+                    rederived: counts.rederived,
+                };
+                engine
+                    .work()
+                    .sync_progress(pid, cumulative, counts.describe());
+            }
+        };
+        match sync_account_with_hooks(
             engine,
             connector.as_ref(),
             account,
             engine.sync_options(),
             clock,
             &progress,
+            &on_counts,
+            stop,
         )
         .await
         {
-            Ok(report) => reports.push(report_json(&report)),
+            Ok(report) => {
+                let headers: u64 = report.mailboxes.iter().map(|m| m.added).sum();
+                let bodies: u64 = report.mailboxes.iter().map(|m| m.bodies).sum();
+                completed_headers = completed_headers.saturating_add(headers);
+                completed_bodies = completed_bodies.saturating_add(bodies);
+                last_counts = SyncCounts {
+                    account: (accounts.len() == 1).then_some(account.id.0),
+                    headers: completed_headers,
+                    headers_total: completed_headers,
+                    bodies: completed_bodies,
+                    rederived: 0,
+                };
+                reports.push(report_json(&report));
+            }
             Err(error) if accounts.len() == 1 => return Err(Box::new(sync_failure(&error))),
             Err(error) => {
                 let error = sync_failure(&error);
@@ -303,13 +364,58 @@ pub(crate) async fn sync_now(
     }
     // Mail an older derivation read is read again, a while each pass. A
     // failure here is reported beside the pass, which stands.
-    let (rederived, rederive_error) = rederive_for_a_while(engine, clock).await;
+    let (rederived, rederive_error) = if should_stop() {
+        (0, None)
+    } else {
+        rederive_for_a_while(engine, clock, pass_id, last_counts, stop).await
+    };
     let rederive_error = rederive_error.map(|error| store_failure(&error).message);
-    Ok(json!({
+    let mut out = json!({
         "accounts": reports,
         "rederived": rederived,
         "rederiveError": rederive_error,
-    }))
+    });
+    if should_stop() {
+        out["stopped"] = json!(true);
+    }
+    Ok(out)
+}
+
+/// Drops a cancelled task's sync waiter if the handler future is aborted by
+/// `tasks/cancel`, recording the final `statusMessage` saying whether the pass
+/// stopped or goes on.
+struct SyncTaskGuard<'a> {
+    engine: &'a Engine,
+    pass_id: u64,
+    waiter_id: u64,
+    accounts: Accounts,
+    trace_id: Option<String>,
+    armed: bool,
+}
+
+impl Drop for SyncTaskGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let outcome = self
+            .engine
+            .work()
+            .withdraw_sync_task(self.pass_id, self.waiter_id);
+        let message = match outcome {
+            WithdrawOutcome::Stopped => {
+                format!("{}: cancelled; the pass stopped", self.accounts.label())
+            }
+            WithdrawOutcome::Continues => format!(
+                "{}: cancelled; the pass goes on for another request",
+                self.accounts.label()
+            ),
+            WithdrawOutcome::AlreadyEnded => return,
+        };
+        if let Some(trace_id) = &self.trace_id {
+            self.engine.work().record_cancel_message(trace_id, message);
+        }
+    }
 }
 
 struct Sync {
@@ -348,7 +454,10 @@ impl CommandHandler for Sync {
                 return failure(*error);
             }
             let accounts = named.map_or(Accounts::All, Accounts::One);
-            return success(work.ask_sync(accounts).json("sync"));
+            if !context.is_task() {
+                return success(work.ask_sync(accounts).json("sync"));
+            }
+            return self.wait_for_task(accounts, named, &context).await;
         }
         if follow && context.interface != Some(CommandInterface::Cli) {
             return failure(
@@ -369,10 +478,108 @@ impl CommandHandler for Sync {
     }
 }
 
+impl Sync {
+    /// Asks the server's worker for a sync pass and waits for it without
+    /// holding the store, reporting progress in ids and counts only.
+    async fn wait_for_task(
+        &self,
+        accounts: Accounts,
+        named: Option<i64>,
+        context: &CommandContext,
+    ) -> CommandResult<serde_json::Value> {
+        let mut handle = self.engine.work().ask_sync_task(accounts);
+        let mut guard = SyncTaskGuard {
+            engine: &self.engine,
+            pass_id: handle.pass_id,
+            waiter_id: handle.waiter_id,
+            accounts,
+            trace_id: context.trace_id.clone(),
+            armed: true,
+        };
+        let limits = self.engine.limits();
+        let wait_for = limits.task_run.saturating_sub(limits.task_lead);
+        let deadline = tokio::time::Instant::now() + wait_for;
+
+        let mut last_message: Option<String> = None;
+        let initial = handle.rx.borrow_and_update().clone();
+        if let Some(outcome) = initial.ended {
+            guard.armed = false;
+            return success(json!({
+                "work": "sync",
+                "account": named,
+                "finished": true,
+                "outcome": outcome,
+            }));
+        }
+        if let Some(message) = initial.message {
+            context.report_progress(&message);
+            last_message = Some(message);
+        }
+
+        loop {
+            tokio::select! {
+                changed = handle.rx.changed() => {
+                    let snapshot = handle.rx.borrow_and_update().clone();
+                    if let Some(message) = snapshot.message
+                        && last_message.as_deref() != Some(message.as_str())
+                    {
+                        context.report_progress(&message);
+                        last_message = Some(message);
+                    }
+                    if let Some(outcome) = snapshot.ended {
+                        guard.armed = false;
+                        return success(json!({
+                            "work": "sync",
+                            "account": named,
+                            "finished": true,
+                            "outcome": outcome,
+                        }));
+                    }
+                    if changed.is_err() {
+                        guard.armed = false;
+                        return failure(
+                            CommandError::new(
+                                "WORK_STOPPED",
+                                "the sync pass ended without reporting an outcome",
+                            )
+                            .with_suggestion(
+                                "Read mail-status to see the engine's current sync state.",
+                            ),
+                        );
+                    }
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    let counts = handle.rx.borrow().counts;
+                    self.engine
+                        .work()
+                        .detach_sync_task(guard.pass_id, guard.waiter_id);
+                    guard.armed = false;
+                    let suggestion = "Read mail-status for the pass's current state, or start another mail-sync task to keep following it.";
+                    let mut result = success(json!({
+                        "work": "sync",
+                        "account": named,
+                        "finished": false,
+                        "counts": {
+                            "headers": counts.headers,
+                            "headersTotal": counts.headers_total,
+                            "bodies": counts.bodies,
+                            "rederived": counts.rederived,
+                        },
+                        "suggestion": suggestion,
+                    }));
+                    result.suggestions = Some(vec![suggestion.to_string()]);
+                    return result;
+                }
+            }
+        }
+    }
+}
+
 /// `mail-sync`: runs a pass of sync over every account, or the one named
 /// (the specification's section 5.7). With `follow`, at the command line, it
 /// keeps syncing until stopped. On a server it asks the server for a pass and
-/// returns at once; `mail-status` reports it.
+/// returns at once; called as an MCP task it waits for its pass and reports
+/// counts (`tasks/spec.md`, 8.1).
 #[must_use]
 pub fn sync(engine: Arc<Engine>) -> CommandDefinition {
     CommandDefinition::new(
@@ -393,6 +600,7 @@ pub fn sync(engine: Arc<Engine>) -> CommandDefinition {
         Sync { engine },
     )
     .as_mutation()
+    .with_task(TaskSupport::Optional)
     .with_expose(ExposeOptions::new().with_cli(true).with_mcp(true))
 }
 
@@ -406,10 +614,16 @@ const REDERIVE_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 async fn rederive_for_a_while(
     engine: &Engine,
     clock: &dyn afd::Clock,
+    pass_id: Option<u64>,
+    mut counts: SyncCounts,
+    stop: Option<&AtomicBool>,
 ) -> (u64, Option<StoreError>) {
     let started = std::time::Instant::now();
     let mut done = 0u64;
     while started.elapsed() < REDERIVE_FOR {
+        if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            break;
+        }
         let batch = match engine.with_store(|store| store.rederive_stale(200, clock.now())) {
             Ok(batch) => batch,
             // What was derived before the failure stays derived.
@@ -420,6 +634,12 @@ async fn rederive_for_a_while(
         }
         done += u64::try_from(batch).unwrap_or(u64::MAX);
         engine.report(&format!("derived {done} messages again"));
+        if let Some(pid) = pass_id {
+            counts.rederived = done;
+            engine
+                .work()
+                .sync_progress(pid, counts, format!("rederiving: {done} messages"));
+        }
         // Where a server stops its work, between two batches.
         tokio::task::yield_now().await;
     }

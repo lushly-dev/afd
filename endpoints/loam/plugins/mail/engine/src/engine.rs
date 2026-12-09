@@ -18,17 +18,24 @@ use crate::sync::Options;
 /// Where a command that runs for a while says how far it has come.
 pub type Progress = Arc<dyn Fn(&str) + Send + Sync>;
 
+enum StoreSlot {
+    Unopened,
+    Open(Box<Store>),
+    Closed,
+}
+
 /// The engine a registry's commands act on.
 pub struct Engine {
     /// `None` when the platform names no place for it and `LOAM_MAIL_HOME`
     /// is unset: `help` still runs, and a command that needs the store fails.
     home: Option<Home>,
     /// Opened by the first command that needs it, so that `help` takes no
-    /// lock and makes no directory.
-    store: Mutex<Option<Store>>,
-    /// Whether this process has opened the store, and so holds its lock:
-    /// once set it stays set, since the store is never closed. Read without
-    /// waiting for a command that is using the store.
+    /// lock and makes no directory; transitions to `Closed` on shutdown and
+    /// never reopens.
+    store: Mutex<StoreSlot>,
+    /// Whether this process currently owns the store, and so holds its lock:
+    /// cleared synchronously by `close_store` before dropping the store. Read
+    /// without waiting for a command that is using the store.
     owns_store: AtomicBool,
     progress: Option<Progress>,
     /// How sync reaches accounts' providers; `None` in a build that syncs
@@ -73,10 +80,15 @@ pub struct Engine {
 /// mount (the specification's 3.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// How long a call may run.
+    /// How long an inline call may run.
     pub call: std::time::Duration,
     /// The largest reply, in bytes.
     pub reply: usize,
+    /// How long an MCP task may run (`TaskOptions::with_max_run_ms`, 6 hours).
+    pub task_run: std::time::Duration,
+    /// How far before `task_run` a `mail-sync` task ends its wait cleanly with
+    /// `finished: false` so it never hits `TIMEOUT` (1 minute).
+    pub task_lead: std::time::Duration,
 }
 
 impl Default for Limits {
@@ -84,6 +96,8 @@ impl Default for Limits {
         Self {
             call: std::time::Duration::from_secs(60),
             reply: 4 * 1024 * 1024,
+            task_run: std::time::Duration::from_secs(6 * 60 * 60),
+            task_lead: std::time::Duration::from_secs(60),
         }
     }
 }
@@ -103,7 +117,7 @@ impl Engine {
         let journal_sink = home.as_ref().map(crate::journal::sink);
         Self {
             home,
-            store: Mutex::new(None),
+            store: Mutex::new(StoreSlot::Unopened),
             owns_store: AtomicBool::new(false),
             progress: None,
             connector: None,
@@ -312,6 +326,16 @@ impl Engine {
         self.with_store(|_| Ok(()))
     }
 
+    /// Closes the store if open, clearing `owns_store` and releasing the data
+    /// directory's lock synchronously. Once closed, this engine never reopens
+    /// the store.
+    pub fn close_store(&self) {
+        let mut held = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        self.owns_store.store(false, Ordering::Release);
+        let previous = std::mem::replace(&mut *held, StoreSlot::Closed);
+        drop(previous);
+    }
+
     /// Runs `work` on the store, opening it first if this is its first use.
     ///
     /// Inside a server's runtime the work leaves the async thread it was
@@ -342,9 +366,10 @@ impl Engine {
         // A command that panicked left the store as SQLite and the log keep
         // it: every write is a transaction, so the next command may go on.
         let mut held = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        let store = match held.as_mut() {
-            Some(store) => store,
-            None => {
+        let store = match &mut *held {
+            StoreSlot::Open(store) => store,
+            StoreSlot::Closed => return Err(StoreError::InUse),
+            StoreSlot::Unopened => {
                 let home = self
                     .home
                     .as_ref()
@@ -352,9 +377,12 @@ impl Engine {
                 let opened = Store::open(home)?;
                 let key = opened.proof_key()?;
                 self.set_proof_key(key);
-                let store = held.insert(opened);
+                *held = StoreSlot::Open(Box::new(opened));
                 self.owns_store.store(true, Ordering::Release);
-                store
+                match &mut *held {
+                    StoreSlot::Open(store) => store,
+                    StoreSlot::Unopened | StoreSlot::Closed => unreachable!(),
+                }
             }
         };
         work(store)
@@ -464,5 +492,42 @@ impl Engine {
         if sink.append(redacted).await.is_err() {
             self.report("the journal could not be written");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_store_clears_owns_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("data"));
+        let engine = Engine::new(Some(home.clone()));
+        engine.open_store().unwrap();
+        assert!(engine.owns_store());
+
+        engine.close_store();
+        assert!(
+            !engine.owns_store(),
+            "close_store must clear owns_store before releasing HomeLock"
+        );
+
+        let engine2 = Engine::new(Some(home));
+        engine2.open_store().unwrap();
+        engine2.close_store();
+    }
+
+    #[test]
+    fn close_store_refuses_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("data"));
+        let engine = Engine::new(Some(home));
+        engine.open_store().unwrap();
+        engine.close_store();
+        assert!(
+            matches!(engine.open_store(), Err(StoreError::InUse)),
+            "closed engine must refuse to reopen the store"
+        );
     }
 }
