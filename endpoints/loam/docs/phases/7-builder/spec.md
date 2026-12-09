@@ -11,6 +11,7 @@ Epic: [#4314](https://github.com/lushly-dev/afd/issues/4314). File new work for 
 
 ## Status
 
+- **Exited:** 2026-12-09; `--phase 7` exits 0 on manual runs on `main` at `77155b79` ([the exit run](#phase-7-exit-2026-12-09)).
 - **State:** written 2026-12-05 by the design session that took [#3323](https://github.com/lushly-dev/afd/issues/3323)'s answer (D189) forward. **Revised the same day** after two independent reviews of `68725e97`, a trust and security review and a general review with a walk of the jobs, each of which said "revise"; every finding is answered in [Review 2026-12-05](#review-2026-12-05). A re-check of `758c540c` found every blocker resolved and one new one, the taint of the builder's own loop; seven re-checks in all narrowed its exemption and closed the paths around it, until 3.7's rules became allow-lists. The pull request's two-model review followed ([its record](#the-pull-requests-review-63437607)). **Approved 2026-12-05** by the coordinator, relaying the owner through Focus, on [#4298](https://github.com/lushly-dev/afd/pull/4298), with Q1 to Q6 answered as recommended; nothing built. D189's three measurements were taken the same day ([section 0](#0-measurements-before-approval-d189)); WKWebView's WebRTC result came from this pull request's run of `loam-desktop.yml` on macOS (47524308322) and is in [0.2](#02-webrtc-by-engine-and-webview), so the measurements D189 requires are complete. Ten decisions, D190 to D199, are decided with the approval ([amendments](#amendments-to-the-architecture-and-the-decision-log)), and the architecture and phase 1's section 12 carry them. The six [questions for the owner](#questions-for-the-owner) are answered as recommended.
 - **Last verified:** 2026-12-05 against `main` at `90cf30c7`, from this evidence read in the repository:
   - **The view sandbox:** `endpoints/loam/packages/web/public/sandbox/proxy.js:12` (`INNER_CSP`), `web/public/sandbox/proxy.html` (the proxy's `<meta>` policy), `chrome/src/view/channel.ts` (the outer frame's `allow-scripts allow-same-origin allow-forms`), `chrome/src/view/handler-frame.ts` (D61's handler frame, under the same policies), `chrome/src/view/tokens.ts` and `chrome/src/view/fonts.ts` (tokens and `data:` faces sent in the host context).
@@ -1462,6 +1463,33 @@ Recommendation: (a), with fair confidence. An approval is the workspace's decisi
 - **(c) A run whose trigger is an artifact's event and whose mapping reads the payload waits at `ask`,** confirmed by the person each time.
   - Tradeoff: safe and complete, but a run waits for someone who may be away, and phase 5's confirmation expires in 10 minutes, so most would end unanswered.
   - Cost: a queue of pending automation runs and their expiry, beyond (b)'s.
+
+## Phase 7 exit, 2026-12-09
+
+**Phase 7 has exited.** Milestone A's steps 1 to 10, milestone B's B0 and steps 11 to 13, milestone C's C0 and steps 14 to 17, and step 18's exit check ([#4760](https://github.com/lushly-dev/afd/pull/4760)) with the two tests it found missing ([#4782](https://github.com/lushly-dev/afd/pull/4782)) are merged, each on its line in [STATUS.md](../../STATUS.md#7-builder).
+
+**The exit run.** Manual `workflow_dispatch` runs on `main` at `77155b79` (`77155b793`, 2026-12-09): `loam.yml` ([48317058566](https://github.com/lushly-dev/afd/actions/runs/48317058566), attempt 1, all 14 jobs `success`), `ci.yml` ([48317064561](https://github.com/lushly-dev/afd/actions/runs/48317064561), attempt 1, Node 22.x, 24.x and 26.x `success`; `Pull request title` skipped by design) and `loam-desktop.yml` ([48317071197](https://github.com/lushly-dev/afd/actions/runs/48317071197), attempt 1, Linux, Windows and macOS `success`). `node scripts/loam-exit-check.mjs 48317058566 48317064561 48317071197 --phase 7` exits 0 against `scripts/loam-exit-check.p7.minimums.json`:
+
+| Row | Counts |
+| --- | --- |
+| P7-A1 | Units 20 |
+| P7-A2 | Units 9; Chromium 27; Firefox 27; WebKit 27 |
+| P7-A3 | Units 28; `loam-host` 1; Chromium 3; Firefox 3; WebKit 3; Desktop Linux 5, Windows 5, macOS 1 |
+| P7-A4 | Units 38; `loam-host` 1; Chromium 2; Firefox 1; WebKit 1 |
+| P7-A5 | Units 51; its timing 1 |
+| P7-A6 | Units 19; Chromium 5 |
+| P7-A7 | Units 23 |
+| P7-A8 | Units 50 |
+| P7-A9 | Units 10 |
+| P7-B1 | Units 15; `loam-host` 2; Hosted 1 |
+| P7-B2 | Units 9; `loam-host` 1 |
+| P7-B3 | Units 17; Hosted 1 |
+| P7-B4 | Units 18; Hosted 1 |
+| P7-C1 | Units 52; Chromium 2 |
+| P7-C2 | Units 63; `loam-host` 1; Chromium 2; Hosted 3 |
+| P7-C3 | Units 48; `loam-host` 1 |
+
+Section 14's bundle rows are all within their ceilings: first paint 367,084 of 374,050 minified and 110,102 of 112,170 gzip, and the nearest row to its ceiling the `automations` chunk at 4,404 of 4,415. The architecture's exit criterion is met by P7-A6 (described, built, checked, run on the console), P7-B1 and P7-B3 (approved, installed by a second person), P7-A8 (exported) and P7-C3 (graded). Open follow-ups: [#4668](https://github.com/lushly-dev/afd/issues/4668), [#4685](https://github.com/lushly-dev/afd/issues/4685), [#4690](https://github.com/lushly-dev/afd/issues/4690), [#4711](https://github.com/lushly-dev/afd/issues/4711) and [#4720](https://github.com/lushly-dev/afd/issues/4720), with this document's [follow-ups](#follow-ups).
 
 ## Amendments to the architecture and the decision log
 
