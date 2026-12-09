@@ -2102,11 +2102,11 @@
       "upstream_sha256": "af218e2761b9f4b3fdf27730d59af8f28662e60dddcd845d34d643117e61ed90",
       "staged_path": "packages/element/packages/fast-element/src/observation/notifier.pw.spec.ts",
       "staged_sha256": "af218e2761b9f4b3fdf27730d59af8f28662e60dddcd845d34d643117e61ed90",
-      "current_import_sha256": "af218e2761b9f4b3fdf27730d59af8f28662e60dddcd845d34d643117e61ed90",
+      "current_import_sha256": "2adc8743e6f1b8c8199392b68f4f05e9f8d25cdfd324b58f3106553bbd3dd3bc",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/observation/notifier.ts",
@@ -2114,11 +2114,11 @@
       "upstream_sha256": "3316e0ff402c22878ba78a5b12abca381f9e57d1282781cc40f9ca99a29db75f",
       "staged_path": "packages/element/packages/fast-element/src/observation/notifier.ts",
       "staged_sha256": "3316e0ff402c22878ba78a5b12abca381f9e57d1282781cc40f9ca99a29db75f",
-      "current_import_sha256": "3316e0ff402c22878ba78a5b12abca381f9e57d1282781cc40f9ca99a29db75f",
+      "current_import_sha256": "20c963609f2c9366430b7449e34baab3ac475225552a18e2ad052d140f90c9a2",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact staged bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/observation/observable.pw.spec.ts",
@@ -2712,11 +2712,11 @@
       "upstream_sha256": "0d307f6754e2a1637c1894cb9d676f663e7dc599f872bcbc8491fd3cda568475",
       "staged_path": "packages/element/packages/fast-element/src/templating/repeat.pw.spec.ts",
       "staged_sha256": "0d307f6754e2a1637c1894cb9d676f663e7dc599f872bcbc8491fd3cda568475",
-      "current_import_sha256": "f666d1b855493fa8457c96ee027aea370373c746d0903d4052ab6392ababe7a6",
+      "current_import_sha256": "843ed7f4e56c695b67c836844b02a3d1fc7799884925ce0157845eadea7b364b",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/repeat.ts",
@@ -2724,11 +2724,11 @@
       "upstream_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
       "staged_path": "packages/element/packages/fast-element/src/templating/repeat.ts",
       "staged_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
-      "current_import_sha256": "f44daf24ad052da15a8f0b24444bf4bc445cd1d5b38bae34a97492e6e6753bce",
+      "current_import_sha256": "b6d77c7db0cfba0307ecc656149b24c2da8dddc77357e750c7411e418dbccc03",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815)"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/slotted.pw.spec.ts",

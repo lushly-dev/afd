@@ -278,7 +278,8 @@ export class RepeatBehavior<TSource = any> implements ViewBehavior, Subscriber {
         const recycle: RepeatOptions["recycle"] = this.directive.options.recycle;
         const leftoverViews: SyntheticView[] = [];
         let leftoverIndex = 0;
-        let availableViews = 0;
+        let firstPendingIndex = -1;
+        let lastPendingIndex = -1;
 
         for (let i = 0, ii = splices.length; i < ii; ++i) {
             const splice = splices[i];
@@ -288,34 +289,60 @@ export class RepeatBehavior<TSource = any> implements ViewBehavior, Subscriber {
             let addIndex = splice.index;
             const end = addIndex + splice.addedCount;
             const removedViews = views.splice(splice.index, removed.length);
-            const totalAvailableViews = (availableViews =
-                leftoverViews.length + removedViews.length);
 
             for (; addIndex < end; ++addIndex) {
-                const neighbor = views[addIndex];
-                const location = neighbor ? neighbor.firstChild : this.location;
-                let view;
-
-                if (recycle && availableViews > 0) {
-                    if (removeIndex <= totalAvailableViews && removedViews.length > 0) {
-                        view = removedViews[removeIndex];
-                        removeIndex++;
-                    } else {
-                        view = leftoverViews[leftoverIndex];
-                        leftoverIndex++;
-                    }
-                    availableViews--;
+                if (recycle && removeIndex < removedViews.length) {
+                    const view = removedViews[removeIndex++];
+                    views.splice(addIndex, 0, view);
+                    bindView(view, items, addIndex, controller);
                 } else {
-                    view = createChildView(template, controller);
+                    views.splice(addIndex, 0, null as unknown as SyntheticView);
+                    if (firstPendingIndex === -1) {
+                        firstPendingIndex = addIndex;
+                    }
+                    lastPendingIndex = addIndex;
                 }
-
-                views.splice(addIndex, 0, view);
-                bindView(view, items, addIndex, controller);
-                view.insertBefore(location);
             }
 
-            if (removedViews[removeIndex]) {
-                leftoverViews.push(...removedViews.slice(removeIndex));
+            if (removeIndex < removedViews.length) {
+                for (let j = removeIndex, jj = removedViews.length; j < jj; ++j) {
+                    leftoverViews.push(removedViews[j]);
+                }
+            }
+        }
+
+        if (firstPendingIndex !== -1) {
+            let nextLocation: Node = this.location;
+            for (let i = lastPendingIndex + 1, ii = views.length; i < ii; ++i) {
+                const after = views[i];
+                if (after !== null && after.firstChild) {
+                    nextLocation = after.firstChild;
+                    break;
+                }
+            }
+            for (let i = lastPendingIndex; i >= firstPendingIndex; --i) {
+                const existing = views[i];
+                if (existing !== null) {
+                    if (existing.firstChild) {
+                        nextLocation = existing.firstChild;
+                    }
+                } else {
+                    let view: SyntheticView;
+                    if (recycle && leftoverIndex < leftoverViews.length) {
+                        view = leftoverViews[leftoverIndex++];
+                        if (nextLocation.previousSibling !== view.lastChild) {
+                            view.remove();
+                        }
+                    } else {
+                        view = createChildView(template, controller);
+                    }
+                    views[i] = view;
+                    bindView(view, items, i, controller);
+                    view.insertBefore(nextLocation);
+                    if (view.firstChild) {
+                        nextLocation = view.firstChild;
+                    }
+                }
             }
         }
 

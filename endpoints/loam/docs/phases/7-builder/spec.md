@@ -1156,6 +1156,17 @@ The owner raised one ceiling on 2026-12-09 (D235), for violet-elements' Controls
 
 17,950 is the measurement plus about 1%. The other rows are unchanged; the chrome's `overlays` chunk measures 11,808 of 12,200 before and after C5.
 
+### 14.23 Amended 2026-12-09: the `switcher` cold and `kit-editors` ceilings for `fast-element` and `violet-data-grid`
+
+The owner raised two ceilings on 2026-12-09 (D236), for FAST-AF's data-grid virtualization and runtime performance work ([#4815](https://github.com/lushly-dev/afd/issues/4815), [#4825](https://github.com/lushly-dev/afd/pull/4825)), which is not a phase 7 step: `fast-element`'s `Set`-backed `SubscriberSet` and two-pass `repeat` recycling add 245 bytes to the cold `switcher` closure, and `violet-data-grid`'s 2D column virtualization, stateless cell directive, interaction snapshot, window manager, and lazy row presentation grow the lazy `kit-editors` chunk.
+
+| Row | From | To | Measured |
+| --- | --- | --- | --- |
+| `switcherColdMinified` | 45,163 | **45,900** | 45,408 |
+| `kitEditorsMinified` | 232,560 | **252,750** | 250,237 |
+
+Both ceilings are set at the measurement plus about 1%. The other rows are unchanged.
+
 ## 15. Accessibility
 
 The renderer adds no element of its own between the frame and the kit: every element a worker view draws is a kit element or a plain tag with its ARIA attributes, so phase 0's axe checks apply inside the frame. Scoped ids (4.2) keep `aria-labelledby`, `aria-describedby` and `<label for>` working. P7-A2 runs axe on the renderer frame with the full kit form of 0.5. Refused attributes are never silently replaced; an author who needs a label passes `aria-label`, which the allow-list keeps.

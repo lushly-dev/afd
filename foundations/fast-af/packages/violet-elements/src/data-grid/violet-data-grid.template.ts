@@ -1,11 +1,13 @@
 import { html, render, repeat, when } from "@lushly-dev/fast-element";
 
 import type { VioletDataGrid } from "./violet-data-grid";
+import { syncDataCell } from "./violet-data-grid-cell-directive";
 import {
   defaultCellContentTemplate,
   inputCellEditorTemplate,
   selectCellEditorTemplate,
 } from "./violet-data-grid-cell-templates";
+import { spacerWidthStyle } from "./violet-data-grid-column-virtualization";
 import { columnResizeKeyShortcut } from "./violet-data-grid-resize";
 import type {
   VioletPresentedCell,
@@ -13,6 +15,108 @@ import type {
   VioletRenderedRow,
 } from "./violet-data-grid-types";
 import { booleanCellValue as normalizeBooleanCellValue } from "./violet-data-grid-values";
+
+// Frozen 0/1-element sentinels let `repeat()` mount optional table spacers via
+// comment anchors (avoiding HTML5 foster-parenting of `when()` text placeholders
+// inside `<colgroup>` and `<tr>`) with zero per-frame array allocations.
+const SPACER_EMPTY: readonly number[] = Object.freeze([]);
+const SPACER_PRESENT: readonly number[] = Object.freeze([1]);
+
+const richCellBodyTemplate = html<VioletPresentedCell>`
+    ${when(
+      (x) => x.editing && (x.editor === "text" || x.editor === "number"),
+      html<VioletPresentedCell>`
+            <span class="cell-sizing-content" aria-hidden="true">
+                ${render(
+                  (x) => x,
+                  (x) => x.cellTemplate ?? defaultCellContentTemplate,
+                )}
+            </span>
+            ${inputCellEditorTemplate}
+        `,
+    )}
+    ${when(
+      (x) => x.editing && x.editor === "select",
+      html<VioletPresentedCell>`
+            <span class="cell-sizing-content" aria-hidden="true">
+                ${render(
+                  (x) => x,
+                  (x) => x.cellTemplate ?? defaultCellContentTemplate,
+                )}
+            </span>
+            ${selectCellEditorTemplate}
+        `,
+    )}
+    ${when(
+      (x) => x.editing && x.editor === "custom",
+      html<VioletPresentedCell>`
+            <span class="cell-sizing-content" aria-hidden="true">
+                ${render(
+                  (x) => x,
+                  (x) => x.cellTemplate ?? defaultCellContentTemplate,
+                )}
+            </span>
+            ${render(
+              (x) => x,
+              (x) => x.editorTemplate ?? defaultCellContentTemplate,
+            )}
+        `,
+    )}
+    ${when(
+      (x) => !x.editing && x.editor === "checkbox",
+      html<VioletPresentedCell, VioletDataGrid>`
+            <span class="cell-widget" data-align="${(x) => x.align}">
+                <violet-checkbox
+                    class="cell-checkbox"
+                    data-cell-widget="checkbox"
+                    inline
+                    tabindex="${(x, c) =>
+                      String(
+                        (c.parentContext.parent as VioletDataGrid).cellCheckboxTabIndexFor(
+                          x.rowId,
+                          x.columnId,
+                        ),
+                      )}"
+                    aria-label="${(x) => `${x.columnLabel} for ${x.rowLabel}`}"
+                    :checked="${(x) => normalizeBooleanCellValue(x.rawValue)}"
+                    ?disabled="${(x) => !x.editable}"
+                    @click="${(x, c) =>
+                      (c.parentContext.parent as VioletDataGrid).handleCellCheckboxClick(
+                        x.rowId,
+                        x.columnId,
+                        c.event,
+                      )}"
+                ></violet-checkbox>
+            </span>
+        `,
+    )}
+    ${when(
+      (x) => x.editing && Boolean(x.editingError),
+      html<VioletPresentedCell>`
+          <span
+              class="cell-editor-error"
+              id="${(x) => x.editingErrorId}"
+              role="alert"
+          >${(x) => x.editingError}</span>
+      `,
+    )}
+    ${when(
+      (x) => x.editing && Boolean(x.editingHint),
+      html<VioletPresentedCell>`
+          <span class="cell-editor-hint" id="${(x) => x.editingHintId}"
+          >${(x) => x.editingHint}</span>
+      `,
+    )}
+    ${when(
+      (x) => !x.editing && x.editor !== "checkbox",
+      html<VioletPresentedCell>`
+            ${render(
+              (x) => x,
+              (x) => x.cellTemplate ?? defaultCellContentTemplate,
+            )}
+        `,
+    )}
+`;
 
 const bodyRowTemplate = html<VioletRenderedRow, VioletDataGrid>`
     <tr
@@ -77,147 +181,24 @@ const bodyRowTemplate = html<VioletRenderedRow, VioletDataGrid>`
             )}
         </td>
         ${repeat(
-          (x) => x.row.cells,
+          (_x, c) =>
+            c.parent.virtualize && c.parent.horizontalPaddingStart > 0
+              ? SPACER_PRESENT
+              : SPACER_EMPTY,
+          html`<td class="virtual-col-spacer" aria-hidden="true"></td>`,
+        )}
+        ${repeat(
+          (x) => x.cells,
           html<VioletPresentedCell>`
-                <td
-                    id="${(x) => x.cellId}"
-                    role="${(_x, c) =>
-                      (c.parentContext.parent as VioletDataGrid).focusMode === "cell"
-                        ? "gridcell"
-                        : null}"
-                    aria-colindex="${(x, c) =>
-                      String(
-                        (c.parentContext.parent as VioletDataGrid).columnAriaColIndexFor(
-                          x.columnId,
-                        ),
-                      )}"
-                    aria-selected="${(x, c) =>
-                      (c.parentContext.parent as VioletDataGrid).cellAriaSelectedFor(x)}"
-                    tabindex="${(x, c) =>
-                      (c.parentContext.parent as VioletDataGrid).cellTabIndexFor(
-                        x.rowId,
-                        x.columnId,
-                      )}"
-                    aria-keyshortcuts="${(_x, c) =>
-                      (c.parentContext.parent as VioletDataGrid).focusMode === "cell"
-                        ? columnResizeKeyShortcut
-                        : null}"
-                    aria-describedby="${(x, c) =>
-                      (c.parentContext.parent as VioletDataGrid).cellAriaDescribedByFor(x)}"
-                    headers="${(x, c) => (c.parentContext.parent as VioletDataGrid).columnHeaderIdFor(x.columnId)}"
-                    part="${(x) => x.resolvedCellPartText}"
-                    data-align="${(x) => x.align}"
-                    data-row-id="${(x) => x.rowId}"
-                    data-column-id="${(x) => x.columnId}"
-                    data-active="${(x) => String(x.active)}"
-                    data-selected="${(x) => String(x.selected)}"
-                    data-fill-preview="${(x) => String(x.fillPreview)}"
-                    data-editing="${(x) => String(x.editing)}"
-                    data-range-edge="${(x) => x.rangeEdge}"
-                    style="${(x) => x.widthStyle}"
-                >
-                    ${when(
-                      (x) => x.editing && (x.editor === "text" || x.editor === "number"),
-                      html<VioletPresentedCell>`
-                            <span class="cell-sizing-content" aria-hidden="true">
-                                ${render(
-                                  (x) => x,
-                                  (x) => x.cellTemplate ?? defaultCellContentTemplate,
-                                )}
-                            </span>
-                            ${inputCellEditorTemplate}
-                        `,
-                    )}
-                    ${when(
-                      (x) => x.editing && x.editor === "select",
-                      html<VioletPresentedCell>`
-                            <span class="cell-sizing-content" aria-hidden="true">
-                                ${render(
-                                  (x) => x,
-                                  (x) => x.cellTemplate ?? defaultCellContentTemplate,
-                                )}
-                            </span>
-                            ${selectCellEditorTemplate}
-                        `,
-                    )}
-                    ${when(
-                      (x) => x.editing && x.editor === "custom",
-                      html<VioletPresentedCell>`
-                            <span class="cell-sizing-content" aria-hidden="true">
-                                ${render(
-                                  (x) => x,
-                                  (x) => x.cellTemplate ?? defaultCellContentTemplate,
-                                )}
-                            </span>
-                            ${render(
-                              (x) => x,
-                              (x) => x.editorTemplate ?? defaultCellContentTemplate,
-                            )}
-                        `,
-                    )}
-                    ${when(
-                      (x) => !x.editing && x.editor === "checkbox",
-                      html<VioletPresentedCell, VioletDataGrid>`
-                            <span class="cell-widget" data-align="${(x) => x.align}">
-                                <violet-checkbox
-                                    class="cell-checkbox"
-                                    data-cell-widget="checkbox"
-                                    inline
-                                    tabindex="${(x, c) =>
-                                      String(
-                                        (
-                                          c.parentContext.parent as VioletDataGrid
-                                        ).cellCheckboxTabIndexFor(x.rowId, x.columnId),
-                                      )}"
-                                    aria-label="${(x) => `${x.columnLabel} for ${x.rowLabel}`}"
-                                    :checked="${(x) => normalizeBooleanCellValue(x.rawValue)}"
-                                    ?disabled="${(x) => !x.editable}"
-                                    @click="${(x, c) =>
-                                      (
-                                        c.parentContext.parent as VioletDataGrid
-                                      ).handleCellCheckboxClick(x.rowId, x.columnId, c.event)}"
-                                ></violet-checkbox>
-                            </span>
-                        `,
-                    )}
-                    ${when(
-                      (x) => x.editing && Boolean(x.editingError),
-                      html<VioletPresentedCell>`
-                          <span
-                              class="cell-editor-error"
-                              id="${(x) => x.editingErrorId}"
-                              role="alert"
-                          >${(x) => x.editingError}</span>
-                      `,
-                    )}
-                    ${when(
-                      (x) => x.editing && Boolean(x.editingHint),
-                      html<VioletPresentedCell>`
-                          <span class="cell-editor-hint" id="${(x) => x.editingHintId}"
-                          >${(x) => x.editingHint}</span>
-                      `,
-                    )}
-                    ${when(
-                      (x) => !x.editing && x.editor !== "checkbox",
-                      html<VioletPresentedCell>`
-                            ${render(
-                              (x) => x,
-                              (x) => x.cellTemplate ?? defaultCellContentTemplate,
-                            )}
-                        `,
-                    )}
-                    ${when(
-                      (x, c) =>
-                        (c.parentContext.parent as VioletDataGrid).shouldShowFillHandleForCell(
-                          x.rowId,
-                          x.columnId,
-                        ),
-                      html<VioletPresentedCell>`
-                            <span class="fill-handle" data-fill-handle="true" aria-hidden="true"></span>
-                        `,
-                    )}
-                </td>
+                <td ${syncDataCell()}>${when((x) => x.hasRichBody, richCellBodyTemplate)}</td>
             `,
+        )}
+        ${repeat(
+          (_x, c) =>
+            c.parent.virtualize && c.parent.horizontalPaddingEnd > 0
+              ? SPACER_PRESENT
+              : SPACER_EMPTY,
+          html`<td class="virtual-col-spacer" aria-hidden="true"></td>`,
         )}
     </tr>
 `;
@@ -241,12 +222,30 @@ const fullTableTemplate = html<VioletDataGrid>`
                 ?hidden="${(x) => x.selectionMode === "none"}"
                 style="width:var(--_selection-column-size);inline-size:var(--_selection-column-size);min-inline-size:var(--_selection-column-size);max-inline-size:var(--_selection-column-size);"
             />
+            ${repeat(
+              (x) => (x.virtualize && x.horizontalPaddingStart > 0 ? SPACER_PRESENT : SPACER_EMPTY),
+              html<number, VioletDataGrid>`
+                    <col
+                        class="virtual-col-spacer"
+                        style="${(_x, c) => spacerWidthStyle(c.parent.horizontalPaddingStart)}"
+                    />
+                `,
+            )}
                 ${repeat(
-                  (x) => x.presentedColumns,
+                  (x) => x.renderedColumns,
                   html<VioletPresentedColumn>`
                     <col data-column-id="${(x) => x.id}" style="${(x) => x.widthStyle}" />
                 `,
                 )}
+            ${repeat(
+              (x) => (x.virtualize && x.horizontalPaddingEnd > 0 ? SPACER_PRESENT : SPACER_EMPTY),
+              html<number, VioletDataGrid>`
+                    <col
+                        class="virtual-col-spacer"
+                        style="${(_x, c) => spacerWidthStyle(c.parent.horizontalPaddingEnd)}"
+                    />
+                `,
+            )}
         </colgroup>
         <thead part="head">
             <tr part="header-row" aria-rowindex="1">
@@ -280,13 +279,24 @@ const fullTableTemplate = html<VioletDataGrid>`
                     )}
                 </th>
                 ${repeat(
-                  (x) => x.presentedColumns,
+                  (x) =>
+                    x.virtualize && x.horizontalPaddingStart > 0 ? SPACER_PRESENT : SPACER_EMPTY,
+                  html<number, VioletDataGrid>`
+                        <th
+                            class="virtual-col-spacer"
+                            aria-hidden="true"
+                            style="${(_x, c) => spacerWidthStyle(c.parent.horizontalPaddingStart)}"
+                        ></th>
+                    `,
+                )}
+                ${repeat(
+                  (x) => x.renderedColumns,
                   html<VioletPresentedColumn, VioletDataGrid>`
                         <th
-                            id="${(x, c) => c.parent.columnHeaderIdFor(x.id)}"
+                            id="${(x) => x.headerId}"
                             part="${(x) => x.headerPartText}"
                             scope="col"
-                            aria-colindex="${(x, c) => String(c.parent.columnAriaColIndexFor(x.id))}"
+                            aria-colindex="${(x) => x.ariaColIndex}"
                             data-column-id="${(x) => x.id}"
                             data-align="${(x) => x.align}"
                             aria-sort="${(x, c) => c.parent.sortStateFor(x.id)}"
@@ -336,6 +346,17 @@ const fullTableTemplate = html<VioletDataGrid>`
                                 @keydown="${(x, c) => c.parent.handleColumnResizeKeyDown(x.id, c.event as KeyboardEvent)}"
                             ></button>
                         </th>
+                    `,
+                )}
+                ${repeat(
+                  (x) =>
+                    x.virtualize && x.horizontalPaddingEnd > 0 ? SPACER_PRESENT : SPACER_EMPTY,
+                  html<number, VioletDataGrid>`
+                        <th
+                            class="virtual-col-spacer"
+                            aria-hidden="true"
+                            style="${(_x, c) => spacerWidthStyle(c.parent.horizontalPaddingEnd)}"
+                        ></th>
                     `,
                 )}
             </tr>

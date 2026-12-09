@@ -3551,4 +3551,208 @@ test.describe("The repeat", () => {
             });
         }
     });
+
+    test.describe("multi-splice recycling", () => {
+        test("does not bind undefined when one removal splice is followed by two add-only splices", async ({
+            page,
+        }) => {
+            await page.goto("/");
+
+            const result = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { repeat, html, Fake, Updates } = await import("/main.js");
+                const parent = document.createElement("div");
+                const location = document.createComment("");
+                parent.appendChild(location);
+
+                const template = html`<span>${x => x.name}</span>`;
+                const directive = repeat(x => x.items, template);
+                directive.targetNodeId = "r";
+                const behavior = directive.createBehavior();
+                const vm = {
+                    items: ["A", "B", "C", "D", "E"].map(name => ({ name })),
+                };
+                const controller = Fake.viewController({ r: location }, behavior);
+                controller.bind(vm);
+                await Updates.next();
+
+                // One removal followed by two separate insertions in the same batch:
+                vm.items.splice(0, 1);
+                vm.items.splice(1, 0, { name: "X" });
+                vm.items.splice(4, 0, { name: "Y" });
+                await Updates.next();
+
+                const rendered = Array.from(parent.querySelectorAll("span")).map(
+                    el => el.textContent,
+                );
+                const expected = vm.items.map(item => item.name);
+                controller.unbind();
+                return { rendered, expected };
+            });
+
+            expect(result.rendered).toEqual(["B", "X", "C", "D", "Y", "E"]);
+            expect(result.rendered).toEqual(result.expected);
+        });
+
+        test("recycles existing DOM nodes on prepend-head + remove-tail reverse window shifts", async ({
+            page,
+        }) => {
+            await page.goto("/");
+
+            const result = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { repeat, html, Fake, Updates } = await import("/main.js");
+                const parent = document.createElement("div");
+                const location = document.createComment("");
+                parent.appendChild(location);
+
+                const template = html`<span>${x => x.name}</span>`;
+                const directive = repeat(x => x.items, template);
+                directive.targetNodeId = "r";
+                const behavior = directive.createBehavior();
+                const vm = {
+                    items: ["2", "3", "4", "5", "6"].map(name => ({ name })),
+                };
+                const controller = Fake.viewController({ r: location }, behavior);
+                controller.bind(vm);
+                await Updates.next();
+
+                const initialNodes = new Set(Array.from(parent.querySelectorAll("span")));
+
+                // Simulate scrolling up/left by 2: remove tail 2, prepend head 2 in same batch.
+                vm.items.splice(3, 2);
+                vm.items.splice(0, 0, { name: "0" }, { name: "1" });
+                await Updates.next();
+
+                const afterNodes = Array.from(parent.querySelectorAll("span"));
+                const allReused = afterNodes.every(node => initialNodes.has(node));
+                const texts = afterNodes.map(node => node.textContent);
+                controller.unbind();
+                return { allReused, texts };
+            });
+
+            expect(result.allReused).toBe(true);
+            expect(result.texts).toEqual(["0", "1", "2", "3", "4"]);
+        });
+
+        test("maintains exact DOM order across randomized multi-splice batches", async ({
+            page,
+        }) => {
+            await page.goto("/");
+
+            const result = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const { repeat, html, Fake, Updates } = await import("/main.js");
+                const parent = document.createElement("div");
+                const location = document.createComment("");
+                parent.appendChild(location);
+
+                const template = html`<span>${x => x.name}</span>`;
+                const directive = repeat(x => x.items, template);
+                directive.targetNodeId = "r";
+                const behavior = directive.createBehavior();
+                let nextId = 0;
+                const vm = {
+                    items: Array.from({ length: 8 }, () => ({ name: `i${nextId++}` })),
+                };
+                const controller = Fake.viewController({ r: location }, behavior);
+                controller.bind(vm);
+                await Updates.next();
+
+                let seed = 1337;
+                const rand = (max: number) => {
+                    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+                    return max > 0 ? seed % max : 0;
+                };
+                let totalInsertions = 0;
+                let totalDeletions = 0;
+
+                for (let batch = 0; batch < 120; batch += 1) {
+                    const ops = 1 + rand(4);
+                    for (let op = 0; op < ops; op += 1) {
+                        const idx = rand(vm.items.length + 1);
+                        const del = rand(Math.min(4, vm.items.length - idx + 1));
+                        const add = rand(4);
+                        totalDeletions += del;
+                        totalInsertions += add;
+                        const added = Array.from({ length: add }, () => ({
+                            name: `i${nextId++}`,
+                        }));
+                        vm.items.splice(idx, del, ...added);
+                    }
+                    await Updates.next();
+                    const rendered = Array.from(parent.querySelectorAll("span")).map(
+                        el => el.textContent,
+                    );
+                    const expected = vm.items.map(item => item.name);
+                    if (
+                        rendered.length !== expected.length ||
+                        rendered.some((val, i) => val !== expected[i])
+                    ) {
+                        controller.unbind();
+                        return { ok: false, batch, rendered, expected };
+                    }
+                }
+                controller.unbind();
+                return { ok: true, totalInsertions, totalDeletions };
+            });
+
+            expect(result.ok).toBe(true);
+            expect(result.totalInsertions).toBeGreaterThan(50);
+            expect(result.totalDeletions).toBeGreaterThan(50);
+        });
+
+        test("reorders hydrated views properly on a reverse window shift", async ({
+            page,
+        }) => {
+            await page.goto("/");
+
+            const result = await page.evaluate(async () => {
+                // @ts-expect-error: Client module.
+                const {
+                    enableHydration,
+                    FASTElement,
+                    FASTElementDefinition,
+                    html,
+                    repeat,
+                    uniqueElementName,
+                    Updates,
+                } = await import("/main.js");
+                enableHydration();
+
+                const name = uniqueElementName();
+                class HydratedRepeatElement extends FASTElement {
+                    items = ["2", "3", "4"].map(v => ({ name: v }));
+                    static definition = {
+                        name,
+                        template: html`${repeat(x => x.items, html`<span>${x => x.name}</span>`)}`,
+                    };
+                }
+                await (await FASTElementDefinition.compose(HydratedRepeatElement)).define();
+
+                const container = document.createElement("div");
+                document.body.appendChild(container);
+                (container as any).setHTMLUnsafe(
+                    `<${name}><template shadowrootmode="open"><!--fe:b--><!--fe:r--><span><!--fe:b-->2<!--fe:/b--></span><!--fe:/r--><!--fe:r--><span><!--fe:b-->3<!--fe:/b--></span><!--fe:/r--><!--fe:r--><span><!--fe:b-->4<!--fe:/b--></span><!--fe:/r--><!--fe:/b--></template></${name}>`,
+                );
+                const el = container.firstElementChild as any;
+                const isHydrated = await el.$fastController.isHydrated;
+                await Updates.next();
+
+                // Reverse shift: drop tail item ("4") and prepend new head item ("1") in one batch.
+                el.items.splice(2, 1);
+                el.items.splice(0, 0, { name: "1" });
+                await Updates.next();
+
+                const rendered = Array.from(
+                    el.shadowRoot!.querySelectorAll("span"),
+                ).map((s: any) => s.textContent);
+                container.remove();
+                return { isHydrated, rendered };
+            });
+
+            expect(result.isHydrated).toBe(true);
+            expect(result.rendered).toEqual(["1", "2", "3"]);
+        });
+    });
 });

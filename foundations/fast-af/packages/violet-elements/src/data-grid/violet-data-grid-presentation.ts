@@ -56,11 +56,14 @@ export interface VioletPresentationSourceColumnLike<RowData = unknown> {
 
 export interface VioletPresentationColumnLike<RowData = unknown> {
   id: string;
+  sanitizedId?: string;
   label: string;
   sortable: boolean;
   width?: string;
   widthStyle: string;
   align: "start" | "center" | "end";
+  headerId?: string;
+  ariaColIndex?: string;
   headerPart?: string;
   headerPartText: string;
   cellPart?: string;
@@ -246,6 +249,9 @@ export function createPresentedColumn<RowData>(
   column: VioletPresentationSourceColumnLike<RowData>,
   options: {
     resolvedWidth: string | undefined;
+    sanitizedId?: string;
+    headerId?: string;
+    ariaColIndex?: string;
     mergePartNames: (base: string, extra?: string) => string;
   },
 ): VioletPresentationColumnLike<RowData> {
@@ -255,11 +261,14 @@ export function createPresentedColumn<RowData>(
 
   return {
     id: column.id,
+    sanitizedId: options.sanitizedId,
     label: column.label,
     sortable: column.sortable ?? false,
     width: resolvedWidth,
     widthStyle: `width:${resolvedWidth};inline-size:${resolvedWidth};min-inline-size:${resolvedWidth};max-inline-size:${resolvedWidth};`,
     align: column.align ?? "start",
+    headerId: options.headerId,
+    ariaColIndex: options.ariaColIndex,
     headerPart: column.headerPart,
     headerPartText: options.mergePartNames("header-cell", column.headerPart),
     cellPart: column.cellPart,
@@ -268,97 +277,309 @@ export function createPresentedColumn<RowData>(
   };
 }
 
+export interface VioletCreatePresentedCellOptions<RowData, EditorOption> {
+  cellValueFor: (
+    row: VioletPresentationSourceRowLike<RowData>,
+    column: VioletPresentationColumnLike<RowData>,
+  ) => unknown;
+  serializeCellValue: (
+    column: VioletPresentationSourceColumnLike<RowData>,
+    rowData: RowData,
+    rawValue: unknown,
+  ) => string;
+  cellIdFor: (rowId: string, columnId: string) => string;
+  cellIdPrefixForRow?: string;
+  editingErrorIdFor: (rowId: string, columnId: string) => string;
+  editorOptionsForColumn: (
+    column: VioletPresentationSourceColumnLike<RowData>,
+    rowData: RowData,
+  ) => EditorOption[];
+  cellRole?: string | null;
+  ariaKeyShortcuts?: string | null;
+  defaultTabIndex?: string | null;
+}
+
+export function createPresentedCell<RowData, EditorOption>(
+  row: VioletPresentationSourceRowLike<RowData>,
+  rowLabel: string,
+  column: VioletPresentationColumnLike<RowData>,
+  columnIndex: number,
+  options: VioletCreatePresentedCellOptions<RowData, EditorOption>,
+) {
+  const rawValue = options.cellValueFor(row, column);
+  const editor = column.source.editor ?? "text";
+  const cellId =
+    options.cellIdPrefixForRow !== undefined && column.sanitizedId !== undefined
+      ? `${options.cellIdPrefixForRow}-${column.sanitizedId}`
+      : options.cellIdFor(row.id, column.id);
+
+  return {
+    rowId: row.id,
+    rowLabel,
+    columnId: column.id,
+    columnLabel: column.label,
+    rowData: row.data,
+    align: column.align,
+    rawValue,
+    text: options.serializeCellValue(column.source, row.data, rawValue),
+    widthStyle: column.widthStyle,
+    cellId,
+    headerId: column.headerId ?? "",
+    ariaColIndex: column.ariaColIndex ?? String(columnIndex + 1),
+    cellRole: options.cellRole ?? null,
+    ariaKeyShortcuts: options.ariaKeyShortcuts ?? null,
+    tabIndex: options.defaultTabIndex ?? null,
+    ariaSelected: null as string | null,
+    ariaDescribedBy: null as string | null,
+    showFillHandle: false,
+    hasRichBody: editor === "checkbox" || Boolean(column.source.cellTemplate),
+    isPlainTextCell: editor !== "checkbox" && !column.source.cellTemplate,
+    active: false,
+    selected: false,
+    rangeEdge: "",
+    editable: column.source.editable ?? false,
+    editor,
+    editing: false,
+    editValue: "",
+    editingError: "",
+    editingErrorId:
+      options.cellIdPrefixForRow !== undefined && column.sanitizedId !== undefined
+        ? `${cellId}-edit-error`
+        : options.editingErrorIdFor(row.id, column.id),
+    fillPreview: false,
+    cellPart: column.cellPart,
+    cellPartText: column.cellPartText,
+    resolvedCellPartText: column.cellPartText,
+    cellTemplate: column.source.cellTemplate,
+    editorTemplate: column.source.editorTemplate,
+    editorOptions: options.editorOptionsForColumn(column.source, row.data),
+    parse: column.source.parse,
+  };
+}
+
+export interface SparseRowCellStore<Cell> {
+  all: () => Cell[];
+  at: (columnIndex: number) => Cell | undefined;
+  range: (startIndex: number, endIndex: number) => Cell[];
+}
+
+export interface LazyPresentedRowContext<RowData, EditorOption, Cell> {
+  readonly columns: VioletPresentationColumnLike<RowData>[];
+  createCellOptions: (
+    row: VioletPresentationSourceRowLike<RowData>,
+  ) => VioletCreatePresentedCellOptions<RowData, EditorOption>;
+  decorateRowCells: (
+    row: LazyPresentedRow<RowData, EditorOption, Cell>,
+    baseCells: Cell[],
+  ) => Cell[];
+}
+
+const LAZY_PRESENTED_ROW_CELLS_DESCRIPTOR: PropertyDescriptor = {
+  configurable: false,
+  enumerable: true,
+  get(this: LazyPresentedRow<unknown, unknown, unknown>) {
+    return this.getDecoratedCells();
+  },
+};
+
+/**
+ * Class-based presented row with an enumerable own `cells` getter (backed by a
+ * single shared property descriptor) and lazily allocated sparse cell storage.
+ * Preserves `{ ...row }` / `Object.keys(row)` parity while avoiding per-row
+ * closure trees and upfront column-sized arrays when assigning or sorting rows.
+ */
+export class LazyPresentedRow<RowData = unknown, EditorOption = unknown, Cell = unknown> {
+  public readonly id: string;
+  public readonly label: string;
+  public readonly data: RowData;
+  declare public readonly cells: Cell[];
+  readonly #source: VioletPresentationSourceRowLike<RowData>;
+  readonly #ctx: LazyPresentedRowContext<RowData, EditorOption, Cell>;
+  #sparse: (Cell | undefined)[] | null = null;
+  #materializedCount = 0;
+  #cachedOptions: VioletCreatePresentedCellOptions<RowData, EditorOption> | null = null;
+  #fullCache: Cell[] | null = null;
+
+  public constructor(
+    source: VioletPresentationSourceRowLike<RowData>,
+    ctx: LazyPresentedRowContext<RowData, EditorOption, Cell>,
+  ) {
+    this.id = source.id;
+    this.label = source.label?.trim() || source.id;
+    this.data = source.data;
+    this.#source = source;
+    this.#ctx = ctx;
+    Object.defineProperty(this, "cells", LAZY_PRESENTED_ROW_CELLS_DESCRIPTOR);
+  }
+
+  public baseCellAt(columnIndex: number): Cell | undefined {
+    const columns = this.#ctx.columns;
+    if (columnIndex < 0 || columnIndex >= columns.length) {
+      return undefined;
+    }
+    let sparse = this.#sparse;
+    if (!sparse) {
+      sparse = new Array<Cell | undefined>(columns.length);
+      this.#sparse = sparse;
+    }
+    let cell = sparse[columnIndex];
+    if (!cell) {
+      if (!this.#cachedOptions) {
+        this.#cachedOptions = this.#ctx.createCellOptions(this.#source);
+      }
+      cell = createPresentedCell(
+        this.#source,
+        this.label,
+        columns[columnIndex],
+        columnIndex,
+        this.#cachedOptions,
+      ) as unknown as Cell;
+      sparse[columnIndex] = cell;
+      this.#materializedCount += 1;
+    }
+    return cell;
+  }
+
+  public baseCellsAll(): Cell[] {
+    if (this.#fullCache) {
+      return this.#fullCache;
+    }
+    const len = this.#ctx.columns.length;
+    if (!this.#sparse) {
+      this.#sparse = new Array<Cell | undefined>(len);
+    }
+    if (this.#materializedCount < len) {
+      for (let i = 0; i < len; i += 1) {
+        this.baseCellAt(i);
+      }
+    }
+    this.#fullCache = this.#sparse as Cell[];
+    return this.#fullCache;
+  }
+
+  /**
+   * Returns a fresh array containing base cells for `[startIndex, endIndex)`.
+   * Always returns a new array copy so in-place sliding-window splicing on
+   * `renderedRow.cells` never mutates `#fullCache`.
+   */
+  public baseCellsRangeCopy(startIndex: number, endIndex: number): Cell[] {
+    const len = Math.max(0, Math.min(endIndex, this.#ctx.columns.length) - Math.max(0, startIndex));
+    const start = Math.max(0, startIndex);
+    const slice: Cell[] = [];
+    for (let i = 0; i < len; i += 1) {
+      const cell = this.baseCellAt(start + i);
+      if (cell !== undefined) {
+        slice.push(cell);
+      }
+    }
+    return slice;
+  }
+
+  public getDecoratedCells(): Cell[] {
+    return this.#ctx.decorateRowCells(this, this.baseCellsAll());
+  }
+}
+
+export function createSparseRowCellStore<RowData, EditorOption>(
+  row: VioletPresentationSourceRowLike<RowData>,
+  rowLabel: string,
+  columns: VioletPresentationColumnLike<RowData>[],
+  optionsFactory: () => VioletCreatePresentedCellOptions<RowData, EditorOption>,
+): SparseRowCellStore<ReturnType<typeof createPresentedCell<RowData, EditorOption>>> {
+  type Cell = ReturnType<typeof createPresentedCell<RowData, EditorOption>>;
+  let sparse: (Cell | undefined)[] | null = null;
+  let materializedCount = 0;
+  let cachedOptions: VioletCreatePresentedCellOptions<RowData, EditorOption> | null = null;
+  let fullCache: Cell[] | null = null;
+  const getOptions = () => (cachedOptions ??= optionsFactory());
+
+  const ensureAt = (index: number): Cell => {
+    if (!sparse) {
+      sparse = new Array<Cell | undefined>(columns.length);
+    }
+    let cell = sparse[index];
+    if (!cell) {
+      cell = createPresentedCell(row, rowLabel, columns[index], index, getOptions());
+      sparse[index] = cell;
+      materializedCount += 1;
+    }
+    return cell;
+  };
+
+  return {
+    at: (index: number) => (index >= 0 && index < columns.length ? ensureAt(index) : undefined),
+    all: () => {
+      if (fullCache) return fullCache;
+      if (!sparse) {
+        sparse = new Array<Cell | undefined>(columns.length);
+      }
+      if (materializedCount < columns.length) {
+        for (let i = 0; i < columns.length; i += 1) {
+          ensureAt(i);
+        }
+      }
+      fullCache = sparse as Cell[];
+      return fullCache;
+    },
+    range: (startIndex: number, endIndex: number) => {
+      const len = Math.max(0, Math.min(endIndex, columns.length) - Math.max(0, startIndex));
+      const start = Math.max(0, startIndex);
+      const slice = new Array<Cell>(len);
+      for (let i = 0; i < len; i += 1) {
+        slice[i] = ensureAt(start + i);
+      }
+      return slice;
+    },
+  };
+}
+
+export function buildIdIndexMap<Item extends VioletPresentationIdLike>(
+  items: readonly Item[],
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (let i = 0; i < items.length; i += 1) {
+    map.set(items[i].id, i);
+  }
+  return map;
+}
+
+export function buildCachedPresentedRows<RowData, EditorOption, Cell, RowOutput>(
+  sortedRows: readonly VioletPresentationSourceRowLike<RowData>[],
+  columnRevision: number,
+  cache: WeakMap<
+    VioletPresentationSourceRowLike<RowData>,
+    { columnRevision: number; row: LazyPresentedRow<RowData, EditorOption, Cell> }
+  >,
+  rowContext: LazyPresentedRowContext<RowData, EditorOption, Cell>,
+): RowOutput[] {
+  const count = sortedRows.length;
+  const result = new Array<RowOutput>(count);
+  for (let i = 0; i < count; i += 1) {
+    const row = sortedRows[i];
+    const cached = cache.get(row);
+    if (cached && cached.columnRevision === columnRevision) {
+      result[i] = cached.row as unknown as RowOutput;
+    } else {
+      const model = new LazyPresentedRow(row, rowContext);
+      cache.set(row, { columnRevision, row: model });
+      result[i] = model as unknown as RowOutput;
+    }
+  }
+  return result;
+}
+
 export function createPresentedRow<RowData, EditorOption>(
   row: VioletPresentationSourceRowLike<RowData>,
   columns: VioletPresentationColumnLike<RowData>[],
-  options: {
-    cellValueFor: (
-      row: VioletPresentationSourceRowLike<RowData>,
-      column: VioletPresentationColumnLike<RowData>,
-    ) => unknown;
-    serializeCellValue: (
-      column: VioletPresentationSourceColumnLike<RowData>,
-      rowData: RowData,
-      rawValue: unknown,
-    ) => string;
-    cellIdFor: (rowId: string, columnId: string) => string;
-    editingErrorIdFor: (rowId: string, columnId: string) => string;
-    editorOptionsForColumn: (
-      column: VioletPresentationSourceColumnLike<RowData>,
-      rowData: RowData,
-    ) => EditorOption[];
-  },
-): {
-  id: string;
-  label: string;
-  data: RowData;
-  cells: Array<{
-    rowId: string;
-    rowLabel: string;
-    columnId: string;
-    columnLabel: string;
-    rowData: RowData;
-    align: "start" | "center" | "end";
-    rawValue: unknown;
-    text: string;
-    widthStyle: string;
-    cellId: string;
-    active: boolean;
-    selected: boolean;
-    rangeEdge: string;
-    editable: boolean;
-    editor: "text" | "number" | "checkbox" | "select" | "custom";
-    editing: boolean;
-    editValue: string;
-    editingError: string;
-    editingErrorId: string;
-    fillPreview: boolean;
-    cellPart?: string;
-    cellPartText: string;
-    resolvedCellPartText: string;
-    cellTemplate?: ContentTemplate;
-    editorTemplate?: ContentTemplate;
-    editorOptions: EditorOption[];
-    parse?: (value: unknown, row: RowData) => unknown;
-  }>;
-} {
+  options: VioletCreatePresentedCellOptions<RowData, EditorOption>,
+) {
   const rowLabel = row.label?.trim() || row.id;
   return {
     id: row.id,
     label: rowLabel,
     data: row.data,
-    cells: columns.map((column) => {
-      const rawValue = options.cellValueFor(row, column);
-
-      return {
-        rowId: row.id,
-        rowLabel,
-        columnId: column.id,
-        columnLabel: column.label,
-        rowData: row.data,
-        align: column.align,
-        rawValue,
-        text: options.serializeCellValue(column.source, row.data, rawValue),
-        widthStyle: column.widthStyle,
-        cellId: options.cellIdFor(row.id, column.id),
-        active: false,
-        selected: false,
-        rangeEdge: "",
-        editable: column.source.editable ?? false,
-        editor: column.source.editor ?? "text",
-        editing: false,
-        editValue: "",
-        editingError: "",
-        editingErrorId: options.editingErrorIdFor(row.id, column.id),
-        fillPreview: false,
-        cellPart: column.cellPart,
-        cellPartText: column.cellPartText,
-        resolvedCellPartText: column.cellPartText,
-        cellTemplate: column.source.cellTemplate,
-        editorTemplate: column.source.editorTemplate,
-        editorOptions: options.editorOptionsForColumn(column.source, row.data),
-        parse: column.source.parse,
-      };
-    }),
+    cells: columns.map((column, columnIndex) =>
+      createPresentedCell(row, rowLabel, column, columnIndex, options),
+    ),
   };
 }

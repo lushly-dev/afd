@@ -1096,4 +1096,30 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D235',
 		approvedOn: '2026-12-09',
 	},
+	{
+		row: 'switcherColdMinified',
+		from: 45_163,
+		to: 45_900,
+		measured: 45_408,
+		reason:
+			"FAST-AF #4815 / #4825: `fast-element`'s `Set`-backed `SubscriberSet` and bounded two-pass `repeat` recycling add 245 bytes to the cold `switcher` closure; new ceiling is the measurement plus about 1%",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1423-amended-2026-12-09-the-switcher-cold-and-kit-editors-ceilings-for-fast-element-and-violet-data-grid',
+		approvedBy: 'owner',
+		approval: 'D236',
+		approvedOn: '2026-12-09',
+	},
+	{
+		row: 'kitEditorsMinified',
+		from: 232_560,
+		to: 252_750,
+		measured: 250_237,
+		reason:
+			"FAST-AF #4815 / #4825: `violet-data-grid`'s 2D column virtualization, stateless cell directive, interaction snapshot, window manager, and lazy row presentation grow the lazy `kit-editors` chunk; new ceiling is the measurement plus about 1%",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1423-amended-2026-12-09-the-switcher-cold-and-kit-editors-ceilings-for-fast-element-and-violet-data-grid',
+		approvedBy: 'owner',
+		approval: 'D236',
+		approvedOn: '2026-12-09',
+	},
 ]);
