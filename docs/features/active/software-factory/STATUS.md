@@ -559,7 +559,7 @@ The lane host, its slots, Node and the other toolchains.
 
 #### A host drop beside other work no longer pins the machine slot budget, 2026-12-09
 
-Pull request for [#4804](https://github.com/lushly-dev/afd/issues/4804), after #4777:
+Pull request [#4814](https://github.com/lushly-dev/afd/pull/4814), for [#4804](https://github.com/lushly-dev/afd/issues/4804), after #4777:
 
 - **Problem:** #4359's run read an 18.56 GB host drop on a 16 GB machine while Lushly's
   merge-queue finals ran on ghostwheel, and the all-time-high drop pinned the slot at 18 GB:
@@ -573,8 +573,8 @@ Pull request for [#4804](https://github.com/lushly-dev/afd/issues/4804), after #
   one that passed both tests ages out after 10 usable readings. ghostwheel's stored 18.56 fails
   the over-limit test and drops out on the next passed machine run, but the slot stays at
   limit + 2 GB (`suggestedSlots` 2) until a run with no runner job beside it reads a drop.
-- **Live:** takes effect after the foreman fast-forwards ghostwheel's lane checkout
-  (`/dev-work/repos/afd`). Checked with `test_capacity.py`, `test_lane_machine.py` and
+- **Live:** merged as f1482854f; takes effect after the foreman fast-forwards ghostwheel's lane
+  checkout (`/dev-work/repos/afd`). Checked with `test_capacity.py`, `test_lane_machine.py` and
   `test_real_world.py`; not yet seen live.
 
 #### Machine slots budgeted from the measured host drop, 2026-12-09
