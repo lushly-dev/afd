@@ -1,5 +1,5 @@
 import type { StateEventRecord, StateRecord, StateWatch, StateWindowRecord } from '../types.js';
-import { describe } from './plugins.js';
+import { describe, tagKey } from './plugins.js';
 import { realDelay } from './real-timers.js';
 
 /**
@@ -40,7 +40,7 @@ export function describeState(value: unknown, depth = 0): unknown {
 		const prototype = Object.getPrototypeOf(value);
 		if (prototype === Object.prototype || prototype === null)
 			return Object.fromEntries(
-				Object.entries(value).map(([key, item]) => [key, describeState(item, depth + 1)])
+				Object.entries(value).map(([key, item]) => [tagKey(key), describeState(item, depth + 1)])
 			);
 	}
 	return describe(value, depth);

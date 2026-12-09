@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describeState } from './browser/state.js';
 import type { LoadedConfig } from './config.js';
 import { runContract } from './contract.js';
 import type { GuideComponent } from './guide-schema.js';
@@ -189,6 +190,24 @@ describe('checkComponentState', () => {
 			])
 		).toEqual(['STATE_DETAIL_MISMATCH']);
 		expect(codes(field, [person('a', 'b', [change('a')]), script('b', 'a'), claimed])).toEqual([
+			'STATE_DETAIL_MISMATCH',
+		]);
+	});
+
+	it('tells the text [undefined] from undefined in a detail and a value (#4359)', () => {
+		// Each value as the recorder gives it and the page hands it over, through JSON.
+		const recorded = (value: unknown) => JSON.parse(JSON.stringify(describeState(value)));
+		const none = recorded(undefined);
+		const text = recorded('[undefined]');
+		// The edit's new text and its detail are both the literal text: announced as it reads.
+		expect(codes(field, [person(none, text, [change(text)]), script('b', 'a'), claimed])).toEqual(
+			[]
+		);
+		// A detail holding undefined does not announce the text, nor the text undefined.
+		expect(codes(field, [person('a', text, [change(none)]), script('b', 'a'), claimed])).toEqual([
+			'STATE_DETAIL_MISMATCH',
+		]);
+		expect(codes(field, [person('a', none, [change(text)]), script('b', 'a'), claimed])).toEqual([
 			'STATE_DETAIL_MISMATCH',
 		]);
 	});
