@@ -3254,7 +3254,8 @@ changes which PostgreSQL primary the keyring trusts, never a running server's ta
    refuses the four new changes and a new task that carries input, and keeps a message only when it
    names the task's command. `STORE_TRAITS_VERSION` stays 4, as Umbel adds to the traits under the
    current number while that version's work is open (the records host specification's A3); whether the
-   suite version that adds the input cases bumps it is the owner's decision. The embedded store returns
+   suite version that adds the input cases bumps it was left to the owner, who decided on 2026-12-09 that
+   these type changes do not raise it ([D250](../../decisions.md)). The embedded store returns
    `true`, and the host's `SqliteTasks` (`src/shared/tasks.rs`) forwards its backend's answer. The embedded store moves to
    `user_version` 4 and table `tasks4`, which adds `handler_started`, `input_snapshot`, `question` (the
    input request and its server-private state, never sent on the wire), `answer` and `approval_refusal`.
