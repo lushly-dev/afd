@@ -1,0 +1,393 @@
+/**
+ * @fileoverview The automations' executor (phase 7 specification, 13.2's runs; D217, D231; step 16): one per profile
+ * and workspace, elected with the Web Lock `loam-automations:<workspace>`, which claims the owner's next events, calls
+ * each action as the agent `automation:<id>` for its owner and settles the run. The lock only saves work: the claim's
+ * `createOnly` row is what stops an event running an automation twice, across tabs, browsers and devices.
+ *
+ * Loaded by `automation-commands.ts` once the person holds an automation, never during a replay.
+ */
+
+import type { CommandResult } from '@lushly-dev/afd-core';
+import type { RunCallSummaryV1 } from '@lushly-dev/loam-sdk';
+import type { AutomationDeps } from './automation-commands.js';
+import {
+	AUTOMATION_LIMITS,
+	type AutomationClaimInputV1,
+	type AutomationClaimV1,
+	type AutomationMappingV1,
+	type AutomationSettledV1,
+	type AutomationSettleInputV1,
+	type AutomationV1,
+} from './records.js';
+import type { AutomationClaimRoundV1 } from './store.js';
+
+/**
+ * The builder's tables a claim reads revocation from (`builder/records.ts`: a self version's `revoked`, the team copy's,
+ * and the revocations this browser knows), named here so this chunk imports nothing of the builder's.
+ */
+const SELF_VERSIONS = 'app_artifact_version';
+const TEAM_VERSIONS = 'app_team_version';
+const TEAM_REVOKED = 'app_team_revoked';
+/** `builder/records.ts`'s install rows, keyed `<workspace>/<artifact>/<person>`, read whether or not a version loads. */
+const INSTALLS = 'app_artifact_install';
+
+export interface AutomationExecutorOptions {
+	deps: AutomationDeps;
+	/** Undefined when the list could not be read (the hosted lane's transport), so the poll keeps going. */
+	list(person: string): Promise<AutomationV1[] | undefined>;
+	claim(person: string, input: AutomationClaimInputV1): Promise<AutomationClaimRoundV1>;
+	settle(person: string, input: AutomationSettleInputV1): Promise<AutomationSettledV1 | undefined>;
+	hosted(): boolean;
+	assemble(
+		mapping: Record<string, AutomationMappingV1>,
+		payload: Record<string, unknown>
+	): Record<string, unknown>;
+	actionRefusal(instance: string, command: string): string | undefined;
+	/** Tell the gate whose call `actor` is and until when it may start; `release` once it has answered. */
+	expect(actor: string, person: string, deadline: number): void;
+	/** Whether the gate's last check let the call start, so its answer is the run's own. */
+	release(actor: string): boolean;
+}
+
+interface LockManagerLike {
+	request(
+		name: string,
+		options: { mode: 'exclusive'; signal?: AbortSignal },
+		callback: () => Promise<unknown>
+	): Promise<unknown>;
+}
+
+/** Most claim rounds one wake runs before it yields, so a stream of events never holds the page. */
+const ROUNDS = 64;
+
+/** A call's longest run, the handler's 30 seconds (13.2's lease is four of them): less lease left starts no call. */
+const CALL_MS = AUTOMATION_LIMITS.leaseMs / 4;
+
+/** The executor: woken by a publish, another tab's, the lock, boot and, on the hosted lane, a 30-second poll. */
+export function createAutomationExecutor(options: AutomationExecutorOptions) {
+	const { deps } = options;
+	const name = `loam-automations:${deps.workspace}`;
+	let executor = 'exe_';
+	for (let i = 0; i < 16; i++) executor += Math.floor(Math.random() * 16).toString(16);
+	let leader = false;
+	let halted = false;
+	let pending = false;
+	let running: Promise<void> | undefined;
+	let poll: ReturnType<typeof setTimeout> | undefined;
+	const abort = typeof AbortController === 'function' ? new AbortController() : undefined;
+	let release: (() => void) | undefined;
+
+	let ended: () => void = () => {};
+	const stopped = new Promise<void>((resolve) => {
+		ended = resolve;
+	});
+	const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(name) : undefined;
+	if (channel) {
+		channel.onmessage = () => wake();
+		// Outside a page (Node), the channel never holds the process open.
+		(channel as { unref?(): void }).unref?.();
+	}
+
+	// The election: whoever holds the lock runs; the others wait for it, so a closed tab hands over at once.
+	const locks = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
+	if (locks)
+		void locks
+			.request(name, { mode: 'exclusive', ...(abort ? { signal: abort.signal } : {}) }, () => {
+				leader = true;
+				wake();
+				return new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			})
+			.catch(() => {});
+	else leader = true;
+
+	function wake(): void {
+		if (halted) return;
+		pending = true;
+		running ??= loop().finally(() => {
+			running = undefined;
+			if (pending && !halted) wake();
+		});
+	}
+
+	async function loop(): Promise<void> {
+		while (pending && !halted) {
+			pending = false;
+			try {
+				await pass();
+			} catch (cause) {
+				(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);
+			}
+		}
+	}
+
+	/**
+	 * The versions revoked here, and the owner's automations whose action's artifact the owner has installed at one
+	 * (section 10), read from the install rows: the loaded instance may still run a version revoked since it loaded.
+	 * Undefined when a read fails, so no round claims past a revocation it could not read.
+	 */
+	async function revocation(
+		person: string,
+		automations: readonly AutomationV1[]
+	): Promise<
+		{ revoked: Array<{ artifact: string; version: number }>; disable: string[] } | undefined
+	> {
+		try {
+			return await revocationRead(person, automations);
+		} catch {
+			return undefined;
+		}
+	}
+
+	async function revocationRead(
+		person: string,
+		automations: readonly AutomationV1[]
+	): Promise<{ revoked: Array<{ artifact: string; version: number }>; disable: string[] }> {
+		const rows = (
+			await Promise.all(
+				[SELF_VERSIONS, TEAM_VERSIONS, TEAM_REVOKED].map((table) =>
+					deps.store
+						.list<{
+							id: string;
+							workspace?: string;
+							artifact?: string;
+							version?: number;
+							revoked?: unknown;
+						}>(table)
+						.then((listed) => listed.data)
+				)
+			)
+		).flatMap((each, index) =>
+			each.flatMap((row) => {
+				if (index === 2) {
+					// `<workspace>/<artifact>/<version>`, only ever added to.
+					const [workspace, artifact, version] = row.id.split('/');
+					return decodeURIComponent(workspace ?? '') === deps.workspace && artifact
+						? [{ artifact, version: Number(version) }]
+						: [];
+				}
+				return row.workspace === deps.workspace &&
+					row.revoked &&
+					typeof row.artifact === 'string' &&
+					typeof row.version === 'number'
+					? [{ artifact: row.artifact, version: row.version }]
+					: [];
+			})
+		);
+		const keys = new Set(rows.map((row) => `${row.artifact}@${row.version}`));
+		const disable: string[] = [];
+		for (const automation of automations) {
+			const artifact = automation.action.artifact;
+			if (artifact === undefined) continue;
+			const install = await deps.store.get<{ version?: number }>(
+				INSTALLS,
+				`${encodeURIComponent(deps.workspace)}/${artifact}/${encodeURIComponent(person)}`
+			);
+			if (install && keys.has(`${artifact}@${install.version}`)) disable.push(automation.id);
+		}
+		const revoked = [
+			...new Map(rows.map((row) => [`${row.artifact}@${row.version}`, row])).values(),
+		];
+		return { revoked, disable };
+	}
+
+	async function pass(): Promise<void> {
+		if (deps.disposed?.()) return stop();
+		const person = deps.person();
+		if (!leader || deps.replaying() || person === undefined) return;
+		const listed = await options.list(person);
+		// A failed read keeps the hosted poll: only a read that lists none stops it.
+		if (listed === undefined) return schedule(true);
+		const automations = listed.filter((each) => each.enabled);
+		schedule(automations.length > 0);
+		if (automations.length === 0) return;
+		const loaded = new Set(
+			deps
+				.apps()
+				.summaries()
+				.filter((app) => app.state === 'ready')
+				.map((app) => app.instance)
+		);
+		const here = automations.filter((each) => loaded.has(each.action.instance));
+		if (here.length === 0) return;
+		const byId = new Map(here.map((each) => [each.id, each]));
+		for (let round = 0; round < ROUNDS && !halted; round++) {
+			// Read each round: a version revoked during a round's runs is read before the next claims (section 10).
+			const read = await revocation(person, here);
+			// Claims nothing it cannot vouch for, and reads again soon on every lane.
+			if (read === undefined) return schedule(true, deps.now() + CALL_MS);
+			const { revoked, disable } = read;
+			const claimedAt = deps.now();
+			const { claims, failing, more, retryAt } = await options.claim(person, {
+				executor,
+				automations: here.filter((each) => !disable.includes(each.id)).map((each) => each.id),
+				...(revoked.length > 0 ? { revoked } : {}),
+				...(disable.length > 0 ? { disable } : {}),
+			});
+			for (const _ of failing) await failingNotice(person);
+			// A live lease another executor holds: a wake once it lapses ends that run and claims on.
+			if (retryAt !== undefined) schedule(true, retryAt);
+			if (claims.length === 0) {
+				if (more) continue;
+				return;
+			}
+			for (const claim of claims) {
+				const automation = byId.get(claim.automation);
+				// The rest's leases lapse unrun, never called once another executor may have ended them (13.2's lease):
+				// when the person changed, or too little of the lease is left for a call.
+				const deadline = claimedAt + AUTOMATION_LIMITS.leaseMs - CALL_MS;
+				if (!automation || deps.person() !== person || deps.now() > deadline) {
+					// Their leases lapse; a wake then interrupts them, so none stays running.
+					schedule(true, claimedAt + AUTOMATION_LIMITS.leaseMs);
+					return;
+				}
+				if (!(await runOne(person, automation, claim, deadline))) {
+					schedule(true, claimedAt + AUTOMATION_LIMITS.leaseMs);
+					return;
+				}
+			}
+		}
+		pending = true;
+	}
+
+	/** One claimed run: its checks, its call and its settle (13.2's 2 and 3). */
+	/** False when the call was not made and its run left claimed, for its lease to lapse. */
+	async function runOne(
+		person: string,
+		automation: AutomationV1,
+		claim: AutomationClaimV1,
+		deadline: number
+	): Promise<boolean> {
+		const { command, instance } = automation.action;
+		const actor = { kind: 'agent' as const, id: `automation:${automation.id}`, onBehalfOf: person };
+		const failed = (code: string, call: RunCallSummaryV1 | null = null) =>
+			options.settle(person, { executor, run: claim.run, state: 'failed', call, errorCode: code });
+		const offered = (
+			(() => {
+				try {
+					return deps.apps().port(instance).manifest.ui?.automations?.actions ?? [];
+				} catch {
+					return [];
+				}
+			})() as readonly string[]
+		).includes(command);
+		let settled: AutomationSettledV1 | undefined;
+		if (!offered || options.actionRefusal(instance, command) !== undefined)
+			settled = await failed('AUTOMATION_ACTION_UNAVAILABLE');
+		else if (!deps.allows(actor, claim.event.scope))
+			settled = await failed('AUTOMATION_ACCESS_LOST');
+		else if (
+			claim.event.source === 'artifact' &&
+			Object.values(automation.inputMapping).some((entry) => 'event' in entry)
+		)
+			// Q14 (b): the trigger's app has become an artifact's since the record was made.
+			settled = await failed('AUTOMATION_MAPPING_INVALID');
+		else {
+			const input = options.assemble(automation.inputMapping, claim.event.payload);
+			let result: CommandResult;
+			// Signed out, or another person signed in, since the claim: the call would be theirs, so it is not made. The
+			// gate checks again after the session settles, and the lease's time too (`expect`).
+			if (deps.person() !== person) return false;
+			options.expect(actor.id, person, deadline);
+			let started = false;
+			try {
+				result = await deps.run(command, input, actor, claim.event.scope);
+			} catch {
+				result = {
+					success: false,
+					error: { code: 'COMMAND_FAILED', message: '' },
+				} as CommandResult;
+			} finally {
+				started = options.release(actor.id);
+			}
+			// Refused by the gate's admission before its handler: left claimed for its lease to lapse. A handler's own answer,
+			// whatever its code, is the run's.
+			const refusal = result.success ? undefined : result.error?.code;
+			if (!started && (refusal === 'SESSION_CHANGED' || refusal === 'AUTOMATION_INTERRUPTED'))
+				return false;
+			if (result.success) {
+				settled = await options.settle(person, {
+					executor,
+					run: claim.run,
+					state: 'done',
+					call: { command, mode: 'act', outcome: 'ok' },
+				});
+			} else {
+				const code = result.error?.code;
+				const notAct = code === 'AUTOMATION_NOT_ACT';
+				const mode = notAct
+					? ((result.error?.details as { mode?: 'ask' | 'suggest' } | undefined)?.mode ?? 'ask')
+					: 'act';
+				const kept = notAct ? code : (deps.sanitizeCode(command, code) ?? 'COMMAND_FAILED');
+				settled = await failed(kept as string, {
+					command,
+					mode,
+					outcome: 'error',
+					code: kept as string,
+				});
+			}
+		}
+		if (settled?.disabled === 'failing') await failingNotice(person);
+		return true;
+	}
+
+	/** The owner's notice that an automation was turned off, by a failed run or an interrupted one (13.2). */
+	async function failingNotice(person: string) {
+		await deps
+			.notice?.(person, {
+				title: `An automation was turned off after ${AUTOMATION_LIMITS.failures} failed runs`,
+				tone: 'warning',
+				action: {
+					command: 'section-open',
+					label: 'Open Automations',
+					input: { section: 'settings', target: 'loam.automations' },
+				},
+			})
+			?.catch(() => {});
+	}
+
+	/**
+	 * On the hosted lane, a wake every 30 seconds while the person holds automations: another device posts no channel.
+	 * On any lane, a wake once a lease another executor holds lapses (`at`), sooner than the poll when it is.
+	 */
+	function schedule(holds: boolean, at?: number): void {
+		if (poll !== undefined) clearTimeout(poll);
+		poll = undefined;
+		if (halted) return;
+		const leaseWake = at === undefined ? undefined : Math.max(0, at - deps.now()) + 1;
+		const pollWake = holds && options.hosted() ? AUTOMATION_LIMITS.pollMs : undefined;
+		const ms =
+			leaseWake === undefined
+				? pollWake
+				: Math.min(leaseWake, pollWake ?? Number.POSITIVE_INFINITY);
+		if (ms === undefined) return;
+		poll = setTimeout(wake, ms);
+		(poll as { unref?(): void }).unref?.();
+	}
+
+	function stop(): void {
+		if (halted) return;
+		halted = true;
+		if (poll !== undefined) clearTimeout(poll);
+		channel?.close();
+		abort?.abort();
+		release?.();
+		ended();
+	}
+
+	return {
+		wake,
+		/** Tell the profile's other tabs that events were written here. */
+		announce(): void {
+			channel?.postMessage('published');
+		},
+		/** Resolves once nothing is claimed or running (the scenario runner's wait). */
+		async idle(): Promise<void> {
+			while (running) await running;
+		},
+		stop,
+		/** Resolves once it has stopped. */
+		stopped,
+	};
+}

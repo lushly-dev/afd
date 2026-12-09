@@ -315,20 +315,21 @@ interface HeadRowV1 {
 const isConflict = (cause: unknown): boolean => (cause as { status?: number })?.status === 409;
 
 /**
- * `app-event-append` (13.2), on the kernel's own store: each event not written yet, by its `(trace ID, index)` key,
- * at the person's next `seq`, the head moved and the oldest pruned past 10,000, in one batch. A lost race for a `seq`
- * (another tab of the same person) conflicts on its `createOnly` row, and the batch is tried again from the head.
+ * `app-event-append` (13.2), on the kernel's own store: each event not written yet, by its `(stream, trace ID, index)`
+ * key, so on the server's shared table one person's trace ID never stands for another's event; at the person's next
+ * `seq`, the head moved and the oldest pruned past 10,000, in one batch. A lost race for a `seq` (another tab of the
+ * same person) conflicts on its `createOnly` row, and the batch is tried again from the head.
  */
 export async function appendAppEvents(store: DataAdapter, append: AppEventAppendV1): Promise<void> {
 	const { workspace, person } = append;
-	const keys = append.events.map((_, index) => `${append.traceId}\u0000${index}`);
+	const id = streamId(workspace, person);
+	const keys = append.events.map((_, index) => `${id}\u0000${append.traceId}\u0000${index}`);
 	for (let attempt = 0; attempt < APPEND_ATTEMPTS; attempt++) {
 		const written = await Promise.all(keys.map((key) => store.get(APP_EVENT_KEY_TABLE, key)));
 		const fresh = append.events
 			.map((event, index) => ({ event, key: keys[index] as string }))
 			.filter((_, index) => written[index] === null);
 		if (fresh.length === 0) return;
-		const id = streamId(workspace, person);
 		const head = (await store.get<HeadRowV1>(APP_EVENT_HEAD_TABLE, id)) ?? {
 			id,
 			workspace,

@@ -129,6 +129,19 @@ function exempted(name: string, schema: unknown): unknown {
 		delete copy.properties?.audience;
 		return copy;
 	}
+	// Phase 7's automation names its action by `action.command` (its 13.2): one of the instance's declared actions,
+	// checked against that list, never a mounted server's process, which only a deployment entry holds (step 16).
+	if (name === 'automation-create') {
+		const copy = structuredClone(schema) as {
+			properties?: { action?: { properties?: Record<string, unknown> } };
+		};
+		expect(
+			copy.properties?.action?.properties?.command,
+			'automation-create action.command'
+		).toBeDefined();
+		delete copy.properties?.action?.properties?.command;
+		return copy;
+	}
 	// Phase 4's `keybinding-list` filters the list by a binding's `command` (its 8.5): a name it reads, written nowhere.
 	if (name === 'keybinding-list') {
 		const copy = structuredClone(schema) as { properties?: { command?: unknown } };

@@ -137,20 +137,20 @@ const ITEM_ADDED_EVENT = `
 name = "events"
 reason = "Tells other apps when an item is added."
 
-[[events]]
-name = "groceries.item-added"
+[[ui.automations.triggers]]
+event = "item-added"
+title = "Item added"
 description = "An item was added to the list."
-schema = { type = "object", properties = { name = { type = "string" } }, required = ["name"] }
+schema = { type = "object", properties = { name = { type = "string", maxLength = 200 } }, required = ["name"], additionalProperties = false }
 `;
 
 /**
- * `p7-events`' handlers: `item-add` also publishes `groceries.item-added` through the call's context (D205), whose
- * port calls answer `CommandResult`s as `draft-cannot-leave`'s `ctx.documents.list()` does, and returns the event's
- * sequence number as `event`, which `automation-runs` acknowledges.
+ * `p7-events`' handlers: `item-add` also publishes `item-added` through the call's context (D230), named without the
+ * app's id, and returns the event's id as `event`, which `automation-runs` reads back from the run (13.2).
  */
 const ITEM_ADDED_HANDLERS = GROCERIES_HANDLERS.replace(
 	'\t\tconsole.info(`Added ${input.name}`);\n\t\treturn { success: true, data: { item: { name: input.name } } };',
-	"\t\tconsole.info(`Added ${input.name}`);\n\t\tconst published = await ctx.events.publish('groceries.item-added', { name: input.name });\n\t\tif (!published.success) return published;\n\t\treturn { success: true, data: { item: { name: input.name }, event: published.data.seq } };"
+	"\t\tconsole.info(`Added ${input.name}`);\n\t\tconst published = await ctx.events.publish('item-added', { name: input.name });\n\t\treturn { success: true, data: { item: { name: input.name }, event: published.id } };"
 );
 
 /**
@@ -210,6 +210,11 @@ export interface P7SeedV1 {
 	people?: readonly { id: string; role: 'owner' | 'member' }[];
 	/** Scripts beside `MODEL_SCRIPTS` that its file plays (`model-scripts.ts`). */
 	scripts?: readonly string[];
+	/**
+	 * Deployment apps' actions as read (13.2's `ui.automations.actions`), by instance: version 5 manifests over
+	 * `p5-base`'s, as milestone B's overlay changes them, so no app's own file moves (14.15).
+	 */
+	automationActions?: Readonly<Record<string, readonly string[]>>;
 	registeredBy: string;
 }
 
@@ -267,9 +272,10 @@ export const P7_SEEDS: Readonly<Record<string, P7SeedV1>> = Object.freeze({
 		base: 'p7-base',
 		lane: 'local',
 		holds:
-			'Groceries at revision 4 declaring groceries.item-added, which groceries-item-add publishes, published to Ada',
+			'Groceries at revision 4 declaring the trigger item-added, which groceries-item-add publishes, published to Ada; tally offering tally-add as an action',
 		drafts: [revision4(ITEM_ADDED_EVENT, { 'src/handlers.js': ITEM_ADDED_HANDLERS })],
 		publishedToSelf: [GROCERIES.id],
+		automationActions: { tally: ['tally-add'] },
 		registeredBy: 'step 16',
 	},
 	'p7-affordance': {

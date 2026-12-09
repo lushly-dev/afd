@@ -33,12 +33,14 @@ export interface LazyAppEventsOptionsV1 {
 	manifest: ManifestV5;
 	/** An installed artifact's id and the version that runs (13.2), so revocation and provenance can find its events. */
 	artifact?: { artifact: string; version: number };
-	/** Whether this lane keeps the stream: the local and desktop lanes do, a hosted lane not before step 16. */
+	/** Whether this lane keeps the stream: the local and desktop lanes, and a hosted lane through its server (step 16). */
 	local: boolean;
 	/** The apps runtime's rates, made with the module on its first publish and shared by every instance. */
 	rates: { current?: AppEventRatesV1 };
 	/** The kernel's store, which `app-event-append` writes. */
 	store: DataAdapter;
+	/** `late/`'s write of a call's events (13.2's step 16), to the store or the hosted server; absent, the store's. */
+	append?: ((append: import('./app-events.js').AppEventAppendV1) => Promise<void>) | undefined;
 }
 
 /**
@@ -66,7 +68,7 @@ export function lazyAppEvents(options: LazyAppEventsOptionsV1): AppEventsV1 {
 					...(options.artifact ? { artifact: options.artifact } : {}),
 					local: options.local,
 					rates: options.rates.current,
-					append: (append) => module.appendAppEvents(options.store, append),
+					append: options.append ?? ((append) => module.appendAppEvents(options.store, append)),
 				});
 			},
 			(cause: unknown) => {

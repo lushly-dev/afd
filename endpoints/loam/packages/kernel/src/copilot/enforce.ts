@@ -17,7 +17,7 @@ import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-d
 import type { ConfirmationAskedV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
-import type { LoamKernelErrorCode } from '../errors.js';
+import { type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { Health, HealthKeyV1 } from './health.js';
 import type { CopilotTraceV1 } from './types.js';
@@ -107,6 +107,16 @@ export interface EnforcementDeps {
 	 * A ceiling of a command's own inputs (phase 7's 3.7: `app-preview` beyond the person's baseline), whether the session
 	 * is tainted given: its id, which holds the call at most `ask`, or undefined.
 	 */
+	/**
+	 * Phase 7's 13.2: whether an `automation:<id>` call may start, read after the session settled: its refusal when the
+	 * executor sent no such call, for another person or past its lease. Absent, no automation call starts. `final`, the
+	 * check just before the handler, marks the call started.
+	 */
+	automationAdmit?(
+		actor: string,
+		onBehalfOf: string | undefined,
+		final?: boolean
+	): CommandResult<never> | undefined;
 	ceilingOf?(
 		name: string,
 		input: unknown,
@@ -221,6 +231,16 @@ export interface Enforcement {
 		reason: DecisionV1['reason'],
 		at: number
 	): HealthKeyV1;
+}
+
+/** The gate's hooks from `late/` that a deployment may lack: each passed only when given. */
+export function gateHooksOf(
+	deps: Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit'>
+): Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit'> {
+	return {
+		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
+		...(deps.automationAdmit ? { automationAdmit: deps.automationAdmit } : {}),
+	};
 }
 
 export function createEnforcement(deps: EnforcementDeps): Enforcement {
@@ -376,7 +396,18 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		)
 			return next();
 		// The shell's run of a call a person confirmed: the confirmations' gate checks its id against the act that holds it.
-		if (call.confirmation !== undefined) return next();
+		if (call.confirmation !== undefined) {
+			// Phase 7's 13.2: an agent's automation outlives its session, so its record keeps the session's taint,
+			// journaled with the call as a decided call's is, and read back from its entry in a replay.
+			if (name === 'automation-create' && call.trace !== undefined) {
+				const recorded = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
+				const sources = Array.isArray(recorded)
+					? (recorded as string[])
+					: await deps.taintOf(call.trace.session);
+				if (sources.length > 0) call.taint = [...sources];
+			}
+			return next();
+		}
 		// A person's session is theirs (6.1: one needing PERSON_SESSION is never asked): signing in or out is refused.
 		// afd-auth keeps `auth-sign-in` off the agent surface, so the registry refuses it before this; kept as a second
 		// guard should a host expose it.
@@ -503,9 +534,34 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const ceiling = await deps.ceilingOf?.(name, input, context, (call.taint?.length ?? 0) > 0);
 		if (ceiling) {
 			chain.push({ id: ceiling, mode: 'ask', as: 'ceiling' });
-			if (mode === 'act') mode = 'ask';
+			// An agent's automation is asked, never suggested (phase 7's 13.4): a person who ran a suggestion would make
+			// the record theirs, without the session's taint.
+			if (mode === 'act' || (ceiling === 'automation' && mode === 'suggest')) mode = 'ask';
 		}
 		if (replayed) mode = recorded;
+		// An automation's call (phase 7's 13.2) is the executor's own, for the run's owner and within its lease; a replay
+		// keeps the journal's.
+		const automation = !replayed && call.actor?.id?.startsWith('automation:');
+		const admit = (final?: boolean) =>
+			deps.automationAdmit
+				? deps.automationAdmit(call.actor?.id as string, call.actor?.onBehalfOf, final)
+				: deps.kernelFailure('SESSION_CHANGED', 'No automation runs here', 'Reload Loam', {
+						details: { [PAGE_DECIDED]: true },
+					});
+		if (automation) {
+			const refused = admit();
+			if (refused) return refused;
+		}
+		// It runs only at `act`: no one watches a run, so nothing is asked or suggested.
+		if (mode !== 'act' && call.actor?.id?.startsWith('automation:')) {
+			call.autonomy = mode;
+			return deps.kernelFailure(
+				'AUTOMATION_NOT_ACT',
+				`The owner's autonomy for '${name}' is ${mode === 'ask' ? 'Ask' : 'Suggest'}, so an automation does not run it`,
+				`Set '${name}' to Act in the autonomy settings, or delete the automation`,
+				{ details: { mode } }
+			);
+		}
 		// A unit's text never goes into a confirmation or a suggestion record (7.3): a submit that would ask or suggest is
 		// refused, and nothing is stored or counted.
 		// A command that declares a `confirm_prompt` would be asked by phase 4's gate in `act` too: refused alike.
@@ -590,6 +646,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			// Counted before it runs, so nothing is written between its handler and its journal entry, which a read made then
 			// would see on the wrong side of it (#1936).
 			if (mode === 'act' && deps.isMutation(name) && !deps.declares(name)) await count('acted');
+		}
+		// Checked again after the gate's own writes, so no handler starts past the run's deadline (13.2).
+		if (automation) {
+			const refused = admit(true);
+			if (refused) return refused;
 		}
 		const result = await next();
 		const raised = (call as unknown as Record<symbol, unknown>)[RAISED];

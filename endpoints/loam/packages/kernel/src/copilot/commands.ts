@@ -42,7 +42,7 @@ import {
 	type TurnDelegationHandle,
 } from './delegations.js';
 import type { CopilotDeps, CopilotParts } from './deps.js';
-import { createEnforcement, type DecisionV1 } from './enforce.js';
+import { createEnforcement, type DecisionV1, gateHooksOf } from './enforce.js';
 import { copilotContextFields } from './fields.js';
 import { createHealth } from './health.js';
 import { forRuntime } from './labels.js';
@@ -182,7 +182,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		heldBy: (name) => deps.heldBy?.(name),
 		preflight: (name, context) => deps.preflight?.(name, context),
 		shellPreflight: deps.shellPreflight,
-		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
+		...gateHooksOf(deps),
 		loopExempt: async (id, name, input, context, sources) =>
 			name.startsWith('app-') &&
 			(await profile()).exempt(
@@ -1402,6 +1402,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			approvalHealth,
 		] as unknown as ZodCommandDefinition[],
 		internal: [portRefuse] as unknown as ZodCommandDefinition[],
+		sanitizeCode: runs.sanitizeCode,
 		bootOnly: [turnSettle, ...runs.bootOnly] as unknown as ZodCommandDefinition[],
 		contextFields,
 		// Taint's record outermost, so it reads every traced call's result, nested and confirmed runs too (5.3).

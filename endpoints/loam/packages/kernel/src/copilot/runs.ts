@@ -55,7 +55,7 @@ export const RUN_RETENTION_DAYS_DEFAULT = 30;
 /** Durable run id pattern, distinct from the panel's ephemeral AG-UI `runId`. */
 export const RUN_ID = /^run_[0-9a-f]{16}$/;
 
-const RUN_KINDS = ['copilot-turn', 'delegation'] as const;
+const RUN_KINDS = ['copilot-turn', 'delegation', 'automation'] as const;
 const RUN_STATES = ['running', 'waiting', 'done', 'limit', 'stopped', 'failed'] as const;
 const CURSOR_PATTERN = /^v1\.(0|[1-9][0-9]{0,14})\.(run_[0-9a-f]{16})$/;
 const TERMINAL_STATES: ReadonlySet<RunStateV1> = new Set(['done', 'limit', 'stopped', 'failed']);
@@ -420,6 +420,41 @@ export function createRunManager(ctx: RunManagerDeps) {
 
 	const runNotFound = (id: string) =>
 		fail('RUN_NOT_FOUND', `No run '${id}' is visible to you`, 'List visible runs with run-list');
+
+	/** The caller's automation run `id` (phase 7's 13.2), or undefined. */
+	const automationRun = async (
+		id: string,
+		person: string,
+		context: CommandContext
+	): Promise<RunV1 | undefined> => {
+		if (!deps.automations || !RUN_ID.test(id)) return undefined;
+		const row = (await deps.automations.runs(person)).find((each) => each.id === id);
+		// A scoped agent member never reads its sponsor's runs, an automation's included.
+		return row &&
+			isOwnRunForCaller(row, person, context.actor) &&
+			deps.allows?.(context.actor, row.scope) !== false
+			? row
+			: undefined;
+	};
+	/** `run-share` and `run-stop` of an automation's run (13.2): a run is one call, and never shared. */
+	const automationRefusal = async (
+		id: string,
+		context: CommandContext,
+		stop: boolean
+	): Promise<CommandResult<never> | undefined> => {
+		if (!(await automationRun(id, kit.personOf(context), context))) return undefined;
+		return stop
+			? fail(
+					'RUN_STOP_FORBIDDEN',
+					"An automation's run is one call, which ends within its handler's 30 seconds",
+					'Delete the automation with automation-delete to stop its next runs'
+				)
+			: fail(
+					'VALIDATION_ERROR',
+					"A run of kind 'automation' is never shared",
+					'Share a copilot turn or a delegation run instead'
+				);
+	};
 
 	const activeCapFailure = () =>
 		fail(
@@ -869,6 +904,15 @@ export function createRunManager(ctx: RunManagerDeps) {
 				}
 				visible.push({ row, isRunOwner, sharedProjects });
 			}
+			// Phase 7's automation runs (13.2): the caller's own, never shared, merged by `startedAt`.
+			if (input.shared !== true && (input.kind === undefined || input.kind === 'automation'))
+				for (const row of (await deps.automations?.runs(person)) ?? []) {
+					if (input.state !== undefined && row.state !== input.state) continue;
+					if (projectId !== undefined && row.scope.project !== projectId) continue;
+					if (deps.allows?.(context.actor, row.scope) === false) continue;
+					if (!isOwnRunForCaller(row, person, context.actor)) continue;
+					visible.push({ row, isRunOwner: true, sharedProjects: [] });
+				}
 			visible.sort(
 				(a, b) =>
 					b.row.startedAt - a.row.startedAt ||
@@ -947,8 +991,12 @@ export function createRunManager(ctx: RunManagerDeps) {
 		jsonSchema: RUN_REF_JSON,
 		async handler(input, context) {
 			const row = await store.get<RunV1>(RUN_TABLE, input.run);
-			if (!row || row.scope?.workspace !== deps.workspace) return runNotFound(input.run);
 			const person = kit.personOf(context);
+			if (!row || row.scope?.workspace !== deps.workspace) {
+				// An automation's run (13.2), its owner's alone.
+				const automated = await automationRun(input.run, person, context);
+				return automated ? kit.success({ run: automated }) : runNotFound(input.run);
+			}
 			const isRunOwner = isOwnRunForCaller(row, person, context.actor);
 			if (isRunOwner) {
 				const ownerView = structuredClone(row);
@@ -1023,6 +1071,8 @@ export function createRunManager(ctx: RunManagerDeps) {
 					'Ask the person to run run-share'
 				);
 			}
+			const automated = await automationRefusal(input.run, context, false);
+			if (automated) return automated;
 			const barrier = stopInFlight.get(input.run);
 			if (barrier) await barrier;
 			const person = kit.personOf(context);
@@ -1093,6 +1143,8 @@ export function createRunManager(ctx: RunManagerDeps) {
 					'Ask the person to run run-stop'
 				);
 			}
+			const automated = await automationRefusal(input.run, context, true);
+			if (automated) return automated;
 			const person = kit.personOf(context);
 			const now = kit.callNow(context);
 			// Serialize concurrent `run-stop` calls on the same run BEFORE reading `row.state`, and keep every
@@ -1435,6 +1487,9 @@ export function createRunManager(ctx: RunManagerDeps) {
 		recordUpdated: (run: RunV1) => settleRun('updated', run),
 		recordStopped: (run: RunV1) => settleRun('stopped', run),
 		pruneRuns,
+		/** Phase 7's automation runs keep a call's code as a turn's do (9.8): an app's own words never reach one. */
+		sanitizeCode: (command: string, code: string | undefined) =>
+			sanitizeErrorCode(code, deps.isMounted(command)),
 	};
 }
 

@@ -30,6 +30,11 @@ export const TRUST_COMMAND_NAMES: readonly string[] = Object.freeze([
 	'trust-record-migrate',
 	// Phase 7's step 11 (its 10.3): the offer `app-publish-team` sends, which no browser registers.
 	'app-version-offer',
+	// Phase 7's step 16 (its 13.2): the automations' internal operations, which no browser registers.
+	'app-event-append',
+	'automation-claim',
+	'automation-settle',
+	'automation-run-list',
 ]);
 
 /** What `late/` built that the wiring reads. */
@@ -68,6 +73,11 @@ export interface TrustWiringParts {
 	sha256(text: string): Promise<string>;
 	/** Phase 7's team copy (its 10.5), the builder's. */
 	team?: HostedDeps['team'];
+	/** Phase 7's automations (its 13.2): their server definitions, on the server's kernel. */
+	automations?: Pick<
+		import('../automations/automation-commands.js').AutomationParts,
+		'serverCommands'
+	>;
 	teamLock?: HostedDeps['teamLock'];
 	/** Its step 13 (10.5, 10.6): the refused snapshot's stop, and `app-revoke`'s answer written here. */
 	teamStale?: HostedDeps['teamStale'];
@@ -109,6 +119,10 @@ export async function wireTrustRecords(
 			deps.identity?.mode === 'provider'
 				? wireTeamVersions(byName, deps, built.personKey)
 				: undefined;
+		// Phase 7's automations (its 13.2): the records, the stream, the claims and the runs, for the session's person.
+		if (deps.identity?.mode === 'provider' && built.automations)
+			for (const command of built.automations.serverCommands(built.personKey))
+				byName.set(command.name, command);
 		const serverDeps = {
 			teamVersions: team,
 			definitionOf: (name: string) => byName.get(name),

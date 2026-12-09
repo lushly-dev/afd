@@ -25,6 +25,7 @@ import {
 	seedOf,
 } from '../scenarios/runner.js';
 import { P4_PERSON, P4_PROJECTS, P4_SEED, SEEDS, type SeededKernel } from '../scenarios/seeds.js';
+import { whenAutomationsIdle } from './automations/automation-commands.js';
 import type { LoamKernel } from './types.js';
 
 const PHASE_3 = fileURLToPath(
@@ -152,7 +153,8 @@ const RUNS_7_B: Readonly<Record<string, string>> = Object.freeze({
 const RUNS_7_C: Readonly<Record<string, string>> = Object.freeze({
 	// Step 15: the document type kit, on `p7-doctype`.
 	'declared-document-type': 'now',
-	'automation-runs': 'step 16',
+	// Step 16: automations, on `p7-events`.
+	'automation-runs': 'now',
 	// Step 17: affordance grading, on `p7-affordance` with the test provider playing `grade-groceries` (13.3).
 	'affordance-graded': 'now',
 });
@@ -220,6 +222,7 @@ async function runFile(
 	return runScenario(scenario, {
 		...hostOver(kernel),
 		...(person ? { person: async (name: string) => hostOver(await person(name)) } : {}),
+		idle: whenAutomationsIdle,
 	});
 }
 
@@ -352,14 +355,19 @@ describe("Loam's runner: phase 7's jobs and seeds", () => {
 	it("gives each seed's script and handlers to the file that needs them", () => {
 		for (const { scripts = [] } of Object.values(P7_SEEDS))
 			for (const script of scripts) expect(MODEL_SCRIPTS[script], script).toBeDefined();
-		// p7-events: item-add publishes the event automation-runs acknowledges, and returns its sequence number.
+		// p7-events: item-add publishes the trigger automation-runs connects, and returns the event's id (13.2).
 		const events = P7_SEEDS['p7-events']?.drafts[0]?.files ?? {};
 		const handlers = events['src/handlers.js'] ?? '';
 		expect(handlers).not.toBe(GROCERIES.files['src/handlers.js']);
-		expect(handlers).toContain("ctx.events.publish('groceries.item-added'");
-		expect(handlers).toContain('event: published.data.seq');
-		expect(events['loam-app.toml']).toContain('name = "groceries.item-added"');
+		expect(handlers).toContain("ctx.events.publish('item-added'");
+		expect(handlers).toContain('event: published.id');
+		expect(events['loam-app.toml']).toContain('[[ui.automations.triggers]]');
+		expect(events['loam-app.toml']).toContain('event = "item-added"');
 		expect(events['loam-app.toml']).toContain('name = "events"');
+		// One app's one add command, named in the seed alone (no shell file names an app, E5).
+		expect(Object.values(P7_SEEDS['p7-events']?.automationActions ?? {})).toEqual([
+			[expect.stringMatching(/-add$/)],
+		]);
 		// p7-affordance: four prompts, the last one's command the one grade-groceries misses.
 		const prompts = JSON.parse(
 			P7_SEEDS['p7-affordance']?.drafts[0]?.files['tests/affordance.json'] ?? '{}'

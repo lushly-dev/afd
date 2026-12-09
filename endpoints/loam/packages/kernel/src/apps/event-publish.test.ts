@@ -400,9 +400,19 @@ describe('P7-C2: app-event-append (13.2)', () => {
 		expect(await store.get(APP_EVENT_HEAD_TABLE, 'personal\u0000ada')).toMatchObject({ head: 3 });
 	});
 
+	it('P7-C2 (T19): keys a write by its person’s stream, so another person’s same trace ID writes theirs', async () => {
+		const store = new MemoryAdapter();
+		await appendAppEvents(store, append('shared', ['ada’s']));
+		await appendAppEvents(store, append('shared', ['bea’s'], 'bea'));
+		expect((await rows(store)).map((row) => row.payload.name)).toEqual(['ada’s']);
+		expect((await rows(store, 'bea')).map((row) => row.payload.name)).toEqual(['bea’s']);
+	});
+
 	it('P7-C2: keeps the newest 10,000, pruning the oldest event and its key in the batch that writes', async () => {
 		const store = new MemoryAdapter();
 		await appendAppEvents(store, append('t0', ['first']));
+		const firstKey = 'personal\u0000ada\u0000t0\u00000';
+		expect(await store.get(APP_EVENT_KEY_TABLE, firstKey)).not.toBeNull();
 		// As if 9,999 more had been written since: the next event is the 10,001st.
 		const head = 'personal\u0000ada';
 		await store.batch([
@@ -422,7 +432,7 @@ describe('P7-C2: app-event-append (13.2)', () => {
 		expect((await rows(store)).map((row) => [row.seq, row.payload.name])).toEqual([
 			[APP_EVENT_RETENTION + 1, 'next'],
 		]);
-		expect(await store.get(APP_EVENT_KEY_TABLE, 't0\u00000')).toBeNull();
+		expect(await store.get(APP_EVENT_KEY_TABLE, firstKey)).toBeNull();
 		expect(await store.get(APP_EVENT_HEAD_TABLE, head)).toMatchObject({
 			head: APP_EVENT_RETENTION + 1,
 			oldest: 2,

@@ -118,6 +118,14 @@ export interface ScopeRuntime {
 	 * an app may call none.
 	 */
 	callable?(grants: ReadonlySet<string>, base: readonly string[]): ReadonlySet<string>;
+	/**
+	 * A succeeded call's app events (phase 7 specification, 13.2): set by `late/`'s automations before any app loads, so
+	 * the store or the hosted server writes them and the executor wakes; `apps` imports none of it. Absent: the apps
+	 * runtime writes to its own store on a lane that keeps the stream, and refuses a publish on any other.
+	 */
+	appendEvents?(
+		append: import('../automations/automation-commands.js').AutomationAppendV1
+	): Promise<void>;
 	/** By trace ID: what the handler and the middleware leave for `run`'s event. */
 	readonly seen: Map<string, ScopeSeen>;
 	note(traceId: string | undefined, seen: ScopeSeen): void;

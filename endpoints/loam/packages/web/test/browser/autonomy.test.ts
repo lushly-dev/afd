@@ -84,6 +84,7 @@ describe('P4-E4: the autonomy section', () => {
 			'Keybindings',
 			'Autonomy',
 			'Experiments',
+			'Automations',
 			'Notifications',
 			'Limits',
 			'Documents',

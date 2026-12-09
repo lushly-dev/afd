@@ -143,6 +143,8 @@ export { APPS_VIEW_STATE_ID, type MainStateV2, SCOPE_VIEW_STATE_ID } from './she
 // Phase 6's trust records: the routed list and the transport's shapes, for the hosts.
 export {
 	ANY_NOTIFICATION_ID,
+	AUTOMATION_INTERNAL_COMMANDS,
+	AUTOMATION_SERVER_COMMANDS,
 	canonicalJson,
 	isServerCommandCall,
 	isServerRoutedCall,

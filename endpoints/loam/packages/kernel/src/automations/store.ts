@@ -1,0 +1,664 @@
+/**
+ * @fileoverview Automations' store operations (phase 7 specification, 13.2; D217, D231; step 16): the same on every
+ * lane, run by the browser's kernel against its own store on the local and desktop lanes and by the server's on the
+ * hosted lane. Each takes the person from its caller, never from an input, and reads and writes that person's rows
+ * alone, so no operation answers anything of another person's stream.
+ *
+ * What stops an event running an automation twice is the claim: a row keyed by `(automation, seq)` inserted with
+ * `createOnly` in the batch that writes the run. What decides a run's end is one row, `automation_run_end`, inserted
+ * with `createOnly` by a settle or by a lapsed claim's interruption, whichever writes first; the other conflicts and
+ * changes nothing. The cursor only moves forward, as `max(cursor, seq)`.
+ */
+
+import type { ScopeV1 } from '@lushly-dev/loam-sdk';
+import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
+import {
+	AUTOMATION_DELETED_TABLE,
+	AUTOMATION_LIMITS,
+	AUTOMATION_RUN_END_TABLE,
+	AUTOMATION_RUN_KEY_TABLE,
+	AUTOMATION_RUN_TABLE,
+	AUTOMATION_RUNS_HEAD_TABLE,
+	AUTOMATION_STATE_TABLE,
+	AUTOMATION_TABLE,
+	type AutomationClaimInputV1,
+	type AutomationClaimV1,
+	type AutomationRunRowV1,
+	type AutomationSettledV1,
+	type AutomationSettleInputV1,
+	type AutomationStateV1,
+	type AutomationV1,
+	type AutomationWriteV1,
+	automationId,
+	automationRunId,
+	type StoredAutomationV1,
+	shownAutomation,
+} from './records.js';
+
+/**
+ * `app-events.ts`' table names and row id, written here so the chunks that import this module never import that one,
+ * which loads with an instance's first publish (14.13).
+ */
+const APP_EVENT_TABLE = 'app_event';
+const APP_EVENT_HEAD_TABLE = 'app_event_head';
+const streamId = (workspace: string, person: string): string => `${workspace}\u0000${person}`;
+const eventRowId = (workspace: string, person: string, seq: number): string =>
+	`${streamId(workspace, person)}\u0000${String(seq).padStart(15, '0')}`;
+
+/** An event row as the store holds it (`app-events.ts`' `AppEventRowV1`), the fields a claim reads. */
+interface EventRowV1 {
+	seq: number;
+	eventId: string;
+	at: number;
+	app: string;
+	event: string;
+	payload: Record<string, unknown>;
+	scope: ScopeV1;
+	source: 'deployment' | 'host' | 'artifact';
+	artifact?: string;
+	version?: number;
+	cause?: string;
+}
+
+const enc = encodeURIComponent;
+const path = (table: string, id: string) => `/${table}/${enc(id)}`;
+const keyOf = (automation: string, seq: number) => `${automation}\u0000${seq}`;
+const isConflict = (cause: unknown): boolean => (cause as { status?: number })?.status === 409;
+
+/** Write `ops` in one batch: true when written, false when a `createOnly` row conflicted, which changed nothing. */
+async function written(store: DataAdapter, ops: BatchOperation[]): Promise<boolean> {
+	try {
+		const result = await store.batch(ops);
+		if (result.summary.failed === 0) return true;
+		if (result.results.some((each) => each.status === 409)) return false;
+		throw new Error(
+			result.results.find((each) => each.status >= 400 && each.status !== 424)?.error ??
+				'The automations could not be written'
+		);
+	} catch (cause) {
+		if (isConflict(cause)) return false;
+		throw cause;
+	}
+}
+
+const gone = (): AutomationRefusal =>
+	new AutomationRefusal(
+		'AUTOMATION_NOT_FOUND',
+		'This undo’s automation can no longer be restored: its record was restored already or is too old',
+		'Create it again from the shell'
+	);
+
+/** A refusal the operation answers, which the caller turns into a `CommandResult` with a suggestion. */
+export class AutomationRefusal extends Error {
+	constructor(
+		readonly code:
+			| 'AUTOMATION_NOT_FOUND'
+			| 'AUTOMATION_LIMIT'
+			| 'AUTOMATION_CLAIM_LOST'
+			| 'VALIDATION_ERROR',
+		message: string,
+		readonly suggestion?: string
+	) {
+		super(message);
+	}
+}
+
+export interface AutomationStoreV1 {
+	/** `idRandom`, the call's own, makes a replayed create's id the one it first made. */
+	create(
+		person: string,
+		write: AutomationWriteV1,
+		now: number,
+		idRandom?: () => number
+	): Promise<AutomationV1>;
+	list(person: string): Promise<AutomationV1[]>;
+	/**
+	 * Delete the owner's automation; `ifNoRun` refuses one with a run (`automation-create`'s undo). Its taint is kept
+	 * for its own undo, a create that names it in `restore`.
+	 */
+	remove(
+		person: string,
+		automation: string,
+		ifNoRun?: boolean,
+		now?: number
+	): Promise<AutomationV1>;
+	claim(person: string, input: AutomationClaimInputV1, now: number): Promise<AutomationClaimV1[]>;
+	/** {@link claim}'s round with the automations it turned off `failing` (an interruption as the fifth failure). */
+	claimRound(
+		person: string,
+		input: AutomationClaimInputV1,
+		now: number
+	): Promise<AutomationClaimRoundV1>;
+	settle(person: string, input: AutomationSettleInputV1, now: number): Promise<AutomationSettledV1>;
+	runs(person: string): Promise<AutomationRunRowV1[]>;
+}
+
+/** What `automation-claim` answers: its claims, and the automations its interruptions turned off `failing` (13.2). */
+export interface AutomationClaimRoundV1 {
+	claims: AutomationClaimV1[];
+	failing: string[];
+	/** A scan stopped at its bound with events left, so another round reads on. */
+	more?: true;
+	/** The earliest live lease it skipped, when a claim past it would interrupt that run. */
+	retryAt?: number;
+}
+
+interface HeadRowV1 {
+	head: number;
+	oldest: number;
+}
+
+interface RunsHeadV1 {
+	id: string;
+	workspace: string;
+	person: string;
+	runs: string[];
+}
+
+/** The store operations for one workspace's automations, on `store`, with `random` for ids. */
+export function createAutomationStore(
+	store: DataAdapter,
+	workspace: string,
+	random: () => number = Math.random
+): AutomationStoreV1 {
+	const own = (row: { workspace?: string; owner?: string } | null, person: string) =>
+		row !== null && row.workspace === workspace && row.owner === person;
+
+	/** The person's stream's head and oldest kept `seq`, `{ 0, 1 }` before any event. */
+	async function headOf(person: string): Promise<HeadRowV1> {
+		const row = await store.get<HeadRowV1>(APP_EVENT_HEAD_TABLE, streamId(workspace, person));
+		return row ?? { head: 0, oldest: 1 };
+	}
+
+	async function ownedRows(person: string): Promise<StoredAutomationV1[]> {
+		return (await store.list<StoredAutomationV1>(AUTOMATION_TABLE, { owner: person })).data.filter(
+			(row) => own(row, person)
+		);
+	}
+
+	async function create(
+		person: string,
+		write: AutomationWriteV1,
+		now: number,
+		idRandom: () => number = random
+	) {
+		if ((await ownedRows(person)).length >= AUTOMATION_LIMITS.perPerson)
+			throw new AutomationRefusal(
+				'AUTOMATION_LIMIT',
+				`You hold ${AUTOMATION_LIMITS.perPerson} automations, the most one person may`
+			);
+		let id = automationId(idRandom);
+		while (await store.get(AUTOMATION_TABLE, id)) id = automationId(idRandom);
+		// A delete's undo takes back the deleted record's taint, which the store kept: no caller names a taint (13.2).
+		const kept =
+			write.restore === undefined
+				? null
+				: await store.get<{ workspace?: string; owner?: string; taintSources?: string[] }>(
+						AUTOMATION_DELETED_TABLE,
+						write.restore
+					);
+		// An undo whose record is gone (pruned, or restored already) would make it again untainted: refused.
+		if (write.restore !== undefined && (!own(kept, person) || !Array.isArray(kept?.taintSources)))
+			throw gone();
+		const restored = kept?.taintSources ?? [];
+		const row: StoredAutomationV1 = {
+			id,
+			workspace,
+			owner: person,
+			...(write.title !== undefined ? { title: write.title } : {}),
+			trigger: { ...write.trigger },
+			action: { ...write.action },
+			inputMapping: structuredClone(write.inputMapping),
+			createdAt: now,
+			updatedAt: now,
+			taintSources: [...new Set([...write.taintSources, ...restored])],
+			...(write.triggerArtifact !== undefined ? { triggerArtifact: write.triggerArtifact } : {}),
+		};
+		// Its cursor at the head of the owner's stream: only later events trigger it (13.4).
+		const state: AutomationStateV1 = {
+			id,
+			workspace,
+			owner: person,
+			cursor: (await headOf(person)).head,
+			failures: 0,
+		};
+		if (
+			!(await written(store, [
+				{ method: 'POST', path: `/${AUTOMATION_TABLE}`, body: row, createOnly: true },
+				{ method: 'PUT', path: path(AUTOMATION_STATE_TABLE, id), body: state },
+				...(write.restore !== undefined
+					? [
+							{
+								method: 'DELETE' as const,
+								path: path(AUTOMATION_DELETED_TABLE, write.restore),
+							},
+							// Taken once: a second tab's restore of the same record conflicts here, and its batch rolls back.
+							{
+								method: 'POST' as const,
+								path: `/${AUTOMATION_DELETED_TABLE}`,
+								body: { id: `${write.restore}/restored`, workspace, owner: person, deletedAt: now },
+								createOnly: true,
+							},
+						]
+					: []),
+			]))
+		)
+			throw write.restore !== undefined ? gone() : new Error('The automation could not be stored');
+		return shownAutomation(row, state);
+	}
+
+	async function list(person: string): Promise<AutomationV1[]> {
+		const rows = await ownedRows(person);
+		const states = await Promise.all(
+			rows.map((row) => store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, row.id))
+		);
+		return rows
+			.map((row, index) => shownAutomation(row, states[index]))
+			.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
+	}
+
+	async function remove(person: string, automation: string, ifNoRun?: boolean, now = Date.now()) {
+		const row = await store.get<StoredAutomationV1>(AUTOMATION_TABLE, automation);
+		if (!own(row, person))
+			throw new AutomationRefusal('AUTOMATION_NOT_FOUND', 'You have no automation with that id');
+		const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, automation);
+		if (ifNoRun && (state?.open || state?.ran))
+			throw new AutomationRefusal(
+				'VALIDATION_ERROR',
+				'This automation has run, so creating it is not undone'
+			);
+		// Its runs stay, as history (13.4), and its taint, for its undo: the owner's newest 50 deleted.
+		const record = row as StoredAutomationV1;
+		const deleted = (
+			await store.list<{ id: string; workspace?: string; owner?: string; deletedAt?: number }>(
+				AUTOMATION_DELETED_TABLE,
+				{ owner: person }
+			)
+		).data
+			.filter((each) => own(each, person))
+			.sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
+		await written(store, [
+			{ method: 'DELETE', path: path(AUTOMATION_TABLE, automation) },
+			{ method: 'DELETE', path: path(AUTOMATION_STATE_TABLE, automation) },
+			...(record.taintSources.length > 0
+				? [
+						{
+							method: 'PUT' as const,
+							path: path(AUTOMATION_DELETED_TABLE, automation),
+							body: {
+								id: automation,
+								workspace,
+								owner: person,
+								taintSources: [...record.taintSources],
+								deletedAt: now,
+							},
+						},
+						...deleted.slice(AUTOMATION_LIMITS.perPerson - 1).map((each) => ({
+							method: 'DELETE' as const,
+							path: path(AUTOMATION_DELETED_TABLE, each.id),
+						})),
+					]
+				: []),
+		]);
+		return shownAutomation(row as StoredAutomationV1, state);
+	}
+
+	async function runsHead(person: string): Promise<RunsHeadV1> {
+		const id = streamId(workspace, person);
+		return (
+			(await store.get<RunsHeadV1>(AUTOMATION_RUNS_HEAD_TABLE, id)) ?? {
+				id,
+				workspace,
+				person,
+				runs: [],
+			}
+		);
+	}
+
+	/**
+	 * The head's operations for runs `added`: the person's newest {@link AUTOMATION_LIMITS}' `runs`, the older ended
+	 * ones dropped with their end rows; a claim not yet ended is kept past the limit until it ends.
+	 */
+	async function retain(person: string, added: string[]): Promise<BatchOperation[]> {
+		const head = await runsHead(person);
+		const runs = [...head.runs, ...added];
+		const ops: BatchOperation[] = [];
+		const kept: string[] = [];
+		let over = runs.length - AUTOMATION_LIMITS.runs;
+		for (const run of runs) {
+			if (over > 0 && !added.includes(run)) {
+				const row = await store.get<AutomationRunRowV1>(AUTOMATION_RUN_TABLE, run);
+				if (row?.state !== 'claimed') {
+					over--;
+					ops.push(
+						{ method: 'DELETE', path: path(AUTOMATION_RUN_TABLE, run) },
+						{ method: 'DELETE', path: path(AUTOMATION_RUN_END_TABLE, run) }
+					);
+					continue;
+				}
+			}
+			kept.push(run);
+		}
+		ops.push({
+			method: 'PUT',
+			path: path(AUTOMATION_RUNS_HEAD_TABLE, head.id),
+			body: { ...head, runs: kept } satisfies RunsHeadV1,
+		});
+		return ops;
+	}
+
+	const failedState = (state: AutomationStateV1): AutomationStateV1 => {
+		const failures = state.failures + 1;
+		return {
+			...state,
+			failures,
+			...(failures >= AUTOMATION_LIMITS.failures && state.disabledReason === undefined
+				? { disabledReason: 'failing' as const }
+				: {}),
+		};
+	};
+
+	/** The operations that end `run` as `ended`: its end row, first or conflicting, then its row and the state. */
+	const endOps = (
+		row: AutomationRunRowV1,
+		ended: Omit<AutomationRunRowV1, 'id'>,
+		state: AutomationStateV1
+	): BatchOperation[] => [
+		{
+			method: 'POST',
+			path: `/${AUTOMATION_RUN_END_TABLE}`,
+			body: { id: row.id, person: row.person, state: ended.state },
+			createOnly: true,
+		},
+		{ method: 'PUT', path: path(AUTOMATION_RUN_TABLE, row.id), body: { ...ended, id: row.id } },
+		{ method: 'PUT', path: path(AUTOMATION_STATE_TABLE, state.id), body: state },
+	];
+
+	/**
+	 * End a lapsed claim `interrupted` (13.2): its end row inserted, the cursor past its `seq`. False when a settle ended
+	 * it first, whose state stands.
+	 */
+	async function interrupt(
+		state: AutomationStateV1,
+		open: NonNullable<AutomationStateV1['open']>,
+		now: number
+	): Promise<AutomationStateV1 | undefined> {
+		const row = await store.get<AutomationRunRowV1>(AUTOMATION_RUN_TABLE, open.run);
+		const { open: _, ...rest } = state;
+		const next = failedState({ ...rest, cursor: Math.max(state.cursor, open.seq) });
+		if (row?.state !== 'claimed') return next;
+		const ended: AutomationRunRowV1 = {
+			...row,
+			state: 'interrupted',
+			updatedAt: now,
+			finishedAt: now,
+			errorCode: 'AUTOMATION_INTERRUPTED',
+		};
+		return (await written(store, endOps(row, ended, next))) ? next : undefined;
+	}
+
+	async function claim(person: string, input: AutomationClaimInputV1, now: number) {
+		return (await claimRound(person, input, now)).claims;
+	}
+
+	async function claimRound(
+		person: string,
+		input: AutomationClaimInputV1,
+		now: number
+	): Promise<AutomationClaimRoundV1> {
+		const claims: AutomationClaimV1[] = [];
+		const failing: string[] = [];
+		let more = false;
+		let retryAt: number | undefined;
+		const revoked = new Set(
+			(input.revoked ?? []).map((each) => `${each.artifact}@${each.version}`)
+		);
+		const disable = new Set(input.disable ?? []);
+		for (const automation of new Set([...input.automations, ...disable])) {
+			const row = await store.get<StoredAutomationV1>(AUTOMATION_TABLE, automation);
+			if (!own(row, person)) continue;
+			const record = row as StoredAutomationV1;
+			let state =
+				(await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, automation)) ??
+				({ id: automation, workspace, owner: person, cursor: 0, failures: 0 } as AutomationStateV1);
+			if (disable.has(automation)) {
+				// Its action's instance runs a revoked version (section 10's "its automations are disabled").
+				if (state.disabledReason === undefined)
+					await written(store, [
+						{
+							method: 'PUT',
+							path: path(AUTOMATION_STATE_TABLE, automation),
+							body: { ...state, disabledReason: 'revoked' },
+						},
+					]);
+				continue;
+			}
+			if (state.disabledReason !== undefined) continue;
+			if (state.open) {
+				// One at a time, in order: a live lease skips it; a lapsed one is interrupted, never run again.
+				const open = state.open;
+				if (await store.get(AUTOMATION_RUN_END_TABLE, open.run)) {
+					const { open: _, ...rest } = state;
+					state = { ...rest, cursor: Math.max(state.cursor, open.seq) };
+				} else if (open.leaseUntil > now) {
+					retryAt = Math.min(retryAt ?? open.leaseUntil, open.leaseUntil);
+					continue;
+				} else {
+					const next = await interrupt(state, open, now);
+					if (!next) continue;
+					state = next;
+					if (state.disabledReason !== undefined) {
+						failing.push(automation);
+						continue;
+					}
+				}
+			}
+			const { head, oldest } = await headOf(person);
+			const ops: BatchOperation[] = [];
+			const added: string[] = [];
+			// Events pruned unseen: one run `missed` says how many, and the cursor moves to `oldest - 1`.
+			if (state.cursor + 1 < oldest) {
+				const missed = oldest - 1 - state.cursor;
+				const run = automationRunId(random);
+				const miss: AutomationRunRowV1 = {
+					id: run,
+					workspace,
+					person,
+					automation,
+					seq: oldest - 1,
+					event: null,
+					missed,
+					executor: input.executor,
+					state: 'missed',
+					leaseUntil: now,
+					scope: { workspace },
+					command: record.action.command,
+					errorCode: 'AUTOMATION_MISSED',
+					taintSources: [],
+					startedAt: now,
+					updatedAt: now,
+					finishedAt: now,
+				};
+				ops.push(
+					{
+						method: 'POST',
+						path: `/${AUTOMATION_RUN_KEY_TABLE}`,
+						body: { id: `${keyOf(automation, oldest - 1)}\u0000missed`, person, run },
+						createOnly: true,
+					},
+					{ method: 'POST', path: `/${AUTOMATION_RUN_TABLE}`, body: miss, createOnly: true },
+					{
+						method: 'POST',
+						path: `/${AUTOMATION_RUN_END_TABLE}`,
+						body: { id: run, person, state: 'missed' },
+						createOnly: true,
+					}
+				);
+				added.push(run);
+				state = { ...state, cursor: oldest - 1, ran: true };
+			}
+			// The next event the trigger matches: its app and event, published outside any run, by no revoked version.
+			let found: EventRowV1 | undefined;
+			let seq = state.cursor;
+			const stop = Math.min(head, state.cursor + AUTOMATION_LIMITS.scan);
+			while (seq < stop) {
+				const event = await store.get<EventRowV1>(
+					APP_EVENT_TABLE,
+					eventRowId(workspace, person, seq + 1)
+				);
+				if (
+					event &&
+					event.event === record.trigger.event &&
+					event.app === record.trigger.app &&
+					event.cause === undefined &&
+					!(event.artifact !== undefined && revoked.has(`${event.artifact}@${event.version}`))
+				) {
+					found = event;
+					break;
+				}
+				seq += 1;
+			}
+			// Passed over: what it read and did not run, so the next claim starts after them.
+			state = { ...state, cursor: Math.max(state.cursor, seq) };
+			if (!found && seq < head) more = true;
+			let claimed: AutomationClaimV1 | undefined;
+			if (found) {
+				const run = automationRunId(random);
+				const leaseUntil = now + AUTOMATION_LIMITS.leaseMs;
+				const taint = [
+					...new Set([
+						...(found.source === 'artifact' && found.artifact
+							? [`artifact:${found.artifact}`]
+							: []),
+						...(record.action.artifact ? [`artifact:${record.action.artifact}`] : []),
+					]),
+				];
+				const claimRow: AutomationRunRowV1 = {
+					id: run,
+					workspace,
+					person,
+					automation,
+					seq: found.seq,
+					event: found.eventId,
+					executor: input.executor,
+					state: 'claimed',
+					leaseUntil,
+					scope: { ...found.scope },
+					command: record.action.command,
+					taintSources: taint,
+					startedAt: now,
+					updatedAt: now,
+				};
+				ops.push(
+					{
+						method: 'POST',
+						path: `/${AUTOMATION_RUN_KEY_TABLE}`,
+						body: { id: keyOf(automation, found.seq), person, run },
+						createOnly: true,
+					},
+					{ method: 'POST', path: `/${AUTOMATION_RUN_TABLE}`, body: claimRow, createOnly: true }
+				);
+				added.push(run);
+				state = { ...state, open: { run, seq: found.seq, leaseUntil }, ran: true };
+				claimed = {
+					automation,
+					run,
+					event: {
+						id: found.eventId,
+						at: found.at,
+						scope: { ...found.scope },
+						payload: structuredClone(found.payload),
+						source: found.source,
+						...(found.artifact !== undefined ? { artifact: found.artifact } : {}),
+					},
+				};
+			}
+			ops.push({ method: 'PUT', path: path(AUTOMATION_STATE_TABLE, automation), body: state });
+			if (added.length > 0) ops.push(...(await retain(person, added)));
+			// A conflict: another executor claimed this `(automation, seq)` first, and it runs it, this one does not.
+			if ((await written(store, ops)) && claimed) claims.push(claimed);
+		}
+		return {
+			claims,
+			failing,
+			...(more ? { more: true as const } : {}),
+			...(retryAt !== undefined ? { retryAt } : {}),
+		};
+	}
+
+	async function settle(
+		person: string,
+		input: AutomationSettleInputV1,
+		now: number
+	): Promise<AutomationSettledV1> {
+		const lost = () =>
+			new AutomationRefusal(
+				'AUTOMATION_CLAIM_LOST',
+				'This claim is no longer this executor’s: its lease lapsed and it was ended interrupted'
+			);
+		const row = await store.get<AutomationRunRowV1>(AUTOMATION_RUN_TABLE, input.run);
+		if (
+			!row ||
+			row.workspace !== workspace ||
+			row.person !== person ||
+			row.state !== 'claimed' ||
+			row.executor !== input.executor
+		)
+			throw lost();
+		if (input.call && input.call.command !== row.command)
+			throw new AutomationRefusal(
+				'VALIDATION_ERROR',
+				'A run’s call is the command its claim named',
+				'Send the shell’s call'
+			);
+		const held = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, row.automation);
+		const base: AutomationStateV1 = held ?? {
+			id: row.automation,
+			workspace,
+			owner: person,
+			cursor: 0,
+			failures: 0,
+		};
+		const { open, ...rest } = base;
+		const moved = { ...rest, cursor: Math.max(base.cursor, row.seq) };
+		const next =
+			input.state === 'done' ? { ...moved, failures: 0 } : failedState(moved as AutomationStateV1);
+		// The open claim is this run's, or another's that a later claim made after it lapsed: kept then.
+		if (open && open.run !== row.id) (next as AutomationStateV1).open = open;
+		const ended: AutomationRunRowV1 = {
+			...row,
+			state: input.state,
+			updatedAt: now,
+			finishedAt: now,
+			...(input.call ? { call: { ...input.call } } : {}),
+			...(input.state === 'failed' && input.errorCode !== undefined
+				? { errorCode: input.errorCode }
+				: {}),
+		};
+		const ops = endOps(row, ended, next as AutomationStateV1);
+		// A deleted automation's state is not written again.
+		if (!held) ops.pop();
+		if (!(await written(store, ops))) throw lost();
+		return {
+			state: input.state,
+			...(held &&
+			held.disabledReason === undefined &&
+			(next as AutomationStateV1).disabledReason === 'failing'
+				? { disabled: 'failing' as const }
+				: {}),
+		};
+	}
+
+	async function runs(person: string): Promise<AutomationRunRowV1[]> {
+		const head = await runsHead(person);
+		const rows = await Promise.all(
+			head.runs.map((run) => store.get<AutomationRunRowV1>(AUTOMATION_RUN_TABLE, run))
+		);
+		return rows.filter(
+			(row): row is AutomationRunRowV1 =>
+				row !== null && row.workspace === workspace && row.person === person
+		);
+	}
+
+	return { create, list, remove, claim, claimRound, settle, runs };
+}

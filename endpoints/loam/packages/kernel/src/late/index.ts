@@ -37,13 +37,7 @@ import { createDefaultLayout } from '../layout.js';
 import { createOverlayCommands, openerOf, ownerTitle } from '../overlays/commands.js';
 import { AGENT_PUSH_RATE, APP_PUSH_RATE, createPushRate } from '../overlays/push-rate.js';
 import { createPaletteIndex } from '../palette-index.js';
-import {
-	type AccessActorV1,
-	decideAccess,
-	LOCAL_ACTOR,
-	personKey,
-	personOf,
-} from '../scope/access.js';
+import { type AccessActorV1, decideAccess, personKey, personOf } from '../scope/access.js';
 import { archivedRefusal, canOpen, setMain, writeThrough } from '../scope/main-state.js';
 import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
@@ -61,7 +55,7 @@ import { canonicalJson } from '../trust-records.js';
 import type { AppsLoad } from '../types.js';
 import { type AppliedProjection, applyDeployment } from './apply-deployment.js';
 import { DOCUMENT_KIT } from './command-kit.js';
-import { createBus } from './events.js';
+import { busLocal, createBus } from './events.js';
 import { wirePagehideSaves } from './pagehide-saves.js';
 import { createLateScope, documentChainOf } from './scope-change.js';
 import { createShellCommands, paletteGroupOf } from './shell-commands.js';
@@ -164,6 +158,7 @@ export async function createLateParts(
 		},
 		// Phase 7's step 4: builder artifacts, draft store and kit allow-list, in its own dynamic chunk.
 		{ createArtifactParts },
+		{ automationPartsOf, humanOnlyOf, personOrLocalOf },
 		localWorkspaceModule,
 		// Phase 7's step 15: a kit document's content and its two commands (13.1), a chunk of their own.
 		{ createKitContent },
@@ -173,6 +168,7 @@ export async function createLateParts(
 		import('../identity/session-settle.js'),
 		import('../settings/settings.js'),
 		import('../builder/artifacts.js'),
+		import('./automation-wiring.js'),
 		deps.localWorkspace ? import('./local-workspace-commands.js') : undefined,
 		import('../documents/kit-content.js'),
 	]);
@@ -189,6 +185,8 @@ export async function createLateParts(
 	const packs = createPacksRuntime({ scope: deps.scope });
 	/** The registries `copy: 'preview'` reaches, by interface, built again once a preview opens or ends (7.2). */
 	let previewRegistries: Map<string, DirectCommandRegistry> | undefined;
+	const shellPersonOrLocal = personOrLocalOf(deps, () => shellPerson());
+	const humanOnly = humanOnlyOf(HUMAN_COMMANDS, OWNER_COMMANDS);
 	const builder = createArtifactParts({
 		...deps,
 		isHostedOwner: (person, call) => {
@@ -202,13 +200,8 @@ export async function createLateParts(
 		previewChanged: () => {
 			previewRegistries = undefined;
 		},
-		// Step 8: whose installed versions load with the apps (phase 7's section 10): `local` when no one is signed in to
-		// a local workspace, as a call's person is keyed (3.1), and no one in an identity provider's shell until someone
-		// is, as the shell's other person reads give; the server's kernel is for no one.
-		person: () =>
-			deps.gated
-				? undefined
-				: (shellPerson() ?? (deps.identity?.mode === 'provider' ? undefined : LOCAL_ACTOR)),
+		// Step 8: whose installed versions load with the apps (phase 7's section 10).
+		person: shellPersonOrLocal,
 		// Step 11: the hosted wiring and the shell's notices (phase 7's 10.1, 10.5).
 		trust: () => trust,
 		notice: (context, person, fields) => notifications.shellNotice(context, person, fields),
@@ -218,6 +211,14 @@ export async function createLateParts(
 		DOCUMENT_KIT
 	);
 	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
+	const automations = automationPartsOf(deps, {
+		person: shellPersonOrLocal,
+		humanOnly,
+		artifactOf: (instance) => builder.installedArtifactOf(instance),
+		trust: () => trust,
+		sanitizeCode: (command, code) => copilot.sanitizeCode(command, code),
+		shellNotice: (context, person, fields) => notifications.shellNotice(context, person, fields),
+	});
 	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
 	let editor: EditorParts | undefined;
 	const copilot: CopilotParts = copilotPartsOf(createCopilotParts, deps, documents, {
@@ -227,7 +228,7 @@ export async function createLateParts(
 		definitionOf: (name) => definitionOf(name),
 		confirmPromptOf: (name) => confirmPromptOf(name),
 		digest: (value) => sha256(canonical(value)),
-		humanOnly: (name) => HUMAN_COMMANDS.includes(name) || OWNER_COMMANDS.includes(name),
+		humanOnly,
 		personSession: (name) => PERSON_SESSION.includes(name),
 		isDesktop: () =>
 			desktop ||
@@ -239,6 +240,7 @@ export async function createLateParts(
 		canWithdrawServer: () => deps.internals?.replaying !== true && trust?.servesCopilot() === true,
 		editorOwner: () => editor?.owner(),
 		builder,
+		automations,
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
 	const definitionOf = (
@@ -464,6 +466,7 @@ export async function createLateParts(
 		tabSync?.stop();
 		settings?.stop();
 		experiments?.stop();
+		automations.stop();
 		return destroy();
 	};
 	// The active scope's editor record registers in stage B, read then (documents specification, 6; stage A drops it);
@@ -692,7 +695,7 @@ export async function createLateParts(
 		item: { command: string; input?: unknown }
 	): ActionVerdict => {
 		const { command } = item;
-		if (HUMAN_COMMANDS.includes(command) || OWNER_COMMANDS.includes(command))
+		if (humanOnly(command))
 			return {
 				kind: 'reserved',
 				why: `'${command}' is a person's or an owner's command, which no menu or notice offers`,
@@ -1048,6 +1051,7 @@ export async function createLateParts(
 			shellOpen.command,
 			...packs.commands,
 			...builder.commands,
+			...automations.commands,
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
 			...(deps.localWorkspace && localWorkspaceModule
@@ -1092,10 +1096,12 @@ export async function createLateParts(
 		noteInbox: (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true }),
 		team: builder.teamSettle,
 		teamLock: builder.teamLock,
+		automations,
 		teamStale: builder.teamStale,
 		afterAnswer: builder.afterAnswer,
 	};
 	trust = await wireTrustRecords(byName, deps, own);
+	automations.publishThrough(trust !== undefined || busLocal(deps)); // Before any app loads (13.2).
 	// 8.1's precedence for kernel keybindings and overrides (8.3).
 	deps.keybindings?.setResolver(KEYBINDING_RESOLVER, {
 		person: shellPerson,
@@ -1478,6 +1484,8 @@ export async function createLateParts(
 		setPacks: packs.setLoaded,
 		async startInstances() {
 			instancesStarted = true;
+			// The person's automations' executor, loaded once they hold one (13.2): after first paint, as instances are.
+			void automations.begin();
 			const instances = deps.apps().mountedInstances();
 			const fields = deps.instanceFields ?? {};
 			await Promise.all(

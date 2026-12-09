@@ -70,6 +70,11 @@ export const INTERNAL_COMMANDS: readonly string[] = Object.freeze([
 	'copilot-port-refuse',
 	// The shell's strip under the title bar (phase 4 specification, 6.1): the kernel's own, never listed.
 	'overlay-global-set',
+	// Phase 7's 13.2: the automations' internal operations, which only the hosted server registers.
+	'app-event-append',
+	'automation-claim',
+	'automation-settle',
+	'automation-run-list',
 	...BOOT_ONLY,
 ]);
 

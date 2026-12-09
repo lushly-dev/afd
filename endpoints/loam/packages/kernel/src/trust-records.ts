@@ -45,6 +45,30 @@ export const TEAM_SERVER_COMMANDS = Object.freeze([
 	'app-revoke',
 ] as const);
 
+/**
+ * Phase 7's automations on the hosted lane (its 13.2; step 16): the records' writes and reads, and the internal
+ * `app-event-append`, `automation-claim`, `automation-settle` and `automation-run-list`, which take the person from the
+ * session. Served by `api/kernel/call` but never routed: the browser's own commands check what needs the person's apps
+ * and send the rest, so an agent's call is decided in the browser as any other. Refused by `HostModule.callAs`.
+ */
+export const AUTOMATION_SERVER_COMMANDS = Object.freeze([
+	'app-event-append',
+	'automation-claim',
+	'automation-settle',
+	'automation-run-list',
+	'automation-create',
+	'automation-list',
+	'automation-delete',
+] as const);
+
+/** The internal ones (13.2): no `expose.agent`, never journaled, and in no command list. */
+export const AUTOMATION_INTERNAL_COMMANDS: readonly string[] = Object.freeze([
+	'app-event-append',
+	'automation-claim',
+	'automation-settle',
+	'automation-run-list',
+]);
+
 /** Run on the hosted server from a browser, in a hosted provider deployment (phase 6, 6.1; phase 5, 10.1). */
 export const SERVER_COMMANDS = Object.freeze([
 	'project-create',
@@ -69,6 +93,7 @@ export const SERVER_COMMANDS = Object.freeze([
 	'notification-read',
 	'notification-archive',
 	...TEAM_SERVER_COMMANDS,
+	...AUTOMATION_SERVER_COMMANDS,
 ] as const);
 
 export type ServerCommandV1 = (typeof SERVER_COMMANDS)[number];
@@ -76,7 +101,10 @@ export type ServerCommandV1 = (typeof SERVER_COMMANDS)[number];
 /** The routed writes: every server command but the two transport-only commands (`snapshot` and `migrate`). */
 export const ROUTED_WRITES: readonly string[] = Object.freeze(
 	SERVER_COMMANDS.filter(
-		(name) => name !== 'trust-record-snapshot' && name !== 'trust-record-migrate'
+		(name) =>
+			name !== 'trust-record-snapshot' &&
+			name !== 'trust-record-migrate' &&
+			!(AUTOMATION_SERVER_COMMANDS as readonly string[]).includes(name)
 	)
 );
 
@@ -117,13 +145,14 @@ export function isServerRoutedCall(command: string, input?: unknown): boolean {
 }
 
 /**
- * Whether `/loam/kernel/call` serves `(command, input)` (phase 5 specification, 10.1.1): the two transport-only commands
- * plus every routed write whose input matches the routing rule. Any other pair is refused `404 SERVER_COMMAND_NOT_SERVED`.
+ * Whether `/loam/kernel/call` serves `(command, input)` (phase 5 specification, 10.1.1): the two transport-only commands,
+ * phase 7's automations (its 13.2), plus every routed write whose input matches the routing rule. Any other pair is refused `404 SERVER_COMMAND_NOT_SERVED`.
  */
 export function isServerCommandCall(command: string, input?: unknown): boolean {
 	return (
 		command === 'trust-record-snapshot' ||
 		command === 'trust-record-migrate' ||
+		(AUTOMATION_SERVER_COMMANDS as readonly string[]).includes(command) ||
 		isServerRoutedCall(command, input)
 	);
 }

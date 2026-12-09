@@ -166,6 +166,14 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'event-list': {},
 	// Phase 7's 13.4: an app's alone, so a person's or an agent's is EVENT_ACK_APP_ONLY in every twin.
 	'event-ack': { cursor: 'v1.0' },
+	// Phase 7's step 16 (its 13.4): the caller's own automations; a trigger no app here declares, so a create refuses.
+	'automation-option-list': {},
+	'automation-create': {
+		trigger: { event: 'dual.nothing' },
+		action: { command: 'dual-nothing' },
+	},
+	'automation-list': {},
+	'automation-delete': { automation: 'aut_aaaaaaaaaaaaaaaaaaaa' },
 	// And its 9.3: open a project the reader cannot enter answers as a missing one.
 	'shell-open': { target: { kind: 'project', project: PROJECT, scope: { workspace: 'personal' } } },
 	'notification-read': { all: true },

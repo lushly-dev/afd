@@ -313,10 +313,19 @@ export async function purgePersonStore(
 		'app_event_key',
 		'app_event_head',
 		'event_cursor',
+		// Phase 7's step 16 (D220, D231): the person's automations, their state, claims, runs and ends, and the taint
+		// their deletes kept for an undo.
+		'automation',
+		'automation_state',
+		'automation_run',
+		'automation_run_key',
+		'automation_run_end',
+		'automation_runs_head',
+		'automation_deleted',
 	]) {
-		const rows = await listTable<{ id: string; person?: string }>(store, table);
+		const rows = await listTable<{ id: string; person?: string; owner?: string }>(store, table);
 		for (const row of rows) {
-			if (row.person === person) del(table, row.id);
+			if ((row.person ?? row.owner) === person) del(table, row.id);
 		}
 	}
 
