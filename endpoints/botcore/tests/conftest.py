@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -255,3 +258,67 @@ def _no_global_plugin_load(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
 
     monkeypatch.setattr(importlib.import_module("botcore.registry"), "_loaded", True)
+
+
+class _Released(threading.Event):
+    """An event that stays set once the test body has ended: a worker that clears it to wait
+    again goes straight on.
+
+    `gate` is a lock held while the event is clear. A worker that must wait with its stack
+    standing still, for another thread to read it, waits by acquiring the gate (one C call,
+    no Python frame) and passes it on at once; `Event.wait` runs Python frames first."""
+
+    ended = False
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Lock()
+        self.gate.acquire()
+        self._changing = threading.Lock()  # one set or clear at a time: the gate moves once
+
+    def set(self) -> None:
+        with self._changing:
+            was = self.is_set()
+            super().set()
+            if not was:
+                self.gate.release()
+
+    def clear(self) -> None:
+        with self._changing:
+            if not self.ended and self.is_set():
+                super().clear()
+                self.gate.acquire(timeout=5)  # (a worker passing it on holds it a moment)
+
+
+_LET_GO = pytest.StashKey[tuple[list[_Released], set[threading.Thread]]]()
+_JOIN_SECONDS = 5.0
+
+
+@pytest.fixture
+def let_go(request: pytest.FixtureRequest) -> Callable[[], threading.Event]:
+    """An event a worker thread waits on, set when the test body ends however it ends, a
+    failed assertion included, and never cleared after. When the body failed, the threads the
+    test started are then given a moment to end, so pytest reports the failure with none of
+    them still running: one crashed reporting it while two waited (lushly-dev/afd#4656)."""
+    made, _before = request.node.stash.setdefault(_LET_GO, ([], set(threading.enumerate())))
+
+    def event() -> threading.Event:
+        made.append(_Released())
+        return made[-1]
+
+    return event
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
+    """Set every `let_go` event once the test body has run, before its report is made."""
+    outcome = yield
+    made, before = item.stash.get(_LET_GO, ([], set()))
+    for event in made:
+        event.ended = True
+        event.set()
+    if made and outcome.excinfo is not None:
+        until = time.monotonic() + _JOIN_SECONDS
+        for thread in set(threading.enumerate()) - before:
+            if not isinstance(thread, threading._DummyThread):  # noqa: SLF001 - cannot be joined
+                thread.join(max(until - time.monotonic(), 0))
