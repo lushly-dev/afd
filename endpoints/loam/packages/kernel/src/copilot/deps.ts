@@ -4,7 +4,7 @@
 
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ConfirmationAskedV1, ResourceLinkV1 } from '@lushly-dev/loam-sdk';
+import type { ConfirmationAskedV1, ResourceLinkV1, RunV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppSpecialistRuntimeV1 } from '../apps-runtime.js';
 import type { DocumentKit } from '../scope/command-kit.js';
@@ -103,6 +103,12 @@ export interface CopilotDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/** Phase 7's 13.2: whether an automation's call may start (the gate's `automationAdmit`), from `late/`'s automations. */
+	automationAdmit?(
+		actor: string,
+		onBehalfOf: string | undefined,
+		final?: boolean
+	): CommandResult<never> | undefined;
 	/** Phase 7's 3.7: a ceiling of a command's own inputs (`app-preview` past the baseline), from `late/`'s builder. */
 	ceilingOf?(
 		name: string,
@@ -180,6 +186,8 @@ export interface CopilotDeps {
 				narrowLoop(name: string, input: unknown, context: CommandContext): Promise<boolean>;
 		  }
 		| undefined;
+	/** Phase 7's automation runs (13.2), from `late/`: the person's own, projected as `RunV1`, newest first. */
+	automations?: { runs(person: string): Promise<RunV1[]> } | undefined;
 	/** Whether this kernel is a principal-gated hosted server (enforces MCP agent calls, phase 5, 10.1.5). */
 	gated?: boolean;
 	/** Hosted browser: defers confirmation/execution to `POST <base>api/copilot/call` (phase 5, 10.2.5). */
@@ -193,6 +201,8 @@ export interface CopilotParts {
 	commands: ZodCommandDefinition[];
 	/** `copilot-port-refuse`, which `INTERNAL_COMMANDS` keeps out of every list. */
 	internal: ZodCommandDefinition[];
+	/** A run's code as 9.8 keeps a call's: a known code, else `COMMAND_FAILED` (`MOUNT_TOOL_ERROR` when mounted). */
+	sanitizeCode(command: string, code: string | undefined): string | undefined;
 	/** `copilot-turn-settle`, in `BOOT_ONLY`. */
 	bootOnly: ZodCommandDefinition[];
 	/** `copilotSession`, `turn` and `trace`, declared on both registries from stage B (3.2). */

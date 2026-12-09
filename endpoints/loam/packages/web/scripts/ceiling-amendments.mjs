@@ -1021,4 +1021,40 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7532807804',
 		approvedOn: '2026-12-08',
 	},
+	{
+		row: 'lateMinified',
+		from: 204_830,
+		to: 205_100,
+		measured: 204_996,
+		reason:
+			"Phase 7 step 16's automations' wiring in `createLateParts`, the gate's admission and the shell's four automation names, measured with step 13's revocation beside them; under 200 bytes over, so its measurement plus about 100",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1418-amended-2026-12-08-step-16',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'automationsMinified',
+		from: null,
+		to: 32_700,
+		measured: 32_618,
+		reason:
+			"Phase 7 step 16's `automation-wiring` and `automation-executor` chunks, the automations' commands, their claim and settle, and the executor that runs them, new, set at its measurement plus about 2%",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1418-amended-2026-12-08-step-16',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'automationsSectionMinified',
+		from: null,
+		to: 4_415,
+		measured: 4_326,
+		reason:
+			"Phase 7 step 16's `automations` chunk, the settings' Automations entry, loaded when it is first shown, new, set at its measurement plus about 2%",
+		amendment: 'endpoints/loam/docs/phases/7-builder/spec.md#1418-amended-2026-12-08-step-16',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
 ]);

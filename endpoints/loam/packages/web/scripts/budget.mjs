@@ -40,7 +40,7 @@ export const CEILINGS = Object.freeze({
 	cssMinified: 15_000, // D115: #3129's `high-contrast-dark` blocks in `loam-theme.css`, 11,780 to 14,238 against `main` at `accbe180a`.
 	fontsBytes: 117_580, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 116,000 → 117,580, measured 115,268.
 	kernelMinified: 182_590, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 179,110 → 182,590, measured 179,007. After D115 (D161): phase 7 step 11's eleven command names, the team server commands and the shell's, 178,755 → 179,110, measured 179,007 (spec 14.11); phase 7 step 8's `surface` context field, the console's call option and the step's shell command names, 178,500 → 178,755, measured 178,655; phase 7 step 7's `previewView`, `previewEnd` and `section-open`'s `builder`, 178,400 → 178,500, measured 178,413; phase 7 step 6's copy routing and preview seams, 178,300 → 178,400, measured 178,325. D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 171,071 (ef6d0b0b7); #3140's canonical JSON in the journal's context digest and #3054's whole-millisecond approval times, 171,585 (7f7224619); phase 5 step 11b `copilot-delegate` shell command, delegated agent actor & live revocation hook; #3360's field-by-field actor copy in `withContextDefaults` (a getter-backed `id` kept), 172,320 (6637fa0a5); phase 5 step 16 input-dependent `trust-records.ts` predicates, expanded `SERVER_COMMANDS`/`ROUTED_WRITES`, and server-gated `registries.mcp`. Phase 5 step 17c1's server copilot principal, taint and A6 refusal (measured 175,380 with `main` at `4218c6dfc`, 2026-11-30); #3403 ordered view-state flushes and #3399 `pagehideSaves` getter (175,500 → 177,500, measured 176,540). #3833's `readBoot` `hosted` flag, so the kernel routes only when the projection names `hosted` (177,500 → 177,600, measured 177,511; phase 6 specification, 14.3). #1745's one canonical JSON in the journal, 178,231 (177,567 on `main` at `ab1ca2993`), amended under the owner's growth rule in `ceiling-amendments.mjs`.
-	lateMinified: 204_830, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 200,910 → 204,830, measured 200,808. After D115 (D161): phase 7 step 11's team wiring, the journals' team digests and the same names, 200,330 → 200,910, measured 200,809 (spec 14.11); phase 7 step 8's installs at boot, the autonomy settle after `app-publish` and `app-usage-get` at its call's scope, 200,100 → 200,330, measured 200,228; phase 7 step 7's `previewView` and `previewEnd`, 199,950 → 200,100, measured 200,034; phase 7 step 6's review fixes, 199,800 → 199,950, measured 199,850; D115: 150,050 (5ade6c0f4); step 10's 9.1–9.3 & #2719/#2784/#2781 to 173,280; phase 5 step 11a live card heldBy/declares, journal-wrappers group redaction and settle tracking, and cross-tab copilot.turn sync (measured 175,632); phase 5 step 12 agent pack runtime (`pack-list`/`pack-get`, scoped `projects`, pack palette replay parity, skills/specialists wiring; measured 184,025); phase 5 step 14 `run-*` bus projection, live unshare/archive/removal re-check, redaction & `limit-usage-get` runs accounting (combined measured 188,177); phase 5 step 16 `HOSTED_MCP_STEP16_COMMANDS`, `callOpener` MCP buckets, `personLabel` human-only server check, `withHost` routing version 2, `writerOf` agent attribution, and `trust-record-migrate` wiring (measured 190,944); #2104's shared virtual toast cap, `closeForNotice`, and `record:overlay` journal ordering (191,026 to 192,773 on `41b3298c0`); #3399 `pagehide-saves.ts` staging/drain and #3403 `personalWrites.orderedWrites` forwarding (193,300 → 198,500, measured 197,236); #3556 synchronous `localStorage` mirror for IndexedDB `pagehide` saves beside `main` at `083378d5dba3` (198,500 → 199,800, measured 198,998, 2026-11-30).
+	lateMinified: 205_100, // After D115 (D161): phase 7 step 16's automations' wiring and the gate's admission beside step 13's revocation, 204,830 → 205,100, measured 204,996 (spec 14.18). Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 200,910 → 204,830, measured 200,808. After D115 (D161): phase 7 step 11's team wiring, the journals' team digests and the same names, 200,330 → 200,910, measured 200,809 (spec 14.11); phase 7 step 8's installs at boot, the autonomy settle after `app-publish` and `app-usage-get` at its call's scope, 200,100 → 200,330, measured 200,228; phase 7 step 7's `previewView` and `previewEnd`, 199,950 → 200,100, measured 200,034; phase 7 step 6's review fixes, 199,800 → 199,950, measured 199,850; D115: 150,050 (5ade6c0f4); step 10's 9.1–9.3 & #2719/#2784/#2781 to 173,280; phase 5 step 11a live card heldBy/declares, journal-wrappers group redaction and settle tracking, and cross-tab copilot.turn sync (measured 175,632); phase 5 step 12 agent pack runtime (`pack-list`/`pack-get`, scoped `projects`, pack palette replay parity, skills/specialists wiring; measured 184,025); phase 5 step 14 `run-*` bus projection, live unshare/archive/removal re-check, redaction & `limit-usage-get` runs accounting (combined measured 188,177); phase 5 step 16 `HOSTED_MCP_STEP16_COMMANDS`, `callOpener` MCP buckets, `personLabel` human-only server check, `withHost` routing version 2, `writerOf` agent attribution, and `trust-record-migrate` wiring (measured 190,944); #2104's shared virtual toast cap, `closeForNotice`, and `record:overlay` journal ordering (191,026 to 192,773 on `41b3298c0`); #3399 `pagehide-saves.ts` staging/drain and #3403 `personalWrites.orderedWrites` forwarding (193,300 → 198,500, measured 197,236); #3556 synchronous `localStorage` mirror for IndexedDB `pagehide` saves beside `main` at `083378d5dba3` (198,500 → 199,800, measured 198,998, 2026-11-30).
 	lateDocumentsMinified: 14_190, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 13,800 → 14,060, measured 13,780; phase 7 step 15's kit branches of create, export, import and the trash (coordinator), 14,060 → 14,190, measured 14,154 (spec 14.15).
 	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
 	lateIdentityMinified: 72_040, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 70,720 → 72,040, measured 70,619. After D115 (D161): phase 7 step 11's team commands in `HUMAN_COMMANDS` and `OWNER_COMMANDS`, 70,600 → 70,720, measured 70,619 (spec 14.11). D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
@@ -86,6 +86,8 @@ export const CEILINGS = Object.freeze({
 	kitContentMinified: 8_540, // After D115 (D161): phase 7 step 15's `document-content-get` and `-set`, new, measured 8,370 (spec 14.15).
 	kitEditorsMinified: 232_560, // After D115 (D161): phase 7 step 15's text and table editors with `violet-data-grid`, new, measured 228,383 (spec 14.15).
 	appEventsMinified: 5_090, // After D115 (D161): phase 7 step 14's publish checks and `app-event-append`, new, measured 5,078 (spec 14.13).
+	automationsMinified: 32_700, // After D115 (D161): phase 7 step 16's automations' commands, wiring and executor, new, measured 32,618 (spec 14.18).
+	automationsSectionMinified: 4_415, // After D115 (D161): phase 7 step 16's Automations settings entry, new, measured 4,326 (spec 14.18).
 });
 
 /** Group a module id by the package it belongs to. */
@@ -293,6 +295,13 @@ async function measurePage() {
 	const kitContent = closure(/^assets\/kit-content-/, afterLate);
 	if (kitContent.size === 0)
 		throw new Error('budget: the build has no `kit-content` chunk to measure');
+	// Phase 7's automations (its 13.2 and 14.18): their commands and wiring, loaded beside the builder in
+	// `createLateParts`, and the executor, loaded once the person holds one; so charged after the late chunks.
+	const automations = closure(/^assets\/automation-(wiring|executor)-/, afterLate);
+	if (automations.size < 2)
+		throw new Error(
+			'budget: the build has no `automation-wiring` and `-executor` chunks to measure'
+		);
 	if (appEvents.size === 0)
 		throw new Error('budget: the build has no `app-events` chunk to measure');
 	const refusals = closure(/^assets\/refusals-/, afterApps);
@@ -392,6 +401,13 @@ async function measurePage() {
 	// The settings section (phase 4 specification, 3.5 and 14), loaded by the URL's chunk when main first shows it:
 	// the section, the console's schema form and the three custom editors, after the surfaces as the rest are.
 	const settingsSection = closure(/^assets\/settings-/, afterSurfaces);
+	// Its Automations entry (phase 7's 13.2), a chunk the section loads when that entry is first shown.
+	const automationsSection = closure(
+		/^assets\/automations-/,
+		new Set([...afterSurfaces, ...settingsSection])
+	);
+	if (automationsSection.size === 0)
+		throw new Error('budget: the build has no `automations` settings chunk to measure');
 	if (settingsSection.size === 0)
 		throw new Error('budget: the build has no `settings` chunk to measure');
 	// Phase 4's overlay renderer (its 14): popovers, and a toast's link, loaded with the first, after the surfaces.
@@ -493,6 +509,8 @@ async function measurePage() {
 		builderTeamMinified: sizeOf(builderTeam),
 		appEventsMinified: sizeOf(appEvents),
 		kitContentMinified: sizeOf(kitContent),
+		automationsMinified: sizeOf(automations),
+		automationsSectionMinified: sizeOf(automationsSection),
 		kitEditorsMinified: sizeOf(kitEditors),
 		copilotBuilderMinified: sizeOf(copilotBuilder),
 		jsMinified: js.reduce((sum, code) => sum + code.length, 0),
@@ -625,6 +643,14 @@ const ROWS = [
 	[
 		'kitContentMinified',
 		"The kernel's `kit-content` chunk, `document-content-get` and `-set`, minified",
+	],
+	[
+		'automationsMinified',
+		"The kernel's `automation-wiring` and `-executor` chunks, the automations' commands and executor, minified",
+	],
+	[
+		'automationsSectionMinified',
+		"The chrome's `automations` chunk, the settings' Automations entry, minified",
 	],
 	[
 		'kitEditorsMinified',

@@ -14,6 +14,7 @@ import type { IncomingMessage } from 'node:http';
 import { failure } from '@lushly-dev/afd-core';
 import { membershipOf } from '@lushly-dev/loam-identity';
 import {
+	AUTOMATION_SERVER_COMMANDS,
 	isServerCommandCall,
 	type ServerCallAnswerV1,
 	TEAM_SERVER_COMMANDS,
@@ -207,7 +208,7 @@ export function createHostServices(options: HostServicesOptions): MintedServices
 		},
 		async callAs(principal, command, input, scope): Promise<ServerCallAnswerV1> {
 			// Phase 7's team commands (its 10.1): a deployer's module acts for a person but never offers, approves,
-			// declines, withdraws or reads a version's files for them.
+			// declines, withdraws or reads a version's files for them; nor touches their automations (13.2).
 			const checked = await verified(
 				principal,
 				command,
@@ -215,7 +216,10 @@ export function createHostServices(options: HostServicesOptions): MintedServices
 				scope,
 				(name, value) =>
 					isServerCommandCall(name, value) &&
-					!(TEAM_SERVER_COMMANDS as readonly string[]).includes(name)
+					!(TEAM_SERVER_COMMANDS as readonly string[]).includes(name) &&
+					// Phase 7's automations (its 13.2): an automation acts for its owner after the session, so a module
+					// never makes, reads or runs one for a person, nor writes their events.
+					!(AUTOMATION_SERVER_COMMANDS as readonly string[]).includes(name)
 			);
 			if ('result' in checked) return checked;
 			return run(checked.who, checked.name, checked.input, checked.scope);

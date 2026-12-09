@@ -93,6 +93,7 @@ describe('P4-E10: the limits', () => {
 			'Keybindings',
 			'Autonomy',
 			'Experiments',
+			'Automations',
 			'Notifications',
 			'Limits',
 			'Documents',

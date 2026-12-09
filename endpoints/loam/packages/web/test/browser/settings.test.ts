@@ -197,6 +197,7 @@ describe('P4-E1: the settings section by keyboard, and under axe (15)', () => {
 			'Keybindings',
 			'Autonomy',
 			'Experiments',
+			'Automations',
 			'Notifications',
 			'Limits',
 			'Documents',

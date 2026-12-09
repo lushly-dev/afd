@@ -390,8 +390,8 @@ export type EventKindV1 =
 	| 'run-shared'
 	| 'run-stopped';
 
-/** Durable run kind (phase 5 specification, 9.8). */
-export type RunKindV1 = 'copilot-turn' | 'delegation';
+/** Durable run kind (phase 5 specification, 9.8); `automation` is phase 7's (its 13.2), each claim or miss of one. */
+export type RunKindV1 = 'copilot-turn' | 'delegation' | 'automation';
 
 /** Durable run lifecycle state (phase 5 specification, 9.8; Agent Engine section 13). */
 export type RunStateV1 = 'running' | 'waiting' | 'done' | 'limit' | 'stopped' | 'failed';
@@ -456,6 +456,11 @@ export interface RunV1 {
 		| 'agent-suspended'
 		| 'parent-stopped';
 	errorCode?: string;
+	/**
+	 * Present for `kind: 'automation'` (phase 7 specification, 13.2): the automation, the event's id (`null` for a miss)
+	 * and how many events a miss passed.
+	 */
+	automation?: { id: string; event: string | null; missed?: number };
 }
 
 /** Full run view returned by `run-get` to `person` or `sponsor` (phase 5 specification, 9.8). */

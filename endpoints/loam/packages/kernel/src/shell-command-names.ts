@@ -214,4 +214,10 @@ export const SHELL_COMMAND_NAMES = [
 	// Its step 13 (10.6): revoke a team version, an owner's, or a self version, its author's.
 	'app-revoke',
 	'app-revoke-self',
+	// Its step 16 (13.2, 13.4): the person's automations (D231), last, so the shell's tools before them keep their place
+	// under an agent's 128-tool list (4.5).
+	'automation-option-list',
+	'automation-create',
+	'automation-list',
+	'automation-delete',
 ] as const;

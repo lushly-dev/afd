@@ -6,7 +6,7 @@
  * `DOMAIN_RULES`. `late/` is the stage-B composition root: it may import any domain, and no domain
  * may import `late/`. Stage-A core files (root `*.ts`, excluding `/testing` and `/mounted` entries)
  * may not statically import lazy/stage-B domains (`apps`, `documents`, `identity`, `settings`,
- * `copilot`, `inbound`, `server`, `builder`, `late`) at runtime.
+ * `copilot`, `inbound`, `server`, `builder`, `automations`, `late`) at runtime.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
@@ -21,7 +21,7 @@ export const KERNEL_SRC = 'endpoints/loam/packages/kernel/src';
  * - `typeOnly`: additional domains that may be imported with `import type` / `export type` only
  */
 export const DOMAIN_RULES = Object.freeze({
-	scope: { runtime: ['core', 'scope'], typeOnly: ['copilot'] },
+	scope: { runtime: ['core', 'scope'], typeOnly: ['copilot', 'automations'] },
 	overlays: { runtime: ['core', 'scope', 'overlays'], typeOnly: [] },
 	apps: { runtime: ['core', 'scope', 'overlays', 'apps'], typeOnly: [] },
 	documents: { runtime: ['core', 'scope', 'apps', 'documents'], typeOnly: ['overlays'] },
@@ -32,6 +32,8 @@ export const DOMAIN_RULES = Object.freeze({
 	server: { runtime: ['core', 'scope', 'server'], typeOnly: [] },
 	// A preview runs a draft as a worker app, on `apps`' frame host, routing and limits (phase 7 specification, 3.7).
 	builder: { runtime: ['core', 'scope', 'apps', 'builder'], typeOnly: [] },
+	// Automations run apps' events through the kernel's own dispatch, and append them by `apps`' store (phase 7, 13.2).
+	automations: { runtime: ['core', 'scope', 'apps', 'automations'], typeOnly: [] },
 	late: {
 		runtime: [
 			'core',
@@ -44,6 +46,7 @@ export const DOMAIN_RULES = Object.freeze({
 			'copilot',
 			'server',
 			'builder',
+			'automations',
 			'late',
 		],
 		typeOnly: [],
@@ -60,6 +63,7 @@ const STAGE_B_DOMAINS = new Set([
 	'inbound',
 	'server',
 	'builder',
+	'automations',
 ]);
 
 /** Root files that are test-kit entries (`@lushly-dev/loam-kernel/testing`), outside the browser bundle. */

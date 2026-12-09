@@ -177,9 +177,10 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 					...(artifact
 						? { artifact: { artifact: artifact.artifact, version: artifact.version } }
 						: {}),
-					local: eventsLocal,
+					local: eventsLocal || !!host.scope.appendEvents,
 					rates: eventRates,
 					store: host.store,
+					append: host.scope.appendEvents,
 				})
 			: undefined;
 		// A worker app (phase 7 specification, 3.1 to 3.4; D190 to D192): its view through the renderer, its handlers in a

@@ -54,6 +54,8 @@ export interface ScenarioHost {
 	copy?(command: string, input: unknown, scope?: ScenarioScope): Promise<CommandResult<unknown>>;
 	/** `[person: <name>]` (phase 7's 10.9): the host over that person's browser, after a focus. */
 	person?(name: string): Promise<ScenarioHost>;
+	/** Resolves once the automations' executors are idle, which the runner waits for before each step (13.2). */
+	idle?(): Promise<void>;
 }
 
 /** A file's scenario, read and parsed; a file that does not parse throws with its name. */
@@ -103,6 +105,8 @@ export async function runScenario(
 			index += 1;
 		},
 		async handler(command, input): Promise<CommandResult<unknown>> {
+			// What an earlier step's publish started has run (phase 7's 13.2: automations run after their event).
+			await on.idle?.();
 			const directive = directives[index] ?? {};
 			const named = people[index];
 			const host = named !== undefined && on.person ? await on.person(named) : on;

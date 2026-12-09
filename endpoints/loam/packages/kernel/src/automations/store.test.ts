@@ -1,0 +1,413 @@
+/**
+ * P7-C2 (phase 7 specification, 13.2; D217, D231; step 16): the automations' store operations, the same on every lane.
+ * A claim is one `createOnly` row per `(automation, seq)`, so two executors on one store run an event once; a lapsed
+ * lease ends its run `interrupted` and the event never runs again; a settle by another executor, or after the
+ * interruption, is `AUTOMATION_CLAIM_LOST`; events pruned unseen are one `missed` run; revoked versions' events pass
+ * with no run and their actions' automations turn off; an automation's own runs never chain; five failures turn it off.
+ */
+
+import { MemoryAdapter } from '@lushly-dev/local-db';
+import { describe, expect, it } from 'vitest';
+import { appendAppEvents } from '../apps/app-events.js';
+import {
+	AUTOMATION_LIMITS,
+	AUTOMATION_RUN_TABLE,
+	AUTOMATION_STATE_TABLE,
+	type AutomationRunRowV1,
+	type AutomationStateV1,
+	type AutomationWriteV1,
+	projectAutomationRun,
+} from './records.js';
+import { AutomationRefusal, createAutomationStore } from './store.js';
+
+const ADA = 'ada';
+const WRITE: AutomationWriteV1 = {
+	trigger: { app: 'groceries', event: 'groceries.item-added' },
+	action: { instance: 'counter', command: 'counter-add' },
+	inputMapping: {},
+	taintSources: [],
+};
+
+let trace = 0;
+/** Publish `count` events of `event` to Ada's stream, as a succeeded call's append writes them. */
+async function publish(
+	store: MemoryAdapter,
+	count = 1,
+	more: { event?: string; artifact?: string; version?: number; cause?: string } = {}
+) {
+	await appendAppEvents(store, {
+		traceId: `t${++trace}`,
+		workspace: 'personal',
+		person: ADA,
+		scope: { workspace: 'personal' },
+		instance: 'groceries',
+		app: 'groceries',
+		source: more.artifact ? 'artifact' : 'deployment',
+		...(more.artifact ? { artifact: more.artifact, version: more.version ?? 1 } : {}),
+		...(more.cause ? { cause: more.cause } : {}),
+		events: Array.from({ length: count }, (_, index) => ({
+			eventId: `evt_${String(trace).padStart(4, 'a')}${String(index).padStart(16, 'b')}`,
+			event: more.event ?? 'groceries.item-added',
+			payload: { name: `Item ${index}` },
+			at: 1,
+		})),
+	});
+}
+
+const seeded = (seed: number) => {
+	let at = seed;
+	return () => {
+		at = (at * 9301 + 49297) % 233280;
+		return at / 233280;
+	};
+};
+
+describe('P7-C2: automations claim, settle and runs (13.2)', () => {
+	it('P7-C2: runs each event once across two executors on one store, in order, the cursor only forward', async () => {
+		const store = new MemoryAdapter();
+		const one = createAutomationStore(store, 'personal', seeded(1));
+		const two = createAutomationStore(store, 'personal', seeded(2));
+		await publish(store); // Before the automation: never runs it.
+		const automation = await one.create(ADA, WRITE, 10);
+		expect(automation).toMatchObject({ enabled: true, owner: ADA, taintSources: [] });
+		await publish(store, 2);
+		const [first, second] = await Promise.all([
+			one.claim(ADA, { executor: 'exe_one', automations: [automation.id] }, 20),
+			two.claim(ADA, { executor: 'exe_two', automations: [automation.id] }, 20),
+		]);
+		const claims = [...(first ?? []), ...(second ?? [])];
+		expect(claims).toHaveLength(1);
+		expect(claims[0]?.event.payload).toEqual({ name: 'Item 0' });
+		// One at a time: while the lease is live, the next event waits.
+		expect(await two.claim(ADA, { executor: 'exe_two', automations: [automation.id] }, 21)).toEqual(
+			[]
+		);
+		const executor = first?.length ? 'exe_one' : 'exe_two';
+		const run = claims[0]?.run as string;
+		await expect(
+			one.settle(ADA, { executor: 'exe_other', run, state: 'done', call: null }, 22)
+		).rejects.toMatchObject({ code: 'AUTOMATION_CLAIM_LOST' });
+		expect(
+			await one.settle(
+				ADA,
+				{
+					executor,
+					run,
+					state: 'done',
+					call: { command: 'counter-add', mode: 'act', outcome: 'ok' },
+				},
+				23
+			)
+		).toEqual({ state: 'done' });
+		const next = await two.claim(ADA, { executor: 'exe_two', automations: [automation.id] }, 24);
+		expect(next.map((each) => each.event.payload)).toEqual([{ name: 'Item 1' }]);
+		const runs = await one.runs(ADA);
+		expect(runs.map((each) => each.state).sort()).toEqual(['claimed', 'done']);
+		// The record a person reads never shows `seq` or the cursor.
+		expect(JSON.stringify(await one.list(ADA))).not.toMatch(/cursor|"seq"/);
+		expect(JSON.stringify(runs.map(projectAutomationRun))).not.toMatch(/"seq"/);
+	});
+
+	it('P7-C2: ends a lapsed claim interrupted, never runs its event again, and refuses its late settle', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(3));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 2);
+		const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		// Lease not yet lapsed: skipped. Lapsed: interrupted, and the next event is claimed instead.
+		const later = 1 + AUTOMATION_LIMITS.leaseMs + 1;
+		expect(
+			await automations.claim(ADA, { executor: 'exe_b', automations: [id] }, later - 2)
+		).toEqual([]);
+		const [next] = await automations.claim(ADA, { executor: 'exe_b', automations: [id] }, later);
+		expect(next?.event.payload).toEqual({ name: 'Item 1' });
+		await expect(
+			automations.settle(
+				ADA,
+				{ executor: 'exe_a', run: claim?.run as string, state: 'done', call: null },
+				later + 1
+			)
+		).rejects.toBeInstanceOf(AutomationRefusal);
+		const interrupted = await store.get<AutomationRunRowV1>(
+			AUTOMATION_RUN_TABLE,
+			claim?.run as string
+		);
+		expect(interrupted?.state).toBe('interrupted');
+		expect(projectAutomationRun(interrupted as AutomationRunRowV1)).toMatchObject({
+			kind: 'automation',
+			state: 'failed',
+			errorCode: 'AUTOMATION_INTERRUPTED',
+			calls: [],
+		});
+	});
+
+	it('P7-C2: records events pruned unseen as one missed run, and moves on to the oldest kept', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(4));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 5);
+		// As retention leaves it: the oldest kept is 4, so 1 to 3 went unseen.
+		for (const seq of [1, 2, 3])
+			await store.remove('app_event', `personal\u0000${ADA}\u0000${String(seq).padStart(15, '0')}`);
+		await store.update('app_event_head', `personal\u0000${ADA}`, { oldest: 4 } as never);
+		const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		expect(claim?.event.payload).toEqual({ name: 'Item 3' });
+		const missed = (await automations.runs(ADA)).find((run) => run.state === 'missed');
+		expect(projectAutomationRun(missed as AutomationRunRowV1)).toMatchObject({
+			state: 'failed',
+			errorCode: 'AUTOMATION_MISSED',
+			automation: { id, event: null, missed: 3 },
+			calls: [],
+		});
+	});
+
+	it('P7-C2: passes over a revoked version’s events and an automation’s own, and turns off a revoked action', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(5));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 1, { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 });
+		await publish(store, 1, { cause: `automation:${id}` });
+		await publish(store, 1, { event: 'groceries.item-removed' });
+		await publish(store, 1, { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 2 });
+		const [claim] = await automations.claim(
+			ADA,
+			{
+				executor: 'exe_a',
+				automations: [id],
+				revoked: [{ artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1 }],
+			},
+			1
+		);
+		expect(claim?.event).toMatchObject({
+			source: 'artifact',
+			artifact: 'art_aaaaaaaaaaaaaaaaaaaa',
+		});
+		await automations.settle(
+			ADA,
+			{ executor: 'exe_a', run: claim?.run as string, state: 'done', call: null },
+			2
+		);
+		expect(
+			await automations.claim(ADA, { executor: 'exe_a', automations: [], disable: [id] }, 3)
+		).toEqual([]);
+		expect((await automations.list(ADA))[0]).toMatchObject({
+			enabled: false,
+			disabledReason: 'revoked',
+		});
+		await publish(store);
+		expect(await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 4)).toEqual([]);
+	});
+
+	it('P7-C2: turns an automation off after five failures in a row, a success resetting the count', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(6));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 7);
+		const settled: unknown[] = [];
+		for (const state of [
+			'failed',
+			'done',
+			'failed',
+			'failed',
+			'failed',
+			'failed',
+			'failed',
+		] as const) {
+			const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+			settled.push(
+				await automations.settle(
+					ADA,
+					{
+						executor: 'exe_a',
+						run: claim?.run as string,
+						state,
+						call: {
+							command: 'counter-add',
+							mode: 'act',
+							outcome: state === 'done' ? 'ok' : 'error',
+						},
+						...(state === 'failed' ? { errorCode: 'COMMAND_FAILED' } : {}),
+					},
+					2
+				)
+			);
+		}
+		expect(settled.at(-1)).toEqual({ state: 'failed', disabled: 'failing' });
+		expect(settled.slice(0, -1)).not.toContainEqual(
+			expect.objectContaining({ disabled: 'failing' })
+		);
+		const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		expect(state).toMatchObject({ failures: 5, disabledReason: 'failing', cursor: 7 });
+	});
+
+	it('P7-C2: says when a scan stopped at its bound, and when a live lease will lapse, so the executor wakes again', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(9));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		// More unrelated events than one scan reads, then the one it waits for.
+		await publish(store, AUTOMATION_LIMITS.scan + 1, { event: 'groceries.list-cleared' });
+		await publish(store);
+		const input = { executor: 'exe_a', automations: [id] };
+		expect(await automations.claimRound(ADA, input, 1)).toEqual({
+			claims: [],
+			failing: [],
+			more: true,
+		});
+		const [claim] = (await automations.claimRound(ADA, input, 2)).claims;
+		expect(claim?.event.payload).toEqual({ name: 'Item 0' });
+		// Another executor meets the live lease: nothing to claim until it lapses.
+		await publish(store);
+		expect(await automations.claimRound(ADA, { ...input, executor: 'exe_b' }, 3)).toEqual({
+			claims: [],
+			failing: [],
+			retryAt: 2 + AUTOMATION_LIMITS.leaseMs,
+		});
+	});
+
+	it('P7-C2: names an automation its claim turned off, when a lapsed run is the fifth failure', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(8));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 6);
+		let now = 1;
+		const rounds = [];
+		// Each claim's executor ends without settling, so the next claim, past its lease, interrupts it.
+		for (let i = 0; i <= AUTOMATION_LIMITS.failures; i++) {
+			rounds.push(await automations.claimRound(ADA, { executor: 'exe_a', automations: [id] }, now));
+			now += AUTOMATION_LIMITS.leaseMs + 1;
+		}
+		expect(rounds.slice(0, -1).map((round) => round.failing)).toEqual(
+			Array.from({ length: AUTOMATION_LIMITS.failures }, () => [])
+		);
+		expect(rounds.at(-1)).toEqual({ claims: [], failing: [id] });
+		const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		expect(state).toMatchObject({ failures: 5, disabledReason: 'failing' });
+		// Once off, a later claim names it no more.
+		expect(
+			await automations.claimRound(ADA, { executor: 'exe_a', automations: [id] }, now)
+		).toEqual({
+			claims: [],
+			failing: [],
+		});
+	});
+
+	it('P7-C2: holds at most 50 a person, deletes only the owner’s, and keeps a run’s history after a delete', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(7));
+		const made = [];
+		for (let i = 0; i < AUTOMATION_LIMITS.perPerson; i++)
+			made.push(await automations.create(ADA, WRITE, i));
+		await expect(automations.create(ADA, WRITE, 99)).rejects.toMatchObject({
+			code: 'AUTOMATION_LIMIT',
+		});
+		// Another person holds their own fifty.
+		await expect(automations.create('bea', WRITE, 99)).resolves.toMatchObject({ owner: 'bea' });
+		const id = made[0]?.id as string;
+		await expect(automations.remove('bea', id)).rejects.toMatchObject({
+			code: 'AUTOMATION_NOT_FOUND',
+		});
+		await publish(store);
+		const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		await expect(automations.remove(ADA, id, true)).rejects.toMatchObject({
+			code: 'VALIDATION_ERROR',
+		});
+		await automations.remove(ADA, id);
+		expect((await automations.list(ADA)).some((each) => each.id === id)).toBe(false);
+		expect((await automations.runs(ADA)).map((run) => run.id)).toEqual([claim?.run]);
+		expect(await automations.runs('bea')).toEqual([]);
+	});
+
+	it('P7-C2: refuses a settle whose call is not the command its claim named', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(10));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store);
+		const [claim] = await automations.claim(ADA, { executor: 'exe_a', automations: [id] }, 1);
+		const end = (command: string) =>
+			automations.settle(
+				ADA,
+				{
+					executor: 'exe_a',
+					run: claim?.run as string,
+					state: 'done',
+					call: { command, mode: 'act', outcome: 'ok' },
+				},
+				2
+			);
+		await expect(end('counter-remove')).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+		await expect(end('counter-add')).resolves.toMatchObject({ state: 'done' });
+	});
+
+	it('P7-C2: restores a deleted record’s taint once, however many tabs undo its delete at once', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(13));
+		const { id } = await automations.create(ADA, { ...WRITE, taintSources: ['artifact:a'] }, 0);
+		await automations.remove(ADA, id, false, 1);
+		const tabs = await Promise.allSettled([
+			automations.create(ADA, { ...WRITE, restore: id }, 2),
+			automations.create(ADA, { ...WRITE, restore: id }, 2),
+		]);
+		expect(tabs.filter((tab) => tab.status === 'fulfilled')).toHaveLength(1);
+		expect(tabs.find((tab) => tab.status === 'rejected')).toMatchObject({
+			reason: { code: 'AUTOMATION_NOT_FOUND' },
+		});
+		expect((await automations.list(ADA)).map((each) => each.taintSources)).toEqual([
+			['artifact:a'],
+		]);
+	});
+
+	it('P7-C2: makes a replayed create’s id from the call’s own random, the one it first made', async () => {
+		const first = await createAutomationStore(new MemoryAdapter(), 'personal', seeded(11)).create(
+			ADA,
+			WRITE,
+			0,
+			seeded(40)
+		);
+		const replayed = await createAutomationStore(
+			new MemoryAdapter(),
+			'personal',
+			seeded(12)
+		).create(ADA, WRITE, 0, seeded(40));
+		expect(replayed.id).toBe(first.id);
+	});
+
+	it('P7-C2: projects a run as RunV1 with the fixed values of its kind', () => {
+		const run = projectAutomationRun({
+			id: 'run_0123456789abcdef',
+			workspace: 'personal',
+			person: ADA,
+			automation: 'aut_aaaaaaaaaaaaaaaaaaaa',
+			seq: 4,
+			event: 'evt_aaaaaaaaaaaaaaaaaaaa',
+			executor: 'exe_a',
+			state: 'done',
+			leaseUntil: 9,
+			scope: { workspace: 'personal', project: 'prj_1' },
+			command: 'counter-add',
+			call: { command: 'counter-add', mode: 'act', outcome: 'ok' },
+			taintSources: ['artifact:art_aaaaaaaaaaaaaaaaaaaa'],
+			startedAt: 1,
+			updatedAt: 2,
+			finishedAt: 2,
+		});
+		expect(run).toEqual({
+			id: 'run_0123456789abcdef',
+			kind: 'automation',
+			state: 'done',
+			actor: 'automation:aut_aaaaaaaaaaaaaaaaaaaa',
+			person: ADA,
+			session: '',
+			turn: 0,
+			scope: { workspace: 'personal', project: 'prj_1' },
+			sharedProjects: [],
+			budget: { calls: 1, rounds: 0, inputTokens: 0, outputTokens: 0, seconds: 0 },
+			spent: { calls: 1, rounds: 0, inputTokens: 0, outputTokens: 0, seconds: 0 },
+			calls: [{ command: 'counter-add', mode: 'act', outcome: 'ok' }],
+			taintSources: ['artifact:art_aaaaaaaaaaaaaaaaaaaa'],
+			startedAt: 1,
+			updatedAt: 2,
+			finishedAt: 2,
+			automation: { id: 'aut_aaaaaaaaaaaaaaaaaaaa', event: 'evt_aaaaaaaaaaaaaaaaaaaa' },
+		});
+	});
+});

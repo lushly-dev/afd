@@ -590,7 +590,13 @@ export async function builderOptions(gate?: () => Promise<void>): Promise<{
  * report and bundles are the check's own, and a preview starts its handlers in a Node handler worker.
  */
 export async function p7Base(
-	options: { appCheckGate?: () => Promise<void>; grade?: string; provider?: boolean } = {}
+	options: {
+		appCheckGate?: () => Promise<void>;
+		grade?: string;
+		provider?: boolean;
+		/** Changes to the deployment apps' manifests as read (a local overlay seed's, 14.15). */
+		overlay?: Readonly<Record<string, (manifest: ManifestV5) => ManifestV5>>;
+	} = {}
 ): Promise<SeededKernel> {
 	// `provider: false` is local mode's one person, Ada, for a unit that needs that lane (phase 7's step 12).
 	const seeded = await p5Base({ provider: true, builder: true, ...options });
@@ -651,6 +657,7 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p5-no-provider': () => p5Base({ provider: false }),
 	'p5-two-mounts': () => p5Base({ provider: true, mailfixb: true }),
 	'p7-base': p7Base,
+	'p7-events': () => p7Overlay('p7-events'),
 	'p7-team': () => p7Team('p7-team'),
 	'p7-team-approved': () => p7Team('p7-team-approved'),
 	'p7-team-installed': () => p7Team('p7-team-installed'),
@@ -694,13 +701,25 @@ async function p7Affordance(): Promise<SeededKernel> {
 
 /**
  * A local seed of phase 7's milestone C over `p7-base` (its 13.6): each of its drafts written at its revision and checked,
- * then each it names published to its owner, so its version 1 is installed for them. Registered by the step that builds
- * what the overlay declares: `p7-doctype` by step 15.
+ * then each it names published to its owner, so its version 1 is installed for them; and its deployment apps' actions
+ * as read (`automationActions`, 13.2). Registered by the step that builds what the overlay declares: `p7-doctype` by
+ * step 15, `p7-events` by step 16.
  */
 export async function p7Overlay(name: string): Promise<SeededKernel> {
 	const seed = P7_SEEDS[name];
 	if (seed?.base !== 'p7-base') throw new Error(`No local phase 7 overlay '${name}'`);
-	const seeded = await p7Base();
+	const overlay = Object.fromEntries(
+		Object.entries(seed.automationActions ?? {}).map(([instance, actions]) => [
+			instance,
+			(manifest: ManifestV5) =>
+				({
+					...manifest,
+					manifest_version: 5,
+					ui: { ...manifest.ui, automations: { actions: [...actions] } },
+				}) as ManifestV5,
+		])
+	);
+	const seeded = await p7Base({ overlay });
 	const { kernel } = seeded;
 	for (const draft of seed.drafts) {
 		const files: Record<string, string | null> = {};

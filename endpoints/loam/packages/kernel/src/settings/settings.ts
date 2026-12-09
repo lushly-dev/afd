@@ -1322,6 +1322,8 @@ export function createSettings(deps: SettingsDeps): Settings {
 			return { path: to === 'loam.autonomy' ? to : 'loam.autonomy/cap' };
 		// The experiments list (5.4), whose own commands write it: its route, as the hand-off names it.
 		if (to === 'loam.experiments') return { path: to };
+		// The person's automations (phase 7's 13.2), which only `automation-*` writes, as a failure's notice opens them.
+		if (to === 'loam.automations') return { path: to };
 		const known = sections().find(
 			(entry) => to === entry.fullId || to.startsWith(`${entry.fullId}.`)
 		);

@@ -23,6 +23,8 @@ import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
 import { createFixedEnvironment, createSeededRandom, createSteppingClock } from '../session.js';
 import { replayKernel } from '../testing.js';
 import {
+	AUTOMATION_INTERNAL_COMMANDS,
+	AUTOMATION_SERVER_COMMANDS,
 	canonicalJson,
 	ROUTED_WRITES,
 	SERVER_COMMANDS,
@@ -908,6 +910,26 @@ async function runServerCommands(
 		['app-publish-withdraw', () => TEAM_TARGET, teamOutcome],
 		// Its step 13 (10.6): an owner's revocation, `APP_TEAM_UNAVAILABLE` off the hosted lane too.
 		['app-revoke', () => ({ ...TEAM_TARGET, reason: 'Not yet' }), teamOutcome],
+		// Phase 7's step 16: off the hosted lane the three the browser defines run on its own store, and the four
+		// internal ones are the server's alone, so the browser registers none (its 13.2).
+		['automation-list', () => ({}), 'ok'],
+		[
+			'automation-create',
+			() => ({
+				title: 'Count',
+				trigger: { event: 'tasks.none' },
+				action: { command: 'tasks-none' },
+			}),
+			'AUTOMATION_TRIGGER_UNKNOWN',
+		],
+		[
+			'automation-delete',
+			() => ({ automation: 'aut_aaaaaaaaaaaaaaaaaaaa' }),
+			'AUTOMATION_NOT_FOUND',
+		],
+		...AUTOMATION_INTERNAL_COMMANDS.map(
+			(name) => [name, () => ({}), 'COMMAND_NOT_FOUND'] as [string, () => unknown, string]
+		),
 		// Last so its P4-E17 refusal (`SHARED_RECORD_UNAVAILABLE`) on hosted-without-transport never shifts clock ticks of earlier commands.
 		['autonomy-set', () => ({ level: 'person', cap: 'ask' }), autonomyOutcome],
 	];
@@ -930,7 +952,8 @@ async function runServerCommands(
 		expect(own.length, name).toBe(
 			name === 'trust-record-snapshot' ||
 				name === 'trust-record-migrate' ||
-				name === 'app-version-offer'
+				name === 'app-version-offer' ||
+				(AUTOMATION_INTERNAL_COMMANDS as readonly string[]).includes(name)
 				? 0
 				: 1
 		);
@@ -969,6 +992,10 @@ const SINCE_PINNED = [
 	'app-publish-decline',
 	'app-publish-withdraw',
 	'app-revoke',
+	'automation-list',
+	'automation-create',
+	'automation-delete',
+	...AUTOMATION_INTERNAL_COMMANDS,
 	'autonomy-set',
 ];
 const PINNED = JSON.parse(
@@ -1131,7 +1158,9 @@ describe('P6-E3: in a hosted provider deployment, every routed write is the serv
 				(name) =>
 					name !== 'trust-record-snapshot' &&
 					name !== 'trust-record-migrate' &&
-					name !== 'app-version-offer'
+					name !== 'app-version-offer' &&
+					// Phase 7's step 16: none is a routed write; the hosted lane sends each as itself (13.2).
+					!(AUTOMATION_SERVER_COMMANDS as readonly string[]).includes(name)
 			).sort()
 		);
 		// Each answered with the copy's own generation, so no settle follows and the store shows what the calls wrote.

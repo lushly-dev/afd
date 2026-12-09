@@ -17,6 +17,7 @@
 import type { AppSummary, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { LoamShell } from '../elements/shell.js';
 import { type SettingKeySchema, settingField } from '../forms/setting-field.js';
+import type { LoamAutomationsSection } from './automations.js';
 import {
 	AUTONOMY_SECTION_ELEMENT,
 	defineAutonomySection,
@@ -111,8 +112,20 @@ const EXPERIMENTS: SectionOutline = {
 	keys: [],
 };
 
+/**
+ * The person's automations (phase 7's 13.2), after Experiments: only `automation-*` writes them, so it is no section
+ * `setting-schema-get` lists, and its panel is `loam-automations-section`, not fields.
+ */
+const AUTOMATIONS: SectionOutline = {
+	section: 'loam.automations',
+	title: 'Automations',
+	description: "When one app publishes an event, run another app's command for you.",
+	levels: [],
+	keys: [],
+};
+
 /** The sections whose panel is their own element, with no fields and no level switcher. */
-const OWN_PANELS: readonly SectionOutline[] = [AUTONOMY, EXPERIMENTS];
+const OWN_PANELS: readonly SectionOutline[] = [AUTONOMY, EXPERIMENTS, AUTOMATIONS];
 
 /** The Limits section (3.7, section 11), whose fields show what each app uses of them. */
 const LIMITS = 'loam.limits';
@@ -325,7 +338,7 @@ export class LoamSettingsSection extends SettingsElement {
 		const keybindings = this.#sections.findIndex(
 			(section) => section.section === 'loam.keybindings'
 		);
-		this.#sections.splice(keybindings + 1, 0, AUTONOMY, EXPERIMENTS);
+		this.#sections.splice(keybindings + 1, 0, AUTONOMY, EXPERIMENTS, AUTOMATIONS);
 		const [id = '', key] = path.split('/');
 		const outline = this.#sections.find((section) => section.section === id) ?? this.#sections[0];
 		const target = outline?.section === id ? key : undefined;
@@ -640,14 +653,24 @@ export class LoamSettingsSection extends SettingsElement {
 			this.#renderTree();
 			this.#renderHeader();
 		};
-		if (section?.section === EXPERIMENTS.section || section?.section === AUTONOMY.section) {
+		if (section && OWN_PANELS.some((own) => own.section === section.section)) {
 			paintChrome();
 			const isAuto = section.section === AUTONOMY.section;
-			isAuto ? defineAutonomySection() : defineExperimentsSection();
-			const tag = isAuto ? AUTONOMY_SECTION_ELEMENT : EXPERIMENTS_SECTION_ELEMENT;
-			const held = panel.querySelector<LoamAutonomySection | LoamExperimentsSection>(tag);
-			const view =
-				held ?? (document.createElement(tag) as LoamAutonomySection | LoamExperimentsSection);
+			const isAutomations = section.section === AUTOMATIONS.section;
+			// The automations' panel is its own chunk, loaded when it is first shown (phase 7's 13.2).
+			const automations = isAutomations ? await import('./automations.js') : undefined;
+			if (read !== this.#panelReads || shown !== this.#shows) return;
+			if (isAuto) defineAutonomySection();
+			else if (automations) automations.defineAutomationsSection();
+			else defineExperimentsSection();
+			const tag = isAuto
+				? AUTONOMY_SECTION_ELEMENT
+				: automations
+					? automations.AUTOMATIONS_SECTION_ELEMENT
+					: EXPERIMENTS_SECTION_ELEMENT;
+			type OwnPanel = LoamAutonomySection | LoamExperimentsSection | LoamAutomationsSection;
+			const held = panel.querySelector<OwnPanel>(tag);
+			const view = held ?? (document.createElement(tag) as OwnPanel);
 			view.kernel = kernel;
 			view.scope = this.scope;
 			view.apps = this.apps.map(({ instance, title }) => ({ instance, title }));

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { seedTestPeople, TEST_RATE_LIMIT } from '@lushly-dev/loam-identity/testing';
-import { TEAM_SERVER_COMMANDS } from '@lushly-dev/loam-kernel';
+import { AUTOMATION_SERVER_COMMANDS, TEAM_SERVER_COMMANDS } from '@lushly-dev/loam-kernel';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { restrictAcls } from './acl.js';
 import { runBootstrap, withBootstrapProvider } from './bootstrap.js';
@@ -430,6 +430,26 @@ describe('P5-C4: the HostModule seam on the real host (10.2.1, T37)', () => {
 			const refused = await probe('/call', owner, { command, input, scope: { workspace: 'acme' } });
 			expect(JSON.parse(refused.body).result.error.code, command).toBe('SERVER_COMMAND_NOT_SERVED');
 		}
+	});
+
+	it("P7-C2: `callAs` refuses each of phase 7's automation server commands for a signed-in owner", async () => {
+		// An automation acts for its owner after the session ends (13.2): a module never makes, reads or runs one for a
+		// person, nor writes their events, and no connected agent reaches the four internal ones over MCP.
+		for (const command of AUTOMATION_SERVER_COMMANDS) {
+			const refused = await probe('/call', owner, {
+				command,
+				input: {},
+				scope: { workspace: 'acme' },
+			});
+			expect(JSON.parse(refused.body).result.error.code, command).toBe('SERVER_COMMAND_NOT_SERVED');
+		}
+		for (const command of [
+			'app-event-append',
+			'automation-claim',
+			'automation-settle',
+			'automation-run-list',
+		])
+			expect(HOSTED_MCP_COMMANDS, command).not.toContain(command);
 	});
 
 	it("P5-C4: a member's refusal comes back as the server's own: `workspace-app-set` needs an owner", async () => {

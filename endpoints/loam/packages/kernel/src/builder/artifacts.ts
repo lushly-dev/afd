@@ -166,6 +166,8 @@ export interface BuilderParts {
 	teamLock: InstallCommands['teamLock'];
 	/** `app-install`'s grant review, as the confirmations gate asks it (10.7). */
 	installAsk: InstallCommands['installAsk'];
+	/** An installed copy's artifact by instance (7.2), which automations' taint and Q14 (b) read (13.2). */
+	installedArtifactOf(instance: string): string | undefined;
 	redactResultData(
 		command: unknown,
 		data: Record<string, unknown> | undefined
@@ -1353,6 +1355,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		teamStale: revocation.teamStale,
 		afterAnswer: revocation.afterAnswer,
 		teamLock: installs.teamLock,
+		installedArtifactOf: (instance) => published.installedArtifactOf(instance),
 		installAsk: installs.installAsk,
 		redactResultData: redactBuilderResultData,
 		redactRecord: (record) => redactBuilderRecord(record, teamInstalls),

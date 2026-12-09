@@ -29,6 +29,7 @@ import { SETTING_TABLE } from '../settings/settings.js';
 import { replayKernel } from '../testing.js';
 import {
 	ANY_NOTIFICATION_ID,
+	AUTOMATION_SERVER_COMMANDS,
 	canonicalJson,
 	isServerCommandCall,
 	isServerRoutedCall,
@@ -167,7 +168,8 @@ async function browserHosted(options: {
 describe('P5-C1: input-dependent routing predicates (10.1.1)', () => {
 	it('classifies every SERVER_COMMANDS entry and input-dependent rule accurately', () => {
 		// Phase 7's step 11 adds five (its 10.3) and step 13 `app-revoke`, every one routed whatever its input.
-		expect(SERVER_COMMANDS).toHaveLength(27);
+		// Its step 16 adds seven (its 13.2), each sent as itself and never a routed write.
+		expect(SERVER_COMMANDS).toHaveLength(34);
 		expect(ROUTED_WRITES_V1).toHaveLength(11);
 		expect(ROUTED_WRITES).toHaveLength(25);
 		for (const name of TEAM_SERVER_COMMANDS) {
@@ -178,6 +180,11 @@ describe('P5-C1: input-dependent routing predicates (10.1.1)', () => {
 		expect(SERVER_NOTIFICATION_ID.test('ntf_0123456789abcdef')).toBe(false);
 		expect(ANY_NOTIFICATION_ID.test('sntf_0123456789abcdef')).toBe(true);
 		expect(ANY_NOTIFICATION_ID.test('ntf_0123456789abcdef')).toBe(true);
+
+		for (const name of AUTOMATION_SERVER_COMMANDS) {
+			expect(isServerRoutedCall(name, {}), name).toBe(false);
+			expect(isServerCommandCall(name, {}), name).toBe(true);
+		}
 
 		// Transport-only commands: served on server, never user-routed in browser.
 		for (const name of ['trust-record-snapshot', 'trust-record-migrate']) {

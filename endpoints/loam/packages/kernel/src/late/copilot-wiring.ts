@@ -487,6 +487,15 @@ export interface CopilotWiringRefs {
 			tainted: boolean
 		): Promise<string | undefined>;
 	} & NonNullable<CopilotDeps['builder']>;
+	/** Phase 7's automations (13.2): their runs, an agent's create always asked, and their reads' taint. */
+	automations?: NonNullable<CopilotDeps['automations']> & {
+		taintSources(name: string, result: CommandResult): string[];
+		admit(
+			actor: string,
+			onBehalfOf: string | undefined,
+			final?: boolean
+		): CommandResult<never> | undefined;
+	};
 }
 
 const DESKTOP_PROVIDER_MISSING =
@@ -536,7 +545,10 @@ export function copilotPartsOf(
 		// B1 & phase 7's 3.7: a shell read listing a mounted catalog or artifact text carries untrusted content.
 		mountWordsOf: (name, input, result) => {
 			const base = mountWordsIn(apps(), name, input, result);
-			const extra = refs.builder?.taintSources(name, input, result) ?? [];
+			const extra = [
+				...(refs.builder?.taintSources(name, input, result) ?? []),
+				...(refs.automations?.taintSources(name, result) ?? []),
+			];
 			return extra.length > 0 ? { ...base, whole: [...base.whole, ...extra] } : base;
 		},
 		// T20 and D200: what a shell read gives back of an app's own words.
@@ -595,8 +607,12 @@ export function copilotPartsOf(
 		},
 		journaled: (name, context) => deps.journaled?.(name, context) ?? true,
 		// Phase 7's 3.7: an agent's `app-preview` beyond the person's confirmed baseline asks.
+		// Phase 7's 13.2: an agent's `automation-create` is asked whatever the rows say, since it acts after the session.
+		automationAdmit: refs.automations?.admit,
 		ceilingOf: async (name, input, context, tainted) =>
-			refs.builder?.ceilingOf?.(name, input, context, tainted),
+			name === 'automation-create'
+				? 'automation'
+				: refs.builder?.ceilingOf?.(name, input, context, tainted),
 		declares: (name) => refs.confirmPromptOf(name) !== undefined,
 		personSession: refs.personSession,
 		confirmationOf: (id, person, options = {}) => {
@@ -665,6 +681,7 @@ export function copilotPartsOf(
 		projectSlugOf: (projectId) => scope.projects.get(projectId)?.slug,
 		packSkills: (target, text) => refs.packs?.().skillsFor(target, text) ?? [],
 		builder: refs.builder,
+		automations: refs.automations,
 		...(refs.deferredToServer ? { deferredToServer: refs.deferredToServer } : {}),
 		...(refs.canWithdrawServer ? { canWithdrawServer: refs.canWithdrawServer } : {}),
 	});
