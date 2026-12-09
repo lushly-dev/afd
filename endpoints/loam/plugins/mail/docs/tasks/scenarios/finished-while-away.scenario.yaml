@@ -1,0 +1,53 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 9). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync): a pass of account 1 takes 90
+# seconds, and the fixture, as the crate does, keeps a finished task one hour after it finishes.
+# Loam closed for an hour and a half is the `[reload]` directive (tasks/spec.md, 9.3) with the clock
+# advanced: nothing read the task while the sync finished, so Loam never saw it finish, and the
+# instance had dropped it by the time Loam looked. Loam no longer knows how the task itself ended;
+# `mail-status` says whether a pass runs now and how the latest pass ended, which may be a later,
+# scheduled one (tasks/spec.md, 6.5).
+name: Coming back after a long sync finished
+description: >-
+  When I come back to Loam after a long sync may have finished while it was closed, I want to learn
+  whether the account is synced now and how its latest pass ended, even once the engine has forgotten
+  the task, so that I neither start it again for nothing nor take it for still running.
+job: finished-while-away
+tags: [loam-runner, f8]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: The person starts the sync of account 1 as a task, then closes Loam
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: "[reload] An hour and a half later, Loam cannot read the task, and says so without claiming it runs"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 5400000
+    expect:
+      success: false
+      error:
+        code: HOST_LOAM_TASK_UNREADABLE
+        suggestion: { contains: mail-status }
+  - description: The person's running tasks no longer include it
+    command: task-list
+    input: { state: running }
+    expect:
+      success: true
+      data:
+        tasks:
+          '0': { notExists: true }
+  - description: The engine's own state says no pass runs now, and how the latest pass ended
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        work:
+          sync:
+            running: null
+            last:
+              outcome: { exists: true }

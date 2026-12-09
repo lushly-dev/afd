@@ -1,0 +1,69 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 4). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync), whose copilot agent may call
+# `mail-sync` through the `expose.agent` that F8 adds to its table (tasks/spec.md, 7.4). Each `[agent]` step is a call from that agent,
+# `shell-agent` for the person, so its tasks are `agent:shell-agent`'s (tasks/spec.md, 6.2), as it
+# would be in a later turn of the same conversation or a new one that was handed the id. The
+# fixture keeps a finished task one hour after it finishes; Loam keeps the state it read for 24.
+name: An agent picks up a long sync by its id
+description: >-
+  When an agent that started a long sync in an earlier turn has the task's id, I want it to read the
+  task's state and result by that id, so that it reports the outcome without starting the sync again.
+job: agent-resumes-by-id
+tags: [loam-runner, f8, slice]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: "[agent] The agent starts the sync of account 1 as a task and keeps its id"
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          id: { matches: '^tsk_' }
+          state: working
+  - description: "[agent] Later, the agent reads the task by its id and is told when to look again"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 30000
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+          pollIntervalMs: { exists: true }
+  - description: "[agent] Once the pass has ended, the agent reads the sync's own result, counts only"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 60000
+    expect:
+      success: true
+      data:
+        task:
+          state: completed
+        result:
+          success: true
+          data:
+            work: sync
+            finished: true
+            outcome: { exists: true }
+  - description: The person sees the agent's task among their own
+    command: task-list
+    input: {}
+    expect:
+      success: true
+      data:
+        tasks:
+          '0':
+            id: "${{ steps[0].data.task.id }}"
+            startedBy: { contains: agent }
+  - description: "[agent] In a turn two hours later, the instance has dropped the task; the agent still reads that it completed, and is told the result is gone"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 7200000
+    expect:
+      success: true
+      data:
+        task:
+          state: completed
+        result: { notExists: true }
+      warnings: { containsMatch: { code: HOST_LOAM_TASK_RESULT_GONE } }

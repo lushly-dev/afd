@@ -1,0 +1,65 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 1). Nothing here is built
+# yet: the file is checked, not run. Once built it runs in Loam's runner (tag loam-runner) on the
+# seed f8-base, which mounts `mail` over an in-process fixture that serves MCP Tasks on the
+# scenario's clock: `mail-sync` declares `task: optional`, and a pass of account 1 takes 90 seconds,
+# reporting `account 1: n of 2000 headers` every 30. The person's steps are calls at the palette:
+# `task-start`'s own form until F8e's "Run as a task" action (tasks/spec.md, 9.1). The data is
+# invented.
+# What a scenario cannot show: the shell's indicator and panel drawing the task (the build's
+# Chromium and desktop tests, T-U1), and that the shell polls no faster than `pollIntervalMs`
+# (T-K4).
+name: Follow a long sync from Loam
+description: >-
+  When I start syncing a large account from Loam, I want to see that it is running and how far it
+  has got, so that I know the import is under way without watching a terminal.
+job: follow-a-long-sync
+tags: [loam-runner, f8, slice]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: The person starts the sync of account 1 as a task, and gets its id at once
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          id: { matches: '^tsk_' }
+          command: mail-sync
+          instance: mail
+          state: working
+          pollIntervalMs: { exists: true }
+          expiresAt: { exists: true }
+  - description: Thirty seconds on, the task is still working and says how far the pass has got
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 30000
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+          statusMessage: { contains: account 1 }
+        result: { notExists: true }
+  - description: The engine's own state agrees that a pass of account 1 runs
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        work:
+          sync:
+            running: { account: 1 }
+  - description: Once the pass has ended, the task is completed and holds the sync's own result
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 60000
+    expect:
+      success: true
+      data:
+        task:
+          state: completed
+        result:
+          success: true
+          data:
+            work: sync
+            finished: true

@@ -1,0 +1,93 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 5). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync), which also installs `mailapp`
+# with its own `[[calls]]` table, which does not name `mail-sync` (tasks/spec.md, 9.2), so the app
+# reaches the `task-*` commands and nothing more. Every Loam caller reaches the engine with the one token the
+# entry names, so the engine sees one owner for all of them; Loam's record is what keeps a task to
+# whoever started it (tasks/spec.md, 6.2).
+name: A task stays with whoever started it
+description: >-
+  When I start a long command, I want only me, and the agent or app that started it, to read or stop
+  it, and an id that is not mine to look exactly like one that does not exist, so that holding an id
+  grants nothing.
+job: my-tasks-stay-mine
+tags: [loam-runner, f8]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: The person starts the sync of account 1 as a task
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: "[agent] The person's agent cannot read a task the person started"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+        suggestion: { contains: task-list }
+  - description: "[agent] Asked by the person whether the sync is done, the agent reads the work's own state instead, as the refusal's suggestion says"
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        work:
+          sync:
+            running: { account: 1 }
+  - description: "[agent] Nor cancel it, with the same answer"
+    command: task-cancel
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+  - description: "[agent] An id that was never made gets the same answer"
+    command: task-get
+    input: { task: tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+  - description: "[agent] The agent's list does not show the person's task"
+    command: task-list
+    input: {}
+    expect:
+      success: true
+      data:
+        tasks:
+          '0': { notExists: true }
+  - description: "[caller: mailapp] An app the person uses cannot read it either"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+  - description: The person still stops it
+    command: task-cancel
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: true
+      data:
+        task:
+          cancelRequested: true
+  - description: "[agent] The agent starts its own sync of account 2"
+    command: task-start
+    input: { command: mail-sync, input: { account: 2 } }
+    expect:
+      success: true
+      data:
+        task:
+          startedBy: { contains: agent }
+  - description: The person sees the agent's task and stops it, since every task started for them is theirs to stop
+    command: task-cancel
+    input: { task: "${{ steps[8].data.task.id }}" }
+    expect:
+      success: true
+      data:
+        task:
+          cancelRequested: true

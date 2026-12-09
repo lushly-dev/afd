@@ -1,0 +1,55 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 7). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync), whose fixture serves
+# `mail-draft-send` held (an approval policy, `task: never`), exposed to the agent and apps but not
+# the palette, as Mail's entry has it, and `mail-status` as a read. Whether a command can be a task
+# is decided before any confirmation (tasks/spec.md, 6.3).
+# What a scenario cannot show: that no confirmation is raised for the refused command (T-K1).
+# What a scenario cannot show: a command that declares `task: required` called directly, which no
+# command of Mail's declares (the kernel's test T-K6).
+name: Only a command that can be a task becomes one
+description: >-
+  When I or an agent ask for a task, I want a command that cannot be one refused with the way to run
+  it, and every other call to stay as it was, so that asking for a task never changes what a
+  command does by surprise.
+job: only-what-can-be-a-task
+tags: [loam-runner, f8]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: "[agent] A held command cannot be a task, refused before anything is confirmed; the refusal says to call it directly"
+    command: task-start
+    input: { command: mail-draft-send, input: { draft: 3, revision: 1 } }
+    expect:
+      success: false
+      error:
+        code: HOST_LOAM_TASK_NOT_SUPPORTED
+        suggestion: { contains: mail-draft-send }
+  - description: A quick read cannot be one either
+    command: task-start
+    input: { command: mail-status, input: {} }
+    expect:
+      success: false
+      error:
+        code: HOST_LOAM_TASK_NOT_SUPPORTED
+  - description: A shell command cannot be one
+    command: task-start
+    input: { command: scope-get, input: {} }
+    expect:
+      success: false
+      error:
+        code: HOST_LOAM_TASK_NOT_SUPPORTED
+  - description: Called directly, `mail-sync` answers at once as it always has, asking the server for a pass
+    command: mail-sync
+    input: { account: 1 }
+    expect:
+      success: true
+      data:
+        work: sync
+        queued: { exists: true }
+  - description: And that direct call made no task
+    command: task-list
+    input: {}
+    expect:
+      success: true
+      data:
+        tasks:
+          '0': { notExists: true }

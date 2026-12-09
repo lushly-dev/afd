@@ -1,0 +1,48 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 6), on the hosted lane.
+# Checked, not run, until built. Runs in Loam's hosted runner (`[person: <name>]`, phase 7's 10.9)
+# on the seed f8-hosted: a team instance `work` mounted through the hosted relay with `tasks = true`,
+# its fixture serving `work-index-rebuild` with `task: optional`, whose run takes 90 seconds of the
+# scenario's clock, and two members, ada and bo. The relay reaches the instance with the deployer's
+# one bearer, so the instance sees one owner for both people (D55); the relay's own record keeps
+# each task to the person who started it (tasks/spec.md, 7.3). The data is invented.
+# What a scenario cannot show: that bo's `tasks/get` sent straight to the relay's route with ada's
+# upstream id never reaches the instance (the relay's test R-T3).
+name: Another person cannot read my task on a shared instance
+description: >-
+  When I start a long command on an instance my team shares, I want no other member to read or stop
+  it, even with its id, so that a shared instance does not share my work's state.
+job: another-person-cannot-read
+tags: [loam-runner, f8, hosted]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: "[person: ada] Ada starts a rebuild of the index as a task"
+    command: task-start
+    input: { command: work-index-rebuild, input: {} }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: "[person: bo] Bo, a member of the same workspace, cannot read it by its id"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+  - description: "[person: bo] Nor cancel it"
+    command: task-cancel
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: false
+      error:
+        code: NOT_FOUND
+  - description: "[person: ada] Ada still reads it, working"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 30000
+    expect:
+      success: true
+      data:
+        task:
+          state: working

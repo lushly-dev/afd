@@ -1,0 +1,102 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 3). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync).
+# What a scenario cannot show: that what the pass fetched before it stopped stays in the store, and
+# that the next pass of every account still runs five minutes later (the engine's test E-T3).
+# The last steps cancel a task whose pass a direct request also waits on: the task ends cancelled,
+# says the pass goes on, and the pass does (tasks/spec.md, 8.1).
+name: Stop a long sync
+description: >-
+  When a sync I started is taking too long or I started the wrong one, I want to stop it and see
+  that it stopped, so that the engine stops fetching for it now.
+job: cancel-a-long-sync
+tags: [loam-runner, f8, slice]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: The person starts the sync of account 1 as a task
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: The person cancels it; cancelling is asked for at once and the engine stops at its next step
+    command: task-cancel
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 10000
+    expect:
+      success: true
+      data:
+        task:
+          id: "${{ steps[0].data.task.id }}"
+          cancelRequested: true
+  - description: Read again, the task is cancelled and holds no result
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 5000
+    expect:
+      success: true
+      data:
+        task:
+          state: cancelled
+        result: { notExists: true }
+  - description: The engine's state shows no pass of account 1 running
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        work:
+          sync:
+            running: null
+  - description: Cancelling a finished task changes nothing and says so
+    command: task-cancel
+    input: { task: "${{ steps[0].data.task.id }}" }
+    expect:
+      success: true
+      data:
+        task:
+          state: cancelled
+  - description: The person starts the sync of account 2 as a task
+    command: task-start
+    input: { command: mail-sync, input: { account: 2 } }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: The person also asks for a sync of account 2 directly, which joins the same pass
+    command: mail-sync
+    input: { account: 2 }
+    expect:
+      success: true
+      data:
+        work: sync
+  - description: The person cancels the task
+    command: task-cancel
+    input: { task: "${{ steps[5].data.task.id }}" }
+    advanceClockMs: 10000
+    expect:
+      success: true
+      data:
+        task:
+          cancelRequested: true
+  - description: Read again, the task is cancelled and says the pass goes on for the other request
+    command: task-get
+    input: { task: "${{ steps[5].data.task.id }}" }
+    advanceClockMs: 5000
+    expect:
+      success: true
+      data:
+        task:
+          state: cancelled
+          statusMessage: { contains: goes on }
+  - description: The engine's state shows the pass of account 2 still running
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        work:
+          sync:
+            running: { account: 2 }
