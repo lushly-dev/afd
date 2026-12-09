@@ -16,6 +16,8 @@ import { createFixedEnvironment } from '../testing.js';
 import { documentsDeployment, documentsPorts } from '../testing-documents.js';
 import type { LoamKernel } from '../types.js';
 import { COPILOT_TURN_TABLE } from './commands.js';
+import { buildCopilotTools } from './copilot-aux.js';
+import type { CopilotDeps } from './deps.js';
 import {
 	type CopilotHostV1,
 	checkPortMessage,
@@ -29,6 +31,7 @@ import {
 	type RuntimePortsV1,
 	UsageReader,
 } from './host.js';
+import { TOOLS_MAX } from './names.js';
 import type { CopilotProviderV1, CopilotTurnV1 } from './types.js';
 
 const TEST: CopilotProviderV1 = { id: 'test', kind: 'test', model: 'scripted' };
@@ -1166,5 +1169,42 @@ describe('the pure parts', () => {
 			)
 		);
 		expect([openai.input, openai.output]).toEqual([4, 3]);
+	});
+
+	it('keeps the shell automation-* commands visible past the 128-tool cap (#4720)', () => {
+		const cmd = (name: string) => ({
+			name,
+			description: name,
+			parameters: [],
+			handler: async () => ({ success: true }),
+		});
+		const appTools = Array.from({ length: 130 }, (_, i) => cmd(`app-tool-${i}`));
+		const shellTools = Array.from({ length: 40 }, (_, i) => cmd(`shell-tool-${i}`));
+		const automationTools = [
+			'automation-option-list',
+			'automation-create',
+			'automation-list',
+			'automation-delete',
+		].map(cmd);
+		const appAutomation = cmd('automation-app-action');
+		const all = [...appTools, appAutomation, ...shellTools, ...automationTools];
+		const deps = {
+			agentCommands: () => all,
+			instanceOf: (name: string) =>
+				name.startsWith('app-tool-') || name === 'automation-app-action' ? 'inst' : undefined,
+			internal: () => false,
+			humanOnly: () => false,
+			isMounted: () => false,
+			provider: false,
+		} as unknown as CopilotDeps;
+		const listed = buildCopilotTools(deps, TOOLS_MAX);
+		const names = listed.map((tool) => tool.name);
+		expect(listed.length).toBe(TOOLS_MAX - 1);
+		for (const auto of automationTools) expect(names).toContain(auto.name);
+		// Profile's `first` tools still rank ahead of `automation-*`, and an app command named `automation-*` does not.
+		expect(names.slice(0, 4)).toEqual(automationTools.map((c) => c.name));
+		const withFirst = buildCopilotTools(deps, TOOLS_MAX, 0, () => false, ['shell-tool-0']);
+		expect(withFirst[0]?.name).toBe('shell-tool-0');
+		expect(withFirst.slice(1, 5).map((t) => t.name)).toEqual(automationTools.map((c) => c.name));
 	});
 });

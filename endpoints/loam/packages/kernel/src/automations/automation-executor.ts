@@ -1,8 +1,9 @@
 /**
- * @fileoverview The automations' executor (phase 7 specification, 13.2's runs; D217, D231; step 16): one per profile
- * and workspace, elected with the Web Lock `loam-automations:<workspace>`, which claims the owner's next events, calls
- * each action as the agent `automation:<id>` for its owner and settles the run. The lock only saves work: the claim's
- * `createOnly` row is what stops an event running an automation twice, across tabs, browsers and devices.
+ * @fileoverview The automations' executor (phase 7 specification, 13.2's runs; D217, D231; step 16): one per profile,
+ * workspace and person, elected with the Web Lock `loam-automations:<workspace>:<person>`, which claims the owner's
+ * next events, calls each action as the agent `automation:<id>` for its owner and settles the run. The lock only saves
+ * work: the claim's `createOnly` row is what stops an event running an automation twice, across tabs, browsers and
+ * devices.
  *
  * Loaded by `automation-commands.ts` once the person holds an automation, never during a replay.
  */
@@ -26,6 +27,7 @@ import type { AutomationClaimRoundV1 } from './store.js';
  * and the revocations this browser knows), named here so this chunk imports nothing of the builder's.
  */
 const SELF_VERSIONS = 'app_artifact_version';
+const SELF_REVOKED = 'app_self_revoked';
 const TEAM_VERSIONS = 'app_team_version';
 const TEAM_REVOKED = 'app_team_revoked';
 /** `builder/records.ts`'s install rows, keyed `<workspace>/<artifact>/<person>`, read whether or not a version loads. */
@@ -52,8 +54,8 @@ export interface AutomationExecutorOptions {
 interface LockManagerLike {
 	request(
 		name: string,
-		options: { mode: 'exclusive'; signal?: AbortSignal },
-		callback: () => Promise<unknown>
+		options: { mode: 'exclusive'; signal?: AbortSignal; ifAvailable?: boolean },
+		callback: (lock?: unknown) => Promise<unknown>
 	): Promise<unknown>;
 }
 
@@ -66,44 +68,96 @@ const CALL_MS = AUTOMATION_LIMITS.leaseMs / 4;
 /** The executor: woken by a publish, another tab's, the lock, boot and, on the hosted lane, a 30-second poll. */
 export function createAutomationExecutor(options: AutomationExecutorOptions) {
 	const { deps } = options;
-	const name = `loam-automations:${deps.workspace}`;
+	const channelName = `loam-automations:${deps.workspace}`;
+	const lockName = (person: string) => `loam-automations:${deps.workspace}:${person}`;
 	let executor = 'exe_';
 	for (let i = 0; i < 16; i++) executor += Math.floor(Math.random() * 16).toString(16);
 	let leader = false;
+	let lockedPerson: string | undefined;
+	let lockAbort: AbortController | undefined;
+	let lockRelease: (() => void) | undefined;
+	let lockCheck: Promise<void> | undefined;
 	let halted = false;
 	let pending = false;
 	let running: Promise<void> | undefined;
 	let poll: ReturnType<typeof setTimeout> | undefined;
-	const abort = typeof AbortController === 'function' ? new AbortController() : undefined;
-	let release: (() => void) | undefined;
 
 	let ended: () => void = () => {};
 	const stopped = new Promise<void>((resolve) => {
 		ended = resolve;
 	});
-	const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(name) : undefined;
+	const channel =
+		typeof BroadcastChannel === 'function' ? new BroadcastChannel(channelName) : undefined;
 	if (channel) {
 		channel.onmessage = () => wake();
 		// Outside a page (Node), the channel never holds the process open.
 		(channel as { unref?(): void }).unref?.();
 	}
 
-	// The election: whoever holds the lock runs; the others wait for it, so a closed tab hands over at once.
+	// The election: per-person Web Lock (#4711), so two people in one profile never block each other.
 	const locks = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator?.locks;
-	if (locks)
+	function releaseLock(): void {
+		lockAbort?.abort();
+		lockAbort = undefined;
+		lockRelease?.();
+		lockRelease = undefined;
+		leader = false;
+	}
+	function ensureLock(person: string | undefined): void {
+		if (halted || person === lockedPerson) return;
+		releaseLock();
+		lockedPerson = person;
+		if (person === undefined) return;
+		if (!locks) {
+			leader = true;
+			return;
+		}
+		const myAbort = typeof AbortController === 'function' ? new AbortController() : undefined;
+		lockAbort = myAbort;
+		let acquired = false;
+		let doneProbe: () => void = () => {};
+		const probe = new Promise<void>((resolve) => {
+			doneProbe = resolve;
+		});
+		lockCheck = probe;
 		void locks
-			.request(name, { mode: 'exclusive', ...(abort ? { signal: abort.signal } : {}) }, () => {
+			.request(lockName(person), { mode: 'exclusive', ifAvailable: true }, (lock) => {
+				if (lock === null || halted || lockedPerson !== person) {
+					doneProbe();
+					return Promise.resolve();
+				}
+				acquired = true;
 				leader = true;
 				wake();
+				doneProbe();
 				return new Promise<void>((resolve) => {
-					release = resolve;
+					lockRelease = resolve;
 				});
 			})
-			.catch(() => {});
-	else leader = true;
+			.then(() => {
+				if (acquired || halted || lockedPerson !== person || myAbort?.signal.aborted) return;
+				return locks.request(
+					lockName(person),
+					{ mode: 'exclusive', ...(myAbort ? { signal: myAbort.signal } : {}) },
+					() => {
+						if (halted || lockedPerson !== person) return Promise.resolve();
+						leader = true;
+						wake();
+						return new Promise<void>((resolve) => {
+							lockRelease = resolve;
+						});
+					}
+				);
+			})
+			.catch(() => {
+				doneProbe();
+			});
+	}
+	ensureLock(deps.person());
 
 	function wake(): void {
 		if (halted) return;
+		ensureLock(deps.person());
 		pending = true;
 		running ??= loop().finally(() => {
 			running = undefined;
@@ -144,47 +198,77 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 		person: string,
 		automations: readonly AutomationV1[]
 	): Promise<{ revoked: Array<{ artifact: string; version: number }>; disable: string[] }> {
-		const rows = (
-			await Promise.all(
-				[SELF_VERSIONS, TEAM_VERSIONS, TEAM_REVOKED].map((table) =>
-					deps.store
-						.list<{
-							id: string;
-							workspace?: string;
-							artifact?: string;
-							version?: number;
-							revoked?: unknown;
-						}>(table)
-						.then((listed) => listed.data)
-				)
+		// #4711: avoid listing `app_artifact_version` (which carries files up to 2 MiB per draft); read the lightweight
+		// revocation indices and only the installed versions' rows by key.
+		const [teamVersions, teamRevoked, selfRevoked, installs] = await Promise.all([
+			deps.store
+				.list<{
+					id: string;
+					workspace?: string;
+					artifact?: string;
+					version?: number;
+					revoked?: unknown;
+				}>(TEAM_VERSIONS)
+				.then((listed) => listed.data),
+			deps.store.list<{ id: string }>(TEAM_REVOKED).then((listed) => listed.data),
+			deps.store.list<{ id: string }>(SELF_REVOKED).then((listed) => listed.data),
+			deps.store
+				.list<{
+					id: string;
+					workspace?: string;
+					artifact?: string;
+					person?: string;
+					version?: number;
+				}>(INSTALLS)
+				.then((listed) => listed.data),
+		]);
+		const rows: Array<{ artifact: string; version: number }> = [];
+		for (const row of teamVersions) {
+			if (
+				row.workspace === deps.workspace &&
+				row.revoked &&
+				typeof row.artifact === 'string' &&
+				typeof row.version === 'number'
 			)
-		).flatMap((each, index) =>
-			each.flatMap((row) => {
-				if (index === 2) {
-					// `<workspace>/<artifact>/<version>`, only ever added to.
-					const [workspace, artifact, version] = row.id.split('/');
-					return decodeURIComponent(workspace ?? '') === deps.workspace && artifact
-						? [{ artifact, version: Number(version) }]
-						: [];
+				rows.push({ artifact: row.artifact, version: row.version });
+		}
+		for (const row of [...teamRevoked, ...selfRevoked]) {
+			const [workspace, artifact, version] = row.id.split('/');
+			if (decodeURIComponent(workspace ?? '') === deps.workspace && artifact)
+				rows.push({ artifact, version: Number(version) });
+		}
+		const keys = new Set(rows.map((row) => `${row.artifact}@${row.version}`));
+		const installed = new Map<string, number>();
+		for (const row of installs) {
+			if (
+				typeof row.version === 'number' &&
+				typeof row.artifact === 'string' &&
+				row.workspace === deps.workspace &&
+				row.person === person
+			)
+				installed.set(row.artifact, row.version);
+		}
+		// Check each installed version's self row by key (handles revocations seeded directly in `app_artifact_version`).
+		await Promise.all(
+			[...installed.entries()].map(async ([artifact, version]) => {
+				const key = `${artifact}@${version}`;
+				if (keys.has(key)) return;
+				const selfRow = await deps.store.get<{ workspace?: string; revoked?: unknown }>(
+					SELF_VERSIONS,
+					`${artifact}/v${version}`
+				);
+				if (selfRow?.workspace === deps.workspace && selfRow.revoked) {
+					rows.push({ artifact, version });
+					keys.add(key);
 				}
-				return row.workspace === deps.workspace &&
-					row.revoked &&
-					typeof row.artifact === 'string' &&
-					typeof row.version === 'number'
-					? [{ artifact: row.artifact, version: row.version }]
-					: [];
 			})
 		);
-		const keys = new Set(rows.map((row) => `${row.artifact}@${row.version}`));
 		const disable: string[] = [];
 		for (const automation of automations) {
 			const artifact = automation.action.artifact;
 			if (artifact === undefined) continue;
-			const install = await deps.store.get<{ version?: number }>(
-				INSTALLS,
-				`${encodeURIComponent(deps.workspace)}/${artifact}/${encodeURIComponent(person)}`
-			);
-			if (install && keys.has(`${artifact}@${install.version}`)) disable.push(automation.id);
+			const version = installed.get(artifact);
+			if (version !== undefined && keys.has(`${artifact}@${version}`)) disable.push(automation.id);
 		}
 		const revoked = [
 			...new Map(rows.map((row) => [`${row.artifact}@${row.version}`, row])).values(),
@@ -195,12 +279,18 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 	async function pass(): Promise<void> {
 		if (deps.disposed?.()) return stop();
 		const person = deps.person();
+		ensureLock(person);
 		if (!leader || deps.replaying() || person === undefined) return;
 		const listed = await options.list(person);
 		// A failed read keeps the hosted poll: only a read that lists none stops it.
 		if (listed === undefined) return schedule(true);
+		// #4711: retry any failing notice not yet written before checking whether any enabled automations remain.
+		const unnotified = listed
+			.filter((each) => each.disabledReason === 'failing' && !each.failingNotified)
+			.map((each) => each.id);
+		const retryNotice = unnotified.length > 0 && (await deliverFailingNotices(person, unnotified));
 		const automations = listed.filter((each) => each.enabled);
-		schedule(automations.length > 0);
+		schedule(automations.length > 0, retryNotice ? deps.now() + CALL_MS : undefined);
 		if (automations.length === 0) return;
 		const loaded = new Set(
 			deps
@@ -225,7 +315,7 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 				...(revoked.length > 0 ? { revoked } : {}),
 				...(disable.length > 0 ? { disable } : {}),
 			});
-			for (const _ of failing) await failingNotice(person);
+			if (failing.length > 0) await deliverFailingNotices(person, failing);
 			// A live lease another executor holds: a wake once it lapses ends that run and claims on.
 			if (retryAt !== undefined) schedule(true, retryAt);
 			if (claims.length === 0) {
@@ -328,14 +418,15 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 				});
 			}
 		}
-		if (settled?.disabled === 'failing') await failingNotice(person);
+		if (settled?.disabled === 'failing') await deliverFailingNotices(person, [automation.id]);
 		return true;
 	}
 
 	/** The owner's notice that an automation was turned off, by a failed run or an interrupted one (13.2). */
-	async function failingNotice(person: string) {
-		await deps
-			.notice?.(person, {
+	async function failingNotice(person: string): Promise<boolean> {
+		if (!deps.notice) return true;
+		try {
+			await deps.notice(person, {
 				title: `An automation was turned off after ${AUTOMATION_LIMITS.failures} failed runs`,
 				tone: 'warning',
 				action: {
@@ -343,8 +434,30 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 					label: 'Open Automations',
 					input: { section: 'settings', target: 'loam.automations' },
 				},
-			})
-			?.catch(() => {});
+			});
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** Send each failing notice and persist `failingNotified` only when the write succeeds (#4711). Returns true if a retry is needed. */
+	async function deliverFailingNotices(person: string, ids: readonly string[]): Promise<boolean> {
+		const succeeded: string[] = [];
+		let retry = false;
+		for (const id of new Set(ids)) {
+			if (await failingNotice(person)) succeeded.push(id);
+			else retry = true;
+		}
+		if (succeeded.length > 0) {
+			try {
+				await options.claim(person, { executor, automations: [], notified: succeeded });
+			} catch {
+				retry = true;
+			}
+		}
+		if (retry) schedule(true, deps.now() + CALL_MS);
+		return retry;
 	}
 
 	/**
@@ -371,8 +484,7 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 		halted = true;
 		if (poll !== undefined) clearTimeout(poll);
 		channel?.close();
-		abort?.abort();
-		release?.();
+		releaseLock();
 		ended();
 	}
 
@@ -384,6 +496,7 @@ export function createAutomationExecutor(options: AutomationExecutorOptions) {
 		},
 		/** Resolves once nothing is claimed or running (the scenario runner's wait). */
 		async idle(): Promise<void> {
+			if (lockCheck) await lockCheck;
 			while (running) await running;
 		},
 		stop,

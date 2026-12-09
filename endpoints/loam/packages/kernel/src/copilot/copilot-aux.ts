@@ -86,8 +86,8 @@ export const copilotScopeOf = (context: CommandContext): { project?: string } =>
 
 /**
  * 4.5's list: agent commands (app/mounted before shell so installed tools stay within TOOLS_MAX = 128). A profile's own
- * tools come first (phase 7's section 8: a builder session's `BUILDER_TOOLS`), and `drops` leaves out what the session
- * may not list.
+ * tools come first (phase 7's section 8: a builder session's `BUILDER_TOOLS`), then the shell's `automation-*` commands
+ * (#4720) so deployments past the 128-tool cap keep them visible, and `drops` leaves out what the session may not list.
  */
 export function buildCopilotTools(
 	deps: CopilotDeps,
@@ -97,7 +97,13 @@ export function buildCopilotTools(
 	first: readonly string[] = []
 ): ToolDescriptorV1[] {
 	const rank = (name: string) =>
-		first.includes(name) ? 0 : deps.instanceOf(name) === undefined ? 2 : 1;
+		first.includes(name)
+			? 0
+			: deps.instanceOf(name) === undefined
+				? name.startsWith('automation-') || name === 'event-list'
+					? 1
+					: 3
+				: 2;
 	const ordered = [...deps.agentCommands()].sort((a, b) => rank(a.name) - rank(b.name));
 	return listTools(
 		ordered,

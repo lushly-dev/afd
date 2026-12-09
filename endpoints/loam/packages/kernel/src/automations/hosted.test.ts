@@ -127,4 +127,29 @@ describe('P7-C2: automations on the hosted lane (13.2)', () => {
 		])
 			expect(outcome(await settle(input))).toBe('VALIDATION_ERROR');
 	});
+
+	it('P7-C2 (#4711): two browsers on the hosted lane run each event once', async () => {
+		const harness = await createTeamHarness([{ id: ADA, role: 'owner' }]);
+		harnesses.push(harness);
+		const b1 = await harness.browser(ADA);
+		await seedDraft(b1, selfActing(), true);
+		const k1 = b1.parts.kernel;
+		expect((await k1.call('autonomy-set', { level: 'workspace', mode: 'act' })).success).toBe(true);
+		const made = await k1.call<{ automation: { id: string } }>('automation-create', {
+			trigger: { event: 'groceries.item-added' },
+			action: { command: 'groceries-item-add', inputMapping: { name: { value: 'Echo' } } },
+		});
+		expect(made.success, JSON.stringify(made.error)).toBe(true);
+		const id = made.data?.automation.id as string;
+		// Start a second browser for Ada on the same hosted lane.
+		const b2 = await harness.browser(ADA);
+		await seedDraft(b2, selfActing(), true);
+		await k1.call('groceries-item-add', { name: 'Bread' });
+		await whenAutomationsIdle();
+		const listed = await k1.call<{ runs: Array<{ actor: string; state: string }> }>('run-list', {
+			kind: 'automation',
+		});
+		expect(listed.data?.runs).toHaveLength(1);
+		expect(listed.data?.runs[0]).toMatchObject({ actor: `automation:${id}`, state: 'done' });
+	});
 });

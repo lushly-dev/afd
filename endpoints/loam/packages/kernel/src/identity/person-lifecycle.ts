@@ -317,11 +317,14 @@ export async function purgePersonStore(
 		// their deletes kept for an undo.
 		'automation',
 		'automation_state',
+		'automation_state_ver',
+		'automation_slot',
 		'automation_run',
 		'automation_run_key',
 		'automation_run_end',
 		'automation_runs_head',
 		'automation_deleted',
+		'app_self_revoked',
 	]) {
 		const rows = await listTable<{ id: string; person?: string; owner?: string }>(store, table);
 		for (const row of rows) {

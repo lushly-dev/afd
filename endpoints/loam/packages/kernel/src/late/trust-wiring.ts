@@ -121,7 +121,7 @@ export async function wireTrustRecords(
 				: undefined;
 		// Phase 7's automations (its 13.2): the records, the stream, the claims and the runs, for the session's person.
 		if (deps.identity?.mode === 'provider' && built.automations)
-			for (const command of built.automations.serverCommands(built.personKey))
+			for (const command of await built.automations.serverCommands(built.personKey))
 				byName.set(command.name, command);
 		const serverDeps = {
 			teamVersions: team,

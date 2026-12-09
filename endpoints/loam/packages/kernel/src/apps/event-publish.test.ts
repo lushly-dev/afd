@@ -660,4 +660,43 @@ describe('P7-C2: payloadProblem', () => {
 		expect(payloadProblem(one, { fruit: '🍎' })).toBeUndefined();
 		expect(payloadProblem(one, { fruit: 'ab' })).toContain('`fruit`');
 	});
+
+	it('P7-C2 (#4711): recognises #4702’s earlier (traceId, index) key only when workspace and person match', async () => {
+		const store = new MemoryAdapter();
+		const base = {
+			traceId: 'trace-legacy-1',
+			workspace: 'personal',
+			person: 'ada',
+			scope: { workspace: 'personal' },
+			instance: 'groceries',
+			app: 'groceries',
+			source: 'artifact' as const,
+			events: [
+				{
+					eventId: 'evt_aaaaaaaaaaaaaaaaaaaa',
+					event: 'groceries.item-added',
+					payload: { name: 'Kale' },
+					at: 1,
+				},
+			],
+		};
+		// Seed a legacy key belonging to another person: must NOT block Ada's append.
+		await store.create(APP_EVENT_KEY_TABLE, {
+			id: 'trace-legacy-1\u00000',
+			workspace: 'personal',
+			person: 'bea',
+			seq: 1,
+		});
+		await appendAppEvents(store, base);
+		expect((await store.list(APP_EVENT_TABLE)).data).toHaveLength(1);
+		// Seed a legacy key belonging to Ada on the same workspace: must skip re-appending.
+		await store.create(APP_EVENT_KEY_TABLE, {
+			id: 'trace-legacy-2\u00000',
+			workspace: 'personal',
+			person: 'ada',
+			seq: 1,
+		});
+		await appendAppEvents(store, { ...base, traceId: 'trace-legacy-2' });
+		expect((await store.list(APP_EVENT_TABLE)).data).toHaveLength(1);
+	});
 });
