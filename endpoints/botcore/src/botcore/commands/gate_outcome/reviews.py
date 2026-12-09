@@ -7,9 +7,11 @@ deferred to.
   window has its body read for its Review section (block.py) and kept as a `review` line. A
   body with no Review section is `unreviewed`, counted in the coverage. The block is kept as
   first read after the merge: a later read that finds another block marks the line `edited`
-  and keeps the first. A block whose header has `parts` is joined to the parts its author
-  posted as comments, read through REST a page of 100 at a time, and only for such a body
-  the record does not hold yet: no GraphQL query reads bodies, so none changes cost
+  and keeps the first, except that a collector with a newer `REVIEW_RULES` re-reads an older
+  `unreadable` line whose reason it may resolve (`REREAD_WHY`), revisiting pull requests past
+  the listing window so a resolved read wins. A block whose header has `parts` is joined to the
+  parts its author posted as comments, read through REST a page of 100 at a time, and only for
+  such a body the record does not hold yet: no GraphQL query reads bodies, so none changes cost
   (lushly-dev/afd#4497). Every other pull request listed is read first, and those comments
   after, each whole within one collection: a fresh body (the listing's, or its own answer's),
   then every page from the first. No cost is estimated ahead: the read is tried, and one a limit
@@ -69,6 +71,27 @@ PAGE = 100
 BATCH = 40  # issues asked for in one GraphQL request
 HEAD_OVERLAP = timedelta(minutes=1)  # buffer against clock skew in a resumed head sweep
 PARTS_ATTEMPTS = 3  # reads of a pull request's parts tried before it is `parts-failed`
+# Unreadable reasons an older collector may have recorded that a newer reader can resolve
+# (e.g. a parts header read pre-0.22.0 as `header`, a widened v1 finding such as a declined
+# blocker as `finding`, or parts left unreadable/failed).
+REREAD_WHY = frozenset({"finding", "header", "parts-unread", "parts-failed"})
+
+
+def _can_reread(held: dict | None) -> bool:
+    """Whether a held review line was recorded as unreadable under older rules for a reason
+    this reader may now resolve."""
+    return (
+        held is not None
+        and held["v"] < REVIEW_RULES
+        and held["status"] == "unreadable"
+        and held["why"] in REREAD_WHY
+    )
+
+
+def _needs_read(record: Record, number: int) -> bool:
+    """Whether a pull request is not yet in `record` or holds a retryable older unreadable line."""
+    held = record.reviews.get(f"review:{number}")
+    return held is None or _can_reread(held)
 
 
 def proof_dir() -> Path:
@@ -199,6 +222,26 @@ def review_line(  # noqa: PLR0913 - the line's inputs
     if type(number) is not int or parse_time(merged) is None:
         return None
     read = read_body(pull.get("body"))
+    if _can_reread(held):
+        assert held is not None
+        if read.why == "parts-unread":
+            if comments is None:
+                return None
+            read = read_body(pull.get("body"), comments)
+        if read.status == "reviewed":
+            upgraded = _line(pull, at, read, known, seen)
+            if upgraded is not None and held["block"] is not None and read.digest != held["block"]:
+                upgraded = checked_evidence({**upgraded, "edited": True})
+            return upgraded
+        # Still not readable under current rules: record that REVIEW_RULES checked it so neither
+        # this machine nor another re-fetches it until rules advance again. Keep the newly read
+        # `why` and `block` digest when the block matches (or was None) so a later listing does
+        # not falsely flag the untouched pull request as edited.
+        updated = {**held, "v": REVIEW_RULES, "at": at}
+        if read.status == "unreadable" and held["block"] in (None, read.digest):
+            updated["why"] = read.why
+            updated["block"] = read.digest
+        return checked_evidence(updated)
     if held is not None and held["block"] is None and held["why"] == "parts-failed":
         return None  # written with no body read: there is no first block to tell an edit from
     if held is not None:  # the same block, whether the record could hold it whole or not
@@ -529,6 +572,18 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
     def listing_turn() -> _Listing:
         return _list(reading, start, now, continuation, set(left))
 
+    def reread_turn() -> bool:
+        numbers = sorted(
+            line["pr"]
+            for line in record.reviews.values()
+            if _can_reread(line)
+            and line["pr"] not in reading.done
+            and line["pr"] not in reading.pending
+        )
+        for number in numbers:
+            reading.reread(number)
+        return reading.stop is None and not (reading.pending.keys() & set(numbers))
+
     if pending_first:
         pending_done = pending_turn()
         listing = listing_turn()
@@ -540,27 +595,48 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
     if listing.absent is not None:
         return _absent(out, reading, listing.absent)
     out.found = len(listing.pulls)
-    out.parts = reading.cursor()
-    out.lines += reading.reviews
-    out.reviews_added = len(reading.reviews)
-    out.edited += reading.edited
-    out.listed = listing.whole and not reading.pending
     out.span_start, out.span_end = listing.span_start, listing.span_end
     if listing.stopped is not None:  # the listing's own cursor goes on from where it stopped
+        out.parts = reading.cursor()
+        out.lines += reading.reviews
+        out.reviews_added = len(reading.reviews)
+        out.edited += reading.edited
+        out.listed = listing.whole and not reading.pending
         out.status, out.why = "partly", _stopped(listing.stopped)
         out.reached = getattr(listing.stopped, "reached",
                               {"pages": 0, "pull_requests": len(listing.pulls)})  # fmt: skip
         out.continuation = getattr(listing.stopped, "continuation", None)
         return out
     if reading.stop is not None:  # no request after it; a listing not run is run again next time
+        out.parts = reading.cursor()
+        out.lines += reading.reviews
+        out.reviews_added = len(reading.reviews)
+        out.edited += reading.edited
+        out.listed = listing.whole and not reading.pending
         out.status, out.why = "partly", _stopped(reading.stop)
         out.reached = {"pages": 0, "pull_requests": len(reading.done),
                        "parts_left": len(reading.pending)}  # fmt: skip
         return out
+    # Refresh deferred issues before revisiting historical unreadable reviews so a large upgrade
+    # backlog cannot starve issue updates under a bounded request limit.
     numbers = sorted({*deferred_issues(record, reading.reviews), *(extra_issues or [])})
     issues, failure = read_issues(gh, repo, record, numbers, at)
-    out.lines += issues
     out.issues = {"found": len(numbers), "added": len(issues)}
+    if not isinstance(failure, Stop):
+        reread_done = reread_turn()
+        if not reread_done:
+            reading.first = True
+    out.parts = reading.cursor()
+    out.lines += reading.reviews
+    out.lines += issues
+    out.reviews_added = len(reading.reviews)
+    out.edited += reading.edited
+    out.listed = listing.whole and not reading.pending
+    if reading.stop is not None:
+        out.status, out.why = "partly", _stopped(reading.stop)
+        out.reached = {"pages": 0, "pull_requests": len(reading.done),
+                       "parts_left": len(reading.pending)}  # fmt: skip
+        return out
     if failure is not None:
         out.status = "partly"
         out.why = (
@@ -570,6 +646,8 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
         )
     elif reading.pending:
         out.status, out.why = "partly", reading.unread or _LEFT
+    elif reading.reread_failed:
+        out.status, out.why = "partly", reading.reread_failed
     return out
 
 
@@ -616,7 +694,7 @@ def _list(
     ordered = sorted(found.pulls, key=lambda p: p["number"])
     listed = [p for p in ordered if p["number"] not in reading.done and p["number"] not in left]
     waiting = [p for p in listed if needs_parts(p)
-               and f"review:{p['number']}" not in reading.record.reviews]  # fmt: skip
+               and _needs_read(reading.record, p["number"])]  # fmt: skip
     later = {p["number"] for p in waiting}
     for pull in listed:
         if pull["number"] not in later:
@@ -646,6 +724,7 @@ class _Parts:
     done: set[int] = field(default_factory=set)
     edited: list[int] = field(default_factory=list)
     unread: str | None = None  # why a pull request's parts were left for the next collection
+    reread_failed: str | None = None  # transient error revisiting an older unreadable review
     stop: Stop | None = None  # the limit that stopped it: no request is made after it
 
     def cursor(self) -> dict | None:
@@ -682,7 +761,7 @@ class _Parts:
         if self.stop is not None:
             return
         left = self.pending[number]
-        if f"review:{number}" in self.record.reviews:  # another machine's line came first
+        if not _needs_read(self.record, number):  # another machine's line came first
             self.pending.pop(number, None)
             return
         used = self._used()
@@ -707,6 +786,43 @@ class _Parts:
             return
         self._read(pull, left, used)
 
+    def reread(self, number: int) -> None:
+        """A pull request whose held review line was unreadable under older rules: read its body
+        afresh, and its comments if its header has parts."""
+        if self.stop is not None or number in self.done or number in self.pending:
+            return
+        held = self.record.reviews.get(f"review:{number}")
+        if not _can_reread(held):
+            return
+        assert held is not None
+        used = self._used()
+        try:
+            pull = self.gh.get(f"pulls/{number}")
+            if pull.get("number") != number:
+                raise github.SourceUnreadable(f"GitHub's answer for #{number} is another's")
+        except Stop as stop:
+            self.stop = stop
+            return
+        except (github.NotFound, github.SourceUnreadable):
+            # Gone or unreadable answer from GitHub: keep the held line at REVIEW_RULES so
+            # future collections do not re-fetch it forever.
+            self._write(checked_evidence({**held, "v": REVIEW_RULES, "at": self.at}))
+            self.done.add(number)
+            return
+        except github.ServiceUnavailable as exc:
+            self.reread_failed = self.reread_failed or (
+                f"github: an unreadable review could not be re-read ({exc})"
+            )
+            return
+        if parse_time(pull.get("merged_at")) is None:
+            self._write(checked_evidence({**held, "v": REVIEW_RULES, "at": self.at}))
+            self.done.add(number)
+            return
+        if needs_parts(pull):
+            self._read(pull, Left(pull["merged_at"]), used)
+        else:
+            self.plain(pull)
+
     def _used(self) -> int | None:
         """Requests sent for pull requests and comments so far: allowance checks are not, so a
         read that only checked the allowance before the limit stopped it was not tried."""
@@ -716,7 +832,8 @@ class _Parts:
     def _read(self, pull: dict, left: Left, used: int | None) -> None:
         number = pull["number"]
         try:
-            line = review_line(pull, self.at, None, self.known, self.seen,
+            line = review_line(pull, self.at, self.record.reviews.get(f"review:{number}"),
+                               self.known, self.seen,
                                partial(author_comments, self.gh, pull))  # fmt: skip
         except Stop as stop:  # a read cut off records nothing
             self._stopped(number, left, pull, stop, used)
@@ -767,7 +884,8 @@ class _Parts:
     def _write(self, line: dict | None) -> None:
         if line is not None:
             self.reviews.append(line)
-            if line["edited"]:
+            held = self.record.reviews.get(line["id"])
+            if line["edited"] and not (held is not None and held["edited"]):
                 self.edited.append(line["pr"])
 
 

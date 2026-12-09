@@ -2399,3 +2399,272 @@ def test_finding_19_a_listed_pull_request_without_a_count_is_read_or_kept(
     line = held.reviews["review:7"]
     assert (line["status"], line["why"], line["merged"]) == (
         "unreadable", "parts-failed", seven["merged_at"]), line  # fmt: skip
+
+
+def _unreadable_v1(
+    pr: int,
+    why: str,
+    *,
+    merged: datetime,
+    first_read: str = "2026-03-01T00:00:00.000Z",
+    block_digest: str | None = None,
+    edited: bool = False,
+) -> dict:
+    line = record.checked({
+        "id": f"review:{pr}", "kind": "review", "v": 1, "at": first_read, "pr": pr,
+        "merged": record.stamp(merged), "first_read": first_read, "status": "unreadable",
+        "why": why, "block": block_digest, "edited": edited, "passes": [], "findings": [],
+    })  # fmt: skip
+    assert line is not None
+    return line
+
+
+def test_reread_resolves_older_unreadable_finding_and_wins() -> None:
+    """An older collector's `unreadable`/`finding` line (even if an intermediate collector
+    falsely marked it `edited`) is re-read when the body now parses as `reviewed`, and the
+    newer `REVIEW_RULES` line outranks the earlier `first_read` in `Record`."""
+    merged = NOW - timedelta(days=2)
+    older = _unreadable_v1(41, "finding", merged=merged, edited=True)
+    held = Record()
+    held.add(older, "old-machine")
+    pull = merged_pull(41, merged, BODIES["declined blocker"])
+    upgraded = reviews.review_line(pull, AT, held.reviews["review:41"])
+    assert upgraded is not None
+    assert (upgraded["v"], upgraded["status"], upgraded["why"], upgraded["edited"]) == (
+        evidence.REVIEW_RULES, "reviewed", None, False,
+    )  # fmt: skip
+    assert upgraded["findings"][0]["label"] == "blocker"
+    assert upgraded["findings"][0]["disposition"] == "declined"
+    held.add(upgraded, "new-machine")
+    assert held.reviews["review:41"]["status"] == "reviewed"
+    assert held.reviews["review:41"]["v"] == evidence.REVIEW_RULES
+
+
+def test_reread_resolves_older_unreadable_parts_and_header() -> None:
+    """An older `header`, `parts-unread`, or `parts-failed` line (with or without a block
+    digest) is re-read with comments into `reviewed`; a mismatched stored digest marks the
+    upgraded line `edited`, and without a comments callback a parts header returns None."""
+    merged = NOW - timedelta(days=2)
+    pull = merged_pull(42, merged, PARTED)
+    parted_digest = block.read_body(PARTED).digest
+    assert parted_digest is not None
+    for why, digest, expect_edited in (
+        ("header", None, False),
+        ("parts-unread", parted_digest, False),
+        ("parts-unread", "0" * 24, True),
+        ("parts-failed", None, False),
+        ("parts-failed", parted_digest, False),
+        ("parts-failed", "0" * 24, True),
+    ):
+        older = _unreadable_v1(42, why, merged=merged, block_digest=digest)
+        assert reviews.review_line(pull, AT, older) is None, why
+        upgraded = reviews.review_line(pull, AT, older, comments=lambda: list(GOOD))
+        assert upgraded is not None, why
+        assert (
+            upgraded["v"],
+            upgraded["status"],
+            upgraded["why"],
+            upgraded["edited"],
+        ) == (evidence.REVIEW_RULES, "reviewed", None, expect_edited), (why, digest)
+        assert [f["id"] for f in upgraded["findings"]] == ["1", "2"]
+
+
+def test_reread_revisits_prs_past_window_and_stops_retrying_still_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`read_reviews` revisits retryable older unreadable PRs that the listing window has passed,
+    resolves newly-readable ones (plain and parted), upgrades still-unreadable ones once so they
+    are not re-fetched on the next collection, skips non-retryable reasons, and reuses the
+    listing response for PRs still inside the window."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    old = NOW - timedelta(days=20)
+    recent = NOW - timedelta(days=1)
+    pulls = [
+        merged_pull(10, old, BODIES["declined blocker"]),
+        merged_pull(11, old, PARTED),
+        merged_pull(12, old, BODIES["unknown key"]),
+        merged_pull(13, old, BODIES["declined blocker"]),
+        merged_pull(14, recent, BODIES["declined blocker"]),
+    ]
+    hub = Hub(pulls, {11: [posted(1, GOOD[0]), posted(2, GOOD[1])]})
+    held, state = Record(), {}
+    held.add(_unreadable_v1(10, "finding", merged=old), "old")
+    held.add(_unreadable_v1(11, "header", merged=old), "old")
+    held.add(_unreadable_v1(12, "finding", merged=old, edited=True), "old")
+    held.add(_unreadable_v1(13, "no-block", merged=old), "old")
+    held.add(_unreadable_v1(14, "finding", merged=recent), "old")
+
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert first.status == "read", first.why
+    assert first.edited == []  # #12 was already edited; bumping v does not re-report it
+    assert held.reviews["review:10"]["status"] == "reviewed"
+    assert held.reviews["review:11"]["status"] == "reviewed"
+    assert [f["id"] for f in held.reviews["review:11"]["findings"]] == ["1", "2"]
+    twelve = held.reviews["review:12"]
+    assert (twelve["v"], twelve["status"], twelve["why"]) == (
+        evidence.REVIEW_RULES, "unreadable", "finding",
+    )  # fmt: skip
+    assert held.reviews["review:13"]["status"] == "unreadable"  # non-retryable `no-block`
+    assert held.reviews["review:14"]["status"] == "reviewed"
+    assert "pulls/13" not in hub.asked
+    assert "pulls/14" not in hub.asked  # read directly from the listing
+
+    hub.asked.clear()
+    second = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert second.status == "read", second.why
+    assert all(not ask.startswith("pulls/") for ask in hub.asked), hub.asked
+
+
+def test_reread_handles_bounded_requests_and_parts_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revisited PR with parts cut off by the request limit is saved in `reviews_parts` with
+    `pending_first=True` and finished by `_Parts.again` on the next collection even though an
+    older `v=1` review line is already in `record.reviews`."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    monkeypatch.setattr(reviews, "PAGE", 2)
+    old = NOW - timedelta(days=20)
+    pull = merged_pull(20, old, PARTED)
+    thread = [posted(1, GOOD[0]), posted(2, "Note."), posted(3, GOOD[1])]
+    hub = Hub([pull], {20: thread})
+    held, state = Record(), {}
+    held.add(_unreadable_v1(20, "parts-failed", merged=old), "old")
+
+    # rate_limit (1) + pulls:1 (2) + pulls/20 (3) + issues/20/comments:1 (4) -> stops at page 2
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=4)
+    assert first.status == "partly"
+    assert state["parts"] == {
+        "pending": [{"pr": 20, "attempts": 1, "merged_at": pull["merged_at"]}],
+        "pending_first": True,
+    }, state["parts"]
+    assert held.reviews["review:20"]["status"] == "unreadable"
+
+    second = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert second.status == "read" and second.parts is None, second.why
+    assert held.reviews["review:20"]["status"] == "reviewed"
+    assert held.reviews["review:20"]["v"] == evidence.REVIEW_RULES
+    assert [f["id"] for f in held.reviews["review:20"]["findings"]] == ["1", "2"]
+
+
+def test_reread_transient_error_reports_partly_and_retries_next_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient GitHub error while revisiting an older unreadable PR leaves the record
+    unchanged, reports `partly`, and succeeds on the next collection."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    old = NOW - timedelta(days=20)
+    hub = Hub([merged_pull(30, old, BODIES["declined blocker"])], {}, flaky={"pulls/30": 1})
+    held, state = Record(), {}
+    held.add(_unreadable_v1(30, "finding", merged=old), "old")
+
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert first.status == "partly" and "could not be re-read" in (first.why or "")
+    thirty = held.reviews["review:30"]
+    assert (thirty["v"], thirty["status"]) == (1, "unreadable")
+
+    second = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert second.status == "read", second.why
+    assert (held.reviews["review:30"]["v"], held.reviews["review:30"]["status"]) == (
+        evidence.REVIEW_RULES, "reviewed",
+    )  # fmt: skip
+
+
+def test_reread_still_unreadable_parted_pr_keeps_digest_and_is_not_flagged_edited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-reading an in-window `v=1` `header` (`block=None`) line whose parts still fail
+    validation records the current `why` and header digest so the next collection does not
+    falsely flag the untouched PR as `edited`."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    recent = NOW - timedelta(days=1)
+    hub = Hub([merged_pull(11, recent, PARTED)], {11: [posted(1, GOOD[0])]})  # missing part 2
+    held, state = Record(), {}
+    held.add(_unreadable_v1(11, "header", merged=recent, block_digest=None), "old")
+
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert first.status == "read" and first.edited == [], first
+    line = held.reviews["review:11"]
+    assert (line["v"], line["status"], line["why"], line["block"], line["edited"]) == (
+        evidence.REVIEW_RULES, "unreadable", "part-missing", block.read_body(PARTED).digest, False,
+    )  # fmt: skip
+
+    second = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert second.status == "read" and second.edited == [], second
+    assert held.reviews["review:11"]["edited"] is False
+
+
+def test_reread_not_found_advances_rules_and_stops_retrying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A historical PR whose `pulls/<n>` returns 404 advances to `REVIEW_RULES` once so
+    future collections do not re-fetch it or stay `partly` forever."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    old = NOW - timedelta(days=20)
+
+    class MissingPullHub(Hub):
+        def get(self, path: str, **params: object) -> dict:
+            self._ask(path)
+            raise github.NotFound(path)
+
+    hub = MissingPullHub([], {})
+    held, state = Record(), {}
+    held.add(_unreadable_v1(31, "finding", merged=old), "old")
+
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert first.status == "read", first.why
+    assert held.reviews["review:31"]["v"] == evidence.REVIEW_RULES
+
+    hub.asked.clear()
+    second = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert second.status == "read", second.why
+    assert "pulls/31" not in hub.asked
+
+
+def test_parts_failed_on_third_attempt_reports_read_not_partly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the third failed attempt writes `parts-failed` and empties `reviews_parts`, the
+    collection reports `read`, not `partly`."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    hub = Hub([merged_pull(7, NOW - timedelta(days=1), PARTED)], {}, missing=(7,))
+    held, state = Record(), {}
+    first = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    second = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    third = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=100)
+    assert first.status == "partly" and second.status == "partly"
+    assert third.status == "read" and third.parts is None, third.why
+    assert (held.reviews["review:7"]["status"], held.reviews["review:7"]["why"]) == (
+        "unreadable", "parts-failed",
+    )  # fmt: skip
+
+
+def test_reread_backlog_does_not_starve_deferred_issues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deferred-issue refreshes run before the historical re-read turn so an upgrade backlog
+    that hits the request limit does not starve issue updates."""
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    old = NOW - timedelta(days=20)
+    pulls = [
+        merged_pull(51, old, BODIES["declined blocker"]),
+        merged_pull(52, old, BODIES["declined blocker"]),
+    ]
+
+    class IssueHub(Hub):
+        def graphql(self, query: str) -> dict:
+            self._ask("graphql")
+            return {
+                "repository": {"n99": {"number": 99, "state": "CLOSED", "labels": {"nodes": []}}}
+            }
+
+    hub = IssueHub(pulls, {})
+    held, state = Record(), {}
+    held.add(review(50, [one(decision="deferred", issue=99)], merged=old), "old")
+    held.add(_unreadable_v1(51, "finding", merged=old), "old")
+    held.add(_unreadable_v1(52, "finding", merged=old), "old")
+
+    # rate_limit (1) + pulls:1 (2) + graphql (3) + pulls/51 (4) -> stops before pulls/52
+    out = hub.collect(held, state, NOW - timedelta(days=7), NOW, limit=4)
+    assert out.status == "partly" and out.issues == {"found": 1, "added": 1}, out
+    assert any(line["id"] == "issue:99" and line["state"] == "closed" for line in out.lines)
+    assert held.reviews["review:51"]["status"] == "reviewed"

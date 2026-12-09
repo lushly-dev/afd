@@ -23,8 +23,10 @@ local `pnpm verify` run and the state of an issue a finding was deferred to.
   folder (null at the top) and, for a hook group step, each command's `[name, end]`.
 - `issue` (`issue:<number>`): an issue a deferred finding names: `number`, `state`, `labels`.
 
-A review line wins over another for its pull request when it was read first, then when it knows
-of an edit: the block kept is the first one read after the merge, whichever machine read it.
+A review line wins over another for its pull request by rules version (`REVIEW_RULES`) first,
+then when it was read first, then when it knows of an edit: the block kept is the first one
+read after the merge, whichever machine read it, except that a newer `REVIEW_RULES` collector
+re-reads an older unreadable line whose reason it can resolve and its read wins.
 For the others the newest line wins, and a verify run's line with its end over one without.
 """
 
@@ -52,7 +54,7 @@ from botcore.commands.gate_outcome.record import (
 if TYPE_CHECKING:
     from botcore.commands.gate_outcome.checks import Known
 
-REVIEW_RULES = 1  # the version of the rules a review line is made by
+REVIEW_RULES = 2  # 2: re-reads older unreadable lines whose reason a newer reader may resolve
 PROOF_RULES = 1
 VERIFY_RULES = 2  # 2: adds optional `base` commit and `failures` (lane failing test names)
 ISSUE_RULES = 1
