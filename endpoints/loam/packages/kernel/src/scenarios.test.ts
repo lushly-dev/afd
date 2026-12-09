@@ -153,7 +153,8 @@ const RUNS_7_C: Readonly<Record<string, string>> = Object.freeze({
 	// Step 15: the document type kit, on `p7-doctype`.
 	'declared-document-type': 'now',
 	'automation-runs': 'step 16',
-	'affordance-graded': 'step 17',
+	// Step 17: affordance grading, on `p7-affordance` with the test provider playing `grade-groceries` (13.3).
+	'affordance-graded': 'now',
 });
 
 /** Phase 7's milestone A slice (P7-A6): the files tagged `slice`. */

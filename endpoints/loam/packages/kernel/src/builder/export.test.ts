@@ -291,6 +291,11 @@ describe('P7-A8: app-export', () => {
 	});
 });
 
+// A valid prompts file (17's P7-C3 checks it), carried through export and import.
+const PROMPTS = JSON.stringify({
+	prompts: [{ prompt: 'Put milk on the list', expect: 'groceries-item-add' }],
+});
+
 describe('P7-A8: app-import', () => {
 	it('P7-A8: an export imported makes an equal draft, keeping only the manifest, src/, README.md and tests/', async () => {
 		const { kernel } = await makeKernel();
@@ -303,7 +308,7 @@ describe('P7-A8: app-import', () => {
 					...exported.files,
 					'dist/handlers.js': 'self.built = 1;',
 					'node_modules/x/index.js': 'x',
-					'tests/affordance.json': '[]',
+					'tests/affordance.json': PROMPTS,
 				},
 			})
 		);
@@ -324,7 +329,7 @@ describe('P7-A8: app-import', () => {
 				artifact: imported.artifact.id,
 			})
 		);
-		expect(read.files).toEqual({ ...GROCERIES.files, 'tests/affordance.json': '[]' });
+		expect(read.files).toEqual({ ...GROCERIES.files, 'tests/affordance.json': PROMPTS });
 		// It checks as its original did.
 		const report = ok(
 			await kernel.call<{ report: AppCheckReportV1 }>('app-check', {

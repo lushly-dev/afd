@@ -279,6 +279,7 @@ export const P7_SEEDS: Readonly<Record<string, P7SeedV1>> = Object.freeze({
 			'Groceries at revision 4 with four prompts in tests/affordance.json, graded by grade-groceries',
 		drafts: [revision4('', { 'tests/affordance.json': AFFORDANCE_PROMPTS })],
 		publishedToSelf: [],
+		// The script the test provider answers its grading requests with (13.3), one round per prompt.
 		scripts: ['grade-groceries'],
 		registeredBy: 'step 17',
 	},

@@ -57,6 +57,8 @@ export function lazyCopilot(
 				}
 			);
 		},
+		// Phase 7's grading request (13.3): the same host, loaded as a turn loads it.
+		pick: (request) => host().then((loaded) => loaded.pick(request)),
 		reset() {
 			expected.clear();
 			// Nothing has run if nothing loaded: there is no frame to remove.

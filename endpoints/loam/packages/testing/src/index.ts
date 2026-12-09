@@ -1,7 +1,7 @@
 /**
  * @fileoverview `@lushly-dev/loam-testing`: the test kit an app's own tests use (phase 1 specification,
  * 5.2). It boots a headless kernel with only the app, over the ports the kernel's own tests use, so a
- * view's handlers run in process. Affordance grading is phase 7 (D49).
+ * view's handlers run in process. `gradeAffordance` grades whether a model picks the app's commands (phase 7's 13.3).
  *
  * Importing this module watches the global element registry, which is why a test imports it before
  * the app: a module's top level must not touch the DOM or the global registry (5.1).
@@ -24,6 +24,13 @@ import {
 } from '@lushly-dev/loam-kernel/testing';
 import type { AppDefinitionV1, ManifestV5 } from '@lushly-dev/loam-sdk';
 import { type RegistryScope, watchGlobalRegistry } from './global-registry.js';
+
+export {
+	type AffordanceModelV1,
+	type GradeAffordanceOptions,
+	type GradeAffordanceResult,
+	gradeAffordance,
+} from './affordance.js';
 
 const SANDBOX_ORIGIN = 'https://sandbox.loam.test';
 

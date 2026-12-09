@@ -60,10 +60,18 @@ import {
 	validateDraftPath,
 	validateMetadataText,
 } from './records.js';
-import { artifactTaintSources, redactBuilderRecord, redactBuilderResultData } from './redact.js';
+import {
+	artifactTaintSources,
+	redactBuilderRecord,
+	redactBuilderResultData,
+	sha256TextDigest,
+} from './redact.js';
 import { createRevocation } from './revoke.js';
 import { createTeamCommands, publicationOf, type TeamCommandDeps } from './team.js';
-import { createVersionCommands } from './versions.js';
+import { artifactAffordanceTools, createVersionCommands } from './versions.js';
+
+/** `app-check`'s chunk, loaded on its first run: section 9's rules and 13.3's grading core. */
+type CheckRules = typeof import('./check.js');
 
 /** Per-store serialization queue so multiple kernels sharing a store never interleave artifact mutations. */
 const storeQueues = new WeakMap<object, Promise<unknown>>();
@@ -82,6 +90,33 @@ export type ArtifactKit = Pick<
 	'define' | 'success' | 'kernelFailure' | 'z' | 'callNow' | 'personOf' | 'markOversized'
 >;
 
+/**
+ * The copilot as `app-check` grades with it (13.3, Q13 (a)): the kernel's `copilot` option, read structurally, since the
+ * builder imports nothing of the copilot's domain. Its default provider grades, through its runner's `pick`.
+ */
+export interface AffordanceCopilotV1 {
+	providers: ReadonlyArray<{ id: string; kind: string; model: string }>;
+	default?: string | undefined;
+	runner?:
+		| {
+				pick?(request: {
+					provider: { id: string; kind: string; model: string };
+					system: string;
+					prompt: string;
+					tools: ReadonlyArray<{
+						name: string;
+						description: string;
+						inputSchema: Record<string, unknown>;
+					}>;
+					signal?: AbortSignal;
+				}): Promise<
+					| { ok: true; picked: { name: string; input: Record<string, unknown> } | null }
+					| { ok: false; code: string }
+				>;
+		  }
+		| undefined;
+}
+
 export interface ArtifactCommandDeps {
 	store: DataAdapter;
 	scope: ScopeRuntime;
@@ -94,6 +129,8 @@ export interface ArtifactCommandDeps {
 	kitAllowList?: KitAllowListSource | undefined;
 	/** The check the host injects (D213); without it `app-check` answers `APP_CHECK_UNAVAILABLE`. */
 	appCheck?: AppCheckPortSource | undefined;
+	/** The kernel's copilot option, whose default provider grades a draft's prompts (13.3); absent, none is graded. */
+	copilot?: AffordanceCopilotV1 | undefined;
 	kit: ArtifactKit;
 	/** The kernel's dependencies step 6's preview reads (`preview-commands.ts`); without them `app-preview` refuses. */
 	preview?: PreviewKernelDeps | undefined;
@@ -175,6 +212,7 @@ const shownArtifact = ({
 	workspace: _w,
 	bundles: _b,
 	remote: _r,
+	affordance: _a,
 	...artifact
 }: StoredAppArtifactV1): AppArtifactV1 => structuredClone(artifact);
 
@@ -183,6 +221,7 @@ const shownMetadata = ({
 	files: _f,
 	bundles: _b,
 	remote: _r,
+	affordance: _a,
 	...meta
 }: StoredAppArtifactV1): AppArtifactMetadataV1 => structuredClone(meta);
 
@@ -1071,11 +1110,15 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		category: 'builder',
 		mutation: true,
 		undoable: false,
-		executionTime: 'fast',
+		// A draft with prompts asks a model once a prompt (13.3), which can take minutes.
+		executionTime: 'slow',
 		expose: WRITE_EXPOSE,
 		input: checkInput,
 		jsonSchema: objectSchema({ artifact: ID_JSON }),
 		handler: (input, context) =>
+			// The check, its grade and its record run in one turn of the artifact queue, so the journal's order (calls
+			// in the order they end) is the store's: a read meanwhile sees the record before the check, live and in a
+			// replay. The grade's time is bounded (13.3), so a slow model holds the queue for `gradeMs` at most.
 			serial(async () => {
 				if (input.artifact === undefined) return missingArtifactId();
 				const person = kit.personOf(context);
@@ -1097,15 +1140,27 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				} catch (cause) {
 					return checkUnavailable(cause);
 				}
-				const [port, { checkArtifact }] = loaded;
+				const [port, rules] = loaded;
 				const kitSource = deps.kitAllowList ?? (() => DEFAULT_KIT_ELEMENTS);
-				const { report, bundles, remote } = checkArtifact(row.files, port, { kit: kitSource() });
-				const { bundles: _previous, remote: _remote, ...rest } = row;
+				const { report, bundles, remote, prompts } = rules.checkArtifact(row.files, port, {
+					kit: kitSource(),
+				});
+				// A passing check grades the draft's prompts (13.3), or reuses the grade its digest still names.
+				let kept = row.affordance;
+				if (prompts) {
+					const affordance = await gradeDraft(row, report, prompts, rules, context);
+					report.affordance = affordance;
+					if (!('state' in affordance)) kept = affordance;
+					const warning = rules.affordanceWarning(affordance);
+					if (warning) report.warnings.push(warning);
+				}
+				const { bundles: _previous, remote: _remote, affordance: _graded, ...rest } = row;
 				const updated: StoredAppArtifactV1 = {
 					...rest,
 					draft: report.ok ? 'checked' : 'editing',
 					check: report,
 					...(report.ok ? { bundles, ...(remote !== undefined ? { remote } : {}) } : {}),
+					...(kept ? { affordance: kept } : {}),
 					updatedAt: new Date(kit.callNow(context)).toISOString(),
 				};
 				const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(row.id)}`;
@@ -1119,6 +1174,84 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 				return kit.success({ report: structuredClone(report) });
 			}),
 	});
+
+	/**
+	 * 13.3's grade of a passing draft's prompts: its commands as a copilot is shown an artifact's (3.7), graded by the
+	 * workspace's copilot provider (Q13 (a)) unless the record's grade has the same digest; with no provider it is
+	 * `ungraded` (`no-model`), and when a request fails or the whole grade outlasts `gradeMs`, `provider-failed`. A
+	 * replay asks no model: it takes the grade the call's journal entry recorded, `ungraded` (`no-model`) if none.
+	 */
+	const gradeDraft = async (
+		row: StoredAppArtifactV1,
+		report: AppCheckReportV1,
+		prompts: NonNullable<ReturnType<CheckRules['checkArtifact']>['prompts']>,
+		rules: CheckRules,
+		context: CommandContext
+	): Promise<NonNullable<AppCheckReportV1['affordance']>> => {
+		if (deps.replaying?.()) {
+			const recorded = deps.internals?.recordedResult?.(context.traceId) as
+				| CommandResult<{ report?: AppCheckReportV1 }>
+				| undefined;
+			const affordance = recorded?.success ? recorded.data?.report?.affordance : undefined;
+			return affordance ?? { state: 'ungraded', reason: 'no-model' };
+		}
+		const copilot = deps.copilot;
+		const configured = copilot?.providers ?? [];
+		const provider = configured.find((each) => each.id === copilot?.default) ?? configured[0];
+		const runner = copilot?.runner;
+		if (!provider || !runner?.pick) return { state: 'ungraded', reason: 'no-model' };
+		const tools = artifactAffordanceTools(report.manifest, row.instance);
+		const { digest } = sha256TextDigest(
+			JSON.stringify([
+				tools,
+				row.files[rules.AFFORDANCE_FILE],
+				provider.id,
+				provider.model,
+				rules.AFFORDANCE_SYSTEM,
+			])
+		);
+		if (row.affordance?.digest === digest) return structuredClone(row.affordance);
+		// The whole grade's bound, and the caller's own stop: either stops the pick under way and fails the grade.
+		const bound = new AbortController();
+		const timer = setTimeout(() => bound.abort(), rules.AFFORDANCE_LIMITS.gradeMs);
+		const stop = () => bound.abort();
+		context.signal?.addEventListener('abort', stop, { once: true });
+		if (context.signal?.aborted) bound.abort();
+		// A runner that ignores the signal still lets the grade go at its bound: each pick races the bound's end.
+		const stopped = new Promise<never>((_resolve, reject) => {
+			bound.signal.addEventListener('abort', () => reject(new Error('COPILOT_STOPPED')), {
+				once: true,
+			});
+		});
+		stopped.catch(() => undefined);
+		try {
+			const score = await rules.gradeAffordanceCore({
+				commands: tools,
+				prompts,
+				async pick(prompt, commands) {
+					if (bound.signal.aborted) throw new Error('COPILOT_STOPPED');
+					const answer = await Promise.race([
+						runner.pick?.({
+							provider,
+							system: rules.AFFORDANCE_SYSTEM,
+							prompt,
+							tools: commands,
+							signal: bound.signal,
+						}),
+						stopped,
+					]);
+					if (!answer?.ok) throw new Error(answer?.code ?? 'RUN_ERROR');
+					return answer.picked;
+				},
+			});
+			return { ...score, model: provider.model, digest };
+		} catch {
+			return { state: 'ungraded', reason: 'provider-failed' };
+		} finally {
+			clearTimeout(timer);
+			context.signal?.removeEventListener('abort', stop);
+		}
+	};
 
 	/** Read-only preflight before autonomy enforcement so invalid/unowned targets never prompt the user. */
 	const preflight = async (

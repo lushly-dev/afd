@@ -22,6 +22,12 @@ import {
 } from '@lushly-dev/loam-sdk/remote-bundle';
 import type { Node } from 'acorn';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
+import {
+	AFFORDANCE_FILE,
+	type AffordancePromptV1,
+	declaredCommands,
+	readAffordanceFile,
+} from './affordance.js';
 import type { KitElementV1 } from './kit-list.js';
 import {
 	type AnyNode,
@@ -137,6 +143,8 @@ export interface ArtifactCheckV1 {
 	bundles: { view?: string; handlers?: string };
 	/** The version of the remote entry the bundles begin with, when the check passed (5.3's digest reads it). */
 	remote?: string;
+	/** `tests/affordance.json`'s prompts, read against the manifest's commands, when the draft ships the file (13.3). */
+	prompts?: AffordancePromptV1[];
 }
 
 type Raw = Record<string, unknown>;
@@ -742,6 +750,14 @@ ${message}`;
 	if (source !== undefined) refusals.push(...inputSchemaFindings(checked.manifest, source));
 	refusals.push(...checked.refusals.map(fromPort));
 	warnings.push(...checked.warnings.map(fromPort));
+	// The prompts a draft ships (13.3), read against the commands `checkApp` resolved; graded by `app-check` on a pass.
+	const promptFile = files[AFFORDANCE_FILE];
+	let prompts: AffordancePromptV1[] | undefined;
+	if (promptFile !== undefined) {
+		const read = readAffordanceFile(promptFile, declaredCommands(checked.manifest));
+		if ('refusals' in read) refusals.push(...read.refusals);
+		else prompts = read.prompts;
+	}
 
 	const ok = refusals.length === 0;
 	const report: AppCheckReportV1 = {
@@ -761,5 +777,16 @@ ${message}`;
 		report,
 		bundles: ok ? bundles : {},
 		...(ok && remote.version !== undefined ? { remote: remote.version } : {}),
+		...(ok && prompts ? { prompts } : {}),
 	};
 }
+
+export {
+	AFFORDANCE_FILE,
+	AFFORDANCE_LIMITS,
+	AFFORDANCE_SYSTEM,
+	type AffordancePickV1,
+	type AffordanceToolV1,
+	affordanceWarning,
+	gradeAffordanceCore,
+} from './affordance.js';

@@ -4,6 +4,7 @@
  * across chunk boundaries, raw and JSON-escaped.
  */
 
+import { pickBody } from '@lushly-dev/loam-kernel/copilot';
 import { describe, expect, it } from 'vitest';
 import { checkedModelBody, HOSTED_OUTPUT_TOKENS, OUTPUT_TOKENS_MAX } from './copilot-body.js';
 import { modelRequestOf, upstreamRequest, withoutTrailingSlashes } from './copilot-module.js';
@@ -238,5 +239,35 @@ describe('P5-C5: the stream key guard (10.2.3 step 6)', () => {
 		const guard = new ModelStreamGuard(undefined);
 		expect(guard.take('abc')).toEqual({ kind: 'emit', text: 'abc' });
 		expect(guard.finish('')).toEqual({ kind: 'emit', text: '' });
+	});
+});
+
+describe('P7-C3: the grading picker’s body (phase 7, 13.3)', () => {
+	const pick = {
+		system: 'Loam affordance grading.',
+		prompt: 'Put milk on the list',
+		tools: [
+			{
+				name: 'groceries-item-add',
+				description: 'A command of groceries, an app built in this workspace',
+				inputSchema: {
+					type: 'object',
+					properties: { name: { type: 'string' } },
+					required: ['name'],
+				},
+			},
+		],
+	};
+
+	it('P7-C3: the body the host builds for a pick passes the hosted allow-list whole, for each kind', () => {
+		for (const kind of ['anthropic', 'openai', 'openai-compatible'] as const) {
+			const body = pickBody({ id: 'p', kind, model: 'm' }, pick);
+			const checked = checkedModelBody(kind, 'm', body);
+			expect(checked, kind).toBeDefined();
+			// Nothing the provider needs is dropped: the system line, the prompt and the tool all reach it.
+			const sent = JSON.stringify(checked);
+			for (const part of [pick.system, pick.prompt, 'groceries-item-add', '"name"'])
+				expect(sent, `${kind}: ${part}`).toContain(part);
+		}
 	});
 });

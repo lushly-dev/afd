@@ -5,6 +5,7 @@
  */
 
 import { SHELL_DOMAINS_V1 } from '@lushly-dev/loam-manifest';
+import type { AffordanceGradeV1, AffordanceReportV1 } from './affordance.js';
 
 /** Workspace store table for draft app artifacts (5.4). */
 export const ARTIFACT_TABLE = 'app_artifact';
@@ -32,8 +33,26 @@ export interface ArtifactBaselineV1 {
 	at: number;
 }
 
+/** The prompt file a draft ships (5.3, 13.3): a file of the draft, not a manifest key, whose `expect` values a rename rewrites. */
+export const AFFORDANCE_FILE = 'tests/affordance.json';
+
 export const baselineId = (workspace: string, artifact: string, person: string): string =>
 	`${encodeURIComponent(workspace)}/${artifact}/${encodeURIComponent(person)}`;
+
+/**
+ * Whether the copilot is shown a manifest command (phase 1's 6.2, as `apps/definitions.ts` applies it): not when its
+ * `expose.agent` is `false`, nor when its `tool_meta.ui.visibility` leaves out `model`. 13.3 grades only these.
+ */
+export function shownToAgent(command: unknown): boolean {
+	if (typeof command !== 'object' || command === null) return false;
+	const { expose, tool_meta: meta } = command as {
+		expose?: { agent?: unknown };
+		tool_meta?: unknown;
+	};
+	if (expose?.agent === false) return false;
+	const ui = (meta as { ui?: { visibility?: unknown } } | undefined)?.ui;
+	return !Array.isArray(ui?.visibility) || ui.visibility.includes('model');
+}
 
 /** Artifact id syntax (5.1): `art_` and 20 lowercase RFC 4648 base-32 characters, never reused. */
 export const ARTIFACT_ID_PATTERN = /^art_[a-z2-7]{20}$/;
@@ -60,6 +79,8 @@ export interface AppCheckFindingV1 {
 	suggestion?: string;
 	/** `checkApp`'s stable tag, where it gives one. */
 	reason?: string;
+	/** `APP_AFFORDANCE_INVALID`'s rule and the prompt's index (13.3). */
+	details?: { rule: string; prompt?: number };
 }
 
 /** The trust line `checkApp` reports (phase 1, section 11; D212's worker line for an artifact). */
@@ -80,6 +101,8 @@ export interface AppCheckReportV1 {
 	trust?: AppCheckTrustV1;
 	/** Each bundle's size in UTF-8 bytes. */
 	bundles: { view?: number; handlers?: number };
+	/** The grade of the draft's `tests/affordance.json` (13.3), when the draft ships one and its check passes. */
+	affordance?: AffordanceReportV1;
 }
 
 /** A finding as `checkApp` (`@lushly-dev/loam-cli/check`) gives it. */
@@ -212,6 +235,11 @@ export interface StoredAppArtifactV1 extends AppArtifactV1 {
 	bundles?: { view?: string; handlers?: string };
 	/** The remote entry's version those bundles begin with (5.3), which `app-publish`'s digest covers. */
 	remote?: string;
+	/**
+	 * The last grade of the draft's prompts (13.3), beside `check` and not in it, so a write that clears the check keeps
+	 * it; `app-check` reuses it while its digest holds. Never shown by a read.
+	 */
+	affordance?: AffordanceGradeV1;
 }
 
 /** Version row as persisted in {@link ARTIFACT_VERSION_TABLE}, with a store key and workspace. */

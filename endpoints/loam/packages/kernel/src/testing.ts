@@ -764,6 +764,7 @@ export async function replayKernel(
 		// On a principal-gated kernel, `principalGate` sets `context.actor` to the admitted principal's frozen actor
 		// (the WeakMap key `principals.of` reads), so `actorOf` must not replace it with a plain journal copy.
 		// A `shell-open` or pack `palette-run` entry's result: answers offline replay when remote/pack assets are absent.
+		// An `app-check` entry's grade (13.3) is the model's answer, which a replay reads and never asks again.
 		recordedResult(traceId) {
 			const entry = traceId === undefined ? undefined : byTrace.get(traceId);
 			if (
@@ -774,7 +775,9 @@ export async function replayKernel(
 				// Step 12 (its 10.3): the version an own install resolved, which the replay installs again.
 				entry?.command === 'app-install' ||
 				// Step 13 (its 10.3): the revocation's server answer, which `route()`'s after-answer hook writes again.
-				entry?.command === 'app-revoke'
+				entry?.command === 'app-revoke' ||
+				// Phase 7's step 17 (its 13.3): a check's grade, which a replay takes instead of asking a model.
+				entry?.command === 'app-check'
 			)
 				return entry.result;
 			if (

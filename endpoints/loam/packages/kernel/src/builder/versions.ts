@@ -40,6 +40,7 @@ import {
 	installId,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
+	shownToAgent,
 	TEAM_COPY_TABLE,
 	teamVersionKey,
 } from './records.js';
@@ -236,6 +237,29 @@ export function installedManifest(manifest: unknown, instance: string): Manifest
 			description: `A command of ${instance}, an app built in this workspace`,
 		})),
 	};
+}
+
+/**
+ * An artifact's commands as a copilot is shown them (3.7), which 13.3 grades: each the agent is shown, by its name, the
+ * shell's line and its input schema's structural keywords alone, never the author's description or title.
+ */
+export function artifactAffordanceTools(
+	manifest: unknown,
+	instance: string
+): Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> {
+	const commands = isObject(manifest) && Array.isArray(manifest.commands) ? manifest.commands : [];
+	return (
+		installedManifest({ ...(manifest as object), commands }, instance)
+			.commands?.filter((command) => typeof command?.name === 'string' && shownToAgent(command))
+			.map((command) => {
+				const schema = structuralSchema((command as { input_schema?: unknown }).input_schema);
+				return {
+					name: command.name,
+					description: command.description ?? '',
+					inputSchema: isObject(schema) ? schema : { type: 'object' },
+				};
+			}) ?? []
+	);
 }
 
 /**

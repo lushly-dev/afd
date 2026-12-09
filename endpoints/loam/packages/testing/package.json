@@ -23,6 +23,7 @@
 	"dependencies": {
 		"@lushly-dev/afd-core": "workspace:*",
 		"@lushly-dev/local-db": "workspace:*",
+		"@lushly-dev/loam-copilot": "workspace:*",
 		"@lushly-dev/loam-kernel": "workspace:*",
 		"@lushly-dev/loam-sdk": "workspace:*"
 	},
