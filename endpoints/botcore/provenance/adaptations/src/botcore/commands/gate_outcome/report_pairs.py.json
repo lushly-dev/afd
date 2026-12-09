@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/report_pairs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2bf123f044c4e6365e8e5ae28d2d4b4b6481e163b3e86b2ea2eb6cf3e7293a35",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): address Pass 6 findings (folded_latest and local head==base guard); Phase 3C (#3489): apply ruff format; gate-outcome: leave out a superseded or unresolved pair while a later run of its workflow on its pull request is unread (#4527)"
+}

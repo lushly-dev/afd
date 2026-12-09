@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/real_run.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e9513619d0dbc1ab56ea91052d62db42a0917483546c05f615b9ef7ec906c2f5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Give every Factory squash merge the branch's own messages as its body, so GitHub credits no co-author; send stdin as bytes (lushly-dev/afd#1515); The lane folds each branch it validates into one commit (lushly-dev/afd#1809); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

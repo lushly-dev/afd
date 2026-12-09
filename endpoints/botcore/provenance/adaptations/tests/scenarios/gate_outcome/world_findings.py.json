@@ -1,0 +1,11 @@
+{
+  "path": "tests/scenarios/gate_outcome/world_findings.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2d741a134f31f091a80626b5c0a0bceaa6f373d49f3d7c2a804034ef0a5d3660",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); gate-outcome-collect reads a long review's findings from the author's afd-findings-part comments; five new BLOCK_PROBLEMS (lushly-dev/afd#4497); a digest in the parts header binds the parts; a collection stopped in a pull request's comments goes on from that page; part-digest (lushly-dev/afd#4497)"
+}

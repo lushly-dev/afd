@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/standards-requirements/european-accessibility-act-EAA.md",
+  "upstream_sha256": "10c5dcfff74114fafc604c2b0c972fe5dc0a29d27ee8ef10217b9b1bd6b14599",
+  "staged_sha256": "10c5dcfff74114fafc604c2b0c972fe5dc0a29d27ee8ef10217b9b1bd6b14599",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

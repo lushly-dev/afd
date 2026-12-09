@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/host_client.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "393d1263232fb342e8c1ddf0532a898b8b8d55ac52b7a45cc6b7a2234e1b108a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466); Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings"
+}

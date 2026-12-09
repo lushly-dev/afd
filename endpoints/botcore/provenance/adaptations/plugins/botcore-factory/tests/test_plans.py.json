@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_plans.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4da0000f20ae632f550ac806fce7bdcf1c85850de50c8064869c4f36963f0049",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bug sweep review fixes: the lane handles Ctrl+C, Ctrl+Break and close and logs each, log_to survives closed stdio, the bench clock starts at noon, stale-plan wording and tests (#2691, #2753, #2836)"
+}

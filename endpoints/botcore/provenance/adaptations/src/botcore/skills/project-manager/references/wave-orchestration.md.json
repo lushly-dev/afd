@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/project-manager/references/wave-orchestration.md",
+  "upstream_sha256": "7e6b8240d60033022b04733f1641b4541025e1248adc1bf02d720de5ab77035f",
+  "staged_sha256": "7e6b8240d60033022b04733f1641b4541025e1248adc1bf02d720de5ab77035f",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

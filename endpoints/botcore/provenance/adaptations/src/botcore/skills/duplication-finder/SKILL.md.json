@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/duplication-finder/SKILL.md",
+  "upstream_sha256": "8bc8318df660a0f16f4c74f71d15e4079a2db27f96b4b350693df38c79a53ffa",
+  "staged_sha256": "8bc8318df660a0f16f4c74f71d15e4079a2db27f96b4b350693df38c79a53ffa",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

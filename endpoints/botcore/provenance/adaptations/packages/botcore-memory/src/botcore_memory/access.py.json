@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-memory/src/botcore_memory/access.py",
+  "upstream_sha256": "6ab42fa359743ffdbbabaa3ddf51ee7f980070ede07504893226011881a91016",
+  "staged_sha256": "6ab42fa359743ffdbbabaa3ddf51ee7f980070ede07504893226011881a91016",
+  "current_import_sha256": "0d344c8bdfbd4561917465179d4c5d1521b71435b28d5d355c1169a8f56dd998",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Key botcore-memory agent memory on the caller a host verified and refuse host calls that name no one; carry the LLM session's agent name as the tool caller's id; document callers and moving default memories; Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys; Use a neutral host in actor-id examples, not the owner's machine name (#2472)"
+}

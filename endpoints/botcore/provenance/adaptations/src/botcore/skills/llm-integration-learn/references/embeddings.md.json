@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/llm-integration-learn/references/embeddings.md",
+  "upstream_sha256": "769a304958b3816b703f35fc5e12d621fae29d1abd7b3167af91a96d7e9f2faa",
+  "staged_sha256": "769a304958b3816b703f35fc5e12d621fae29d1abd7b3167af91a96d7e9f2faa",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

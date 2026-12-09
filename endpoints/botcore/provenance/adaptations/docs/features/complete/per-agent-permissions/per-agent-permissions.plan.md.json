@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/per-agent-permissions/per-agent-permissions.plan.md",
+  "upstream_sha256": "c2dddc8e03dfd56d77bca639183f11715305805f7b4a5ee0259f1726717bde9d",
+  "staged_sha256": "c2dddc8e03dfd56d77bca639183f11715305805f7b4a5ee0259f1726717bde9d",
+  "current_import_sha256": "8b265b09ab2ee8a47bfd74544f1f217872f78b0580a3813ef4ba8003f27bbd00",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Admit the connectors plugin to managed hosts so bridged LLM connector tools are policy-checked; document per-command shell approval and the trusted-local opt-in"
+}

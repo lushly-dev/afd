@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_registry.py",
+  "upstream_sha256": "f4d79927e485a5f876d04c572fdff89fb419595aac4dcb9c14a7e6d7611e344a",
+  "staged_sha256": "f4d79927e485a5f876d04c572fdff89fb419595aac4dcb9c14a7e6d7611e344a",
+  "current_import_sha256": "ac0ac56acfee7db0bd2b86faf1c0281b57583c55a580249dd74dc8118c7c3f9b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_records.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "d1345eb9d5cc64aac0d6892f408936537febf9c71b1d7535bd38b6975b414faa",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); lane-prioritize: move a lane entry to the front of the factory queue; Lane asks a repository's attribution hook whose PR broke a queue final and re-queues its own entry once (#4362)"
+}

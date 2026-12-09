@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/standards-requirements/wcag.md",
+  "upstream_sha256": "c86243ade889e3d5a9451df648efee7f167831e851812ebb13be3e8ef42ed8c9",
+  "staged_sha256": "c86243ade889e3d5a9451df648efee7f167831e851812ebb13be3e8ef42ed8c9",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

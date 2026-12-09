@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/server.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "a81edfca3867ca02ff023385a6ba8808ff01776edb5f5c407592066aae1394db",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Share the gateway's repository scans in a read cache and cut issue-get and pr-status to the reads they need (#2385); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Factory gateway G2: carry a review across a lane's clean merge of main; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_lane_carry.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "50a85349e6bc1a2bea8cca34b1900d9d90c14d037081ad71ae217977a25ad790",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Carry a main-moved rerun's unreached suites from the attempt's last full pass, bound by --prior at the push (lushly-dev/afd#4789)"
+}

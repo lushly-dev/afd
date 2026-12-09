@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_suggestions.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "37cff073a6671d3c1b4b6fe32257daf6f52be22535336a35ff890871f2fc35d2",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Suggestions name only commands the factory serves (verified recovery step 1); Bug sweep review fixes: the lane handles Ctrl+C, Ctrl+Break and close and logs each, log_to survives closed stdio, the bench clock starts at noon, stale-plan wording and tests (#2691, #2753, #2836); botcore-factory: cells.providers replaces cells.claudeOnly, admitting Claude and Antigravity plans and never Codex by default; fable.ceiling retired (#2371); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body before the push (lushly-dev/afd#3187); Recorder writes raw UTF-8 like provenance-merge.mjs (#3503); lane hand-off without a published status leaves the request for the lane host (#3966); a drain off the lane host is refused (#3937); outside work held through recovery, ingest and long timelines (lushly-dev/afd#4343)"
+}

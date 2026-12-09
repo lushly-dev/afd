@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/llm-integration-learn/references/rag-pipelines.md",
+  "upstream_sha256": "25468c4edbed6bd4ab5a9aea98bd11b2f795bf73f240e93b93232353a8e9a980",
+  "staged_sha256": "25468c4edbed6bd4ab5a9aea98bd11b2f795bf73f240e93b93232353a8e9a980",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

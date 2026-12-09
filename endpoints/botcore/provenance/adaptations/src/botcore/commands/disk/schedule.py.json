@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/disk/schedule.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "a4d7f5716c7f7f29067b115b95e6b2171a8197fd2cc2afed191d67b41db7f6ae",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene verification fixes: lasting tool paths, git timeouts (lushly-dev/afd#1690); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

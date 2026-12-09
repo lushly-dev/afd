@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/cdp/navigation.py",
+  "upstream_sha256": "952293064217b76b3e848a10b18ae214507ed7b2030ee658559bb56f56dc7d2a",
+  "staged_sha256": "952293064217b76b3e848a10b18ae214507ed7b2030ee658559bb56f56dc7d2a",
+  "current_import_sha256": "952293064217b76b3e848a10b18ae214507ed7b2030ee658559bb56f56dc7d2a",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

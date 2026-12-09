@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_fold.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4af78e72c8138a691a4fc6c36f75f37aff6596361e48728a903b2cd093c82891",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199)"
+}

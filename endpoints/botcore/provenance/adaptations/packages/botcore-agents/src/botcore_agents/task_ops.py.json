@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/task_ops.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3d30429dd76ce82598af16cdff80cab74119fd96958728dab30e59edf97fcf10",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+}

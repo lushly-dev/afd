@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_cdp_session.py",
+  "upstream_sha256": "e4626cbae0d12a0f4590aff24f3a6447a70ca29cd8636097dc8fc877e02c60df",
+  "staged_sha256": "e4626cbae0d12a0f4590aff24f3a6447a70ca29cd8636097dc8fc877e02c60df",
+  "current_import_sha256": "471d9abd3216703024aff2bf80f8e78d5810b7b3778975b35065470b22feb3bf",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Assert the browser-automation skill names every exported cdp command; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
+}

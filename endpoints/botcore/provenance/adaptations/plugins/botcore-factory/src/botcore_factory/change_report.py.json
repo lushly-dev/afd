@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/change_report.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4e7666dc6f3ff36f5f514722b7544095573bf99a5edfb8cbaeb9d609518348bb",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Coverage ratchets in the gate-discipline skill (lushly-dev/afd#2831): check-coverage-ratchets.mjs re-derived, generic logic only, from the private lushly-dev/lushly at 959827d6245f8e28eae39dae7290e1a05e9fc922: scripts/check-coverage-ratchets.mjs (sha256 19ef5428707aabddfc07cfba09c617c13c50b43c12f5abffac19cadd59708c83), under MIT by the owner's authorization (lushly-dev/afd#1387), no Lushly data, history or product configuration taken; report-coverage-measures.mjs exports its parsers and per-file records for it; report-test-changes.mjs reports a loosened ratchet; the factory labels that finding, its lane test copies the new imports and the wheel smoke expects the script; Format 2 gate decisions and factory gate-change hold (#3490); botcore-factory bug sweep: lane runs review_evidence on the base's .nvmrc Node (#4009), foreman-handoff gives the lane back to a named session (#4004), cell-register takes back a stranded fleet branch (#4003), gateway-audit keeps every target and window claims (#3964)"
+}

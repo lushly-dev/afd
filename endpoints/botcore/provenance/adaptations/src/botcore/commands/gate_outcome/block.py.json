@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/block.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c35f97906c7dadf802c78eed1b85ab5c271cd30d0f37ee1855f00bf998ab33bd",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); gate-outcome-collect reads a long review's findings from the author's afd-findings-part comments; five new BLOCK_PROBLEMS (lushly-dev/afd#4497); a digest in the parts header binds the parts; a collection stopped in a pull request's comments goes on from that page; part-digest (lushly-dev/afd#4497); Accept a declined review blocker with its reason; calibrate the code-reviewer skill's blockers and re-checks (lushly-dev/afd#4714)"
+}

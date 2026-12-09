@@ -1,0 +1,10 @@
+{
+  "path": "scripts/record_provenance.py",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "current_import_sha256": "b41a7e8cbafb7bc57855b0636d501399ef47a1c7bc192d13d79bf83f650c3514",
+  "stage_classification": "not-in-staging",
+  "stage_reason": "Not selected in the frozen staged-input payload",
+  "import_classification": "added-after-staging",
+  "import_reason": "Derive immutable Git-object evidence and explicit adaptation chain; record the lushly-botcore publisher handoff; Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; Stamp the adaptations digest into the wheel and sdist at build, not in the repository (lushly-dev/afd#1610); Repair a committed adaptations digest on refresh; refuse python -O; check each record's canonical manifest (lushly-dev/afd#1610); Fix provenance CRLF guard (#2390), skill-usage dubious-ownership git config fallback (#2370), and factory gateway journal pruning and scoped reads (#2413); Recorder writes raw UTF-8 like provenance-merge.mjs (#3503); lane hand-off without a published status leaves the request for the lane host (#3966); a drain off the lane host is refused (#3937); Keep each recorded file's row in its own file under provenance/adaptations/ and assemble adaptations.json when built; the packaged copy is no longer committed (lushly-dev/afd#4787)"
+}

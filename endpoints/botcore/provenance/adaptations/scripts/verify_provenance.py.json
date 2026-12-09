@@ -1,0 +1,10 @@
+{
+  "path": "scripts/verify_provenance.py",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "current_import_sha256": "2f00145bd7554061135eb979f89d1819ce4a1478f0a3bf6abb8e81a90046e58c",
+  "stage_classification": "not-in-staging",
+  "stage_reason": "Not selected in the frozen staged-input payload",
+  "import_classification": "added-after-staging",
+  "import_reason": "Pin immutable digests and verify classifications/current hashes and publication state; Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; Stamp the adaptations digest into the wheel and sdist at build, not in the repository (lushly-dev/afd#1610); Repair a committed adaptations digest on refresh; refuse python -O; check each record's canonical manifest (lushly-dev/afd#1610); Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Keep each recorded file's row in its own file under provenance/adaptations/ and assemble adaptations.json when built; the packaged copy is no longer committed (lushly-dev/afd#4787)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/tests/test_orchestrator.py",
+  "upstream_sha256": "c8fac98e9bad29aac6e56a80b0bd894123bcd4c2f61ede86491794306d0eede3",
+  "staged_sha256": "c8fac98e9bad29aac6e56a80b0bd894123bcd4c2f61ede86491794306d0eede3",
+  "current_import_sha256": "ad1f5a953e63a1c4fcbb3e8b867a961b6eb6323da72247f828b76339b80e562b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

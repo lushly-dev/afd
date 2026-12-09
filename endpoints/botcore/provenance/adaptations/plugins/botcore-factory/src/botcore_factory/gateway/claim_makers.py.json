@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/claim_makers.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "5872a7fc462ca02c71ba99441141a9a3887289b6768587eb0bda83ac5dc1012f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Writer tokens for the factory gateway, step 1a of #4365; scope the factory gateway lane's claim exemption to queued branches (#4634)"
+}

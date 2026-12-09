@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/migration-learn/references/codemod-authoring.md",
+  "upstream_sha256": "d8ba7e21b6153b0b65cdbbc1d32c3ce6cd4f7b627f4b3ecdde6e7f4f4c15a100",
+  "staged_sha256": "d8ba7e21b6153b0b65cdbbc1d32c3ce6cd4f7b627f4b3ecdde6e7f4f4c15a100",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

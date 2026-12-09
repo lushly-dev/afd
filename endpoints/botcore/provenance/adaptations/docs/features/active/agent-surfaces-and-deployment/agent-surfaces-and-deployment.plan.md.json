@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/active/agent-surfaces-and-deployment/agent-surfaces-and-deployment.plan.md",
+  "upstream_sha256": "c658a1a3ae28d48d3466a98b137ba6a4f7006176c30fd3742ca70e3719691350",
+  "staged_sha256": "c658a1a3ae28d48d3466a98b137ba6a4f7006176c30fd3742ca70e3719691350",
+  "current_import_sha256": "c658a1a3ae28d48d3466a98b137ba6a4f7006176c30fd3742ca70e3719691350",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

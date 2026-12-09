@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_skill_status.py",
+  "upstream_sha256": "f24a3c2838846d004158d98ab0bf3af1c9182ded28617406cd97ccd05ec6c354",
+  "staged_sha256": "f24a3c2838846d004158d98ab0bf3af1c9182ded28617406cd97ccd05ec6c354",
+  "current_import_sha256": "3bfe48e2e2560b24028be60402acfbfa8f51fbb05769791486058f520a7d3a24",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Cover the retired skill status"
+}

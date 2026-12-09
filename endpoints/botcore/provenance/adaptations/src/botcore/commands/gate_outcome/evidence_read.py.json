@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/evidence_read.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2df6b67272cc1867efd9b18613cf5a79eb426699f892f0758f5ae519f61978ac",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Format 2 gate decisions and factory gate-change hold (#3490); Accept a declined review blocker with its reason; calibrate the code-reviewer skill's blockers and re-checks (lushly-dev/afd#4714)"
+}

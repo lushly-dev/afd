@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/report_checks.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "249b47ba10eb675ee611ce4018cf610c31661dfd1f1c5e1abcb3404df5ea0832",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): apply ruff format; Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/docs-manager/references/doc-architecture.md",
+  "upstream_sha256": "b5c6512d3dfd68afaef58078ab800c10f90d99114e1dca5853f6d836d2f54c13",
+  "staged_sha256": "b5c6512d3dfd68afaef58078ab800c10f90d99114e1dca5853f6d836d2f54c13",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

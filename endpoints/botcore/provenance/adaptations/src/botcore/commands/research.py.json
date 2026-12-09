@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/research.py",
+  "upstream_sha256": "4d8efd941d13122d630f3ef0cff8ce0e36f481602a95174c3fd8bd464569a825",
+  "staged_sha256": "4d8efd941d13122d630f3ef0cff8ce0e36f481602a95174c3fd8bd464569a825",
+  "current_import_sha256": "2445e31e329168a9325fa930b860b86b323deafb3839a7171d6933d0abe1a968",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Make the answer budget a per-call parameter with a long-context default; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

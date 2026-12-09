@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/tests/test_commands.py",
+  "upstream_sha256": "92951fa373406fd3fbdee8752a67a5e5ed23c5c188038b764eb3550ad2982262",
+  "staged_sha256": "92951fa373406fd3fbdee8752a67a5e5ed23c5c188038b764eb3550ad2982262",
+  "current_import_sha256": "644ce93a307c88618579ee6d0d5b58cde6e9c658787aeae45090b04b525a2eeb",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Fix Windows disk-walk words, skill usage record line endings and file-as-folder handling (#2173); Teams task_status passes task_id (#2174); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+}

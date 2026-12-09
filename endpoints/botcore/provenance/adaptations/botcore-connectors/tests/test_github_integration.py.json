@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/tests/test_github_integration.py",
+  "upstream_sha256": "26556f51326ecddbed963ce6307272fc6e2715d33d004113e454c586692e0b6c",
+  "staged_sha256": "26556f51326ecddbed963ce6307272fc6e2715d33d004113e454c586692e0b6c",
+  "current_import_sha256": "7dd4d2adb7a4d3cc1b16a231a40353c0895f2ce4eb55cd70a482df2c6fd39be7",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

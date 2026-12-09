@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/active/agent-scheduling/agent-scheduling.plan.md",
+  "upstream_sha256": "e56594531275a73d799557bed40cebbce3d62585d883e8e66df3f90f757e02c9",
+  "staged_sha256": "e56594531275a73d799557bed40cebbce3d62585d883e8e66df3f90f757e02c9",
+  "current_import_sha256": "e56594531275a73d799557bed40cebbce3d62585d883e8e66df3f90f757e02c9",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

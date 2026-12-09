@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/registry.py",
+  "upstream_sha256": "44662667db769aae671455275cd538a2250ee7d8eb658fa114bbe7a898b0ceea",
+  "staged_sha256": "44662667db769aae671455275cd538a2250ee7d8eb658fa114bbe7a898b0ceea",
+  "current_import_sha256": "1c586562b1c891554dd428560e195e4868eaad5f4f41d014eedeefca93f75607",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Register alias schemas through afd's own table and import telemetry from afd.core after afd drops the SDK tool manager and the duplicate telemetry types (lushly-dev/afd#1756, #1760); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
+}

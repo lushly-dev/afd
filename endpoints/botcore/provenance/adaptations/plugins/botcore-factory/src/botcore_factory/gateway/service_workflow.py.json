@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/service_workflow.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "14eb3a607b87537d142e0d2662e319b0e4ddbef1159b3b05a3fdfb822d8b6d5e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Issue #3609: add /lane & /owner workflow-rerun gateway command and route github_rerun.py through GatewayBridge; Route Actions workflow reruns through the factory gateway (#3609)"
+}

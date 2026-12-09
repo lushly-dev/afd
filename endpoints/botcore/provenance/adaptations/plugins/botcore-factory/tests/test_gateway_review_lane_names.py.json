@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_review_lane_names.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8e866f05817302e793054bd99bc889a05f431e71481ae2a4cd575836e92b22eb",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane"
+}

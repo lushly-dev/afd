@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/config.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "21f001078d74c76b856d804bd00f1277e45989dab82c4f26d9d299e34b67dec6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "The texts assume the merge queue rebases (lushly-dev/afd#1809, step 3); Format Botcore, add mypy type checking and py.typed marker (#1757); Share the gateway's repository scans in a read cache and cut issue-get and pr-status to the reads they need (#2385); factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Fix provenance CRLF guard (#2390), skill-usage dubious-ownership git config fallback (#2370), and factory gateway journal pruning and scoped reads (#2413); Hold an outside account's issue at the gateway's issue-claim and count intake:accepted only from the owner or the App (#4343); Writer tokens for the factory gateway, step 1a of #4365"
+}

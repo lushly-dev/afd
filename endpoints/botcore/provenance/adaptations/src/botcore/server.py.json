@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/server.py",
+  "upstream_sha256": "6088aefc9d936a028f7e7f0b7d9b4db3c685868667faad6108c938cf93381b8d",
+  "staged_sha256": "23b894e5f71c341ead8dd19c717527500856048d8a622f9e91925c1c14095dd9",
+  "current_import_sha256": "df20af8c41fdf87ffc5d1c09638d58a8dec9b268a1fe00540a9b3bbdad02705f",
+  "stage_classification": "modified-upstream",
+  "stage_reason": "Reject command/docs replacement while retaining legacy local tools",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Preserve legacy tool names and streaming under SDK 1/2 imports; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Format Botcore, add mypy type checking and py.typed marker (#1757); Add the botcore docs command, printing the server's docs topics from a shared function (lushly-dev/afd#2479); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795); Serve managed hosts through AFD CommandDefinitions with structured effect metadata, single-pass policy middleware, MCP exposure filtering, legacy create_mcp_server deprecation and protocol/vector conformance (lushly-dev/afd#1791)"
+}

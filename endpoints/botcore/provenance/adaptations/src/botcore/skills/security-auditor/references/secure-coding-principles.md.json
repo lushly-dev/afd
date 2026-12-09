@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/security-auditor/references/secure-coding-principles.md",
+  "upstream_sha256": "2d86ae020b5d72d2889a5897a04b5795152814a8b5aea8c7d747cad21ed5afde",
+  "staged_sha256": "2d86ae020b5d72d2889a5897a04b5795152814a8b5aea8c7d747cad21ed5afde",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

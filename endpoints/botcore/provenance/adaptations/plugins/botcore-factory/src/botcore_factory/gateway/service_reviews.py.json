@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/service_reviews.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f7f12f59b728ac24a93cf355d28894978f0d07ccc0034715791bf737c2e6ec6d",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595); Writer tokens for the factory gateway, step 1a of #4365"
+}

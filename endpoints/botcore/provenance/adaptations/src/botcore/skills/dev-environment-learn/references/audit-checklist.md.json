@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dev-environment-learn/references/audit-checklist.md",
+  "upstream_sha256": "f7aaffd3a232423476b7871a2d8bfdd44e7e7a93b2f85c8b280f2f9bfd04bf42",
+  "staged_sha256": "f7aaffd3a232423476b7871a2d8bfdd44e7e7a93b2f85c8b280f2f9bfd04bf42",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

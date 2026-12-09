@@ -2,10 +2,13 @@
 
 The repository commits the sha256 of the two frozen manifests in provenance.json, never that of
 adaptations.json, which changes with every edit: its one line made any two branches that recorded
-different files conflict (lushly-dev/afd#1610). The build stamps it into the packaged copy
-(hatch_build.py), so a built wheel or sdist must carry it, computed from the adaptations.json
-beside it. `python scripts/verify_provenance.py --artifacts dist` checks the built lushly-botcore
-wheel and sdist.
+different files conflict (lushly-dev/afd#1610). Nor does it commit adaptations.json itself: each
+recorded file's row is its own file, `provenance/adaptations/<path>.json`, so branches that record
+different files touch different files and GitHub's merge queue, which runs no merge driver, merges
+them (lushly-dev/afd#4787). `repository_records` assembles adaptations.json from those rows, sorted
+by path, and the build ships that assembly with its digest stamped into the packaged provenance.json
+(hatch_build.py). `python scripts/verify_provenance.py --artifacts dist` checks the built
+lushly-botcore wheel and sdist.
 """
 
 from __future__ import annotations
@@ -36,10 +39,23 @@ MANIFESTS = {
 REPAIR = (
     "adaptations.json's digest is stamped when packaged; do not commit it. A merge made by an "
     "older pnpm base:sync puts it back: run `python scripts/record_provenance.py --refresh` "
-    "from endpoints/botcore, which removes it from both copies"
+    "from endpoints/botcore, which removes it from provenance/provenance.json"
 )
 
 REVISION = "7d5c54cae8aae90e145374467456af619cf54e41"
+# The repository keeps adaptations.json's rows here, beside provenance.json: one file per path.
+ADAPTATIONS = "adaptations"
+# adaptations.json's fields other than its rows, which never change.
+ADAPTATIONS_HEADER = {
+    "kind": "reviewed-import-adaptations",
+    "source_revision": REVISION,
+    "scope": "Reviewed import scope; future edits require explicit adaptation updates",
+}
+LEGACY = (
+    "adaptations.json is assembled from provenance/adaptations/, one file per recorded path; "
+    "do not commit it (lushly-dev/afd#4787). A branch from before that change gets it back when "
+    "it merges main: `pnpm base:sync` moves its rows into their files"
+)
 UPSTREAM_MANIFEST_SHA256 = "860ae21493bc9092558c5da3be50be62b218783b4ca04ae82d453af317226514"
 STAGED_MANIFEST_SHA256 = "343a1ef0f35d0e069f70e85c73acbac70a30c778ec72a30620207a0aa6dabc45"
 # Publisher authority moved to AFD for lushly-botcore alone; the release inventory gates the route.
@@ -48,6 +64,59 @@ PUBLISHER_AUTHORITY = (
     "no publisher for the other distributions"
 )
 PUBLICATION_STATE = "lushly-botcore admitted; other distributions quarantined"
+
+
+def encode(value) -> bytes:
+    """The bytes `scripts/provenance-merge.mjs` writes for the same value: raw UTF-8 (#3503)."""
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def shard(directory: Path, name: str) -> Path:
+    """The file that holds the row recording `name`, under a records directory."""
+    return directory / ADAPTATIONS / f"{name}.json"
+
+
+def read_shards(directory: Path) -> list[dict]:
+    """Every row under `directory/adaptations`, each in its own path's file, as encode writes it."""
+    shards = directory / ADAPTATIONS
+    assert shards.is_dir() and not shards.is_symlink(), f"Missing the adaptation rows: {shards}"
+    rows = []
+    for file in sorted(shards.rglob("*")):
+        relative = file.relative_to(shards).as_posix()
+        if file.is_dir() and not file.is_symlink():
+            continue
+        assert file.is_file() and not file.is_symlink() and relative.endswith(".json"), (
+            f"Unexpected file among the adaptation rows: {relative} (a regular file that cannot be "
+            "read is a path over Windows' 260-character limit: enable long paths or use a shorter "
+            "checkout)"
+        )
+        raw = file.read_bytes()
+        row = json.loads(raw)
+        assert isinstance(row, dict) and f"{row.get('path')}.json" == relative, (
+            f"adaptations/{relative} must hold the row for {relative[: -len('.json')]}"
+        )
+        assert raw == encode(row), (
+            f"adaptations/{relative} is not written as the recorder writes it: "
+            "two-space JSON, raw UTF-8, LF and a final newline"
+        )
+        rows.append(row)
+    return rows
+
+
+def assemble(rows) -> bytes:
+    """adaptations.json as it ships: the fixed header, then the rows sorted by path."""
+    return encode(ADAPTATIONS_HEADER | {"files": sorted(rows, key=lambda row: row["path"])})
+
+
+def repository_records(directory: Path) -> dict[str, bytes]:
+    """The four records the repository's `provenance/` holds, adaptations.json assembled."""
+    assert not (directory / MANIFESTS["adaptations"]).exists(), LEGACY
+    records = {
+        name: (directory / name).read_bytes()
+        for name in ("provenance.json", MANIFESTS["upstream"], MANIFESTS["staged_input"])
+    }
+    records[MANIFESTS["adaptations"]] = assemble(read_shards(directory))
+    return records
 
 
 def classify(upstream, staged, current):
@@ -101,6 +170,8 @@ def verify_records(
             assert digest == UPSTREAM_MANIFEST_SHA256, "Immutable upstream baseline changed"
         if key == "staged_input":
             assert digest == STAGED_MANIFEST_SHA256, "Frozen staged-input evidence changed"
+    header = {key: value for key, value in records["adaptations"].items() if key != "files"}
+    assert header == ADAPTATIONS_HEADER, "adaptations.json's header changed"
     upstream = records["upstream"]
     assert upstream["revision"] == REVISION
     assert upstream["kind"] == "immutable-git-object-baseline"

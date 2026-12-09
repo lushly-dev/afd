@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/assistive-tech/eye-tracking.md",
+  "upstream_sha256": "fb5520c2ee014235678d58ecfeb52e2aaf0aaf63fcf402bbeb638e223522c891",
+  "staged_sha256": "fb5520c2ee014235678d58ecfeb52e2aaf0aaf63fcf402bbeb638e223522c891",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

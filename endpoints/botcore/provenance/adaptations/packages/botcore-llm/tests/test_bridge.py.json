@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-llm/tests/test_bridge.py",
+  "upstream_sha256": "81300dbfdac249c0e86787c1049a55eb8eb9dc46bb80c8ef08d76c9ed91c1f74",
+  "staged_sha256": "81300dbfdac249c0e86787c1049a55eb8eb9dc46bb80c8ef08d76c9ed91c1f74",
+  "current_import_sha256": "2d270d4e7d66e873b335b2d2c8b09159dea5dea997e9971666d540dc3fc74a59",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Bridged LLM tools dispatch through a managed host under its policy; shell allowlist admits one simple command only; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; Review follow-ups: session built-in tool list, refuse tool hosts with actors a model cannot act for, document that pinned patterns can still write; Key botcore-memory agent memory on the caller a host verified and refuse host calls that name no one; carry the LLM session's agent name as the tool caller's id; document callers and moving default memories"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_server.py",
+  "upstream_sha256": "e8899d03eb1867a2c1f4eae743dcac4f89e1c183958213d6b61755c726db87a0",
+  "staged_sha256": "a7386ca5dae5a188516046ed8e57067f3643b2f8b64bdf21a3e3ad44aa763ace",
+  "current_import_sha256": "1551825a24f4001de277d28f9658fd64cf1e42dd85e891e5aed1a2d90ffa273e",
+  "stage_classification": "modified-upstream",
+  "stage_reason": "Assert documentation collisions reject instead of replacing topics",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Accept the installed SDK result envelope while retaining tool behavior"
+}

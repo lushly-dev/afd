@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/service_refs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "69d9149ed72f7707764872915a9f9420adbd9deb1a6b57232d00d144d8bd8d08",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lushly-dev/afd#3608: route queue-ref deletion and handoff refs through the gateway (rebased onto origin/main dd37f5201); Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Writer tokens for the factory gateway, step 1a of #4365"
+}

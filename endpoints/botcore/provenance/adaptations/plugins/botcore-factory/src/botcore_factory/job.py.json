@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/job.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "89d48b29e26e854bed7406601271ffb3938b2301a2bb50ac00fcf02bbe81344b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); A validation suite that passed only on its single retry is recorded as the validated record's flaky, named in the pull request and counted by lane-report (lushly-dev/afd#2997); Reap a step's whole session after every step, not only on timeout (lushly-dev/afd#4255); Bound and harden a step leader's exit wait where Python has no os.waitid (lushly-dev/afd#4266); Narrow POSIX-only session code for mypy on Windows; Narrow POSIX-only code for mypy on Windows; botcore-factory: lane-stop ends the lane with SIGTERM before SIGKILL (#4627); the lane replaces a branch a closed pull request left behind (#4626); mypy narrows waitid on macOS (#4415)"
+}

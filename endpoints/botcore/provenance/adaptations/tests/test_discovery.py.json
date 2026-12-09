@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_discovery.py",
+  "upstream_sha256": "60e52aba4930d8e940d6335cfcfcaef3a05dc446bb2309c18d0a72141f9abf8a",
+  "staged_sha256": "60e52aba4930d8e940d6335cfcfcaef3a05dc446bb2309c18d0a72141f9abf8a",
+  "current_import_sha256": "60e52aba4930d8e940d6335cfcfcaef3a05dc446bb2309c18d0a72141f9abf8a",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

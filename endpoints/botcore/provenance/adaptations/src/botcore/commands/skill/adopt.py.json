@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/adopt.py",
+  "upstream_sha256": "4f5b04cdb0f811239a486ff360afd61f1588e8fd050d9ecadbfc8ab495396e4b",
+  "staged_sha256": "4f5b04cdb0f811239a486ff360afd61f1588e8fd050d9ecadbfc8ab495396e4b",
+  "current_import_sha256": "8a0c1e63550ad8b4786a2f547bfbea8fb21c7d9f9e38ba45d42b1830842cf44a",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Record adopted ownership under metadata; Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
+}

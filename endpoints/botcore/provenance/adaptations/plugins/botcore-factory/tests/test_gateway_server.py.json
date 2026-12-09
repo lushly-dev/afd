@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_server.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8eb34a02809000816faeba79b2a0fb36f08c6ec11f6a228d22e6ce2904adca06",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report App key age, installation token remaining time, and GraphQL rate limit in gateway-status (#1833); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Fix provenance CRLF guard (#2390), skill-usage dubious-ownership git config fallback (#2370), and factory gateway journal pruning and scoped reads (#2413); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466); Writer tokens for the factory gateway, step 1a of #4365; Writer tokens wired into cells, sessions and the lane, step 1b of #4365"
+}

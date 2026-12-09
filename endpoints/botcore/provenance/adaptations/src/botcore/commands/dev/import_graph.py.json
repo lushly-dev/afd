@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/dev/import_graph.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "5ac58a3daa3ddfd4264616b74cb38cdfd97056b84d4847a4ff8754d122ec1919",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Split modules over 500 lines with no behaviour change (lushly-dev/afd#514)"
+}

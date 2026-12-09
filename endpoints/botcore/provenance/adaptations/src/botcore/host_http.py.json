@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/host_http.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "434d462c4397e65de6291c6b35fb81fd817b4209210b19729bff29633b18c9b6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466); Writer tokens for the factory gateway, step 1a of #4365"
+}

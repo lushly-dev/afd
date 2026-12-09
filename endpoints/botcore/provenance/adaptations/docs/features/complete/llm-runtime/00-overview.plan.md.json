@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/llm-runtime/00-overview.plan.md",
+  "upstream_sha256": "bc84956f9ddf293ec7d496852e92800f70a5b7a9faa3b2872850843ae9436ac3",
+  "staged_sha256": "bc84956f9ddf293ec7d496852e92800f70a5b7a9faa3b2872850843ae9436ac3",
+  "current_import_sha256": "bc84956f9ddf293ec7d496852e92800f70a5b7a9faa3b2872850843ae9436ac3",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

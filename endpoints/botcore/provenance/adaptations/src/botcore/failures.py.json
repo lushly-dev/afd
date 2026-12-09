@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/failures.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e96c06b11fb8665ff60dc19761274518cd9a329d7e52471ddcad91822558c456",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182); Record lane failing tests in verify-runs (#3487)"
+}

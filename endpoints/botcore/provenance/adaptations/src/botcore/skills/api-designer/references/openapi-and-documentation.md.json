@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/api-designer/references/openapi-and-documentation.md",
+  "upstream_sha256": "cd9f78069bbf731647c5e0788c27dfca17550a8bebfec1f0223262c6bfbf4dbf",
+  "staged_sha256": "cd9f78069bbf731647c5e0788c27dfca17550a8bebfec1f0223262c6bfbf4dbf",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

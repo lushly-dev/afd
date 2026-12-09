@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_host_http.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ce7efc01fe3086a87e549377a2b799fd7b488a58c81c2ef8d1129f094cf870e7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Move tailnet-range test fixtures to the range's edge addresses, which the tailnet-literal check allows (#2472); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466); Writer tokens for the factory gateway, step 1a of #4365"
+}

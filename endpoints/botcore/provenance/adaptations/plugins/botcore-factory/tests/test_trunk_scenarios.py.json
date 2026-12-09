@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_trunk_scenarios.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4c2aaa324f2e03db6bb3f6824a51f919d9fc7ecd1e18ae23f2eca28f5d03513f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands; Include step commandError in trunk scenario failure output (#4747)"
+}

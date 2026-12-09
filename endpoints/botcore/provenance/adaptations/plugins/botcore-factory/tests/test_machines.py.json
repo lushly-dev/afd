@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_machines.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "9c6b7ea2247122e104dbd5f64b926036e0eef4d28831ead4172788fc6ddf7aaa",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Readiness records and the lane host go by the machine's alias, not its host name (#3288); Recorder writes raw UTF-8 like provenance-merge.mjs (#3503); lane hand-off without a published status leaves the request for the lane host (#3966); a drain off the lane host is refused (#3937); Owner token off disk: token owner hands it over on the terminal; lane-host-probe names owner.token files (#4175); Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175); outside work stays held through lane-host recovery, hand-off ingest and long timelines (#4343 items 4-6); outside work held through recovery, ingest and long timelines (lushly-dev/afd#4343); Recovery drops a refused branch's PRs, ref, then requests, and reads the inbox first (#4343); Recovery reads the inbox again after the refs and records refused heads for ingest (#4343); Recovery's cleanup leaves a surviving request to ingest's own judgement (#4343)"
+}

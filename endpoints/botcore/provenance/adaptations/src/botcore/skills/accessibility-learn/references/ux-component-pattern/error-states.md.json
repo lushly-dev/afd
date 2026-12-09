@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/ux-component-pattern/error-states.md",
+  "upstream_sha256": "98c3c01c977dee2168dcdeacba84c3f0b25561bbc64adb36bface23bf3409d52",
+  "staged_sha256": "98c3c01c977dee2168dcdeacba84c3f0b25561bbc64adb36bface23bf3409d52",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

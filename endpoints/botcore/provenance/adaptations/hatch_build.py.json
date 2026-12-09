@@ -1,0 +1,11 @@
+{
+  "path": "hatch_build.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4e1742e5a190b5ce4a9aee7471bed1fd94dca00d21126ca67cc546654687b22a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Stamp the adaptations digest into the wheel and sdist at build, not in the repository (lushly-dev/afd#1610); Keep each recorded file's row in its own file under provenance/adaptations/ and assemble adaptations.json when built; the packaged copy is no longer committed (lushly-dev/afd#4787)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_plugin_loader.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "07746045bd28dc9d91f303583c297ad0c3b34d95766ce8bae9b647721bfdf847",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795); Every core command on the managed surface, the CLI generated from the host catalog (#1792)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/decisions.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "5e345c2d3e55ef27ec8054d6b15749f0411bcd4e9090feafee7f59182886d3e2",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Format 2 gate decisions and factory gate-change hold (#3490)"
+}

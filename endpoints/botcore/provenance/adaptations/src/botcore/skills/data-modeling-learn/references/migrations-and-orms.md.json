@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/data-modeling-learn/references/migrations-and-orms.md",
+  "upstream_sha256": "f0f89b6491135709ae4566d2b934a26ec89eaafb2a583f653fbacba01498fe78",
+  "staged_sha256": "f0f89b6491135709ae4566d2b934a26ec89eaafb2a583f653fbacba01498fe78",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

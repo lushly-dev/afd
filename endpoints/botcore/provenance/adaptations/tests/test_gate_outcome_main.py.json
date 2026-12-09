@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_main.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "22ec7ab07517b448fadf75e62a88da83c2401caacb04f040cc49b12a2deefb85",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Count fix commits in every touched unit and separate records from source (#2551); Format test_gate_outcome_main.py; Fix changelog/CMakeLists record classification and v1 report warning (#2551); Hold the main source to half of a gate-outcome collection's request limit only when reviews follows, so reviews is not starved (#4528); Test that main alone reports the request limit, not a share (#4528)"
+}

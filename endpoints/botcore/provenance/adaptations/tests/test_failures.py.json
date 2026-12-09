@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_failures.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b12bd11e60f47781687ed4175290bb02751cd5ac4f0aeafaacc2466b911791ec",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182); Every core command on the managed surface, the CLI generated from the host catalog (#1792); failing-tests-read: its no-log refusal names --file and standard input for a command-line caller; Write failing-tests-read's test logs as UTF-8, so the tests pass on Windows, whose default code page cannot encode the cross mark node:test prints; Record lane failing tests in verify-runs (#3487)"
+}

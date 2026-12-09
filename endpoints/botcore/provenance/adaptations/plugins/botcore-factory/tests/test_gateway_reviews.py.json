@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_reviews.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "18d1d8973af8876dae4f5c441850b9396b5454bf6708cf554d9b500d7047af69",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; Recorder writes raw UTF-8 like provenance-merge.mjs (#3503); lane hand-off without a published status leaves the request for the lane host (#3966); a drain off the lane host is refused (#3937); Keep the reviewed base SHA on gateway review records (#4456); Writer tokens wired into cells, sessions and the lane, step 1b of #4365"
+}

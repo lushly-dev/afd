@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_scenarios.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "39ad1f3f984e1adc474118a4f30b5a0be750dbb7b7d14bf91b90e2dc6819bd78",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue; Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); lane-prioritize: move a lane entry to the front of the factory queue; Include step commandError in factory scenario failure output (#4747)"
+}

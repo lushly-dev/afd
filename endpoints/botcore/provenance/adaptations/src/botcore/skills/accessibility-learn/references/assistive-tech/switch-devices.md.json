@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/assistive-tech/switch-devices.md",
+  "upstream_sha256": "ac3ad28304c9f9102bf18ae2b603efd45b1b855921133ad1b1d07e7127005d07",
+  "staged_sha256": "ac3ad28304c9f9102bf18ae2b603efd45b1b855921133ad1b1d07e7127005d07",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

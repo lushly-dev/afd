@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/wake.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "92e7e11cf1f0853fc3423afa87588b60ece9f6568d9d6aa902be0a2b71796437",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory: wake a fresh foreman session per lane event through a signed T3 Code webhook (lushly-dev/afd#3277); Log a fixed line when the factory webhook is not configured, so no value that can carry the secret reaches the lane's output (CodeQL py/clear-text-logging-sensitive-data, #3286); Readiness records and the lane host go by the machine's alias, not its host name (#3288)"
+}

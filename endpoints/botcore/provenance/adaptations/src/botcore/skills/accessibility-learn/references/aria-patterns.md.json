@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/aria-patterns.md",
+  "upstream_sha256": "f48016dafa815598ff4c02c7ff40acc2eeb288d827f277bc2284595802716153",
+  "staged_sha256": "f48016dafa815598ff4c02c7ff40acc2eeb288d827f277bc2284595802716153",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

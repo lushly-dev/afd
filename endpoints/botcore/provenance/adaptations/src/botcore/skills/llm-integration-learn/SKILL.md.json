@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/llm-integration-learn/SKILL.md",
+  "upstream_sha256": "185a3f387b8ffc9600ea04b91fc9400a19869041c4d894cc22f76588b99291f0",
+  "staged_sha256": "185a3f387b8ffc9600ea04b91fc9400a19869041c4d894cc22f76588b99291f0",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

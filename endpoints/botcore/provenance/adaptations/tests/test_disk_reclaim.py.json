@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_disk_reclaim.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3f88e465d7619a8ab8e7bbcdf7336f3d2eecbe5734ea3e4b3c9d2ae750704ab7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "disk-reclaim: carry out tiers 0 and 1 (lushly-dev/afd#1689); disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene: deep and long-path walks, Windows lock record (lushly-dev/afd#1688, #1689); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Fix Cargo build-dir aged cleanup defaults, bucket leaf handling, scoped busy check, and low-space aged pressure escalation (lushly-dev/afd#2373); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Align merged #2377 disk files with ruff format and mypy strict types (#1757); Escalate oversized idle in-tree outputs under low-space pressure and guard .cargo-lock in tier-1 strips (lushly-dev/afd#2241); disk-reclaim keeps a git checkout inside an aged folder as a warning, not a failure (#2625); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+}

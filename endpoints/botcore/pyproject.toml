@@ -70,11 +70,12 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/botcore"]
 
-# hatch_build.py stamps adaptations.json's digest into the packaged provenance.json.
+# hatch_build.py adds the provenance records to src/botcore/provenance/: adaptations.json assembled
+# from provenance/adaptations/ and its digest stamped into provenance.json.
 [tool.hatch.build.hooks.custom]
 
 [tool.hatch.build]
-include = ["src/botcore/**/*.py", "src/botcore/py.typed", "src/botcore/skills/**/*.md", "src/botcore/skills/**/scripts/*.mjs", "src/botcore/provenance/*"]
+include = ["src/botcore/**/*.py", "src/botcore/py.typed", "src/botcore/skills/**/*.md", "src/botcore/skills/**/scripts/*.mjs"]
 
 [tool.ruff]
 line-length = 100

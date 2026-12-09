@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_checks.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "71586b32c389f3be174cd19ac02ec7b86f25957e66b8f3f85c774c4651cf7db3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324)"
+}

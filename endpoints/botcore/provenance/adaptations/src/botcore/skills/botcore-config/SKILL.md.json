@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/botcore-config/SKILL.md",
+  "upstream_sha256": "8355eb61c097536213ed17d396bbda4df9640659d7aba6b37fac6a8d823527a3",
+  "staged_sha256": "8355eb61c097536213ed17d396bbda4df9640659d7aba6b37fac6a8d823527a3",
+  "current_import_sha256": "28b8c959b29c6778b9d881bb64027baa7954a6a5d31c1eee6f59d68e8850779d",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "State only wired settings; add the [skills] section and retired skills; add the [sweep] section; Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829)"
+}

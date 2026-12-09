@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/content-humanizer/references/remediation.md",
+  "upstream_sha256": "bf270658c17deabde25b76d4f9ac9b3cf43ba7874836c616e73eb48f8aab4a95",
+  "staged_sha256": "bf270658c17deabde25b76d4f9ac9b3cf43ba7874836c616e73eb48f8aab4a95",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

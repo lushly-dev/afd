@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_handoff_watch_backoff.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "233d506f148e3068c67ebdd2e60c3cf2f6e9810a7c6579428dcd10a8df13be07",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Recorder writes raw UTF-8 like provenance-merge.mjs (#3503); lane hand-off without a published status leaves the request for the lane host (#3966); a drain off the lane host is refused (#3937)"
+}

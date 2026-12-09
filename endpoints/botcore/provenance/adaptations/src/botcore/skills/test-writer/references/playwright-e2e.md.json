@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/test-writer/references/playwright-e2e.md",
+  "upstream_sha256": "0c590cde3edfe5bea51959dc5f93073ee825d30370d6e5dbda1e36d1b04450f6",
+  "staged_sha256": "0c590cde3edfe5bea51959dc5f93073ee825d30370d6e5dbda1e36d1b04450f6",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

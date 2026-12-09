@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/component-tester/references/visual-regression.md",
+  "upstream_sha256": "a49927952f9fe4a55728ae4ba93b83d5c707a840824b8bc02b75ff6e475e521f",
+  "staged_sha256": "a49927952f9fe4a55728ae4ba93b83d5c707a840824b8bc02b75ff6e475e521f",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

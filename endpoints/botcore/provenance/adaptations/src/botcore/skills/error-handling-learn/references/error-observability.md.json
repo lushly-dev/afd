@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/error-handling-learn/references/error-observability.md",
+  "upstream_sha256": "f799a305208c554b58a84188c139c376431b5cab24b36dcf1e6524c76b2ec43a",
+  "staged_sha256": "f799a305208c554b58a84188c139c376431b5cab24b36dcf1e6524c76b2ec43a",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

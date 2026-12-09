@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/utils/workspace.py",
+  "upstream_sha256": "efd7e53b059213ecfaf22169a28dfe79be9d1b7a7c76d9adeacb1c8121acac23",
+  "staged_sha256": "2f0ff0b4e8aae12d8f23ddda3d0062396ef5e440f7006298d3345c83a52e5d9a",
+  "current_import_sha256": "6728b19eaaf251ece06317113c560f39d9b61a605a96f9ab622e1a3485538283",
+  "stage_classification": "modified-upstream",
+  "stage_reason": "Use task-local explicit target context without changing cwd",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

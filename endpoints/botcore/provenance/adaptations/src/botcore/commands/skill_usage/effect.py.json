@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/skill_usage/effect.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "674b54eae15cbb10e1d1c307c9b8c04074c1dec91288b859223c9778d7a25a34",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829)"
+}

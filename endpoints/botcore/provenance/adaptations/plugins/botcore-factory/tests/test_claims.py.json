@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_claims.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ad4f8523189bebd27b61dec584a3aa3c5688d65669a63d270db2aeda9d8b1fd0",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Let a release end only its own branch's claim, so a session that loses a claim race leaves the winner's claim standing; Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); Claim comments name the machine by a random alias kept per machine and the session by a hash, not their names (#2472); Readiness records and the lane host go by the machine's alias, not its host name (#3288)"
+}

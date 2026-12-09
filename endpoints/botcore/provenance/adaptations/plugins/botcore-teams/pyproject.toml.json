@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/pyproject.toml",
+  "upstream_sha256": "e84c561a99f99910037bd12dcecd6f6a53548f83ad1db4be8a3aa0dfc17c82a0",
+  "staged_sha256": "e84c561a99f99910037bd12dcecd6f6a53548f83ad1db4be8a3aa0dfc17c82a0",
+  "current_import_sha256": "505a7b6281466dd2d72084333e7f961ec8bf4b257da90b28ffaf786713e80aa3",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Unpublished plugins state Development Status 2 - Pre-Alpha, the PyPI classifier of the repository's In development maturity (lushly-dev/afd#2473)"
+}

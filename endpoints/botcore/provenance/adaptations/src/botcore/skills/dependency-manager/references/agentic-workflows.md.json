@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dependency-manager/references/agentic-workflows.md",
+  "upstream_sha256": "0cba3e24e606c5d1a903f6d11044f4cb687817ebd526ba24ac4d3c0674784af8",
+  "staged_sha256": "0cba3e24e606c5d1a903f6d11044f4cb687817ebd526ba24ac4d3c0674784af8",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

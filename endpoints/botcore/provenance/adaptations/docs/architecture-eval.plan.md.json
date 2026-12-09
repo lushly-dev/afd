@@ -1,0 +1,10 @@
+{
+  "path": "docs/architecture-eval.plan.md",
+  "upstream_sha256": "b9f8e41370a4fb51f32cc650ced4c762c0f0978fea6cc6948135964b3da452e6",
+  "staged_sha256": "b9f8e41370a4fb51f32cc650ced4c762c0f0978fea6cc6948135964b3da452e6",
+  "current_import_sha256": "b9f8e41370a4fb51f32cc650ced4c762c0f0978fea6cc6948135964b3da452e6",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

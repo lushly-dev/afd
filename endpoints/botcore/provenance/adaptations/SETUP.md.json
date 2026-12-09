@@ -1,0 +1,10 @@
+{
+  "path": "SETUP.md",
+  "upstream_sha256": "2870d372847f64596db5b1fa974522ca8e959ff65683b066cdcb1d42bc8c124b",
+  "staged_sha256": "2870d372847f64596db5b1fa974522ca8e959ff65683b066cdcb1d42bc8c124b",
+  "current_import_sha256": "3f75b9cc1e2d0dacf181a9faeff66b0c400b443125e47acbcc281e2449fdc9c8",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Make the diff-scoped quality gate pass on main: portability markers, lint scope, format decision (lushly-dev/afd#513); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

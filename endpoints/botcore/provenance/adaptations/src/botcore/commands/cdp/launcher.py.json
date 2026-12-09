@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/cdp/launcher.py",
+  "upstream_sha256": "c001e66c872e72f2f2ea45432c001080bc211239a207ba48029b80cd97f6df96",
+  "staged_sha256": "c001e66c872e72f2f2ea45432c001080bc211239a207ba48029b80cd97f6df96",
+  "current_import_sha256": "c001e66c872e72f2f2ea45432c001080bc211239a207ba48029b80cd97f6df96",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

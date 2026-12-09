@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/gate-discipline/scripts/shell-commands.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "da6a44a27a94fdf98cd4128bb0e89d56448db6f49d90d5d07643dd497032941b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Credit a runner only where a command starts its script; split shell reading into shell-commands.mjs (#4252); reviewed change: subshell groups when crediting a runner (#4252); reviewed change: command substitution as a subshell when crediting a runner (#4252); reviewed change: quoted command substitution when crediting a runner (#4252)"
+}

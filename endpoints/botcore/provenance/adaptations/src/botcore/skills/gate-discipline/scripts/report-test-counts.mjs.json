@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/gate-discipline/scripts/report-test-counts.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7ae33cef3c9d514408ddcad8e19c9f1748ed1d8bd2481d7c86662d131202dc55",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Review fixes (lushly-dev/afd#4079, #4216): JSX braces kept balanced, tag comments and type arguments read, rewind restores only the span it touched with a depth cap, typed and destructured test bodies; listed runners are not read as launchers, keep the printed path for failUntracked, report every printed file in scope and name each runner in its own failure; the test reports ignore unread entries"
+}

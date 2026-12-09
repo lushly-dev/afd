@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/units.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2398b248d1b8d96e218013256c0080b181b5077b0e8f33c7aee6298540a934f9",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Count fix commits in every touched unit and separate records from source (#2551); Fix changelog/CMakeLists record classification and v1 report warning (#2551)"
+}

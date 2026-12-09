@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_lane_slots.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "325db2647decaf2cf8c3904acbd14055bf7ed1543514a62113644fff6600e634",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659)"
+}

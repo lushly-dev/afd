@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/proposed/azure-connectors/azure-connectors.plan.md",
+  "upstream_sha256": "43f5ada7ad5abe5d5caf8f7ca7dcdf550d66239120372e5a7be359153753c2da",
+  "staged_sha256": "43f5ada7ad5abe5d5caf8f7ca7dcdf550d66239120372e5a7be359153753c2da",
+  "current_import_sha256": "43f5ada7ad5abe5d5caf8f7ca7dcdf550d66239120372e5a7be359153753c2da",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

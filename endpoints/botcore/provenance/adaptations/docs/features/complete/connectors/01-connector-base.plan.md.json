@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/connectors/01-connector-base.plan.md",
+  "upstream_sha256": "038319052ee54accfe12a7ba2addb8f1c41938558a144e7d34d671743081b8de",
+  "staged_sha256": "038319052ee54accfe12a7ba2addb8f1c41938558a144e7d34d671743081b8de",
+  "current_import_sha256": "038319052ee54accfe12a7ba2addb8f1c41938558a144e7d34d671743081b8de",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

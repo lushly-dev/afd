@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-llm/src/botcore_llm/chat_stream.py",
+  "upstream_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
+  "staged_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
+  "current_import_sha256": "7eeec7e37941a22dbd7a1e588f53f45dfbf37744cc884f9135d70aebdf82226f",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

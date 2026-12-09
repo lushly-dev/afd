@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/loam_os.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "26503a202e0705813e4d9a5507547c6910e75673f2249a29baaf8bd375513ad6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; Loam OS steps carry a pass line from machine_step_pass_lines (lushly-dev/afd#3475); Loam OS M1 step 13 (#2925): a machine validation reads its whole validate log for suites that passed only on their retry, as a slot validation does, holds on a retryable refusal and validates again when the log expired; Carry a main-moved rerun's unreached suites from the attempt's last full pass, bound by --prior at the push (lushly-dev/afd#4789)"
+}

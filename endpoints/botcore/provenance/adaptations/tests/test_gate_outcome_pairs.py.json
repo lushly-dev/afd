@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_pairs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "710e74456287d4b9757b661728613f0cf8dc5d4a56998620a0b06e8020fef075",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); gate-outcome-collect keeps and finds pull request run numbers (#4186); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Say the gate outcome collection is working while it reads its record, builds pairs and folds (#4199); gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/pairs_diff.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8e814e682429341541cfce86c647c6a846964d023f5d7a59b8ca748f39a50b14",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): address Pass 3 review findings; Phase 3C (#3489): address Pass 4/5 review findings (local PR linking, fold invariance, quiet, example merge, tests_passed_later); Phase 3C (#3489): apply ruff format; Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes; Pairing reads a missing commit without lazy-fetching it; Release a disk-setup test's waiting threads before a failure is reported (#4656); refuse every transport to an older git's lazy fetch in gate-outcome pairing (#4643)"
+}

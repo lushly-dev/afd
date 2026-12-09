@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-llm/src/botcore_llm/client.py",
+  "upstream_sha256": "32a60efdf1d2be426183e82a5e48458af8b03142e0187da98334df83cab767b1",
+  "staged_sha256": "32a60efdf1d2be426183e82a5e48458af8b03142e0187da98334df83cab767b1",
+  "current_import_sha256": "32a60efdf1d2be426183e82a5e48458af8b03142e0187da98334df83cab767b1",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

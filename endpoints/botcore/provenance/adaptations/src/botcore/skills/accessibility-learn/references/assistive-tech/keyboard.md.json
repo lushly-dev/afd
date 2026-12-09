@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/assistive-tech/keyboard.md",
+  "upstream_sha256": "dedb4bf3db4828f8a1d53d93537138bc554101ea1abfb1414ffe0835366da7cc",
+  "staged_sha256": "dedb4bf3db4828f8a1d53d93537138bc554101ea1abfb1414ffe0835366da7cc",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

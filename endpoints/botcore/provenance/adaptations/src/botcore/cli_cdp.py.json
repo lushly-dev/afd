@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/cli_cdp.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": null,
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
+}

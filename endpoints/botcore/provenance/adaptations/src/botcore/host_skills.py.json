@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/host_skills.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ad7a5d05058f7e9f634bb1051b40f7d109ea6c906396f22936313c8142089dd0",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504)"
+}

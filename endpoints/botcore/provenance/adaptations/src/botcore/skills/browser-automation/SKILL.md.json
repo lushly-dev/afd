@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/browser-automation/SKILL.md",
+  "upstream_sha256": "2c5062ee74a9014f3f2914a65d74f41d56466f09e32fb3a02c914ccbaa6abb8c",
+  "staged_sha256": "2c5062ee74a9014f3f2914a65d74f41d56466f09e32fb3a02c914ccbaa6abb8c",
+  "current_import_sha256": "3ac73ae1db4fa754d85457094a00c89368361172576615117f8a030433fe46bf",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Rewrite to the cdp commands' verified behaviour, including traces; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778)"
+}

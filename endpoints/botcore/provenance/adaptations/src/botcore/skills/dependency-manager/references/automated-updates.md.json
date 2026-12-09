@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dependency-manager/references/automated-updates.md",
+  "upstream_sha256": "64796918222ecbf65b95dea9218623754580881a9d443080d633eeec5524d77e",
+  "staged_sha256": "64796918222ecbf65b95dea9218623754580881a9d443080d633eeec5524d77e",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

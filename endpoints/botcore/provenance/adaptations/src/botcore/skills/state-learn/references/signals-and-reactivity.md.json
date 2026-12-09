@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/state-learn/references/signals-and-reactivity.md",
+  "upstream_sha256": "13274b0630a63e9ff4c94cbe1875504a6dc0ab34ce0d95fa06b7c5654aaa2d75",
+  "staged_sha256": "13274b0630a63e9ff4c94cbe1875504a6dc0ab34ce0d95fa06b7c5654aaa2d75",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

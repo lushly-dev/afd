@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dependency-manager/references/monorepo-patterns.md",
+  "upstream_sha256": "ec229fd145e876a1f10d3b1549ce40e8cb7785031e7db4564b9913ddb0755ad2",
+  "staged_sha256": "ec229fd145e876a1f10d3b1549ce40e8cb7785031e7db4564b9913ddb0755ad2",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

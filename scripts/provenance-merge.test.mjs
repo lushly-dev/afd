@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
 	encode,
 	merge3,
+	mergeRowFiles,
 	mergeUnit,
 	RecordConflict,
 	resolve,
@@ -48,6 +49,10 @@ describe('the records it writes', () => {
 		assert.equal(unitOf(HEALTH_PIN).unit.dir, HEALTH);
 		assert.equal(unitOf(HEALTH_PIN).pin, true);
 		assert.equal(unitOf('endpoints/botcore/src/botcore/server.py'), null);
+		const row = unitOf(`${BOTCORE}/adaptations/src/botcore/host.py.json`);
+		assert.equal(row.unit.dir, BOTCORE);
+		assert.equal(row.row, 'src/botcore/host.py');
+		assert.equal(unitOf(`${BOTCORE}/adaptations/src/botcore/notes.txt`), null);
 		assert.equal(unitOf('endpoints/health/src/lushly_health/core.py'), null);
 		assert.equal(unitOf('packages/core/provenance/provenance.json'), null);
 	});
@@ -833,6 +838,203 @@ describe('resolve, against a real merge', () => {
 			// FAST-AF still commits it on both sides here, so it is recomputed as before.
 			const fast = read(root, `${FAST_AF}/provenance.json`).records.adaptations.sha256;
 			assert.equal(fast, sha(readFileSync(join(root, FAST_AF, 'adaptations.json'))));
+		});
+	});
+
+	describe("Botcore's rows, one file each (#4787)", () => {
+		const ROWS = `${BOTCORE}/adaptations`;
+		/** Botcore's records with each row in its own file, no mirror and no adaptations digest. */
+		const rowRecords = (files) => {
+			const upstream = encode({ files: [] });
+			const out = {
+				[`${BOTCORE}/upstream-selected.json`]: upstream,
+				[`${BOTCORE}/provenance.json`]: encode({
+					schema_version: 2,
+					records: {
+						upstream: { manifest: 'upstream-selected.json', sha256: sha(upstream) },
+						adaptations: { manifest: 'adaptations.json' },
+					},
+				}),
+			};
+			for (const row of files) out[`${ROWS}/${row.path}.json`] = encode(row);
+			return out;
+		};
+		const base = [
+			['a.py', 'a0'],
+			['b.py', 'b0'],
+			['src/c.py', 'c0'],
+		];
+		/** main and the branch from one base, the branch merging main; `legacy` keeps the old shape. */
+		const twoBranches = (t, branchRows, mainRows, { legacy = false, intoMain = false } = {}) => {
+			const { root, git, commit } = repo(t);
+			const shape = legacy ? (files) => records(BOTCORE, files, {}, { digest: false }) : rowRecords;
+			commit(shape(rows(...base)), 'base');
+			git(['checkout', '-q', '-b', 'feat']);
+			commit(shape(rows(...branchRows)), 'branch');
+			git(['checkout', '-q', 'main']);
+			if (legacy) {
+				git(['rm', '-q', '-r', '--', `${BOTCORE}/adaptations.json`, MIRROR]);
+				commit(rowRecords(rows(...base)), 'main moves the rows into their files');
+			}
+			commit(rowRecords(rows(...mainRows)), 'main');
+			// The lane merges the branch into main; base:sync merges main into the branch.
+			if (!intoMain) git(['checkout', '-q', 'feat']);
+			let conflicted = false;
+			try {
+				git(['merge', '-q', '--no-edit', intoMain ? 'feat' : 'main']);
+			} catch {
+				conflicted = true;
+			}
+			return { root, git, conflicted };
+		};
+		const rowOf = (root, path) => read(root, `${ROWS}/${path}.json`);
+
+		it('merges branches that recorded different files, even adjacent ones, with no conflict', (t) => {
+			const { root, conflicted } = twoBranches(
+				t,
+				[['a.py', 'a1', 'branch'], ...base.slice(1)],
+				[base[0], ['b.py', 'b1', 'main'], base[2]]
+			);
+			assert.equal(conflicted, false);
+			assert.equal(rowOf(root, 'a.py').current_import_sha256, 'a1');
+			assert.equal(rowOf(root, 'b.py').current_import_sha256, 'b1');
+		});
+
+		it("merges a row both sides recorded from the merged file's bytes, without a mirror", (t) => {
+			const { root, git, conflicted } = twoBranches(
+				t,
+				[base[0], base[1], ['src/c.py', 'c1', 'the branch']],
+				[base[0], base[1], ['src/c.py', 'c2', 'main']]
+			);
+			assert.ok(conflicted);
+			assert.equal(
+				git(['diff', '--name-only', '--diff-filter=U']).trim(),
+				`${ROWS}/src/c.py.json`,
+				"only that file's row conflicts"
+			);
+			write(root, { 'endpoints/botcore/src/c.py': 'both edits\n' }); // As git merged it.
+			const written = resolve(git, root);
+			assert.ok(written.includes(`${ROWS}/src/c.py.json`));
+			assert.ok(!written.some((path) => path.startsWith(MIRROR)));
+			assert.ok(!existsSync(join(root, MIRROR)));
+			const row = rowOf(root, 'src/c.py');
+			assert.equal(row.current_import_sha256, sha('both edits\n'));
+			assert.equal(row.import_reason, 'main; the branch');
+			assert.equal(git(['diff', '--name-only', '--diff-filter=U']).trim(), '');
+			git(['commit', '-q', '--no-edit']);
+		});
+
+		it("moves an older branch's rows into their files and removes adaptations.json and the mirror", (t) => {
+			const { root, git, conflicted } = twoBranches(
+				t,
+				[
+					['a.py', 'a1', 'the branch'],
+					base[1],
+					['src/c.py', 'c1', 'the branch'],
+					['d.py', 'd1', 'the branch'],
+				],
+				[base[0], ['b.py', 'b1', 'main'], ['src/c.py', 'c2', 'main']],
+				{ legacy: true }
+			);
+			assert.ok(conflicted, 'the branch edited the files main removed');
+			const unmerged = git(['diff', '--name-only', '--diff-filter=U']).trim().split('\n');
+			assert.ok(unmerged.includes(`${BOTCORE}/adaptations.json`));
+			write(root, { 'endpoints/botcore/src/c.py': 'both edits\n' }); // As git merged it.
+			const written = resolve(git, root);
+			assert.ok(written.includes(`${BOTCORE}/adaptations.json`));
+			assert.equal(git(['diff', '--name-only', '--diff-filter=U']).trim(), '');
+			assert.equal(git(['ls-files', '--', `${BOTCORE}/adaptations.json`, MIRROR]).trim(), '');
+			assert.ok(!existsSync(join(root, BOTCORE, 'adaptations.json')));
+			assert.deepEqual(
+				['a.py', 'b.py', 'src/c.py', 'd.py'].map((path) => rowOf(root, path).current_import_sha256),
+				['a1', 'b1', sha('both edits\n'), 'd1']
+			);
+			assert.equal(rowOf(root, 'src/c.py').import_reason, 'main; the branch');
+			assert.ok(!('sha256' in read(root, `${BOTCORE}/provenance.json`).records.adaptations));
+			assert.equal(written.filter((path) => path === `${MIRROR}/adaptations.json`).length, 1);
+			git(['commit', '-q', '--no-edit']);
+		});
+
+		it('moves them the same way when the older branch is the one merged in, as the lane does', (t) => {
+			const { root, git, conflicted } = twoBranches(
+				t,
+				[base[0], base[1], ['src/c.py', 'c1', 'the branch'], ['d.py', 'd1', 'the branch']],
+				[base[0], ['b.py', 'b1', 'main'], ['src/c.py', 'c2', 'main']],
+				{ legacy: true, intoMain: true }
+			);
+			assert.ok(conflicted);
+			write(root, { 'endpoints/botcore/src/c.py': 'both edits\n' }); // As git merged it.
+			resolve(git, root, { onlyOwn: true });
+			assert.equal(git(['diff', '--name-only', '--diff-filter=U']).trim(), '');
+			assert.equal(git(['ls-files', '--', `${BOTCORE}/adaptations.json`, MIRROR]).trim(), '');
+			assert.deepEqual(
+				['b.py', 'src/c.py', 'd.py'].map((path) => rowOf(root, path).current_import_sha256),
+				['b1', sha('both edits\n'), 'd1']
+			);
+			// HEAD is main here, so main's reason comes second.
+			assert.equal(rowOf(root, 'src/c.py').import_reason, 'the branch; main');
+		});
+	});
+
+	describe('what it refuses before writing a row (#4787)', () => {
+		const row = (path, current = 'h') => ({
+			path,
+			current_import_sha256: current,
+			import_reason: '',
+		});
+		/** mergeRowFiles over HEAD on the old layout and MERGE_HEAD on the rows. */
+		const migrate = ({ base, head, conflictedRows = [], versions = () => [] }) =>
+			mergeRowFiles({
+				names: () => new Set(['provenance.json']),
+				versions: (name) => (name === 'provenance.json' ? [{}, {}, {}] : versions(name)),
+				current: () => undefined,
+				readFile: () => Buffer.from('x'),
+				rows: 'adaptations',
+				conflictedRows,
+				hasRows: (side) => side === 'MERGE_HEAD',
+				version: (side, name) =>
+					name === 'adaptations.json' ? { base, HEAD: head }[side] : undefined,
+			});
+
+		it('a row path that leaves the unit', () => {
+			for (const path of ['../escape.py', '/abs.py', 'a\\b.py', 'C:/x.py', 'a//b.py'])
+				assert.throws(
+					() => migrate({ base: { files: [] }, head: { files: [row(path)] } }),
+					/invalid row path/,
+					path
+				);
+			assert.throws(
+				() => migrate({ base: { files: [] }, head: { files: [] }, conflictedRows: ['../x.py'] }),
+				/invalid row path/
+			);
+		});
+
+		it('a manifest without a files list, or with a path twice, instead of removing rows', () => {
+			assert.throws(
+				() => migrate({ base: { files: [row('a.py')] }, head: { kind: 'broken' } }),
+				/HEAD's adaptations\.json has no files list/
+			);
+			assert.throws(
+				() => migrate({ base: { files: [] }, head: { files: [row('a.py'), row('a.py', 'g')] } }),
+				/records a\.py twice/
+			);
+		});
+
+		it('a merge that would remove a row, or a row file holding another path', () => {
+			assert.throws(
+				() => migrate({ base: { files: [row('a.py')] }, head: { files: [] } }),
+				/would remove the row for a\.py/
+			);
+			assert.throws(
+				() =>
+					migrate({
+						base: { files: [] },
+						head: { files: [] },
+						conflictedRows: ['a.py'],
+						versions: () => [row('a.py'), row('b.py'), row('a.py', 'g')],
+					}),
+				/holds another path's row/
+			);
 		});
 	});
 

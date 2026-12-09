@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_linux.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f68e78ee4176e4fc6d423045c33e323da9a419919a81ba527a137a2fefd98103",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Run the factory gateway on Linux: render and check a systemd unit from the listen file, and test the Linux install, reconfigure and import scripts (#3892); Linux install of the factory gateway (#3892): review fixes; Owner token off disk: token owner hands it over on the terminal; lane-host-probe names owner.token files (#4175); Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175)"
+}

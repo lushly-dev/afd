@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/security-auditor/references/tooling-and-cicd.md",
+  "upstream_sha256": "d76f064ccf0f353b2eb29a9f6d95e1c2c2fe41b8198b6817610d3dbf7f271f65",
+  "staged_sha256": "d76f064ccf0f353b2eb29a9f6d95e1c2c2fe41b8198b6817610d3dbf7f271f65",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

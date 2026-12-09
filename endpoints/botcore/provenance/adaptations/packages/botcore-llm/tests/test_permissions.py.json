@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-llm/tests/test_permissions.py",
+  "upstream_sha256": "0ba198ce07082c3a1c566cb5e66907bf6c45eeeb2fae790f3a621028add79eee",
+  "staged_sha256": "0ba198ce07082c3a1c566cb5e66907bf6c45eeeb2fae790f3a621028add79eee",
+  "current_import_sha256": "b9a1a7c59513c09e0a78b7ae24b1b0b6b4162f7ecdbfd395748b0b825a6d53ec",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Fix Batch 5 P0/P1 bugs (#1871-#1875); Bridged LLM tools dispatch through a managed host under its policy; shell allowlist admits one simple command only; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing"
+}

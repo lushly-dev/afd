@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_issue_tree.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "9f14340ef859e17a91839a0ee2865647ff0d8a3932ea13e39191259392ca4c05",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway: issue types and parents through issue-create and issue-set (#2729); Factory gateway: an unanswered unkeyed issue-create or issue-comment is not retryable (#2850); Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963)"
+}

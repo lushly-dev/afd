@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/tests/scenarios/team-status.yaml",
+  "upstream_sha256": "b84bf50f1e6ffc3a75348832da2de73f42dac463e65f0d1df0a44dc1b483b197",
+  "staged_sha256": "b84bf50f1e6ffc3a75348832da2de73f42dac463e65f0d1df0a44dc1b483b197",
+  "current_import_sha256": "b84bf50f1e6ffc3a75348832da2de73f42dac463e65f0d1df0a44dc1b483b197",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

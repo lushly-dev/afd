@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-memory/src/botcore_memory/models.py",
+  "upstream_sha256": "8339fa7465bf4ff89ec9f1997f6712cf44b68c4b8aa0e858400d63b5545caa54",
+  "staged_sha256": "8339fa7465bf4ff89ec9f1997f6712cf44b68c4b8aa0e858400d63b5545caa54",
+  "current_import_sha256": "171bda08847e26b00b1a4c2626b86f8a5ea5fedda0c7a7e588b351fcb21ce684",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys"
+}

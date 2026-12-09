@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_skill_index.py",
+  "upstream_sha256": "2dde847e701913e44524957e2a2d9de49cc8b7de9d09f8f75c81e3db5f4f4439",
+  "staged_sha256": "2dde847e701913e44524957e2a2d9de49cc8b7de9d09f8f75c81e3db5f4f4439",
+  "current_import_sha256": "ae5baac8f80d5b8ff4395632aabb8222e9b5c7bcd056ae4c310650f9c248e2cb",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Cover versions read from metadata"
+}

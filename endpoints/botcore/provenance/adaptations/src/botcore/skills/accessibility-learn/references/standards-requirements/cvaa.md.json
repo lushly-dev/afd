@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/standards-requirements/cvaa.md",
+  "upstream_sha256": "449b7f4a95b34c73d0e77dc82db3eb7eced187cdf95b87d4f2858e55e747eadd",
+  "staged_sha256": "449b7f4a95b34c73d0e77dc82db3eb7eced187cdf95b87d4f2858e55e747eadd",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

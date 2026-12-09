@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_lane_host_lock.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e45fc7675555493ca7893944f9e110dca331bd43dd443eb9858c74448e5a3035",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/api-designer/references/security-patterns.md",
+  "upstream_sha256": "cc54a114d0339a49e8ce3498f36c2c21d03199fe8ff0532c0c9237bb9e47576e",
+  "staged_sha256": "cc54a114d0339a49e8ce3498f36c2c21d03199fe8ff0532c0c9237bb9e47576e",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

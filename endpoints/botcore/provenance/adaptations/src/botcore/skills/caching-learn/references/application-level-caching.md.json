@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/caching-learn/references/application-level-caching.md",
+  "upstream_sha256": "73228d33bce1c3972d2d9120ca9e7c7e2ff5742139bbe7d269b65004802bf0c2",
+  "staged_sha256": "73228d33bce1c3972d2d9120ca9e7c7e2ff5742139bbe7d269b65004802bf0c2",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_workspace.py",
+  "upstream_sha256": "35b31b1a4773105b4113503095a98543a347e2616193892d055a0a1a61e3755e",
+  "staged_sha256": "35b31b1a4773105b4113503095a98543a347e2616193892d055a0a1a61e3755e",
+  "current_import_sha256": "939f801ca7237db03eac438236023360dc252257606b0e35b7d06d169a51b69c",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

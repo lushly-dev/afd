@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/browser-automation/references/session-management.md",
+  "upstream_sha256": "e4976f94b11efef79567b71802a305941e8f2d99b2c5aa3b6499ce58a2219102",
+  "staged_sha256": "e4976f94b11efef79567b71802a305941e8f2d99b2c5aa3b6499ce58a2219102",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/undo.py",
+  "upstream_sha256": "f78e8539ab40c4a86b86a9870d6ae52bad89d72849e74b25083674d0ddd1b915",
+  "staged_sha256": "2a29da29e3a450fef329081648041ea78553170ecf3977b7e71d96339d0a430e",
+  "current_import_sha256": "2a29da29e3a450fef329081648041ea78553170ecf3977b7e71d96339d0a430e",
+  "stage_classification": "modified-upstream",
+  "stage_reason": "Scope managed-host history to its explicit worktree",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

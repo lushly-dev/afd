@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/_mcp.py",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "current_import_sha256": "8297766f4e21e8efc3f33888bac646ac8790b3076ac3bf9827b83cf3e361cc5b",
+  "stage_classification": "not-in-staging",
+  "stage_reason": "Not selected in the frozen staged-input payload",
+  "import_classification": "added-after-staging",
+  "import_reason": "Adapt SDK 1/2 imports without eagerly requiring MCP in base installs; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/intake.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f457031c074ab4d6596afde8025848f4d0caed0a62ffa56b4e65c43765ce16bd",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Hold an outside account's issue at the gateway's issue-claim and count intake:accepted only from the owner or the App (#4343)"
+}

@@ -19,7 +19,12 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from verify_provenance import packaged_records, verify_artifacts, verify_records
+from verify_provenance import (
+    packaged_records,
+    repository_records,
+    verify_artifacts,
+    verify_records,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECTS = (
@@ -137,14 +142,15 @@ def audit(artifacts: Path) -> list[dict]:
             }
         )
     assert not expected, f"Missing wheels: {expected}"
-    # The wheel and sdist carry the repository's records, the envelope stamped with
-    # adaptations.json's digest (hatch_build.py).
+    # The wheel and sdist carry the repository's records, adaptations.json assembled from its rows
+    # and the envelope stamped with that file's digest (hatch_build.py).
     verify_artifacts(artifacts)
+    committed_records = repository_records(ROOT / "provenance")
     for artifact in artifacts.glob("lushly_botcore-*"):
         shipped = packaged_records(artifact)
-        for path in (ROOT / "provenance").glob("*.json"):
-            if path.name != "provenance.json":
-                assert shipped[path.name] == path.read_bytes(), f"{artifact.name}: {path.name}"
+        for name, raw in committed_records.items():
+            if name != "provenance.json":
+                assert shipped[name] == raw, f"{artifact.name}: {name}"
         envelope = json.loads(shipped["provenance.json"])
         del envelope["records"]["adaptations"]["sha256"]
         committed = (ROOT / "provenance/provenance.json").read_bytes()
@@ -212,7 +218,7 @@ def main() -> None:
         work = Path(temporary).resolve()
         artifacts = options.output.resolve() if options.output else work / "dist"
         artifacts.mkdir(parents=True, exist_ok=True)
-        verify_records(lambda path: (ROOT / "provenance" / path).read_bytes(), current=ROOT)
+        verify_records(repository_records(ROOT / "provenance").__getitem__, current=ROOT)
         for project in PROJECTS:
             run(
                 ["uv", "build", str(ROOT / project), "--no-sources", "--out-dir", str(artifacts)],

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_host_conformance.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "03993c3f6d1a011e2bfde50ec14faadeb5ff13d1c41d1f5a109b36501511e4cb",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Serve managed hosts through AFD CommandDefinitions with structured effect metadata, single-pass policy middleware, MCP exposure filtering, legacy create_mcp_server deprecation and protocol/vector conformance (lushly-dev/afd#1791); Add CommandPolicy confirmation policies (static, conditional, and require_human), plug _HostConfirmationGate into AFD's native ConfirmationGate seam, unlock the no-contexts confirmation conformance vector, and enforce human-only confirmation for botcore-factory review.* dials (#1791)"
+}

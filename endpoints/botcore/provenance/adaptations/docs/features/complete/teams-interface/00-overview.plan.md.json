@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/teams-interface/00-overview.plan.md",
+  "upstream_sha256": "d9339c66af60cca0745890dfd2362c2dd1d935c2118039719f906551721432ae",
+  "staged_sha256": "d9339c66af60cca0745890dfd2362c2dd1d935c2118039719f906551721432ae",
+  "current_import_sha256": "7f973810993737467c3d37482a92d825524508b17de89627d653d105472dda61",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Reworded two cells of a comparison table"
+}

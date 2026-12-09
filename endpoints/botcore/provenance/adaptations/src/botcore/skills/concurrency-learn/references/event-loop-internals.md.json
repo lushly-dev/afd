@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/concurrency-learn/references/event-loop-internals.md",
+  "upstream_sha256": "eeb355d1d8bf1081668d5902eb50be6f11a7eb6752d8b44d09c6a59ba4946353",
+  "staged_sha256": "eeb355d1d8bf1081668d5902eb50be6f11a7eb6752d8b44d09c6a59ba4946353",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

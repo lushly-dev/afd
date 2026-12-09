@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/connectors/07-graph-connectors.plan.md",
+  "upstream_sha256": "773756e70d2ae6f1002bb55d8cff35e5aca16bb116250ca961164680a1888481",
+  "staged_sha256": "773756e70d2ae6f1002bb55d8cff35e5aca16bb116250ca961164680a1888481",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
+}

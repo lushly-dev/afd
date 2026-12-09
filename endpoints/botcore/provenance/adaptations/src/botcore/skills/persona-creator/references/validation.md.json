@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/persona-creator/references/validation.md",
+  "upstream_sha256": "962c2e44571ace82b36c0e4e31fde7a079388f4bb798eecf962528609d74c008",
+  "staged_sha256": "962c2e44571ace82b36c0e4e31fde7a079388f4bb798eecf962528609d74c008",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

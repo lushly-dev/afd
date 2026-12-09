@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/plugin-builder/references/command-authoring.md",
+  "upstream_sha256": "0b6422cca6167b50bbed3147606929f631d57ffca8413b4b1bcf468e8b7c94c3",
+  "staged_sha256": "0b6422cca6167b50bbed3147606929f631d57ffca8413b4b1bcf468e8b7c94c3",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

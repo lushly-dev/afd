@@ -1,0 +1,11 @@
+{
+  "path": "docs/features/proposed/graph-connectors/07-graph-connectors.plan.md",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "06f8d92e96fc877dc68cd64172c69f79bdc4564caec7a605ce3b3aa124c3a90e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "bd3c04d3453a09f9e48006b76af3113a0f755a9dab1d308e34e7517d49f82345",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Bug sweep: the factory skips stale plan caches and counts every Claude instance (#2691), the Windows lane ignores console Ctrl+C and records its own log (#2836), and the gate-outcome bench pins its clock (#2753); Bug sweep review fixes: the lane handles Ctrl+C, Ctrl+Break and close and logs each, log_to survives closed stdio, the bench clock starts at noon, stale-plan wording and tests (#2691, #2753, #2836); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Phase 3B CI failing tests, streak pairing, and pair labels (#3488); gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948); gate-outcome-collect keeps and finds pull request run numbers (#4186); Read a bare gh HTTP status line so a gone job log no longer stops gate-outcome collection (#4769)"
+}

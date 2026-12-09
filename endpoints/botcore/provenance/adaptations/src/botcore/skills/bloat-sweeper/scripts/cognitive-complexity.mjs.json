@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/bloat-sweeper/scripts/cognitive-complexity.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8d377c7d335e0049f11b2c17c71028d7fc5770266a9f46a2c81b688c592a1205",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/skill_usage/external.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7e7497271e5b5d01c0b77593d7ae5f29f7b1260093d7e7b30f599065fd75d44c",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/problem-solver/references/debugging-strategies.md",
+  "upstream_sha256": "99303bfced4b810341e8cefcd5e5efaad47115a6754da7a8cb4d3972d2d2ed23",
+  "staged_sha256": "99303bfced4b810341e8cefcd5e5efaad47115a6754da7a8cb4d3972d2d2ed23",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

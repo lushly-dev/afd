@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_scenarios.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "a3ab113eb1cc1e754763dc385a604ab1f9bf8221222ea4d4788c704f9cd1cc12",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking"
+}

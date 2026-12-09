@@ -22,7 +22,7 @@
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { readWorkspace } from './affected/workspace.mjs';
@@ -55,6 +55,20 @@ import { json, run, sourceDigest, tree } from './release-operations/shared.mjs';
 import { inWorktree, runChangesetVersion } from './release-operations/version.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+
+/**
+ * The paths an imported unit's provenance records: one row file per path under its rows directory,
+ * `<path>.json` (Botcore since #4787).
+ */
+export function recordedPaths(rows) {
+	return new Set(
+		readdirSync(rows, { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+			.map((entry) => relative(rows, join(entry.parentPath, entry.name)).split(sep).join('/'))
+			.map((path) => path.slice(0, -'.json'.length))
+	);
+}
+
 const read = (root, file) => readFileSync(safePath(root, file), 'utf8');
 const lf = (text) => text.replace(/\r\n/g, '\n');
 /** The digest the contract stub pins: of the changelog as git stores it. */
@@ -522,9 +536,7 @@ export function versionTrack({
 		Object.values(tracks)
 			.filter((entry) => entry.provenance)
 			.flatMap((entry) => {
-				const rows = new Set(
-					json(join(root, entry.directory, entry.provenanceRecords)).files.map((row) => row.path)
-				);
+				const rows = recordedPaths(join(root, entry.directory, entry.provenanceRecords));
 				const files = [
 					...writes.keys(),
 					...[...locks]

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_owner_token.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7e1af9f85a04f213d4680c92a4855a6651a39b9e04eb60eade51c62da7b59a9c",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Owner token off disk: token owner hands it over on the terminal; lane-host-probe names owner.token files (#4175); Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175); Owner token off disk, focused-pass fixes: signals are noted and only end the wait for Enter, so the revoke always runs; SIGQUIT watched; no core file (#4175); #4175: revoke an unacknowledged owner token before closing the terminal, and name SIGTERM in the watched signals"
+}

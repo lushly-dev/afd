@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_body_check.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ac455cc7164910c6f415d82952afecd323d944e1de740d8fb7fba54bb2728d9d",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body before the push (lushly-dev/afd#3187); Re-run a repair PR's cancelled required check once after a pre-push body edit (#3292); Re-run cancelled sibling workflows when a body edit makes ci-ok fail (#3501); Refuse a PR body whose prose holds a closing keyword the gateway's pr-open refuses, at lane-enqueue and before the lane posts (lushly-dev/afd#4034); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+}

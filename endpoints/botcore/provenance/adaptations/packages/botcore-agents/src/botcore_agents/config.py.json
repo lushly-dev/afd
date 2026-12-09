@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/config.py",
+  "upstream_sha256": "2b0963bca6c3fc9b2e9d18397055205b4a55aa2294191885364ef482ff8e889e",
+  "staged_sha256": "2b0963bca6c3fc9b2e9d18397055205b4a55aa2294191885364ef482ff8e889e",
+  "current_import_sha256": "142464c1affbf214b82392ab841ebf512326d950c9de9315d7580880a2c412bc",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing"
+}

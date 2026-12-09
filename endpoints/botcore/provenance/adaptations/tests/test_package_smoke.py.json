@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_package_smoke.py",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "current_import_sha256": "39fe05f1a7837c410c31683a34b02577fd1587559cbe0d9e7987a7fa7b043947",
+  "stage_classification": "not-in-staging",
+  "stage_reason": "Not selected in the frozen staged-input payload",
+  "import_classification": "added-after-staging",
+  "import_reason": "Prove child Git fixtures cannot alter the caller index; Normalize Git fixture paths and use the same case-sensitive skill ordering on Windows"
+}

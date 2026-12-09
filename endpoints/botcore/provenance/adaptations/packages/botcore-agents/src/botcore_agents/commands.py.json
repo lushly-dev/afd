@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/commands.py",
+  "upstream_sha256": "113666ae1f189754532f5254f3e5d73670bc6338e6cac33e4c34680cc153f0b5",
+  "staged_sha256": "113666ae1f189754532f5254f3e5d73670bc6338e6cac33e4c34680cc153f0b5",
+  "current_import_sha256": "d8b0e423e09ecb817ee583643cf6db8aad6b0b9eabf17f3da4407a0a4953cd1a",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Resolving an agent's tools keeps the orchestrator (lushly-dev/afd#780); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+}

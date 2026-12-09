@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-memory/tests/test_models.py",
+  "upstream_sha256": "c77cf9b7ad2bd86809d323a75d8901d1e64daeda860959d199e249786dde3f5b",
+  "staged_sha256": "c77cf9b7ad2bd86809d323a75d8901d1e64daeda860959d199e249786dde3f5b",
+  "current_import_sha256": "c77cf9b7ad2bd86809d323a75d8901d1e64daeda860959d199e249786dde3f5b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

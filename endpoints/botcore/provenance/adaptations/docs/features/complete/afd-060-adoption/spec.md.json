@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/afd-060-adoption/spec.md",
+  "upstream_sha256": "c799f02181269fb7431b4ad991d1f24aaff266f00a6d1bc4f50d795810905dcd",
+  "staged_sha256": "c799f02181269fb7431b4ad991d1f24aaff266f00a6d1bc4f50d795810905dcd",
+  "current_import_sha256": "c799f02181269fb7431b4ad991d1f24aaff266f00a6d1bc4f50d795810905dcd",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

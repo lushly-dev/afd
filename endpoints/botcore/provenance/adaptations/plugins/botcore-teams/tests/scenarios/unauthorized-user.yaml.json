@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/tests/scenarios/unauthorized-user.yaml",
+  "upstream_sha256": "71160614d0501bb2ec594a38cac56d3d0112be95d193aca58438f264128a3ed8",
+  "staged_sha256": "71160614d0501bb2ec594a38cac56d3d0112be95d193aca58438f264128a3ed8",
+  "current_import_sha256": "71160614d0501bb2ec594a38cac56d3d0112be95d193aca58438f264128a3ed8",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/tests/conftest.py",
+  "upstream_sha256": "c989b7c2866fab2a7da1aa580cc74b79ea798f785fefcf137cb0b139b5e9dd17",
+  "staged_sha256": "c989b7c2866fab2a7da1aa580cc74b79ea798f785fefcf137cb0b139b5e9dd17",
+  "current_import_sha256": "c989b7c2866fab2a7da1aa580cc74b79ea798f785fefcf137cb0b139b5e9dd17",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/hourly.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "11641ca4caa55d02fb09fb996f8b0ae6c66c980e865a5b0b65ee185db4c166f3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding"
+}

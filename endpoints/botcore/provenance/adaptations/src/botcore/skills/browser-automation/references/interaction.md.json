@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/browser-automation/references/interaction.md",
+  "upstream_sha256": "d3f882c7c9de61be4da10efcb49e082d9371765aee1fb1877ee7425438a172b5",
+  "staged_sha256": "d3f882c7c9de61be4da10efcb49e082d9371765aee1fb1877ee7425438a172b5",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_pairs_no_lazy_fetch.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "aa99ad85884b60e5a667e3a1d2670775eaf202b591894974fcd22456777b34f0",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Pairing reads a missing commit without lazy-fetching it; Release a disk-setup test's waiting threads before a failure is reported (#4656); refuse every transport to an older git's lazy fetch in gate-outcome pairing (#4643)"
+}

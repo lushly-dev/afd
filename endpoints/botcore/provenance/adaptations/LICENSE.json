@@ -1,0 +1,10 @@
+{
+  "path": "LICENSE",
+  "upstream_sha256": "3f888b54c5c5d37c35639fc241822dfff41e90605e74b7626b7e51c028ba8a37",
+  "staged_sha256": "3f888b54c5c5d37c35639fc241822dfff41e90605e74b7626b7e51c028ba8a37",
+  "current_import_sha256": "3f888b54c5c5d37c35639fc241822dfff41e90605e74b7626b7e51c028ba8a37",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

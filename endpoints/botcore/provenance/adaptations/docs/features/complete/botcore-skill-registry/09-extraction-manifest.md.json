@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/botcore-skill-registry/09-extraction-manifest.md",
+  "upstream_sha256": "8a129703458696f1e2861c0a2c6d75b5d2255227b4ac3a2d0f5865cb4d10db19",
+  "staged_sha256": "8a129703458696f1e2861c0a2c6d75b5d2255227b4ac3a2d0f5865cb4d10db19",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Removed references to projects outside this repository: a completed planning record, part of the author note and one example"
+}

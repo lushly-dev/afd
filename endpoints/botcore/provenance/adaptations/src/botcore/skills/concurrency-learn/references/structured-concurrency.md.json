@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/concurrency-learn/references/structured-concurrency.md",
+  "upstream_sha256": "a6448273a78d3533ef0857b44db20fc5e6999326f0a1444b90379158a821c8cd",
+  "staged_sha256": "a6448273a78d3533ef0857b44db20fc5e6999326f0a1444b90379158a821c8cd",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

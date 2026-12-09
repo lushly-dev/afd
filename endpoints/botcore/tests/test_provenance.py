@@ -21,7 +21,30 @@ def verifier():
 
 
 def records():
-    return {path.name: path.read_bytes() for path in (ROOT / "provenance").glob("*.json")}
+    """The repository's four records, adaptations.json assembled from its rows."""
+    return verifier().repository_records(ROOT / "provenance")
+
+
+def snapshot(directory):
+    """Every file under a records directory, by its path there."""
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+def copy_records(tmp_path):
+    """A copy of the repository's records directory, rows included, and the files they record."""
+    import shutil
+
+    shutil.copytree(ROOT / "provenance", tmp_path / "provenance")
+    for row in json.loads(records()["adaptations.json"])["files"]:
+        source = ROOT / row["path"]
+        if source.is_file():
+            target = tmp_path / row["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
 
 
 def replace_record(payloads, key, value):
@@ -34,12 +57,10 @@ def replace_record(payloads, key, value):
     payloads["provenance.json"] = json.dumps(envelope).encode()
 
 
-def test_upstream_staged_and_current_bytes_are_classified_and_packaged_identically():
+def test_upstream_staged_and_current_bytes_are_classified():
     payloads = records()
     result = verifier().verify_records(payloads.__getitem__, current=ROOT)
     assert result["staged_files"] == 541
-    for name, raw in payloads.items():
-        assert (ROOT / "src/botcore/provenance" / name).read_bytes() == raw
     adaptations = json.loads(payloads["adaptations.json"])
     by_path = {row["path"]: row for row in adaptations["files"]}
     host = by_path["src/botcore/host.py"]
@@ -118,51 +139,49 @@ def test_adaptation_paths_cannot_escape_the_unit(name):
 
 def _recorder_in(tmp_path, monkeypatch):
     """The recorder, pointed at a copy of the unit's records and the files they classify."""
-    import shutil
-
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    spec = importlib.util.spec_from_file_location(
-        "botcore_record", ROOT / "scripts/record_provenance.py"
-    )
-    recorder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(recorder)
-    payloads = records()
-    for row in json.loads(payloads["adaptations.json"])["files"]:
-        source = ROOT / row["path"]
-        if source.is_file():
-            target = tmp_path / row["path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-    for directory in (tmp_path / "provenance", tmp_path / "src/botcore/provenance"):
-        directory.mkdir(parents=True, exist_ok=True)
-        for name, raw in payloads.items():
-            (directory / name).write_bytes(raw)
-    monkeypatch.setattr(recorder, "ROOT", tmp_path)
+    recorder = recorder_over_a_copy(tmp_path, monkeypatch)
     local = tmp_path / "src/botcore/new_local.py"
     local.write_text("# AFD-authored fixture\n", encoding="utf-8", newline="\n")
-    return recorder, payloads
+    return recorder, records()
 
 
-def test_refresh_records_local_bytes_and_keeps_the_mirrors_and_frozen_evidence(
+def test_refresh_writes_only_the_named_files_rows_and_keeps_the_frozen_evidence(
     tmp_path, monkeypatch
 ):
     recorder, payloads = _recorder_in(tmp_path, monkeypatch)
+    before = snapshot(tmp_path / "provenance")
     recorder.refresh(["src/botcore/new_local.py"], "Fixture addition")
-    first = (tmp_path / "provenance/adaptations.json").read_bytes()
+    first = snapshot(tmp_path / "provenance")
     recorder.refresh(["src/botcore/new_local.py"], "Fixture addition")
-    assert (tmp_path / "provenance/adaptations.json").read_bytes() == first
-    refreshed = {path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")}
+    assert snapshot(tmp_path / "provenance") == first
+    # One new file, the new file's row; every other record is byte for byte as it was.
+    assert set(first) - set(before) == {"adaptations/src/botcore/new_local.py.json"}
+    assert {name: raw for name, raw in first.items() if name in before} == before
+    refreshed = verifier().repository_records(tmp_path / "provenance")
     verifier().verify_records(refreshed.__getitem__, current=tmp_path)
-    for name, raw in refreshed.items():
-        assert (tmp_path / "src/botcore/provenance" / name).read_bytes() == raw
     for name in ("upstream-selected.json", "staged-input-allowlist.json"):
         assert refreshed[name] == payloads[name]
-    before = dict(refreshed)
+    assert not (tmp_path / "provenance/adaptations.json").exists()
+    assert not (tmp_path / "src/botcore/provenance").exists()
     with pytest.raises(ValueError):
         recorder.refresh(["../escape.py"], "Invalid path")
-    assert {
-        path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")
-    } == before
+    assert snapshot(tmp_path / "provenance") == first
+
+
+def test_two_branches_recording_different_files_change_different_files(tmp_path, monkeypatch):
+    """The merge queue runs no merge driver: two recordings must not touch one file (#4787)."""
+    recorder, _ = _recorder_in(tmp_path, monkeypatch)
+    before = snapshot(tmp_path / "provenance")
+    changed = []
+    for name in ("src/botcore/host.py", "src/botcore/server.py"):
+        recorder.refresh([name], f"Fixture edit of {name}")
+        after = snapshot(tmp_path / "provenance")
+        changed.append({path for path in after if after[path] != before.get(path)})
+        before = after
+    assert changed == [
+        {"adaptations/src/botcore/host.py.json"},
+        {"adaptations/src/botcore/server.py.json"},
+    ]
 
 
 def test_a_non_ascii_reason_is_written_raw_as_provenance_merge_writes_it(tmp_path, monkeypatch):
@@ -170,14 +189,14 @@ def test_a_non_ascii_reason_is_written_raw_as_provenance_merge_writes_it(tmp_pat
     recorder, _ = _recorder_in(tmp_path, monkeypatch)
     reason = "Quotes node:test's \u2716 marker"
     recorder.refresh(["src/botcore/new_local.py"], reason)
-    raw = (tmp_path / "provenance/adaptations.json").read_bytes()
+    raw = (tmp_path / "provenance/adaptations/src/botcore/new_local.py.json").read_bytes()
     assert reason.encode("utf-8") in raw
     assert b"\\u2716" not in raw
     # The same bytes JSON.stringify(value, null, 2) + "\n" gives, which the JS test pins too.
     assert recorder.encode({"import_reason": "\u2716 \u00e9"}) == (
         '{\n  "import_reason": "\u2716 \u00e9"\n}\n'.encode("utf-8")
     )
-    written = {path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")}
+    written = verifier().repository_records(tmp_path / "provenance")
     verifier().verify_records(written.__getitem__, current=tmp_path)
 
 
@@ -272,28 +291,16 @@ def test_the_repository_does_not_commit_the_adaptations_digest():
 
 
 def recorder_over_a_copy(tmp_path, monkeypatch, envelope=None):
-    """record_provenance.py over a copy of the endpoint's recorded files and both record copies."""
-    import shutil
-
+    """record_provenance.py over a copy of the endpoint's records and the files they record."""
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     spec = importlib.util.spec_from_file_location(
         "botcore_record_copy", ROOT / "scripts/record_provenance.py"
     )
     recorder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recorder)
-    payloads = records()
+    copy_records(tmp_path)
     if envelope is not None:
-        payloads["provenance.json"] = envelope
-    for row in json.loads(payloads["adaptations.json"])["files"]:
-        source = ROOT / row["path"]
-        if source.is_file():
-            target = tmp_path / row["path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-    for directory in (tmp_path / "provenance", tmp_path / "src/botcore/provenance"):
-        directory.mkdir(parents=True, exist_ok=True)
-        for name, raw in payloads.items():
-            (directory / name).write_bytes(raw)
+        (tmp_path / "provenance/provenance.json").write_bytes(envelope)
     monkeypatch.setattr(recorder, "ROOT", tmp_path)
     return recorder
 
@@ -308,15 +315,13 @@ def test_refresh_removes_a_digest_an_older_base_sync_merged_back(tmp_path, monke
     ).hexdigest()
     old_shape = (json.dumps(envelope, indent=2) + "\n").encode()
     recorder = recorder_over_a_copy(tmp_path, monkeypatch, old_shape)
-    copies = (tmp_path / "provenance", tmp_path / "src/botcore/provenance")
-    merged = {path.name: path.read_bytes() for path in copies[0].glob("*.json")}
+    directory = tmp_path / "provenance"
+    merged = verifier().repository_records(directory)
     with pytest.raises(AssertionError, match="do not commit it"):
         verifier().verify_records(merged.__getitem__)
     assert recorder.refresh([], None) is True
-    for directory in copies:
-        assert (directory / "provenance.json").read_bytes() == payloads["provenance.json"]
-        assert (directory / "adaptations.json").read_bytes() == payloads["adaptations.json"]
-    repaired = {path.name: path.read_bytes() for path in copies[0].glob("*.json")}
+    repaired = verifier().repository_records(directory)
+    assert repaired == payloads
     verifier().verify_records(repaired.__getitem__, current=tmp_path)
     assert recorder.refresh([], None) is False
 
@@ -359,24 +364,115 @@ def test_packaged_records_need_the_stamped_digest_of_the_adaptations_they_ship()
         verifier().verify_records(shipped.__getitem__, packaged=True)
 
 
-def test_the_build_hook_stamps_wheels_and_sdists_and_not_editable_installs(tmp_path):
+def built_records(root, target, version, tmp_path):
+    """What the build hook adds to a wheel or sdist built from `root`, by distribution path."""
     hook = stamp_hook().ProvenanceStampHook()
-    hook.root = str(ROOT)
-    expected = stamped(records())["provenance.json"]
-    for target, version, stamps in [
-        ("wheel", "standard", True),
-        ("sdist", "standard", True),
-        ("wheel", "editable", False),
-    ]:
-        hook.target_name = target
-        build_data = {"force_include": {}}
-        hook.initialize(version, build_data)
-        assert bool(build_data["force_include"]) == stamps, (target, version)
-        for source, destination in build_data["force_include"].items():
-            assert destination == "src/botcore/provenance/provenance.json"
-            assert Path(source).read_bytes() == expected
-        hook.finalize(version, build_data, str(tmp_path))
-        assert not any(Path(source).exists() for source in build_data["force_include"])
+    hook.root = str(root)
+    hook.target_name = target
+    build_data = {"force_include": {}}
+    hook.initialize(version, build_data)
+    added = {
+        destination: Path(source).read_bytes()
+        for source, destination in build_data["force_include"].items()
+    }
+    hook.finalize(version, build_data, str(tmp_path))
+    assert not any(Path(source).exists() for source in build_data["force_include"])
+    return added
+
+
+def test_the_build_hook_assembles_and_stamps_wheels_and_sdists_and_not_editable_installs(
+    tmp_path,
+):
+    expected = {f"src/botcore/provenance/{name}": raw for name, raw in stamped(records()).items()}
+    assert built_records(ROOT, "wheel", "standard", tmp_path) == expected
+    assert built_records(ROOT, "sdist", "standard", tmp_path) == expected
+    assert built_records(ROOT, "wheel", "editable", tmp_path) == {}
+    # An sdist carries the assembled records and no rows; a wheel built from it ships them again.
+    sdist = tmp_path / "sdist"
+    for destination, raw in expected.items():
+        (sdist / destination).parent.mkdir(parents=True, exist_ok=True)
+        (sdist / destination).write_bytes(raw)
+    assert built_records(sdist, "wheel", "standard", tmp_path) == expected
+
+
+def test_the_repository_commits_the_rows_and_neither_assembled_copy():
+    import subprocess
+
+    committed = set(
+        subprocess.run(
+            ["git", "ls-files", "-z", "--", "provenance", "src/botcore/provenance"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode("utf-8")
+        .strip("\0")
+        .split("\0")
+    )
+    rows = {
+        f"provenance/adaptations/{row['path']}.json"
+        for row in json.loads(records()["adaptations.json"])["files"]
+    }
+    frozen = {
+        f"provenance/{name}"
+        for name in ("provenance.json", "upstream-selected.json", "staged-input-allowlist.json")
+    }
+    # Exactly the frozen records and one file per row: no assembled copy, no packaged mirror.
+    assert committed == frozen | rows
+
+
+def test_the_assembly_is_sorted_by_path_in_the_recorders_encoding():
+    raw = records()["adaptations.json"]
+    value = json.loads(raw)
+    paths = [row["path"] for row in value["files"]]
+    assert paths == sorted(paths)
+    assert raw == verifier().encode(value)
+    assert {key: item for key, item in value.items() if key != "files"} == (
+        verifier().ADAPTATIONS_HEADER
+    )
+
+
+def test_each_row_must_sit_at_its_own_path_in_the_recorders_encoding(tmp_path):
+    copy_records(tmp_path)
+    directory = tmp_path / "provenance"
+    rows = directory / "adaptations"
+    host = rows / "src/botcore/host.py.json"
+    original = host.read_bytes()
+
+    # A row filed under another path.
+    moved = rows / "src/botcore/elsewhere.py.json"
+    moved.write_bytes(original)
+    with pytest.raises(AssertionError, match="must hold the row for src/botcore/elsewhere.py"):
+        verifier().repository_records(directory)
+    moved.unlink()
+
+    # The same row in another encoding: escaped, CRLF, or without its final newline.
+    for variant in (
+        json.dumps(json.loads(original), indent=2).encode() + b"\n",
+        original.replace(b"\n", b"\r\n"),
+        original.rstrip(b"\n"),
+    ):
+        if variant == original:
+            continue
+        host.write_bytes(variant)
+        with pytest.raises(AssertionError, match="not written as the recorder writes it"):
+            verifier().repository_records(directory)
+    host.write_bytes(original)
+
+    # A file that is not a row.
+    stray = rows / "src/botcore/notes.txt"
+    stray.write_text("stray\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="Unexpected file among the adaptation rows"):
+        verifier().repository_records(directory)
+    stray.unlink()
+
+    # An assembled copy committed beside the rows.
+    (directory / "adaptations.json").write_bytes(records()["adaptations.json"])
+    with pytest.raises(AssertionError, match="pnpm base:sync"):
+        verifier().repository_records(directory)
+    (directory / "adaptations.json").unlink()
+
+    assert verifier().repository_records(directory) == records()
 
 
 def write_artifacts(directory, payloads, version="9.9.9"):
@@ -585,19 +681,18 @@ def test_artifact_check_refuses_case_mismatched_dir_leading_dot_and_symlinks(tmp
 def test_refresh_refuses_crlf_in_text_files_and_accepts_lf_and_binary(tmp_path, monkeypatch):
     """lushly-dev/afd#2390: Windows checkouts must not record CRLF digests that fail Linux CI."""
     recorder = recorder_over_a_copy(tmp_path, monkeypatch)
-    before = {path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")}
+    before = snapshot(tmp_path / "provenance")
     crlf_file = tmp_path / "src/botcore/crlf_fixture.py"
     crlf_file.write_bytes(b"# line one\r\n# line two\r\n")
     with pytest.raises(ValueError, match="CRLF"):
         recorder.refresh(["src/botcore/crlf_fixture.py"], "CRLF fixture")
     # Provenance files remain untouched on refusal.
-    for directory in (tmp_path / "provenance", tmp_path / "src/botcore/provenance"):
-        assert {path.name: path.read_bytes() for path in directory.glob("*.json")} == before
+    assert snapshot(tmp_path / "provenance") == before
 
     # Converting to LF succeeds and passes verification.
     crlf_file.write_bytes(b"# line one\n# line two\n")
     recorder.refresh(["src/botcore/crlf_fixture.py"], "LF fixture")
-    refreshed = {path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")}
+    refreshed = verifier().repository_records(tmp_path / "provenance")
     verifier().verify_records(refreshed.__getitem__, current=tmp_path)
 
     # Binary files are accepted via either suffix (no NUL) or NUL byte (non-binary suffix).
@@ -606,7 +701,5 @@ def test_refresh_refuses_crlf_in_text_files_and_accepts_lf_and_binary(tmp_path, 
     nul_binary = tmp_path / "src/botcore/fixture.bin"
     nul_binary.write_bytes(b"\x00\x01\r\n\x02")
     recorder.refresh(["src/botcore/fixture.png", "src/botcore/fixture.bin"], "Binary fixtures")
-    refreshed_bin = {
-        path.name: path.read_bytes() for path in (tmp_path / "provenance").glob("*.json")
-    }
+    refreshed_bin = verifier().repository_records(tmp_path / "provenance")
     verifier().verify_records(refreshed_bin.__getitem__, current=tmp_path)

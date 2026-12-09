@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-memory/README.md",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6e482b6238c985f19612591e0c638aa0f44bb5a82652cf40aa02aaf8a2d364ab",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Key botcore-memory agent memory on the caller a host verified and refuse host calls that name no one; carry the LLM session's agent name as the tool caller's id; document callers and moving default memories; Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys; Write the moved memory store once under its lock, complete interrupted moves on rerun and always report backups; keep agent_name a label in any host call; require Botcore 0.8.0 in botcore-llm; Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Use a neutral host in actor-id examples, not the owner's machine name (#2472)"
+}

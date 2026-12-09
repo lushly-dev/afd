@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/claims.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ab4c306a033b4ea5be6e9bd70b6ca08cce3aa2b9be500ab841bc56b9542a7e8a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings; lushly-dev/afd#3464: route botcore-factory real_world.py through the factory gateway (Pass 10 fixes); lushly-dev/afd#3464: split real_github.py and gateway/service_merge.py under 1500-line limit and guard non-ASCII digit comment IDs; Preserve prior status on claim release, end pre-close leases via ClosedEvent, and update factory docs (#3468); Preserve prior status on claim release, end pre-close leases via ClosedEvent in claims/audit, fix closed-issue release retry, and update factory docs (#3468); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+}

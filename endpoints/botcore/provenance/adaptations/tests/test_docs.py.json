@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_docs.py",
+  "upstream_sha256": "55cdad3db74529fc3cbf58dffb81303cbdb0f9d49d865286e7e20cac91d71884",
+  "staged_sha256": "55cdad3db74529fc3cbf58dffb81303cbdb0f9d49d865286e7e20cac91d71884",
+  "current_import_sha256": "e3b63e4bacdcacdb6531a14813ebc394a973b5501f0cc8713859c20da6c38f37",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Pin the workspace in the preflight suggestion test (lushly-dev/afd#779); docs_lint never reads or tests a link target, or a symlinked Markdown file, outside the workspace; such a link is a warning; docs_lint never reads or tests a link target, a symlinked Markdown file or a starting directory outside the worktree; such a link is a warning; links between units are still checked; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

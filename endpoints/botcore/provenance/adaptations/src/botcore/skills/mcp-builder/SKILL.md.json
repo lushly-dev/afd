@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/mcp-builder/SKILL.md",
+  "upstream_sha256": "1ea861a24f1c0466a379136411d31277ae2cc2b1d3fdcf3090dc6604ff3ad3f6",
+  "staged_sha256": "1ea861a24f1c0466a379136411d31277ae2cc2b1d3fdcf3090dc6604ff3ad3f6",
+  "current_import_sha256": "b64d202caa2a8ce2b29500dbf3b308df59f69ace274f8991be284ab9a11f9879",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Rewrite on the MCP SDK and managed raw Python; fix client config locations; Point mcp-builder at spec/output-budgets.md for structured AFD command budgets (#1993); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve managed host MCP through afd.create_server (#2499); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505)"
+}

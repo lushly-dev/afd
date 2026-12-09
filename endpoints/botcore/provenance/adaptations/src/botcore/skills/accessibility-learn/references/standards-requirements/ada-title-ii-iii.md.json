@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/standards-requirements/ada-title-ii-iii.md",
+  "upstream_sha256": "c36f088111f2beff61681f2abecc0a4326dacfaacadbe33bd3ea1c26e344ef6c",
+  "staged_sha256": "c36f088111f2beff61681f2abecc0a4326dacfaacadbe33bd3ea1c26e344ef6c",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

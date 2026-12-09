@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_dev_quality.py",
+  "upstream_sha256": "e5478a32ca25f040aeaf9eff58b9b924d3768b7ae5ce56669c719e6658947d94",
+  "staged_sha256": "e5478a32ca25f040aeaf9eff58b9b924d3768b7ae5ce56669c719e6658947d94",
+  "current_import_sha256": "913ad601efc270529ef1c2dc57c50eb634e4efc63a8a9570f2304bedb2161e34",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Fix Batch 5 P0/P1 bugs (#1871-#1875)"
+}

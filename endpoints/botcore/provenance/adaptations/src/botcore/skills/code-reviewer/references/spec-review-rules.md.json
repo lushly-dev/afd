@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/code-reviewer/references/spec-review-rules.md",
+  "upstream_sha256": "14a92e9b63741f4153f97b0bb5d2d91002c4aa72e91b256b024b9a91f10de594",
+  "staged_sha256": "14a92e9b63741f4153f97b0bb5d2d91002c4aa72e91b256b024b9a91f10de594",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

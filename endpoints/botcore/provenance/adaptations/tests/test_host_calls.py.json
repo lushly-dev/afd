@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_host_calls.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c934719fc740b07400fefa27fab7ed2d8fccc5ed2e3cb723115f438fafc5ee66",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "serve each host command as its own MCP tool with the host as the only validator (factory gateway change 3); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve managed host MCP through afd.create_server (#2499); Journal behind the host only with redact: secret commands (afd-python); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Serve managed hosts through AFD CommandDefinitions with structured effect metadata, single-pass policy middleware, MCP exposure filtering, legacy create_mcp_server deprecation and protocol/vector conformance (lushly-dev/afd#1791); Add CommandPolicy confirmation policies (static, conditional, and require_human), plug _HostConfirmationGate into AFD's native ConfirmationGate seam, unlock the no-contexts confirmation conformance vector, and enforce human-only confirmation for botcore-factory review.* dials (#1791)"
+}

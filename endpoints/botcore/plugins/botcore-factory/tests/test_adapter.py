@@ -63,6 +63,12 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
     assert matches("endpoints/health/tests/test_provenance.py", records.paths)
     assert not matches("endpoints/health/src/lushly_health/core.py", records.paths)
     assert matches("endpoints/botcore/src/botcore/provenance/adaptations.json", records.paths)
+    # Botcore keeps a file per recorded path, provenance/adaptations/<path>.json (#4787).
+    for row in REPO_ROOT.glob("endpoints/botcore/provenance/adaptations/**/*.json"):
+        assert matches(row.relative_to(REPO_ROOT).as_posix(), records.paths), row
+    assert matches(
+        "endpoints/botcore/provenance/adaptations/src/botcore/host.py.json", records.paths
+    )
     assert not matches("endpoints/botcore/src/botcore/server.py", records.paths)
     assert tables.name == "generated-tables"
     assert tables.run == ["node", "scripts/generated-tables-merge.mjs", "--only-own"]

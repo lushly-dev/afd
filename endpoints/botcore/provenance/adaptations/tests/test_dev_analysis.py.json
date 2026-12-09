@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_dev_analysis.py",
+  "upstream_sha256": "8147da08d3043c7b7f8bba73c942fb50377173ae86b864c364c5237acf445508",
+  "staged_sha256": "8147da08d3043c7b7f8bba73c942fb50377173ae86b864c364c5237acf445508",
+  "current_import_sha256": "8147da08d3043c7b7f8bba73c942fb50377173ae86b864c364c5237acf445508",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

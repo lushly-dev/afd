@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/src/botcore_connectors/audit.py",
+  "upstream_sha256": "cf912cb089678fa756b80a3ec57f85aef5c5adcd0bd7009a7a7e4d3198c105a5",
+  "staged_sha256": "cf912cb089678fa756b80a3ec57f85aef5c5adcd0bd7009a7a7e4d3198c105a5",
+  "current_import_sha256": "cf912cb089678fa756b80a3ec57f85aef5c5adcd0bd7009a7a7e4d3198c105a5",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

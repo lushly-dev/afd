@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_cdp_inspection.py",
+  "upstream_sha256": "2567b965c6bcf6efc58a8eeebf0172809c2be383a11806b7f32745fa94cd56a4",
+  "staged_sha256": "2567b965c6bcf6efc58a8eeebf0172809c2be383a11806b7f32745fa94cd56a4",
+  "current_import_sha256": "96285c066b6776cdc83550bd31bdd3009bb39d5613f63483d91e2dbcf96bb7cb",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Normalize imports under selected Ruff rules; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

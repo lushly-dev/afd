@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_lane_process.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2c711f285eb75637799005bbac14233b765e8cd803a688ad6973cfd93e37a3ac",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); The lane process takes the host lock over from the Windows venv launcher that started it (lushly-dev/afd#2671); Bug sweep: the factory skips stale plan caches and counts every Claude instance (#2691), the Windows lane ignores console Ctrl+C and records its own log (#2836), and the gate-outcome bench pins its clock (#2753); Bug sweep review fixes: the lane handles Ctrl+C, Ctrl+Break and close and logs each, log_to survives closed stdio, the bench clock starts at noon, stale-plan wording and tests (#2691, #2753, #2836); Readiness records and the lane host go by the machine's alias, not its host name (#3288); Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); lushly-dev/afd#3467: report lane-heartbeat on /heartbeat and accept interactive /session hand-offs behind GitHub's merge queue; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; botcore-factory: lane-stop ends the lane with SIGTERM before SIGKILL (#4627); the lane replaces a branch a closed pull request left behind (#4626); mypy narrows waitid on macOS (#4415)"
+}

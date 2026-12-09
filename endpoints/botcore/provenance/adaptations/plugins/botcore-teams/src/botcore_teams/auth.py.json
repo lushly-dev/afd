@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/src/botcore_teams/auth.py",
+  "upstream_sha256": "ff5b40594a9f22d0de50379a2cc85ca803b5c0be11c09f23a9d9941a2239f627",
+  "staged_sha256": "ff5b40594a9f22d0de50379a2cc85ca803b5c0be11c09f23a9d9941a2239f627",
+  "current_import_sha256": "1533cf56b7b8b1ddb4a3e80c4e63d4b7a69297fc15e2b354a61eea6e766c3b0e",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Fix Batch 5 P0/P1 bugs (#1871-#1875)"
+}

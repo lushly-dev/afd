@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/persona-creator/references/cicd.md",
+  "upstream_sha256": "14566a625451d9698acb0afba92452d135fa6833ffa5bcaf0d4dbaa7c1cb5ca1",
+  "staged_sha256": "14566a625451d9698acb0afba92452d135fa6833ffa5bcaf0d4dbaa7c1cb5ca1",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

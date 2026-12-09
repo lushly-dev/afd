@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dependency-manager/SKILL.md",
+  "upstream_sha256": "8187a56327e7535c9771f87b4778c684a2c5ea2e864ae4dce822a8d0db697d3d",
+  "staged_sha256": "8187a56327e7535c9771f87b4778c684a2c5ea2e864ae4dce822a8d0db697d3d",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

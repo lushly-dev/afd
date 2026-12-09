@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/ux-component-pattern/accordions.md",
+  "upstream_sha256": "b256534161f67dc1f44e7184a675bb199056054b3421400abefe874abef81615",
+  "staged_sha256": "b256534161f67dc1f44e7184a675bb199056054b3421400abefe874abef81615",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

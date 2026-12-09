@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/tests/scenarios/task-assignment.yaml",
+  "upstream_sha256": "5f89d67ee7742ac9a974aeb99795f18f2e13608bdf00418e6e9e86417f50d8b0",
+  "staged_sha256": "5f89d67ee7742ac9a974aeb99795f18f2e13608bdf00418e6e9e86417f50d8b0",
+  "current_import_sha256": "5f89d67ee7742ac9a974aeb99795f18f2e13608bdf00418e6e9e86417f50d8b0",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

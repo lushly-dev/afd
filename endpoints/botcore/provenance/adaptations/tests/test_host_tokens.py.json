@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_host_tokens.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7c99de76b38bea948b7c44b018dfa77459253c70be67ba5fd7c91c5454887e3c",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175); Writer tokens for the factory gateway, step 1a of #4365"
+}

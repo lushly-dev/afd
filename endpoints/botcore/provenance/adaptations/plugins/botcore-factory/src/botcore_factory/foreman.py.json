@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/foreman.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "dd170c141cb776e6f701cdc81b8715d3cc205da3a043f78befa4bce6b30ec158",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Every factory refusal carries a structured recovery, checked by its jobs (verified recovery, step 3); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; botcore-factory bug sweep: lane runs review_evidence on the base's .nvmrc Node (#4009), foreman-handoff gives the lane back to a named session (#4004), cell-register takes back a stranded fleet branch (#4003), gateway-audit keeps every target and window claims (#3964); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+}

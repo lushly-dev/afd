@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/agent-capability-declarations/spec.md",
+  "upstream_sha256": "80e62b8c6b02e12d213149e7a3bd28bb45448dd1e4a40503f0ce3d8e282f2065",
+  "staged_sha256": "80e62b8c6b02e12d213149e7a3bd28bb45448dd1e4a40503f0ce3d8e282f2065",
+  "current_import_sha256": "80e62b8c6b02e12d213149e7a3bd28bb45448dd1e4a40503f0ce3d8e282f2065",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

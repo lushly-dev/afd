@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_collect_sweep.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "df68f95bff3c0bcc02fc89dbef32449985a6be66d9e8e0811bf8f43b79ae3191",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472); gate-outcome: leave out a superseded or unresolved pair while a later run of its workflow on its pull request is unread (#4527)"
+}

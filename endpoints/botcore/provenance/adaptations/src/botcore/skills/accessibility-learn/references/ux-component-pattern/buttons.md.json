@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/ux-component-pattern/buttons.md",
+  "upstream_sha256": "4c3b6e29ae0445293d2cf857e8749bcb583c4d96c3de2e139d9a1f173cbd03bb",
+  "staged_sha256": "4c3b6e29ae0445293d2cf857e8749bcb583c4d96c3de2e139d9a1f173cbd03bb",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

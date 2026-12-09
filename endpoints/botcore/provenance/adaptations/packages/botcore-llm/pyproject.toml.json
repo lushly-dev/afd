@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-llm/pyproject.toml",
+  "upstream_sha256": "1eaa81dcbc343ab8c29ffbed106c3a0cb74bb8f3c99508b567e4a3cd49b4d983",
+  "staged_sha256": "1eaa81dcbc343ab8c29ffbed106c3a0cb74bb8f3c99508b567e4a3cd49b4d983",
+  "current_import_sha256": "203d290485cd725a08d581d1229afc45c4d8e5e69380b4888d4f226588d6b4c5",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Write the moved memory store once under its lock, complete interrupted moves on rerun and always report backups; keep agent_name a label in any host call; require Botcore 0.8.0 in botcore-llm; Unpublished plugins state Development Status 2 - Pre-Alpha, the PyPI classifier of the repository's In development maturity (lushly-dev/afd#2473)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/commit/scripts/quality_gate.py",
+  "upstream_sha256": "fe86bf312988f631dbd50705b00774a1ec44e92a2194c4e41c68ee0f0c9b9474",
+  "staged_sha256": "fe86bf312988f631dbd50705b00774a1ec44e92a2194c4e41c68ee0f0c9b9474",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

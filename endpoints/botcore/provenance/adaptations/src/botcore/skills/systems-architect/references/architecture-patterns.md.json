@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/systems-architect/references/architecture-patterns.md",
+  "upstream_sha256": "222ef49207cda22049d6f7884f428f1ea293167be97d1e89bad17020815a8a18",
+  "staged_sha256": "222ef49207cda22049d6f7884f428f1ea293167be97d1e89bad17020815a8a18",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

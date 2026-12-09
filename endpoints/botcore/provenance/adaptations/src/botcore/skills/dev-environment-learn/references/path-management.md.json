@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dev-environment-learn/references/path-management.md",
+  "upstream_sha256": "607de532c3e6379aea0241403b4b56e9db2b1d83253978eec51bcaf9e5f773af",
+  "staged_sha256": "607de532c3e6379aea0241403b4b56e9db2b1d83253978eec51bcaf9e5f773af",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

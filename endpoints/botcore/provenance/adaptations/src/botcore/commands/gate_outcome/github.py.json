@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/github.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c4ba1e0f345500198d07360acd3548ca9b9be8076b58f3992c7187a81073844f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); gate-outcome-collect: retry a request that got no answer once, and split run-list spans until one page holds each so pages read are kept (#3948); gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log; Count requests other than allowance checks; read only this change's parts cursor shape; Hold the main source to half of a gate-outcome collection's request limit when reviews follows, so reviews is not starved (#4528); Hold the main source to half of a gate-outcome collection's request limit only when reviews follows, so reviews is not starved (#4528); Read a bare gh HTTP status line so a gone job log no longer stops gate-outcome collection (#4769)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill_lint.py",
+  "upstream_sha256": "e85fbebe4455c5b8fda929e2cede35e89eee28e25d2308b91a1929e01fe263d0",
+  "staged_sha256": "e85fbebe4455c5b8fda929e2cede35e89eee28e25d2308b91a1929e01fe263d0",
+  "current_import_sha256": "76f480cf063b916fd35a9c87c96517de11283d71f117fe6e0419b5f48bfb1383",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Lint a path with the shared skill rules; Normalize Git fixture paths and use the same case-sensitive skill ordering on Windows; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, and SK020 openai.yaml skill lint rule; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, SK020 openai.yaml lint, and RunLock label; Format Botcore, add mypy type checking and py.typed marker (#1757); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
+}

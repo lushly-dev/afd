@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/storybook-builder/SKILL.md",
+  "upstream_sha256": "c9a312cc6eccd7188c46e64f2b71631f8d73374eb441b4fe3235033e03d2bb21",
+  "staged_sha256": "c9a312cc6eccd7188c46e64f2b71631f8d73374eb441b4fe3235033e03d2bb21",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

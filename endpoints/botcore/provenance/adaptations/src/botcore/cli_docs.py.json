@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/cli_docs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "124ef3eb98d3660f471d66285101f65bc17c0f5359a6202f0e12934fd2ff4cbb",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add the botcore docs command, printing the server's docs topics from a shared function (lushly-dev/afd#2479)"
+}

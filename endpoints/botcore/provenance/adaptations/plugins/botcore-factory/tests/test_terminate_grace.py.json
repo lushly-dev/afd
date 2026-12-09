@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_terminate_grace.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "114dfd7af12510523765a50adeea6390223b54461cd3e6efd413a7ca658a64d6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory: lane-stop ends the lane with SIGTERM before SIGKILL (#4627); the lane replaces a branch a closed pull request left behind (#4626); mypy narrows waitid on macOS (#4415)"
+}

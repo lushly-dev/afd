@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/proposed/cost-aware-routing/cost-aware-routing.plan.md",
+  "upstream_sha256": "946a2dc7069e7b8b2fd369ce0244bebbb9aec53a200b776637e2e759ea2b51e5",
+  "staged_sha256": "946a2dc7069e7b8b2fd369ce0244bebbb9aec53a200b776637e2e759ea2b51e5",
+  "current_import_sha256": "946a2dc7069e7b8b2fd369ce0244bebbb9aec53a200b776637e2e759ea2b51e5",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/prompt-creator/references/format.md",
+  "upstream_sha256": "018fa397be9444cc73b58adaeb299cb77d7aeb0fb58ce1f0b8da4bc1c0a6de41",
+  "staged_sha256": "018fa397be9444cc73b58adaeb299cb77d7aeb0fb58ce1f0b8da4bc1c0a6de41",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

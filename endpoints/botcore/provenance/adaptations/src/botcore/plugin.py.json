@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/plugin.py",
+  "upstream_sha256": "210c8510c9a303478bfe909dafa0b7e4e60a81c01f6965c9bc058cce53fa1bf4",
+  "staged_sha256": "8369caed177c2d75773ca90ecd19290c3fc2cf87f6393bd8c5f71dc70b715d9f",
+  "current_import_sha256": "b6d0a87a63e8fc10fef5ac1c9a93e459643c51b217ce943f450934553ecf6935",
+  "stage_classification": "modified-upstream",
+  "stage_reason": "Add explicit plugin allowlists, host identity and collision rejection",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Let a plugin declare its command policies (add_policy); Format Botcore, add mypy type checking and py.typed marker (#1757); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
+}

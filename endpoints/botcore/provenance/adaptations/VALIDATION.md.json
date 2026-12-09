@@ -1,0 +1,10 @@
+{
+  "path": "VALIDATION.md",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "current_import_sha256": "4c232fd195043214469a0f4ae5875d7a8797dddb7a9f69607d9d29897cea600a",
+  "stage_classification": "not-in-staging",
+  "stage_reason": "Not selected in the frozen staged-input payload",
+  "import_classification": "added-after-staging",
+  "import_reason": "Record actual import checks, scope and provenance corrections, as history; Say the envelope holds the frozen manifests' hashes; the build stamps adaptations.json's (lushly-dev/afd#1610); Keep each recorded file's row in its own file under provenance/adaptations/ and assemble adaptations.json when built; the packaged copy is no longer committed (lushly-dev/afd#4787)"
+}

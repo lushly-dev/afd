@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/__init__.py",
+  "upstream_sha256": "bf462f4e5e07a943804c5bde9700f9ef242f292c3d3e4a2caf43d7566adf4c5c",
+  "staged_sha256": "bf462f4e5e07a943804c5bde9700f9ef242f292c3d3e4a2caf43d7566adf4c5c",
+  "current_import_sha256": "919f86b9d4800885125f919ed3cec33f1d5a4379eed580525f9b9ceafa219922",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
+}

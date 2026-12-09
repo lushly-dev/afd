@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_pairs_ancestry.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "8cdd4ee9f03dacbab9f32b3f0e19197daf67cc8d3640c4cef1741e7668f2095f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes"
+}
