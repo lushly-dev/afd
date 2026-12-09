@@ -1,0 +1,65 @@
+# Draft JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B2). Checked, not run:
+# it runs from step F9b against `loam-mail serve` on the scripted IMAP server, seeded as
+# `mail-f-base`, with an ordinary agent's token, as the agent that proposes. The data is invented:
+# messages 7 and 8 are two people asking the same thing, as in `review-reply-set`.
+# What a scenario cannot show: the copilot opening the review for the person with `shell-open`
+# (phase 5's 9.3), and the review naming the agent as each reply's writer, which the kit draws from
+# `mail-replyset-show`'s `author` (F9a's browser suite); that the kit fires no event an agent can
+# reach (it is a view, and only the person's press starts a send; the spec's 4.8 and 9).
+name: An agent proposes a batch that only I can send
+description: >-
+  When an agent drafts many replies for me, I want it to hand them to me as one batch to review,
+  with who wrote each, and never be able to send any of them itself, so that what leaves my
+  account is always what I saw and approved.
+job: agent-proposes-a-batch
+tags: [f9, mail-engine]
+steps:
+  - description: The agent starts a set for two people who asked the same thing
+    command: mail-replyset-create
+    input: { messages: [7, 8], sharedText: Thank you for writing. The meeting moves to Thursday. }
+    expect:
+      success: true
+      data:
+        replyset: { totalReplies: 2, readyReplies: 0, state: open }
+  - description: The agent takes the first reply's unit, holding only that person's message
+    command: mail-replyset-next
+    input: { replyset: "${{ steps[0].data.replyset.id }}" }
+    expect:
+      success: true
+      data:
+        claim: { matches: '^[A-Za-z0-9_-]{43}$' }
+        content: { trust: content }
+  - description: The agent submits the reply it wrote against that unit
+    command: mail-replyset-submit
+    input:
+      replyset: "${{ steps[0].data.replyset.id }}"
+      reply: "${{ steps[1].data.reply }}"
+      unit: "${{ steps[1].data.unit }}"
+      claim: "${{ steps[1].data.claim }}"
+      text: Thank you for writing. The meeting moves to Thursday, at ten.
+    expect:
+      success: true
+      data:
+        reply: { source: submitted }
+  - description: The set shows the reply with how it was written, for the person's review
+    command: mail-replyset-show
+    input: { replyset: "${{ steps[0].data.replyset.id }}" }
+    expect:
+      success: true
+      data:
+        replyset:
+          readyReplies: 1
+          replies:
+            containsMatch: { source: submitted, inputs: { message: { exists: true } } }
+  - description: The agent cannot send the batch; the send is held for the person, with no token to release it
+    command: mail-replyset-part-send
+    input:
+      replyset: "${{ steps[0].data.replyset.id }}"
+      revision: "${{ steps[3].data.replyset.revision }}"
+      createdAt: "${{ steps[3].data.replyset.createdAt }}"
+      replies: ["${{ steps[1].data.reply }}"]
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        details: { approvalToken: { notExists: true } }

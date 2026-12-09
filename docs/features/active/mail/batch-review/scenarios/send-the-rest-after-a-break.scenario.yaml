@@ -1,0 +1,124 @@
+# Draft JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B3). Checked, not run:
+# it runs from step F9b against `loam-mail serve`, seeded as `mail-f9-partial`, which F9b adds, with
+# an ordinary agent's token. The data is invented. mail-f9-partial is mail-f9-forty after its first
+# part went: reply set 1 is `partial`, replies 1 to 15 are sent, replies 16 to 40 are written and
+# unsent. It is what V9 finds after a reload, a decline or a lost answer: the kit holds nothing
+# across a reload, so the plan is made again from Mail's read.
+# What a scenario cannot show: a question for an earlier part still waiting in Loam's inbox after a
+# reload, which the kit finds only when it plans the same part again and no app can list otherwise
+# (#4358; the spec's 4.6 and Q3); Loam's kernel refusing to ask about fifteen more with fifteen sent
+# (206 values), since Mail's engine does not check that ceiling (the spec's 4.3 and Q7); that the kit
+# plans 14 and then 11 from the preview's measure (its unit tests); the person's two confirmations
+# (A-T16); and settling a reply whose send had an unknown outcome, which is Mail's Inbox page and
+# which no seed sets up (`batch-review-settle`).
+name: Send the rest of a batch after a break
+description: >-
+  When a batch I approved stopped part-way, because I reloaded, declined a part or an answer was
+  lost, I want to see exactly what went and what did not, dated, and send the rest without sending
+  anything twice, so that a break never costs me a reply or doubles one.
+job: send-the-rest-after-a-break
+tags: [f9, mail-app, mail-engine]
+steps:
+  - description: The list shows the set part-sent, as a reopened view first reads it
+    command: mail-replyset-list
+    input: {}
+    expect:
+      success: true
+      data:
+        replysets:
+          '0': { id: 1, state: partial, totalReplies: 40, sentReplies: 15 }
+  - description: The set shows which replies went and which wait
+    command: mail-replyset-show
+    input: { replyset: 1 }
+    expect:
+      success: true
+      data:
+        replyset:
+          state: partial
+          sentReplies: 15
+          replies:
+            length: 40
+            containsMatch: { reply: 16, state: open }
+  - description: A part naming a reply already sent is refused, so nothing goes twice
+    command: mail-replyset-part-preview
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: "${{ steps[1].data.replyset.createdAt }}"
+      replies: [15, 16]
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: Mail previews fifteen more with fifteen sent, each sent recipient shown too, which is past Loam's ceiling, so the kit plans fourteen
+    command: mail-replyset-part-preview
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: "${{ steps[1].data.replyset.createdAt }}"
+      replies: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    expect:
+      success: true
+      data:
+        replyset:
+          replies: { length: 15 }
+          content: { alreadySent: { length: 15 } }
+  - description: Fourteen fit, and the preview names the fifteen already sent, not to be sent again
+    command: mail-replyset-part-preview
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: "${{ steps[1].data.replyset.createdAt }}"
+      replies: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    expect:
+      success: true
+      data:
+        replyset:
+          state: partial
+          replies: { length: 14 }
+          content: { alreadySent: { length: 15 } }
+  - description: A send asked at another copy of the set, as after a restore of Mail's database, sends nothing
+    command: mail-replyset-part-send
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: 1
+      replies: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        details: { createdAt: "${{ steps[1].data.replyset.createdAt }}" }
+  - description: The second part's send is held for the person
+    command: mail-replyset-part-send
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: "${{ steps[1].data.replyset.createdAt }}"
+      replies: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+  - description: Cancel this send saves the shared text again as it is, which moves the set with no edit
+    command: mail-replyset-update
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: "${{ steps[1].data.replyset.createdAt }}"
+      sharedText: "${{ steps[1].data.replyset.content.sharedText }}"
+    expect:
+      success: true
+      data:
+        replyset: { state: partial, sentReplies: 15 }
+  - description: So the send it cancels, still asked at the revision before, is refused and sends nothing
+    command: mail-replyset-part-send
+    input:
+      replyset: 1
+      revision: "${{ steps[1].data.replyset.revision }}"
+      createdAt: "${{ steps[1].data.replyset.createdAt }}"
+      replies: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED

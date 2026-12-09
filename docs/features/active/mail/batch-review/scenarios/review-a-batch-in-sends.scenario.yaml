@@ -1,0 +1,111 @@
+# Draft JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B1). Checked, not run:
+# it runs from step F9b against `loam-mail serve` on the scripted IMAP server, seeded as
+# `mail-f9-forty`, which F9b adds, with `afd scenario run <dir> --server <url>` and an ordinary
+# agent's token, making the calls V9 makes through `loam-batch-review`, in its order. The data is
+# invented. mail-f9-forty holds reply set 1 from account 1: replies 1 to 40, each written, none sent,
+# one shared text, and six replies (3, 9, 14, 22, 31 and 38) whose text differs from it.
+# What a scenario cannot show: the review drawn once with what differs per reply (F9a's browser
+# suite); Loam's kernel refusing to ask about sixteen replies, past its 200 values
+# (`MOUNT_APPROVAL_UNAVAILABLE`): Mail's engine does not check that ceiling, so the kit's measure
+# plans fifteen and its unit tests and A-T16 show the refusal (the spec's 4.3, O7 and Q7); the sends
+# confirmed by the person, one Loam question per part (A-T16 in `packages/desktop/test/mail.test.ts`);
+# the second and third parts previewed at the revision their own earlier part moved the set to (here
+# every preview is read at the first revision, since nothing is sent); and a part stopped by a
+# decline, a failure partway or an unknown outcome, or paused by a change (the kit's unit tests).
+name: Review many replies once and send them in parts Loam can show
+description: >-
+  When I have forty replies that share most of their text, I want to read the shared text once,
+  see only what differs in each reply, approve the batch, and have it go in as few sends as Loam
+  can show me whole, so that I check every reply without reading forty copies of the same words.
+job: review-a-batch-in-sends
+tags: [f9, mail-app, mail-engine]
+steps:
+  - description: The set shows its shared text once and every reply with whether it differs
+    command: mail-replyset-show
+    input: { replyset: 1 }
+    expect:
+      success: true
+      data:
+        replyset:
+          id: 1
+          state: open
+          totalReplies: 40
+          readyReplies: 40
+          sentReplies: 0
+          differsCount: 6
+          content: { trust: content, sharedText: { exists: true } }
+          replies:
+            length: 40
+            containsMatch: { reply: 3, differs: true }
+  - description: The first part, fifteen replies with none sent, is what Loam can show whole
+    command: mail-replyset-part-preview
+    input:
+      replyset: 1
+      revision: "${{ steps[0].data.replyset.revision }}"
+      createdAt: "${{ steps[0].data.replyset.createdAt }}"
+      replies: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    expect:
+      success: true
+      data:
+        replyset:
+          replies: { length: 15 }
+          content: { alreadySent: { length: 0 } }
+  - description: Mail previews sixteen too, since Loam's kernel and not Mail guards the ceiling, so the kit plans fifteen
+    command: mail-replyset-part-preview
+    input:
+      replyset: 1
+      revision: "${{ steps[0].data.replyset.revision }}"
+      createdAt: "${{ steps[0].data.replyset.createdAt }}"
+      replies: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    expect:
+      success: true
+      data:
+        replyset:
+          replies: { length: 16 }
+  - description: The first part's send is held for the person, whom Loam asks once for these fifteen
+    command: mail-replyset-part-send
+    input:
+      replyset: 1
+      revision: "${{ steps[0].data.replyset.revision }}"
+      createdAt: "${{ steps[0].data.replyset.createdAt }}"
+      replies: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        details: { approvalToken: { notExists: true } }
+  - description: A part naming a reply twice is refused, so a plan never sends one reply in two parts
+    command: mail-replyset-part-preview
+    input:
+      replyset: 1
+      revision: "${{ steps[0].data.replyset.revision }}"
+      createdAt: "${{ steps[0].data.replyset.createdAt }}"
+      replies: [16, 16]
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+  - description: The person edits a reply from the review, which moves the set
+    command: mail-replyset-update
+    input:
+      replyset: 1
+      revision: "${{ steps[0].data.replyset.revision }}"
+      createdAt: "${{ steps[0].data.replyset.createdAt }}"
+      reply: 16
+      text: Thank you for writing. The meeting moves to Thursday, and I will bring the minutes.
+    expect:
+      success: true
+      data:
+        replyset: { differsCount: 7 }
+  - description: A part previewed before the edit is refused before it is held, so the review is read again
+    command: mail-replyset-part-send
+    input:
+      replyset: 1
+      revision: "${{ steps[0].data.replyset.revision }}"
+      createdAt: "${{ steps[0].data.replyset.createdAt }}"
+      replies: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        suggestion: { contains: mail-replyset-part-preview }
