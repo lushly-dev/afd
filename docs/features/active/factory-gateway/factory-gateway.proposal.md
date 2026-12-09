@@ -209,16 +209,18 @@ route (five at first; `/heartbeat` added 2026-11-24):
     scoped row as an unscoped token that never lapses, so the gateway's floor on Botcore rises
     with the change. The new store also refuses a row whose scope it does not understand, and
     `verify` checks `expiresAt`.
-  - **Who may issue for a branch.** One branch has at most one active writer. A caller may issue
-    for a branch only when it holds the branch's issue claim (the claim-maker record of
+  - **Who may issue for a branch.** One branch has at most one active writer. A caller may issue for
+    a branch only when it holds the branch's issue claim (the claim-maker record of
     [#4649](https://github.com/lushly-dev/afd/pull/4649)), or when nobody claims the branch.
     Otherwise `writer-issue` refuses `NOT_HOLDER`. While a writer is active, only the token that
-    issued it may issue again, which replaces it: that renews a lapsing writer or recovers a lost
-    file. Any other caller is refused `WRITER_ACTIVE`, so no session or foreman can take over
-    another's branch. An unclaimed branch is first come, first served. The `WRITER_ACTIVE`
-    suggestion names the way out for a caller locked out of it, such as a thread moved to
-    another machine: the issuer or the owner revokes the writer (`writer-revoke`). A writer token
-    cannot issue (`WRITER_CANNOT_ISSUE`), and the journal names each issue and replacement.
+    issued it may issue again (and, for a session writer, only from the same `instance`,
+    [#4829](https://github.com/lushly-dev/afd/issues/4829)), which replaces it: that renews a
+    lapsing writer or recovers a lost file. Any other caller is refused `WRITER_ACTIVE`, so no
+    session or foreman can take over another's branch. An unclaimed branch is first come, first
+    served. The `WRITER_ACTIVE` suggestion names the way out for a caller locked out of it, such as
+    a thread moved to another machine: the issuer or the owner revokes the writer (`writer-revoke`).
+    A writer token cannot issue (`WRITER_CANNOT_ISSUE`), and the journal names each issue and
+    replacement.
   - **What a writer token opens.** On the `cell` or `session` route, a writer token opens:
     - the route's reads;
     - `branch-push` to its own queue ref only;
@@ -240,7 +242,8 @@ route (five at first; `/heartbeat` added 2026-11-24):
     record keeps the writer's identity. A record whose writer later lapsed or was revoked stays
     valid, so queued branches are not ejected for it.
   - **What the machine's token keeps.** The machine's own `session` token keeps reads, claims and
-    `writer-issue`, but it records no review once `writers.required` is set.
+    `writer-issue`, but once `writers.required` is set it records no review and makes no queue
+    push or inbox hand-off (#4829).
   - **The shared token goes.** The host-wide `cell.token` is retired: a cell's only credential is
     its writer token.
   - **What this binds and what it does not.** Until G4, every cell still runs as the owner's
@@ -486,7 +489,7 @@ lane's loop can hold without its queued branches' code being able to merge).
 | `issue-comment` | F L O | `number` (issue or pull request), `body`, `dedupe_key?` | `url` (`/issues/` or `/pull/`), `deduplicated` | `NOT_FOUND`, `SECRET_IN_BODY` | G1 |
 | `issue-create` | C F L O | `title`, `body`, `labels[]`, `type?`, `parent?` (the new issue is filed as that issue's sub-issue), `dedupe_key?`; a cell files only a follow-up, with a `dedupe_key` and a `parent` or the `needs:repro` label ([#4043](https://github.com/lushly-dev/afd/issues/4043)) | `number`, `created`, `type`, `parent`; a call its `dedupe_key` matches files nothing and completes a missing `type` or `parent` ([Writes that can be retried](#writes-that-can-be-retried)) | `LABEL_UNKNOWN`, `TYPE_UNKNOWN`, `PARENT_NOT_FOUND`, `SECRET_IN_BODY`, `NOT_A_FOLLOW_UP` (cell) | G1 |
 | `issue-state` | F O | `number`, `state` (`closed` or `open`), `reason?` (`completed`, `not_planned` or `duplicate`; required to close, refused to reopen) | `state`, `reason`, `previous`, `changed`; an issue already in `state` is not written | `NOT_FOUND` (a pull request too), `VALIDATION_ERROR` ([#4043](https://github.com/lushly-dev/afd/issues/4043)) | G1 |
-| `branch-push` | C S L O | `ref`, `head`, `bundle`, `expected_head?` (lane/owner lease on a gateway-pushed `refs/heads/<branch>` or open gateway PR; allows folded repair replace; refused `HEAD_MOVED` if ref moved or was deleted) | `ref`, `head`, `changed`, `by`, `checksPublished[]` (G2) | `PROTECTED_REF`, `REF_NOT_ALLOWED`, `HEAD_NOT_IN_BUNDLE`, `HEAD_MOVED`, `NOT_FAST_FORWARD`, `COMMIT_AUTHOR_NOT_OWNER` (a commit the push adds, not already on `main`, authored by someone other than the owner), `UPLOAD_INCOMPLETE` (the upload does not list the commits leading to `head`) | G1 |
+| `branch-push` | C S L O | `ref`, `head`, `bundle`, `expected_head?` (lane/owner lease on a gateway-pushed `refs/heads/<branch>` or open gateway PR; allows folded repair replace; refused `HEAD_MOVED` if ref moved or was deleted) | `ref`, `head`, `changed`, `by`, `checksPublished[]` (G2) | `PROTECTED_REF`, `REF_NOT_ALLOWED`, `HEAD_NOT_IN_BUNDLE`, `HEAD_MOVED`, `NOT_FAST_FORWARD`, `COMMIT_AUTHOR_NOT_OWNER` (a commit the push adds, not already on `main`, authored by someone other than the owner), `UPLOAD_INCOMPLETE` (the upload does not list the commits leading to `head`), `WRITER_REQUIRED` (a session token that is not a writer pushing a queue ref, once `writers.required`; G2's amendment, #4829) | G1 |
 | `evidence-publish` | C S O | `number` (the issue), `holder`, `head`, `bundle` (an upload id), `expected_head?` | `ref` (`refs/evidence/issue-<number>`), `head`, `changed`, `previous`, `files[]` | `NOT_CLAIMED`, `NOT_HOLDER`, `UPLOAD_NOT_FOUND`, `HEAD_NOT_IN_BUNDLE`, `HEAD_MOVED` (the commit's only parent is not the ref's tip), `EVIDENCE_NOT_ALLOWED` (anything but a flat folder of PNG, JPEG, WebP or GIF captures matching their type, each at most 5 MiB and 20 MiB in all, and an optional `README.md`), `SECRET_IN_BODY` ([#3963](https://github.com/lushly-dev/afd/issues/3963)) | G1 |
 | `pr-open` | L O | `branch`, `title`, `body`, `closes[]`, `base?` (defaults to `main`) | `number`, `created`, `updated`, `closes[]`, `author`: opens the pull request for the branch against `base`, or updates the open one's title, body and closing lines, which the gateway writes | `NO_BRANCH`, `CLAIM_LOST`, `SECRET_IN_BODY`, `CLOSING_KEYWORD_IN_BODY`, `NOT_GATEWAY_PR` | G1 |
 | `verification-record` | L O | `head`, `result` (`passed` or `failed`), `summary` | `check { name, conclusion }` | `NOT_FOUND` (head not on GitHub), `SECRET_IN_BODY` | G1 |
@@ -497,9 +500,9 @@ lane's loop can hold without its queued branches' code being able to merge).
 | `gateway-audit` | F O | `issue?`, `pr?`, `since?`, `actor?`, `limit?`, `cursor?` | `entries[] { seq, timestamp, command, actor, target, success }`, `outside[] { at, kind, target, by, label? }`, `nextCursor?` | — | G1 |
 | `review-record` | C S O | `repo`, `branch`, `head`, `lanes[] { lane, model, effort, verdict, fixed, deferred }`, `base?` (the full SHA the reviewed diff began at, #4456) | `record { head, base?, verdict, lanes, writer? }`, kept per repository; recording the same head again replaces it, but only for a writer bound to the same branch. `writer { id, kind, branch, machine }` is the writer token that made it, absent for a record made with any other token (G2's amendment, #4365) | `VALIDATION_ERROR` (a `base` equal to the head), `LANE_REPEATED` (a lane named twice, trimmed and in any case), `REVIEW_NOT_INDEPENDENT` (a passing self-review alone), `SECRET_IN_BODY`, `WRONG_BRANCH` (a writer token's `branch` is not the record's), `RECORD_NOT_YOURS` (the head's record was made by a writer of another branch), `WRITER_REQUIRED` (a token that is not a writer, once `writers.required`) | G2 |
 | `review-get` | C S F L O | `head` | `head`, `base?`, `branch`, `verdict`, `lanes[]`, `recordedAt`, `writer?` (as `review-record` keeps it) | `NOT_FOUND` | G2 |
-| `writer-issue` | F S O | `branch` (the kind is the route's: `cell` from the foreman, `session` from a session; the machine is the one the caller's token names) | `id`, `actor`, `branch`, `machine`, `expiresAt`, `token` (shown once; only its digest is kept), `replaced?` (the id of the caller's own writer it replaced) | `NOT_HOLDER` (another caller holds the branch's claim), `WRITER_ACTIVE` (another caller's writer is active for it), `WRITER_CANNOT_ISSUE`, `MACHINE_UNNAMED`, `VALIDATION_ERROR` (a branch git would refuse) | G2 (amendment) |
+| `writer-issue` | F S O | `branch` (the kind is the route's: `cell` from the foreman, `session` from a session; the machine is the one the caller's token names), `instance?` (a random id a session keeps per worktree, #4829) | `id`, `actor`, `branch`, `machine`, `expiresAt`, `token` (shown once; only its digest is kept), `replaced?` (the id of the caller's own writer it replaced) | `NOT_HOLDER` (another caller holds the branch's claim), `WRITER_ACTIVE` (another caller's writer is active for it, or a writer the same caller issued for another `instance`), `WRITER_CANNOT_ISSUE`, `MACHINE_UNNAMED`, `VALIDATION_ERROR` (a branch git would refuse) | G2 (amendment) |
 | `writer-revoke` | F S L O | `id` | `id`, `revokedAt`, `changed` (false when it was already revoked or had lapsed) | `NOT_FOUND`, `NOT_YOURS` (a foreman or session revokes only writers it issued; the lane and the owner any) | G2 (amendment) |
-| `writer-list` | S F L O | `branch?` | `writers[] { id, actor, kind, branch, machine, issuedAt, expiresAt, revokedAt? }`, never a token | — | G2 (amendment) |
+| `writer-list` | S F L O | `branch?` | `writers[] { id, actor, kind, branch, machine, instance?, issuedAt, expiresAt, revokedAt? }`, never a token | — | G2 (amendment) |
 | `lane-heartbeat` | L O H | `host`, `running`, `queued`, `last_merge_at?` | `lane` (as `gateway-status` lists it) | `VALIDATION_ERROR` (a time without its zone), `SECRET_IN_BODY` | G1 |
 | `gateway-wait` | F L O | `consumer`, `kinds[]?`, `timeout_ms?` | `events[] { id, kind, target, at, sharedAccount?, detail? }`, or `{ events: [], timedOut: true }` | — | G3 |
 
@@ -615,7 +618,8 @@ must pass, the process it changes and its exit.
       With `writers.required`, `factory/review` is published as `failure` for a record that has no
       writer.
     - **Required at a switch.** The gateway setting `writers.required` (false until the rollout's
-      last step) refuses a review from a token that is not a writer.
+      last step) refuses a review, and a session's queue push or inbox hand-off, from a token
+      that is not a writer (#4829).
     - **The lane's check.** The lane accepts a record only when its `branch` is the queued entry's
       and its `writer` is bound to that branch, a `session` writer for a session's hand-off and a
       `cell` writer otherwise. Each repository's adapter has its own `review_writer` switch,
@@ -637,6 +641,37 @@ must pass, the process it changes and its exit.
       `start-session` (`t3-…` to `lush/…`) is therefore never bound to its old name. The client
       keeps the token in the worktree's `.factory/session-writer.token` and issues again when the
       branch differs.
+    - **Two sessions on one machine, one branch
+      ([#4829](https://github.com/lushly-dev/afd/issues/4829)).** Sessions on a machine call with
+      the same host token, so they are one issuer. Without more, a second session's first write
+      replaces the first session's writer instead of being refused. The first session's next write
+      then answers `UNAUTHORIZED`, its client issues again, and the two take turns. This happened on
+      2026-12-09, when two sessions launched with the same branch name (lushly#3951, lushly#3952).
+      So a session writer also names its instance, sent as `writer-issue`'s `instance`:
+      - **The instance.** A random id made once per worktree and kept in a file of its own,
+        `.factory/session-instance`. It is created atomically, so it never depends on a lock Node or
+        Windows lacks: written to a temporary file, then linked into place (or created with
+        `O_EXCL`), and on `EEXIST` the existing file is read. Every client uses the first id
+        written. Unlike the writer's token and record, it is never removed when an issue fails or a
+        writer is dropped, so a worktree keeps its instance and never locks itself out. Both clients
+        read and create the same file: `factory-cell`'s session writer and Lushly's
+        `scripts/review-record.mjs`.
+      - **The rule.** The gateway replaces an active writer only for the same issuer and the same
+        instance. A missing instance matches only a missing instance, which is today's replacement
+        and holds only while `writers.required` is off. Any other pair is refused `WRITER_ACTIVE`,
+        whose details name the active writer's id and instance, as `writer-list` rows do. A lapsed
+        or revoked writer is no obstacle.
+      - **No fallback.** On `WRITER_ACTIVE` the client raises it rather than writing with the
+        machine's session token. With `writers.required` on, the gateway also refuses a session's
+        queue push or inbox hand-off from a token that is not a writer (`WRITER_REQUIRED`), as it
+        refuses such a review, so a second session cannot replace the first one's queued head.
+      - **What it guards.** It catches the accident, not a deliberate takeover: one issuer may
+        revoke any writer it issued. A session that finds the other session gone (a worktree
+        abandoned or moved) revokes that writer with `writer-revoke <id>`, as the refusal suggests,
+        and issues its own; otherwise it waits for the lease to lapse.
+
+      A cell's writer needs no instance, since the foreman issues it once per cell at
+      `cell-attach`.
     - **The lane's cleanup.** The lane revokes the writer when it lands or drops the entry.
   - **Jobs:** job 21, give each writer its own credential
     ([scenario](scenarios/21-give-each-writer-its-own-credential.scenario.yaml), on the session
@@ -695,6 +730,9 @@ must pass, the process it changes and its exit.
     - job 21 passes;
     - a fleet run's records all name a writer bound to their branch;
     - a test cell that records a review for another cell's branch is refused `WRONG_BRANCH`;
+    - a second session on the same machine, issuing for a branch whose live writer another
+      session holds, is refused `WRITER_ACTIVE`, and its queue push and inbox hand-off with the
+      machine's session token are refused `WRITER_REQUIRED` (#4829);
     - after step 4, no host holds a shared `cell.token`.
 
 ### G3: events, not polling
