@@ -77,10 +77,9 @@ jobs:
       # commits. An author or head repository that cannot be read fails. A change to the list or
       # the script also needs the owner's unedited comment approving the pull request's head
       # commit, after which the owner re-runs this check (a comment does not start it). This file
-      # runs from the change under test, so a pull request that removes this step escapes it:
-      # the step catches a mistaken enqueue, not a hostile edit of this file. author-gate.yml runs
-      # the same step and closes that once an organization ruleset requires it from main's copy
-      # (#4230, SECURITY.md).
+      # runs from the change under test, so a pull request that removes this step escapes it here;
+      # author-gate.yml runs the same step, and an organization ruleset requires it on main from
+      # main's copy (#4230, SECURITY.md).
       - name: Check the pull request's author
         env:
           GITHUB_TOKEN: ${{ github.token }}

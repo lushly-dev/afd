@@ -1,9 +1,8 @@
 name: Author gate
 
 # The pull request author rule (scripts/check-pr-author.mjs, #4150) as a check the change under
-# test cannot edit (#4230), once an organization ruleset requires this workflow on main: the
-# ruleset runs it from main's copy of this file, never the pull request's, on `pull_request` and
-# `merge_group`.
+# test cannot edit (#4230): an organization ruleset requires this workflow on main and runs it
+# from main's copy of this file, never the pull request's, on `pull_request` and `merge_group`.
 # ci-ok runs the same rule from its own file, which the change can edit; this run is the one a
 # change that removes that step still meets.
 #
