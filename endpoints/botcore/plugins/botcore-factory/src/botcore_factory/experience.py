@@ -32,7 +32,7 @@ from botcore_factory.claims import (
 )
 from botcore_factory.events import open_events
 from botcore_factory.intake import read_backlog
-from botcore_factory.labels import NEEDS_OWNER
+from botcore_factory.labels import NEEDS_OWNER, PARKED
 from botcore_factory.lane_base import open_index
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
 from botcore_factory.world import WorldError
@@ -1065,7 +1065,8 @@ def owner_queue(factory: Factory) -> dict[str, Any]:
     seen_owner_issues: set[int] = set()
     for issue in backlog.open_issues():
         owner_labels = [label for label in NEEDS_OWNER if label in issue.labels]
-        if not owner_labels:
+        # An owner-parked issue raises no question until the owner unparks it (#4773).
+        if not owner_labels or PARKED in issue.labels:
             continue
         seen_owner_issues.add(issue.number)
         kind = "decision" if "needs:decision" in owner_labels else "operator"

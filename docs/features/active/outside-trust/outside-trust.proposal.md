@@ -9,7 +9,7 @@
 | Status | Active. The owner asked for it on 2026-12-04, before AFD is publicised. Progress in [STATUS.md](./STATUS.md) |
 | Author | The owner (drafted with Claude) |
 | Epic | [#4142](https://github.com/lushly-dev/afd/issues/4142) |
-| Code | `scripts/policy/trusted-authors.json`, `scripts/issue-labels.mjs`, the factory plugin's `labels.py` and `intake.py`, the gateway's `owner_accepts` (`gateway/service.py`) |
+| Code | `scripts/policy/trusted-authors.json`, `scripts/issue-labels.mjs`, the factory plugin's `labels.py` and `intake.py`, the gateway's `owner_labels_or_refuse` (`gateway/owner_holds.py`) |
 | Related | The [software factory](../software-factory/software-factory.proposal.md), the [factory gateway](../factory-gateway/factory-gateway.proposal.md) and its [runbook](../../../operations/factory-gateway.md), the `triage-issues` skill |
 
 ## The problem

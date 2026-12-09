@@ -153,8 +153,18 @@ describe('issueViolations', () => {
 		assert.deepEqual(violations(['status:in-progress', 'execution:deep']), []);
 	});
 
+	it('accepts an owner-parked issue or epic as the owner leaves it, profile and question included', () => {
+		assert.deepEqual(violations(['status:parked', 'type:feature']), []);
+		assert.deepEqual(violations(['status:parked', 'execution:bounded']), []);
+		assert.deepEqual(violations(['status:parked', 'needs:decision'], true), []);
+	});
+
 	const cases = [
 		[['status:planned', 'status:deferred', 'execution:bounded'], /2 status labels/],
+		[['status:parked', 'status:deferred'], /2 status labels \(status:deferred, status:parked\)/],
+		[['status:planned', 'status:parked', 'execution:bounded'], /2 status labels/],
+		[['status:parked', 'status:triage'], /2 status labels/],
+		[['status:in-progress', 'status:parked'], /2 status labels/],
 		[['status:in-progress', 'status:triage'], /status:triage left beside/],
 		[['status:triage', 'priority:medium'], /legacy label priority:medium/],
 		[['status:triage', 'status:needs-info'], /legacy label status:needs-info/],
@@ -195,6 +205,7 @@ describe('isUntriaged', () => {
 		assert.equal(isUntriaged(['status:accepted']), true);
 		assert.equal(isUntriaged(['status:in-progress', 'status:triage']), false);
 		assert.equal(isUntriaged(['status:planned']), false);
+		assert.equal(isUntriaged(['status:parked']), false);
 	});
 });
 
@@ -408,6 +419,8 @@ describe('dispatchOrder', () => {
 				flat(14, ['status:planned']),
 				flat(15, ['status:deferred', 'needs:decision'], { assigned: true }),
 				flat(16, ['status:triage']),
+				flat(17, ['status:parked', 'execution:bounded']),
+				flat(18, ['status:planned', 'status:parked', 'execution:bounded']),
 			],
 			DEFINITIONS,
 			new Set([13]),
@@ -424,6 +437,7 @@ describe('dispatchOrder', () => {
 				[12, "assigned: the owner's lane"],
 				[13, 'an open PR would close it'],
 				[14, 'breaks a rule: status:planned without an execution profile'],
+				[18, 'breaks a rule: 2 status labels (status:planned, status:parked): keep exactly one'],
 			]
 		);
 	});
@@ -480,6 +494,19 @@ describe('check', () => {
 			(await exec(['check', '--labels', 'status:deferred,needs:decision', '--assigned'], gh)).code,
 			0
 		);
+		assert.equal(
+			(await exec(['check', '--labels', 'status:parked,execution:bounded'], gh)).code,
+			0
+		);
+		const parkedAndPlanned = await exec(
+			['check', '--labels', 'status:parked,status:planned,execution:bounded'],
+			gh
+		);
+		assert.equal(parkedAndPlanned.code, 1);
+		assert.equal(
+			parkedAndPlanned.out,
+			'- 2 status labels (status:planned, status:parked): keep exactly one'
+		);
 		const statusless = await exec(['check', '--labels', 'type:bug'], gh);
 		assert.equal(statusless.code, 1);
 		assert.equal(statusless.out, '- no status label other than status:triage');
@@ -523,6 +550,36 @@ describe('dispatch', () => {
 		);
 		assert.deepEqual(result.held, [{ number: 22, reasons: ['an open PR would close it'] }]);
 		assert.ok(calls.every(isRead));
+	});
+
+	it('never offers an owner-parked issue, and holds one left beside status:planned', async () => {
+		const { gh } = fakeGh({
+			issues: [
+				issue(24, ['status:parked', 'execution:bounded', 'priority:0'], ['owner-person']),
+				issue(25, ['status:planned', 'status:parked', 'execution:bounded']),
+				issue(26, ['status:planned', 'execution:bounded']),
+			],
+		});
+		const json = await exec(['dispatch', '--json'], gh);
+		assert.equal(json.code, 0);
+		const result = JSON.parse(json.out);
+		assert.deepEqual(
+			result.dispatchable.map((i) => i.number),
+			[26]
+		);
+		assert.deepEqual(result.held, [
+			{
+				number: 25,
+				reasons: [
+					'breaks a rule: 2 status labels (status:planned, status:parked): keep exactly one',
+				],
+			},
+		]);
+		const text = await exec(['dispatch'], gh);
+		assert.equal(text.code, 0);
+		assert.doesNotMatch(text.out, /^#24\b/m);
+		assert.doesNotMatch(text.out, /^#25\b/m);
+		assert.match(text.out, /^#26\b/m);
 	});
 
 	it('treats a failed PR read as an error', async () => {

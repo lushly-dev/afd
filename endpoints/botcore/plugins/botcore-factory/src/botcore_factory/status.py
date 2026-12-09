@@ -27,7 +27,7 @@ from botcore_factory.cells import (
 )
 from botcore_factory.events import open_events, view
 from botcore_factory.intake import Backlog, dispatchable, read_backlog
-from botcore_factory.labels import NEEDS_OWNER
+from botcore_factory.labels import NEEDS_OWNER, PARKED
 from botcore_factory.lane_base import counted_ejections
 from botcore_factory.lane_host import read_lane_host
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
@@ -127,7 +127,7 @@ def waiting_on_owner(state: dict[str, Any], backlog: Backlog) -> int:
     issues = {
         issue.number
         for issue in backlog.open_issues()
-        if any(label in issue.labels for label in NEEDS_OWNER)
+        if any(label in issue.labels for label in NEEDS_OWNER) and PARKED not in issue.labels
     }
     issues |= {
         n

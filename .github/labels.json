@@ -20,6 +20,11 @@
 		"description": "Triaged: not eligible; one comment names the reason"
 	},
 	{
+		"name": "status:parked",
+		"color": "8B949E",
+		"description": "Owner parked: no work, no questions, until the owner unparks"
+	},
+	{
 		"name": "status:accepted",
 		"color": "6f42c1",
 		"description": "Triaged, in backlog",

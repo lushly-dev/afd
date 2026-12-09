@@ -23,7 +23,9 @@ TRIAGE = "status:triage"
 PLANNED = "status:planned"
 IN_PROGRESS = "status:in-progress"
 DEFERRED = "status:deferred"
-STATUSES = (TRIAGE, PLANNED, IN_PROGRESS, DEFERRED)
+#: Owner-parked: no work, no questions until the owner unparks it; only the owner sets it.
+PARKED = "status:parked"
+STATUSES = (TRIAGE, PLANNED, IN_PROGRESS, DEFERRED, PARKED)
 P0 = "priority:0"
 P1 = "priority:1"
 EXPERT = "execution:expert-escalation"

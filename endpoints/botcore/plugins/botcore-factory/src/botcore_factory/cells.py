@@ -10,7 +10,7 @@ take the last seat or issue. ``lane-drop`` releases the claims and forgets the c
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path, PurePath
@@ -35,6 +35,7 @@ from botcore_factory.labels import (
     IN_PROGRESS,
     NEEDS_DECISION,
     NOT_PLANNABLE,
+    PARKED,
     PLANNED,
     TRIAGE,
 )
@@ -1187,6 +1188,15 @@ def _held_beside(factory: Factory, number: int, branch: str, with_pr: frozenset[
     return live_claim_beside(comments, branch, factory.world.clock.now(), with_pr) is not None
 
 
+def _released_status(labels: Iterable[str]) -> str:
+    """The status a released issue returns to: ``status:parked`` when the owner parked it
+    meanwhile (#4773), ``status:triage`` when blocked, otherwise ``status:planned``."""
+    names = set(labels)
+    if PARKED in names:
+        return PARKED
+    return TRIAGE if names & set(NOT_PLANNABLE) else PLANNED
+
+
 def _release(factory: Factory, cell: dict[str, Any], reason: str) -> list[int]:
     """Release each issue the cell claimed: via gateway ``issue-release`` when supported, else
     one release comment and ``status:planned`` (or ``status:triage`` when blocked/parked)
@@ -1222,11 +1232,7 @@ def _release(factory: Factory, cell: dict[str, Any], reason: str) -> list[int]:
                     if with_pr is None:
                         with_pr = _open_pr_branches(factory)
                     if not _held_beside(factory, number, cell["branch"], with_pr):
-                        target_status = (
-                            TRIAGE
-                            if any(label in NOT_PLANNABLE for label in issue.labels)
-                            else PLANNED
-                        )
+                        target_status = _released_status(issue.labels)
                         github.edit_labels(number, add=[target_status], remove=[IN_PROGRESS])
                 elif (
                     issue.state == "OPEN"
@@ -1243,9 +1249,7 @@ def _release(factory: Factory, cell: dict[str, Any], reason: str) -> list[int]:
                     issue = github.get_issue(number)
                     # Never pair status:planned with needs:decision / needs:operator / blocked:
                     # restore status:triage so triage re-plans it once the blocker is answered.
-                    target_status = (
-                        TRIAGE if any(label in NOT_PLANNABLE for label in issue.labels) else PLANNED
-                    )
+                    target_status = _released_status(issue.labels)
                     github.edit_labels(number, add=[target_status], remove=[IN_PROGRESS])
         except GatewayUnavailable as exc:
             raise Refusal(

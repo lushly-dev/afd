@@ -1202,6 +1202,37 @@ def test_release_restores_pre_cutover_labels_and_surfaces_machine_mismatch(tmp_p
     assert ref_exc.value.code == "WRITE_FAILED"
 
 
+def test_dropping_a_cell_whose_issue_the_owner_parked_keeps_the_hold_on_the_gateway(tmp_path):
+    """#4773: the NOT_CLAIMED fallback on the foreman route keeps status:parked, which the
+    gateway lets a write leave as it found it, while it still refuses a real unpark."""
+    from botcore_factory.cells import _release
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        fixture={
+            "labels": ["status:planned", "status:in-progress", "status:parked", "type:bug"],
+            "issues": [
+                {
+                    "number": 405,
+                    "title": "Parked while claimed",
+                    "state": "open",
+                    "labels": ["status:in-progress", "status:parked", "type:bug"],
+                },
+            ],
+        },
+    )
+    world, _ = _make_world(tmp_path, gw, route="foreman", run=RecordingRun({"gh pr list": "[]"}))
+    target = _write_adapter_target(tmp_path)
+    factory = Factory(world, FactoryConfig(), target, state_base=tmp_path / "state")
+
+    _release(factory, {"branch": "fix/parked", "issues": [405]}, "drop")
+    labels = gw.raw_github.issue(gw.repo, 405)["labels"]
+    assert sorted(labels) == ["status:parked", "type:bug"]
+    unpark = {"repo": gw.repo, "number": 405, "add": [], "remove": ["status:parked"]}
+    refused = gw.client("foreman").call("issue-label", unpark)
+    assert not refused["success"] and refused["error"]["code"] == "FORBIDDEN"
+
+
 def test_async_merge_queue_completion_finalizes_gateway_claims(tmp_path):
     """Astra B12: when await_queue observes MERGED on a later poll, it calls finalize_merged_pr
     so the gateway releases the closed issue's claim and strips status:in-progress."""

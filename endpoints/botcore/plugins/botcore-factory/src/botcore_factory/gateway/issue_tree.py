@@ -19,6 +19,7 @@ from typing import Any
 
 from afd import CommandResult, error, success
 
+from botcore_factory.gateway import owner_holds
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
 from botcore_factory.gateway.service import DEDUPE, Gateway, Refusal, refuse, unkeyed
 
@@ -105,7 +106,7 @@ def issue_create(  # noqa: PLR0913 - the command's inputs
     follow_up_only: bool = False,
 ) -> CommandResult[Any]:
     gateway.repo(repo)
-    gateway.owner_accepts(labels)
+    owner_holds.owner_labels_or_refuse(gateway, labels, had=())
     if follow_up_only:
         follow_up_or_refuse(labels, parent, dedupe_key)
         # Its own namespace: a cell's retry finds only a cell's filing, never completing the
