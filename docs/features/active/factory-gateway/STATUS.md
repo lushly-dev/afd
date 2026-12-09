@@ -1728,6 +1728,30 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     With G2's `landed` true, its process files (the cell start, the session clients, the runbook's
     token section) are not in `process.json`; they are tracked under the amendment's Process list.
 
+- 2026-12-09: the G2 amendment covers two sessions on one machine taking one branch
+  ([#4829](https://github.com/lushly-dev/afd/issues/4829)).
+  - **The case.** Two sessions on one machine launched with the same branch name (lushly#3951,
+    lushly#3952). The gateway took them as one claim holder, and both did the work. Trillium (#186)
+    now refuses duplicate batch launches, but leaves unique branch names to the gateway.
+  - **Checked against main (`dd6cb51`).** Even with `writers.required` on, the second session is
+    not refused. Both sessions call with the machine's one session token, so they are one issuer.
+    An issuer's `writer-issue` replaces its own active writer, and the client issues again on
+    `UNAUTHORIZED`, so the two would take turns.
+  - **Planned.** A session writer names its worktree's instance, kept in a file the client never
+    removes. `writer-issue` replaces only the same instance's writer and refuses another with
+    `WRITER_ACTIVE`; the client then raises it instead of writing with the machine's token, and with
+    `writers.required` on a session's queue push or hand-off without a writer is refused. Lushly's
+    `review-record.mjs` shares the instance file. The amendment's exit gains the case
+    ([the proposal](factory-gateway.proposal.md#g2-review-as-a-record)). An independent review
+    (Opus 5.5) found the kept-instance and fallback holes in the first draft; both are in the plan.
+  - **Open:** the build, on #4829.
+
+- 2026-12-09: the gateway on ghostwheel runs `339db7173`, live since 2026-12-09 22:19:54Z, with
+  the amendment's steps 1a and 1b ([#4688](https://github.com/lushly-dev/afd/pull/4688),
+  [#4725](https://github.com/lushly-dev/afd/pull/4725)) and `writers.required` off, as the Factory
+  Manager reported. Its rollback is `9a2207de3`. It was brought forward from the lane report
+  because the lane was ejecting every entry over #4771's missing `pr-status` fields.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |
