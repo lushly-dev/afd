@@ -10,9 +10,9 @@
  * Rule: a removed entry point, export or member, or a changed one (its text differs), needs
  * `major`; so does a new required member of an interface or object type, which every value of it
  * must now carry, and a new abstract member of a class, which every subclass must now implement.
- * A new entry point, export, trailing optional parameter or optional member, an overload appended
- * to a function or class method, or a new member of a class or enum, needs at least `minor`. A
- * declaration that joins or leaves the
+ * A new entry point, export, trailing optional parameter, optional member or optional field on an
+ * exported schema / inline object type, an overload appended to a function or class method, or a
+ * new member of a class or enum, needs at least `minor`. A declaration that joins or leaves the
  * `(not exported)` section needs nothing by itself: what reaches it changed too, and is judged.
  */
 
@@ -183,10 +183,242 @@ function addsTrailingOptional(before, after) {
 	return now.slice(old.length).every((param) => /^(\.\.\.[\w$]+|[\w$]+\?): /.test(param));
 }
 
+/** Find the matching closing delimiter for `open` at `start`, respecting nesting and quotes. */
+function findMatching(text, start, open, close) {
+	let depth = 0;
+	let quote = null;
+	for (let i = start; i < text.length; i++) {
+		const c = text[i];
+		if (quote) {
+			if (c === '\\') i++;
+			else if (c === quote) quote = null;
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`') quote = c;
+		else if (c === open) depth++;
+		else if (c === close && (close !== '>' || text[i - 1] !== '=') && --depth === 0) return i;
+	}
+	return -1;
+}
+
+/** Split an object or Zod-shape body on top-level `;`, respecting nesting and quotes. */
+function splitMembers(body) {
+	const parts = [];
+	let depth = 0;
+	let quote = null;
+	let start = 0;
+	for (let i = 0; i < body.length; i++) {
+		const c = body[i];
+		if (quote) {
+			if (c === '\\') i++;
+			else if (c === quote) quote = null;
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`') quote = c;
+		else if ('([{<'.includes(c)) depth++;
+		else if (')]}'.includes(c) || (c === '>' && body[i - 1] !== '=')) depth--;
+		else if (c === ';' && depth === 0) {
+			parts.push(body.slice(start, i).trim());
+			start = i + 1;
+		}
+	}
+	const tail = body.slice(start).trim();
+	if (tail) parts.push(tail);
+	return parts.filter(Boolean);
+}
+
+/** Split a generic argument list on top-level `,`, respecting nesting and quotes. */
+function splitTypeArgs(body) {
+	const parts = [];
+	let depth = 0;
+	let quote = null;
+	let start = 0;
+	for (let i = 0; i < body.length; i++) {
+		const c = body[i];
+		if (quote) {
+			if (c === '\\') i++;
+			else if (c === quote) quote = null;
+			continue;
+		}
+		if (c === "'" || c === '"' || c === '`') quote = c;
+		else if ('([{<'.includes(c)) depth++;
+		else if (')]}'.includes(c) || (c === '>' && body[i - 1] !== '=')) depth--;
+		else if (c === ',' && depth === 0) {
+			parts.push(body.slice(start, i).trim());
+			start = i + 1;
+		}
+	}
+	const tail = body.slice(start).trim();
+	if (tail) parts.push(tail);
+	return parts;
+}
+
+function parseShapeMember(member) {
+	const match = member.match(/^(readonly )?('[^']*'|"[^"]*"|[\w$]+)(\?)?:\s*([\s\S]+)$/);
+	if (!match) return null;
+	return {
+		readonly: Boolean(match[1]),
+		name: match[2],
+		optional: Boolean(match[3]),
+		type: match[4],
+	};
+}
+
+function isZodOptionalType(type) {
+	const match = type.match(/^(?:z\.)?ZodOptional</);
+	if (!match) return false;
+	return findMatching(type, match[0].length - 1, '<', '>') === type.length - 1;
+}
+
+function compareBraceBodies(bodyA, bodyB, isZodObject, allowPlainObject) {
+	if (bodyA === bodyB) return 'equal';
+	const mapA = new Map();
+	const mapB = new Map();
+	for (const m of splitMembers(bodyA)) {
+		const parsed = parseShapeMember(m);
+		if (!parsed || mapA.has(parsed.name)) return 'incompatible';
+		mapA.set(parsed.name, parsed);
+	}
+	for (const m of splitMembers(bodyB)) {
+		const parsed = parseShapeMember(m);
+		if (!parsed || mapB.has(parsed.name)) return 'incompatible';
+		mapB.set(parsed.name, parsed);
+	}
+	let added = false;
+	for (const [name, a] of mapA) {
+		const b = mapB.get(name);
+		if (!b || a.readonly !== b.readonly || a.optional !== b.optional) return 'incompatible';
+		const res = matchTypeWithOptionalAdditions(a.type, b.type, !isZodObject && allowPlainObject);
+		if (res === 'incompatible') return 'incompatible';
+		if (res === 'added') added = true;
+	}
+	for (const [name, b] of mapB) {
+		if (mapA.has(name)) continue;
+		const ok = isZodObject
+			? !b.optional && isZodOptionalType(b.type)
+			: allowPlainObject && b.optional;
+		if (!ok) return 'incompatible';
+		added = true;
+	}
+	return added ? 'added' : 'equal';
+}
+
+/**
+ * Walk two type strings in lockstep, allowing optional-field additions ONLY inside:
+ * 1. `(z.)?ZodObject<{ ... }, ...>` shapes (added members must be `(z.)?ZodOptional<...>`)
+ * 2. Plain object payload types inside the output (second) type argument of
+ *    `ZodCommandDefinition<Input, Output>` (added members must be `name?: ...`), never inside
+ *    string/template literals or type-level operators (`Required<...>`, `keyof`, `extends`, etc.).
+ */
+function matchTypeWithOptionalAdditions(before, after, allowPlainObject = false) {
+	if (before === after) return 'equal';
+	let i = 0;
+	let j = 0;
+	let added = false;
+	while (i < before.length && j < after.length) {
+		const c = before[i];
+		if (c === "'" || c === '"' || c === '`') {
+			if (after[j] !== c) return 'incompatible';
+			const quote = c;
+			i++;
+			j++;
+			while (i < before.length && j < after.length) {
+				if (before[i] !== after[j]) return 'incompatible';
+				if (before[i] === '\\') {
+					i++;
+					j++;
+					if (i >= before.length || j >= after.length || before[i] !== after[j])
+						return 'incompatible';
+					i++;
+					j++;
+					continue;
+				}
+				const done = before[i] === quote;
+				i++;
+				j++;
+				if (done) break;
+			}
+			continue;
+		}
+		if (c === '<' && after[j] === '<') {
+			const prefix = before.slice(0, i);
+			const endA = findMatching(before, i, '<', '>');
+			const endB = findMatching(after, j, '<', '>');
+			if (endA < 0 || endB < 0) return 'incompatible';
+			if (/(?:^|[^\w$])ZodCommandDefinition$/.test(prefix)) {
+				const argsA = splitTypeArgs(before.slice(i + 1, endA));
+				const argsB = splitTypeArgs(after.slice(j + 1, endB));
+				if (argsA.length !== 2 || argsB.length !== 2) return 'incompatible';
+				const resIn = matchTypeWithOptionalAdditions(argsA[0], argsB[0], false);
+				if (resIn === 'incompatible') return 'incompatible';
+				const resOut = matchTypeWithOptionalAdditions(argsA[1], argsB[1], true);
+				if (resOut === 'incompatible') return 'incompatible';
+				if (resIn === 'added' || resOut === 'added') added = true;
+				i = endA + 1;
+				j = endB + 1;
+				continue;
+			}
+			// Any other generic wrapper (e.g. Required<...>, Pick<...>, Omit<...>) disallows plain
+			// object additions inside its arguments; ZodObject<...> is handled directly at `{`.
+			if (!/(?:^|[^\w$])(?:z\.)?ZodObject$/.test(prefix)) {
+				const res = matchTypeWithOptionalAdditions(
+					before.slice(i + 1, endA),
+					after.slice(j + 1, endB),
+					false
+				);
+				if (res === 'incompatible') return 'incompatible';
+				if (res === 'added') added = true;
+				i = endA + 1;
+				j = endB + 1;
+				continue;
+			}
+		}
+		if (c === '{' && after[j] === '{') {
+			const endA = findMatching(before, i, '{', '}');
+			const endB = findMatching(after, j, '{', '}');
+			if (endA < 0 || endB < 0) return 'incompatible';
+			const prefix = before.slice(0, i);
+			const isZodObject = /(?:^|[^\w$])(?:z\.)?ZodObject<$/.test(prefix);
+			const plainAllowed = allowPlainObject && !/(?:^|[^\w$])(?:keyof|extends)\s+$/.test(prefix);
+			if (!isZodObject && !plainAllowed) {
+				if (before.slice(i, endA + 1) !== after.slice(j, endB + 1)) return 'incompatible';
+			} else {
+				const res = compareBraceBodies(
+					before.slice(i + 1, endA),
+					after.slice(j + 1, endB),
+					isZodObject,
+					plainAllowed
+				);
+				if (res === 'incompatible') return 'incompatible';
+				if (res === 'added') added = true;
+			}
+			i = endA + 1;
+			j = endB + 1;
+			continue;
+		}
+		if (c !== after[j]) return 'incompatible';
+		i++;
+		j++;
+	}
+	if (i !== before.length || j !== after.length) return 'incompatible';
+	return added ? 'added' : 'equal';
+}
+
+/**
+ * Whether `after` differs from `before` only by adding optional fields to exported ZodObject
+ * shapes (`name: (z.)?ZodOptional<...>`) or `ZodCommandDefinition` output payload objects
+ * (`name?: ...`) (#4645).
+ */
+function differsOnlyByAddedOptionalFields(before, after) {
+	if (before === after) return false;
+	return matchTypeWithOptionalAdditions(before, after, false) === 'added';
+}
+
 /**
  * A changed signature that every old call still matches: overloads appended after the old ones,
- * which still resolve first, or trailing optional parameters. Returns why, or null. A new overload
- * of an interface, object-type or abstract member is not one: every implementation must add it.
+ * which still resolve first, trailing optional parameters, or optional fields added to an exported
+ * schema or inline object type (#4645). Returns why, or null. A new overload of an interface,
+ * object-type or abstract member is not one: every implementation must add it.
  */
 function compatibleChange(before, after) {
 	const old = before.text.split('\n');
@@ -201,6 +433,11 @@ function compatibleChange(before, after) {
 		old.every((line, i) => line === now[i] || addsTrailingOptional(line, now[i]))
 	)
 		return 'added optional parameter';
+	if (
+		now.length === old.length &&
+		old.every((line, i) => line === now[i] || differsOnlyByAddedOptionalFields(line, now[i]))
+	)
+		return 'added optional field';
 	return null;
 }
 

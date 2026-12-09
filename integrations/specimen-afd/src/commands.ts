@@ -714,7 +714,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		...common,
 		name: 'specimen-contract',
 		description:
-			"Run story files' cases and report what FAST-AF's Fastbot story contract would, on evidence from the run instead of source text: co-located stories, the accessibility policy, plays, baseline and state stories, and form evidence. Each code is the rule it replaces. With guide files, also component-state@1: each state a guide declares is settable from script, announced once when a person changes it and quiet when a script does, on the person() and script() windows plays record.",
+			"Run story files' cases and report what FAST-AF's Fastbot story contract would, on evidence from the run instead of source text: co-located stories, the accessibility policy, plays, baseline and state stories, and form evidence. Each code is the rule it replaces. With guide files, also component-state@1: each state a guide declares is settable from script, announced once when a person changes it and quiet when a script does, on the person() and script() windows plays record. With keepPackPass: true on an unscoped run, also keep a pack first pass in the bench and report packPass; the kept pass lives in one bench (an MCP session or the library, never across separate CLI calls).",
 		mutation: false,
 		input: contractRequestSchema,
 		output: contractRunSchema,
@@ -843,7 +843,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		...common,
 		name: 'specimen-pack',
 		description:
-			"Build the configured library's component pack from two passes over every case and write its committed form: one record per component, the library's rules, its pattern records and a record per complete saved copy (a copy edited since it was verified refuses the write with COPY_REVISION_STALE). A case that fails after one retry, or shows something different in each pass, contributes nothing, and nothing is written from a run with a failed case unless allowFailed names it. With component, rebuild that record alone from the cases the last full build indexed.",
+			"Build the configured library's component pack from two passes over every case and write its committed form: one record per component, the library's rules, its pattern records and a record per complete saved copy (a copy edited since it was verified refuses the write with COPY_REVISION_STALE). A case that fails after one retry, or shows something different in each pass, contributes nothing, and nothing is written from a run with a failed case unless allowFailed names it. With component, rebuild that record alone from the cases the last full build indexed. With reusePass: true, reuse the pack pass kept by specimen-contract { keepPackPass: true } as pass 1 when it matches and report firstPass; a kept pass lives in one bench (an MCP session or the library, never across separate CLI calls).",
 		mutation: true,
 		input: packRequestSchema,
 		output: packRunSchema,
@@ -860,7 +860,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		...common,
 		name: 'specimen-pack-check',
 		description:
-			"Build the pack as specimen-pack does, write nothing, and report the committed records that differ: changed, added and removed. valid is true only when none does and no case failed; this is the drift check CI runs. With fingerprintsOnly: true alone, run no browser: recompute each committed saved copy record's fingerprint against the manifests and return stale (file, pattern, name, the changed tags and the origin to capture again from) and changedTags.",
+			"Build the pack as specimen-pack does, write nothing, and report the committed records that differ: changed, added and removed. valid is true only when none does and no case failed; this is the drift check CI runs. With reusePass: true, reuse the pack pass kept by specimen-contract { keepPackPass: true } as pass 1 when it matches and report firstPass; a kept pass lives in one bench (an MCP session or the library, never across separate CLI calls). With fingerprintsOnly: true alone, run no browser: recompute each committed saved copy record's fingerprint against the manifests and return stale (file, pattern, name, the changed tags and the origin to capture again from) and changedTags.",
 		mutation: false,
 		input: packCheckRequestSchema,
 		output: packCheckOutputSchema,

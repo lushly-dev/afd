@@ -589,6 +589,7 @@ export const contractRequestSchema = z.strictObject({
 	filter: suiteRequestSchema.shape.filter,
 	timeoutMs: suiteRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
+	keepPackPass: z.boolean().optional(),
 });
 export const contractRunSchema = z.strictObject({
 	rules: z.array(z.string().min(1)).min(1),
@@ -614,6 +615,13 @@ export const contractRunSchema = z.strictObject({
 		failed: z.array(z.strictObject({ id: z.string(), message: z.string() })),
 	}),
 	workers: z.number(),
+	packPass: z
+		.strictObject({
+			kept: z.boolean(),
+			reason: z.string(),
+			cases: z.number().int().nonnegative(),
+		})
+		.optional(),
 	elapsedMs: z.number(),
 });
 export const coverageRequestSchema = z
@@ -862,6 +870,7 @@ export const packRequestSchema = z.strictObject({
 	timeoutMs: suiteRequestSchema.shape.timeoutMs,
 	workers: suiteRequestSchema.shape.workers,
 	allowFailed: z.array(z.string().min(1)).optional(),
+	reusePass: z.boolean().optional(),
 });
 /**
  * `specimen-pack-check`'s request: `fingerprintsOnly` runs the browserless staleness check of
@@ -875,7 +884,7 @@ export const packCheckRequestSchema = packRequestSchema
 			Object.entries(value).every(
 				([key, item]) => key === 'fingerprintsOnly' || item === undefined
 			),
-		'fingerprintsOnly takes no other field: it builds nothing, so component, allowFailed, timeoutMs and workers do not apply.'
+		'fingerprintsOnly takes no other field: it builds nothing, so component, allowFailed, timeoutMs, workers and reusePass do not apply.'
 	);
 const invalidClaimSchema = z.strictObject({
 	specimen: z.string(),
@@ -922,6 +931,12 @@ const packReportShape = {
 		complete: z.boolean(),
 		reason: z.string(),
 	}),
+	firstPass: z
+		.strictObject({
+			reused: z.boolean(),
+			reason: z.string(),
+		})
+		.optional(),
 	cases: z.strictObject({
 		total: z.number().int().nonnegative(),
 		passed: z.number().int().nonnegative(),

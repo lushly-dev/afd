@@ -817,3 +817,90 @@ test('the published preview packages at 1.0 or above carry reports; their native
 		[]
 	);
 });
+
+test('adding optional fields to an exported ZodObject schema or inline object type needs minor (#4645)', () => {
+	const report = (body) => `<!-- api-report-format: 2 -->\n## \`.\`\n\n\`\`\`ts\n${body}\n\`\`\`\n`;
+	const bump = (before, after) =>
+		requiredBumps(compareReports(parseReport(report(before)), parseReport(report(after))));
+
+	const baseSchema =
+		'export const reqSchema: z.ZodObject<{ component: z.ZodOptional<z.ZodString>; workers: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>;';
+	const withOptional =
+		'export const reqSchema: z.ZodObject<{ component: z.ZodOptional<z.ZodString>; workers: z.ZodOptional<z.ZodNumber>; keepPackPass: z.ZodOptional<z.ZodBoolean>; }, z.core.$strict>;';
+	assert.deepEqual(bump(baseSchema, withOptional), {
+		level: 'minor',
+		reasons: ['added optional field to reqSchema'],
+	});
+
+	// Removing an optional field or adding a required field is still major.
+	assert.equal(bump(withOptional, baseSchema).level, 'major');
+	const withRequired =
+		'export const reqSchema: z.ZodObject<{ component: z.ZodOptional<z.ZodString>; workers: z.ZodOptional<z.ZodNumber>; keepPackPass: z.ZodBoolean; }, z.core.$strict>;';
+	assert.equal(bump(baseSchema, withRequired).level, 'major');
+
+	// Changing an existing optional field's type or strictness wrapper is still major.
+	const changedField =
+		'export const reqSchema: z.ZodObject<{ component: z.ZodOptional<z.ZodNumber>; workers: z.ZodOptional<z.ZodNumber>; }, z.core.$strict>;';
+	assert.equal(bump(baseSchema, changedField).level, 'major');
+	const changedStrict =
+		'export const reqSchema: z.ZodObject<{ component: z.ZodOptional<z.ZodString>; workers: z.ZodOptional<z.ZodNumber>; keepPackPass: z.ZodOptional<z.ZodBoolean>; }, z.core.$strip>;';
+	assert.equal(bump(baseSchema, changedStrict).level, 'major');
+
+	// Adding an optional field to a ZodObject and inline output object inside a command factory return type is minor.
+	const baseFactory =
+		'export function createCommands(): readonly [ZodCommandDefinition<ZodObject<{ workers: ZodOptional<ZodNumber>; }, $strict>, { valid: boolean; elapsedMs: number; }>];';
+	const withBothOptional =
+		'export function createCommands(): readonly [ZodCommandDefinition<ZodObject<{ workers: ZodOptional<ZodNumber>; keepPackPass: ZodOptional<ZodBoolean>; }, $strict>, { valid: boolean; packPass?: { kept: boolean; reason: string; cases: number; } | undefined; elapsedMs: number; }>];';
+	assert.deepEqual(bump(baseFactory, withBothOptional), {
+		level: 'minor',
+		reasons: ['added optional field to createCommands'],
+	});
+
+	// Adding a required field to an inline object type or a member to a ZodEnum stays major.
+	const withRequiredOutput =
+		'export function createCommands(): readonly [ZodCommandDefinition<ZodObject<{ workers: ZodOptional<ZodNumber>; }, $strict>, { valid: boolean; packPass: { kept: boolean; }; elapsedMs: number; }>];';
+	assert.equal(bump(baseFactory, withRequiredOutput).level, 'major');
+	const baseEnum = "export const modeSchema: z.ZodEnum<{ a: 'a'; b: 'b'; }>;";
+	const extendedEnum = "export const modeSchema: z.ZodEnum<{ a: 'a'; b: 'b'; c: 'c'; }>;";
+	assert.equal(bump(baseEnum, extendedEnum).level, 'major');
+});
+
+test('breaking changes outside ZodObject and ZodCommandDefinition payloads stay major (#4645)', () => {
+	const report = (body) => `<!-- api-report-format: 2 -->\n## \`.\`\n\n\`\`\`ts\n${body}\n\`\`\`\n`;
+	const bump = (before, after) =>
+		requiredBumps(compareReports(parseReport(report(before)), parseReport(report(after))));
+
+	for (const [before, after, label] of [
+		[
+			'export function f(x: Required<{ id: string; }>): void;',
+			'export function f(x: Required<{ id: string; label?: string; }>): void;',
+			'Required<{...}> parameter',
+		],
+		[
+			'export type Key = keyof { id: string; };',
+			'export type Key = keyof { id: string; label?: string; };',
+			'keyof {...}',
+		],
+		[
+			'export type Check<T> = T extends { id: string; } ? true : false;',
+			'export type Check<T> = T extends { id: string; label?: string; } ? true : false;',
+			'extends {...}',
+		],
+		[
+			"export const literal: '{ id: string; }';",
+			"export const literal: '{ id: string; label?: string; }';",
+			'single-quoted string literal',
+		],
+		[
+			'export const tmpl: `{ id: string; }`;',
+			'export const tmpl: `{ id: string; label?: string; }`;',
+			'template literal',
+		],
+		[
+			'export function createCommands(): readonly [ZodCommandDefinition<ZodObject<{ a: ZodString; }, $strict>, Required<{ id: string; }>>];',
+			'export function createCommands(): readonly [ZodCommandDefinition<ZodObject<{ a: ZodString; }, $strict>, Required<{ id: string; label?: string; }>>];',
+			'Required<{...}> inside ZodCommandDefinition output',
+		],
+	])
+		assert.equal(bump(before, after).level, 'major', `${label} must stay major`);
+});

@@ -268,6 +268,8 @@ test('a push landing after the version PR cannot replace its release run (#4162)
 		'specimen-hosts': null,
 		release: 'Release-refs/heads/main-publish',
 		'version-prs': 'Release-refs/heads/main-version-prs',
+		'recover-preflight': null,
+		'recover-prepare': null,
 		recover: 'Release-refs/heads/main-recovery',
 	});
 	// Only a run that found publishable intent, which only the run of the push that brought it finds
@@ -306,7 +308,7 @@ test('a push landing after the version PR cannot replace its release run (#4162)
 	// with a succeeded claim, and a failure to read either fails the job.
 	const versionPrs = workflow.slice(
 		workflow.indexOf('\n  version-prs:'),
-		workflow.indexOf('\n  recover:')
+		workflow.indexOf('\n  recover-preflight:')
 	);
 	assert.match(versionPrs, /actions\/checkout@[^\n]+\n\s+with:\n\s+ref: refs\/heads\/main\n/);
 	const tip = versionPrs.slice(versionPrs.indexOf('id: tip'), versionPrs.indexOf('id: selection'));
@@ -345,7 +347,7 @@ test('a push to main cannot cancel a recovery dispatch that is waiting', async (
 	// could publish, and only the recovery job reconciles.
 	const release = workflow.slice(
 		workflow.indexOf('\n  release:'),
-		workflow.indexOf('\n  recover:')
+		workflow.indexOf('\n  recover-preflight:')
 	);
 	const recover = workflow.slice(workflow.indexOf('\n  recover:'));
 	assert.match(release, /if: >-\n\s+github\.event_name == 'push'/);
@@ -353,10 +355,15 @@ test('a push to main cannot cancel a recovery dispatch that is waiting', async (
 		release.indexOf('release-claim.mjs inspect') < release.indexOf('run: pnpm check:all'),
 		'a push run reads the claim before the gate and the upload'
 	);
+	const recoverPreflight = workflow.slice(
+		workflow.indexOf('\n  recover-preflight:'),
+		workflow.indexOf('\n  recover-prepare:')
+	);
 	assert.match(
-		recover,
+		recoverPreflight,
 		/if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/
 	);
+	assert.match(recover, /needs\.recover-preflight\.result == 'success'/);
 	assert.doesNotMatch(release, /release-recover\.mjs/);
 });
 
@@ -364,7 +371,7 @@ test('the release tag token is narrow, late and reaches only the tag push', () =
 	const workflow = read('.github/workflows/release.yml');
 	const release = workflow.slice(
 		workflow.indexOf('\n  release:'),
-		workflow.indexOf('\n  recover:')
+		workflow.indexOf('\n  recover-preflight:')
 	);
 	const recover = workflow.slice(workflow.indexOf('\n  recover:'));
 	for (const [job, before, pusher] of [
@@ -1648,7 +1655,7 @@ test('npm publishing jobs outlast readback, hold on cancellation, and rebuild wi
 	const workflow = read('.github/workflows/release.yml');
 	const release = workflow.slice(
 		workflow.indexOf('\n  release:'),
-		workflow.indexOf('\n  recover:')
+		workflow.indexOf('\n  recover-preflight:')
 	);
 	const recover = workflow.slice(workflow.indexOf('\n  recover:'));
 	const { discoverDistributions, loadInventory } = await import('./release/control.mjs');
@@ -1713,21 +1720,59 @@ test('npm publishing jobs outlast readback, hold on cancellation, and rebuild wi
 		/\$\{\{ runner\.temp \}\}\/npm-recovery\//
 	);
 	assert.match(step(recover, 'Retain recovery evidence'), /if: \$\{\{ always\(\) \}\}/);
-	// The frozen install, gate and pack run in a step of their own, before the tag token exists.
-	const prepare = step(recover, 'Prepare the frozen source');
-	assert.match(prepare, /run: node scripts\/release-recover\.mjs prepare\n/);
-	assert.ok(recover.indexOf(prepare) < recover.indexOf('- name: Create release tag token'));
-	assert.doesNotMatch(prepare, /TAG_TOKEN|GIT_CONFIG|tag-token/);
-	// The git configuration is recorded in a step of its own before the frozen prepare, and the
-	// finish step compares it (#4611).
-	const record = step(recover, 'Record the git configuration');
-	assert.match(record, /id: git-configuration\n/);
-	assert.match(record, /run: node scripts\/release-recover\.mjs record\n/);
-	assert.ok(recover.indexOf(record) < recover.indexOf(prepare));
-	assert.match(
-		step(recover, 'Reconcile original artifacts and complete publication'),
-		/RECOVERY_GIT_CONFIGURATION: \$\{\{ steps\.git-configuration\.outputs\.git-configuration \}\}/
+	// The frozen install, gate and pack run in a job of their own with no credentials (#4731);
+	// no job holding GH_TOKEN, TAG_TOKEN or OIDC shares a runner with code from the frozen source.
+	const body = workflow.slice(workflow.indexOf('\njobs:\n'));
+	const starts = [...body.matchAll(/^ {2}([a-z][a-z-]*):$/gm)];
+	const jobs = Object.fromEntries(
+		starts.map((match, index) => [match[1], body.slice(match.index, starts[index + 1]?.index)])
 	);
+	assert.ok(jobs['recover-preflight'] && jobs['recover-prepare'] && jobs.recover);
+	const uncommented = (text) => text.replace(/^\s*#.*$/gm, '');
+	const preflightJob = uncommented(jobs['recover-preflight']);
+	const prepareJob = uncommented(jobs['recover-prepare']);
+	assert.match(
+		preflightJob,
+		/if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/
+	);
+	assert.match(
+		step(preflightJob, 'Inspect recovery approval'),
+		/run: node scripts\/release-recover\.mjs preflight\n/
+	);
+	assert.doesNotMatch(
+		preflightJob,
+		/release-recover\.mjs prepare|id-token:|TAG_TOKEN|environment:/
+	);
+	assert.match(prepareJob, /needs: recover-preflight\n/);
+	assert.match(prepareJob, /if: needs\.recover-preflight\.outputs\.stranded == 'true'\n/);
+	assert.match(
+		step(prepareJob, 'Prepare the frozen source'),
+		/run: node scripts\/release-recover\.mjs prepare\n/
+	);
+	assert.match(
+		step(prepareJob, 'Upload prepared stranded recovery'),
+		/name: npm-recovery-prepared-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/
+	);
+	assert.doesNotMatch(
+		prepareJob,
+		/\bGH_TOKEN\b|\bTAG_TOKEN\b|\bGITHUB_TOKEN\b|secrets\.|id-token:|GIT_CONFIG|environment:/,
+		'the frozen prepare job holds no credentials or secrets'
+	);
+	assert.match(
+		prepareJob,
+		/\n {4}permissions:\n {6}contents: read\n {4}outputs:/,
+		'the frozen prepare job has only contents: read permission'
+	);
+	for (const [name, job] of Object.entries(jobs)) {
+		const active = uncommented(job);
+		if (/\bGH_TOKEN\b|\bTAG_TOKEN\b|id-token: write/.test(active))
+			assert.doesNotMatch(
+				active,
+				/release-recover\.mjs prepare/,
+				`${name}: a job holding GH_TOKEN, TAG_TOKEN or OIDC must not run frozen prepare`
+			);
+	}
+	assert.match(recover, /needs: \[recover-preflight, recover-prepare\]\n/);
 	assert.match(
 		step(recover, 'Reconcile original artifacts and complete publication'),
 		/export GIT_CONFIG_KEY_1=core\.hooksPath\n\s+export GIT_CONFIG_VALUE_1=\/dev\/null\n/
@@ -1736,4 +1781,59 @@ test('npm publishing jobs outlast readback, hold on cancellation, and rebuild wi
 		step(recover, 'Reconcile original artifacts and complete publication'),
 		/node scripts\/release-recover\.mjs\n/
 	);
+});
+
+test('recover-prepare disables shared pnpm cache writes (#4731)', () => {
+	const workflow = read('.github/workflows/release.yml').replace(/^\s*#.*$/gm, '');
+	const prepareJob = workflow.slice(
+		workflow.indexOf('\n  recover-prepare:'),
+		workflow.indexOf('\n  recover:')
+	);
+	assert.doesNotMatch(
+		prepareJob,
+		/setup-node-pnpm|actions\/cache/,
+		'the frozen prepare job uses neither setup-node-pnpm nor actions/cache'
+	);
+	assert.match(
+		prepareJob,
+		/actions\/setup-node@[\s\S]*?package-manager-cache: false/,
+		'the frozen prepare job disables setup-node package-manager caching'
+	);
+});
+
+test('recovery jobs pass artifact names via producer outputs across reruns (#4731)', () => {
+	const workflow = read('.github/workflows/release.yml').replace(/^\s*#.*$/gm, '');
+	const preflightJob = workflow.slice(
+		workflow.indexOf('\n  recover-preflight:'),
+		workflow.indexOf('\n  recover-prepare:')
+	);
+	const prepareJob = workflow.slice(
+		workflow.indexOf('\n  recover-prepare:'),
+		workflow.indexOf('\n  recover:')
+	);
+	const recoverJob = workflow.slice(workflow.indexOf('\n  recover:'));
+	assert.match(
+		preflightJob,
+		/hosts_artifact: npm-recovery-specimen-hosts-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/
+	);
+	assert.match(prepareJob, /name: \$\{\{ needs\.recover-preflight\.outputs\.hosts_artifact \}\}/);
+	assert.match(
+		prepareJob,
+		/prepared_artifact: npm-recovery-prepared-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/
+	);
+	assert.match(recoverJob, /name: \$\{\{ needs\.recover-prepare\.outputs\.prepared_artifact \}\}/);
+});
+
+test('recovery artifacts are retained for the 30-day approval window (#4731)', () => {
+	const workflow = read('.github/workflows/release.yml').replace(/^\s*#.*$/gm, '');
+	const preflightJob = workflow.slice(
+		workflow.indexOf('\n  recover-preflight:'),
+		workflow.indexOf('\n  recover-prepare:')
+	);
+	const prepareJob = workflow.slice(
+		workflow.indexOf('\n  recover-prepare:'),
+		workflow.indexOf('\n  recover:')
+	);
+	assert.match(preflightJob, /Upload stranded Specimen hosts[\s\S]*?retention-days: 30/);
+	assert.match(prepareJob, /Upload prepared stranded recovery[\s\S]*?retention-days: 30/);
 });

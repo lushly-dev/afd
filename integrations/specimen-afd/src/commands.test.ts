@@ -3706,4 +3706,77 @@ describe('specimen-pattern-save (Patterns B4)', () => {
 		expect(demoted.error).toMatchObject({ code: 'COPY_DOWNGRADE_REFUSED' });
 		expect(demoted.error?.suggestion).toContain('allowDowngrade');
 	});
+
+	it('accepts keepPackPass on specimen-contract and reusePass on pack commands (#4645)', async () => {
+		const base = bench();
+		const received: Record<string, unknown> = {};
+		const instance = {
+			...base,
+			contract: async (request: Parameters<typeof base.contract>[0]) => {
+				received.contract = request;
+				const run = await base.contract(request);
+				return {
+					...run,
+					packPass: { kept: true, reason: 'kept 12 cases for reuse', cases: 12 },
+				};
+			},
+			pack: async (request: Parameters<typeof base.pack>[0]) => {
+				received.pack = request;
+				const run = await base.pack(request);
+				return {
+					...run,
+					firstPass: { reused: true, reason: 'reused pack pass from specimen-contract' },
+				};
+			},
+			packCheck: async (request: Parameters<typeof base.packCheck>[0]) => {
+				received.packCheck = request;
+				const run = await base.packCheck(request);
+				return {
+					...run,
+					firstPass: { reused: true, reason: 'reused pack pass from specimen-contract' },
+				};
+			},
+		};
+
+		const commands = createSpecimenCommands(instance);
+		const byName = (name: string) => commands.find((c) => c.name === name);
+		for (const name of ['specimen-contract', 'specimen-pack', 'specimen-pack-check']) {
+			const desc = byName(name)?.description ?? '';
+			expect(desc).toMatch(/one bench/);
+			expect(desc).toMatch(/MCP session/);
+			expect(desc).toMatch(/CLI/);
+		}
+
+		const contract = await executeSpecimenCommand(instance, 'specimen-contract', {
+			keepPackPass: true,
+		});
+		expect(contract.success).toBe(true);
+		expect(received.contract).toEqual({ keepPackPass: true });
+		expect(contract.data).toMatchObject({
+			packPass: { kept: true, reason: 'kept 12 cases for reuse', cases: 12 },
+		});
+
+		const pack = await executeSpecimenCommand(instance, 'specimen-pack', { reusePass: true });
+		expect(pack.success).toBe(true);
+		expect(received.pack).toEqual({ reusePass: true });
+		expect(pack.data).toMatchObject({
+			firstPass: { reused: true, reason: 'reused pack pass from specimen-contract' },
+		});
+
+		const packCheck = await executeSpecimenCommand(instance, 'specimen-pack-check', {
+			reusePass: true,
+		});
+		expect(packCheck.success).toBe(true);
+		expect(received.packCheck).toEqual({ reusePass: true });
+		expect(packCheck.data).toMatchObject({
+			firstPass: { reused: true, reason: 'reused pack pass from specimen-contract' },
+		});
+
+		const invalid = await executeSpecimenCommand(instance, 'specimen-pack-check', {
+			fingerprintsOnly: true,
+			reusePass: true,
+		});
+		expect(invalid.success).toBe(false);
+		expect(invalid.error?.code).toBe('VALIDATION_ERROR');
+	});
 });

@@ -4,9 +4,10 @@
  * byte, and only then is the claim adopted, the existing tags and releases adopted, and the claim
  * completed. Nothing is uploaded.
  *
- * It runs in two workflow steps. `prepareFrozenSource` and `planStranded` install, gate and pack
- * the frozen source with no credential in its environment, before the tag token exists; the plan
- * they leave in the output directory is what `finishStranded` re-verifies and finalizes.
+ * It runs across three workflow jobs (#4731): `downloadStrandedSpecimenHosts` runs in the
+ * read-only preflight job; `prepareFrozenSource` and `planStranded` run in an unprivileged prepare
+ * job with no credentials or cache writes; `finishStranded` runs in the credentialed recovery job
+ * on a clean worktree, re-verifying the plan, channel, and every registry tarball before finalizing.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -86,10 +87,46 @@ export function holdClaim({ claimOptions = {}, root, plan, receiptFile, save }) 
 	}
 }
 /**
+ * Download the stranded run's prebuilt Specimen hosts in the credentialed preflight job, before
+ * the unprivileged prepare job runs any code from the frozen source (#4731).
+ */
+export function downloadStrandedSpecimenHosts({
+	root,
+	temporary,
+	approval,
+	environment = process.env,
+	command = run,
+}) {
+	const selected =
+		JSON.parse(
+			command('git', ['show', `${approval.sourceRevision}:.release/npm-intent.json`], root)
+		).selectedUnits ?? [];
+	if (!selected.includes('specimen')) return false;
+	const directory = join(temporary, 'specimen-hosts');
+	if (existsSync(directory)) throw new Error('Recovery output already exists');
+	command(
+		'gh',
+		[
+			'run',
+			'download',
+			approval.runId,
+			'--repo',
+			repository,
+			'--pattern',
+			'specimen-host-binary-*',
+			'--dir',
+			directory,
+		],
+		root,
+		{ env: environment }
+	);
+	return true;
+}
+/**
  * Check out the approval's source revision and leave it as the release job left its checkout
  * before planning: installed, through the quality gate (whose build is what is packed) and packed
- * protocol conformance, with the stranded run's own Specimen hosts staged. Only the host download
- * is authenticated, and it runs before anything the frozen source installs.
+ * protocol conformance, with the stranded run's own Specimen hosts staged. Runs with no credential
+ * in its own job (#4731); any Specimen hosts are downloaded beforehand by recovery preflight.
  */
 export function prepareFrozenSource({
 	root,
@@ -115,23 +152,8 @@ export function prepareFrozenSource({
 	let hosts = [];
 	if (selected.includes('specimen')) {
 		const directory = join(temporary, 'specimen-hosts');
-		if (existsSync(directory)) throw new Error('Recovery output already exists');
-		command(
-			'gh',
-			[
-				'run',
-				'download',
-				approval.runId,
-				'--repo',
-				repository,
-				'--pattern',
-				'specimen-host-binary-*',
-				'--dir',
-				directory,
-			],
-			root,
-			{ env: environment }
-		);
+		if (!existsSync(directory))
+			throw new Error('Missing prebuilt Specimen hosts from recovery preflight');
 		hosts = loadInventory(frozen)
 			.units.find((unit) => unit.id === 'specimen')
 			.distributions.map(
@@ -258,8 +280,8 @@ export function finalizeCommand({ exec = execFileSync, run: runner = run } = {})
 /**
  * Adopt the claim once every registry tarball matches the plan's repack, then adopt the existing
  * tags and releases and complete the claim. `root` is the main checkout that pushes a missing tag;
- * `gitConfiguration` is its `gitConfiguration` digest from before the frozen prepare; `claim` passes
- * transport options to every claim write.
+ * `gitConfiguration` is an optional digest verified when provided; `claim` passes transport
+ * options to every claim write.
  */
 export function finishStranded({
 	root,
@@ -273,19 +295,25 @@ export function finishStranded({
 	command = finalizeCommand(),
 	claim: claimOptions = {},
 }) {
-	if (!/^[0-9a-f]{64}$/.test(recorded ?? ''))
-		throw new Error('No git configuration digest recorded before the frozen prepare');
 	assertFrozenWorktree(root, frozen);
-	if (gitConfiguration(root) !== recorded)
-		throw new Error(
-			'Git configuration changed during the frozen prepare; recover from a fresh run'
-		);
+	if (recorded !== undefined) {
+		if (!/^[0-9a-f]{64}$/.test(recorded ?? ''))
+			throw new Error('No git configuration digest recorded before the frozen prepare');
+		if (gitConfiguration(root) !== recorded)
+			throw new Error(
+				'Git configuration changed during the frozen prepare; recover from a fresh run'
+			);
+	}
 	if (
 		approval?.mode !== STRANDED_MODE ||
 		plan?.sourceRevision !== approval.sourceRevision ||
 		plan.intentDigest !== approval.intentDigest
 	)
 		throw new Error('Repacked plan differs from the recovery approval');
+	const intent = readIntent(frozen);
+	const expectedChannel = releaseChannel(loadInventory(frozen), intent.selectedUnits);
+	if (plan.route !== expectedChannel.route || plan.distTag !== expectedChannel.distTag)
+		throw new Error('Repacked plan channel differs from the frozen source inventory');
 	const save = saver(output);
 	const origin = {
 		statusId: approval.pendingStatusId,
