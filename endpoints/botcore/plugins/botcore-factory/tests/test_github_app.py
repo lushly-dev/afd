@@ -1960,3 +1960,141 @@ def test_file_reads_the_default_branch_and_fails_closed_on_what_it_cannot_read(g
     with pytest.raises(GitHubRefused) as refused:
         app.file(REPO, path)
     assert not isinstance(refused.value, UnusableFile)
+
+
+def _intake_page(nodes, older=None):
+    """One page of intake events, with a cursor to an older page when ``older`` is given."""
+    info = {"hasPreviousPage": older is not None, "startCursor": older}
+    return {"intakeEvents": {"pageInfo": info, "nodes": nodes}}
+
+
+#: An issue that carries intake:accepted now: only such an issue's timeline is paged.
+ACCEPTED_NOW = {"labels": {"nodes": [{"name": "status:planned"}, {"name": "intake:accepted"}]}}
+
+
+def _labeled(at, name="area:core", typename="User", login="someone"):
+    return {
+        "__typename": "LabeledEvent",
+        "createdAt": at,
+        "label": {"name": name},
+        "actor": {"__typename": typename, "login": login},
+    }
+
+
+def test_the_dated_read_pages_back_past_100_events_to_the_acceptance(github):
+    """#4343: an acceptance behind the last 100 label events is found, not read as undated."""
+    app, mock, _ = github
+    recent = [_labeled(f"2030-01-03T00:{n // 60:02d}:{n % 60:02d}Z") for n in range(100)]
+    accepted = _labeled("2030-01-02T00:00:00Z", "intake:accepted", "User", OWNER_LOGIN)
+    mock.graphql += [
+        {
+            "data": {
+                "repository": {"issue": _issue(5) | ACCEPTED_NOW | _intake_page(recent, older="c1")}
+            }
+        },
+        # The add opens its page, so the page before is read for an add in the same second.
+        {"data": {"repository": {"issue": _intake_page([accepted], older="c0")}}},
+        {"data": {"repository": {"issue": _intake_page([_labeled("2030-01-01T00:00:00Z")], "x")}}},
+    ]
+    assert app.issue(REPO, 5)["acceptedAt"] == "2030-01-02T00:00:00Z"
+    pages = [json.loads(r.content)["variables"] for r in mock.requests[-2:]]
+    assert [v["before"] for v in pages] == ["c1", "c0"] and pages[0]["number"] == 5
+    assert mock.graphql == []  # An older second in hand: the page before "x" is not read.
+
+
+def test_an_add_in_the_same_second_on_the_older_page_leaves_it_undated(github):
+    """The owner's add opens the newer page; a collaborator's in the same second sits before."""
+    app, mock, _ = github
+    at = "2030-01-02T00:00:00Z"
+    mine = _labeled(at, "intake:accepted", "User", OWNER_LOGIN)
+    theirs = _labeled(at, "intake:accepted", "User", "collaborator")
+    mock.graphql += [
+        {
+            "data": {
+                "repository": {"issue": _issue(5) | ACCEPTED_NOW | _intake_page([mine], older="c1")}
+            }
+        },
+        {"data": {"repository": {"issue": _intake_page([theirs])}}},
+    ]
+    assert app.issue(REPO, 5)["acceptedAt"] is None
+
+
+def test_the_dated_read_stops_after_its_page_limit_and_reads_no_page_it_need_not(github):
+    from botcore_factory.gateway.github_app import INTAKE_PAGES
+
+    app, mock, _ = github
+    page = _intake_page([_labeled("2030-01-03T00:00:00Z")], older="c")
+    mock.graphql.append({"data": {"repository": {"issue": _issue(5) | ACCEPTED_NOW | page}}})
+    mock.graphql += [{"data": {"repository": {"issue": page}}}] * INTAKE_PAGES
+    assert app.issue(REPO, 5)["acceptedAt"] is None  # Undated: the issue stays held.
+    assert mock.graphql == []
+    accepted = _labeled("2030-01-02T00:00:00Z", "intake:accepted", "User", OWNER_LOGIN)
+    newer = _labeled("2030-01-03T00:00:00Z")
+    earlier = _labeled("2030-01-01T00:00:00Z")
+    first = _issue(6) | ACCEPTED_NOW | _intake_page([earlier, accepted, newer], older="c")
+    mock.graphql.append({"data": {"repository": {"issue": first}}})
+    before = len(mock.requests)
+    assert app.issue(REPO, 6)["acceptedAt"] == "2030-01-02T00:00:00Z"
+    assert len(mock.requests) == before + 1
+
+
+def test_an_acceptance_the_read_cannot_finish_judging_reads_as_undated(github):
+    """#4343: when older events could still change the answer and are not read, the owner's
+    add in hand does not count: at the page cap with the add opening the oldest page read, or
+    when GitHub gives no older page."""
+    from botcore_factory.gateway.github_app import INTAKE_PAGES
+
+    app, mock, _ = github
+    at = "2030-01-02T00:00:00Z"
+    mine = _labeled(at, "intake:accepted", "User", OWNER_LOGIN)
+    same_second = _intake_page([_labeled(at)], older="c")
+    first = _issue(5) | ACCEPTED_NOW | _intake_page([mine], older="c")
+    mock.graphql.append({"data": {"repository": {"issue": first}}})
+    mock.graphql += [{"data": {"repository": {"issue": same_second}}}] * INTAKE_PAGES
+    assert app.issue(REPO, 5)["acceptedAt"] is None
+    assert mock.graphql == []
+    first = _issue(6) | ACCEPTED_NOW | _intake_page([mine], older="c")
+    mock.graphql += [
+        {"data": {"repository": {"issue": first}}},
+        {"data": {"repository": {"issue": None}}},
+    ]
+    assert app.issue(REPO, 6)["acceptedAt"] is None
+
+
+def test_an_event_github_gave_as_null_leaves_the_acceptance_undated(github):
+    """#4343: an event GitHub gives as null (partial data) may be a later add or an edit; on
+    the first page, or on an older page that says it is the last, the add in hand does not
+    count."""
+    app, mock, _ = github
+    at = "2030-01-02T00:00:00Z"
+    mine = _labeled(at, "intake:accepted", "User", OWNER_LOGIN)
+    issue = _issue(5) | ACCEPTED_NOW | _intake_page([mine, None])
+    mock.graphql.append({"data": {"repository": {"issue": issue}}})
+    assert app.issue(REPO, 5)["acceptedAt"] is None
+    first = _issue(6) | ACCEPTED_NOW | _intake_page([mine], older="c")
+    for older in ([None], None):
+        mock.graphql += [
+            {"data": {"repository": {"issue": first}}},
+            {"data": {"repository": {"issue": _intake_page(older)}}},
+        ]
+        assert app.issue(REPO, 6)["acceptedAt"] is None, older
+    assert mock.graphql == []
+
+
+def test_an_undated_add_leaves_the_acceptance_undated(github):
+    """An add GitHub gives no date may be the latest, a collaborator's: none counts."""
+    app, mock, _ = github
+    mine = _labeled("2030-01-02T00:00:00Z", "intake:accepted", "User", OWNER_LOGIN)
+    theirs = {**_labeled(None, "intake:accepted", "User", "collaborator")}
+    earlier = _labeled("2030-01-01T00:00:00Z")
+    issue = _issue(5) | ACCEPTED_NOW | _intake_page([earlier, mine, theirs])
+    mock.graphql.append({"data": {"repository": {"issue": issue}}})
+    assert app.issue(REPO, 5)["acceptedAt"] is None
+
+
+def test_an_issue_without_the_label_costs_no_older_page(github):
+    app, mock, _ = github
+    page = _intake_page([_labeled("2030-01-03T00:00:00Z")], older="c")
+    mock.graphql.append({"data": {"repository": {"issue": _issue(5) | page}}})
+    assert app.issue(REPO, 5)["acceptedAt"] is None
+    assert [r.url.path for r in mock.requests].count("/graphql") == 1

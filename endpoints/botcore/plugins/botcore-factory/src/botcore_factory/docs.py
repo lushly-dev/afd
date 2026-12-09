@@ -265,9 +265,11 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   rule}`,
   `dispatchable[]` (priority:0, priority:1, then the rest, oldest first), `related[]` (empty
   until related issues are computed), `staleClaims[] {number, branch, machine, leaseUntil}`
-  (expired leases, or a claim label with no claim comment), `held[] {number, reasons}`, and
-  `trustedAuthors {problem}` when the adapter's `trusted_authors` list cannot be used, so every
-  author reads as outside. With that key set, an issue from an account off the list, or whose
+  (expired leases, or a claim label with no claim comment), `held[] {number, reasons}`,
+  `undatedReads[] {number, reason}` when the gateway's dated read of an accepted outside issue
+  failed (it is held, but not for the owner to accept again), and `trustedAuthors {problem}`
+  when the adapter's `trusted_authors` list cannot be used, so every author reads as outside.
+  With that key set, an issue from an account off the list, or whose
   author cannot be read, is a violation while planned or in progress without `intake:accepted`,
   which only the owner adds. Read by number through the gateway, an accepted outside issue whose
   title or body was edited after the label, or whose label the gateway cannot date, is held the
@@ -527,8 +529,19 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   hours, and `ready`: reachable and missing nothing).
 - `lane_host_set(id, drain?, recover?)` -> `host`, `previous`; with `drain`, `draining` and
   `moveTo`; with `recover`, `rebuilt {queue, claims}` from origin's queue refs and GitHub's
-  claims (a person confirms recovery). Refuses `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`, and
-  `NOT_LANE_HOST` for a drain run on another machine than the lane host.
+  claims (a person confirms recovery), and `refused[] {branch, reasons}` for each queue entry
+  left out because it closes outside work the owner no longer accepts. Its issues are those of
+  its claims, its local and published cells, its entries already queued here, its pending
+  hand-off for the head the ref holds and its open pull request (not a fork's) closes; a queued
+  entry keeps them all. A refused entry's pull request is taken out of GitHub's merge queue and
+  off auto-merge, then its queue ref deleted, then its hand-off requests dropped. A pull request
+  or ref step that fails, or a pull request GitHub still holds, keeps the ref and the requests
+  for a person to clear and adds why to its `reasons`; a request that cannot be deleted once the
+  ref has gone is named there too, and ingest judges the issues it names. Once the owner
+  accepts the work, the branch's author hands it off again with `lane_handoff`. Refuses
+  `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`, `READ_FAILED` (an issue, hand-off or pull request
+  could not be read, or, with refs queued, the list of trusted authors could not; nothing is
+  changed), and `NOT_LANE_HOST` for a drain run on another machine than the lane host.
 - `lane_report(run?, compare?)` -> `run`, `mergedPerHour`, `validationsPerMerge`,
   `productiveShare`, `staleRuns`, `reruns`, `baseAdvances`, `rerunLimitAdvances` (those whose
   required check stood in), `provenanceRerecorded` (generated-file merges resolved by

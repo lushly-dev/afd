@@ -889,3 +889,31 @@ def test_the_accepted_list_names_outside_work_only_once_its_acceptance_stands():
     )
     trusted = _issue(52, deferral, OWNER)
     assert check(_backlog([standing, edited, trusted]))["accepted"] == [50, 52]
+
+
+def test_issue_check_says_why_a_dated_read_failed_rather_than_hold_silently():
+    """#4343: an outage reads as one, not as an acceptance the owner must give again; the
+    plugin's counterpart of issue-labels.mjs's stderr line."""
+    from dataclasses import replace
+
+    from botcore_factory.intake import check, dated
+
+    listed = _issue(53, [*PLANNED_BOUNDED, "intake:accepted"], MALLORY)
+    other = _OneIssueReads([])
+    other.issues[54] = _accepted(55, MALLORY, "2030-01-02T00:00:00Z")
+    failures: dict[int, str] = {}
+    held = [
+        dated(_OneIssueReads([], fail={53}), listed, TRUST, failures),
+        dated(other, replace(listed, number=54), TRUST, failures),
+    ]
+    assert failures == {
+        53: "the gateway's dated read failed: the gateway did not answer",
+        54: "the gateway's dated read returned issue 55",
+    }
+    report = check(replace(_backlog(held), undated=failures))
+    assert report["dispatchable"] == []
+    assert report["undatedReads"] == [
+        {"number": 53, "reason": failures[53]},
+        {"number": 54, "reason": failures[54]},
+    ]
+    assert "undatedReads" not in check(_backlog([]))

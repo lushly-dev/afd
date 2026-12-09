@@ -639,7 +639,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         judged = req_issues if is_session and req_issues is not None else None
         if judged is None:
             judged = list((cell or {}).get("issues", []))
-        if not _admits_its_issues(factory, branch, judged, req_id, state, actions):
+        if not _admits_its_issues(factory, branch, head, judged, req_id, state, actions):
             continue
         if is_session:
             req_title = req.get("title") if isinstance(req.get("title"), str) else None
@@ -705,6 +705,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
 def _admits_its_issues(
     factory: Factory,
     branch: str,
+    head: str,
     issues: list[int],
     req_id: str,
     state: dict[str, Any],
@@ -722,9 +723,34 @@ def _admits_its_issues(
     try:
         queue._check_outside_work(factory, branch, {"issues": issues}, rows)
     except Refusal as refused:
-        _record_ingested_id(state, req_id)
-        _drop_inbox_ref(factory, req_id)
-        actions.append(f"dropped handoff {req_id}: {refused.message}")
+        # The request goes only once its head is secured: else it waits for the next tick.
+        if _forget_refused_head(factory, state, branch, head, actions):
+            _record_ingested_id(state, req_id)
+            _drop_inbox_ref(factory, req_id)
+            actions.append(f"dropped handoff {req_id}: {refused.message}")
+        return False
+    return True
+
+
+def _forget_refused_head(
+    factory: Factory,
+    state: dict[str, Any],
+    branch: str,
+    head: str,
+    actions: list[str],
+) -> bool:
+    """Leave no trace of a refused head that lane-host recovery could queue (#4343), and say
+    whether the request may go. The sender pushed it to the branch's queue ref before its
+    request: with nothing of the branch waiting, the ref is deleted (only while it still names
+    ``head``). With an older entry waiting on that ref, the request stays on origin, where a
+    recovery reads its issues, until that entry has gone and the ref can be deleted."""
+    if any(e.get("branch") == branch for e in [*state["queue"], *state["held"]]):
+        actions.append(f"kept the refused hand-off for {branch} while an older entry waits")
+        return False
+    try:
+        factory.world.git.delete_queue_ref(branch, head)
+    except WorldError as exc:
+        actions.append(f"kept the refused hand-off for {branch} until its queue ref goes: {exc}")
         return False
     return True
 

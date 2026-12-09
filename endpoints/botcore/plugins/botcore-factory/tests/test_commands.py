@@ -1298,6 +1298,28 @@ async def test_issue_check_refuses_a_numbered_read_that_returns_another_issue(
     assert "returned issue 310" in result.error.message
 
 
+async def test_issue_check_names_an_outside_issue_whose_dated_read_failed(
+    make_run, tmp_path, monkeypatch
+):
+    """#4343: the unnumbered issue-check holds the issue and says the read failed."""
+    from botcore_factory.fixture_parts import FixtureGitHub
+    from botcore_factory.world import WorldError
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(issues=[_outside_issue(311, ACCEPTED_PLANNED)])
+
+    def fails(self, number):
+        raise WorldError("the gateway did not answer")
+
+    monkeypatch.setattr(FixtureGitHub, "get_issue", fails)
+    result = await run.call("issue_check", host=run.host(target=target))
+    assert result.success, result.error
+    assert result.data["dispatchable"] == []
+    assert result.data["undatedReads"] == [
+        {"number": 311, "reason": "the gateway's dated read failed: the gateway did not answer"}
+    ]
+
+
 async def test_lane_enqueue_refuses_a_session_hand_off_of_unaccepted_outside_work(
     make_run, tmp_path
 ):
@@ -1380,6 +1402,7 @@ def test_the_lane_host_drops_an_inbox_hand_off_of_unaccepted_outside_work(make_r
         laneHost="workstation",
         thisMachine="workstation",
         issues=[_outside_issue(42, ["status:triage"])],
+        originQueueRefs=[{"branch": "feat/outside", "head": "a" * 40}],
     )
     run.change_world(
         handoffInbox={
@@ -1405,3 +1428,135 @@ def test_the_lane_host_drops_an_inbox_hand_off_of_unaccepted_outside_work(make_r
     ), actions
     assert run.state()["queue"] == [] and run.state()["cells"] == []
     assert not run.world_data().get("handoffInbox")
+
+
+def test_the_newest_hand_off_decides_even_when_the_author_rule_refuses_it(make_run, tmp_path):
+    """#4343 item 5: the sender pushed the newer head to the branch's queue ref before its
+    request, so the older request names a head the sender replaced. A refused newest request
+    takes the older one with it, and no later tick can queue the replaced head."""
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    owner = {**_outside_issue(43, ["status:triage"]), "author": {"login": "example-owner"}}
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_outside_issue(42, ["status:triage"]), owner],
+        originQueueRefs=[{"branch": "feat/both", "head": "b" * 40}],
+    )
+    request = {
+        "branch": "feat/both",
+        "machine": "laptop",
+        "session": True,
+        "gatewayRoute": "session",
+    }
+    run.change_world(
+        handoffInbox={
+            "req-old": {
+                **request,
+                "id": "req-old",
+                "head": "a" * 40,
+                "issues": [43],
+                "requestedAt": "2030-01-01T12:00:00Z",
+            },
+            "req-new": {
+                **request,
+                "id": "req-new",
+                "head": "b" * 40,
+                "issues": [42],
+                "requestedAt": "2030-01-01T12:01:00Z",
+            },
+        }
+    )
+    actions: list[str] = []
+    with run.store.update("ingest-both") as state:
+        ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions)
+    assert ingested == 0, actions
+    assert any("superseded handoff req-old for feat/both" in a for a in actions), actions
+    assert any("dropped handoff req-new" in a for a in actions), actions
+    assert run.state()["queue"] == []
+    with run.store.update("ingest-again") as state:
+        again = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:03:00Z", actions)
+    assert again == 0, actions
+    assert run.state()["queue"] == []
+    # The refused head's queue ref goes too, so a lane-host recovery cannot queue it.
+    assert run.world_data()["originQueueRefs"] == []
+
+
+def test_a_refused_hand_off_waits_until_its_queue_ref_is_gone(make_run, tmp_path):
+    """#4343: the request, which names the refused issues, goes only once its head's ref has
+    gone, so no replacement host can queue the head without them."""
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_outside_issue(42, ["status:triage"])],
+        originQueueRefs=[{"branch": "feat/outside", "head": "a" * 40}],
+        outcomes={"deleteQueue": {"feat/outside": "fail: gateway refused"}},
+        handoffInbox={
+            "req-outside": {
+                "id": "req-outside",
+                "branch": "feat/outside",
+                "head": "a" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "issues": [42],
+                "requestedAt": "2030-01-01T12:00:00Z",
+            }
+        },
+    )
+    actions: list[str] = []
+    with run.store.update("ingest-kept") as state:
+        assert (
+            handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions) == 0
+        )
+    assert any("kept the refused hand-off for feat/outside" in a for a in actions), actions
+    assert list(run.world_data()["handoffInbox"]) == ["req-outside"]
+    assert run.state()["queue"] == []
+
+
+def test_a_refused_hand_off_behind_a_waiting_entry_stays_on_origin(make_run, tmp_path):
+    """#4343: with an older entry of the branch waiting on its queue ref, the ref stays, and so
+    does the refused request: on origin, a replacement host's recovery reads its issues."""
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_outside_issue(42, ["status:triage"])],
+        originQueueRefs=[{"branch": "feat/waiting", "head": "b" * 40}],
+    )
+    with run.store.update("waiting") as state:
+        state["cells"].append(
+            {"branch": "feat/waiting", "issues": [7], "session": True, "state": "queued"}
+        )
+        state["queue"].append(
+            {"branch": "feat/waiting", "head": "a" * 40, "state": "queued", "issues": [7]}
+        )
+    run.change_world(
+        handoffInbox={
+            "req-new": {
+                "id": "req-new",
+                "branch": "feat/waiting",
+                "head": "b" * 40,
+                "machine": "laptop",
+                "session": True,
+                "gatewayRoute": "session",
+                "issues": [42],
+                "requestedAt": "2030-01-01T12:01:00Z",
+            }
+        }
+    )
+    actions: list[str] = []
+    with run.store.update("ingest-waiting") as state:
+        assert (
+            handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions) == 0
+        )
+    assert any("kept the refused hand-off for feat/waiting" in a for a in actions), actions
+    assert list(run.world_data()["handoffInbox"]) == ["req-new"]
+    assert [e["head"] for e in run.state()["queue"]] == ["a" * 40]
+    assert run.world_data()["originQueueRefs"] == [{"branch": "feat/waiting", "head": "b" * 40}]

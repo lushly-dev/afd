@@ -58,6 +58,9 @@ API = "https://api.github.com"
 STATUS_API = "https://www.githubstatus.com/api/v2/incidents/unresolved.json"
 #: Closed issues and pull requests read beside the open ones, most recently updated first.
 RECENT_CLOSED = 100
+#: How many more pages of 100 intake events the one-issue read reads back for an
+#: acceptance (#4343); behind them it reads as undated, which holds the issue.
+INTAKE_PAGES = 10
 #: Seconds before an installation token's expiry at which a new one is made.
 TOKEN_MARGIN = 300
 #: Seconds the first fetch of a repository's main into an empty mirror may take.
@@ -297,6 +300,7 @@ class GitHubApp:
         issue["type"] = (node.get("issueType") or {}).get("name")
         issue["parent"] = _parent(node.get("parent"), repo)
         issue["subIssues"] = int((node.get("subIssuesSummary") or {}).get("total") or 0)
+        self._older_intake_events(repo, number, node)
         issue["acceptedAt"], issue["editedAt"] = _intake_times(node, self.owner, self.bot)
         closing = (node.get("closedByPullRequestsReferences") or {}).get("nodes") or []
         issue["closedBy"] = sorted(
@@ -307,6 +311,40 @@ class GitHubApp:
             and (pull.get("repository") or {}).get("nameWithOwner", "").lower() == repo.lower()
         )
         return issue
+
+    def _older_intake_events(self, repo: str, number: int, node: dict[str, Any]) -> None:
+        """Page back through ``node``'s intake events until they hold the latest
+        ``intake:accepted`` add and every event in its second (#4343): the first read gives
+        only the last 100, behind which an acceptance would read as undated. Only an issue
+        that carries the label now is paged. When older events could still change the answer
+        and are not read (past ``INTAKE_PAGES`` more pages, or a page GitHub did not give),
+        the adds are dropped: the acceptance reads as undated and the issue stays held. So are
+        they when any page holds an event GitHub gave as null, which may be a later add, or an
+        edit, that cannot be judged."""
+        connection = node.get("intakeEvents") or {}
+        events, unread = _intake_nodes(connection)
+        page = connection.get("pageInfo") or {}
+        labels = {
+            (label or {}).get("name") for label in (node.get("labels") or {}).get("nodes") or []
+        }
+        if ACCEPTED not in labels:
+            return
+        for _ in range(INTAKE_PAGES):
+            if unread or not page.get("hasPreviousPage") or not _older_needed(events):
+                break
+            data = self._graphql(
+                _INTAKE_PAGE_QUERY, **_owner_name(repo), number=number, before=page["startCursor"]
+            )
+            older = ((data.get("repository") or {}).get("issue") or {}).get("intakeEvents")
+            if not isinstance(older, dict):
+                unread = True
+                break
+            nodes, unread = _intake_nodes(older)
+            events = nodes + events
+            page = older.get("pageInfo") or {}
+        if unread or (page.get("hasPreviousPage") is not False and _older_needed(events)):
+            events = [e for e in events if not _accepted_add(e)]
+        node["intakeEvents"] = {"nodes": events}
 
     def issues(self, repo: str) -> list[dict[str, Any]]:
         found = {}
@@ -978,6 +1016,36 @@ def _accepter(actor: object, owner: str | None, bot: str) -> bool:
     return kind == "Bot" and (_login(actor) or "").lower() == bot.lower()
 
 
+def _accepted_add(event: dict[str, Any]) -> bool:
+    return (
+        event.get("__typename") == "LabeledEvent"
+        and (event.get("label") or {}).get("name") == ACCEPTED
+    )
+
+
+def _older_needed(events: list[dict[str, Any]]) -> bool:
+    """Whether events older than ``events`` (oldest first) could change the dated acceptance:
+    no ``intake:accepted`` add is among them yet, or the oldest shares the latest add's second,
+    so another actor's add in that second may sit on the page before."""
+    adds = [e.get("createdAt") for e in events if _accepted_add(e)]
+    if not adds:
+        return True
+    dated = [at for at in adds if isinstance(at, str) and at]
+    if len(dated) < len(adds):
+        return False  # An add GitHub does not date leaves the acceptance undated anyway.
+    return not events[0].get("createdAt") or events[0]["createdAt"] >= max(dated)
+
+
+def _intake_nodes(connection: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """A page's intake events, and whether any is missing: ``nodes`` not a list, or an event
+    GitHub gave as null, as it may with partial data."""
+    nodes = connection.get("nodes")
+    if not isinstance(nodes, list):
+        return [], True
+    events = [e for e in nodes if isinstance(e, dict)]
+    return events, len(events) != len(nodes)
+
+
 def _intake_times(
     node: dict[str, Any], owner: str | None, bot: str
 ) -> tuple[str | None, str | None]:
@@ -989,13 +1057,9 @@ def _intake_times(
     undated and the issue stays held. GitHub dates events to the second, so when another
     actor's add shares the last second, which came last is unknown and it is undated too."""
     events = [e for e in ((node.get("intakeEvents") or {}).get("nodes") or []) if e]
-    added = [
-        e
-        for e in events
-        if e.get("__typename") == "LabeledEvent"
-        and (e.get("label") or {}).get("name") == ACCEPTED
-        and e.get("createdAt")
-    ]
+    added = [e for e in events if _accepted_add(e)]
+    if not all(e.get("createdAt") for e in added):
+        added = []  # An add GitHub does not date may be the latest: none counts.
     latest = max((e["createdAt"] for e in added), default=None)
     final = [e for e in added if e["createdAt"] == latest]
     owned = bool(final) and all(_accepter(e.get("actor"), owner, bot) for e in final)
@@ -1225,20 +1289,33 @@ _PULL_FIELDS = """number state title body headRefName baseRefName headRefOid mer
 
 #: Only the one-issue read asks who closes it, its type, parent and sub-issues, and when it
 #: was accepted and edited: in a scan they would multiply every page's cost.
+_INTAKE_NODES = """pageInfo { hasPreviousPage startCursor }
+      nodes {
+        __typename
+        ... on LabeledEvent { createdAt label { name } actor { __typename login } }
+        ... on RenamedTitleEvent { createdAt }
+      }"""
 _CLOSED_BY = """closedByPullRequestsReferences(first: 50, includeClosedPrs: true) {
       nodes { number repository { nameWithOwner } }
     }
     lastEditedAt
     intakeEvents: timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
-      nodes {
-        __typename
-        ... on LabeledEvent { createdAt label { name } actor { __typename login } }
-        ... on RenamedTitleEvent { createdAt }
-      }
+      {_INTAKE_NODES}
     }
     issueType { name }
     parent { number repository { nameWithOwner } }
-    subIssuesSummary { total }"""
+    subIssuesSummary { total }""".replace("{_INTAKE_NODES}", _INTAKE_NODES)
+#: The intake events before ``$before``, paged back by ``_older_intake_events``.
+_INTAKE_PAGE_QUERY = """query($owner: String!, $name: String!, $number: Int!, $before: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      intakeEvents: timelineItems(last: 100, before: $before,
+                                  itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
+        {_INTAKE_NODES}
+      }
+    }
+  }
+}""".replace("{_INTAKE_NODES}", _INTAKE_NODES)
 _ISSUE_TYPES = """query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { issueTypes(first: 100) { nodes { name isEnabled } } }
 }"""
