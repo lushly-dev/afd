@@ -194,6 +194,51 @@ describe('violet-audit-list command', () => {
 		expect((await list(context, { nodeId: 'nope' })).summary.total).toBe(0);
 	});
 
+	it('withholds from a bound reader an old value holding a reference, on a record made before its origin was kept (#3929)', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'client-a', name: 'A', parentId: 'base' },
+			rootCtx,
+		);
+		// An older record: no oldValueWrittenAt, and an old value naming a token outside the branch
+		await localDb.addAuditEvent({
+			id: 'legacy',
+			timestamp: '2026-11-01T00:00:00.000Z',
+			eventType: 'token_updated',
+			actor: 'root',
+			targetNode: 'client-a',
+			targetToken: 'color.a.points',
+			oldValue: JSON.stringify('{color.b.legacy-secret}'),
+			newValue: JSON.stringify('#000000'),
+			metadata: JSON.stringify({ oldValueFrom: 'client-a', inherited: false }),
+		});
+
+		const boundCtx: CommandContext = {
+			db: localDb,
+			actor: 'key-a',
+			scope: { key: 'key-a', node: 'client-a', scopes: ['read'] },
+		};
+		const bound = await registry.execute('violet-audit-list', {}, boundCtx);
+		expect(bound.success).toBe(true);
+		expect(JSON.stringify(bound.data)).not.toContain('legacy-secret');
+		const entry = (bound.data as { events: Array<{ id: string; oldValue?: unknown }> }).events.find(
+			(event) => event.id === 'legacy',
+		);
+		expect(entry?.oldValue).toEqual({ unresolvedReference: true });
+
+		const root = await registry.execute('violet-audit-list', {}, rootCtx);
+		expect(JSON.stringify(root.data)).toContain('legacy-secret');
+	});
+
 	it('redacts metadata.oldValueFrom when overriding a sibling-supplied included token', async () => {
 		const { initializeCore, registry } = await import('../../index.js');
 		initializeCore();

@@ -1,3 +1,4 @@
+import { scopeResolvedToken } from '@lushly-dev/violet-core/analysis';
 import { specimenRoleDeclaration } from '@lushly-dev/violet-core/css';
 import { InheritanceResolutionError, resolveNodeTokenMap } from '@lushly-dev/violet-core/engine';
 import { type SpecimenMap, SpecimenMapSchema } from '@lushly-dev/violet-core/types';
@@ -172,7 +173,9 @@ export const specimenSetCommand = defineVioletCommand<typeof InputSchema, Output
 			const tokens = await resolveNodeTokenMap(db, tree.rootId);
 			for (const [component, roles] of Object.entries(after)) {
 				for (const [role, tokenId] of Object.entries(roles)) {
-					const token = tokens.get(tokenId);
+					const resolved = tokens.get(tokenId);
+					// Named as a bound caller reads it: what another branch wrote stays withheld (#3929)
+					const token = resolved && scopeResolvedToken(resolved, bound);
 					if (token && specimenRoleDeclaration(role, token.resolvedValue) === null) {
 						warnings.push({
 							code: 'ROLE_VALUE_INVALID',

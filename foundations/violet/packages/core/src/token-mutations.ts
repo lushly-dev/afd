@@ -12,12 +12,14 @@ import {
 	assertInBoundSubtree,
 	redactNodeForScope,
 	sanitizeResolutionError,
+	scopeResolvedToken,
 } from './analysis/scope.js';
 import { checkCssTokenValue } from './css/token-value.js';
 import {
 	InheritanceResolutionError,
 	resolveAncestorTokenMap,
 	resolveNodeTokenMap,
+	tokenOrigin,
 } from './engine/resolver.js';
 import type { Database } from './storage.js';
 import { TokenDomainError } from './tokens.js';
@@ -130,8 +132,18 @@ export type ResetToken = z.infer<typeof ResetTokenSchema>;
 export interface PreviousValue {
 	/** The value before the change as JSON; null when the node had no such token */
 	oldValue: string | null;
-	/** Audit metadata: the node the old value resolved at, and whether that is an ancestor's */
-	metadata: { oldValueFrom?: string; inherited?: boolean };
+	/**
+	 * Audit metadata: the node the old value resolved at, and whether that is an ancestor's; the node
+	 * that wrote it, however many copies carried it (`oldValueWrittenAt`); and whether it held a
+	 * reference the node could not follow (`oldValueUnresolved`), so a bound reader of the record is
+	 * not shown a token id from another branch (#3929)
+	 */
+	metadata: {
+		oldValueFrom?: string;
+		inherited?: boolean;
+		oldValueWrittenAt?: string;
+		oldValueUnresolved?: true;
+	};
 }
 
 export function previousValue(nodeId: string, previous: ResolvedToken | undefined): PreviousValue {
@@ -140,7 +152,12 @@ export function previousValue(nodeId: string, previous: ResolvedToken | undefine
 	}
 	return {
 		oldValue: JSON.stringify(previous.value),
-		metadata: { oldValueFrom: previous.resolvedAt, inherited: previous.resolvedAt !== nodeId },
+		metadata: {
+			oldValueFrom: previous.resolvedAt,
+			inherited: previous.resolvedAt !== nodeId,
+			oldValueWrittenAt: tokenOrigin(previous).valueFrom,
+			...(previous.referenceError ? { oldValueUnresolved: true as const } : {}),
+		},
 	};
 }
 
@@ -376,7 +393,8 @@ export async function overrideToken(
 		change: {
 			nodeId: input.nodeId,
 			tokenId: input.tokenId,
-			oldValue: previous.value,
+			// What another branch wrote stays withheld from a bound caller (#3929)
+			oldValue: scopeResolvedToken(previous, scope.bound).value,
 			newValue: input.value,
 			operationId,
 		},

@@ -1,7 +1,9 @@
 import {
 	type ResolvedBoundScope,
+	UNRESOLVED_REFERENCE,
 	isVisibleSource,
 	parseAuditTime,
+	withholdsRecordedOldValue,
 } from '@lushly-dev/violet-core/analysis';
 import {
 	type AuditDayCount,
@@ -128,6 +130,14 @@ function redactAuditPayload(value: unknown, bound: ResolvedBoundScope | null): u
 		delete next.oldValueFrom;
 		next.outsideScope = true;
 	}
+	if (
+		typeof record.oldValueWrittenAt === 'string' &&
+		!isVisibleSource(bound, record.oldValueWrittenAt)
+	) {
+		const next = ensureCopy();
+		delete next.oldValueWrittenAt;
+		next.outsideScope = true;
+	}
 	if (typeof record.nodeFilter === 'string' && !bound.allIds.has(record.nodeFilter)) {
 		const next = ensureCopy();
 		delete next.nodeFilter;
@@ -167,6 +177,13 @@ function webhookEventNodeFilter(event: AuditEvent): string | null {
 	return null;
 }
 
+/** Records whose `oldValue` is a token's resolved value before the change (a copy's is `token_created`) */
+const TOKEN_VALUE_EVENTS = new Set<AuditEventType>([
+	'token_created',
+	'token_updated',
+	'token_deleted',
+]);
+
 function toEntry(event: AuditEvent, bound: ResolvedBoundScope | null): AuditEntry {
 	const entry: AuditEntry = {
 		id: event.id,
@@ -176,7 +193,15 @@ function toEntry(event: AuditEvent, bound: ResolvedBoundScope | null): AuditEntr
 		targetNode: event.targetNode,
 	};
 	if (event.targetToken) entry.targetToken = event.targetToken;
-	const oldValue = redactAuditPayload(parseJson(event.oldValue), bound);
+	const rawOldValue = parseJson(event.oldValue);
+	// A token's old value that held a reference written in another branch can name a token there (#3929)
+	const withheldOldValue =
+		bound &&
+		TOKEN_VALUE_EVENTS.has(event.eventType) &&
+		withholdsRecordedOldValue(parseJson(event.metadata), rawOldValue, (id) =>
+			isVisibleSource(bound, id),
+		);
+	const oldValue = withheldOldValue ? UNRESOLVED_REFERENCE : redactAuditPayload(rawOldValue, bound);
 	if (oldValue !== undefined) entry.oldValue = oldValue;
 	const newValue = redactAuditPayload(parseJson(event.newValue), bound);
 	if (newValue !== undefined) entry.newValue = newValue;

@@ -176,6 +176,9 @@ export const tokensCatalogCommand = defineVioletCommand<typeof InputSchema, Outp
 			const hiddenSource =
 				hiddenDefinedAt ||
 				Boolean(bound && definition.sourceNode && !isVisibleSource(bound, definition.sourceNode));
+			// The owner another branch wrote, however many copies carried it here (#4408)
+			const hiddenMetadata =
+				hiddenSource || Boolean(bound && !isVisibleSource(bound, definition.metadataFrom));
 			if (hiddenDefinedAt && resolvedInScope && !resolvedInScope.has(definition.id)) {
 				continue;
 			}
@@ -190,8 +193,8 @@ export const tokensCatalogCommand = defineVioletCommand<typeof InputSchema, Outp
 				removedOn: [...(removedOn.get(definition.id) ?? [])].sort(),
 			};
 			if (metadata.description) token.description = metadata.description;
-			if (metadata.owner && !hiddenSource) token.owner = metadata.owner;
-			if (metadata.deprecatedBy && !hiddenSource) token.deprecatedBy = metadata.deprecatedBy;
+			if (metadata.owner && !hiddenMetadata) token.owner = metadata.owner;
+			if (metadata.deprecatedBy && !hiddenMetadata) token.deprecatedBy = metadata.deprecatedBy;
 
 			if (input.category && token.category !== input.category) continue;
 			if (input.tier && token.tier !== input.tier) continue;

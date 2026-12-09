@@ -220,6 +220,35 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		fromNode: 'client-a',
 	});
 
+	// 3. client-a-hop copies client-a's copy: its own history names only client-a, which a key
+	//    bound to client-a may see, but the owner on it was written in client-b (#4408)
+	await mustSucceed(f, 'violet-node-create', {
+		id: 'client-a-hop',
+		name: 'Client A Hop',
+		parentId: 'client-a',
+		type: 'product',
+	});
+	await mustSucceed(f, 'violet-token-copy', {
+		nodeId: 'client-a-hop',
+		tokenId: 'color.a.borrowed',
+		fromNode: 'client-a',
+		asTokenId: 'color.a.hop',
+	});
+	// 4. client-a copies a client-b alias whose target exists only in client-b-web, so the
+	//    reference cannot be followed in client-a and its text names a token there (#3929)
+	await mustSucceed(f, 'violet-token-add', {
+		nodeId: 'client-b',
+		tokenId: 'color.b.points',
+		value: '{color.b.web}',
+		metadata: { category: 'color' },
+	});
+	await mustSucceed(f, 'violet-token-copy', {
+		nodeId: 'client-a',
+		tokenId: 'color.b.points',
+		fromNode: 'client-b',
+		asTokenId: 'color.a.points',
+	});
+
 	// Constraints on base and client-b
 	await mustSucceed(f, 'violet-constraint-set', {
 		nodeId: 'base',
@@ -514,7 +543,9 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 
 	// --- Export & import commands ---
 	'violet-node-export': {
+		// client-a holds a copied reference it cannot follow (#3929): the refusal must not name it
 		inBranch: () => ({ nodeId: 'client-a', format: 'json' }),
+		expectFailureCode: 'TOKEN_REFERENCE_NOT_FOUND',
 		targetInput: (target) => ({ nodeId: target, format: 'json' }),
 	},
 	'violet-export-tree': {
@@ -1344,6 +1375,172 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			);
 			expect(exportSub.success).toBe(true);
 			assertNoCanaries('violet-export-tree clean child', exportSub, fixture.canaries);
+		});
+
+		it("withholds another branch's owner and unfollowed reference however many copies carried them (#3929, #4408)", async () => {
+			const fixture = await seedTwoBranchFixture();
+			// What a root key sees, so the canaries are known to be there to withhold
+			const full = await exec(
+				fixture,
+				'violet-token-resolve',
+				{ nodeId: 'client-a-hop', includeLineage: true },
+				ROOT_SCOPE,
+			);
+			expect(JSON.stringify(full)).toContain('owner-canary-b');
+			const fullPoints = await exec(
+				fixture,
+				'violet-token-resolve',
+				{ nodeId: 'client-a', filter: 'color.a.points' },
+				ROOT_SCOPE,
+			);
+			expect(JSON.stringify(fullPoints)).toContain('color.b.web');
+
+			const calls: Array<[string, Record<string, unknown>]> = [
+				['violet-token-resolve', { nodeId: 'client-a-hop', includeLineage: true }],
+				['violet-token-resolve', { nodeId: 'client-a', includeLineage: true }],
+				['violet-token-lineage', { nodeId: 'client-a-hop', tokenId: 'color.a.hop' }],
+				['violet-token-lineage', { nodeId: 'client-a', tokenId: 'color.a.points' }],
+				['violet-token-matrix', { nodeIds: ['client-a', 'client-a-hop'] }],
+				['violet-token-compare', { nodeIds: ['client-a', 'client-a-hop'] }],
+				['violet-token-catalog', { rootId: 'client-a-hop' }],
+				['violet-node-graph', { token: 'color.a.points' }],
+				['violet-node-graph', { token: 'color.a.hop' }],
+				['violet-node-export', { nodeId: 'client-a-hop', format: 'json' }],
+				['violet-node-export', { nodeId: 'client-a', format: 'json' }],
+				[
+					'violet-node-export',
+					{ nodeId: 'client-a', format: 'json', excludePrefixes: ['color.a.points'] },
+				],
+				['violet-export-record', { rootId: 'client-a' }],
+				['violet-constraint-validate', { nodeId: 'client-a' }],
+				['violet-analyze-compliance', { nodeId: 'client-a' }],
+				['violet-analyze-violations', { rootId: 'client-a' }],
+				['violet-analyze-health', { rootId: 'client-a' }],
+				['violet-analyze-deviations', { nodeId: 'client-a-hop' }],
+			];
+			for (const [name, input] of calls) {
+				const res = await exec(fixture, name, input, KEY_A);
+				assertNoCanaries(`${name} ${JSON.stringify(input)}`, res, fixture.canaries);
+			}
+
+			// The export refuses the broken copy without naming its target, and exports the rest
+			for (const nodeId of ['client-a', 'client-a-hop']) {
+				const refused = await exec(
+					fixture,
+					'violet-node-export',
+					{ nodeId, format: 'json' },
+					KEY_A,
+				);
+				expect(refused.error?.code).toBe('TOKEN_REFERENCE_NOT_FOUND');
+			}
+			const exported = await exec(
+				fixture,
+				'violet-node-export',
+				{ nodeId: 'client-a', format: 'json', excludePrefixes: ['color.a.points'] },
+				KEY_A,
+			);
+			expect(exported.success).toBe(true);
+			expect(JSON.stringify(exported.data)).toContain('#1144ee');
+
+			const resolved = await exec(
+				fixture,
+				'violet-token-resolve',
+				{ nodeId: 'client-a', filter: 'color.a.points' },
+				KEY_A,
+			);
+			expect((resolved.data as { tokens: unknown[] }).tokens[0]).toMatchObject({
+				value: { unresolvedReference: true },
+				referenceError: { code: 'TOKEN_REFERENCE_NOT_FOUND', path: ['color.a.points'] },
+			});
+		});
+
+		it('withholds a copied reference from a specimen role mapped to it (#3929)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			await mustSucceed(fixture, 'violet-specimen-set', {
+				nodeId: 'base',
+				map: { button: { background: 'color.a.points' } },
+			});
+			const specimen = await exec(fixture, 'violet-specimen-get', { nodeId: 'client-a' }, KEY_A);
+			expect(specimen.success).toBe(true);
+			expect(JSON.stringify(specimen.data)).toContain('color.a.points');
+			assertNoCanaries('violet-specimen-get mapped alias', specimen, fixture.canaries);
+		});
+
+		it("withholds a copied reference from violet-token-override's oldValue (#3929)", async () => {
+			const fixture = await seedTwoBranchFixture();
+			const override = await exec(
+				fixture,
+				'violet-token-override',
+				{ nodeId: 'client-a-hop', tokenId: 'color.a.points', value: '#000000' },
+				KEY_A,
+			);
+			expect(override.success).toBe(true);
+			expect(override.data).toMatchObject({ oldValue: { unresolvedReference: true } });
+			assertNoCanaries('violet-token-override copied alias', override, fixture.canaries);
+		});
+
+		it('withholds a copied reference from the deviation an override below it makes (#3929)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			await mustSucceed(fixture, 'violet-token-override', {
+				nodeId: 'client-a-hop',
+				tokenId: 'color.a.points',
+				value: '#000000',
+			});
+			const deviations = await exec(
+				fixture,
+				'violet-analyze-deviations',
+				{ nodeId: 'client-a-hop' },
+				KEY_A,
+			);
+			expect(deviations.success).toBe(true);
+			expect(JSON.stringify(deviations.data)).toContain('[unresolved reference]');
+			assertNoCanaries('violet-analyze-deviations after override', deviations, fixture.canaries);
+		});
+
+		it('withholds a copied reference from the audit record an override makes (#3929)', async () => {
+			const fixture = await seedTwoBranchFixture();
+			await mustSucceed(fixture, 'violet-token-override', {
+				nodeId: 'client-a-hop',
+				tokenId: 'color.a.points',
+				value: '#000000',
+			});
+			const audit = await exec(fixture, 'violet-audit-list', {}, KEY_A);
+			expect(audit.success).toBe(true);
+			assertNoCanaries('violet-audit-list after override', audit, fixture.canaries);
+			const lineage = await exec(
+				fixture,
+				'violet-token-lineage',
+				{ nodeId: 'client-a-hop', tokenId: 'color.a.points' },
+				KEY_A,
+			);
+			assertNoCanaries('violet-token-lineage after override', lineage, fixture.canaries);
+			// A root key still reads the whole record
+			const rootAudit = await exec(fixture, 'violet-audit-list', {}, ROOT_SCOPE);
+			expect(JSON.stringify(rootAudit)).toContain('color.b.web');
+		});
+
+		it('names no other branch in the cycle violet-constraint-validate refuses', async () => {
+			const fixture = await seedTwoBranchFixture();
+			// client-b-web already copies from client-a; this copy back, which violet-token-copy refuses
+			// and so is written to the store directly, closes a loop through client-b
+			await fixture.db.appendOperation({
+				id: 'loop-copy',
+				nodeId: 'client-a',
+				type: 'copy',
+				tokenId: 'color.b.web',
+				value: null,
+				metadata: null,
+				fromNode: 'client-b-web',
+				asTokenId: 'color.a.loop',
+				toAncestor: null,
+				reason: null,
+				author: 'root',
+				createdAt: new Date().toISOString(),
+			});
+			const res = await exec(fixture, 'violet-constraint-validate', { nodeId: 'client-a' }, KEY_A);
+			expect(res.success).toBe(false);
+			expect(res.error?.code).toBe('CIRCULAR_REFERENCE');
+			assertNoCanaries('violet-constraint-validate cycle', res, fixture.canaries);
 		});
 
 		it('revokes bound keys across deleted subtree and leaves ancestor/sibling keys active', async () => {

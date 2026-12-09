@@ -7,6 +7,11 @@ export interface TokenDefinitionSite {
 	definedAt: string;
 	/** For copy-created tokens, the node the copied value/metadata came from. */
 	sourceNode?: string;
+	/**
+	 * The node whose `add` wrote `metadata`, followed back through copies of copies, so a bound
+	 * caller's catalog can withhold an owner another branch wrote (#4408).
+	 */
+	metadataFrom: string;
 	metadata: TokenMetadata;
 }
 
@@ -38,6 +43,7 @@ export function collectDefinitions(
 				definitions.set(op.tokenId, {
 					id: op.tokenId,
 					definedAt: nodeId,
+					metadataFrom: nodeId,
 					metadata: parseMetadata(op.metadata),
 				});
 			}
@@ -48,10 +54,13 @@ export function collectDefinitions(
 			const target = op.asTokenId ?? op.tokenId;
 			if (op.type === 'copy' && !definitions.has(target)) {
 				const source = definitions.get(op.tokenId);
+				const sourceNode = op.fromNode ?? source?.definedAt;
 				definitions.set(target, {
 					id: target,
 					definedAt: nodeId,
-					sourceNode: op.fromNode ?? source?.definedAt,
+					sourceNode,
+					// A copy of a copy keeps the node that wrote the metadata (#4408)
+					metadataFrom: source?.metadataFrom ?? sourceNode ?? nodeId,
 					metadata: source?.metadata ?? TokenMetadataSchema.parse({}),
 				});
 			}

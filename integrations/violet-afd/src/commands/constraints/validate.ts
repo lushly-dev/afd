@@ -1,4 +1,6 @@
+import { sanitizeResolutionError, scopeTokenForChecks } from '@lushly-dev/violet-core/analysis';
 import {
+	InheritanceResolutionError,
 	TokenDomainError,
 	resolutionCacheFor,
 	validateConstraints,
@@ -9,7 +11,7 @@ import {
 } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import type { CommandResult } from '../../types/command-result.js';
-import { collectRefs } from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -50,11 +52,13 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 	const input = InputSchema.parse(rawInput);
 	const { db } = context;
 
+	const bound = await resolveBoundScope(context);
 	try {
 		const report = await validateConstraints(db, input.nodeId, {
 			filter: input.filter,
 			onlyViolating: input.onlyViolating,
 			cache: resolutionCacheFor(context),
+			view: (token) => scopeTokenForChecks(token, bound),
 		});
 
 		const { errors, warnings, totalTokens } = report.summary;
@@ -72,7 +76,11 @@ async function handler(rawInput: Input, context: CommandContext): Promise<Comman
 				success: false,
 				error: {
 					code: error.code,
-					message: error.message,
+					// A cycle's path can cross another branch: a bound caller reads it without node ids
+					message:
+						error.cause instanceof InheritanceResolutionError
+							? sanitizeResolutionError(error.cause, bound)
+							: error.message,
 					suggestion: error.suggestion ?? "Use 'violet-node-list' to see available nodes",
 				},
 			};

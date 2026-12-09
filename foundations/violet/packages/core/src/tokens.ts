@@ -236,6 +236,12 @@ export interface ValidateConstraintsOptions {
 	onlyViolating?: boolean;
 	/** A cache shared by several validations of one unchanged store */
 	cache?: ResolveOptions['cache'];
+	/**
+	 * Each resolved token as the caller may read it, before it is checked: a bound caller passes
+	 * `(token) => scopeTokenForChecks(token, bound)`, so no value, message or `actual` repeats what
+	 * another branch wrote (#3929), while ramp checks still read the token's own `reason`.
+	 */
+	view?: (token: ResolvedToken) => ResolvedToken;
 }
 
 export interface DisabledConstraintSummary {
@@ -262,9 +268,11 @@ export async function validateConstraints(
 	nodeId: string,
 	options: ValidateConstraintsOptions = {},
 ): Promise<ConstraintValidationReport> {
-	const { ancestryChain, tokens: allTokens } = await resolveTokens(db, nodeId, {
+	const { ancestryChain, tokens: resolved } = await resolveTokens(db, nodeId, {
 		cache: options.cache,
 	});
+	const { view } = options;
+	const allTokens = view ? resolved.map(view) : resolved;
 	const tokenMap = new Map<string, ResolvedToken>(allTokens.map((token) => [token.id, token]));
 
 	const enabled: ConstraintWithSource[] = [];

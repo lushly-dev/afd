@@ -1,4 +1,4 @@
-import { sanitizeResolutionError } from '@lushly-dev/violet-core/analysis';
+import { sanitizeResolutionError, scopeResolvedToken } from '@lushly-dev/violet-core/analysis';
 import { UnsafeCssValueError, checkCssToken } from '@lushly-dev/violet-core/css';
 import {
 	InheritanceResolutionError,
@@ -109,14 +109,15 @@ export const exportCommand = defineVioletCommand<typeof InputSchema, Output>({
 		// Uses the same resolver as violet-token-resolve so exports always match it
 		// (overrides, resets, copies, includes and includePolicy).
 		const ancestryChain = await db.getAncestryChain(input.nodeId);
+		const bound = await resolveBoundScope(context);
 		let tokens: ResolvedToken[];
 		try {
-			tokens = (await resolveInheritance(db, input.nodeId, ancestryChain, false)).sort((a, b) =>
-				a.id.localeCompare(b.id),
-			);
+			// A bound caller's tokens withhold what another branch wrote (#3929, #4408)
+			tokens = (await resolveInheritance(db, input.nodeId, ancestryChain, false))
+				.map((token) => scopeResolvedToken(token, bound))
+				.sort((a, b) => a.id.localeCompare(b.id));
 		} catch (error) {
 			if (error instanceof InheritanceResolutionError) {
-				const bound = await resolveBoundScope(context);
 				return failure({
 					code: ErrorCodes.CIRCULAR_REFERENCE,
 					message: sanitizeResolutionError(error, bound),

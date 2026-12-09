@@ -1,4 +1,4 @@
-import { sanitizeResolutionError } from '@lushly-dev/violet-core/analysis';
+import { sanitizeResolutionError, scopeResolvedToken } from '@lushly-dev/violet-core/analysis';
 import { specimenRoleDeclaration } from '@lushly-dev/violet-core/css';
 import {
 	InheritanceResolutionError,
@@ -137,7 +137,11 @@ export const specimenGetCommand = defineVioletCommand<typeof InputSchema, Output
 		const cached = withResolutionCache(context);
 		let tokens: Awaited<ReturnType<typeof resolveNodeTokenMap>>;
 		try {
-			tokens = await resolveNodeTokenMap(db, input.nodeId, cached.resolutionCache);
+			const resolved = await resolveNodeTokenMap(db, input.nodeId, cached.resolutionCache);
+			// A role's value as a bound caller reads it: what another branch wrote stays withheld (#3929)
+			tokens = bound
+				? new Map([...resolved].map(([id, token]) => [id, scopeResolvedToken(token, bound)]))
+				: resolved;
 		} catch (error) {
 			if (!(error instanceof InheritanceResolutionError)) throw error;
 			return failure({

@@ -7,7 +7,12 @@ import { z } from 'zod';
 import { resolutionCacheFor } from '../engine/resolution-cache.js';
 import { TokenDomainError, validateConstraints } from '../tokens.js';
 import { ErrorCodes } from '../types/error-codes.js';
-import { type AnalysisScope, NodeNotFoundError, assertInBoundSubtree } from './scope.js';
+import {
+	type AnalysisScope,
+	NodeNotFoundError,
+	assertInBoundSubtree,
+	scopeTokenForChecks,
+} from './scope.js';
 
 /** The node to report on, an optional token pattern and how much detail the caller wants */
 export const ComplianceInputSchema = z.object({
@@ -74,6 +79,7 @@ export async function analyzeCompliance(
 		validation = await validateConstraints(db, input.nodeId, {
 			filter: input.filter,
 			cache: resolutionCacheFor(scope),
+			view: (token) => scopeTokenForChecks(token, scope.bound),
 		});
 	} catch (error) {
 		if (error instanceof TokenDomainError) {

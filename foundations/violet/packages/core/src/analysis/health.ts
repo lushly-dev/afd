@@ -25,6 +25,7 @@ import {
 	boundRootOrInput,
 	isVisibleSource,
 	sanitizeResolutionError,
+	scopeResolvedToken,
 } from './scope.js';
 import { selectSubtree } from './subtree.js';
 import { nodeViolations } from './violations.js';
@@ -296,7 +297,11 @@ function createResolver(db: Database, bound: ResolvedBoundScope | null): Resolve
 		let entry = resolved.get(nodeId);
 		if (entry === undefined) {
 			try {
-				entry = await resolveNodeTokenMap(db, nodeId);
+				const tokens = await resolveNodeTokenMap(db, nodeId);
+				// Compared as a bound caller reads them: withheld values compare alike (#3929)
+				entry = bound
+					? new Map([...tokens].map(([id, token]) => [id, scopeResolvedToken(token, bound)]))
+					: tokens;
 			} catch (error) {
 				if (!(error instanceof InheritanceResolutionError)) throw error;
 				entry = sanitizeResolutionError(error, bound);

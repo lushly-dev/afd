@@ -19,6 +19,8 @@ import {
 	boundRootOrInput,
 	isVisibleSource,
 	sanitizeResolutionError,
+	scopeResolvedToken,
+	scopeTokenForChecks,
 } from './scope.js';
 import { selectSubtree } from './subtree.js';
 
@@ -367,6 +369,7 @@ async function collectViolations(
 			report = await validateConstraints(scope.db, node.id, {
 				filter,
 				cache: scope.resolutionCache,
+				view: (token) => scopeTokenForChecks(token, scope.bound),
 			});
 		} catch (error) {
 			if (error instanceof TokenDomainError) continue;
@@ -582,7 +585,17 @@ export async function countTokenMatrix(
 			if (entry) {
 				violations += violationsByNode.get(column.node.id)?.get(tokenId)?.length ?? 0;
 			}
-			const value = entry ? (tokens?.finalValue(tokenId) ?? entry.value) : undefined;
+			// A bound caller's cells compare as it reads them, so withheld values compare alike (#3929)
+			const value = !entry
+				? undefined
+				: bound
+					? (() => {
+							const token = tokens?.token(tokenId);
+							return token
+								? (scopeResolvedToken(token, bound).finalValue ?? token.value)
+								: entry.value;
+						})()
+					: (tokens?.finalValue(tokenId) ?? entry.value);
 			compared.push({
 				state,
 				source,
@@ -607,10 +620,12 @@ export async function countTokenMatrix(
 		tokenId: string,
 		located: CellLocation,
 	): MatrixCell => {
-		const token = column.tokens?.token(tokenId);
-		if (!token) {
+		const resolved = column.tokens?.token(tokenId);
+		if (!resolved) {
 			return { state: located.state, source: located.source };
 		}
+		// What another branch wrote stays withheld, however many copies carried it (#3929)
+		const token = scopeResolvedToken(resolved, bound);
 		const cell: MatrixCell = {
 			state: located.state,
 			value: token.value,

@@ -5,7 +5,7 @@
  */
 import { z } from 'zod';
 import { type AnalysisScope, NodeNotFoundError, assertInBoundSubtree } from '../analysis/scope.js';
-import { resolveAncestorTokenMap, resolveNodeTokenMap } from '../engine/resolver.js';
+import { resolveAncestorTokenMap, resolveNodeTokenMap, tokenOrigin } from '../engine/resolver.js';
 import {
 	type MutationStamp,
 	TOKEN_ID_SUGGESTION,
@@ -294,7 +294,17 @@ export async function importTokenFile(
 				opType === 'add' ? { value: token.value, metadata: token.metadata } : token.value,
 			),
 			// Stored data: the value audit readers already hold, kept across the rename (#1781)
-			metadata: JSON.stringify({ source: 'import.json', reason: token.reason }),
+			// Where the old value was written, so a bound reader is not shown another branch's reference (#3929)
+			metadata: JSON.stringify({
+				source: 'import.json',
+				reason: token.reason,
+				...(before
+					? {
+							oldValueWrittenAt: tokenOrigin(before).valueFrom,
+							...(before.referenceError ? { oldValueUnresolved: true } : {}),
+						}
+					: {}),
+			}),
 		});
 	}
 
