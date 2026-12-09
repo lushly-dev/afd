@@ -50,7 +50,7 @@ const template = html<VioletConfirmDialog>`
         no-close-button
         :returnFocusTo="${(x) => x.returnFocusTo}"
         ?open="${(x) => x.open}"
-        @open-change="${(x, c) => x.handleOpenChange(c.event as CustomEvent<{ open: boolean }>)}"
+        @open-change="${(x, c) => x.handleOpenChange(c.event as CustomEvent<{ open: boolean; reason?: string }>)}"
         @request-close="${(x, c) => x.handleRequestClose(c.event)}"
     >
         ${when(
@@ -95,6 +95,7 @@ const template = html<VioletConfirmDialog>`
  * @summary Confirmation dialog that focuses Cancel, cancels on Escape, and shows busy and error states, built on violet-dialog.
  * @fires confirm - Emitted when the confirm button is activated, unless busy is set. The dialog stays open.
  * @fires cancel - Emitted when the person cancels with the Cancel button or Escape; the dialog closes.
+ * @fires open-change - Emitted when the dialog opens or closes. Detail: `{ open }`, with `reason` (`"cancel"` for the Cancel button, `"keyboard"` for Escape) when a person closed it, after `cancel`; a confirm leaves it open and emits none.
  * @csspart dialog - The violet-dialog surface.
  * @csspart heading - The dialog's title, which names it.
  * @csspart message - The consequences of confirming.
@@ -115,6 +116,12 @@ export class VioletConfirmDialog extends FASTElement {
 
   /** Passed to the inner violet-dialog: where focus goes on close. Set it before opening. */
   declare public returnFocusTo: HTMLElement | null;
+
+  /**
+   * Why `open` is about to change: a person's reason, `null` for a script's write, or
+   * `undefined` when nothing is pending. The inner dialog's `open-change` carries it out.
+   */
+  #cause: string | null | undefined = undefined;
 
   public constructor() {
     super();
@@ -137,8 +144,19 @@ export class VioletConfirmDialog extends FASTElement {
     this.open = false;
   }
 
+  public openChanged(): void {
+    if (this.$fastController.isConnected && this.#cause === undefined) {
+      this.#cause = null;
+    }
+  }
+
+  public disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#cause = undefined;
+  }
+
   /** Focuses Cancel on open; a close the host did not ask for is a cancel. */
-  public handleOpenChange(event: CustomEvent<{ open: boolean }>): void {
+  public handleOpenChange(event: CustomEvent<{ open: boolean; reason?: string }>): void {
     if (event.target !== this.#dialog) {
       return;
     }
@@ -146,12 +164,23 @@ export class VioletConfirmDialog extends FASTElement {
     event.stopPropagation();
     if (event.detail.open) {
       this.#focusCancel();
+      // A script's opening; a reopening while busy (below) changed nothing and has no cause.
+      if (this.#cause !== undefined) {
+        this.#announce(true);
+      }
       return;
     }
     if (!this.open) {
+      // The inner dialog's close echoes a script's write.
+      if (this.#cause !== undefined) {
+        this.#announce(false);
+      }
       return;
     }
     if (this.busy) {
+      // Showing it again changes nothing, so no cause left by a write that changed nothing either
+      // may announce it.
+      this.#cause = undefined;
       // A close while the action runs, such as a second Escape the browser no longer lets the
       // dialog refuse, is not a cancel: show it again once violet-dialog has finished closing and
       // returned focus to its opener, so the opener is still the one focus goes back to.
@@ -162,8 +191,15 @@ export class VioletConfirmDialog extends FASTElement {
       });
       return;
     }
+    // A person's close: the Cancel button's pending cause, or the inner dialog's reason. The
+    // cause is settled before `cancel`, so a listener's reopening is announced as a script's.
+    const reason =
+      event.detail.reason ?? (typeof this.#cause === "string" ? this.#cause : "cancel");
+    this.#cause = reason;
     this.open = false;
+    this.#cause = undefined;
     this.$emit("cancel");
+    this.$emit("open-change", { open: false, reason });
   }
 
   /**
@@ -186,10 +222,12 @@ export class VioletConfirmDialog extends FASTElement {
    * its close, which then returns focus to the opener even when a listener removed this element.
    */
   public handleCancel(): void {
-    if (this.busy || !this.open) {
+    const dialog = this.#dialog;
+    if (this.busy || !this.open || !dialog?.open) {
       return;
     }
-    this.#dialog?.hide();
+    this.#cause = "cancel";
+    dialog.hide();
   }
 
   public handleConfirm(): void {
@@ -197,6 +235,12 @@ export class VioletConfirmDialog extends FASTElement {
       return;
     }
     this.$emit("confirm");
+  }
+
+  #announce(open: boolean): void {
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open, reason } : { open });
   }
 
   /**

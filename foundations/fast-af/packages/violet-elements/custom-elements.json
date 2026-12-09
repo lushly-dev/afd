@@ -7139,6 +7139,24 @@
           ],
           "members": [
             {
+              "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "open",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "#cancelButton",
               "privacy": "private",
@@ -7146,6 +7164,16 @@
                 "text": "HTMLElement | null"
               },
               "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | null | undefined"
+              },
+              "default": "undefined",
+              "description": "Why `open` is about to change: a person's reason, `null` for a script's write, or\n`undefined` when nothing is pending. The inner dialog's `open-change` carries it out."
             },
             {
               "kind": "field",
@@ -7265,7 +7293,7 @@
                 {
                   "name": "event",
                   "type": {
-                    "text": "CustomEvent<{ open: boolean }>"
+                    "text": "CustomEvent<{ open: boolean; reason?: string }>"
                   }
                 }
               ],
@@ -7334,6 +7362,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "openChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "returnFocusTo",
               "type": {
@@ -7362,6 +7400,10 @@
             {
               "description": "Emitted when the person cancels with the Cancel button or Escape; the dialog closes.",
               "name": "cancel"
+            },
+            {
+              "description": "Emitted when the dialog opens or closes. Detail: `{ open }`, with `reason` (`\"cancel\"` for the Cancel button, `\"keyboard\"` for Escape) when a person closed it, after `cancel`; a confirm leaves it open and emits none.",
+              "name": "open-change"
             }
           ],
           "superclass": {
@@ -26084,6 +26126,24 @@
               "default": "1"
             },
             {
+              "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "open",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "#bodyObserver",
               "privacy": "private",
@@ -26091,6 +26151,16 @@
                 "text": "ResizeObserver | null"
               },
               "default": "null"
+            },
+            {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | null | undefined"
+              },
+              "default": "undefined",
+              "description": "Why `open` is about to change: a person's reason, `null` for a script's write, or\n`undefined` when nothing is pending. Set just before a call that changes `open`, and cleared\nwhen `open-change` carries it or the call changed nothing."
             },
             {
               "kind": "method",
@@ -26129,6 +26199,25 @@
                 "text": "HTMLDialogElement | null"
               },
               "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "#escapePressed",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false",
+              "description": "An Escape keydown in this task, so the `cancel` that follows is the keyboard's."
+            },
+            {
+              "kind": "field",
+              "name": "#escapeTimer",
+              "privacy": "private",
+              "type": {
+                "text": "number"
+              },
+              "default": "0"
             },
             {
               "kind": "method",
@@ -26177,6 +26266,13 @@
                 }
               },
               "description": "Makes the body a tab stop only while it actually overflows, so scrollable content stays\nkeyboard reachable without adding a permanent empty stop."
+            },
+            {
+              "kind": "field",
+              "name": "#onKeydown",
+              "privacy": "private",
+              "readonly": true,
+              "description": "The browser's `cancel` follows an Escape keydown in the same task."
             },
             {
               "kind": "method",
@@ -26241,6 +26337,24 @@
               "default": "null"
             },
             {
+              "kind": "method",
+              "name": "#watchEscape",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "on",
+                  "type": {
+                    "text": "boolean"
+                  }
+                }
+              ]
+            },
+            {
               "kind": "field",
               "name": "bodyId",
               "type": {
@@ -26296,7 +26410,8 @@
                     "text": "Event"
                   }
                 }
-              ]
+              ],
+              "description": "The browser's close request: Escape, or with `closedby=\"any\"` a press outside a non-modal\ndialog, which no key precedes."
             },
             {
               "kind": "method",
@@ -26443,7 +26558,8 @@
                     "text": "\"close-button\" | \"keyboard\" | \"overlay\""
                   }
                 }
-              ]
+              ],
+              "description": "Acts as a person: asks to close with `request-close`, and unless it is cancelled closes with\n`source` as the `reason` of the `open-change` that follows."
             },
             {
               "kind": "field",
@@ -26507,11 +26623,11 @@
           ],
           "events": [
             {
-              "description": "Emitted after the dialog opens or closes.",
+              "description": "Emitted after the dialog opens or closes. Detail: `{ open }`, with `reason` (`\"keyboard\"`, `\"overlay\"` or `\"close-button\"`) when the change was not a script's write of `open`, `show()` or `hide()`.",
               "name": "open-change"
             },
             {
-              "description": "Emitted before close. Call preventDefault() to cancel.",
+              "description": "Emitted before a person's close. Detail: `{ source }`: `\"keyboard\"` for Escape, `\"overlay\"` for a press outside a non-modal dialog, `\"close-button\"`. Call preventDefault() to cancel.",
               "name": "request-close"
             }
           ],
@@ -33896,6 +34012,16 @@
               "readonly": true
             },
             {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | null | undefined"
+              },
+              "default": "undefined",
+              "description": "Why `open` is about to change: a person's reason, `null` for a script's write, or\n`undefined` when nothing is pending. Set just before a call that changes it; the `toggle`\nthat follows carries it out."
+            },
+            {
               "kind": "method",
               "name": "#clearTypeAhead",
               "privacy": "private",
@@ -33904,6 +34030,25 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "#close",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "reason",
+                  "type": {
+                    "text": "string"
+                  }
+                }
+              ],
+              "description": "A person's close, with its reason."
             },
             {
               "kind": "field",
@@ -34048,6 +34193,17 @@
                 }
               },
               "description": "Positions the panel below (or above) the trigger using the shared overlay\nstrategy: CSS Anchor Positioning when supported, fixed geometry fallback otherwise."
+            },
+            {
+              "kind": "method",
+              "name": "#scriptCause",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A script's write, unless a person's reason is already pending."
             },
             {
               "kind": "field",
@@ -34275,7 +34431,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the menu opens or closes. Detail: `{ open: boolean }`.",
+              "description": "Emitted when the menu opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"` (its click or arrow key), `\"keyboard\"` (Escape or Tab), `\"invoke\"` or `\"light-dismiss\"`. A script's change has none.",
               "name": "open-change"
             }
           ],
@@ -35708,6 +35864,16 @@
               "default": "1"
             },
             {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | null | undefined"
+              },
+              "default": "undefined",
+              "description": "Why `open` is about to change: a person's reason, `null` for a script's write, or\n`undefined` when nothing is pending. Set just before a call that changes it; the `toggle`\nthat follows carries it out."
+            },
+            {
               "kind": "method",
               "name": "#detachExternalAnchor",
               "privacy": "private",
@@ -35768,6 +35934,17 @@
             },
             {
               "kind": "method",
+              "name": "#scriptCause",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A script's write, unless a person's reason is already pending."
+            },
+            {
+              "kind": "method",
               "name": "#startFallbackPosition",
               "privacy": "private",
               "return": {
@@ -35794,6 +35971,17 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "#triggerToggle",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A person's press of its trigger or external anchor, which always changes `open`."
             },
             {
               "kind": "field",
@@ -35938,7 +36126,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the popover opens or closes. Detail: `{ open: boolean }`.",
+              "description": "Emitted when the popover opens or closes. Detail: `{ open }`, with `reason` `\"trigger\"` for its trigger or anchor, or `\"light-dismiss\"` for Escape or a press outside. A script's change has none.",
               "name": "open-change"
             }
           ],
@@ -42622,6 +42810,16 @@
           ],
           "members": [
             {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
+              },
+              "default": "undefined",
+              "description": "The reason `dismiss()` closes with, carried out by the `open-change` it causes."
+            },
+            {
               "kind": "method",
               "name": "#clearTimeout",
               "privacy": "private",
@@ -42695,7 +42893,8 @@
                     "text": "\"timeout\" | \"dismiss-button\""
                   }
                 }
-              ]
+              ],
+              "description": "Acts as a person: closes with `reason`, as the timer and the dismiss button do."
             },
             {
               "kind": "field",
@@ -42819,7 +43018,7 @@
               "name": "dismiss"
             },
             {
-              "description": "Emitted when the open state changes. Detail: `{ open: boolean }`.",
+              "description": "Emitted when the open state changes. Detail: `{ open }`, with `reason` (`\"timeout\"` or `\"dismiss-button\"`) when the timer or `dismiss()` closed it; a script's write of `open` has none.",
               "name": "open-change"
             }
           ],
@@ -44724,6 +44923,16 @@
               "readonly": true
             },
             {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | null | undefined"
+              },
+              "default": "undefined",
+              "description": "Why `open` is about to change: a person's reason, `null` for a script's write, or\n`undefined` when nothing is pending. The `toggle` that follows carries it out."
+            },
+            {
               "kind": "method",
               "name": "#clearTriggerAria",
               "privacy": "private",
@@ -44920,6 +45129,17 @@
             },
             {
               "kind": "method",
+              "name": "handleCloseClick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A person's press of the close button."
+            },
+            {
+              "kind": "method",
               "name": "handleFooterSlotChange",
               "privacy": "public",
               "return": {
@@ -45073,11 +45293,11 @@
           ],
           "events": [
             {
-              "description": "Emitted when the teaching tip opens or closes. Detail: `{ open: boolean }`.",
+              "description": "Emitted when the teaching tip opens or closes. Detail: `{ open }`, with `reason` `\"close-button\"` or `\"light-dismiss\"` (Escape or a press outside) when a person closed it. A script's change has none.",
               "name": "open-change"
             },
             {
-              "description": "Emitted when the teaching tip is closed by the user.",
+              "description": "Emitted after `open-change` when a person closed the teaching tip; not when a script did.",
               "name": "dismiss"
             }
           ],
@@ -48445,6 +48665,16 @@
           ],
           "members": [
             {
+              "kind": "field",
+              "name": "#cause",
+              "privacy": "private",
+              "type": {
+                "text": "string | undefined"
+              },
+              "default": "undefined",
+              "description": "The reason `dismiss()` closes with, carried out by the `open-change` it causes."
+            },
+            {
               "kind": "method",
               "name": "#clearTimeout",
               "privacy": "private",
@@ -48524,7 +48754,8 @@
                     "text": "\"timeout\" | \"dismiss-button\""
                   }
                 }
-              ]
+              ],
+              "description": "Acts as a person: closes with `reason`, as the timer and the dismiss button do."
             },
             {
               "kind": "field",
@@ -48695,7 +48926,7 @@
               "name": "dismiss"
             },
             {
-              "description": "Emitted when the open state changes. Detail: `{ open: boolean }`.",
+              "description": "Emitted when the open state changes. Detail: `{ open }`, with `reason` (`\"timeout\"` or `\"dismiss-button\"`) when the timer or `dismiss()` closed it; a script's write of `open` has none.",
               "name": "open-change"
             }
           ],

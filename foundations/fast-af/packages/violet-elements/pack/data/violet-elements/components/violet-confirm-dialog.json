@@ -132,6 +132,11 @@
 				"basis": "declared",
 				"description": "Emitted when the confirm button is activated, unless busy is set. The dialog stays open.",
 				"name": "confirm"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when the dialog opens or closes. Detail: `{ open }`, with `reason` (`\"cancel\"` for the Cancel button, `\"keyboard\"` for Escape) when a person closed it, after `cancel`; a confirm leaves it open and emits none.",
+				"name": "open-change"
 			}
 		],
 		"slots": []
@@ -209,7 +214,7 @@
 		{
 			"basis": "authored",
 			"id": "confirm-dialog.cancel",
-			"text": "Cancel and Escape close it and fire cancel; closing it yourself fires nothing. While busy, Cancel is disabled, confirm is described as \"Working\" and ignores clicks, and a close reopens it at once without cancel."
+			"text": "Cancel and Escape close it and fire cancel, then open-change with reason. Closing it yourself fires only open-change, with no reason. While busy, Cancel is disabled, confirm ignores clicks, and a close reopens it at once."
 		},
 		{
 			"basis": "authored",

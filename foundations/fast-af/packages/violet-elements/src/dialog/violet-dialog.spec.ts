@@ -7,7 +7,7 @@ import "./violet-dialog.define";
 import { registerSystemSearchIcon } from "../icon/generated/icons/system-search";
 import { resolveVioletIcon } from "../icon/icon-registry";
 import type { VioletIcon } from "../icon/violet-icon";
-import { VioletDialog } from "./violet-dialog";
+import type { VioletDialog } from "./violet-dialog";
 
 registerSystemSearchIcon();
 
@@ -471,4 +471,95 @@ describe("violet-dialog", () => {
         dialog.hide();
       });
     });
+});
+
+/** Two frames and a task, so a toggle or close the browser queues has arrived. */
+async function settled(): Promise<void> {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+function listen(target: EventTarget, types: string[]): Array<[string, unknown]> {
+  const heard: Array<[string, unknown]> = [];
+  for (const type of types) {
+    target.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+  }
+  return heard;
+}
+
+describe("violet-dialog's open state (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("echoes a script's open and close once each, with no reason", async () => {
+    const dialog = await renderDialog();
+    const heard = listen(dialog, ["open-change", "request-close"]);
+    dialog.open = true;
+    await settled();
+    dialog.hide();
+    await settled();
+    dialog.show();
+    dialog.show();
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+    ]);
+  });
+
+  it("gives a person's close its reason: Escape, the close button, a press outside", async () => {
+    const dialog = await renderDialog();
+    const heard = listen(dialog, ["open-change", "request-close"]);
+    dialog.show();
+    await settled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    dialog.show();
+    await settled();
+    (dialog.shadowRoot?.querySelector(".close-button") as HTMLElement | null)?.click();
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["request-close", { source: "keyboard" }],
+      ["open-change", { open: false, reason: "keyboard" }],
+      ["open-change", { open: true }],
+      ["request-close", { source: "close-button" }],
+      ["open-change", { open: false, reason: "close-button" }],
+    ]);
+  });
+
+  it("tells a press outside a non-modal dialog from Escape", async () => {
+    const dialog = await renderDialog((element) => {
+      element.type = "non-modal";
+    });
+    const heard = listen(dialog, ["open-change", "request-close"]);
+    dialog.show();
+    await settled();
+    await userEvent.click(document.body, { position: { x: 2, y: 2 } });
+    await settled();
+    expect(dialog.open).toBe(false);
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["request-close", { source: "overlay" }],
+      ["open-change", { open: false, reason: "overlay" }],
+    ]);
+  });
+
+  it("emits nothing when a close is cancelled or a write changes nothing", async () => {
+    const dialog = await renderDialog();
+    dialog.show();
+    await settled();
+    const heard = listen(dialog, ["open-change"]);
+    dialog.addEventListener("request-close", (event) => event.preventDefault(), { once: true });
+    dialog.requestClose("close-button");
+    dialog.open = true;
+    await settled();
+    expect(dialog.open).toBe(true);
+    expect(heard).toEqual([]);
+    dialog.hide();
+    await settled();
+    expect(heard).toEqual([["open-change", { open: false }]]);
+  });
 });

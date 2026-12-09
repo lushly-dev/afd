@@ -138,7 +138,7 @@ const template = html<VioletMenu>`
  * Full WAI-ARIA APG Menu Button keyboard navigation is implemented.
  *
  * @summary Token-driven action menu with popover, anchor positioning, and full keyboard support.
- * @fires open-change - Emitted when the menu opens or closes. Detail: `{ open: boolean }`.
+ * @fires open-change - Emitted when the menu opens or closes. Detail: `{ open }`, with a person's `reason`: `"trigger"` (its click or arrow key), `"keyboard"` (Escape or Tab), `"invoke"` or `"light-dismiss"`. A script's change has none.
  * @slot trigger - The button element that toggles the menu. Must be a focusable element.
  * @slot - Menu content: `<violet-menu-item>` elements and optional `<hr>` separators.
  * @csspart anchor - Wrapper around the trigger slot used as the anchor.
@@ -168,6 +168,12 @@ export class VioletMenu extends FASTElement {
   #searchBuffer = "";
   #searchTimer = 0;
   #fallbackPosition = new LazyFallbackPositionController();
+  /**
+   * Why `open` is about to change: a person's reason, `null` for a script's write, or
+   * `undefined` when nothing is pending. Set just before a call that changes it; the `toggle`
+   * that follows carries it out.
+   */
+  #cause: string | null | undefined = undefined;
 
   public constructor() {
     super();
@@ -192,6 +198,7 @@ export class VioletMenu extends FASTElement {
   public disconnectedCallback(): void {
     this.#clearTypeAhead();
     this.#fallbackPosition.stop(this.#panel);
+    this.#cause = undefined;
     super.disconnectedCallback();
   }
 
@@ -203,22 +210,34 @@ export class VioletMenu extends FASTElement {
    * Toggle the menu open/closed.
    */
   public toggle(): void {
-    this.#panel?.togglePopover();
+    const panel = this.#panel;
+    if (!panel) {
+      return;
+    }
+    this.#scriptCause();
+    panel.togglePopover();
   }
 
   /**
    * Show the menu.
    */
   public show(): void {
-    this.#panel?.showPopover();
+    const panel = this.#panel;
+    if (!panel || panel.matches(":popover-open")) {
+      return;
+    }
+    this.#scriptCause();
+    panel.showPopover();
   }
 
   /**
    * Hide the menu.
    */
   public hide(): void {
-    if (this.#panel?.matches(":popover-open")) {
-      this.#panel.hidePopover();
+    const panel = this.#panel;
+    if (panel?.matches(":popover-open")) {
+      this.#scriptCause();
+      panel.hidePopover();
     }
   }
 
@@ -230,7 +249,11 @@ export class VioletMenu extends FASTElement {
    * Handles click on the trigger slot. Toggles the menu.
    */
   public handleTriggerClick(): void {
-    this.#panel?.togglePopover();
+    const panel = this.#panel;
+    if (panel) {
+      this.#cause = "trigger";
+      panel.togglePopover();
+    }
   }
 
   /**
@@ -292,15 +315,16 @@ export class VioletMenu extends FASTElement {
         event.preventDefault();
         const active = items[this.#activeIndex];
         if (active && !active.disabled) {
+          // The item's `invoke` closes the menu (#handleItemInvoke).
           active.$emit("invoke");
-          this.hide();
+          this.#close("invoke");
         }
         return false;
       }
 
       case "Escape": {
         event.preventDefault();
-        this.hide();
+        this.#close("keyboard");
         this.#trigger?.focus();
         return false;
       }
@@ -308,7 +332,7 @@ export class VioletMenu extends FASTElement {
       case "Tab": {
         // Let Tab close the menu and move focus naturally.
         // Don't prevent default.
-        this.hide();
+        this.#close("keyboard");
         return true;
       }
 
@@ -329,7 +353,19 @@ export class VioletMenu extends FASTElement {
    * Handles the native popover `toggle` event.
    */
   public handleToggle(event: ToggleEvent): void {
+    // Toggles queued in one task merge into one; one that ends where it began announces nothing,
+    // but `open` follows the surface, which a script's open and close in that task left as it was.
+    if (event.oldState === event.newState) {
+      this.open = event.newState === "open";
+      this.#cause = undefined;
+      return;
+    }
     const isOpen = event.newState === "open";
+    // A close the browser made with nothing pending: a press outside.
+    // An opening with nothing pending is a script's, as on connecting already open.
+    if (this.#cause === undefined) {
+      this.#cause = isOpen ? null : "light-dismiss";
+    }
     this.open = isOpen;
 
     if (isOpen) {
@@ -350,7 +386,9 @@ export class VioletMenu extends FASTElement {
     }
 
     this.#syncTriggerAria();
-    this.$emit("open-change", { open: isOpen });
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open: isOpen, reason } : { open: isOpen });
   }
 
   /**
@@ -376,8 +414,10 @@ export class VioletMenu extends FASTElement {
 
     const isCurrentlyOpen = panel.matches(":popover-open");
     if (this.open && !isCurrentlyOpen) {
+      this.#scriptCause();
       panel.showPopover();
     } else if (!this.open && isCurrentlyOpen) {
+      this.#scriptCause();
       panel.hidePopover();
     }
 
@@ -460,6 +500,22 @@ export class VioletMenu extends FASTElement {
     }
   }
 
+  /** A script's write, unless a person's reason is already pending. */
+  #scriptCause(): void {
+    if (this.#cause === undefined) {
+      this.#cause = null;
+    }
+  }
+
+  /** A person's close, with its reason. */
+  #close(reason: string): void {
+    const panel = this.#panel;
+    if (panel?.matches(":popover-open")) {
+      this.#cause = reason;
+      panel.hidePopover();
+    }
+  }
+
   /**
    * Opens the menu and focuses the first or last item.
    */
@@ -485,6 +541,7 @@ export class VioletMenu extends FASTElement {
       return;
     }
 
+    this.#cause = "trigger";
     panel.showPopover();
 
     // Focus synchronously, so a key pressed before the next frame already reaches the panel.
@@ -574,7 +631,7 @@ export class VioletMenu extends FASTElement {
     // but return menu focus to its trigger when the action stays in place.
     const root = this.getRootNode() as Document | ShadowRoot;
     const restoreTrigger = this.contains(root.activeElement) || this.matches(":focus-within");
-    this.hide();
+    this.#close("invoke");
     if (restoreTrigger) {
       this.#trigger?.focus();
     }

@@ -1,6 +1,16 @@
 {
   "tag": "violet-dialog",
   "summary": "Modal, non-modal or alert dialog on the native dialog element, with title, body and footer slots; opened by the open attribute or show().",
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["keyboard", "overlay", "close-button"],
+      "personMethods": ["requestClose"]
+    }
+  ],
   "implements": ["dialog.modal"],
   "usage": [
     {
@@ -15,13 +25,18 @@
     },
     {
       "id": "dialog.request-close",
-      "text": "The close button and Escape fire a cancelable request-close with detail.source \"close-button\" or \"keyboard\"; preventDefault() keeps it open. hide() and removing open skip it.",
+      "text": "The close button, Escape and a press outside a non-modal dialog fire a cancelable request-close with detail.source close-button, keyboard or overlay; preventDefault() keeps it open. hide() and removing open skip it.",
       "members": ["request-close", "open"]
     },
     {
       "id": "dialog.close-button",
       "text": "The header close button shows unless no-close-button is set; with no title and no-close-button the header is hidden. Only set it when a footer action closes the dialog.",
       "members": ["no-close-button", "title"]
+    },
+    {
+      "id": "dialog.open-change",
+      "text": "open-change fires once per open or close with detail { open }. A person's close adds reason, the same as request-close's source; setting open, show() and hide() have none.",
+      "members": ["open-change", "open"]
     }
   ],
   "a11y": [

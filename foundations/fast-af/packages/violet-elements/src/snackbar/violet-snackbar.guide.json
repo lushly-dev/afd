@@ -1,0 +1,26 @@
+{
+  "tag": "violet-snackbar",
+  "summary": "Short-lived feedback near the bottom of the viewport, with an optional action and close button.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["timeout", "dismiss-button"],
+      "personMethods": ["dismiss"]
+    }
+  ],
+  "usage": [
+    {
+      "id": "snackbar.timeout",
+      "text": "It closes itself after timeout (ms, default 6000) unless it has an action or is dismissible. Set timeout=\"0\" to keep it open until dismissed.",
+      "members": ["timeout", "dismissible", "open"]
+    },
+    {
+      "id": "snackbar.dismiss",
+      "text": "Closing by timeout, the close button or dismiss(reason) clears open, fires open-change with that reason, then dismiss with detail.reason (timeout or dismiss-button). Setting open from script fires only open-change.",
+      "members": ["dismiss", "open-change", "open"]
+    }
+  ]
+}

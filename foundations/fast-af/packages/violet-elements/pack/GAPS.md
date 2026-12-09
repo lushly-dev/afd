@@ -4,13 +4,13 @@ Written by `node scripts/pack-gaps.mjs` from the committed records in this direc
 This is the backlog of guidance and evidence the pack does not have yet. `pnpm test:stories`
 fails when it is not the report the records give.
 
-- **Components:** 83, 62 with a guide.
-- **Statements:** 293 in component guides, 2 verified by a claim's check.
+- **Components:** 83, 64 with a guide.
+- **Statements:** 300 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
-| No summary | 21 |
-| No usage statement | 24 |
+| No summary | 19 |
+| No usage statement | 22 |
 | No accessibility statement | 26 |
 | No role, observed or authored | 50 |
 | No example that mounts again on its own | 4 |
@@ -72,12 +72,12 @@ fails when it is not the report the records give.
 | `violet-segmented-control` | role | - | - |
 | `violet-skeleton` | role | - | - |
 | `violet-slider` | role | `min`, `required` | - |
-| `violet-snackbar` | summary, usage, a11y-statement, role | `announcement` | - |
+| `violet-snackbar` | a11y-statement, role | `announcement` | - |
 | `violet-source-citation` | role | `source-id` | - |
 | `violet-switch` | role | - | - |
 | `violet-tabs` | role, example | - | - |
 | `violet-task-status` | role | - | - |
-| `violet-teaching-tip` | summary, usage, a11y-statement, role | - | - |
+| `violet-teaching-tip` | a11y-statement, role | - | - |
 | `violet-text-area` | role | `maxlength` | - |
 | `violet-text-field` | role | `autocomplete`, `inputmode`, `max`, `maxlength`, `min`, `minlength`, `pattern`, `step` | - |
 | `violet-text` | summary, usage, a11y-statement, role | - | - |

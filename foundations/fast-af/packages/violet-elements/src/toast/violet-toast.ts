@@ -232,7 +232,7 @@ const template = html<VioletToast>`
  *
  * @summary Token-driven toast surface with optional title, actions, auto-dismiss timeout, and explicit announcement behavior.
  * @fires dismiss - Emitted when the toast closes because of timeout or the dismiss button. Detail: `{ reason: "timeout" | "dismiss-button" }`.
- * @fires open-change - Emitted when the open state changes. Detail: `{ open: boolean }`.
+ * @fires open-change - Emitted when the open state changes. Detail: `{ open }`, with `reason` (`"timeout"` or `"dismiss-button"`) when the timer or `dismiss()` closed it; a script's write of `open` has none.
  * @slot icon - Optional leading icon that overrides the default tone icon.
  * @slot title - Optional toast heading.
  * @slot - Toast body content.
@@ -263,6 +263,8 @@ export class VioletToast extends FASTElement {
   declare public timeout: string;
 
   #timeoutHandle: number | null = null;
+  /** The reason `dismiss()` closes with, carried out by the `open-change` it causes. */
+  #cause: string | undefined = undefined;
 
   public constructor() {
     super();
@@ -299,7 +301,9 @@ export class VioletToast extends FASTElement {
     }
 
     this.#syncTimeout();
-    this.$emit("open-change", { open: next });
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open: next, reason } : { open: next });
   }
 
   public timeoutChanged(): void {
@@ -327,13 +331,16 @@ export class VioletToast extends FASTElement {
     this.hasIcon = this.#slotHasContent('slot[name="icon"]');
   }
 
+  /** Acts as a person: closes with `reason`, as the timer and the dismiss button do. */
   public dismiss(reason: "timeout" | "dismiss-button"): void {
     if (!this.open) {
       return;
     }
 
     this.#clearTimeout();
+    this.#cause = reason;
     this.open = false;
+    this.#cause = undefined;
     this.$emit("dismiss", { reason });
   }
 

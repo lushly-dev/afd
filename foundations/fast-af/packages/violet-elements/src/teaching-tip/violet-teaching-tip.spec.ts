@@ -196,3 +196,45 @@ describe("violet-teaching-tip", () => {
     await expectCloseGlyph(tip.shadowRoot?.querySelector('[part="close-button"]'));
   });
 });
+
+/** Two frames and a task, so a toggle or close the browser queues has arrived. */
+async function settled(): Promise<void> {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+function listen(target: EventTarget, types: string[]): Array<[string, unknown]> {
+  const heard: Array<[string, unknown]> = [];
+  for (const type of types) {
+    target.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+  }
+  return heard;
+}
+
+describe("violet-teaching-tip's open state (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("echoes a script's close with no reason and no dismiss; a person's close has both", async () => {
+    const tip = await renderTeachingTip(`
+            <violet-teaching-tip><span slot="title">Tip</span>Body</violet-teaching-tip>
+        `);
+    const heard = listen(tip, ["open-change", "dismiss"]);
+    tip.show();
+    await settled();
+    tip.hide();
+    await settled();
+    tip.open = true;
+    await settled();
+    (tip.shadowRoot?.querySelector(".close-button") as HTMLElement | null)?.click();
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+      ["open-change", { open: false, reason: "close-button" }],
+      ["dismiss", null],
+    ]);
+  });
+});

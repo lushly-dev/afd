@@ -203,7 +203,7 @@
 				"name": "request-close"
 			},
 			"field": "description",
-			"answer": "Emitted before close. Call preventDefault() to cancel."
+			"answer": "Emitted before a person's close. Detail: `{ source }`: `\"keyboard\"` for Escape, `\"overlay\"` for a press outside a non-modal dialog, `\"close-button\"`. Call preventDefault() to cancel."
 		},
 		{
 			"id": "dialog-title-slot",

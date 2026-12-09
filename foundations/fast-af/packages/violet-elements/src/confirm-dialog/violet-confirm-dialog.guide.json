@@ -1,7 +1,21 @@
 {
   "tag": "violet-confirm-dialog",
   "summary": "Modal confirmation before an action runs, with Cancel focused first, Escape to cancel, and busy and error states while the action runs.",
-  "implements": [{ "library": "afd-defaults", "pattern": "destructive-confirm" }],
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["cancel", "keyboard", "overlay", "close-button"]
+    }
+  ],
+  "implements": [
+    {
+      "library": "afd-defaults",
+      "pattern": "destructive-confirm"
+    }
+  ],
   "usage": [
     {
       "id": "confirm-dialog.flow",
@@ -10,8 +24,8 @@
     },
     {
       "id": "confirm-dialog.cancel",
-      "text": "Cancel and Escape close it and fire cancel; closing it yourself fires nothing. While busy, Cancel is disabled, confirm is described as \"Working\" and ignores clicks, and a close reopens it at once without cancel.",
-      "members": ["cancel", "busy"]
+      "text": "Cancel and Escape close it and fire cancel, then open-change with reason. Closing it yourself fires only open-change, with no reason. While busy, Cancel is disabled, confirm ignores clicks, and a close reopens it at once.",
+      "members": ["cancel", "busy", "open-change"]
     },
     {
       "id": "confirm-dialog.labels",

@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, fn, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -129,5 +130,25 @@ export const Warning: Story = {
   args: {
     tone: "warning",
     dismissible: true,
+  },
+};
+
+/** The close button and dismiss() close it with their reason, then dismiss; a script's write only echoes. */
+export const State: Story = {
+  args: { open: false, dismissible: true, timeout: "0" },
+  play: async ({ canvasElement }) => {
+    const snackbar = canvasElement.querySelector("violet-snackbar") as VioletSnackbar;
+    const dismissButton = snackbar.shadowRoot?.querySelector(
+      '[part="dismiss-button"]',
+    ) as HTMLElement;
+    await script(snackbar, "open", true);
+    await person(snackbar, "open", () => userEvent.click(dismissButton));
+    await script(snackbar, "open", true);
+    await person(snackbar, "open", () => snackbar.dismiss("timeout"));
+    await script(snackbar, "open", true);
+    await script(snackbar, "open", false);
+    await claim(snackbar, "state:open", "reflects-open", async () => {
+      await expect(snackbar.hasAttribute("open")).toBe(false);
+    });
   },
 };

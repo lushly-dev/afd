@@ -1,6 +1,15 @@
 {
   "tag": "violet-popover",
   "summary": "Anchored, non-modal floating surface with light dismiss, opened from a slotted trigger or an anchor element; for rich content that is not a menu.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "light-dismiss"]
+    }
+  ],
   "usage": [
     {
       "id": "popover.trigger",
@@ -16,6 +25,11 @@
       "id": "popover.anchor-id",
       "text": "anchor is looked up with document.getElementById when the popover connects or anchor changes, so the element must already exist in the document, not inside a shadow root.",
       "members": ["anchor"]
+    },
+    {
+      "id": "popover.open-change",
+      "text": "open-change fires once per open or close with detail { open }, adding reason trigger for its trigger or anchor and light-dismiss for the browser's close. show(), hide(), toggle() and setting open have none.",
+      "members": ["open-change", "open"]
     }
   ],
   "a11y": [

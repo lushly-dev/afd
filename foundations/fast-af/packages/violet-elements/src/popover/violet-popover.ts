@@ -118,7 +118,7 @@ const template = html<VioletPopover>`<span class="anchor" part="anchor"><slot na
  * Generic anchored floating surface.
  *
  * @summary Token-driven popover surface built on the native HTML Popover API.
- * @fires open-change - Emitted when the popover opens or closes. Detail: `{ open: boolean }`.
+ * @fires open-change - Emitted when the popover opens or closes. Detail: `{ open }`, with `reason` `"trigger"` for its trigger or anchor, or `"light-dismiss"` for Escape or a press outside. A script's change has none.
  * @slot trigger - Optional trigger element that toggles the popover.
  * @slot - Popover body content.
  * @csspart anchor - The wrapper around the trigger slot used as the anchor.
@@ -134,6 +134,12 @@ export class VioletPopover extends FASTElement {
 
   #externalAnchor: HTMLElement | null = null;
   #fallbackPosition = new LazyFallbackPositionController();
+  /**
+   * Why `open` is about to change: a person's reason, `null` for a script's write, or
+   * `undefined` when nothing is pending. Set just before a call that changes it; the `toggle`
+   * that follows carries it out.
+   */
+  #cause: string | null | undefined = undefined;
 
   public constructor() {
     super();
@@ -160,6 +166,7 @@ export class VioletPopover extends FASTElement {
     super.disconnectedCallback();
     this.#fallbackPosition.stop(this.#surface);
     this.#detachExternalAnchor();
+    this.#cause = undefined;
   }
 
   public openChanged(): void {
@@ -194,25 +201,49 @@ export class VioletPopover extends FASTElement {
   }
 
   public show(): void {
-    this.#surface?.showPopover();
+    const surface = this.#surface;
+    if (!surface || surface.matches(":popover-open")) {
+      return;
+    }
+    this.#scriptCause();
+    surface.showPopover();
   }
 
   public hide(): void {
-    if (this.#surface?.matches(":popover-open")) {
-      this.#surface.hidePopover();
+    const surface = this.#surface;
+    if (surface?.matches(":popover-open")) {
+      this.#scriptCause();
+      surface.hidePopover();
     }
   }
 
   public toggle(): void {
-    this.#surface?.togglePopover();
+    const surface = this.#surface;
+    if (!surface) {
+      return;
+    }
+    this.#scriptCause();
+    surface.togglePopover();
   }
 
   public handleTriggerClick(): void {
-    this.toggle();
+    this.#triggerToggle();
   }
 
   public handleToggle(event: ToggleEvent): void {
+    // Toggles queued in one task merge into one; one that ends where it began announces nothing,
+    // but `open` follows the surface, which a script's open and close in that task left as it was.
+    if (event.oldState === event.newState) {
+      this.open = event.newState === "open";
+      this.#cause = undefined;
+      return;
+    }
     const isOpen = event.newState === "open";
+    // A close the browser made with nothing pending: Escape or a press outside.
+    // An opening with nothing pending is a script's, as on connecting already open.
+    if (this.#cause === undefined) {
+      this.#cause = isOpen ? null : "light-dismiss";
+    }
     this.open = isOpen;
     if (isOpen) {
       this.#syncAnchoring();
@@ -220,7 +251,16 @@ export class VioletPopover extends FASTElement {
     } else {
       this.#fallbackPosition.stop(this.#surface);
     }
-    this.$emit("open-change", { open: isOpen });
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open: isOpen, reason } : { open: isOpen });
+  }
+
+  /** A script's write, unless a person's reason is already pending. */
+  #scriptCause(): void {
+    if (this.#cause === undefined) {
+      this.#cause = null;
+    }
   }
 
   #startFallbackPosition(): void {
@@ -277,8 +317,17 @@ export class VioletPopover extends FASTElement {
   }
 
   readonly #onTriggerClick = (): void => {
-    this.toggle();
+    this.#triggerToggle();
   };
+
+  /** A person's press of its trigger or external anchor, which always changes `open`. */
+  #triggerToggle(): void {
+    if (!this.#surface || !this.isConnected) {
+      return;
+    }
+    this.#cause = "trigger";
+    this.toggle();
+  }
 }
 
 attr({ mode: "boolean" })(VioletPopover.prototype, "open");

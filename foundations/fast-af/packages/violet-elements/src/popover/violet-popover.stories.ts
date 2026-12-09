@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -76,4 +77,32 @@ export const ExternalAnchor: Story = {
             </violet-popover>
         </div>
     `,
+};
+
+/**
+ * Its trigger opens it and, from the keyboard, closes it with reason trigger; Escape closes it with
+ * light-dismiss; a script's write echoes. A pointer press on the trigger of the open popover is a
+ * light dismiss the click then reopens, so the close by trigger here is Enter's.
+ */
+export const State: Story = {
+  play: async ({ canvasElement }) => {
+    const popover = canvasElement.querySelector("violet-popover") as VioletPopover;
+    const trigger = popover.querySelector('[slot="trigger"]') as HTMLElement;
+    await person(popover, "open", () => userEvent.click(trigger));
+    await person(popover, "open", () => {
+      trigger.focus();
+      return userEvent.keyboard("{Enter}");
+    });
+    await expect(popover.open).toBe(false);
+    await script(popover, "open", true);
+    await person(popover, "open", () => userEvent.keyboard("{Escape}"));
+    await script(popover, "open", true);
+    await script(popover, "open", false);
+    await claim(popover, "state:open", "hides-the-surface", async () => {
+      const surface = popover.shadowRoot?.querySelector('[part="surface"]') as HTMLElement;
+      await waitFor(() => expect(surface.matches(":popover-open")).toBe(false));
+      // Its fade-out ends, or is cancelled, before the page is checked.
+      await Promise.allSettled(surface.getAnimations().map((animation) => animation.finished));
+    });
+  },
 };

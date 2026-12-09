@@ -88,6 +88,9 @@ is not, so an agent never has to scan the code to learn what is current.
   pagination, carousel, accordion-item, tree, reasoning-block and tool-result-card declare
   their state and are held at `"error"`; see
   [Phase C4's build](#phase-c4s-build-2026-12-07-merged-in-4727-base-c808fd03).
+  **C5 (#4226), overlays,** merged in #4811: dialog, confirm-dialog,
+  popover, menu, teaching-tip, toast and snackbar declare `open` as a lifecycle entry with its
+  `reasons` and are held at `"error"`; see [Phase C5's build](#phase-c5s-build-2026-12-07-merged-in-4811).
 
 - **Phase D, in an application, with the measure**
   ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
@@ -508,6 +511,50 @@ is not, so an agent never has to scan the code to learn what is current.
 - **The unit specs** of the nine changed components pass (119 tests), with new tests for each
   announcement and each quiet write.
 
+### Phase C5's build, 2026-12-07, merged in #4811
+
+- **The changes:** each of the seven keeps one pending cause for its next `open-change`: a
+  person's reason, a script's (none), or nothing pending. A person's path sets its reason just
+  before the call that changes `open`; `openChanged`, `show()`, `hide()` and `toggle()` set a
+  script's only when nothing is pending; the cause is cleared when the event is emitted or the
+  call changes nothing. A close the browser makes with nothing pending gets a fallback:
+  `"light-dismiss"` in popover's, menu's and teaching-tip's `toggle` handler, `"keyboard"` in
+  dialog's `close` handler. Dialog's `cancel` handler tells Escape, seen by a keydown listener
+  on the document while the dialog is open, from a press outside (`"overlay"`), for
+  `request-close`'s `source` and the `reason`; a close request without Escape counts as the
+  keyboard's unless the dialog takes a press outside (`closedby="any"`). Dialog now announces
+  a close it makes when it calls `close()`, while `open` reads false, not at the `close` event
+  a task later, which a reopening in the same task would come before, and a dialog moved in
+  the page while open still tells Escape from a press outside. Popover, menu and
+  teaching-tip announce nothing for a `toggle` whose old and new states are the same, but set
+  `open` to match it, as a script's open and close in one task leave it. Confirm-dialog gains
+  its own `open-change`, echoing a script's write and announcing a person's cancel with
+  `"cancel"` or its inner dialog's reason, after `cancel`.
+  Teaching-tip emits `dismiss` only after a change with a reason, from its close button
+  (`handleCloseClick()`) or the browser. Toast and snackbar pass `dismiss(reason)`'s reason to
+  `open-change`. Teaching-tip and snackbar gained guide files.
+- **Readings this step took** (the session's, not the owner's): `requestClose()` (dialog)
+  and `dismiss()` (toast, snackbar) are `personMethods`, as the close buttons and timers call
+  them; popover's and menu's `toggle()` stays a script's, as the specification's section 6
+  says; confirm-dialog's `reasons` are `"cancel"`, `"keyboard"`, `"overlay"` and
+  `"close-button"`, its inner dialog's included, though the inner dialog has no close button.
+- **Loam and the popover layer:** Loam's palette (`elements/palette.ts:70`), project switcher
+  (`rail/switcher.ts:64`) and new-document menu (`new/new-menu.ts:256`), and
+  `violet-popover-layer`, read only `detail.open` and still get every open and close, so none
+  moved.
+  The menu's cause adds 507 bytes to the chrome's `new` chunk (17,261 to 17,768), over its
+  17,610 ceiling; the owner raised it to 17,950 (Loam's D235, phase 7 specification 14.22).
+- **The stories:** each of the seven has a `State` story that opens it in `script()` and
+  closes it in `person()` by each reason a play can reach (light dismiss by Escape), and closes
+  it once more in `script()`. `pnpm test:stories` passes 489 of 489 stories with no
+  `component-state@1` error.
+- **The unit specs** of the seven pass (122 tests), with new tests for each reason but
+  menu's Tab and light dismiss, each echo, confirm-dialog's, popover's and dialog's writes
+  that change nothing, and one file per review finding fixed.
+- **Left as it is:** a pointer press on the trigger of an open popover is a light dismiss
+  that the click then reopens, so the press does not close it; this predates C5 and is
+  [#4623](https://github.com/lushly-dev/afd/issues/4623). The `State` story closes it by trigger with Enter.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -533,3 +580,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-05 | Phase C3 (#4224) | Claimed C3 once C2 merged. Declared the state of the eight choices and dates, fixed the seven that broke a rule (select, listbox, combobox, file-upload, calendar, date-picker, date-range-picker), gave each a `State` story and held all eight at `"error"` |
 | 2026-12-06 | State check gaps (#4328), merged in #4478 | Settled state members a plugin deferred in the contract run, against the schema a story of the tag reports in the page (the manifest's when none does), with what is still missing a `GUIDE_UNKNOWN_MEMBER` error; left protected fields out of the state checks and `MISSING_STATE_DECLARATION`. Each case seen to fail before the fix. No `violet-elements` component changed |
 | 2026-12-07 | Phase C4 (#4225) | Claimed C4 and C5 together. Declared the state of the seven navigation and disclosure components, fixed each to announce only a person's change with the property in its detail, moved Loam's tree to the new `activate`, gave each a `State` story and held all seven at `"error"` |
+| 2026-12-07 | Phase C5 (#4226) | Declared the seven overlays' `open` as lifecycle entries, gave each a pending cause so every open and close is announced once with a `reason` for a person's change and none for a script's, added confirm-dialog's `open-change`, gave each a `State` story and held all seven at `"error"` |

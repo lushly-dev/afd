@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -310,5 +311,26 @@ export const ExternalAnchor: Story = {
 
     wrapper.append(trigger, tip);
     return wrapper;
+  },
+};
+
+/** Its close button and Escape close it with their reason, then dismiss; a script's write only echoes. */
+export const State: Story = {
+  args: { ...Overview.args },
+  play: async ({ canvasElement }) => {
+    const tip = canvasElement.querySelector("violet-teaching-tip") as VioletTeachingTip;
+    const closeButton = tip.shadowRoot?.querySelector(".close-button") as HTMLElement;
+    await script(tip, "open", true);
+    await person(tip, "open", () => userEvent.click(closeButton));
+    await script(tip, "open", true);
+    await person(tip, "open", () => userEvent.keyboard("{Escape}"));
+    await script(tip, "open", true);
+    await script(tip, "open", false);
+    await claim(tip, "state:open", "hides-the-tip", async () => {
+      const surface = tip.shadowRoot?.querySelector("[popover]") as HTMLElement;
+      await waitFor(() => expect(surface.matches(":popover-open")).toBe(false));
+      // Its fade-out ends, or is cancelled, before the page is checked.
+      await Promise.allSettled(surface.getAnimations().map((animation) => animation.finished));
+    });
   },
 };

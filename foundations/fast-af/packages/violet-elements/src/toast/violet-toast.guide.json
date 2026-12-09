@@ -1,6 +1,16 @@
 {
   "tag": "violet-toast",
   "summary": "Transient notification fixed to a corner of the viewport, shown while its open attribute is set.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["timeout", "dismiss-button"],
+      "personMethods": ["dismiss"]
+    }
+  ],
   "usage": [
     {
       "id": "toast.open",
@@ -14,7 +24,7 @@
     },
     {
       "id": "toast.dismiss",
-      "text": "Closing by timeout, the close button or dismiss(reason) clears open, fires open-change, then dismiss with detail.reason (timeout or dismiss-button). Clearing open from script fires only open-change.",
+      "text": "Closing by timeout, the close button or dismiss(reason) clears open, fires open-change with that reason, then dismiss with detail.reason (timeout or dismiss-button). Setting open from script fires only open-change, with no reason.",
       "members": ["dismiss", "open-change", "open"]
     }
   ],

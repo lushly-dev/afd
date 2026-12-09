@@ -377,3 +377,72 @@ describe("violet-menu", () => {
     });
   });
 });
+
+/** Two frames and a task, so a toggle or close the browser queues has arrived. */
+async function settled(): Promise<void> {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+function listen(target: EventTarget, types: string[]): Array<[string, unknown]> {
+  const heard: Array<[string, unknown]> = [];
+  for (const type of types) {
+    target.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+  }
+  return heard;
+}
+
+describe("violet-menu's open state (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const template = `
+        <violet-menu label="Actions">
+            <button slot="trigger" type="button">Open</button>
+            <violet-menu-item>Rename</violet-menu-item>
+            <violet-menu-item>Delete</violet-menu-item>
+        </violet-menu>
+    `;
+
+  it("echoes a script's write and methods with no reason", async () => {
+    const menu = await renderMenu(template);
+    const heard = listen(menu, ["open-change"]);
+    menu.open = true;
+    await settled();
+    menu.hide();
+    await settled();
+    menu.toggle();
+    await settled();
+    menu.open = false;
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+    ]);
+  });
+
+  it("gives a person's opening and closing its reason", async () => {
+    const menu = await renderMenu(template);
+    const trigger = menu.querySelector("button") as HTMLButtonElement;
+    const heard = listen(menu, ["open-change"]);
+    trigger.click();
+    await untilOpen(menu);
+    await settled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    trigger.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await untilOpen(menu);
+    await userEvent.keyboard("{Enter}");
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "keyboard" }],
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "invoke" }],
+    ]);
+  });
+});

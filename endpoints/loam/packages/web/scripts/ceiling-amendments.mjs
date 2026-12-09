@@ -1083,4 +1083,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4768#issuecomment-7559673013',
 		approvedOn: '2026-12-09',
 	},
+	{
+		row: 'newMinified',
+		from: 17_610,
+		to: 17_950,
+		measured: 17_768,
+		reason:
+			"violet-elements' Controls phase C5 (#4226): `violet-menu`, which the `new` chunk carries, keeps a pending cause so each `open-change` carries a person's `reason` or a script's none",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1422-amended-2026-12-09-the-new-chunks-ceiling-for-violet-menu',
+		approvedBy: 'owner',
+		approval: 'D235',
+		approvedOn: '2026-12-09',
+	},
 ]);

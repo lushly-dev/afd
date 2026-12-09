@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 
 import "../button/violet-button.define";
 import "./violet-popover.define";
@@ -86,9 +87,13 @@ describe("violet-popover", () => {
 
     popLeft.show();
     await vi.waitFor(() => expect(popLeft.open).toBe(true));
-    await nextFrame();
+    // The surface is placed after it opens, a frame or more later under load; wait for it.
     const leftAnchorRect = btnLeft.getBoundingClientRect();
-    const leftRect = surfaceLeft.getBoundingClientRect();
+    let leftRect = surfaceLeft.getBoundingClientRect();
+    await vi.waitFor(() => {
+      leftRect = surfaceLeft.getBoundingClientRect();
+      expect(Math.abs(leftRect.top - (leftAnchorRect.bottom + 8))).toBeLessThanOrEqual(2);
+    });
 
     popRight.show();
     await vi.waitFor(() => expect(popRight.open).toBe(true));
@@ -129,5 +134,67 @@ describe("violet-popover", () => {
     await nextFrame();
     const restoredRect = surface.getBoundingClientRect();
     expect(restoredRect.left).toBeLessThan(externalRect.left - 150);
+  });
+});
+
+/** Two frames and a task, so a toggle or close the browser queues has arrived. */
+async function settled(): Promise<void> {
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+function listen(target: EventTarget, types: string[]): Array<[string, unknown]> {
+  const heard: Array<[string, unknown]> = [];
+  for (const type of types) {
+    target.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+  }
+  return heard;
+}
+
+describe("violet-popover's open state (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("echoes a script's write and methods with no reason, and nothing for a write that changes nothing", async () => {
+    const popover = await renderPopover(`
+            <violet-popover><button slot="trigger" type="button">Open</button>Body</violet-popover>
+        `);
+    const heard = listen(popover, ["open-change"]);
+    popover.open = true;
+    await settled();
+    popover.show();
+    await settled();
+    popover.hide();
+    await settled();
+    popover.toggle();
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+    ]);
+  });
+
+  it("gives its trigger's opening and closing the reason trigger, and Escape light-dismiss", async () => {
+    const popover = await renderPopover(`
+            <violet-popover><button slot="trigger" type="button">Open</button>Body</violet-popover>
+        `);
+    const trigger = popover.querySelector("button") as HTMLButtonElement;
+    const heard = listen(popover, ["open-change"]);
+    trigger.click();
+    await settled();
+    trigger.click();
+    await settled();
+    trigger.click();
+    await settled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    expect(heard).toEqual([
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "trigger" }],
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "light-dismiss" }],
+    ]);
   });
 });

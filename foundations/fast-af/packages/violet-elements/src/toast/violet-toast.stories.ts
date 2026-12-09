@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, fn, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -131,5 +132,23 @@ export const DismissInteraction: Story = {
     await nextFrame();
     await expect(args.onDismiss).toHaveBeenCalled();
     await expect(toast?.open).toBe(false);
+  },
+};
+
+/** The close button and dismiss() close it with their reason, then dismiss; a script's write only echoes. */
+export const State: Story = {
+  args: { open: false, dismissible: true, timeout: "0" },
+  play: async ({ canvasElement }) => {
+    const toast = canvasElement.querySelector("violet-toast") as VioletToast;
+    const dismissButton = toast.shadowRoot?.querySelector('[part="dismiss-button"]') as HTMLElement;
+    await script(toast, "open", true);
+    await person(toast, "open", () => userEvent.click(dismissButton));
+    await script(toast, "open", true);
+    await person(toast, "open", () => toast.dismiss("timeout"));
+    await script(toast, "open", true);
+    await script(toast, "open", false);
+    await claim(toast, "state:open", "reflects-open", async () => {
+      await expect(toast.hasAttribute("open")).toBe(false);
+    });
   },
 };

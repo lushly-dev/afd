@@ -96,7 +96,7 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the menu opens or closes. Detail: `{ open: boolean }`.",
+				"description": "Emitted when the menu opens or closes. Detail: `{ open }`, with a person's `reason`: `\"trigger\"` (its click or arrow key), `\"keyboard\"` (Escape or Tab), `\"invoke\"` or `\"light-dismiss\"`. A script's change has none.",
 				"name": "open-change"
 			}
 		],
@@ -169,6 +169,11 @@
 			"basis": "authored",
 			"id": "menu.keyboard",
 			"text": "In the open menu arrows wrap, Home and End jump, typed letters move to a matching item, Enter or Space invokes, Escape closes and refocuses the trigger, and Tab closes it and moves on."
+		},
+		{
+			"basis": "authored",
+			"id": "menu.open-change",
+			"text": "open-change fires once per open or close with detail { open }, adding a person's reason: trigger, keyboard (Escape or Tab), invoke or light-dismiss. show(), hide(), toggle() and setting open have none."
 		}
 	]
 }

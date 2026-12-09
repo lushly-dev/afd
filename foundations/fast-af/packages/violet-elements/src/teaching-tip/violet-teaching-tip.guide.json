@@ -1,0 +1,25 @@
+{
+  "tag": "violet-teaching-tip",
+  "summary": "Positioned onboarding overlay anchored to a trigger element, with a title, body, optional steps and a close button.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["close-button", "light-dismiss"]
+    }
+  ],
+  "usage": [
+    {
+      "id": "teaching-tip.open",
+      "text": "Nothing opens it for you: set open or call show(); hide() closes it. It anchors to its default-slot trigger, or to the element whose id anchor names.",
+      "members": ["open", "anchor"]
+    },
+    {
+      "id": "teaching-tip.open-change",
+      "text": "open-change fires once per open or close with detail { open }. A person's close adds reason close-button or light-dismiss (Escape or a press outside) and is followed by dismiss; a script's write has neither.",
+      "members": ["open-change", "dismiss", "open"]
+    }
+  ]
+}

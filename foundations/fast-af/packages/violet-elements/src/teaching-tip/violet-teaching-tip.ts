@@ -184,7 +184,7 @@ const template = html<VioletTeachingTip>`
                 ?hidden="${(x) => x.noCloseButton}"
                 appearance="quiet"
                 label="Dismiss tip"
-                @click="${(x) => x.hide()}"
+                @click="${(x) => x.handleCloseClick()}"
             >
                 <violet-icon icon="system/close" decorative></violet-icon>
             </violet-icon-button>
@@ -208,8 +208,8 @@ const template = html<VioletTeachingTip>`
  *
  * @summary Positioned onboarding overlay anchored to a trigger element with title,
  *          body content, optional step indicators, and a close button.
- * @fires open-change - Emitted when the teaching tip opens or closes. Detail: `{ open: boolean }`.
- * @fires dismiss - Emitted when the teaching tip is closed by the user.
+ * @fires open-change - Emitted when the teaching tip opens or closes. Detail: `{ open }`, with `reason` `"close-button"` or `"light-dismiss"` (Escape or a press outside) when a person closed it. A script's change has none.
+ * @fires dismiss - Emitted after `open-change` when a person closed the teaching tip; not when a script did.
  * @slot - Trigger element that the teaching tip anchors to.
  * @slot title - Teaching tip title text.
  * @slot body - Teaching tip body content (alternative to the content attribute).
@@ -246,6 +246,11 @@ export class VioletTeachingTip extends FASTElement {
   #externalAnchor: HTMLElement | null = null;
   #externalListenersAttached = false;
   #fallbackPosition = new LazyFallbackPositionController();
+  /**
+   * Why `open` is about to change: a person's reason, `null` for a script's write, or
+   * `undefined` when nothing is pending. The `toggle` that follows carries it out.
+   */
+  #cause: string | null | undefined = undefined;
 
   public constructor() {
     super();
@@ -285,6 +290,14 @@ export class VioletTeachingTip extends FASTElement {
     this.open = false;
   }
 
+  /** A person's press of the close button. */
+  public handleCloseClick(): void {
+    if (this.open && this.#tipElement?.matches(":popover-open")) {
+      this.#cause = "close-button";
+    }
+    this.hide();
+  }
+
   public connectedCallback(): void {
     super.connectedCallback();
 
@@ -298,6 +311,8 @@ export class VioletTeachingTip extends FASTElement {
     this.#syncTriggerAria();
 
     if (this.open) {
+      // Connecting already open is a script's opening.
+      this.#cause = null;
       this.#showTip();
     }
   }
@@ -312,11 +327,19 @@ export class VioletTeachingTip extends FASTElement {
 
     this.#fallbackPosition.stop(tip);
     this.#detachExternalListeners();
+    this.#cause = undefined;
   }
 
   public openChanged(): void {
     if (!this.$fastController.isConnected) {
       return;
+    }
+
+    // FAST calls this inside the setter a person's path uses too, so a reason set first stays. A
+    // write the tip already matches, as `toggle` makes, will bring no `toggle` to carry a cause.
+    const showing = this.#tipElement?.matches(":popover-open") ?? false;
+    if (this.#cause === undefined && showing !== this.open) {
+      this.#cause = null;
     }
 
     if (this.open) {
@@ -387,7 +410,19 @@ export class VioletTeachingTip extends FASTElement {
 
   #handleToggle = (event: Event): void => {
     const toggle = event as ToggleEvent;
+    // Toggles queued in one task merge into one; one that ends where it began announces nothing,
+    // but `open` follows the surface, which a script's open and close in that task left as it was.
+    if (toggle.oldState === toggle.newState) {
+      this.open = toggle.newState === "open";
+      this.#cause = undefined;
+      return;
+    }
     const isOpen = toggle.newState === "open";
+    // A close the browser made with nothing pending: Escape or a press outside.
+    // An opening with nothing pending is a script's, as on connecting already open.
+    if (this.#cause === undefined) {
+      this.#cause = isOpen ? null : "light-dismiss";
+    }
     this.open = isOpen;
     if (isOpen) {
       this.#syncAnchoring();
@@ -396,8 +431,10 @@ export class VioletTeachingTip extends FASTElement {
       this.#fallbackPosition.stop(this.#tipElement);
     }
     this.#syncTriggerAria();
-    this.$emit("open-change", { open: isOpen });
-    if (!isOpen) {
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open: isOpen, reason } : { open: isOpen });
+    if (!isOpen && reason) {
       this.$emit("dismiss");
     }
   };

@@ -173,3 +173,39 @@ describe("violet-toast", () => {
       });
     });
 });
+
+function listen(target: EventTarget, types: string[]): Array<[string, unknown]> {
+  const heard: Array<[string, unknown]> = [];
+  for (const type of types) {
+    target.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+  }
+  return heard;
+}
+
+describe("violet-toast's open state (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("gives the timer's and the dismiss button's close a reason, and a script's none", async () => {
+    const toast = await renderToast(`<violet-toast timeout="0">Saved.</violet-toast>`);
+    const heard = listen(toast, ["open-change", "dismiss"]);
+    toast.open = true;
+    toast.open = false;
+    toast.open = true;
+    (toast.shadowRoot?.querySelector(".dismiss") as HTMLElement | null)?.click();
+    toast.timeout = "20";
+    toast.open = true;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+      ["open-change", { open: false, reason: "dismiss-button" }],
+      ["dismiss", { reason: "dismiss-button" }],
+      ["open-change", { open: true }],
+      ["open-change", { open: false, reason: "timeout" }],
+      ["dismiss", { reason: "timeout" }],
+    ]);
+  });
+});
