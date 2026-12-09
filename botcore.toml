@@ -113,6 +113,22 @@ install = ["pnpm", "install", "--frozen-lockfile"]
 # validation's flaky and reports on the PR (scripts/verify-runs.mjs runs the retries and
 # scripts/verify-steps.mjs prints them; lushly-dev/afd#2997).
 validate = ["pnpm", "verify", "--keep-going", "--retry-failed"]
+# When main moves under a branch whose validation passed and its changes reach the branch, the
+# rerun carries from that full pass: it runs install, pnpm check and every planned suite a file
+# that differs from the passed head reaches, by its workflow's own paths, and carries the other
+# suites' passes (scripts/verify-carry.mjs). A lockfile, toolchain pin or scope input among those
+# files runs everything. The push's verify-record check binds the carried steps to the earlier
+# record (--prior) from main's checkout; a refusal validates in full (lushly-dev/afd#4789).
+revalidate = [
+    "pnpm",
+    "verify",
+    "--keep-going",
+    "--retry-failed",
+    "--carry-from",
+    "{carry_from}",
+    "--moved",
+    "{moved}",
+]
 # Validation and coverage run in Loam OS machines on the lane host (M1 step 13, lushly-dev/afd#2925;
 # docs/operations/loam-os.md): each job's steps go to the host's `loam-os serve` over loopback MCP,
 # in a machine of the `lane` size (8 CPU / 16 GB / 200 GB, the owner's caps of 2026-12-02). Every
@@ -191,6 +207,7 @@ shared_paths = [
     "scripts/verify-record-check.mjs",
     "scripts/verify-steps.mjs",
     "scripts/verify-runs.mjs",
+    "scripts/verify-carry.mjs",
     "architecture.json",
     "botcore.toml",
     "**/uv.lock",
@@ -288,6 +305,7 @@ gate_paths = [
     "scripts/verify-record-check.mjs",
     "scripts/verify-steps.mjs",
     "scripts/verify-runs.mjs",
+    "scripts/verify-carry.mjs",
     "scripts/review-record.mjs",
     "scripts/gate-decisions.mjs",
     "scripts/gate-decisions-workflows.mjs",

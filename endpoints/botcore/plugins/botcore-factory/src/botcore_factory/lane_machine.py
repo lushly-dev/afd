@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from botcore_factory import job, loam_os
 from botcore_factory.claims import parse_time
-from botcore_factory.lane_base import INFRASTRUCTURE, LaneTrouble, first_lines
+from botcore_factory.lane_base import INFRASTRUCTURE, LaneTrouble, StepBase, first_lines
 from botcore_factory.world import HostCallResult, LoamOsHost, World, WorldError
 
 if TYPE_CHECKING:
@@ -51,6 +51,18 @@ _HOLD_CODES = frozenset(
 _CONFIG_CODES = frozenset(
     {"IMAGE_UNKNOWN", "SIZE_UNKNOWN", "POLICY_UNKNOWN", "REPOSITORY_NOT_ALLOWED"}
 )
+
+
+def validation_command(step: StepBase, entry: dict[str, Any]) -> list[str]:
+    """The command the entry's validation ran: ``revalidate``, its template with
+    ``{carry_from}`` filled in, when it carried from an earlier pass (lushly-dev/afd#4789)."""
+    if entry.get("carryFrom") and step.config.revalidate_command:
+        return [
+            part.replace("{carry_from}", str(entry["carryFrom"]))
+            for part in step.config.revalidate_command
+            if part != "{moved}"  # The files themselves: validation-started counts them.
+        ]
+    return list(step.config.validate_command or [])
 
 
 def is_machine_mode(config: Any) -> bool:
@@ -679,7 +691,7 @@ def _record_passed_validation(
         head=entry["validatedHead"],
         base=entry["base"],
         tree=entry.get("tree"),
-        command=list(step.config.validate_command or []),
+        command=validation_command(step, entry),
         minutes=step.minutes(entry.get("startedAt")),
         logPath=log_loc or None,
         machineRun=run_id,
@@ -1003,7 +1015,7 @@ def _eject_failed_validation(
         head=entry["validatedHead"],
         base=entry["base"],
         tree=entry.get("tree"),
-        command=list(step.config.validate_command or []),
+        command=validation_command(step, entry),
         minutes=step.minutes(entry.get("startedAt")),
         logPath=log_loc or None,
         machineRun=run_id,

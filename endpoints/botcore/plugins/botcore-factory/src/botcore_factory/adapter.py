@@ -178,6 +178,17 @@ class FactoryConfig(BaseModel):
     validate_command: Argv | None = Field(
         default=None, alias="validate", description="The full validation of a branch"
     )
+    revalidate_command: Argv | None = Field(
+        default=None,
+        alias="revalidate",
+        description=(
+            "The validation of a branch again after only main moved under its last full pass,"
+            " in a Loam OS machine: {carry_from} is that pass's head, and a last argument"
+            " {moved} becomes every file the new head differs in. It may carry steps that"
+            " pass's record holds, which the verify-record check binds with --prior"
+            " (lushly-dev/afd#4789). Unset: every rerun is the full validation"
+        ),
+    )
     prequeue: list[Stage] = Field(default_factory=list, description="The cheap checks, in order")
     coverage: Argv | None = Field(default=None, description="Coverage run on main")
     install: Argv | None = Field(default=None, description="Installs dependencies")
@@ -417,6 +428,25 @@ class FactoryConfig(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _revalidate_shape(self) -> FactoryConfig:
+        command = self.revalidate_command
+        if command is None:
+            return self
+        if self.validate_in != "machine":
+            raise ValueError(
+                "revalidate needs validate_in = 'machine': only the machine push's verify-record"
+                " check binds the steps it carries"
+            )
+        if command.count("{carry_from}") != 1 or command[-1] != "{moved}":
+            raise ValueError(
+                "revalidate must name {carry_from} once, as an argument of its own, and end"
+                " with {moved}"
+            )
+        if command.count("{moved}") != 1:
+            raise ValueError("revalidate names {moved} only as its last argument")
+        return self
+
     @field_validator("machine_url")
     @classmethod
     def _machine_url_loopback(cls, value: str | None) -> str | None:
@@ -472,6 +502,7 @@ class FactoryConfig(BaseModel):
 
     @field_validator(
         "validate_command",
+        "revalidate_command",
         "units",
         "coverage",
         "install",

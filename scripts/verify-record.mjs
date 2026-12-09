@@ -15,12 +15,22 @@
  * A step that passed only on the one retry `--retry-failed` gives it keeps `retried: 'passed'` on
  * its result, so a flaky pass is never recorded as a plain one (lushly-dev/afd#3313); pre-push
  * still accepts it, since verify passed, and names the step in its reason.
+ *
+ * A software factory lane's rerun after main moved (`--carry-from`, scripts/verify-carry.mjs) that
+ * carried suites from an earlier pass writes a schema 2 record (`PARTIAL_SCHEMA`): its `carried`
+ * steps, the `moved` files and the `priorHead` that passed. Pre-push never accepts one, and an
+ * `acceptRecord` older than this rule refuses it for its schema. The lane's verify-record check
+ * accepts it only with the earlier pass's record (`prior`), a full schema 1 pass of `priorHead`
+ * under a day old in which every carried step passed, when every file that differs between
+ * `priorHead` and the pushed commit is in `moved` and main's own `carryRefusal` finds each
+ * carried suite unreached by them (lushly-dev/afd#4789).
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DEFAULT_BASES } from './affected/scope.mjs';
 
 export const SCHEMA = 1;
+export const PARTIAL_SCHEMA = 2;
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const CHECK = 'check (ci.yml)';
 const ZERO = /^0+$/;
@@ -56,7 +66,15 @@ export function currentIdentity(git) {
 }
 
 /** The record for a passing run, or why none may be written. */
-export function buildRecord({ before, after, results, scope, defaultBase, now = Date.now() }) {
+export function buildRecord({
+	before,
+	after,
+	results,
+	scope,
+	defaultBase,
+	carry = null,
+	now = Date.now(),
+}) {
 	if (!defaultBase) return { reason: 'verify ran against a base other than the default' };
 	if (!before.clean) return { reason: 'the checkout had uncommitted changes when verify started' };
 	if (!after.clean || after.head !== before.head || after.tree !== before.tree)
@@ -65,9 +83,10 @@ export function buildRecord({ before, after, results, scope, defaultBase, now = 
 	if (!results.some((result) => result.name === CHECK))
 		return { reason: 'verify skipped pnpm check' };
 	if (results.some((result) => !result.ok)) return { reason: 'a verify step failed' };
+	const partial = carry && carry.carried.length > 0;
 	return {
 		record: {
-			schema: SCHEMA,
+			schema: partial ? PARTIAL_SCHEMA : SCHEMA,
 			head: before.head,
 			tree: before.tree,
 			base: before.base,
@@ -77,6 +96,13 @@ export function buildRecord({ before, after, results, scope, defaultBase, now = 
 				ok,
 				...(retried === 'passed' ? { retried } : {}),
 			})),
+			...(partial
+				? {
+						priorHead: carry.priorHead,
+						moved: [...carry.moved].sort(),
+						carried: carry.carried.map(({ name, workflow }) => ({ name, workflow })),
+					}
+				: {}),
 			finishedAt: new Date(now).toISOString(),
 		},
 	};
@@ -111,11 +137,17 @@ export function readRecord(path) {
 /**
  * Whether pre-push may accept the record for this push.
  * @param {string} updates git's pre-push input: `<local ref> <local sha> <remote ref> <remote sha>` lines
+ * @param prior for a schema 2 record, the record of the pass it carries steps from
+ * @param changedSincePrior every file that differs between `prior.head` and the pushed commit
+ * @param carryRefusal main's own rule (scripts/verify-carry.mjs), given the carried steps and the moved files
  */
 export function acceptRecord({
 	record,
 	identity,
 	updates,
+	prior = null,
+	changedSincePrior = null,
+	carryRefusal = null,
 	now = Date.now(),
 	maxAgeMs = MAX_AGE_MS,
 }) {
@@ -130,7 +162,8 @@ export function acceptRecord({
 		if (sha !== identity.head) return reject(`${localRef} is not the checked-out commit`);
 	}
 	if (!record) return reject('no verify record');
-	if (record.schema !== SCHEMA) return reject('the verify record has another schema');
+	const partial = record.schema === PARTIAL_SCHEMA;
+	if (record.schema !== SCHEMA && !partial) return reject('the verify record has another schema');
 	if (record.head !== identity.head) return reject('the verify record is for another commit');
 	if (record.tree !== identity.tree) return reject('the verify record is for another tree');
 	if (!identity.clean) return reject('the checkout has uncommitted changes');
@@ -141,12 +174,61 @@ export function acceptRecord({
 	if (!record.results?.some((result) => result.name === CHECK && result.ok))
 		return reject('the verify record does not cover pnpm check');
 	if (record.results.some((result) => !result.ok)) return reject('the verify record has a failure');
+	let carriedNote = '';
+	if (partial) {
+		const refused = refuseCarried({
+			record,
+			prior,
+			changedSincePrior,
+			carryRefusal,
+			now,
+			maxAgeMs,
+		});
+		if (refused) return reject(refused);
+		carriedNote = `, carrying ${record.carried.length} step${record.carried.length === 1 ? '' : 's'} from its pass on ${prior.head}`;
+	} else if (record.carried !== undefined)
+		return reject('the verify record carries steps without the schema that says so');
 	const retried = record.results.filter((result) => result.retried === 'passed');
 	const flaky = retried.length
 		? `; ${retried.map((result) => result.name).join(', ')} passed only on ${retried.length > 1 ? 'their retries' : 'its retry'}`
 		: '';
 	return {
 		accepted: true,
-		reason: `pnpm verify passed on ${record.head} at ${record.finishedAt}${flaky}`,
+		reason: `pnpm verify passed on ${record.head} at ${record.finishedAt}${carriedNote}${flaky}`,
 	};
+}
+
+/** Why a schema 2 record's carried steps may not stand on `prior`, or null when they may. */
+function refuseCarried({ record, prior, changedSincePrior, carryRefusal, now, maxAgeMs }) {
+	const carried = record.carried;
+	if (!Array.isArray(carried) || carried.length === 0)
+		return 'the partial verify record carries no step';
+	if (
+		!Array.isArray(record.moved) ||
+		!record.moved.every((file) => typeof file === 'string') ||
+		typeof record.priorHead !== 'string'
+	)
+		return 'the partial verify record names no earlier pass or moved files';
+	if (!prior) return 'the verify record carries steps from an earlier pass, and none was given';
+	if (prior.schema !== SCHEMA) return 'the earlier pass is not a full verify record';
+	if (prior.head !== record.priorHead) return 'the earlier pass is for another commit';
+	const priorAge = now - Date.parse(prior.finishedAt);
+	if (!(priorAge >= 0 && priorAge <= maxAgeMs)) return 'the earlier pass is over a day old';
+	if (!prior.results?.some((result) => result.name === CHECK && result.ok))
+		return 'the earlier pass does not cover pnpm check';
+	if (prior.results.some((result) => !result.ok)) return 'the earlier pass has a failure';
+	for (const { name } of carried) {
+		if (record.results.some((result) => result.name === name))
+			return `${name} is both run and carried`;
+		if (!prior.results.some((result) => result.name === name && result.ok))
+			return `${name} is carried but did not pass in the earlier pass`;
+	}
+	if (!Array.isArray(changedSincePrior))
+		return 'what changed since the earlier pass could not be read';
+	const moved = new Set(record.moved);
+	const unnamed = changedSincePrior.find((file) => !moved.has(file));
+	if (unnamed !== undefined)
+		return `${unnamed} changed since the earlier pass, and the record does not name it`;
+	if (typeof carryRefusal !== 'function') return 'no carry rule was given to check the record';
+	return carryRefusal(carried, record.moved);
 }

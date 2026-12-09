@@ -31,7 +31,10 @@ kind                    required fields                                     writ
                         ejecting (lushly-dev/afd#1472, #3084)
 ``validation-started``  branch, attempt, head, base, slot; optional         the lane loop
                         regenerated (the ``regenerate`` entries that wrote
-                        a merge's conflicting generated files again)
+                        a merge's conflicting generated files again),
+                        carryFrom and moved (a rerun that carries steps
+                        from the full pass of that head, and how many
+                        files differ from it, lushly-dev/afd#4789)
 ``validated``           branch, attempt, outcome (passed | failed), head,   the lane loop
                         base, tree, command, minutes: the lane's own record
                         of a validation, for every repository; optional

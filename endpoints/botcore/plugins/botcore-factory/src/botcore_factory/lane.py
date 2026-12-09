@@ -730,7 +730,9 @@ class Step(Merging, Coverage):
                     "timeout": loam_os.DEFAULT_STEP_TIMEOUTS["install"],
                 }
             )
-        raw_steps.append({"label": "validate", "args": list(self.config.validate_command or [])})
+        carry = self.carry(entry, head)
+        args = carry["args"] if carry else list(self.config.validate_command or [])
+        raw_steps.append({"label": "validate", "args": args})
         machine_id = lane_machine.ensure_machine(
             self,
             entry,
@@ -768,6 +770,7 @@ class Step(Merging, Coverage):
             logPath=log,
             **tracking,
             **({"testChanges": report} if report is not None else {}),
+            **({"carryFrom": carry["head"], "carryRun": carry["run"]} if carry else {}),
         )
         self.record(
             "validation-started",
@@ -779,6 +782,7 @@ class Step(Merging, Coverage):
             machineId=machine_id,
             machineRun=run_id,
             **({"regenerated": regenerated} if regenerated else {}),
+            **({"carryFrom": carry["head"], "moved": carry["moved"]} if carry else {}),
         )
         if regenerated:
             self.actions.append(f"regenerated {', '.join(regenerated)} for {branch}")

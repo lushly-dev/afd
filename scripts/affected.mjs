@@ -26,6 +26,12 @@
  *                                                     (scripts/affected/suites.mjs); --retry-failed
  *                                                     implies --keep-going and runs each failed step
  *                                                     once more, reporting it (scripts/verify-steps.mjs)
+ *   node scripts/affected.mjs verify ... --carry-from <commit> --moved <file>...
+ *                                                     the factory lane's rerun after main moved: run
+ *                                                     `check` and the planned suites a moved file
+ *                                                     reaches, and carry the rest from <commit>'s
+ *                                                     pass (scripts/verify-carry.mjs); --moved
+ *                                                     comes last
  *
  * Scope options (every command):
  *   --all            the whole workspace (also AFD_SCOPE=all)
@@ -59,6 +65,7 @@ import {
 } from './cargo-target.mjs';
 import { bashCommand } from './release/exec-tool.mjs';
 import { defaultTargets, sweep } from './rust-sweep.mjs';
+import { splitPlan } from './verify-carry.mjs';
 import { buildRecord, currentIdentity, recordPath, writeRecord } from './verify-record.mjs';
 import {
 	failUnlessReported,
@@ -107,6 +114,8 @@ export function parseArgs(argv, env = process.env) {
 		skipCheck: false,
 		keepGoing: false,
 		retryFailed: false,
+		carryFrom: undefined,
+		moved: undefined,
 		passthrough: [],
 		concurrency: concurrencyOf(env.AFD_WORKSPACE_CONCURRENCY),
 	};
@@ -124,7 +133,16 @@ export function parseArgs(argv, env = process.env) {
 		else if (arg === '--keep-going') options.keepGoing = true;
 		else if (arg === '--retry-failed') options.retryFailed = true;
 		else if (arg === '--base') options.bases = [argv[++index]];
-		else if (arg === '--package') options.packages.push(argv[++index]);
+		else if (arg === '--carry-from') {
+			options.carryFrom = argv[++index];
+			if (!/^[0-9a-f]{40}$/.test(options.carryFrom ?? ''))
+				throw new Error('--carry-from needs the full commit that passed');
+		} else if (arg === '--moved') {
+			options.moved = argv.slice(index + 1);
+			if (options.moved.some((file) => file.startsWith('--')))
+				throw new Error('--moved takes file paths only and comes last');
+			break;
+		} else if (arg === '--package') options.packages.push(argv[++index]);
 		else if (arg === '--path') options.paths.push(argv[++index]);
 		else if (arg === '--except') options.except.push(argv[++index]);
 		else if (arg === '--lane') options.lanes.push(argv[++index]);
@@ -135,6 +153,10 @@ export function parseArgs(argv, env = process.env) {
 		} else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`);
 		else options.positional.push(arg);
 	}
+	if ((options.carryFrom === undefined) !== (options.moved === undefined))
+		throw new Error('--carry-from and --moved go together');
+	if (options.carryFrom !== undefined && options.command !== 'verify')
+		throw new Error('--carry-from is for verify');
 	return options;
 }
 
@@ -588,7 +610,10 @@ export function preflightRustVerify(
 }
 
 async function verify(scope, options) {
-	const plan = planSuites(scope, { root });
+	const planned = planSuites(scope, { root });
+	const { plan, carried, blocker } = options.carryFrom
+		? splitPlan(planned, options.moved, (suite) => readSuiteTrigger(root, suite))
+		: { plan: planned, carried: [], blocker: null };
 	console.error(`[verify] check (ci.yml): ${describeRun(scope, scope.affected)}`);
 	let workflow = null;
 	for (const { suite, step, reason } of plan) {
@@ -600,7 +625,16 @@ async function verify(scope, options) {
 		}
 		console.error(`           ${step.cwd ? `(${step.cwd}) ` : ''}${step.run}`);
 	}
-	if (plan.length === 0) console.error('[verify] no path-filtered workflow is triggered');
+	if (planned.length === 0) console.error('[verify] no path-filtered workflow is triggered');
+	if (options.carryFrom) {
+		const files = `${options.moved.length} file${options.moved.length === 1 ? '' : 's'}`;
+		if (blocker) console.error(`[verify] nothing carried from ${options.carryFrom}: ${blocker}`);
+		else console.error(`[verify] ${files} moved since ${options.carryFrom} passed`);
+		for (const { workflow, steps } of carried)
+			console.error(
+				`[verify] ${workflow} carried from ${options.carryFrom}: no moved file reaches it (${steps.length} step${steps.length === 1 ? '' : 's'})`
+			);
+	}
 	if (options.list) return;
 	let activeChild = null;
 	const onChild = (child) => {
@@ -656,6 +690,13 @@ async function verify(scope, options) {
 		results,
 		scope: scope.mode,
 		defaultBase: options.bases === DEFAULT_BASES,
+		carry: options.carryFrom
+			? {
+					priorHead: options.carryFrom,
+					moved: options.moved,
+					carried: carriedSteps(carried),
+				}
+			: null,
 	});
 	if (passed) {
 		writeRecord(recordPath(git, root), passed);
@@ -672,6 +713,13 @@ function runsLocation() {
 	const repository = repositoryOf(url);
 	if (!repository) return { folder: null, reason: 'origin names no GitHub repository' };
 	return { folder: runsFolder(repository) };
+}
+
+/** The carried suites' steps as the record names them, each with its workflow. */
+export function carriedSteps(carried) {
+	return carried.flatMap(({ workflow, steps }) =>
+		verifySteps(steps, { skipCheck: true }).map(({ name }) => ({ name, workflow }))
+	);
 }
 
 /**
