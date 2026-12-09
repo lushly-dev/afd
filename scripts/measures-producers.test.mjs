@@ -428,6 +428,40 @@ test('report-test-changes --measures-out captures branch weakenings in Health 1.
 	assert.equal(byKey.test_fewer_tests_findings, 1);
 	assert.equal(byKey.test_skips_added, 1);
 	assert.equal(byKey.tests_net_delta, -1);
+	// One line added to the changed test file, none to source, and no new test file.
+	assert.equal(byKey.test_lines_added, 1);
+	assert.equal(byKey.source_lines_added, 0);
+	assert.equal(byKey.mixed_lines_added, 0);
+	assert.equal(byKey.test_files_added, 0);
+});
+
+test('report-test-changes --measures-out sums added lines across languages', (t) => {
+	const { dir, env, git } = makeTempRepo(t, { 'src/a.ts': 'export const a = 1;\n' });
+	git(['checkout', '-b', 'feature']);
+	const write = (rel, content) => {
+		mkdirSync(dirname(join(dir, rel)), { recursive: true });
+		writeFileSync(join(dir, rel), content);
+	};
+	write('src/a.ts', 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+	write('src/a.test.ts', "it('a', () => { expect(1).toBe(1); });\n");
+	write('py/app.py', 'x = 1\n');
+	write('py/test_app.py', 'def test_x():\n    assert True\n');
+	write('crate/src/lib.rs', 'pub fn a() {}\n#[test]\nfn t() { assert!(true); }\n');
+	git(['add', '.']); // a new file is seen once staged
+	const outPath = join(dir, 'out/test-changes.measures.json');
+	const run = spawnSync(
+		process.execPath,
+		[TEST_CHANGES_SCRIPT, '--root', dir, '--base', 'main', '--measures-out', outPath],
+		{ cwd: dir, env, encoding: 'utf8' }
+	);
+	assert.equal(run.status, 0, run.stderr);
+	const written = JSON.parse(readFileSync(outPath, 'utf8'));
+	assertHealthMeasuresContract(written);
+	const byKey = Object.fromEntries(written.measures.map((m) => [m.key, m.value]));
+	assert.equal(byKey.test_lines_added, 3);
+	assert.equal(byKey.source_lines_added, 3);
+	assert.equal(byKey.mixed_lines_added, 3);
+	assert.equal(byKey.test_files_added, 2);
 });
 
 test('report-coverage-measures parses Istanbul, coverage.py, LCOV DA-only, resolves relative --input against --root and rejects invalid/empty', (t) => {
@@ -707,5 +741,5 @@ test('all six producers (including nonempty coverage, custom sweep and Alfred) s
 			seen.add(identity);
 		}
 	}
-	assert.equal(seen.size, 52);
+	assert.equal(seen.size, 56);
 });

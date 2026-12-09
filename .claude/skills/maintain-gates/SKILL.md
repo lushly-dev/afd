@@ -250,7 +250,15 @@ GoogleTest) and `*.scenario.yaml` steps lexically, file by file. A test moved be
 files shows as one fewer in the old file; the totals, which include new test files, net
 it out. Not seen: a test called through an alias (`const linux = it.skipIf(...)`), a
 narrowed scenario `expect:` block, and anything a count and a changed line cannot show,
-so read the test diffs as well. It exits 0 whatever it finds, because many deletions are
+so read the test diffs as well.
+
+It also weighs what the branch added, in an `Added tests` section: per language, the lines added
+to test files and to source files with their ratio, and each new test file with its line count.
+Helpers under a test folder (`tests/`, `__mocks__/`, `fixtures/`) weigh as test lines, and a Rust
+file holding both source and `#[test]` functions is counted apart. The section counts and never
+judges: it lets a reviewer ask whether a new file's cases could sit in an existing file or table.
+
+It exits 0 whatever it finds, because many deletions are
 right; `--json` gives the same report to a program and `--measures-out <file>` writes a Health
 1.0 measures file. Pass `--prove-added` (with optional `--with <path,path>` for shared test
 helpers) to run every added test case against the base's source through the repository's proof
