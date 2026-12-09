@@ -10,10 +10,12 @@ four steps, in order, each going on where the record already holds what GitHub w
    A pull request run GitHub lists with no pull request has it found from its branch as soon
    as its part is listed (pull_numbers.py).
 2. The earlier attempts of a run that has more than one, then their pull requests likewise.
-3. The jobs and steps of each attempt: those that did not pass first, then the others,
-   newest first. An attempt that ended `action_required` or `skipped` ran no step, and its
-   jobs are not asked for. Where a hook group step failed, that job's log is read with them,
-   once, for the hook runner's summary (summary.py).
+3. The jobs and steps of each attempt, newest first within each group: those that did not
+   pass, then the failed jobs' logs for their test names, then the attempts that ran no tests
+   (`startup_failure`) and those that passed (#4472, #4799). An attempt that ended
+   `action_required` or `skipped` ran no step, and its jobs are not asked for. Where a hook
+   group step failed, that job's log is read with them, once, for the hook runner's summary
+   (summary.py).
 4. The logs of the other jobs with a group step that ran: a failed one whose log a limit kept
    from being read first, then those that passed, newest first. These are what a collection
    reads last, so a group step that passed has its commands' seconds as the allowance permits.
@@ -86,6 +88,9 @@ PAGE = 100
 SETTLE = timedelta(days=2)
 FRESH = timedelta(hours=1)  # a span listed this recently is not listed again either
 NOT_RUN = head_paths.NOT_RUN  # an attempt that ran no step
+# Attempts that ran no tests, so hold no failed job whose log `failed_logs` reads: their jobs
+# are read after those logs, with the passed attempts' (#4799)
+NO_TESTS = (*NOT_RUN, "startup_failure")
 # A failed job's log GitHub would not give is asked for again this long after (#4472): gh
 # before 2.104's flag refused logs with escape sequences, and a refusal is not an answer
 UNREADABLE_RETRY = timedelta(hours=6)
@@ -457,6 +462,13 @@ def _step_end(steps: dict, place: int, index: int) -> str | None:
         return None
 
 
+def _steps_rank(line: dict) -> int:
+    """Where an attempt's jobs are read: 0 may hold a failed job, 1 ran no tests, 2 passed."""
+    if line["conclusion"] == "success":
+        return 2
+    return 1 if line["conclusion"] in NO_TESTS else 0
+
+
 def _read_jobs(gh: GitHub, run: dict) -> list[dict]:
     jobs: list[dict] = []
     page = 1
@@ -692,9 +704,10 @@ class Collection:
             and line["conclusion"] not in NOT_RUN
             and self._steps_stale(self.record.steps.get(f"steps:{line['run']}:{line['attempt']}"))
         ]
-        # those that did not pass first, then the others; newest first in each
+        # those that did not pass first, then those that ran no tests, then those that
+        # passed; newest first in each
         wanted.sort(key=lambda line: (line["created"], line["run"], line["attempt"]), reverse=True)
-        wanted.sort(key=lambda line: line["conclusion"] == "success")
+        wanted.sort(key=_steps_rank)
         return wanted
 
     def _steps_stale(self, line: dict | None) -> bool:
@@ -706,12 +719,13 @@ class Collection:
 
     def jobs(self) -> None:
         """Each attempt's jobs, those that did not pass first. The failed jobs' logs are read
-        between the two: a window holds thousands of passed attempts, and a collection that
-        read them all first never reached a failed job's test names (#4472)."""
+        before the attempts that passed or ran no tests: a window holds thousands of those,
+        and a collection that read them all first never reached a failed job's test names
+        (#4472, #4799)."""
         self.step = "jobs"
         failed_read = False
         for run in self.steps_left():
-            if not failed_read and run["conclusion"] == "success":
+            if not failed_read and _steps_rank(run) > 0:
                 self.failed_logs()
                 self.step, failed_read = "jobs", True
             held = self.record.steps.get(f"steps:{run['run']}:{run['attempt']}")

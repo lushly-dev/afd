@@ -302,7 +302,8 @@ jobs:
         run: cargo +1.97.0 check --locked --workspace --exclude umbel-store-embedded --all-targets
 
   # Windows, daily and on demand: the workspace's clippy steps and the tests of the stores, the
-  # person store's migration, the PostgreSQL store's file cleanup and the host's moves, where
+  # person store's migration, the PostgreSQL store's file cleanup and files keyring (#4065) and the
+  # host's moves, where
   # Windows gaps reached main unseen (#2847: an unused `mut` off Unix, and a flush Windows refuses
   # on a handle opened only to read; #4612: move code no Windows build compiled). The rest of the
   # suite is not yet run on Windows (the 2026-10-31 follow-up "Windows in the `umbel.yml` matrix").
@@ -353,6 +354,11 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast -p umbel-store-postgres --lib state::fs_cleanup:: -- --color never 2>&1 | tee "$RUNNER_TEMP/fs-cleanup.log"
           grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/fs-cleanup.log" || { echo "::error::no file cleanup test ran"; exit 1; }
+      # The files keyring, whose backup verification is refused off Unix (#4065).
+      - name: Test (the PostgreSQL store's files keyring)
+        run: |
+          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib keyring:: -- --color never 2>&1 | tee "$RUNNER_TEMP/keyring.log"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/keyring.log" || { echo "::error::no keyring test ran"; exit 1; }
       - name: Test (the host's moves)
         run: |
           cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib moves:: -- --skip moves::guard_tests --color never 2>&1 | tee "$RUNNER_TEMP/moves.log"

@@ -262,6 +262,38 @@ def test_a_failed_jobs_log_is_read_before_the_windows_passed_attempts(bench: Ben
     assert tests["jobs"] == [["test", "read", 1, ["packages/beds/tests/test_a.py::test_one"]]]
 
 
+def test_a_failed_jobs_log_is_read_before_attempts_that_ran_no_tests(bench: Bench) -> None:
+    """A rebuild held thousands of `startup_failure` attempts ahead of the first passed one,
+    and reading their jobs first kept the failed logs out of a limited collection (#4799)."""
+    _init_repo(bench)
+    tip = sha(4790)
+    no_tests = [
+        _add_pr_run(
+            bench,
+            pr=4800 + n,
+            head_sha=sha(4800 + n),
+            base_sha=tip,
+            conclusion="startup_failure",
+            created=day(1, minute=n),
+        )  # fmt: skip
+        for n in range(6)
+    ]
+    failed = _add_pr_run(
+        bench, pr=4799, head_sha=sha(4791), base_sha=tip, conclusion="failure", created=day(3),
+        log="2026-07-01T00:00:01Z FAILED packages/beds/tests/test_a.py::test_three\n",
+    )  # fmt: skip
+    ok(collect_cmd(since_days=7))
+    calls = bench.github.calls
+    log_at = calls.index(f"repos/{REPO}/actions/jobs/{9000 + failed}/logs")
+    jobs_at = [
+        index for index, call in enumerate(calls)
+        if any(f"actions/runs/{run}/attempts/1/jobs" in call for run in no_tests)
+    ]  # fmt: skip
+    assert jobs_at and log_at < min(jobs_at)
+    tests = _load(bench).tests[f"tests:{failed}:1"]
+    assert tests["jobs"] == [["test", "read", 1, ["packages/beds/tests/test_a.py::test_three"]]]
+
+
 def test_a_failed_jobs_log_github_would_not_give_is_read_again_later(bench: Bench) -> None:
     """Before gh's `--allow-escape-sequences` (#4066), logs were refused and written
     `unreadable`, and such a line was never read again without `--rebuild`."""
