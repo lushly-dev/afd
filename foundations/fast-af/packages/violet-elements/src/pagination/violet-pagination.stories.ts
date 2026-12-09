@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -99,5 +100,31 @@ export const Disabled: Story = {
     siblingCount: 1,
     boundaryCount: 1,
     disabled: true,
+  },
+};
+
+export const State: Story = {
+  args: {
+    label: "Search results pages",
+    page: 1,
+    pageCount: 10,
+    siblingCount: 1,
+    boundaryCount: 1,
+    disabled: false,
+  },
+  play: async ({ canvasElement }) => {
+    const pagination = canvasElement.querySelector("violet-pagination") as VioletPagination;
+    const button = (part: string) =>
+      pagination.shadowRoot?.querySelector(`[part~="${part}"]`) as HTMLButtonElement;
+    await person(pagination, "page", () => userEvent.click(button("next-button")));
+    await person(pagination, "page", () =>
+      userEvent.click(
+        pagination.shadowRoot?.querySelector("[aria-label='Go to page 3']") as HTMLButtonElement,
+      ),
+    );
+    await script(pagination, "page", 7);
+    await claim(pagination, "state:page", "marks-the-page", () =>
+      expect(button("current-button").textContent?.trim()).toBe("7"),
+    );
   },
 };

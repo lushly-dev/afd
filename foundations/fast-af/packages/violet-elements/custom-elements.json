@@ -108,7 +108,8 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "description": "A person's press of the heading button expands or collapses the item and announces it; a\nsingle-expand accordion hears the `change` at its slot and collapses the others."
             },
             {
               "kind": "field",
@@ -143,8 +144,8 @@
           ],
           "events": [
             {
-              "description": "Emitted when the heading button requests a change to the expanded state.",
-              "name": "toggle-request"
+              "description": "Emitted when a person's press of the heading button expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded }`. Assigning `expanded` emits nothing.",
+              "name": "change"
             }
           ],
           "superclass": {
@@ -241,6 +242,25 @@
             },
             {
               "kind": "method",
+              "name": "handleItemChange",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "true"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "Event"
+                  }
+                }
+              ],
+              "description": "An item a person expanded announces `change`, which passes this slot on its way out; in\nsingle-expand mode the others collapse here, each announcing its own `change`, as a person's\npress changed them too. Returns `true` so the template keeps the event's default."
+            },
+            {
+              "kind": "method",
               "name": "handleKeydown",
               "privacy": "public",
               "return": {
@@ -266,24 +286,6 @@
                   "text": "void"
                 }
               }
-            },
-            {
-              "kind": "method",
-              "name": "handleToggleRequest",
-              "privacy": "public",
-              "return": {
-                "type": {
-                  "text": "void"
-                }
-              },
-              "parameters": [
-                {
-                  "name": "event",
-                  "type": {
-                    "text": "CustomEvent<{ expanded: boolean }>"
-                  }
-                }
-              ]
             },
             {
               "kind": "field",
@@ -312,12 +314,6 @@
                   "text": "void"
                 }
               }
-            }
-          ],
-          "events": [
-            {
-              "description": "Emitted when an item's expanded state changes.",
-              "name": "change"
             }
           ],
           "superclass": {
@@ -2558,6 +2554,16 @@
           "members": [
             {
               "kind": "method",
+              "name": "#announce",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
+              "kind": "method",
               "name": "#applyActiveState",
               "privacy": "private",
               "return": {
@@ -2569,7 +2575,7 @@
                 {
                   "name": "options",
                   "type": {
-                    "text": "{ scroll: boolean; emit: boolean }"
+                    "text": "{ scroll: boolean }"
                   }
                 }
               ]
@@ -2674,12 +2680,41 @@
             },
             {
               "kind": "field",
+              "name": "#scrollEndTimer",
+              "privacy": "private",
+              "type": {
+                "text": "number"
+              },
+              "default": "0"
+            },
+            {
+              "kind": "field",
               "name": "#scrollFrame",
               "privacy": "private",
               "type": {
                 "text": "number"
               },
               "default": "0"
+            },
+            {
+              "kind": "field",
+              "name": "#scrollFrom",
+              "privacy": "private",
+              "type": {
+                "text": "number | null"
+              },
+              "default": "null",
+              "description": "The index a person's scroll started from, until the scroll ends and the move is announced."
+            },
+            {
+              "kind": "field",
+              "name": "#scrollTarget",
+              "privacy": "private",
+              "type": {
+                "text": "number | null"
+              },
+              "default": "null",
+              "description": "The slide the carousel is scrolling to itself, so the positions it passes are not a person's."
             },
             {
               "kind": "method",
@@ -2696,6 +2731,12 @@
                   "type": {
                     "text": "HTMLElement"
                   }
+                },
+                {
+                  "name": "index",
+                  "type": {
+                    "text": "number"
+                  }
                 }
               ]
             },
@@ -2708,6 +2749,25 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "#syncFromScroll",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "options",
+                  "type": {
+                    "text": "{ settled: boolean }"
+                  }
+                }
+              ],
+              "description": "Follows a person's scroll to the nearest slide as it passes, and once it has settled announces\nthe move if it ended on another slide than it started from."
             },
             {
               "kind": "field",
@@ -2822,7 +2882,8 @@
                     "text": "number"
                   }
                 }
-              ]
+              ],
+              "description": "Acts as a person: moves to the slide and announces the change, as the pager's dots do."
             },
             {
               "kind": "method",
@@ -2861,6 +2922,17 @@
                   "text": "void"
                 }
               }
+            },
+            {
+              "kind": "method",
+              "name": "handleViewportScrollEnd",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A scroll has ended. Where it stopped is a person's: their own scroll's, or the carousel's own\nscroll's if it ended short of its slide because a person took over. The move is announced once."
             },
             {
               "kind": "field",
@@ -3000,11 +3072,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the active slide changes. Detail: `{ activeIndex, slide }`.",
-              "name": "slide-change"
-            },
-            {
-              "description": "Emitted after the active slide changes.",
+              "description": "Emitted when a person's scroll, key or press, or `goTo()`, `next()` or `previous()`, changes the active slide. Detail: `{ activeIndex }`. Assigning `activeIndex` emits nothing.",
               "name": "change"
             }
           ],
@@ -8954,6 +9022,17 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "handleToggleClick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A person's press expands or collapses it and announces the change."
+            },
+            {
               "kind": "field",
               "name": "label",
               "type": {
@@ -8983,7 +9062,14 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "description": "Expands or collapses it as a script's write: nothing is announced."
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when a person's press expands or collapses it. Detail: `{ expanded }`. Assigning `expanded`, or calling `toggleExpanded()`, emits nothing.",
+              "name": "change"
             }
           ],
           "superclass": {
@@ -9538,6 +9624,17 @@
               }
             },
             {
+              "kind": "method",
+              "name": "handleToggleClick",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "A person's press expands or collapses it and announces the change."
+            },
+            {
               "kind": "field",
               "name": "hasFooter",
               "type": {
@@ -9565,7 +9662,14 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "description": "Expands or collapses it as a script's write: nothing is announced."
+            }
+          ],
+          "events": [
+            {
+              "description": "Emitted when a person's press expands or collapses it. Detail: `{ expanded }`. Assigning `expanded`, or calling `toggleExpanded()`, emits nothing.",
+              "name": "change"
             }
           ],
           "superclass": {
@@ -35084,11 +35188,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the current page changes. The event detail contains `{ page }`.",
-              "name": "page-change"
-            },
-            {
-              "description": "Emitted after the current page changes.",
+              "description": "Emitted when a person's press, or `goToPage()`, `goPrevious()` or `goNext()`, changes the current page. Detail: `{ page }`. Assigning `page` emits nothing.",
               "name": "change"
             }
           ],
@@ -43824,7 +43924,7 @@
           "members": [
             {
               "kind": "method",
-              "name": "#applyState",
+              "name": "#activate",
               "privacy": "private",
               "return": {
                 "type": {
@@ -43833,12 +43933,23 @@
               },
               "parameters": [
                 {
-                  "name": "emitChange",
+                  "name": "tab",
                   "type": {
-                    "text": "boolean"
+                    "text": "VioletTab"
                   }
                 }
-              ]
+              ],
+              "description": "A person's click or key chooses a tab. It writes `activeid` as a script does and announces a\nchange from here, not from the property's change callback, so a script's write stays quiet."
+            },
+            {
+              "kind": "method",
+              "name": "#applyState",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",
@@ -44020,21 +44131,7 @@
                 "type": {
                   "text": "void"
                 }
-              },
-              "parameters": [
-                {
-                  "name": "previous",
-                  "type": {
-                    "text": "string"
-                  }
-                },
-                {
-                  "name": "next",
-                  "type": {
-                    "text": "string"
-                  }
-                }
-              ]
+              }
             },
             {
               "kind": "field",
@@ -44173,7 +44270,7 @@
           ],
           "events": [
             {
-              "description": "Emitted when the active tab changes.",
+              "description": "Emitted when a person's click or key changes the active tab. Detail: `{ activeid }`. Assigning `activeid` emits nothing.",
               "name": "change"
             }
           ],
@@ -49706,12 +49803,6 @@
                   "type": {
                     "text": "VioletTreeItem | null"
                   }
-                },
-                {
-                  "name": "emit",
-                  "type": {
-                    "text": "boolean"
-                  }
                 }
               ]
             },
@@ -49794,6 +49885,25 @@
                 "text": "number"
               },
               "default": "0"
+            },
+            {
+              "kind": "method",
+              "name": "#select",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "item",
+                  "type": {
+                    "text": "VioletTreeItem"
+                  }
+                }
+              ],
+              "description": "A person's click, Enter or Space selects the item: `change` only when the value changes, then\n`activate` for every pick, so an application can act on choosing the selected item again."
             },
             {
               "kind": "method",
@@ -49973,7 +50083,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -49983,7 +50093,8 @@
                     "text": "CustomEvent<{ value: string }>"
                   }
                 }
-              ]
+              ],
+              "description": "Takes an item's `select-request` at the slot and stops it there, so the item's own event\nnever leaves the tree; returns `true` so the template keeps its default."
             },
             {
               "kind": "method",
@@ -50001,7 +50112,7 @@
               "privacy": "public",
               "return": {
                 "type": {
-                  "text": "void"
+                  "text": "true"
                 }
               },
               "parameters": [
@@ -50011,7 +50122,8 @@
                     "text": "CustomEvent<{ expanded: boolean }>"
                   }
                 }
-              ]
+              ],
+              "description": "Takes an item's `toggle-request` at the slot and stops it there, as `select-request`."
             },
             {
               "kind": "field",
@@ -50097,8 +50209,12 @@
           ],
           "events": [
             {
-              "description": "Emitted when the selected item changes.",
+              "description": "Emitted when a person's click, Enter or Space selects another item. Detail: `{ value, itemId }`. Assigning `value` emits nothing, and selecting the selected item again emits no `change`.",
               "name": "change"
+            },
+            {
+              "description": "Emitted after `change`, if any, for every item a person's click, Enter or Space selects, the selected one included. Detail: `{ itemValue, itemId }`. Not composed.",
+              "name": "activate"
             },
             {
               "description": "Emitted when the user expands or collapses an item; detail is `{ value, itemId, expanded }`.",

@@ -125,7 +125,12 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the selected item changes.",
+				"description": "Emitted after `change`, if any, for every item a person's click, Enter or Space selects, the selected one included. Detail: `{ itemValue, itemId }`. Not composed.",
+				"name": "activate"
+			},
+			{
+				"basis": "declared",
+				"description": "Emitted when a person's click, Enter or Space selects another item. Detail: `{ value, itemId }`. Assigning `value` emits nothing, and selecting the selected item again emits no `change`.",
 				"name": "change"
 			},
 			{
@@ -204,7 +209,17 @@
 		{
 			"basis": "authored",
 			"id": "tree.events",
-			"text": "change fires on user selection with detail { value, itemId }; setting value from script fires nothing. expanded-change fires only when the user expands or collapses a branch."
+			"text": "change fires when a person's click, Enter or Space selects another item, with detail { value, itemId }. Selecting the selected item again and setting value from script fire no change."
+		},
+		{
+			"basis": "authored",
+			"id": "tree.activate",
+			"text": "activate fires for every pick by click, Enter or Space, the selected item again included, with detail { itemValue, itemId }; act on it to open what was chosen. It is not composed."
+		},
+		{
+			"basis": "authored",
+			"id": "tree.expanded-change",
+			"text": "expanded-change fires only when the user expands or collapses a branch."
 		},
 		{
 			"basis": "authored",

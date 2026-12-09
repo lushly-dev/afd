@@ -1,6 +1,7 @@
 {
   "tag": "violet-segment",
   "summary": "One option inside violet-segmented-control: its slotted text is the visible label and its value is what the group selects.",
+  "stateless": "Its violet-segmented-control holds the state and announces the value.",
   "usage": [
     {
       "id": "segment.parent",

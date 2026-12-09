@@ -130,8 +130,8 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the heading button requests a change to the expanded state.",
-				"name": "toggle-request"
+				"description": "Emitted when a person's press of the heading button expands or collapses the item, or a sibling's expanding in a single-expand accordion collapses it. Detail: `{ expanded }`. Assigning `expanded` emits nothing.",
+				"name": "change"
 			}
 		],
 		"slots": [
@@ -188,7 +188,7 @@
 		{
 			"basis": "authored",
 			"id": "accordion-item.parent",
-			"text": "Use it inside violet-accordion: its header button only fires a toggle-request event (detail.expanded), and the accordion sets the expanded attribute. Alone, a click changes nothing unless the page handles that event."
+			"text": "A person's press of the header button toggles expanded and fires change with detail { expanded }; setting expanded from script fires nothing. In a single-mode violet-accordion, the items it collapses fire change too."
 		},
 		{
 			"basis": "authored",

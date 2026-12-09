@@ -1,6 +1,13 @@
 {
   "tag": "violet-tabs",
   "summary": "Tab set that shows one violet-tab-panel at a time, chosen by its violet-tab; for switching views within one section of a page.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "activeid",
+      "event": "change"
+    }
+  ],
   "usage": [
     {
       "id": "tabs.structure",
@@ -14,7 +21,7 @@
     },
     {
       "id": "tabs.change",
-      "text": "change fires whenever activeid changes, from script too, and once at startup when activeid was not set. event.detail is the active violet-tab element; read its id.",
+      "text": "change fires when a person's click or key activates another tab, with detail { activeid }. Assigning activeid fires nothing, at startup included.",
       "members": ["change", "activeid"]
     },
     {

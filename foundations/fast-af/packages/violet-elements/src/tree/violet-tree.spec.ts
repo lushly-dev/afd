@@ -49,6 +49,53 @@ describe("violet-tree", () => {
     expect(target?.getAttribute("aria-selected")).toBe("true");
   });
 
+  it("announces change only when the value changes, activate on every pick, and lets no item's request out (#4225)", async () => {
+    const tree = await renderTree(`
+            <div class="outside">
+                <violet-tree value="propagation">
+                    <violet-tree-item value="operations" expanded>
+                        Operations
+                        <violet-tree-item value="propagation">Propagation</violet-tree-item>
+                        <violet-tree-item value="irrigation">Irrigation</violet-tree-item>
+                    </violet-tree-item>
+                </violet-tree>
+            </div>
+        `);
+    const heard: Array<[string, unknown]> = [];
+    const outside = document.querySelector(".outside") as HTMLElement;
+    for (const type of ["change", "activate", "select-request", "toggle-request"]) {
+      outside.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+    }
+    const click = (value: string, part = "row") =>
+      tree
+        .querySelector(`violet-tree-item[value="${value}"]`)
+        ?.shadowRoot?.querySelector(`[part='${part}']`)
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+
+    click("irrigation");
+    click("irrigation");
+    await nextFrame();
+    const irrigation = tree.querySelector('violet-tree-item[value="irrigation"]') as HTMLElement;
+    expect(heard).toEqual([
+      ["change", { value: "irrigation", itemId: irrigation.id }],
+      ["activate", { itemValue: "irrigation", itemId: irrigation.id }],
+      ["activate", { itemValue: "irrigation", itemId: irrigation.id }],
+    ]);
+
+    heard.length = 0;
+    tree.value = "propagation";
+    await nextFrame();
+    expect(heard).toEqual([]);
+
+    // A branch's toggle collapses it, and its request stays inside the tree too.
+    click("operations", "toggle");
+    await nextFrame();
+    expect(
+      tree.querySelector('violet-tree-item[value="operations"]')?.hasAttribute("expanded"),
+    ).toBe(false);
+    expect(heard).toEqual([]);
+  });
+
   it("supports arrow key expansion and focus movement", async () => {
     const tree = await renderTree(`
             <violet-tree>

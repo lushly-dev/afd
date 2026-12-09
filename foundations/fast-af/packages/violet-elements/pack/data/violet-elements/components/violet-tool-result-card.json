@@ -85,7 +85,13 @@
 				"name": "--violet-icon-size"
 			}
 		],
-		"events": [],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when a person's press expands or collapses it. Detail: `{ expanded }`. Assigning `expanded`, or calling `toggleExpanded()`, emits nothing.",
+				"name": "change"
+			}
+		],
 		"slots": [
 			{
 				"basis": "observed",
@@ -146,7 +152,12 @@
 		{
 			"basis": "authored",
 			"id": "tool-result-card.expand",
-			"text": "The result in the default slot and the footer slot show only while expanded. Clicking the summary row toggles expanded and fires no event; set expanded to open it from script."
+			"text": "The result in the default slot and the footer slot show only while expanded. Set expanded, or call toggleExpanded(), to open or close it from script; neither fires an event."
+		},
+		{
+			"basis": "authored",
+			"id": "tool-result-card.change",
+			"text": "A person's click on the summary row toggles expanded and fires change with detail { expanded }."
 		}
 	]
 }

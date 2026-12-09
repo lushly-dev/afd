@@ -1,6 +1,7 @@
 {
   "tag": "violet-option",
   "summary": "One choice inside a violet-select, violet-combobox or violet-listbox; it does nothing on its own.",
+  "stateless": "Its parent list holds the state: violet-select, violet-combobox or violet-listbox declares and announces the value.",
   "usage": [
     {
       "id": "option.value",

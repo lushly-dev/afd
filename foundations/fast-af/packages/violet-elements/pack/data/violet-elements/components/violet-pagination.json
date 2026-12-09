@@ -92,13 +92,8 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted after the current page changes.",
+				"description": "Emitted when a person's press, or `goToPage()`, `goPrevious()` or `goNext()`, changes the current page. Detail: `{ page }`. Assigning `page` emits nothing.",
 				"name": "change"
-			},
-			{
-				"basis": "declared",
-				"description": "Emitted when the current page changes. The event detail contains `{ page }`.",
-				"name": "page-change"
 			}
 		],
 		"slots": []
@@ -123,12 +118,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
 			"kind": "a11y-statement"
 		},
 		{
@@ -152,6 +141,13 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Page navigation: previous and next buttons around numbered page buttons, for moving through paged results.",
 	"tag": "violet-pagination",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "pagination.change",
+			"text": "change fires when a person's press, or goToPage(), goPrevious() or goNext(), moves to another page, with detail { page }. Setting page fires nothing."
+		}
+	]
 }

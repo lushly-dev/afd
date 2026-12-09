@@ -1,4 +1,5 @@
-import { expect, waitFor } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "../tab-panel/violet-tab-panel.define";
@@ -184,6 +185,26 @@ export const Named: Story = {
 
     await waitFor(() => {
       expect(tablist?.getAttribute("aria-label")).toBe("Bed record");
+    });
+  },
+};
+
+export const State: Story = {
+  args: { appearance: "open", orientation: "horizontal", activeid: "", disabled: false },
+  play: async ({ canvasElement }) => {
+    const tabs = canvasElement.querySelector("violet-tabs") as VioletTabs;
+    const tabElements = Array.from(canvasElement.querySelectorAll("violet-tab")) as VioletTab[];
+    const panels = Array.from(
+      canvasElement.querySelectorAll("violet-tab-panel"),
+    ) as VioletTabPanel[];
+    await person(tabs, "activeid", () => userEvent.click(tabElements[1]));
+    await person(tabs, "activeid", () => userEvent.click(tabElements[1]));
+    await person(tabs, "activeid", () => userEvent.keyboard("{ArrowRight}"));
+    await script(tabs, "activeid", tabElements[0].id);
+    await claim(tabs, "state:activeid", "shows-the-panel", async () => {
+      await expect(tabElements[0].getAttribute("aria-selected")).toBe("true");
+      await expect(panels[0].hidden).toBe(false);
+      await expect(panels[2].hidden).toBe(true);
     });
   },
 };

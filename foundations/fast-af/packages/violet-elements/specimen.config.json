@@ -11,7 +11,9 @@
   "contract": {
     "state": {
       "error": [
+        "violet-accordion-item",
         "violet-calendar",
+        "violet-carousel",
         "violet-chat-composer",
         "violet-checkbox",
         "violet-color-picker",
@@ -20,16 +22,21 @@
         "violet-date-range-picker",
         "violet-file-upload",
         "violet-listbox",
+        "violet-pagination",
         "violet-radio",
         "violet-radio-group",
         "violet-range-slider",
+        "violet-reasoning-block",
         "violet-segmented-control",
         "violet-select",
         "violet-slider",
         "violet-switch",
+        "violet-tabs",
         "violet-text-area",
         "violet-text-field",
-        "violet-time-picker"
+        "violet-time-picker",
+        "violet-tool-result-card",
+        "violet-tree"
       ]
     }
   },

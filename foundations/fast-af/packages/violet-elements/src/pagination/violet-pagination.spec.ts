@@ -29,15 +29,17 @@ describe("violet-pagination", () => {
     expect(currentButton?.textContent?.trim()).toBe("4");
   });
 
-  it("emits page-change when navigating to another page", async () => {
+  it("announces change with the page when a person navigates, and nothing on a script's write (#4225)", async () => {
     const pagination = await renderPagination(`
             <violet-pagination page="2" page-count="5"></violet-pagination>
         `);
 
-    let emittedPage = 0;
-    pagination.addEventListener("page-change", (event) => {
-      emittedPage = (event as CustomEvent<{ page: number }>).detail.page;
-    });
+    const heard: Array<[string, unknown]> = [];
+    for (const type of ["change", "page-change", "input"]) {
+      pagination.addEventListener(type, (event) => {
+        heard.push([type, (event as CustomEvent).detail]);
+      });
+    }
 
     const nextButton = pagination.shadowRoot?.querySelector(
       "[aria-label='Next page']",
@@ -46,7 +48,11 @@ describe("violet-pagination", () => {
     await nextFrame();
 
     expect(pagination.page).toBe(3);
-    expect(emittedPage).toBe(3);
+    expect(heard).toEqual([["change", { page: 3 }]]);
+
+    pagination.page = 5;
+    await nextFrame();
+    expect(heard).toEqual([["change", { page: 3 }]]);
   });
 
   it("renders collapsed ranges for larger page counts", async () => {

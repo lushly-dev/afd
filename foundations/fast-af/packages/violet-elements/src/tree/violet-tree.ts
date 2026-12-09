@@ -117,7 +117,11 @@ const template = html<VioletTree>`
                 aria-describedby="${(x) => x.describedBy}"
                 aria-invalid="${(x) => (x.invalid ? "true" : "false")}"
             >
-                <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+                <slot
+                    @slotchange="${(x) => x.handleSlotChange()}"
+                    @select-request="${(x, c) => x.handleSelectRequest(c.event as CustomEvent<{ value: string }>)}"
+                    @toggle-request="${(x, c) => x.handleToggleRequest(c.event as CustomEvent<{ expanded: boolean }>)}"
+                ></slot>
             </div>
         </div>
         ${when(
@@ -143,7 +147,8 @@ const template = html<VioletTree>`
  * Violet tree primitive.
  *
  * @summary Single-selection treeview with nested `violet-tree-item` children, roving focus, and APG-style keyboard support.
- * @fires change - Emitted when the selected item changes.
+ * @fires change - Emitted when a person's click, Enter or Space selects another item. Detail: `{ value, itemId }`. Assigning `value` emits nothing, and selecting the selected item again emits no `change`.
+ * @fires activate - Emitted after `change`, if any, for every item a person's click, Enter or Space selects, the selected one included. Detail: `{ itemValue, itemId }`. Not composed.
  * @fires expanded-change - Emitted when the user expands or collapses an item; detail is `{ value, itemId, expanded }`.
  * @slot - Root `violet-tree-item` elements.
  * @csspart field - Outer field wrapper.
@@ -213,8 +218,6 @@ export class VioletTree extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.addEventListener("select-request", this.handleSelectRequest as EventListener);
-    this.addEventListener("toggle-request", this.handleToggleRequest as EventListener);
     this.addEventListener("keydown", this.handleKeydown as EventListener);
     this.addEventListener("focusin", this.handleFocusIn as EventListener);
     queueMicrotask(() => {
@@ -223,8 +226,6 @@ export class VioletTree extends FASTElement {
   }
 
   public disconnectedCallback(): void {
-    this.removeEventListener("select-request", this.handleSelectRequest as EventListener);
-    this.removeEventListener("toggle-request", this.handleToggleRequest as EventListener);
     this.removeEventListener("keydown", this.handleKeydown as EventListener);
     this.removeEventListener("focusin", this.handleFocusIn as EventListener);
     window.clearTimeout(this.#searchTimer);
@@ -237,7 +238,7 @@ export class VioletTree extends FASTElement {
     }
 
     const match = this.#allItems().find((item) => item.resolvedValue === this.value) ?? null;
-    this.#applySelection(match, false);
+    this.#applySelection(match);
     this.#syncTreeState();
   }
 
@@ -254,34 +255,42 @@ export class VioletTree extends FASTElement {
       : (allItems.find((item) => item.selected) ?? null);
 
     if (selectedItem) {
-      this.#applySelection(selectedItem, false);
+      this.#applySelection(selectedItem);
     } else if (allItems.length > 0) {
-      this.#applySelection(null, false);
+      this.#applySelection(null);
     }
 
     this.#syncTreeState();
   }
 
-  public handleSelectRequest(event: CustomEvent<{ value: string }>): void {
+  /**
+   * Takes an item's `select-request` at the slot and stops it there, so the item's own event
+   * never leaves the tree; returns `true` so the template keeps its default.
+   */
+  public handleSelectRequest(event: CustomEvent<{ value: string }>): true {
+    event.stopPropagation();
     const item = this.#itemFromEvent(event);
     if (!item || item.disabled) {
-      return;
+      return true;
     }
 
     this.#setActiveItem(item, true);
-    this.#applySelection(item, true);
-    this.#syncTreeState();
+    this.#select(item);
+    return true;
   }
 
-  public handleToggleRequest(event: CustomEvent<{ expanded: boolean }>): void {
+  /** Takes an item's `toggle-request` at the slot and stops it there, as `select-request`. */
+  public handleToggleRequest(event: CustomEvent<{ expanded: boolean }>): true {
+    event.stopPropagation();
     const item = this.#itemFromEvent(event);
     if (!item || item.disabled || !item.hasChildren) {
-      return;
+      return true;
     }
 
     this.#setExpanded(item, event.detail?.expanded ?? !item.expanded);
     this.#setActiveItem(item, true);
     this.#syncTreeState();
+    return true;
   }
 
   public handleFocusIn(event: FocusEvent): void {
@@ -378,8 +387,7 @@ export class VioletTree extends FASTElement {
       case "Enter":
       case " ": {
         event.preventDefault();
-        this.#applySelection(item, true);
-        this.#syncTreeState();
+        this.#select(item);
         break;
       }
 
@@ -392,6 +400,24 @@ export class VioletTree extends FASTElement {
         break;
       }
     }
+  }
+
+  /**
+   * A person's click, Enter or Space selects the item: `change` only when the value changes, then
+   * `activate` for every pick, so an application can act on choosing the selected item again.
+   */
+  #select(item: VioletTreeItem): void {
+    if (item.disabled) {
+      return;
+    }
+
+    const previous = this.value;
+    this.#applySelection(item);
+    this.#syncTreeState();
+    if (this.value !== previous) {
+      this.$emit("change", { value: this.value, itemId: item.id });
+    }
+    this.$emit("activate", { itemValue: item.resolvedValue, itemId: item.id }, { composed: false });
   }
 
   #setExpanded(item: VioletTreeItem, expanded: boolean): void {
@@ -486,7 +512,7 @@ export class VioletTree extends FASTElement {
     }
   }
 
-  #applySelection(item: VioletTreeItem | null, emit: boolean): void {
+  #applySelection(item: VioletTreeItem | null): void {
     const allItems = this.#allItems();
     const selectedItem = item && !item.disabled ? item : null;
 
@@ -497,13 +523,6 @@ export class VioletTree extends FASTElement {
     this.#syncingValue = true;
     this.value = selectedItem?.resolvedValue ?? "";
     this.#syncingValue = false;
-
-    if (emit && selectedItem) {
-      this.$emit("change", {
-        value: selectedItem.resolvedValue,
-        itemId: selectedItem.id,
-      });
-    }
   }
 
   #itemFromEvent(event: Event): VioletTreeItem | null {

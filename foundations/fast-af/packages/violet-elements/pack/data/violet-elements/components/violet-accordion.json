@@ -29,13 +29,7 @@
 		],
 		"commands": [],
 		"cssProperties": [],
-		"events": [
-			{
-				"basis": "declared",
-				"description": "Emitted when an item's expanded state changes.",
-				"name": "change"
-			}
-		],
+		"events": [],
 		"slots": [
 			{
 				"accepts": [
@@ -84,12 +78,7 @@
 		{
 			"basis": "authored",
 			"id": "accordion.mode",
-			"text": "The expand-mode attribute is multi (default) or single. In single mode, opening an item collapses the others, and only the first item marked expanded stays open when items are added."
-		},
-		{
-			"basis": "authored",
-			"id": "accordion.change",
-			"text": "A change event fires on user toggles with detail { item, expanded }, where item is the violet-accordion-item element. Setting expanded on an item from script fires nothing and collapses no siblings."
+			"text": "The expand-mode attribute is multi (default) or single. In single mode, a person's opening an item collapses the others, each of which fires its own change, and only the first item marked expanded stays open when items are added."
 		},
 		{
 			"basis": "authored",

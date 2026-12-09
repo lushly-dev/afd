@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -117,5 +118,23 @@ export const WithFooter: Story = {
 
     el.append(summary, body, footer);
     return el;
+  },
+};
+
+export const State: Story = {
+  args: {
+    state: "output-available",
+    expanded: false,
+  },
+  play: async ({ canvasElement }) => {
+    const el = canvasElement.querySelector("violet-tool-result-card") as VioletToolResultCard;
+    const summary = el.shadowRoot?.querySelector(".summary") as HTMLButtonElement;
+    await person(el, "expanded", () => userEvent.click(summary));
+    await person(el, "expanded", () => userEvent.click(summary));
+    await script(el, "expanded", true);
+    await claim(el, "state:expanded", "shows-the-result", async () => {
+      await expect(summary.getAttribute("aria-expanded")).toBe("true");
+      await expect(el.shadowRoot?.querySelector(".body")?.hasAttribute("hidden")).toBe(false);
+    });
   },
 };

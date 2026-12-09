@@ -1,4 +1,5 @@
-import { expect } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "./violet-reasoning-block.define";
@@ -83,5 +84,24 @@ export const CustomLabel: Story = {
     state: "done",
     label: "Chain of thought",
     text: "Analyzing the query to determine the best approach for answering this question about garden maintenance schedules.",
+  },
+};
+
+export const State: Story = {
+  args: {
+    expanded: false,
+    state: "done",
+    label: "Thinking",
+    text: "Compare the hardiness zones before choosing the perennials.",
+  },
+  play: async ({ canvasElement }) => {
+    const el = canvasElement.querySelector("violet-reasoning-block") as VioletReasoningBlock;
+    const toggle = el.shadowRoot?.querySelector(".toggle") as HTMLButtonElement;
+    await person(el, "expanded", () => userEvent.click(toggle));
+    await person(el, "expanded", () => userEvent.click(toggle));
+    await script(el, "expanded", true);
+    await claim(el, "state:expanded", "shows-the-reasoning", () =>
+      expect(toggle.getAttribute("aria-expanded")).toBe("true"),
+    );
   },
 };

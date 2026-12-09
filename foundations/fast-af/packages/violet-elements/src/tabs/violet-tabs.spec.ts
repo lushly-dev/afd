@@ -120,6 +120,38 @@ describe("violet-tabs", () => {
     expect(panels[0]?.hidden).toBe(true);
   });
 
+  it("announces { activeid } for a person's change only: not at startup, on a script's write or on the active tab (#4225)", async () => {
+    document.body.innerHTML = "";
+    const heard: unknown[] = [];
+    const tabs = document.createElement("violet-tabs") as VioletTabs;
+    tabs.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+    const tabItems = ["Overview", "Planting", "Irrigation"].map((label) => {
+      const tab = document.createElement("violet-tab") as VioletTab;
+      tab.textContent = label;
+      tabs.append(tab);
+      return tab;
+    });
+    document.body.append(tabs);
+    await customElements.whenDefined("violet-tabs");
+    await nextFrame();
+    expect(tabs.activeid).toBe(tabItems[0]?.id);
+    expect(heard).toEqual([]);
+
+    tabItems[1]?.click();
+    tabItems[1]?.click();
+    await nextFrame();
+    expect(heard).toEqual([{ activeid: tabItems[1]?.id }]);
+
+    tabItems[1]?.focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(heard).toEqual([{ activeid: tabItems[1]?.id }, { activeid: tabItems[2]?.id }]);
+
+    tabs.activeid = tabItems[0]?.id ?? "";
+    await nextFrame();
+    expect(tabItems[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(heard).toHaveLength(2);
+  });
+
   it("supports roving keyboard selection, Home/End, and skips disabled tabs", async () => {
     const { tabs, tabItems } = await renderTabs({
       disableThirdTab: true,

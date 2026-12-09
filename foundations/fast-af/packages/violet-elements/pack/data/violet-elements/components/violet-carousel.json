@@ -153,13 +153,8 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted after the active slide changes.",
+				"description": "Emitted when a person's scroll, key or press, or `goTo()`, `next()` or `previous()`, changes the active slide. Detail: `{ activeIndex }`. Assigning `activeIndex` emits nothing.",
 				"name": "change"
-			},
-			{
-				"basis": "declared",
-				"description": "Emitted when the active slide changes. Detail: `{ activeIndex, slide }`.",
-				"name": "slide-change"
 			}
 		],
 		"slots": [
@@ -193,12 +188,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
 			"kind": "a11y-statement"
 		},
 		{
@@ -217,6 +206,13 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Horizontally paged slides with previous and next buttons and pager dots; each slotted element is one slide.",
 	"tag": "violet-carousel",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "carousel.change",
+			"text": "change fires when a person's scroll, arrow key or press, or goTo(), next() or previous(), moves to another slide, with detail { activeIndex }. Setting activeIndex scrolls to that slide and fires nothing."
+		}
+	]
 }

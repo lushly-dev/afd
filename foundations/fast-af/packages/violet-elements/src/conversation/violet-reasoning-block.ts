@@ -126,7 +126,7 @@ const template = html<VioletReasoningBlock>`
             type="button"
             aria-expanded="${(x) => String(x.expanded)}"
             aria-controls="reasoning-content"
-            @click="${(x) => x.toggleExpanded()}"
+            @click="${(x) => x.handleToggleClick()}"
         >
             <span class="chevron"><violet-icon icon="system/chevron-right" decorative></violet-icon></span>
             ${(x) => x.label}
@@ -150,6 +150,7 @@ const template = html<VioletReasoningBlock>`
  * @summary Collapsible thinking/reasoning region for displaying model
  *          chain-of-thought content. Maps to TanStack AI ThinkingPart /
  *          AI SDK ReasoningUIPart.
+ * @fires change - Emitted when a person's press expands or collapses it. Detail: `{ expanded }`. Assigning `expanded`, or calling `toggleExpanded()`, emits nothing.
  * @slot - Reasoning text content.
  * @csspart root - The outer container.
  * @csspart toggle - The expand/collapse button.
@@ -172,8 +173,15 @@ export class VioletReasoningBlock extends FASTElement {
     registerSystemChevronRightIcon();
   }
 
+  /** Expands or collapses it as a script's write: nothing is announced. */
   public toggleExpanded(): void {
     this.expanded = !this.expanded;
+  }
+
+  /** A person's press expands or collapses it and announces the change. */
+  public handleToggleClick(): void {
+    this.toggleExpanded();
+    this.$emit("change", { expanded: this.expanded });
   }
 }
 

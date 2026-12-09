@@ -152,8 +152,7 @@ const template = html<VioletPagination>`
  * Violet pagination navigation.
  *
  * @summary Token-driven page navigation control with accessible current-page semantics and router-agnostic change events.
- * @fires page-change - Emitted when the current page changes. The event detail contains `{ page }`.
- * @fires change - Emitted after the current page changes.
+ * @fires change - Emitted when a person's press, or `goToPage()`, `goPrevious()` or `goNext()`, changes the current page. Detail: `{ page }`. Assigning `page` emits nothing.
  * @csspart nav - Navigation wrapper.
  * @csspart list - Ordered list wrapper.
  * @csspart item - Generic list item wrapper.
@@ -249,8 +248,7 @@ export class VioletPagination extends FASTElement {
 
     this.page = clamped;
     this.#renderItems();
-    this.$emit("page-change", { page: this.page });
-    this.$emit("change");
+    this.$emit("change", { page: this.page });
   }
 
   #normalizeState(): void {

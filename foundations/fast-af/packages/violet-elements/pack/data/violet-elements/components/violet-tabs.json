@@ -123,7 +123,7 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the active tab changes.",
+				"description": "Emitted when a person's click or key changes the active tab. Detail: `{ activeid }`. Assigning `activeid` emits nothing.",
 				"name": "change"
 			}
 		],
@@ -185,7 +185,7 @@
 		{
 			"basis": "authored",
 			"id": "tabs.change",
-			"text": "change fires whenever activeid changes, from script too, and once at startup when activeid was not set. event.detail is the active violet-tab element; read its id."
+			"text": "change fires when a person's click or key activates another tab, with detail { activeid }. Assigning activeid fires nothing, at startup included."
 		},
 		{
 			"basis": "authored",

@@ -47,9 +47,9 @@ function panel(item: VioletAccordionItem): HTMLElement {
   return element;
 }
 
-function trackToggles(item: VioletAccordionItem): Array<{ expanded: boolean }> {
+function trackChanges(item: VioletAccordionItem): Array<{ expanded: boolean }> {
   const details: Array<{ expanded: boolean }> = [];
-  item.addEventListener("toggle-request", (event) => {
+  item.addEventListener("change", (event) => {
     details.push((event as CustomEvent<{ expanded: boolean }>).detail);
   });
   return details;
@@ -107,27 +107,37 @@ describe("violet-accordion-item", () => {
     expect(panel(item).hasAttribute("hidden")).toBe(true);
   });
 
-  it("emits toggle-request with the requested state when the trigger is clicked", async () => {
+  it("toggles itself and announces change with the new state when the trigger is clicked", async () => {
     const item = await renderItem();
-    const details = trackToggles(item);
+    const details = trackChanges(item);
 
     trigger(item).click();
+    expect(item.expanded).toBe(true);
     expect(details).toEqual([{ expanded: true }]);
 
-    // The item does not change its own state; the parent accordion owns it.
+    trigger(item).click();
     expect(item.expanded).toBe(false);
+    expect(details).toEqual([{ expanded: true }, { expanded: false }]);
+  });
+
+  it("announces nothing when expanded is set from script", async () => {
+    const item = await renderItem();
+    const details = trackChanges(item);
 
     item.expanded = true;
-    trigger(item).click();
-    expect(details).toEqual([{ expanded: true }, { expanded: false }]);
+    await nextFrame();
+    item.expanded = false;
+    await nextFrame();
+
+    expect(details).toEqual([]);
   });
 
   it.each([
     ["Enter", "{Enter}"],
     ["Space", "{ }"],
-  ])("emits toggle-request when the trigger is activated with %s", async (_name, keys) => {
+  ])("toggles and announces change when the trigger is activated with %s", async (_name, keys) => {
     const item = await renderItem();
-    const details = trackToggles(item);
+    const details = trackChanges(item);
 
     item.focus();
     expect(item.shadowRoot?.activeElement).toBe(trigger(item));
@@ -136,11 +146,11 @@ describe("violet-accordion-item", () => {
     expect(details).toEqual([{ expanded: true }]);
   });
 
-  it("does not emit toggle-request when disabled", async () => {
+  it("neither toggles nor announces when disabled", async () => {
     const item = await renderItem((el) => {
       el.disabled = true;
     });
-    const details = trackToggles(item);
+    const details = trackChanges(item);
 
     expect(trigger(item).disabled).toBe(true);
     trigger(item).click();

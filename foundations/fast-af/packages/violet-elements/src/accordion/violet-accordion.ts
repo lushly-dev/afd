@@ -36,7 +36,10 @@ const styles = css`
 
 const template = html<VioletAccordion>`
     <div class="root" part="root" @keydown="${(x, c) => x.handleKeydown(c.event as KeyboardEvent)}">
-        <slot @slotchange="${(x) => x.handleSlotChange()}"></slot>
+        <slot
+            @slotchange="${(x) => x.handleSlotChange()}"
+            @change="${(x, c) => x.handleItemChange(c.event)}"
+        ></slot>
     </div>
 `;
 
@@ -44,7 +47,6 @@ const template = html<VioletAccordion>`
  * Violet accordion container.
  *
  * @summary Grouped disclosure control that coordinates one or more `violet-accordion-item` children.
- * @fires change - Emitted when an item's expanded state changes.
  * @slot - `violet-accordion-item` elements.
  * @csspart root - Root wrapper around the slotted items.
  */
@@ -62,13 +64,7 @@ export class VioletAccordion extends FASTElement {
 
   public connectedCallback(): void {
     super.connectedCallback();
-    this.addEventListener("toggle-request", this.handleToggleRequest as EventListener);
     this.syncItems();
-  }
-
-  public disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.removeEventListener("toggle-request", this.handleToggleRequest as EventListener);
   }
 
   public handleSlotChange(): void {
@@ -77,27 +73,29 @@ export class VioletAccordion extends FASTElement {
     this.syncItems();
   }
 
-  public handleToggleRequest(event: CustomEvent<{ expanded: boolean }>): void {
+  /**
+   * An item a person expanded announces `change`, which passes this slot on its way out; in
+   * single-expand mode the others collapse here, each announcing its own `change`, as a person's
+   * press changed them too. Returns `true` so the template keeps the event's default.
+   */
+  public handleItemChange(event: Event): true {
     const item = event.target as VioletAccordionItem | null;
-    if (!(item instanceof HTMLElement) || !this.items.includes(item as VioletAccordionItem)) {
-      return;
+    if (
+      this.expandMode !== "single" ||
+      !(event instanceof CustomEvent) ||
+      event.detail?.expanded !== true ||
+      !this.items.includes(item as VioletAccordionItem)
+    ) {
+      return true;
     }
 
-    const nextExpanded = event.detail?.expanded ?? !item.hasAttribute("expanded");
-
-    if (this.expandMode === "single" && nextExpanded) {
-      for (const sibling of this.items) {
-        if (sibling !== item) {
-          sibling.expanded = false;
-        }
+    for (const sibling of this.items) {
+      if (sibling !== item && sibling.expanded) {
+        sibling.expanded = false;
+        sibling.$emit("change", { expanded: false });
       }
     }
-
-    (item as VioletAccordionItem).expanded = nextExpanded;
-    this.$emit("change", {
-      item,
-      expanded: nextExpanded,
-    });
+    return true;
   }
 
   public handleKeydown(event: KeyboardEvent): boolean {
