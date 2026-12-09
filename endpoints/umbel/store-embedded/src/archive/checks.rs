@@ -2,14 +2,16 @@
 //! when its second database fails after the first committed, and how an open or next import
 //! recovers a space left half-imported by a crash (`meta.import_in_progress`).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use umbel_store::StoreError;
+use umbel_store::archive::{CoveredMemoryKeys, KeyDescriptor, KeySupply};
 
 use crate::error::Fail;
-use crate::memory::keys;
+use crate::memory::keys::{self, ExportedKeyEntry, KeyfileExport};
 use crate::move_state::{
     delete_meta_import_in_progress, lock_space_exclusive, read_meta_import_in_progress, sync_dir,
 };
@@ -31,6 +33,54 @@ pub(super) fn check_key_file(
         return Err(StoreError::KeysMismatch);
     }
     Ok(())
+}
+
+/// Refuse an import whose live memory records would be written without their keys (#4539 review
+/// row 26, D251): each key must be in the supplied `bundle`, else in the key file at `keys_path`,
+/// live or destroyed (D83). A `wrapped` descriptor reaching this store is unresolved, since the
+/// host rewrites every one it unwraps to `keyfile`; only a destroyed entry covers it.
+///
+/// # Errors
+/// [`StoreError::KeysMissing`] for a `keyfile` record when there is no bundle or key file,
+/// [`StoreError::KeyAbsent`] for a `keyfile` record without its entry, and
+/// [`StoreError::EpochMissing`] for an unresolved `wrapped` record; the first record in id
+/// order that fails decides.
+pub(super) fn check_key_material(
+    keys_path: &Path,
+    bundle: Option<&KeyfileExport>,
+    covered: &CoveredMemoryKeys,
+    timeout: Duration,
+) -> Result<(), StoreError> {
+    if covered.is_empty() {
+        return Ok(());
+    }
+    // Whether each id's entry is destroyed (`true`) or live (`false`); `None` when there is
+    // neither a bundle nor a key file.
+    let destroyed: Option<HashMap<String, bool>> = match bundle {
+        Some(b) => Some(
+            b.entries
+                .iter()
+                .map(|(id, e)| (id.clone(), matches!(e, ExportedKeyEntry::Destroyed { .. })))
+                .collect(),
+        ),
+        None if keys_path.is_file() => Some(keys::entry_states(keys_path, timeout)?),
+        None => None,
+    };
+    covered.require_key_material(|id, key| {
+        let Some(destroyed) = &destroyed else {
+            // No key source at all: a `keyfile` record lacks its whole key file, while an
+            // unresolved `wrapped` record lacks its epoch whatever the key file holds.
+            return match key {
+                KeyDescriptor::Keyfile { .. } => Err(StoreError::KeysMissing),
+                KeyDescriptor::Wrapped { .. } => Ok(KeySupply::Absent),
+            };
+        };
+        Ok(match (destroyed.get(id), key) {
+            (Some(&true), _) => KeySupply::Destroyed,
+            (Some(&false), KeyDescriptor::Keyfile { .. }) => KeySupply::Live,
+            _ => KeySupply::Absent,
+        })
+    })
 }
 
 /// Delete every non-meta row in `store.sqlite3`, reset `graph_applied`, and remove any

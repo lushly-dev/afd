@@ -290,10 +290,13 @@ fn archive_copy(env: &MemoryEnv<'_>, factory: super::super::Factory<'_>) -> Case
     let receipt = forget(&*memory, ADA, ForgetSelector::Ids(vec![gone.clone()]))?;
     ensure_eq(receipt.erased, 1, "forgotten")?;
     drop((stores, memory));
+    // The keys go before the import, which refuses live memory without them (6.2, D251).
     let copy = factory(target.path(), SPACE).ctx("opening the target")?;
-    super::super::v4::archive::import(&copy, items).ctx("importing the export")?;
     drop(copy);
     carry_keys(source.path(), target.path(), SPACE).ctx("carrying the keys")?;
+    let copy = factory(target.path(), SPACE).ctx("reopening the target")?;
+    super::super::v4::archive::import(&copy, items).ctx("importing the export")?;
+    drop(copy);
     let m = env.reopen(target.path())?;
     copy_reads(&*m, &gone, &kept, key_file)?;
     pass()

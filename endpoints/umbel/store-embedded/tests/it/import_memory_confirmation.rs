@@ -44,8 +44,9 @@ fn envelope(items: &mut [ArchiveItem]) -> &mut Value {
         .expect("the export holds a live memory version")
 }
 
-/// A source export whose memory version is confirmed by a `declared` login at version 4.
-fn confirmed_export(evidence: bool) -> Vec<ArchiveItem> {
+/// A source export whose memory version is confirmed by a `declared` login at version 4, and the
+/// source's key file bytes, which an import of its live memory needs (D251).
+fn confirmed_export(evidence: bool) -> (Vec<ArchiveItem>, Vec<u8>) {
     let dir = tempdir().unwrap();
     let backend = EmbeddedBackend::new(dir.path(), opts());
     backend
@@ -86,7 +87,8 @@ fn confirmed_export(evidence: bool) -> Vec<ArchiveItem> {
         "priorAuthority": "agent",
         "assurance": assurance,
     });
-    items
+    let keys = std::fs::read(backend.space_dir("main").join("store/memory.keys")).unwrap();
+    (items, keys)
 }
 
 #[test]
@@ -96,7 +98,7 @@ fn an_import_keeps_a_declared_memory_confirmation_only_with_its_evidence() {
     let space = backend.provision_space("main").unwrap();
     let err = space
         .admin
-        .import(&mut confirmed_export(false).into_iter().map(Ok))
+        .import(&mut confirmed_export(false).0.into_iter().map(Ok))
         .unwrap_err();
     assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
     assert!(err.to_string().contains("archived memory"), "{err}");
@@ -106,7 +108,8 @@ fn an_import_keeps_a_declared_memory_confirmation_only_with_its_evidence() {
         "a refused import wrote memory"
     );
 
-    let items = confirmed_export(true);
+    let (items, keys) = confirmed_export(true);
+    std::fs::write(backend.space_dir("main").join("store/memory.keys"), keys).unwrap();
     let wanted = envelope(&mut items.clone()).clone();
     space.admin.import(&mut items.into_iter().map(Ok)).unwrap();
     let mut restored = export(&backend);

@@ -809,7 +809,8 @@ a restore. A restore checks every file against the manifest's SHA-256 digest, ne
 file or reads through a link, refuses a `-wal` or `-journal` left beside a database it would write,
 and then runs `store-check`. No backup holds a key file. The workspace manifest names each one
 (`state/keys/*` and each space's `memory.keys`) with what is lost without it, so keep those files
-apart and put them back first. Before the host migrates a SQLite store at open (`store.sqlite3`,
+apart and put them back first: a restore whose backup holds memory is refused, and writes nothing,
+until that space's `memory.keys` is in place ([D251](docs/decisions.md)). Before the host migrates a SQLite store at open (`store.sqlite3`,
 `person.sqlite3`), it copies the store beside itself as `<file>.v<old>.pre-migration`, or a numbered
 name when one is there already. Those copies are yours to delete once the new version has served.
 

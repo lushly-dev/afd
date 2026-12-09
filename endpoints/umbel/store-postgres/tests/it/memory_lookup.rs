@@ -1002,7 +1002,7 @@ fn review_pending_destroyed_epoch_rotates_checks_and_reexports() {
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
     admin
-        .import(&mut iter)
+        .import_allowing_pending(&mut iter)
         .expect("import with destroyed epoch 99 and keyfile");
 
     let chk1 = admin.check().expect("check after pending import");
@@ -1121,7 +1121,7 @@ fn review_blind_erase_covers_pending_unreadable_records() {
 
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import");
+    admin.import_allowing_pending(&mut iter).expect("import");
 
     let owners = vec!["human:ada".to_owned()];
     let targets = memory
@@ -1491,7 +1491,7 @@ fn review_list_sql_limit_bounds_unreadable_to_page() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import");
+    admin.import_allowing_pending(&mut iter).expect("import");
 
     let page = memory
         .list(
@@ -2853,7 +2853,9 @@ fn review_purge_does_not_stall_on_pending_records() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import pending");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import pending");
 
     // Write a 3rd live expired record with higher created_rev behind the 2 pending ones.
     let mut e3 = make_entry(
@@ -2968,7 +2970,9 @@ fn review_forget_erases_owned_pending_records_across_selectors() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import pending");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import pending");
 
     let r1 = memory
         .forget(Forget {
@@ -3071,7 +3075,9 @@ fn review_list_across_over_512_partitions_does_not_skip_records() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import 65 pending");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import 65 pending");
 
     // Write 1 readable target record in `p0` at timestamp +1500 (strictly newer than the other
     // partitions' +1000 rows, but behind the 65 pending rows at +2001..+2065 in `p0`'s chunk).
@@ -3920,7 +3926,9 @@ fn review_counts_verifies_pending_mirrors_and_rejects_keyless_live_row() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import pending");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import pending");
 
     let ok_counts = memory
         .counts(samples::MEMORY_AT + 100, 86_400_000, &ada)
@@ -4031,7 +4039,9 @@ fn review_embedded_v1_restore_exposes_only_bucketed_sizes_and_padded_blobs() {
     let s = schema.as_str();
 
     let mut iter = emb_items.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import embedded archive");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import embedded archive");
 
     // In PostgreSQL, both records must have IDENTICAL bucketed stored_bytes, sealed_record length,
     // sealed_version length, and memory_changes.bytes!
@@ -4177,7 +4187,9 @@ fn review_pending_embedded_keyfile_preserves_store_id_across_rotation_and_export
     let (_cc, _kc, _schema, ctx, _memory) = setup_memory_space("rev-emb-kf", 0xa7);
     let admin = PgSpaceAdmin::new(ctx.clone());
     let mut iter = emb_items.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import keyfile archive");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import keyfile archive");
 
     // Rotate epoch 1 -> epoch 2 so `reseal_pending_record_unit` carries pending metadata forward.
     let ka = ctx.key_admin();
@@ -4519,7 +4531,9 @@ fn review_recall_unindexed_authenticates_pending_mirrors_and_rejects_keyless_liv
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import pending");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import pending");
 
     let ok_page = memory
         .recall(
@@ -4666,7 +4680,7 @@ fn review_pending_v2_empty_sealed_version_rejected_by_check_export_and_import() 
     let mut strip_iter = stripped.into_iter().map(Ok);
     assert!(
         matches!(
-            admin.import(&mut strip_iter),
+            admin.import_allowing_pending(&mut strip_iter),
             Err(StoreError::SealInvalid { .. })
         ),
         "import must reject pending AD v2 record missing sealed.version"
@@ -4675,7 +4689,9 @@ fn review_pending_v2_empty_sealed_version_rejected_by_check_export_and_import() 
     // Case B: valid pending import followed by SQL stripping of `sealed_version` fails `check()`
     // and `export`.
     let mut valid_iter = exported.into_iter().map(Ok);
-    admin.import(&mut valid_iter).expect("import valid pending");
+    admin
+        .import_allowing_pending(&mut valid_iter)
+        .expect("import valid pending");
     cc.run_sql_tcp(
         cc.superuser(),
         &format!("UPDATE {s}.memory_versions SET sealed_version = E'\\\\x'::bytea"),
@@ -4732,7 +4748,9 @@ fn review_damaged_v1_envelope_magic_rejected_by_check_and_export() {
     let admin = PgSpaceAdmin::new(ctx);
     let s = schema.as_str();
     let mut iter = emb_items.clone().into_iter().map(Ok);
-    admin.import(&mut iter).expect("import embedded");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import embedded");
 
     // Flip byte 0 of `memory_records.sealed_record` (corrupting `UV1E` magic prefix).
     cc.run_sql_tcp(
@@ -4759,7 +4777,9 @@ fn review_damaged_v1_envelope_magic_rejected_by_check_and_export() {
     // Re-import clean and flip byte 0 of `memory_versions.sealed_version` (`UV1E` magic prefix).
     wipe_space_memory_tables(&cc, &schema);
     let mut iter2 = emb_items.into_iter().map(Ok);
-    admin.import(&mut iter2).expect("re-import clean");
+    admin
+        .import_allowing_pending(&mut iter2)
+        .expect("re-import clean");
     cc.run_sql_tcp(
         cc.superuser(),
         &format!(
@@ -4872,7 +4892,9 @@ fn review_mixed_v1_v2_archive_preserves_native_v2_quota_usage() {
 
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = mixed.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import mixed v1/v2 archive");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import mixed v1/v2 archive");
 
     let usage_after = memory
         .usage("human:ada", None, samples::MEMORY_AT - 1_000)
@@ -5343,7 +5365,9 @@ fn review_recall_unindexed_scan_paginates_in_bounded_pages() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import 5 pending records");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import 5 pending records");
 
     let log_before = server_log_len(&cc);
 
@@ -5452,7 +5476,7 @@ fn review_recall_unindexed_overlapping_versions_across_page_boundary_rejected() 
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
     admin
-        .import(&mut iter)
+        .import_allowing_pending(&mut iter)
         .expect("import pending overlapping versions");
 
     // With page size 1 (`with_recall_ceiling(1)`), page 1 ends on v1 and page 2 MUST reach v2
@@ -5522,7 +5546,9 @@ fn review_embedded_v1_erase_export_restore_preserves_hourly_quota_usage() {
     let admin = PgSpaceAdmin::new(ctx);
 
     let mut iter1 = emb_items.into_iter().map(Ok);
-    admin.import(&mut iter1).expect("first import into PG");
+    admin
+        .import_allowing_pending(&mut iter1)
+        .expect("first import into PG");
     let usage_before = memory
         .usage("human:ada", None, samples::MEMORY_AT - 1_000)
         .expect("usage before erase");
@@ -5548,7 +5574,9 @@ fn review_embedded_v1_erase_export_restore_preserves_hourly_quota_usage() {
 
     wipe_space_memory_tables(&cc, &schema);
     let mut iter2 = pg_exported.into_iter().map(Ok);
-    admin.import(&mut iter2).expect("re-import after erase");
+    admin
+        .import_allowing_pending(&mut iter2)
+        .expect("re-import after erase");
 
     let usage_after = memory
         .usage("human:ada", None, samples::MEMORY_AT - 1_000)
@@ -6164,7 +6192,9 @@ fn review_recall_statement_count_matches_contract() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter4 = exported4.into_iter().map(Ok);
-    admin.import(&mut iter4).expect("import 4 pending");
+    admin
+        .import_allowing_pending(&mut iter4)
+        .expect("import 4 pending");
 
     let bounded = PgMemoryStore::new(ctx).with_recall_ceiling(2);
     let log_before4 = std::fs::read_to_string(cc.log_file())
@@ -6229,7 +6259,9 @@ fn review_recall_statement_count_matches_contract() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter5 = exported5.into_iter().map(Ok);
-    admin.import(&mut iter5).expect("import 5 pending");
+    admin
+        .import_allowing_pending(&mut iter5)
+        .expect("import 5 pending");
 
     let log_before5 = std::fs::read_to_string(cc.log_file())
         .unwrap_or_default()
@@ -6339,7 +6371,9 @@ fn review_list_and_counts_reject_empty_sealed_record() {
     }
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
-    admin.import(&mut iter).expect("import pending");
+    admin
+        .import_allowing_pending(&mut iter)
+        .expect("import pending");
     cc.run_sql_tcp(
         cc.superuser(),
         &format!("UPDATE {s}.memory_records SET sealed_record = '\\x'::bytea"),
@@ -6438,7 +6472,7 @@ fn review_recall_rejects_pending_overlapping_indexed_and_unindexed_versions() {
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = exported.into_iter().map(Ok);
     admin
-        .import(&mut iter)
+        .import_allowing_pending(&mut iter)
         .expect("import pending overlapping versions");
 
     // Re-attach v2's stale `memory_terms` so v2 is seen in the candidate scan while v1 lands in

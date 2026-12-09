@@ -905,7 +905,7 @@ mod memory {
     }
 
     #[tokio::test]
-    async fn store_restore_puts_memory_back_and_reads_it_with_the_key_file_kept_apart() {
+    async fn store_restore_refuses_memory_until_the_key_file_kept_apart_is_back() {
         let dir = support::workspace(&memory_config("", ""));
         let host = memory_host(dir.path());
         let first = remember(&host, 1).await;
@@ -922,21 +922,33 @@ mod memory {
         let keys = std::fs::read(store.join("memory.keys")).unwrap();
         std::fs::remove_dir_all(&store).unwrap();
         std::fs::remove_dir_all(dir.path().join("state/spaces/main/index")).unwrap();
-        // Restored without it, memory is in place and the result says what is missing.
+        // Restored without it, the backup is refused before any file is placed (#4539 row 26,
+        // D251): a restore never writes memory it cannot open.
+        let space_files = files_under(&dir.path().join("state/spaces/main"));
         let run = store_cli(dir.path(), &["store", "restore", "path=backups/one"]).await;
         let value = run.json();
-        assert_eq!(value["data"]["memory"], true, "{value}");
-        assert_eq!(value["data"]["memoryKeys"], "missing", "{value}");
+        assert_ne!(run.code, 0, "{value}");
+        assert_eq!(value["error"]["code"], "MEMORY_KEYS_MISSING", "{value}");
         assert!(
-            value["warnings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|w| w["code"] == "MEMORY_KEYS_MISSING"),
-            "{value}"
+            value["error"]["suggestion"]
+                .as_str()
+                .is_some_and(|s| s.contains("memory.keys")),
+            "the refusal says how to supply the key file: {value}"
         );
-        // With the key file back, memory reads as before, its index rebuilt on open.
+        assert_eq!(
+            files_under(&dir.path().join("state/spaces/main")),
+            space_files,
+            "a refused restore places nothing"
+        );
+        // With the key file put back first, the restore puts memory back and it reads as before,
+        // its index rebuilt on open.
+        std::fs::create_dir_all(&store).unwrap();
         std::fs::write(store.join("memory.keys"), &keys).unwrap();
+        let run = store_cli(dir.path(), &["store", "restore", "path=backups/one"]).await;
+        let value = run.json();
+        assert_eq!(run.code, 0, "{value}");
+        assert_eq!(value["data"]["memory"], true, "{value}");
+        assert_eq!(value["data"]["memoryKeys"], "present", "{value}");
         let healthy = store_cli(dir.path(), &["store", "check"]).await;
         assert_eq!(healthy.code, 0, "{}", healthy.stdout);
         let host = memory_host(dir.path());
@@ -944,6 +956,88 @@ mod memory {
             (show(&host, first).await, show(&host, second).await),
             before
         );
+    }
+
+    /// #4539 row 26, D251: a D214 physical backup (`store-backup.v1`) holding memory is refused
+    /// before any file is placed while the space's `memory.keys` is not in place, and restores
+    /// once it is.
+    #[tokio::test]
+    async fn physical_store_backup_with_memory_is_refused_without_its_key_file() {
+        let dir = support::workspace(&memory_config("", ""));
+        let host = memory_host(dir.path());
+        let first = remember(&host, 1).await;
+        let before = show(&host, first.clone()).await;
+        drop(host);
+        // A physical backup as phase 2 wrote it: each database copied whole, listed by digest.
+        let backup = dir.path().join("backups/phys");
+        std::fs::create_dir_all(&backup).unwrap();
+        let mut files = Vec::new();
+        for name in ["store.sqlite3", "memory.sqlite3"] {
+            let to = backup.join(name);
+            rusqlite::Connection::open(store_dir(dir.path()).join(name))
+                .unwrap()
+                .execute(
+                    &format!(
+                        "VACUUM INTO '{}'",
+                        to.display().to_string().replace('\'', "''")
+                    ),
+                    [],
+                )
+                .unwrap();
+            let bytes = std::fs::read(&to).unwrap();
+            files.push(json!({
+                "path": name,
+                "bytes": bytes.len(),
+                "sha256": umbel_store::ContentHash::of(&bytes).to_string(),
+            }));
+        }
+        let manifest = json!({
+            "version": 1,
+            "space": "main",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "storeVersion": 4,
+            "schemaVersion": umbel_store_embedded::SCHEMA_VERSION,
+            "files": files,
+        });
+        std::fs::write(
+            backup.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        let store = store_dir(dir.path());
+        let keys = std::fs::read(store.join("memory.keys")).unwrap();
+        std::fs::remove_dir_all(&store).unwrap();
+        let index = dir.path().join("state/spaces/main/index");
+        if index.exists() {
+            std::fs::remove_dir_all(&index).unwrap();
+        }
+
+        let space_files = files_under(&dir.path().join("state/spaces/main"));
+        let run = store_cli(dir.path(), &["store", "restore", "path=backups/phys"]).await;
+        let value = run.json();
+        assert_ne!(run.code, 0, "{value}");
+        assert_eq!(value["error"]["code"], "MEMORY_KEYS_MISSING", "{value}");
+        assert!(
+            value["error"]["suggestion"]
+                .as_str()
+                .is_some_and(|s| s.contains("state/spaces/main/store/memory.keys")),
+            "the refusal says where to put the key file: {value}"
+        );
+        assert_eq!(
+            files_under(&dir.path().join("state/spaces/main")),
+            space_files,
+            "a refused restore places nothing"
+        );
+
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("memory.keys"), &keys).unwrap();
+        let run = store_cli(dir.path(), &["store", "restore", "path=backups/phys"]).await;
+        let value = run.json();
+        assert_eq!(run.code, 0, "{value}");
+        assert_eq!(value["data"]["format"], "store-backup.v1", "{value}");
+        assert_eq!(value["data"]["memoryKeys"], "present", "{value}");
+        let host = memory_host(dir.path());
+        assert_eq!(show(&host, first).await, before);
     }
 
     /// Every file under `dir`, by its path relative to it.
@@ -1158,6 +1252,47 @@ mod memory {
         );
     }
 
+    /// #4539 row 26, D251: a workspace backup holding memory restored without the memory key file
+    /// the deployer kept apart is refused before any file is placed.
+    #[tokio::test]
+    async fn workspace_restore_refuses_memory_without_its_key_file() {
+        let dir = support::workspace(&memory_config("", ""));
+        let host = memory_host(dir.path());
+        remember(&host, 1).await;
+        drop(host);
+        let run = store_cli(dir.path(), &["workspace", "backup", "path=backups/w"]).await;
+        assert_eq!(run.code, 0, "{}", run.stdout);
+
+        let fresh = support::workspace(&memory_config("", ""));
+        let backup = dir.path().join("backups/w");
+        for name in files_under(&backup) {
+            let target = fresh.path().join("backups/w").join(&name);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(backup.join(&name), target).unwrap();
+        }
+        let refused = store_cli(fresh.path(), &["workspace", "restore", "path=backups/w"]).await;
+        let value = refused.json();
+        assert_ne!(refused.code, 0, "{value}");
+        assert_eq!(value["error"]["code"], "MEMORY_KEYS_MISSING", "{value}");
+        assert!(
+            value["error"]["suggestion"]
+                .as_str()
+                .is_some_and(|s| s.contains("state/spaces/main/store/memory.keys")),
+            "the refusal says where to put the key file: {value}"
+        );
+        assert!(
+            !fresh
+                .path()
+                .join("state/spaces/main/store/memory.sqlite3")
+                .exists()
+                && !fresh
+                    .path()
+                    .join("state/spaces/main/store/store.sqlite3")
+                    .exists(),
+            "a refused restore places nothing"
+        );
+    }
+
     #[tokio::test]
     async fn workspace_restore_refuses_a_manifest_that_reaches_past_what_a_backup_holds() {
         let dir = support::workspace(&memory_config("", ""));
@@ -1171,6 +1306,10 @@ mod memory {
         let manifest: Value =
             serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
         let fresh = support::workspace(&memory_config("", ""));
+        // The key file the deployer kept apart, in place: memory restores only with it (D251).
+        let keys_file = fresh.path().join("state/spaces/main/store/memory.keys");
+        std::fs::create_dir_all(keys_file.parent().unwrap()).unwrap();
+        std::fs::copy(store_dir(dir.path()).join("memory.keys"), &keys_file).unwrap();
         let target = fresh.path().join("backups/w");
         let edited = |edit: &dyn Fn(&mut Value)| {
             for name in files_under(&backup) {

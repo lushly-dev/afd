@@ -1,5 +1,6 @@
-//! Cross-backend archive key helpers and production memory-key import/binding entry points on
-//! [`PgSpaceAdmin`] (phase 6 specification, section 6.2).
+//! Cross-backend archive key helpers and production memory-key import entry points on
+//! [`PgSpaceAdmin`] (phase 6 specification, section 6.2). Imports fail closed (#4539 row 26,
+//! D251): a live record without its key material is refused, never staged for a later bind.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -12,9 +13,7 @@ use zeroize::Zeroizing;
 use crate::admin::PgSpaceAdmin;
 use crate::archive::import_items_with_keys;
 use crate::keyring::Keyring;
-use crate::memory::archive_bind::{
-    BindMemoryKeysReport, bind_pending_memory_keys_in_space, count_pending_memory_records,
-};
+use crate::memory::archive::count_pending_memory_records;
 use crate::memory::codec::{
     MemoryRecordExtra, MemoryVersionExtra, StoredObservation, canonical_actor_string,
     encode_memory_flags,
@@ -25,8 +24,6 @@ use crate::seal::{
     AAD_VERSION_V2, DataKey, LookupDomain, MemoryAad, MemorySealPart, canonical_access_tokens,
     derive_space_lookup_key, lookup_value, open_memory_part, open_mirror, unwrap_data_key,
 };
-
-pub use crate::memory::archive_bind::BindMemoryKeysReport as PendingMemoryBindReport;
 
 /// A D83 destroyed-key marker from an embedded `memory.keys` file supplied during
 /// Embedded -> PostgreSQL restore (when the archive predates a forget or purge recorded in the
@@ -103,6 +100,33 @@ impl PgSpaceAdmin {
             None,
             None,
             false,
+            false,
+        )?;
+        Ok(())
+    }
+
+    /// Test only: import `items` as [`umbel_store::StoreAdmin::import`] does, except that a live
+    /// memory record whose key is neither supplied nor destroyed is staged as a pending row
+    /// instead of refused (#4539 row 26). Production imports fail closed; this keeps the
+    /// pending-row read, check, rotation and erasure paths testable until they are removed.
+    ///
+    /// # Errors
+    /// Same as [`umbel_store::StoreAdmin::import`], less the key-material refusals.
+    #[cfg(feature = "testkit")]
+    pub fn import_allowing_pending(
+        &self,
+        items: &mut dyn Iterator<Item = Result<ArchiveItem, StoreError>>,
+    ) -> Result<(), StoreError> {
+        let _ = import_items_with_keys(
+            self.context(),
+            items,
+            &HashMap::new(),
+            &HashMap::new(),
+            None,
+            None,
+            None,
+            false,
+            true,
         )?;
         Ok(())
     }
@@ -135,31 +159,7 @@ impl PgSpaceAdmin {
             expected_archive_digest,
             expected_content_digest,
             true,
-        )
-    }
-
-    /// Bind pending imported memory rows in this space to caller-supplied `provided_keys` under
-    /// `head.current_epoch`, applying any D83 `destroyed_keys` (forget/purge) markers and
-    /// optionally checking `expected_archive_digest` against the pending rows' stored archive
-    /// digest before mutating any row — all in one ACID transaction.
-    ///
-    /// # Errors
-    /// [`StoreError::SealInvalid`] on authentication failure, [`StoreError::Conflict`] on archive
-    /// digest mismatch, [`StoreError::Invalid`] when a sealed version's envelope holds a
-    /// confirmation the memory store would refuse (#3855), or database/keyring errors.
-    pub fn bind_pending_memory_keys(
-        &self,
-        provided_keys: &HashMap<String, DataKey>,
-        destroyed_keys: &HashMap<String, DestroyedMemoryKey>,
-        expected_archive_digest: Option<&str>,
-        expected_content_digest: Option<&ContentHash>,
-    ) -> Result<BindMemoryKeysReport, StoreError> {
-        bind_pending_memory_keys_in_space(
-            self.context(),
-            provided_keys,
-            destroyed_keys,
-            expected_archive_digest,
-            expected_content_digest,
+            false,
         )
     }
 

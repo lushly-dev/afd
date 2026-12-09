@@ -237,6 +237,7 @@ pub fn import_pg_move_stream_channel(
             provided_keys,
             destroyed_keys,
             None,
+            false,
         );
 
         let empty_access: Vec<String> = Vec::new();

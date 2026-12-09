@@ -1231,15 +1231,16 @@ fn a_version_1_memory_store_migrates_change_actor_and_roundtrips_archive() {
     let dst = tempfile::tempdir().expect("dst");
     let dst_backend = EmbeddedBackend::new(dst.path(), StoreOptions::default());
     let dst_space = dst_backend.open_space("main").expect("dst space");
-    dst_space
-        .admin
-        .import(&mut exported.into_iter().map(Ok))
-        .expect("import");
+    // The key file goes first: an import refuses live memory without its keys (D251).
     std::fs::copy(
         dir.path().join("main/store/memory.keys"),
         dst.path().join("main/store/memory.keys"),
     )
-    .expect("copy memory.keys for restored read");
+    .expect("copy memory.keys before the import");
+    dst_space
+        .admin
+        .import(&mut exported.into_iter().map(Ok))
+        .expect("import");
     let dst_changes = dst_space
         .memory
         .changes(0, 100, &reader, None)

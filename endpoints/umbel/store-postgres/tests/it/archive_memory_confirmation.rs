@@ -4,10 +4,12 @@
 //!   `PgMemoryStore::confirm` restores cleanly and preserves its assurance and evidence;
 //! - an archive whose sealed version mirror (aad 2) carries a `declared` confirmation stripped of
 //!   its `evidence` — while its plaintext `metadata.envelope` still carries valid evidence — is
-//!   refused by `check_archived_memory_envelope` on all three PostgreSQL import paths:
+//!   refused by `check_archived_memory_envelope` on both PostgreSQL import paths:
 //!   1. `archive_import.rs` (key provided up front),
 //!   2. `archive.rs` (canonical order: `Memory` staged before `MemoryKey` arrives),
-//!   3. `archive_bind.rs` (deferred `bind_pending_memory_keys` on staged rows).
+//!
+//! The deferred bind path that once staged rows for a later `bind_pending_memory_keys` is gone
+//! (D251): the same archive with a keyfile reference and no key is refused before any write.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -332,7 +334,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
         "entra-passkey"
     );
 
-    // Unwrap the record key so we can test key-first import, deferred bind, and sealed-mirror forgery.
+    // Unwrap the record key so we can test key-first import and sealed-mirror forgery.
     let archive_keys: Vec<(String, ArchiveMemoryKey)> = exported
         .iter()
         .filter_map(|item| match item {
@@ -373,7 +375,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
     );
 
     // 3. Forged sealed version mirror (aad 2) with `declared` confirmation stripped of `evidence`
-    //    (plaintext metadata still valid) is refused on all three PostgreSQL paths.
+    //    (plaintext metadata still valid) is refused on both PostgreSQL import paths.
     let forged = forge_sealed_mirror_without_evidence(&exported, &id, rk);
     let mut provided = HashMap::new();
     provided.insert(id.clone(), DataKey::from_bytes(*rk.as_bytes()));
@@ -402,7 +404,8 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
     assert!(err.to_string().contains("archived memory"), "{err}");
     assert_memory_empty(&mem_staged);
 
-    // 3c. `archive_bind.rs`: staged with a keyfile reference, then bound via `bind_pending_memory_keys`.
+    // 3c. The deferred bind path (`archive_bind.rs`) is gone (D251): staging the record behind a
+    //     keyfile reference without its key is refused before anything is written.
     let (mem_bind, admin_bind) = h.open_empty_target("declared-forged-bind");
     let pending_items: Vec<ArchiveItem> = forged
         .iter()
@@ -417,29 +420,14 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
             other => other,
         })
         .collect();
-    admin_bind
-        .import(&mut pending_items.into_iter().map(Ok))
-        .expect("staging pending rows succeeds before key binding");
-    assert_eq!(admin_bind.pending_memory_count().expect("pending count"), 1);
     let err = admin_bind
-        .bind_pending_memory_keys(&provided, &no_destroyed, None, None)
-        .expect_err("forged sealed mirror must fail in archive_bind.rs");
-    assert!(matches!(err, StoreError::Invalid(_)), "{err:?}");
-    assert!(err.to_string().contains("archived memory"), "{err}");
-    assert_eq!(
-        admin_bind
-            .pending_memory_count()
-            .expect("pending count after failed bind"),
-        1,
-        "failed bind must roll back and leave the record pending"
-    );
+        .import(&mut pending_items.into_iter().map(Ok))
+        .expect_err("a keyfile reference without its key must be refused");
     assert!(
-        matches!(
-            mem_bind.history(&id, &ada()),
-            Err(StoreError::KeyAbsent { .. })
-        ),
-        "failed bind must leave the memory record unbound and unreadable"
+        matches!(&err, StoreError::KeyAbsent { id: absent } if *absent == id),
+        "{err:?}"
     );
+    assert_memory_empty(&mem_bind);
 }
 
 /// A failed import leaves the target's memory store empty: no revision, or never provisioned,

@@ -248,6 +248,29 @@ pub(crate) fn refuse_if_embedded_move_json(
     ))
 }
 
+/// Refuse a physical restore whose backup holds memory while the space's `memory.keys` is not in
+/// place (#4539 review row 26, D251): a backup never holds keys, and memory restores only with
+/// them. `occupied` does not count the key file, so it can be put back before the restore.
+#[cfg(feature = "store-embedded")]
+pub(super) fn refuse_memory_without_keys(
+    memory: bool,
+    space_dir: &Path,
+    space: &str,
+) -> Result<(), CommandError> {
+    if memory && !space_dir.join("store").join(KEYS_FILE).is_file() {
+        return Err(refusal(
+            codes::MEMORY_KEYS_MISSING,
+            format!(
+                "the backup holds memory for space `{space}` and state/spaces/{space}/store/memory.keys is not in place"
+            ),
+            &format!(
+                "Put the memory.keys kept apart from this backup at state/spaces/{space}/store/memory.keys, then restore. A restore never writes memory it cannot open, so nothing was restored."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Restore a D214 physical embedded backup (`store-backup.v1.json`) into an embedded space only.
 #[allow(clippy::too_many_arguments)]
 fn run_physical(
@@ -308,6 +331,7 @@ fn run_physical(
             memory,
             index_retired,
         } = plan_space(manifest, backup, &space_dir, "")?;
+        refuse_memory_without_keys(memory, &space_dir, space.as_str())?;
         let lock_timeout =
             std::time::Duration::from_millis(workspace.config().store.lock_timeout_ms);
         // Hold exclusive `move.lock` across final occupancy re-check, physical file placement,
@@ -331,6 +355,7 @@ fn run_physical(
                     "A restore writes only into an empty space: move state/spaces/<space>/store/store.sqlite3, memory.sqlite3 (each with its -wal, -shm and -journal files) and the index aside first, and keep memory.keys where it is.",
                 ));
             }
+            refuse_memory_without_keys(memory, &space_dir, space.as_str())?;
             let bytes = place(
                 &planned,
                 backup,
@@ -387,27 +412,11 @@ pub(super) fn memory_keys(memory: bool, keys: &Path) -> &'static str {
     }
 }
 
-/// The warnings a restore's result carries: missing/destroyed epochs, memory without its key file
-/// or a key file without memory, a retired index left out, and each check that did not pass.
+/// The warnings a restore's result carries: a key file without memory, a retired index left out,
+/// an index not rebuilt, and each check that did not pass. Memory without its keys is refused,
+/// never restored with a warning (D251).
 pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
     let mut warnings = Vec::new();
-    if let Some(missing) = data["missingEpochs"].as_array()
-        && !missing.is_empty()
-    {
-        let list: Vec<String> = missing
-            .iter()
-            .filter_map(Value::as_u64)
-            .map(|e| e.to_string())
-            .collect();
-        let unreadable = data["unreadableMemory"].as_u64().unwrap_or(0);
-        warnings.push(Warning::new(
-            codes::KEYRING_EPOCH_MISSING,
-            format!(
-                "keyring epoch(s) [{}] are absent or destroyed; {unreadable} memory record(s) stay unreadable and are reported by memory-reindex",
-                list.join(", ")
-            ),
-        ));
-    }
     if data["memoryKeys"] == "unused" {
         warnings.push(Warning::new(
             codes::MEMORY_KEYS_MISMATCH,
@@ -430,7 +439,6 @@ pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
             ),
         ));
     } else if data["format"] == crate::archive::ARCHIVE_FORMAT
-        && data["keysBound"].is_null()
         && data["heads"]["documents"].as_u64().unwrap_or(0) > 0
         && data["indexRebuilt"] == json!(false)
     {
@@ -438,19 +446,6 @@ pub(super) fn restore_warnings(data: &Value, space: &str) -> Vec<Warning> {
             codes::STORE_INDEX_NOT_REBUILT,
             "the archive was committed to the store, but `knowledge-index` is not registered here, so the search index and graph were not rebuilt; if a plugin indexes this space, umbel plugin list names it, and its own command rebuilds them",
         ));
-    }
-    let has_missing_epochs = data["missingEpochs"]
-        .as_array()
-        .is_some_and(|arr| !arr.is_empty());
-    if (data["memoryKeys"] == "missing" || data["memoryKeys"] == "partial") && !has_missing_epochs {
-        let msg = if data["targetKind"] == "postgres" {
-            "memory was restored without all of its keys: re-run `umbel call store-restore path=<dir> keys=<path-to-memory.keys>` to bind pending records, or inspect unreadable records with memory-reindex".to_owned()
-        } else {
-            format!(
-                "memory was restored without its key file, which no backup holds: put the key file kept apart from this backup at state/spaces/{space}/store/memory.keys, then run store-check; until then no memory reads"
-            )
-        };
-        warnings.push(Warning::new(codes::MEMORY_KEYS_MISSING, msg));
     }
     for check in data["checks"].as_array().into_iter().flatten() {
         if check["status"] == "warn" || check["status"] == "fail" {
@@ -594,7 +589,7 @@ pub(crate) fn store_restore(
     )
     .with_category("store")
     .with_returns(returns_object(
-        "space, path, format, sourceKind, targetKind, files, items, bytes, heads, archiveDigest, contentDigest, memory, memoryKeys, unreadableMemory, missingEpochs, indexRebuilt, keysBound, keysErased, indexRebuildError, healthy and checks",
+        "space, path, format, sourceKind, targetKind, files, items, bytes, heads, archiveDigest, contentDigest, memory, memoryKeys, indexRebuilt, indexRebuildError, healthy and checks",
     ))
     .as_mutation()
     .with_expose(
@@ -618,7 +613,7 @@ pub(crate) fn store_restore(
                 "keys": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Optional path to source memory.keys (embedded -> PostgreSQL or external keyfile) or source keyring directory/workspace"
+                    "description": "Path to the memory keys the archive's live memory needs when the target does not already hold them: the source memory.keys (embedded memory, kept apart from the backup) or a keyring directory or workspace (PostgreSQL memory). A restore whose memory keys are not all supplied is refused and writes nothing"
                 },
             },
             "required": ["path"],

@@ -66,6 +66,28 @@ fn seed(dir: &Path) {
         .expect("memory write");
 }
 
+/// The source's memory keys, as a restore supplies them.
+fn source_keys(src: &Path) -> umbel_store_embedded::KeyfileExport {
+    umbel_store_embedded::read_keyfile_entries(
+        &EmbeddedBackend::new(src, opts())
+            .space_dir("main")
+            .join("store/memory.keys"),
+        None,
+        Duration::from_secs(5),
+    )
+    .expect("the source's keys")
+}
+
+/// Put the source's key file beside the target, before an import of its live memory (D251).
+fn place_keys(dir: &Path) {
+    crate::support::carry_keys(
+        &EmbeddedBackend::new(dir.join("src"), opts()).space_dir("main"),
+        &EmbeddedBackend::new(dir.join("dst"), opts()).space_dir("main"),
+        "main",
+    )
+    .expect("carrying the keys");
+}
+
 /// The child: import the source's export into the target, the memory half failing.
 #[test]
 fn import_child() {
@@ -74,11 +96,17 @@ fn import_child() {
     };
     let dir = PathBuf::from(dir);
     let items = export(&EmbeddedBackend::new(dir.join("src"), opts()));
+    // The keys are supplied with the import, which refuses live memory without them (D251) and
+    // removes a key file it created when it fails.
+    let keys = source_keys(&dir.join("src"));
     let target = EmbeddedBackend::new(dir.join("dst"), opts())
-        .provision_space("main")
+        .open_space_concrete("main")
         .expect("the target");
     let mut stream = items.into_iter().map(Ok);
-    match target.admin.import(&mut stream) {
+    match target
+        .admin
+        .import_with_memory_keys(&mut stream, Some(&keys))
+    {
         Err(StoreError::Io(why)) if why.contains("import-memory") => {
             println!("UMBEL-IMPORT failed")
         }
@@ -138,6 +166,7 @@ fn an_import_whose_memory_half_fails_late_leaves_the_space_empty() {
     );
     // Nothing was left behind: the same export imports whole now.
     let items = export(&EmbeddedBackend::new(dir.path().join("src"), opts()));
+    place_keys(dir.path());
     let mut stream = items.into_iter().map(Ok);
     space
         .admin
@@ -200,6 +229,7 @@ fn crash_between_store_and_memory_commits_empties_space_on_reopen() {
 
     // The healed space is clean and accepts a full import now.
     let items = export(&EmbeddedBackend::new(dir.path().join("src"), opts()));
+    place_keys(dir.path());
     let mut stream = items.into_iter().map(Ok);
     space
         .admin
@@ -1357,6 +1387,7 @@ fn crash_recovery_resets_user_version_on_preexisting_placeholder_and_allows_retr
 
     // Retry import cleanly into the healed space.
     let items = export(&EmbeddedBackend::new(dir.path().join("src"), opts()));
+    place_keys(dir.path());
     let mut stream = items.into_iter().map(Ok);
     healed
         .admin
