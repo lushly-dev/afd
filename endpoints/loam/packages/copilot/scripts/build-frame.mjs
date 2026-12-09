@@ -8,11 +8,12 @@
  * shell's record too).
  * A host copies `dist/frame/` but those two to its sandbox origin's `sandbox/copilot/`.
  */
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
+import { buildInto } from '../../renderer/scripts/frame-out.mjs';
 import { bundleModules, writeModuleRecord } from '../../renderer/scripts/module-record.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -45,27 +46,28 @@ async function bundle(entry, name) {
 	return outputs.find((item) => item.type === 'chunk').code;
 }
 
-await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-const sizes = {};
-for (const [entry, name] of [
-	['src/frame/bootstrap.ts', 'bootstrap.js'],
-	['src/runtime-anthropic.ts', 'runtime-anthropic.js'],
-	['src/runtime-openai.ts', 'runtime-openai.js'],
-]) {
-	const code = await bundle(entry, name);
-	await writeFile(join(out, name), code);
-	sizes[name] = {
-		minBytes: Buffer.byteLength(code),
-		gzipBytes: gzipSync(code, { level: 9 }).length,
-	};
-}
-await copyFile(join(root, 'static/index.html'), join(out, 'index.html'));
-await writeFile(join(out, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
-// Every file the frame ships, written above, so the notices can tell when the record no longer describes them.
-writeModuleRecord(
-	join(out, 'modules.json'),
-	root,
-	[...modules].sort(),
-	[...Object.keys(sizes), 'index.html'].map((name) => join(out, name))
-);
+// Into a folder of its own, swapped in whole, so a second build in this checkout cannot empty it mid-build (#4766).
+await buildInto(out, async (dir) => {
+	const sizes = {};
+	for (const [entry, name] of [
+		['src/frame/bootstrap.ts', 'bootstrap.js'],
+		['src/runtime-anthropic.ts', 'runtime-anthropic.js'],
+		['src/runtime-openai.ts', 'runtime-openai.js'],
+	]) {
+		const code = await bundle(entry, name);
+		await writeFile(join(dir, name), code);
+		sizes[name] = {
+			minBytes: Buffer.byteLength(code),
+			gzipBytes: gzipSync(code, { level: 9 }).length,
+		};
+	}
+	await copyFile(join(root, 'static/index.html'), join(dir, 'index.html'));
+	await writeFile(join(dir, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
+	// Every file the frame ships, written above, so the notices can tell when the record no longer describes them.
+	writeModuleRecord(
+		join(dir, 'modules.json'),
+		root,
+		[...modules].sort(),
+		[...Object.keys(sizes), 'index.html'].map((name) => join(dir, name))
+	);
+});

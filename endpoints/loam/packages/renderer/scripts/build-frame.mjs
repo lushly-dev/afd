@@ -8,11 +8,12 @@
  * file the scripts hold and a digest of each file the frame ships, for the desktop's third-party notices (#2808).
  * A host copies `dist/sandbox/renderer/` but those two to its sandbox origin's `sandbox/renderer/`.
  */
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
+import { buildInto } from './frame-out.mjs';
 import { bundleModules, writeModuleRecord } from './module-record.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -55,27 +56,28 @@ async function bundle(entry, name) {
 	return outputs.find((item) => item.type === 'chunk').code;
 }
 
-await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-const sizes = {};
-for (const [entry, name] of [
-	['src/bootstrap.ts', 'bootstrap.js'],
-	['src/kit.ts', 'kit.js'],
-	['src/handlers.ts', 'handlers.js'],
-]) {
-	const code = await bundle(entry, name);
-	await writeFile(join(out, name), code);
-	sizes[name] = {
-		minBytes: Buffer.byteLength(code),
-		gzipBytes: gzipSync(code, { level: 9 }).length,
-	};
-}
-await copyFile(join(root, 'static/index.html'), join(out, 'index.html'));
-await copyFile(join(root, 'static/handlers.html'), join(out, 'handlers.html'));
-await writeFile(join(out, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
-writeModuleRecord(
-	join(out, 'modules.json'),
-	root,
-	[...modules].sort(),
-	[...Object.keys(sizes), 'index.html', 'handlers.html'].map((name) => join(out, name))
-);
+// Into a folder of its own, swapped in whole, so a second build in this checkout cannot empty it mid-build (#4766).
+await buildInto(out, async (dir) => {
+	const sizes = {};
+	for (const [entry, name] of [
+		['src/bootstrap.ts', 'bootstrap.js'],
+		['src/kit.ts', 'kit.js'],
+		['src/handlers.ts', 'handlers.js'],
+	]) {
+		const code = await bundle(entry, name);
+		await writeFile(join(dir, name), code);
+		sizes[name] = {
+			minBytes: Buffer.byteLength(code),
+			gzipBytes: gzipSync(code, { level: 9 }).length,
+		};
+	}
+	await copyFile(join(root, 'static/index.html'), join(dir, 'index.html'));
+	await copyFile(join(root, 'static/handlers.html'), join(dir, 'handlers.html'));
+	await writeFile(join(dir, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
+	writeModuleRecord(
+		join(dir, 'modules.json'),
+		root,
+		[...modules].sort(),
+		[...Object.keys(sizes), 'index.html', 'handlers.html'].map((name) => join(dir, name))
+	);
+});
