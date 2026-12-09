@@ -374,6 +374,69 @@ def test_cells_drop_releases_via_issue_release_and_park_avoids_reserved_marker(t
     assert issue_202 is not None and "status:planned" in issue_202["labels"]
 
 
+def test_the_lane_drops_a_queued_cell_before_it_deletes_the_queue_ref(tmp_path):
+    """#4634: the lane acts on a claim it did not make only while the branch's queue ref exists,
+    so lane-drop releases the claim before it deletes the ref."""
+    from botcore_factory import cells
+
+    labels = ["dispatch", "status:planned", "status:in-progress", "status:triage", "type:bug"]
+    labels += ["priority:1", "execution:focused"]
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        fixture={
+            "labels": labels,
+            "issues": [
+                {
+                    "number": 205,
+                    "title": "Queued",
+                    "state": "open",
+                    "labels": [
+                        "dispatch",
+                        "status:planned",
+                        "type:bug",
+                        "priority:1",
+                        "execution:focused",
+                    ],
+                }
+            ],
+        },
+    )
+    run = RecordingRun({"gh issue list": "[]", "gh pr list": "[]"})
+    foreman_world, _ = _make_world(tmp_path, gw, route="foreman", run=run)
+    target = _write_adapter_target(tmp_path)
+    host = build_factory_host(
+        "factory",
+        ExecutionContext(target, profile="trusted-local"),
+        world=foreman_world,
+        state_base=tmp_path / "state",
+    )
+    branch = "fix/queued"
+    registered = _run_cmd(
+        host, "cell_register", {"branch": branch, "issues": [205], "route": "codex:gpt-6"}
+    )
+    assert registered.success, registered
+    head = "b" * 40
+    ref = f"refs/factory/queue/{branch}"
+    gw.edit_world(lambda d: d.setdefault("refs", {}).update({ref: head}))
+
+    lane_world, _ = _make_world(tmp_path, gw, route="lane", run=run)
+    gone = lane_world.git.delete_queue_ref
+
+    def delete_queue_ref(name: str, at: str) -> None:  # As the real port deletes it on origin.
+        gw.edit_world(lambda d: d["refs"].pop(f"refs/factory/queue/{name}", None))
+        gone(name, at)
+
+    lane_world.git.delete_queue_ref = delete_queue_ref  # type: ignore[method-assign]
+    factory = Factory(lane_world, FactoryConfig(), target, state_base=tmp_path / "state")
+    with factory.store.update("seed") as state:
+        state["queue"].append({"branch": branch, "head": head, "issues": [205], "state": "queued"})
+
+    dropped = cells.drop(factory, branch, "abandoned")
+    assert dropped["released"] == [205], dropped
+    assert ref not in gw.world_data().get("refs", {})
+    assert gw.call("lane", "claim-list", {"repo": gw.repo})["data"]["claims"] == []
+
+
 def test_port_reads_paginate_comments_and_writes_create_comment_pr_variable_revert(tmp_path):
     """Paginates comment-list past 100 comments, and routes create_issue, comment_pr,
     set_variable, and revert_pr through the gateway with zero gh write calls."""

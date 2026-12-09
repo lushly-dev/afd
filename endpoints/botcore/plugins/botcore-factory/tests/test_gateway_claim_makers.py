@@ -89,7 +89,19 @@ def test_renewing_a_claim_made_before_the_binding_does_not_bind_it(gw):
     assert released["success"] and released["data"]["changed"] is True
 
 
+def _queue(gw, branch=HOLDER["branch"]):
+    ref = f"refs/factory/queue/{branch}"
+    gw.edit_world(lambda d: d.setdefault("refs", {}).update({ref: "a" * 40}))
+    gw.github.forget(REPO)
+
+
+def lane_release(gw):
+    arguments = {"repo": REPO, "number": 9, "holder": HOLDER, "reason": "dropped"}
+    return gw.call("lane", "issue-release", arguments)
+
+
 def test_a_lane_renewal_keeps_the_maker_and_moves_its_lease(gw):
+    _queue(gw)
     before = _row(gw)
     renewed = gw.call(
         "lane", "issue-claim", {"repo": REPO, "numbers": [9], "holder": HOLDER, "lease_hours": 48}
@@ -170,3 +182,37 @@ def test_a_merge_retried_after_its_release_comment_landed_drops_the_maker(gw):
     pull = {"number": 44, "branch": HOLDER["branch"], "closes": [9]}
     service_merge._release_on_merge(lane, REPO, pull)
     assert _row(gw) is None
+
+
+def test_the_lane_cannot_release_a_claim_outside_the_queue(gw):
+    """#4634: the lane acts for queued entries, not for a session's claim it never queued."""
+    refused = lane_release(gw)
+    assert refused["error"]["code"] == "CLAIM_NOT_YOURS", refused
+    assert refused["error"]["suggestion"]
+    rows = gw.call("session", "claim-list", {"repo": REPO})["data"]["claims"]
+    assert [row["holder"] for row in rows] == [HOLDER]
+    renew = {"repo": REPO, "numbers": [9], "holder": HOLDER}
+    assert gw.call("lane", "issue-claim", renew)["error"]["code"] == "CLAIM_NOT_YOURS"
+
+
+def test_another_branch_s_queue_ref_does_not_open_the_claim(gw):
+    _queue(gw, "fix/other")
+    assert lane_release(gw)["error"]["code"] == "CLAIM_NOT_YOURS"
+
+
+def test_the_lane_releases_a_queued_entry_s_claim_at_drop(gw):
+    _queue(gw)
+    released = lane_release(gw)
+    assert released["success"] and released["data"]["changed"] is True, released
+    assert _row(gw) is None
+
+
+def test_the_lane_still_releases_at_merge_without_a_queue_ref(gw):
+    from botcore_factory.gateway import service_merge
+    from botcore_factory.gateway.service import Gateway
+
+    lane = Gateway(gw.github, gw.config, gw.state, "lane")
+    pull = {"number": 44, "branch": HOLDER["branch"], "closes": [9]}
+    assert service_merge._release_on_merge(lane, REPO, pull) is True
+    assert _row(gw) is None
+    assert gw.call("session", "claim-list", {"repo": REPO})["data"]["claims"] == []

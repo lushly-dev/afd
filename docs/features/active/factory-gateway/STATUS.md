@@ -1573,6 +1573,13 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   ([#4365](https://github.com/lushly-dev/afd/issues/4365)). The owner's own claims are recorded;
   a renewal keeps the maker; the record is written before the comment and dropped at a merge's
   release. A claim with no record keeps working, unbound, until its lease runs out.
+- 2026-12-08: the lane's exemption covers only queued entries
+  ([#4634](https://github.com/lushly-dev/afd/issues/4634)). The lane route renews or releases a
+  claim another token made only while that branch has a `refs/factory/queue/<branch>` ref, and at
+  merge; any other claim is checked as any caller's (`CLAIM_NOT_YOURS`). `lane-drop` releases
+  before it deletes the queue ref, which `test_real_gateway.py` pins. The ref's existence is the
+  whole test: binding it to its pusher was declined, since the lane token can already push and
+  merge. Merged in [#4738](https://github.com/lushly-dev/afd/pull/4738).
   - **Checks:** `tests/test_gateway_claim_makers.py` (release and renewal by another session
     token refused, the owner, a legacy claim, the maker off GitHub) and
     `tests/test_gateway_evidence.py` (another session token, and a cell on another machine's
