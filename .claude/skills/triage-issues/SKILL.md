@@ -65,6 +65,16 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
    `status:in-progress` is a claim (a cell's or a session's, through
    `scripts/issue-claim.mjs`) and wins over a leftover `status:triage`; never
    overwrite it. `issue-claim.mjs stale` lists the claims whose holder went quiet.
+   `status:parked` is the owner's: an issue or epic they parked takes no work and
+   raises no question until they unpark it (unrelated to a parked cell, which waits
+   on a decision with its claim kept). The gateway refuses to claim a parked issue,
+   and to add or remove the label on any route but the owner's. Leave it and its labels as you find
+   them, and never add or remove `status:parked` on your own judgment, even when
+   the parking looks stale. Name a violation `check` finds on a parked issue in the
+   report for the owner instead of repairing it, and leave an untriaged sub-issue
+   of a parked epic untriaged, named there too ([epics](references/epics.md)).
+   `status:deferred` never means parked: epics carry it by convention, and so do
+   operator-only and blocked issues.
 4. Classify each issue with the questions below. Before writing, run
    `check --labels <final set> --author <the issue's author.login>` (with `--assigned`
    if it will be); without `--author` the author rule is not judged. Write labels
@@ -199,7 +209,8 @@ claim or close the issue.
 
 ## Limits
 
-Writes are labels, adding an assignee, one deferral comment, sub-issue links, and
+Writes are labels (never `status:parked`, which only the owner adds or removes),
+adding an assignee, one deferral comment, sub-issue links, and
 (in mutating modes) filing sub-issues under `#1387` for contradicted or due gate
 decisions via `scripts/triage-gate-decisions.mjs`, and a unit's next-major epic
 with its `units.<unit>.epic` line (question 4). Opening and closing any other epic
@@ -219,5 +230,6 @@ don't. Name a required account or operator action, never a credential.
 - Priority: P0 #a | P1 #b | standard #c | legacy re-judged #d (old → new)
 - <Applied | proposed>: planned #a (<profile>, <needs/risk labels>) | deferred #b (<reason>) | owner #c (<why>)
 - Closure candidates: #d (<evidence>) | none
+- Parked, left as found: N; for the owner: #e (<violation, or untriaged under parked epic #f>) | none
 - Readback: N violations; dispatchable N (`issue-labels.mjs dispatch`), first #a, #b, #c
 ```

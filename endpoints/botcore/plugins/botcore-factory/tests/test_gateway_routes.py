@@ -6313,3 +6313,80 @@ def test_issue_get_refuses_a_read_that_names_another_issue(run, monkeypatch):
         FakeGitHub, "issue", lambda self, repo, n: {**read(self, repo, 101), "number": True}
     )
     assert gateway("lane", "issue-get", repo=REPO, number=1).error.code == "GITHUB_UNAVAILABLE"
+
+
+# ── The owner's hold on an issue (#4773) ───────────────────────────────────
+
+PARKED = "status:parked"
+
+
+def test_only_the_owner_route_parks_or_unparks_an_issue(run):
+    gateway = run(labels=[*LABELS, PARKED])
+    refused = gateway("foreman", "issue-label", repo=REPO, number=103, add=[PARKED])
+    assert refused.error.code == "FORBIDDEN"
+    assert "owner" in refused.error.suggestion
+    filing = {"repo": REPO, "title": "Parked at birth", "body": "Text.", "labels": [PARKED]}
+    born = gateway("foreman", "issue-create", **filing, dedupe_key="parked-foreman", parent=101)
+    assert born.error.code == "FORBIDDEN"
+    parked = gateway("owner", "issue-label", repo=REPO, number=103, add=[PARKED])
+    assert parked.success, parked.error
+    assert PARKED in parked.data["labels"]
+    # A write that leaves the label as it found it passes; taking it off is the owner's.
+    kept = gateway("foreman", "issue-label", repo=REPO, number=103, add=[PARKED])
+    assert kept.success, kept.error
+    assert not kept.data["changed"]
+    refused = gateway("foreman", "issue-label", repo=REPO, number=103, remove=[PARKED])
+    assert refused.error.code == "FORBIDDEN"
+    unparked = gateway("owner", "issue-label", repo=REPO, number=103, remove=[PARKED])
+    assert unparked.success, unparked.error
+    assert PARKED not in unparked.data["labels"]
+
+
+def test_a_parked_issue_is_never_claimed_and_a_release_keeps_the_owner_s_hold(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "parked",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "labels": ["status:planned", PARKED, "status:in-progress", "execution:bounded"],
+            "issues": [
+                {
+                    "number": 701,
+                    "title": "Planned issue",
+                    "state": "open",
+                    "labels": ["status:planned", "execution:bounded"],
+                },
+                {
+                    "number": 702,
+                    "title": "Parked issue",
+                    "state": "open",
+                    "labels": [PARKED, "execution:bounded"],
+                },
+            ],
+        },
+    )
+    session = gw.client("session")
+    holder = {"branch": "fix/wip", "machine": "laptop"}
+
+    def labels(number):
+        return gw.raw_github.issue(gw.repo, number)["labels"]
+
+    claim = {"repo": gw.repo, "numbers": [701, 702], "holder": holder}
+    refused = session.call("issue-claim", claim)
+    assert not refused["success"] and refused["error"]["code"] == "NOT_DISPATCHABLE"
+    assert PARKED in refused["error"]["message"]
+    assert labels(701) == ["status:planned", "execution:bounded"]
+    assert labels(702) == [PARKED, "execution:bounded"]
+
+    assert session.call("issue-claim", {**claim, "numbers": [701]})["success"]
+    # The owner parks the issue while it is claimed: no renewal, and the release keeps the hold.
+    with gw.raw_github._write(gw.repo) as data:
+        data["issues"][0]["labels"].append(PARKED)
+    renewal = session.call("issue-claim", {**claim, "numbers": [701]})
+    assert not renewal["success"] and renewal["error"]["code"] == "NOT_DISPATCHABLE"
+    released = session.call(
+        "issue-release", {"repo": gw.repo, "number": 701, "holder": holder, "reason": "parked"}
+    )
+    assert released["success"] and released["data"]["record"]["label"] == PARKED
+    assert sorted(labels(701)) == ["execution:bounded", PARKED]

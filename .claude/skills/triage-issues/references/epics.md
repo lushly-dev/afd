@@ -38,6 +38,13 @@ never set.
   execution profile. The type and that body line are the deferral reason, so an
   epic needs no deferral comment. Triage never dispatches an epic; it dispatches
   the sub-issues.
+- **Parked:** `status:deferred` on an epic is only that convention, not a hold.
+  When the owner parks an epic, it carries `status:parked` instead, and so does
+  each of its open sub-issues, so one label check tells parked work from an
+  ordinary epic and its live sub-issues. Only the owner adds or removes
+  `status:parked`; triage never does on its own judgment. A new sub-issue under a
+  parked epic stays untriaged, named in the triage report for the owner, so it is
+  neither planned nor parked without them.
 - **The plan links back:** the line under the title of its `STATUS.md` (or phase
   specification) reads `Epic: [#<n>](<issue URL>).`
 

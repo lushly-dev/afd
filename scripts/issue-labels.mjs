@@ -17,7 +17,8 @@
  *
  * `dispatch` lists the issues a factory cell may take, in dispatch order:
  * `priority:0`, then `priority:1`, then the rest, oldest first. It leaves out
- * anything not planned, `execution:expert-escalation`, assigned issues (the
+ * anything not planned (so never a `status:deferred` or owner-parked
+ * `status:parked` issue), `execution:expert-escalation`, assigned issues (the
  * owner's lane), claimed issues, issues breaking a rule, issues an open PR
  * would close, and a `breaking` issue until its unit's major window is open: the
  * unit is the one whose next-major epic (`units.<unit>.epic` in
@@ -70,7 +71,9 @@ const TRIAGE = 'status:triage';
 const PLANNED = 'status:planned';
 const IN_PROGRESS = 'status:in-progress';
 const DEFERRED = 'status:deferred';
-const STATUSES = [TRIAGE, PLANNED, IN_PROGRESS, DEFERRED];
+/** Owner-parked: no work, no questions until the owner unparks it; only the owner sets it. */
+const PARKED = 'status:parked';
+const STATUSES = [TRIAGE, PLANNED, IN_PROGRESS, DEFERRED, PARKED];
 const P0 = 'priority:0';
 const P1 = 'priority:1';
 const EXPERT = 'execution:expert-escalation';

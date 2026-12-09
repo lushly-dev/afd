@@ -146,7 +146,9 @@ the default branch), issue-claim refuses an issue from an account off it that th
 not accepted: no intake:accepted, one older than the last edit or undated, or one added last
 by anyone but the owner or the App (NOT_DISPATCHABLE), before any write. issue-label refuses
 the same when it adds status:planned or status:in-progress, unless the owner adds
-intake:accepted in the same call to an issue that did not have it.
+intake:accepted in the same call to an issue that did not have it. issue-claim refuses an
+issue the owner parked (status:parked) as NOT_DISPATCHABLE, a renewal included, and a release
+leaves status:parked on an issue the owner parked while it was claimed.
 pr-open and pr-merge refuse CLAIM_LOST when an issue in closes[] is held by another branch:
 stop, and let the foreman lane-drop the branch.
 
@@ -272,6 +274,9 @@ intake:accepted is the owner's acceptance of an issue from an account outside th
 trusted-author list: until it is on such an issue, intake holds the issue back. issue-label and
 issue-create refuse to add it (FORBIDDEN) on every route but owner; defer the issue with
 needs:decision, assigned to the owner, instead. Taking it off is allowed on any route.
+status:parked is the owner's hold on an issue: no work and no questions until the owner
+unparks it. issue-label and issue-create refuse to add or remove it (FORBIDDEN) on every route
+but owner. It is unrelated to a parked cell (cell-park).
 
 ## The audit
 

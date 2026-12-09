@@ -96,6 +96,9 @@ def test_load_reports_a_missing_or_unparsable_file(tmp_path):
         (["status:planned", "execution:bounded", "needs:approach", "risk:high", "type:bug"], False),
         (["status:deferred", "needs:decision"], True),
         (["status:in-progress", "execution:deep"], False),
+        (["status:parked", "type:feature"], False),
+        (["status:parked", "execution:bounded"], False),
+        (["status:parked", "needs:decision"], True),
     ],
 )
 def test_accepts_well_labelled_issues(labels, assigned):
@@ -104,6 +107,10 @@ def test_accepts_well_labelled_issues(labels, assigned):
 
 FLAGGED = [
     (["status:planned", "status:deferred", "execution:bounded"], r"2 status labels"),
+    (["status:parked", "status:deferred"], r"2 status labels \(status:deferred, status:parked\)"),
+    (["status:planned", "status:parked", "execution:bounded"], r"2 status labels"),
+    (["status:parked", "status:triage"], r"2 status labels"),
+    (["status:in-progress", "status:parked"], r"2 status labels"),
     (["status:in-progress", "status:triage"], r"status:triage left beside"),
     (["status:triage", "priority:medium"], r"legacy label priority:medium"),
     (["status:triage", "status:needs-info"], r"legacy label status:needs-info"),
@@ -160,6 +167,7 @@ def test_messages_are_the_javascript_checker_s_word_for_word():
         (["status:accepted"], True),
         (["status:in-progress", "status:triage"], False),
         (["status:planned"], False),
+        (["status:parked"], False),
     ],
 )
 def test_untriaged_is_no_status_or_only_triage_never_a_claim(labels, expected):
@@ -196,6 +204,8 @@ def test_dispatch_holds_back_the_owner_s_lane_claims_open_prs_and_rule_breakers(
             flat(14, ["status:planned"]),
             flat(15, ["status:deferred", "needs:decision"], assigned=True),
             flat(16, ["status:triage"]),
+            flat(17, ["status:parked", "execution:bounded"]),
+            flat(18, ["status:planned", "status:parked", "execution:bounded"]),
         ],
         DEFINITIONS,
         {13},
@@ -207,6 +217,7 @@ def test_dispatch_holds_back_the_owner_s_lane_claims_open_prs_and_rule_breakers(
         (12, "assigned: the owner's lane"),
         (13, "an open PR would close it"),
         (14, "breaks a rule: status:planned without an execution profile"),
+        (18, "breaks a rule: 2 status labels (status:planned, status:parked): keep exactly one"),
     ]
 
 

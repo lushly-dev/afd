@@ -556,3 +556,33 @@ async def test_lane_revert_catches_foreman_takeover_during_pr_state_before_rever
     assert not res.success
     assert res.error.code in ("FOREMAN_LOST", "FOREMAN_BUSY", "FOREMAN_STALE")
     assert "600" not in run.world_data().get("prs", {})
+
+
+async def test_an_owner_parked_issue_raises_no_question_until_it_is_unparked(make_run):
+    """#4773: ``status:parked`` means no questions, so owner-queue and waitingOnOwner skip it."""
+    run = make_run("backlog")
+    waiting = status.lane_status(run.factory(), None, None)["waitingOnOwner"]
+    assert "204" in [item["ref"] for item in experience.owner_queue(run.factory())["items"]]
+    world = run.world_data()
+    for raw in world["issues"]:
+        if raw["number"] == 204:
+            raw["labels"] = ["status:parked", "needs:decision"]
+    run.change_world(issues=world["issues"])
+    factory = run.factory()
+    assert "204" not in [item["ref"] for item in experience.owner_queue(factory)["items"]]
+    assert status.lane_status(factory, None, None)["waitingOnOwner"] == waiting - 1
+
+
+async def test_dropping_a_cell_whose_issue_the_owner_parked_keeps_the_hold(make_run):
+    """#4773: a release restores ``status:parked``, never ``status:planned``, on parked work."""
+    run = make_run("backlog")
+    world = run.world_data()
+    for raw in world["issues"]:
+        if raw["number"] == 205:
+            raw["labels"].append("status:parked")
+    run.change_world(issues=world["issues"])
+    dropped = await run.call("lane_drop", branch="fix/client-timeout", reason="Owner parked it")
+    assert dropped.success, dropped.error
+    labels = run.factory().world.github.get_issue(205).labels
+    assert "status:parked" in labels
+    assert "status:planned" not in labels and "status:in-progress" not in labels
