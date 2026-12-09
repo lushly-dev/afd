@@ -330,13 +330,7 @@ class Evidence:
     warnings: list[str] = field(default_factory=list)
 
 
-def _apply(finding: Finding, sets: dict, entry_id: str, warnings: list[str]) -> None:
-    if sets["disposition"] == "declined" and finding.label == "blocker":
-        warnings.append(
-            f"Decision {entry_id} declines a blocker (#{finding.pr} finding {finding.ident}), "
-            "which findings.mjs refuses: the block's state is kept"
-        )
-        return
+def _apply(finding: Finding, sets: dict, entry_id: str) -> None:
     finding.cls, finding.disposition = sets["class"], sets["disposition"]
     finding.state = {key: sets[key] for key in _DECIDED_KEYS if key in sets}
     finding.settled_by = entry_id
@@ -373,7 +367,7 @@ def read_evidence(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one pass over the 
             entry = settled.get((line["pr"], raw["id"]))
             if entry is not None:
                 used.add((line["pr"], raw["id"]))
-                _apply(finding, entry.data["sets"], entry.id, out.warnings)
+                _apply(finding, entry.data["sets"], entry.id)
             out.findings.append(finding)
     for key, entry in sorted(settled.items()):
         if key in used:

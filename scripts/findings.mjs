@@ -167,11 +167,10 @@ export function checkFinding(finding) {
 	if (lines) return `${where}: ${lines}`;
 	if (!DISPOSITIONS.includes(finding.disposition))
 		return `${where}'s disposition must be one of ${list(DISPOSITIONS)}`;
-	if (finding.disposition === 'declined') {
-		if (finding.label === 'blocker')
-			return `${where} is a blocker, which cannot be declined: fix it (valid), dispute it (noise) or defer it (valid, deferred)`;
-		if (!text(finding.reason, 300)) return `${where} is declined and needs its reason`;
-	}
+	// A blocker may be declined too: the label is the reviewer's view of severity, and the session
+	// that owns the change decides what it takes, with its reason on the record (#4714).
+	if (finding.disposition === 'declined' && !text(finding.reason, 300))
+		return `${where} is declined and needs its reason`;
 	if (decides(finding)) {
 		if (!DECISIONS.includes(finding.decision))
 			return `${where} is valid and needs a decision: one of ${list(DECISIONS)}`;

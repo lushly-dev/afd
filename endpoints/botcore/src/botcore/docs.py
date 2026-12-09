@@ -568,7 +568,7 @@ first, as the limit permits. Each log read is one counted request.
   text. Lines carry the rules' version; a steps line made by older rules is read again.
   `review` lines (`review:<pull request>`): `pr`, `merged`, `first_read`, `status`, `why`,
   `block` (a digest of its lines), `edited`, `passes` (`[pass, tree, reviewer, effort]`) and
-  `findings`, each with the block's keys but a declined improvement's `reason`, which is prose;
+  `findings`, each with the block's keys but a declined finding's `reason`, which is prose;
   `added.command` and `covered_by` are kept when they resolve to a known check, command or
   repository test path and replaced with `digest:<16hex>` otherwise.
   `proof` lines (`proof:<run>`): `run`, `started`, `tree`, `commit`, `source`, `check`, `steps`
@@ -770,8 +770,8 @@ branch tip as of today in both windows rather than historical snapshots.
 - By class (from the `reviews`, `runs` and `main` sources and the decision files). The
   population is merged, reviewed pull requests, by when they merged: a finding on a change that
   was abandoned is in no count. A finding's decision is its block's or, where a decision file at
-  the default branch's tip settles it, that file's (`settled_by`; a declined blocker is refused
-  and warned of). The checks on its state: a local `pnpm verify` run on exactly the tree its
+  the default branch's tip settles it, that file's (`settled_by`, a declined blocker included).
+  The checks on its state: a local `pnpm verify` run on exactly the tree its
   reviewer read answers for every check it planned (a step's origin is the CI check
   `<workflow> / <leg> / <step>`, and a hook group step's commands each `... / <command>` as its
   summary gave them; a matrix job's leg is its one leg, or the one the file or the record has

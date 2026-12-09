@@ -8,7 +8,7 @@ local `pnpm verify` run and the state of an issue a finding was deferred to.
   BLOCK_PROBLEMS), `block` (a digest of the block's lines, to tell a later edit), `edited`
   (a later read found another block, which does not replace this one), `passes` (`[pass, tree,
   reviewer, effort]`) and `findings`. A finding keeps the block's keys but the reason a
-  declined improvement gives, which is prose: `id`, `pass`, `label`, `class`, `file`, `lines`,
+  declined finding gives, which is prose: `id`, `pass`, `label`, `class`, `file`, `lines`,
   `disposition` and, by its state, `decision`, `reason` (for `no-check`), `covered_by`,
   `issue`, `added` and `proof`.
 - `proof` (`proof:<run>`): one run of one check as the proof's own record on a machine holds

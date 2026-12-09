@@ -7,7 +7,7 @@ description: >
   reviewer, or reviewing a spec or proposal.
 metadata:
   source: botcore
-  version: 2.2.0
+  version: 2.3.0
   portable: true
 ---
 
@@ -23,7 +23,7 @@ The fresh-agent rule: the reviewer gets the artifact, what it must satisfy, and 
 
 - **Give** the diff or file path, the acceptance criteria or spec, and the base commit SHA, using absolute paths: a subagent may start in another worktree, and a reviewer left to find the base may read a stale checkout.
 - **Withhold** your reasoning, dead ends and drafts; they lead the reviewer into the blind spots it exists to catch.
-- **Delete the previous review before a fresh re-review**, and don't quote it: prior findings anchor the reviewer on old fixes instead of the current artifact. A focused pass that only verifies named blockers is the exception; say that is its whole scope.
+- **Delete the previous review before a fresh re-review**, and don't quote it: prior findings anchor the reviewer on old fixes instead of the current artifact. A focused re-check is the exception: it verifies the named fixes and looks for new defects only in what they changed, security anywhere; say that is its whole scope.
 - The reviewer reports and never edits; the author fixes.
 
 ## Modes
@@ -63,11 +63,11 @@ Ground each finding in something you read or ran, not in memory of how an API us
 
 | Label | Meaning |
 |---|---|
-| BLOCKER | Must fix before merge: a demonstrated bug, security or data-loss hole, broken contract or unmigrated breaking change, untested new behaviour, unmet acceptance criterion. |
+| BLOCKER | Must fix before merge: a demonstrated bug on a path real use reaches, a security or data-loss hole, broken contract or unmigrated breaking change, untested new behaviour, unmet acceptance criterion. |
 | IMPROVEMENT | Worth doing, doesn't block: reuse, docs, types, duplication, polish (say when minor). |
 | PRAISE | A specific pattern worth keeping or copying. Optional. |
 
-Severity follows impact, not how easy the fix is. Report every finding you can support; the author decides what to act on. Blockers first, one line each:
+Severity follows impact, not how easy the fix is. A blocker says what reaches it (the caller, input or timing) and that the product supports that path. A failure that needs contrived input, timing the code never meets or a setup the product does not support is at most an IMPROVEMENT marked as an edge case; don't ask for new machinery (locks, tokens, retries) or a test for each such case. Input an attacker or an untrusted caller controls is never contrived: security and data loss keep their label. Report every finding you can support; the author decides what to act on. Blockers first, one line each:
 
 ```text
 BLOCKER src/store.ts:42 — what is wrong and its impact. Evidence: what you read or ran. Fix: the smallest change.
@@ -75,6 +75,6 @@ BLOCKER src/store.ts:42 — what is wrong and its impact. Evidence: what you rea
 
 End with a verdict: approve, or revise with the blockers listed. Return the review in your reply or on the PR, not as a file in the working tree, where it gets committed or anchors the next reviewer.
 
-The author fixes every blocker, decides each improvement (recording why one is skipped), and re-reviews as above.
+The author owns the outcome: it takes the findings it agrees with, records why it declined any other, blocker or improvement, and asks for a re-check only where a fix could have broken something. A focused re-check verifies the fixes it names and reports new defects only in what they changed, apart from security. Passes that keep finding new blockers point at the design, not at one more pass.
 
-**Record the verdict where the merge reads it.** When a branch goes to botcore-factory's merge lane through the factory gateway, the author records each lane's verdict with `factory-cell call review-record` (`{worktree, lanes: [{lane, model, effort, verdict, fixed?, deferred?}]}`, adding `"session": true` when an interactive session hands its branch to the lane). It records the worktree's clean, committed head, so commit the fixes first; a new commit needs a new record. The lane and the `factory/review` check read that record, not the pull request body. A lane with an unresolved blocker is `fail`, a lane named twice is refused, and so is a passing self-review with no independent lane.
+**Record the verdict where the merge reads it.** When a branch goes to botcore-factory's merge lane through the factory gateway, the author records each lane's verdict with `factory-cell call review-record` (`{worktree, lanes: [{lane, model, effort, verdict, fixed?, deferred?}]}`, adding `"session": true` when an interactive session hands its branch to the lane). It records the worktree's clean, committed head, so commit the fixes first; a new commit needs a new record. The lane and the `factory/review` check read that record, not the pull request body. A lane with an unresolved blocker (not fixed, deferred or declined with its reason) is `fail`, a lane named twice is refused, and so is a passing self-review with no independent lane.

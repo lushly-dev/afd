@@ -566,10 +566,7 @@ describe('add', () => {
 			/disposition 2 "fine" is not one of valid, overlap, noise, declined/,
 		],
 		[['--dispositions', 'valid,declined,valid'], /finding 2 is declined and needs its reason/],
-		[
-			['--dispositions', 'declined,valid,valid', '--reason', '1=no'],
-			/blocker, which cannot be declined/,
-		],
+		[['--dispositions', 'declined,valid,valid'], /finding 1 is declined and needs its reason/],
 		[
 			['--dispositions', 'valid,valid,valid', '--reason', '1=no'],
 			/names finding 1, which is valid, not declined/,
@@ -589,6 +586,56 @@ describe('add', () => {
 			assert.match(added.out, reason);
 			assert.deepEqual([state().passes.length, state().findings.size], [0, 0]);
 		});
+
+	it('records a declined blocker with its reason, which the block keeps', () => {
+		const { call, inputs, state } = fixture();
+		call('snapshot');
+		inputs.r = report(BLOCKER);
+		const added = call(
+			'add',
+			'--report',
+			'r',
+			'--reviewer',
+			'm',
+			'--effort',
+			'high',
+			'--dispositions',
+			'declined',
+			'--reason',
+			'1=needs a clock that runs backwards; not reachable here'
+		);
+		assert.equal(added.code, 0, added.out);
+		const one = state().findings.get('1');
+		assert.deepEqual(
+			[one.label, one.disposition, one.reason, one.decision],
+			['blocker', 'declined', 'needs a clock that runs backwards; not reachable here', undefined]
+		);
+		const rendered = call('render');
+		assert.equal(rendered.code, 0, rendered.out);
+		assert.match(
+			rendered.out,
+			/"label":"blocker"[^\n]*"disposition":"declined","reason":"needs a clock/
+		);
+	});
+
+	it('amends a blocker to declined with its reason', () => {
+		const { call, state } = withPass();
+		const amended = call(
+			'amend',
+			'--finding',
+			'1',
+			'--disposition',
+			'declined',
+			'--reason',
+			'unsupported setup'
+		);
+		assert.equal(amended.code, 0, amended.out);
+		const one = state().findings.get('1');
+		assert.deepEqual(
+			[one.label, one.disposition, one.reason, one.decision],
+			['blocker', 'declined', 'unsupported setup', undefined]
+		);
+	});
 
 	it('refuses a report with no snapshot, and a tree that is not one', () => {
 		const { call, inputs } = fixture();
@@ -738,10 +785,7 @@ describe('amend', () => {
 			/\(missing-test\): only a valid finding of a defect/,
 		],
 		[['--finding', '1', '--file', '/abs/a.mjs'], /not relative to the repository/],
-		[
-			['--finding', '1', '--disposition', 'declined', '--reason', 'no'],
-			/blocker, which cannot be declined/,
-		],
+		[['--finding', '1', '--disposition', 'declined'], /declined and needs its reason/],
 	];
 	for (const [options, reason] of refusals)
 		it(`refuses ${options.join(' ')}`, () => {
