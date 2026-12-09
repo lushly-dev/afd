@@ -212,9 +212,15 @@ jobs:
         run: |
           cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp
           echo "LOAM_HELLO_MCP_BINARY=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/hello-mcp" >> "$GITHUB_ENV"
-      # A session bus for single instance, and a display for the webview.
+      # A session bus for single instance, and a display for the webview. The bus cannot activate the Secret Service
+      # (#4724): gnome-keyring is installed for the step above, and with no daemon running each `nokey` lookup would
+      # wait 25 s for an activation that never completes.
       - name: Desktop suite under tauri-driver
-        run: dbus-run-session -- xvfb-run -a pnpm -F @lushly-dev/loam-desktop test:desktop
+        run: |
+          bus_home=$(mktemp -d)
+          trap 'rm -rf "$bus_home"' EXIT
+          bus_config=$(endpoints/loam/packages/desktop/test/session-bus-config.sh "$bus_home")
+          dbus-run-session --config-file "$bus_config" -- xvfb-run -a pnpm -F @lushly-dev/loam-desktop test:desktop
       - name: Build the installers
         run: |
           pnpm -F @lushly-dev/loam-desktop build:installers
