@@ -835,6 +835,8 @@ def _push_remote_handoff(
             "after which lane-handoff takes the new head",
             recovery=EXTERNAL,
         )
+    if item.worktree:
+        factory.world.github.use_session_writer(item.worktree, item.branch)
     try:
         factory.world.git.push_handoff_inbox(
             item.worktree or "", req_id, item.branch, item.head, payload
@@ -948,7 +950,7 @@ def lane_handoff(
     else:
         cell = _find_cell_in_view(view_state, branch)
     queue._check_clean(factory, worktree)
-    queue._check_review(factory, worktree, head)
+    queue._check_review(factory, worktree, head, branch, session=bool(cell.get("session")))
     resolved_body_file = body_file or cell.get("bodyFile")
     queue._check_body(factory, worktree, resolved_body_file, list(cell.get("issues") or []))
     gate_state = {"events": view_state.get("events", [])}

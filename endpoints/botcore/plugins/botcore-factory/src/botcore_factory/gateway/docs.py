@@ -30,7 +30,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
 - session: reads, issue-claim and issue-release for your own issues, branch-push to
   refs/factory/queue/<branch> only, ref-publish to refs/factory/inbox/<id> only (hand your
   branch to the lane rather than merging it), review-record, evidence-publish for the
-  issue you hold, and writer-issue and writer-revoke for your own writer (Writers, below).
+  issue you hold, and writer-issue, writer-revoke and writer-list for your own writer
+  (Writers, below).
 - session, foreman, lane and owner: ref-publish and ref-delete of this machine's readiness
   record, refs/factory/hosts/<alias> (host.json, whose id is the alias, at most 16 KiB). A
   record is bound to the machine the first writer's token names (its actor after `@`); another
@@ -123,7 +124,7 @@ writer-revoke {writer_id}: the foreman and a session revoke the writers they iss
 otherwise), the lane and the owner any, even of a repository no longer served; changed is false
 when it had already lapsed or been revoked. The operator's own tokens are never revoked here
 (NOT_FOUND).
-writer-list {branch?}: the writers, never a token.
+writer-list {branch?}: the writers, never a token; on the session route only those it issued.
 
 ## Claims
 
@@ -283,7 +284,9 @@ then). notCovered says what outside never compares (branch pushes to anything bu
 open pull requests, refs outside refs/heads among them): an empty outside is not "nothing
 else was written"; read GitHub's repository activity log for those. GitHub's event and comment
 feeds give their latest 100 items; when that cuts the window, outsideFrom names the time from
-which outside is whole.
+which outside is whole. withoutWriter counts, by actor, the reviews and queue pushes in the
+window made with a token that is no writer (#4365): the shared cell.token is retired once no
+cell@<host> actor is left there, and writers are required once it is empty.
 
 ## Idempotent writes
 

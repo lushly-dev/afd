@@ -91,6 +91,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
         "evidence-publish",
         "writer-issue",
         "writer-revoke",
+        "writer-list",
     ),
     "foreman": (
         *READS,

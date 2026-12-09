@@ -20,9 +20,11 @@ and repairs. Then run prepare-pr in lane mode: it records the review with
 factory-cell's review-record and enqueues with a title and body through factory-cell. End your
 turn once the branch is queued (or held); you are resumed only if it is ejected.
 Your shell inherits the T3 Code service's gateway route (foreman or session), which is not
-yours. factory-cell switches itself to the cell route and ~/.config/factory-gateway/cell.token;
-for any factory-gateway call, put FACTORY_GATEWAY_ROUTE=cell FACTORY_GATEWAY_TOKEN=
-FACTORY_GATEWAY_TOKEN_FILE=~/.config/factory-gateway/cell.token before `uv run`.
+yours. factory-cell switches itself to the cell route and your own writer token,
+.factory/cell.token in this worktree (else ~/.config/factory-gateway/cell.token); for any
+factory-gateway call, put FACTORY_GATEWAY_ROUTE=cell FACTORY_GATEWAY_TOKEN=
+FACTORY_GATEWAY_TOKEN_FILE=<that file> before `uv run`. A WRITER_MISSING refusal means the foreman
+has not attached this worktree yet: tell it, wait for its answer, then retry the same call.
 Run the tests you changed, not whole suites or reproduction loops: the lane's validation shares
 this host. A new or rebased worktree needs `pnpm install --frozen-lockfile` (start-session runs it)
 and a build of the packages your tests and the pre-queue typecheck import before they pass:
@@ -73,7 +75,15 @@ A cell whose worktree is still being prepared ten minutes after it started never
 `task_cancel` it, `lane-drop` it and start it again. If `delegate_task`'s worktree isolation
 fails, say so in the report; never create a cell's checkout in the shell. Pass the cell's
 `worktree` path to `cell-attach` once known so the lane records `cell["worktree"]` and writes
-`<worktree>/.factory/cell.json` for the cell hooks.
+`<worktree>/.factory/cell.json` for the cell hooks. The same call issues the cell's writer token,
+bound to its branch, into `<worktree>/.factory/cell.token` (#4365). A cell that reports
+`WRITER_MISSING` was started before you attached it and has no host `cell.token` to fall back
+to: attach it, then tell it to retry. `writerRefused` in `cell-attach`'s answer names why the
+gateway issued none (a foreman token naming no machine, another caller's claim or writer); the
+cell then writes with the host's `cell.token` while one is installed. `cell-park` and `lane-drop`
+revoke the branch's writers and remove the worktree's `.factory/cell.token`, and the lane revokes
+them when the branch lands: attach a parked cell again before resuming it. A writer that lapses
+(after `writers.leaseHours`) is no longer presented either; attaching again issues a new one.
 
 ## Where to ask
 
@@ -126,7 +136,7 @@ until it is resolved.
 | `ejected` with `node-missing` | The branch's own `.nvmrc` names a Node the lane host lacks (or an alias), or the branch deletes or blanks `.nvmrc` (resume the cell to restore `main`'s; the lane validates no branch without a pinned Node, so removing `.nvmrc` on purpose is the owner's change to `main`). If the bump is not the issue's point, resume the cell to keep `main`'s `.nvmrc`. If it is, installing that Node on the lane host is the owner's: ask, then `ejection-excuse` the ejection and resume the cell to enqueue again. `main`'s own `.nvmrc` missing its Node pauses the lane as a `lane-error` instead |
 | Second counted ejection of one branch | A diagnosis on the stronger route first, then resume the cell with it (`lane-status` shows `countedEjections`) |
 | `ejection-limit` | The branch's own failures reached `cells.maxEjections`. If the last one was a known flake, `ejection-excuse` it, which answers this, and resume the cell. Otherwise `cell-park` it with the diagnosis (which posts the question with a long lease, assigns the owner, adds `needs:decision`, frees the seat and lists it in `owner-queue`), or `lane-drop` it if the branch should be abandoned |
-| Parked cell answered | `owner-queue` lists the decision item with `branch` and `answered: true` once the owner replies on the issue. After triage removes `needs:decision` and unassigns the issue, resume the cell's thread to finish and `lane-enqueue` (or `lane-drop` it if the decision cancels the work) |
+| Parked cell answered | `owner-queue` lists the decision item with `branch` and `answered: true` once the owner replies on the issue. After triage removes `needs:decision` and unassigns the issue, `cell-attach` it again with its worktree (parking revoked its writer and removed `.factory/cell.token`), then resume the cell's thread to finish and `lane-enqueue` (or `lane-drop` it if the decision cancels the work) |
 | `merged`, `queue-room` | Start a cell if `canStartCell` |
 | `flaky` | A suite passed only on its single retry (`steps`; passed or not, the branch goes on as the lane decided). Search open issues for the step's name (`gh issue list --search '"<step>" in:title,body'`, quoted, since a step's name holds a colon). If one tracks it, comment the branch, head and `logPath` there; otherwise file one naming them and triage it (`triage-issues`: a flake is usually `needs:repro`). Then `event-resolve` it with the issue. The same step flaking on several branches is one issue |
 | `machine-held` | A machine validation passed, but Loam OS did not confirm the run's final stop, so a process may outlive it and no verify record was copied. The lane's destroy of the held machine (`machineId`, run `machineRun`) could not confirm the container gone, or the call failed, so the lane paused with the branch requeued: Loam OS gives a branch one machine, and the branch cannot validate again until that one is released. Ask whoever runs the Loam OS host to check it (`machine-inspect`) and release it with `machine-destroy`, then `lane-resume` and `event-resolve` it. The same host holding machines again and again is an issue to file |

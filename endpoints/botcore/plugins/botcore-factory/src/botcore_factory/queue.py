@@ -108,6 +108,31 @@ def gateway_review_refusal(record: dict[str, Any] | None, head: str) -> str | No
     return review_refusal(record, head)
 
 
+def review_writer_refusal(record: dict[str, Any] | None, entry: dict[str, Any]) -> str | None:
+    """Why a passing record is not one the queued ``entry``'s own writer made, or None.
+
+    With the adapter's ``review_writer = "bound"`` the lane accepts only a record of the queued
+    branch whose writer token was bound to that branch: a ``session`` writer for a session's
+    hand-off and a ``cell`` writer otherwise (#4365)."""
+    branch = entry.get("branch")
+    kind = "session" if entry.get("session") else "cell"
+    record = record or {}
+    writer = record.get("writer")
+    if record.get("branch") != branch:
+        return (
+            f"The review of {entry.get('head')} was recorded for {record.get('branch')}, "
+            f"not {branch}"
+        )
+    if not isinstance(writer, dict):
+        return f"No writer token bound to {branch} recorded its review"
+    if writer.get("branch") != branch or writer.get("kind") != kind:
+        return (
+            f"The review was recorded by a {writer.get('kind')} writer of {writer.get('branch')}, "
+            f"not a {kind} writer of {branch}"
+        )
+    return None
+
+
 def record_review(factory: Factory, worktree: str, lanes: list[dict[str, Any]]) -> dict[str, Any]:
     """``review-record``: the worktree's committed head, with its lanes' verdicts, recorded
     through the factory gateway, where the lane reads it (``review_source = "gateway"``) and
@@ -125,6 +150,7 @@ def record_review(factory: Factory, worktree: str, lanes: list[dict[str, Any]]) 
             recovery=EXTERNAL,
             files=files,
         )
+    factory.world.github.use_session_writer(worktree, branch)
     try:
         record = factory.world.github.record_review(branch, head, lanes)
     except GatewayError as exc:
@@ -145,10 +171,24 @@ def record_review(factory: Factory, worktree: str, lanes: list[dict[str, Any]]) 
     return {"branch": branch, **record}
 
 
-def _check_review(factory: Factory, worktree: str, head: str) -> None:
+def _check_review(
+    factory: Factory,
+    worktree: str,
+    head: str,
+    branch: str | None = None,
+    *,
+    session: bool = False,
+) -> None:
+    """Refuse a head the lane would eject as ``review-unverified``: with ``review_source =
+    "gateway"`` one with no passing record, and with ``review_writer = "bound"`` too one whose
+    record the queued ``branch``'s own writer did not make (#4365)."""
     if factory.config.review_source == "gateway":
         try:
-            refusal = gateway_review_refusal(factory.world.github.review_get(head), head)
+            found = factory.world.github.review_get(head)
+            refusal = gateway_review_refusal(found, head)
+            if refusal is None and branch and factory.config.review_writer == "bound":
+                entry = {"branch": branch, "head": head, **({"session": True} if session else {})}
+                refusal = review_writer_refusal(found, entry)
         except GatewayUnavailable as exc:  # An outage is the gateway's, not the review's.
             raise Refusal(
                 "GATEWAY_UNAVAILABLE",
@@ -177,7 +217,8 @@ def _check_review(factory: Factory, worktree: str, head: str) -> None:
                 "REVIEW_MISSING",
                 f"No passing review is recorded for {head}: {refusal[:300]}",
                 "Run prepare-pr in lane mode on this head (it records the review with the "
-                "gateway's review-record), then lane-enqueue again",
+                "gateway's review-record, with this branch's own writer token), then "
+                "lane-enqueue again",
                 recovery=EXTERNAL,
             )
         return
@@ -823,7 +864,7 @@ def enqueue(
     )
     _check_host(factory)
     _check_clean(factory, worktree)
-    _check_review(factory, worktree, head)
+    _check_review(factory, worktree, head, branch, session=bool(cell.get("session")))
     _check_body(
         factory, worktree, body_file or cell.get("bodyFile"), list(cell.get("issues") or [])
     )
@@ -890,6 +931,7 @@ def enqueue(
                 "Commit everything, then lane-enqueue again: the checks run on the new head",
                 recovery=EXTERNAL,
             )
+        factory.world.github.use_session_writer(worktree, branch)
         try:
             factory.world.git.push_queue_ref(worktree, branch, head)
         except GatewayUnavailable:

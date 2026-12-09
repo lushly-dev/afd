@@ -499,7 +499,7 @@ lane's loop can hold without its queued branches' code being able to merge).
 | `review-get` | C S F L O | `head` | `head`, `base?`, `branch`, `verdict`, `lanes[]`, `recordedAt`, `writer?` (as `review-record` keeps it) | `NOT_FOUND` | G2 |
 | `writer-issue` | F S O | `branch` (the kind is the route's: `cell` from the foreman, `session` from a session; the machine is the one the caller's token names) | `id`, `actor`, `branch`, `machine`, `expiresAt`, `token` (shown once; only its digest is kept), `replaced?` (the id of the caller's own writer it replaced) | `NOT_HOLDER` (another caller holds the branch's claim), `WRITER_ACTIVE` (another caller's writer is active for it), `WRITER_CANNOT_ISSUE`, `MACHINE_UNNAMED`, `VALIDATION_ERROR` (a branch git would refuse) | G2 (amendment) |
 | `writer-revoke` | F S L O | `id` | `id`, `revokedAt`, `changed` (false when it was already revoked or had lapsed) | `NOT_FOUND`, `NOT_YOURS` (a foreman or session revokes only writers it issued; the lane and the owner any) | G2 (amendment) |
-| `writer-list` | F L O | `branch?` | `writers[] { id, actor, kind, branch, machine, issuedAt, expiresAt, revokedAt? }`, never a token | — | G2 (amendment) |
+| `writer-list` | S F L O | `branch?` | `writers[] { id, actor, kind, branch, machine, issuedAt, expiresAt, revokedAt? }`, never a token | — | G2 (amendment) |
 | `lane-heartbeat` | L O H | `host`, `running`, `queued`, `last_merge_at?` | `lane` (as `gateway-status` lists it) | `VALIDATION_ERROR` (a time without its zone), `SECRET_IN_BODY` | G1 |
 | `gateway-wait` | F L O | `consumer`, `kinds[]?`, `timeout_ms?` | `events[] { id, kind, target, at, sharedAccount?, detail? }`, or `{ events: [], timedOut: true }` | — | G3 |
 

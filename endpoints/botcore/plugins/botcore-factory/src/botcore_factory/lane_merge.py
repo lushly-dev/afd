@@ -809,6 +809,9 @@ class Merging(Advancing):
         with contextlib.suppress(WorldError):
             self.world.git.delete_handoff_ejection(branch)
         lane_machine.destroy_machine(self.world, entry, reason="merged", force=True)
+        # Its writers write nothing more for a landed branch; one left active lapses (#4365).
+        with contextlib.suppress(WorldError):
+            self.world.github.revoke_writers(branch)
         full = len(holding_seats(self.state)) >= self.dial("cells.max")
         self.state["queue"].remove(entry)
         self.record(

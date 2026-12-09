@@ -298,7 +298,9 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             thread: The thread delegate_task returned.
             worktree: Optional path to the cell's worktree; recorded in state and marked with
                 ``.factory/cell.json`` so cell hooks identify it even before branch creation or
-                during rebases.
+                during rebases. The cell's own writer token, bound to its branch, is issued into
+                ``.factory/cell.token`` there (the cell's ``writer`` id, or ``writerRefused``
+                naming why the gateway issued none, #4365).
         """
         return await run(lambda: success({"cell": cells.attach(get(), branch, thread, worktree)}))
 

@@ -13,6 +13,7 @@ from botcore.failures import disk_full, failing_tests
 
 from botcore_factory.claims import parse_time
 from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
+from botcore_factory.fixture_writers import FixtureWriters
 from botcore_factory.gateway.reviews import lane_name, lane_refusal
 from botcore_factory.job import final_attempts, flaky
 from botcore_factory.labels import ACCEPTED, acceptance_from, author_identity
@@ -60,7 +61,7 @@ def _issue(data: dict[str, Any], *, one: bool = False) -> Issue:
     )
 
 
-class FixtureGitHub:
+class FixtureGitHub(FixtureWriters):
     def __init__(self, store: FixtureWorld) -> None:
         self.store = store
 

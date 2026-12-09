@@ -710,3 +710,21 @@ def test_a_writer_issued_over_a_route_opens_only_its_own_branch(gateway):
         json={"command": "gateway-status"},
     )
     assert again.status_code == 401
+
+
+def test_a_writer_s_token_is_never_kept_in_the_gateway_s_files(gateway):
+    client, _, data, _, _ = gateway
+    foreman = token_store(data).issue("foreman", "agent", "foreman@desk-a")[1]
+    issued = call(client, foreman, "foreman", "writer-issue", repo=REPO, branch="fix/parser")
+    assert issued["success"], issued
+    secret = issued["data"]["token"]
+    journaled = [
+        path
+        for path in data.rglob("*")
+        if path.is_file() and b'"writer-issue"' in path.read_bytes()
+    ]
+    assert journaled, "the journal recorded the call"
+    kept = [
+        path for path in data.rglob("*") if path.is_file() and secret.encode() in path.read_bytes()
+    ]
+    assert kept == []

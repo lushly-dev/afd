@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 from botcore_factory.claims import Claim
 from botcore_factory.github_rerun import GitHubRerunMixin, _latest_check_run
@@ -22,6 +22,7 @@ from botcore_factory.real_run import Run, parse_json
 from botcore_factory.world import (
     Comment,
     GatewayError,
+    GatewayUnavailable,
     Issue,
     MergeProgress,
     PrChange,
@@ -688,6 +689,54 @@ class GhGitHub(GitHubRerunMixin):
     def job_log(self, job: int) -> str:
         return self.run(["gh", "api", f"repos/{self.repository()}/actions/jobs/{int(job)}/logs"])
 
+    def issue_writer(self, branch: str) -> dict[str, Any]:
+        data = self._gateway.call("writer-issue", {"repo": self.repository(), "branch": branch})
+        return {key: data.get(key) for key in ("id", "token", "expiresAt", "replaced")}
+
+    def use_session_writer(self, worktree: str, branch: str) -> None:
+        if self._gateway.route() != "session":
+            return
+        from pathlib import Path
+
+        from botcore_factory import session_writer
+
+        base, repo, root = self._gateway, self.repository(), Path(worktree)
+        held: dict[str, Any] = {}
+
+        def writer(renew: bool) -> GatewayBridge | None:
+            if renew or "bridge" not in held:
+                stale = held.get("token") if renew else None
+                token = session_writer.writer_token(base, root, repo, branch, stale=stale)
+                held["token"] = token
+                held["bridge"] = None if token is None else GatewayBridge(_session_client(token))
+            return cast("GatewayBridge | None", held["bridge"])
+
+        base.use_writer(writer)
+
+    def revoke_writers(self, branch: str) -> list[str]:
+        """A gateway older than ``writer-*`` (COMMAND_NOT_FOUND) has issued none to revoke."""
+        try:
+            listed = self._gateway.call(
+                "writer-list", {"repo": self.repository(), "branch": branch}
+            )
+        except GatewayError as exc:
+            if exc.code == "COMMAND_NOT_FOUND":
+                return []
+            raise
+        revoked = []
+        for row in listed.get("writers") or []:
+            if not isinstance(row, dict) or row.get("revokedAt") or row.get("branch") != branch:
+                continue
+            try:
+                done = self._gateway.call("writer-revoke", {"writer_id": str(row.get("id"))})
+            except GatewayError as exc:
+                if exc.code == "NOT_YOURS":  # Another issuer's (a session's): the lane revokes it.
+                    continue
+                raise
+            if done.get("changed"):
+                revoked.append(str(row.get("id")))
+        return revoked
+
     def dequeue_pr(self, pr: int, head: str) -> bool:
         """Gateway ``pr-dequeue``, bound to ``head``: it refuses HEAD_MOVED for any other head
         and can never merge or queue. Its ``dequeued`` says whether GitHub took the pull
@@ -811,3 +860,24 @@ def _run_state(run: dict[str, Any]) -> str:
     if conclusion == "skipped":
         return "skipped"
     return "cancelled" if conclusion in ("cancelled", "stale") else "failure"
+
+
+def _session_client(token: str) -> Any:
+    """A gateway client on the session route that presents ``token`` (a session's writer)."""
+    from botcore.host_client import resolve_remote_client
+
+    from botcore_factory.real_gateway import SETUP_DOC
+
+    resolved = resolve_remote_client(
+        "factory-gateway",
+        "FACTORY_GATEWAY",
+        "GATEWAY_UNAVAILABLE",
+        SETUP_DOC,
+        url=None,
+        route="session",
+        token=token,
+    )
+    if isinstance(resolved, dict):
+        err = resolved.get("error") if isinstance(resolved.get("error"), dict) else {}
+        raise GatewayUnavailable(str((err or {}).get("message") or "No gateway for the writer"))
+    return resolved

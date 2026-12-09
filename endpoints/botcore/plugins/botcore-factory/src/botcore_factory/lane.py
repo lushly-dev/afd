@@ -1034,6 +1034,8 @@ class Step(Merging, Coverage):
                 f"Reading the review of {entry['branch']} from the factory gateway failed: {exc}"
             ) from exc
         why = queue.gateway_review_refusal(record, head)
+        if why is None and self.config.review_writer == "bound":
+            why = queue.review_writer_refusal(record, entry)
         if why is not None:
             self.eject(entry, "review-unverified", why)
             return False

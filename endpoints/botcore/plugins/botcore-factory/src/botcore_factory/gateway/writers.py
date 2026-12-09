@@ -291,9 +291,16 @@ def writer_revoke(gw: Gateway, writer_id: str) -> CommandResult[Any]:
 
 
 def writer_list(gw: Gateway, repo: str, branch: str | None = None) -> CommandResult[Any]:
+    """The writers of ``repo`` (of ``branch``), never a token. A session sees only the writers
+    it issued, so it learns no other machine's cells."""
     gw.repo(repo)
-    rows = [_public(r) for r in _writers(gw, repo, branch)]
-    active = sum(1 for r in _writers(gw, repo, branch) if r.active)
+    found = _writers(gw, repo, branch)
+    if gw.route == "session":
+        caller = caller_token()
+        mine = caller.id if caller is not None else str(_actor().get("id") or "")
+        found = [r for r in found if (r.scope or {}).get("issuer") == mine]
+    rows = [_public(r) for r in found]
+    active = sum(1 for r in found if r.active)
     return success({"writers": rows}, reasoning=f"{len(rows)} writer(s), {active} active")
 
 

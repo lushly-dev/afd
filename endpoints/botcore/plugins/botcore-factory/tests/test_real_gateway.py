@@ -341,6 +341,7 @@ def test_cells_drop_releases_via_issue_release_and_park_avoids_reserved_marker(t
         "issue-comment",
         "issue-set",
         "issue-label",
+        "writer-list",  # The park revokes the branch's writers (#4365).
     ]
     assert gw.calls[0][2]["lease_hours"] == 168.0
     issue_201 = gw.raw_github.issue(gw.repo, 201)
@@ -368,7 +369,7 @@ def test_cells_drop_releases_via_issue_release_and_park_avoids_reserved_marker(t
     ).success
     gw.calls.clear()
     assert _run_cmd(host, "lane_drop", {"branch": "fix/drop", "reason": "abandoned"}).success
-    assert [cmd for _, cmd, _ in gw.calls] == ["issue-release", "issue-get"]
+    assert [cmd for _, cmd, _ in gw.calls] == ["issue-release", "issue-get", "writer-list"]
     issue_202 = gw.raw_github.issue(gw.repo, 202)
     assert issue_202 is not None and "status:planned" in issue_202["labels"]
 

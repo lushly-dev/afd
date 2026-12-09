@@ -208,6 +208,20 @@ same store, so `token list` shows them too: a writer row has a `scope` and an `e
 operator-issued token has neither. The gateway revokes writers itself (`writer-revoke`); the
 operator revokes only the tokens issued here, and revoking a shared `cell@<host>` token is the
 owner's step 4 of the [writer rollout](../features/active/factory-gateway/factory-gateway.proposal.md#g2-review-as-a-record).
+The factory issues them for itself:
+
+- **A cell's:** `cell-attach` with the cell's worktree issues it on the foreman route and writes
+  it to `<worktree>/.factory/cell.token` (mode `0600`, ignored by git). `factory-cell` prefers it
+  to the host's `cell.token`. A cell with neither is refused `WRITER_MISSING` and waits for the
+  foreman to attach it.
+- **A session's:** `factory-cell` issues the session's own on the session route at its first
+  `review-record`, queue push or inbox hand-off, for the branch it is on then, and keeps it in
+  `.factory/session-writer.token` beside `session-writer.json`. It issues again for another
+  branch, near the writer's lapse, or when the gateway no longer accepts it.
+- **Revoked:** by `lane-drop` and `cell-park` (the foreman's), and by the lane when the branch
+  lands. A gateway that issues no writer (one older than `writer-issue`, or a token that names
+  no machine) leaves both on their route's own token, and `gateway-audit`'s `withoutWriter`
+  counts those writes by actor.
 
 Issue every other token on the gateway host, straight into a file only its user can read, so it
 is never printed. The commands below name the service account, the release's tools and the data
@@ -360,8 +374,10 @@ credential control until G4/G5 removes the owner credential from cell hosts.
   `factory-cell` binds its own route whatever a cell
   inherited (#3921): it keeps `FACTORY_GATEWAY_ROUTE=cell` with a usable credential, and
   otherwise clears the inherited token and points `FACTORY_GATEWAY_TOKEN_FILE` at
-  `FACTORY_GATEWAY_CELL_TOKEN_FILE` or `~/.config/factory-gateway/cell.token`, so a missing
-  cell token is refused rather than replaced by a foreman or lane token. An inherited `session`
+  the cell's own writer token in `<worktree>/.factory/cell.token` when `cell-attach` wrote one
+  (#4365), else `FACTORY_GATEWAY_CELL_TOKEN_FILE` or `~/.config/factory-gateway/cell.token`, so a
+  missing cell token is refused (`WRITER_MISSING` when neither is there) rather than replaced by a
+  foreman or lane token. An inherited `session`
   or `owner` route is kept only for an interactive session: a `"session": true` hand-off, or a
   machine with no cell token file, and never in a worktree with `.factory/cell.json` or under
   `FACTORY_CELL`.
