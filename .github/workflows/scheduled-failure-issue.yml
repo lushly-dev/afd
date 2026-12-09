@@ -20,6 +20,7 @@ on:
       - Botcore factory
       - C\+\+
       - CI
+      - CodeQL TRAP cache prune
       - Conformance
       - FAST-AF
       - Health

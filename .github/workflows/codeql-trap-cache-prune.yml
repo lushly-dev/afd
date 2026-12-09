@@ -1,0 +1,38 @@
+name: CodeQL TRAP cache prune
+
+# Deletes every CodeQL TRAP cache on main except the newest per restore prefix (CodeQL version and
+# language, #1683). CodeQL runs under GitHub's default setup, which saves one TRAP cache per commit
+# on main and restores only the newest by that prefix on pull requests, so the older entries are
+# never read but count toward the 10 GB Actions cache limit. Default setup has no option for this,
+# so it is pruned here. Runs on a schedule and by hand, never on a pull request or in the merge
+# queue: it needs `actions: write`, which no CI workflow holds. A failed scheduled run is tracked
+# by scheduled-failure-issue.yml.
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Keep the newest TRAP cache per restore prefix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/prune-codeql-trap-caches.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Delete older TRAP caches
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prune-codeql-trap-caches.mjs
