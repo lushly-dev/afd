@@ -158,6 +158,12 @@ test_changes = [
     "--json",
 ]
 required_check = "ci-ok"
+# When the merge queue removes the lane's entry with a failed check, the lane runs this from its clean
+# checkout of the base with --report, --logs and --entries appended (lane_attribution.py) and takes
+# out the queued PR it names: the one entry whose own change explains every failing Vitest or
+# pytest file, TypeScript error and coverage floor, with no other entry in those units; otherwise
+# the entry is ejected as ci-failed (#4661). It is in gate_paths, so a branch cannot rewrite it.
+attribution = ["node", "scripts/merge-lane-attribution.mjs"]
 # When main moves under a validated branch, the lane advances it without validating it again only
 # if main's changes touch none of shared_paths or gate_paths, merge cleanly, and share no unit with
 # the branch's (scripts/factory-units.mjs: packages with their dependents, workflows, directories).
@@ -258,6 +264,7 @@ gate_paths = [
     "scripts/discovery-parsers.mjs",
     "scripts/shell-commands.mjs",
     "scripts/report-test-changes.mjs",
+    "scripts/merge-lane-attribution.mjs",
     "scripts/report-test-changes-proof.mjs",
     # The coverage ratchet reads its reports through this one's parsers.
     "scripts/report-coverage-measures.mjs",
