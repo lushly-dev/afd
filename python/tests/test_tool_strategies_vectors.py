@@ -13,9 +13,11 @@ from mcp import Client  # noqa: E402
 
 from afd import ExposeOptions, success  # noqa: E402
 from afd.server import ContextConfig, create_server  # noqa: E402
-from tests.vector_support import assert_result, cases, load, tool_result  # noqa: E402
+from tests.vector_support import assert_result, cases, load, load_for, tool_result  # noqa: E402
 
 VECTORS = load("tool-strategies.json")
+# The file as an implementation of the core alone runs it (#2904, #4414).
+CORE_VECTORS = load_for("tool-strategies.json")
 CONTEXT_KEY = "dev.afd/context"
 SERVERS = {item["id"]: item for item in VECTORS["servers"]}
 EVERY_COMMAND = [command["name"] for command in VECTORS["commands"]]
@@ -39,10 +41,10 @@ def _register(server, commands=None):
             return success(input or {})
 
 
-def _options(config):
+def _options(config, vectors=VECTORS):
     options = {}
     if config.get("contexts"):
-        options["contexts"] = [ContextConfig(**context) for context in VECTORS["contexts"]]
+        options["contexts"] = [ContextConfig(**context) for context in vectors["contexts"]]
     if "confirmations" in config:
         options["confirmations"] = config["confirmations"]
     if "toolsListTtlMs" in config:
@@ -52,13 +54,14 @@ def _options(config):
     return options
 
 
-def _build(config, **overrides):
-    """Build a server from a vector ``config``; ``overrides`` replace create_server options."""
-    options = {"tool_strategy": config["toolStrategy"], **_options(config), **overrides}
+def _build(config, vectors=VECTORS, **overrides):
+    """Build a server from a vector ``config`` and the commands of ``vectors``; ``overrides``
+    replace create_server options."""
+    options = {"tool_strategy": config["toolStrategy"], **_options(config, vectors), **overrides}
     if "firstClassTools" in config:
         options.setdefault("first_class_tools", config["firstClassTools"])
     server = create_server("hybrid-vectors", **options)
-    _register(server)
+    _register(server, vectors["commands"])
     return server
 
 
@@ -72,15 +75,57 @@ def _body(result):
 
 @pytest.mark.parametrize("case", cases(VECTORS["servers"], name="id"))
 async def test_lists_ttl_and_calls_follow_the_vectors(case):
-    server = _build(case["config"])
+    await _check_server(case, VECTORS)
+
+
+@pytest.mark.parametrize("case", cases(VECTORS["constructionFailures"], name="id"))
+async def test_misconfigurations_fail_before_the_first_request(case):
+    _check_construction_failure(case, VECTORS)
+
+
+# ── The core alone (#2904, #4414) ─────────────────────────────────────────────────────────────
+
+
+def test_the_core_alone_leaves_out_the_contexts_and_confirmations_setup_and_cases():
+    assert "contextTools" not in CORE_VECTORS
+    assert "contexts" not in CORE_VECTORS
+    assert not any("contexts" in command for command in CORE_VECTORS["commands"])
+    assert [server["id"] for server in CORE_VECTORS["servers"]] == ["no-contexts", "ttl", "cap"]
+    for server in CORE_VECTORS["servers"]:
+        assert "contexts" not in server["config"]
+        assert "confirmations" not in server["config"]
+        for listing in server["lists"]:
+            assert "context" not in listing
+            assert not any(tool.startswith("afd-context-") for tool in listing["tools"])
+        assert not any(call["tool"] == "note-delete" for call in server["calls"])
+    assert [entry["id"] for entry in CORE_VECTORS["constructionFailures"]] == [
+        entry["id"] for entry in VECTORS["constructionFailures"] if entry["id"] != "context-tool"
+    ]
+    # The file on disk is not changed.
+    assert load("tool-strategies.json") == VECTORS
+
+
+@pytest.mark.parametrize("case", cases(CORE_VECTORS["servers"], name="id"))
+async def test_lists_ttl_and_calls_follow_the_vectors_core_alone(case):
+    await _check_server(case, CORE_VECTORS)
+
+
+@pytest.mark.parametrize("case", cases(CORE_VECTORS["constructionFailures"], name="id"))
+async def test_misconfigurations_fail_before_the_first_request_core_alone(case):
+    _check_construction_failure(case, CORE_VECTORS)
+
+
+async def _check_server(case, vectors):
+    server = _build(case["config"], vectors)
     async with Client(server._create_mcp_server()) as client:
         for listing in case["lists"]:
-            result = await client.list_tools(meta=_meta(listing["context"]), cache_mode="bypass")
-            assert [tool.name for tool in result.tools] == listing["tools"], listing["context"]
+            context = listing.get("context")
+            result = await client.list_tools(meta=_meta(context), cache_mode="bypass")
+            assert [tool.name for tool in result.tools] == listing["tools"], context
             assert result.ttl_ms == case["ttlMs"]
         for call in case["calls"]:
             result = await client.call_tool(
-                call["tool"], call.get("arguments", {}), meta=_meta(call["context"])
+                call["tool"], call.get("arguments", {}), meta=_meta(call.get("context"))
             )
             body = _body(result)
             expected = call["expected"]
@@ -94,11 +139,10 @@ async def test_lists_ttl_and_calls_follow_the_vectors(case):
             )
 
 
-@pytest.mark.parametrize("case", cases(VECTORS["constructionFailures"], name="id"))
-async def test_misconfigurations_fail_before_the_first_request(case):
+def _check_construction_failure(case, vectors):
     entry = case["entry"]
     with pytest.raises(ValueError) as raised:
-        server = _build(case["config"])
+        server = _build(case["config"], vectors)
         # H2 allows entries to be checked once the commands are registered, before any request.
         server._create_mcp_server()
     if entry is not None:

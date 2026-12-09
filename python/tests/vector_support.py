@@ -1,7 +1,8 @@
 """Shared support for the tests that read ``spec/vectors/`` (#3156).
 
 - :func:`load` reads one vector file, and :func:`assert_not_a_gap` checks that Python is not
-  listed in its ``gaps``.
+  listed in its ``gaps``. :func:`load_for` reads a file as an implementation that claims only
+  some profiles runs it, the core alone by default (#2904, #4414).
 - :func:`cases` names each case for ``pytest.mark.parametrize``, skips cases by name with a
   reason, and fails collection when a skipped name is no longer in the file.
 - :func:`assert_result` compares a result with a case's expected ``CommandResult`` members:
@@ -16,7 +17,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -38,6 +41,105 @@ def load(file: str) -> Any:
     """Read and parse ``spec/vectors/<file>``. Name the file in full (``"dispatch.json"``):
     alfred's parity check looks for that literal in each language's vector tests."""
     return json.loads((VECTORS_DIR / file).read_text(encoding="utf-8"))
+
+
+def _select(value: Any, path: str) -> list[tuple[Any, Any]]:
+    """The slots (parent, key) a ``spec/registry.json`` path picks: segments split by ``/``,
+    where ``name[*]`` walks every element of array ``name`` and ``name[key=value]`` the element
+    whose ``key`` is ``value``. Only slots that exist. This is the grammar ``spec/registry.md``
+    states, with string or integer keys; TypeScript's ``select`` also reads forms no registry path
+    uses (a numeric step into an array, two ``=`` in a selector), which this does not."""
+    nodes = [value]
+    picked: list[tuple[Any, Any]] = []
+    for segment in path.split("/"):
+        match = re.fullmatch(r"([^\[\]]+)(?:\[(\*|[^=\]]+=[^\]]+)\])?", segment)
+        if match is None:
+            return []
+        name, selector = match.group(1), match.group(2)
+        following: list[Any] = []
+        picked = []
+        for node in nodes:
+            if not isinstance(node, dict) or name not in node:
+                continue
+            member = node[name]
+            if selector is None:
+                picked.append((node, name))
+                following.append(member)
+            elif isinstance(member, list):
+                key, wanted = (None, None) if selector == "*" else selector.split("=", 1)
+                for index, item in enumerate(member):
+                    if key is None or _member_text(item, key) == wanted:
+                        picked.append((member, index))
+                        following.append(item)
+        nodes = following
+    return picked
+
+
+def _member_text(item: Any, key: str) -> str | None:
+    """Member ``key`` of ``item`` as TypeScript's ``String()`` writes it, for ``[key=value]`` and
+    the ``parts`` keys; ``None`` when ``item`` has no such member."""
+    if not isinstance(item, dict) or key not in item:
+        return None
+    value = item[key]
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _remove(slots: list[tuple[Any, Any]]) -> None:
+    # Array slots go last first, so earlier indexes stay valid.
+    for parent, key in reversed(slots):
+        del parent[key]
+
+
+def load_for(file: str, profiles: Iterable[str] = ()) -> Any:
+    """``spec/vectors/<file>`` as an implementation that claims only ``profiles`` runs it
+    (``spec/registry.md``, "Running the core alone"): the setup ``registry.json``'s
+    ``profileSetup`` gives to a profile it does not claim is left out, and so are the sections
+    and entries ``parts`` gives to such a profile. With no profiles, this is the core alone.
+    Mirrors TypeScript's ``loadVectorsFor`` (``packages/core/test-support/vectors.ts``)."""
+    claimed_profiles = set(profiles)
+
+    def claimed(owner: str) -> bool:
+        return owner == "core" or owner in claimed_profiles
+
+    path = f"spec/vectors/{file}"
+    vectors = copy.deepcopy(load(file))
+    registry = json.loads((SPEC / "registry.json").read_text(encoding="utf-8"))
+
+    for setup in registry.get("profileSetup", []):
+        if setup["file"] != path or claimed(setup["profile"]):
+            continue
+        for rule in setup.get("removeNames", []):
+            names = set(vectors.get(rule["listedIn"]) or [])
+            for parent, key in _select(vectors, rule["from"]):
+                parent[key] = [item for item in parent[key] if item not in names]
+        for removed in setup.get("remove", []):
+            _remove(_select(vectors, removed))
+
+    records = [part for part in registry.get("parts", []) if part["file"] == path]
+    # Deeper entries first, so an entry inside an item another rule removes is still found.
+    rules = sorted(
+        (rule for part in records for rule in part.get("entries", [])),
+        key=lambda rule: -len(rule["path"].split("/")),
+    )
+    for rule in rules:
+        dropped = {
+            name for owner, names in rule["owners"].items() if not claimed(owner) for name in names
+        }
+        for parent, key in _select(vectors, rule["path"]):
+            items = parent[key]
+            if isinstance(items, list):
+                parent[key] = [
+                    item for item in items if _member_text(item, rule["key"]) not in dropped
+                ]
+    for part in records:
+        for section, owner in part.get("sections", {}).items():
+            if not claimed(owner):
+                vectors.pop(section, None)
+    return vectors
 
 
 def python_gap(vectors: Mapping[str, Any]) -> Any:

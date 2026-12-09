@@ -6,6 +6,7 @@
 #include "afd/mcp_stdio.hpp"
 #endif
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <set>
@@ -201,12 +202,14 @@ std::optional<std::string> command_version_from(const afd::Json& vectors, std::s
     return std::nullopt;
 }
 
-} // namespace dispatch_vectors
+/// The cases spec/registry.json's `parts` gives to the contexts, approvals and confirmations
+/// profiles, which the core alone leaves out.
+const std::vector<std::string> profile_cases{"out-of-context", "out-of-context-before-validation",
+                                             "approval-required", "mcp-confirmation-required",
+                                             "mcp-confirmation-acknowledged"};
 
-TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
-    const afd::Json vectors = afd_test::load_vectors("dispatch.json");
-    afd_test::expect_no_gap(vectors);
-
+/// Runs the file's registry cases; returns how many ran.
+std::size_t run_registry_cases(const afd::Json& vectors) {
     std::size_t executed = 0;
     for (const auto& test_case : vectors.at("cases")) {
         if (test_case.at("surface") != "registry") {
@@ -294,17 +297,13 @@ TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
         }
         ++executed;
     }
-
-#if AFD_HAS_EXCEPTIONS
-    CHECK(executed >= 16);
-#else
-    CHECK(executed >= 13);
-#endif
+    return executed;
 }
 
 #ifdef AFD_HAS_MCP_STDIO
-TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
-    const afd::Json vectors = afd_test::load_vectors("dispatch.json");
+/// Runs the file's MCP cases; returns how many ran. Enforcing `confirmPrompt` is the
+/// confirmations profile's, so the core alone leaves it off.
+std::size_t run_mcp_cases(const afd::Json& vectors, bool core_alone) {
     std::size_t executed = 0;
 
     for (const auto& test_case : vectors.at("cases")) {
@@ -318,7 +317,8 @@ TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
         auto server = afd::mcp::StdioServer::create(
             *built.registry, {.name = "dispatch-vectors",
                               .version = "1.0.0",
-                              .confirmations = afd::mcp::ConfirmationMode::enforce});
+                              .confirmations = core_alone ? afd::mcp::ConfirmationMode::off
+                                                          : afd::mcp::ConfirmationMode::enforce});
         REQUIRE(server.has_value());
 
         const auto& call = test_case.at("call");
@@ -346,8 +346,62 @@ TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
         CHECK(built.trace->hooks == expected_hooks);
         ++executed;
     }
+    return executed;
+}
+#endif
 
-    CHECK(executed >= 3);
+} // namespace dispatch_vectors
+
+TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
+    const afd::Json vectors = afd_test::load_vectors("dispatch.json");
+    afd_test::expect_no_gap(vectors);
+    const std::size_t executed = dispatch_vectors::run_registry_cases(vectors);
+#if AFD_HAS_EXCEPTIONS
+    CHECK(executed >= 16);
+#else
+    CHECK(executed >= 13);
+#endif
+}
+
+TEST_CASE("spec/vectors/dispatch.json, the core alone, leaves out every profile case (#4414)") {
+    const afd::Json full = afd_test::load_vectors("dispatch.json");
+    const afd::Json core = afd_test::load_vectors_for("dispatch.json");
+    const afd::Json& setup = core.at("setup");
+    CHECK_FALSE(setup.contains("contexts"));
+    CHECK_FALSE(setup.contains("contextCommands"));
+    for (const auto& command : setup.at("commands")) {
+        CHECK_FALSE(command.contains("contexts"));
+    }
+    for (const auto& test_case : core.at("cases")) {
+        CHECK_FALSE(test_case.at("call").contains("activeContext"));
+        const std::string id = test_case.at("id").get<std::string>();
+        CHECK(std::find(dispatch_vectors::profile_cases.begin(),
+                        dispatch_vectors::profile_cases.end(),
+                        id) == dispatch_vectors::profile_cases.end());
+    }
+    CHECK(core.at("cases").size() ==
+          full.at("cases").size() - dispatch_vectors::profile_cases.size());
+    // The file on disk is not changed.
+    CHECK(afd_test::load_vectors("dispatch.json") == full);
+}
+
+TEST_CASE("each core registry case keeps its result with the profiles' setup removed (#4414)") {
+    const std::size_t executed =
+        dispatch_vectors::run_registry_cases(afd_test::load_vectors_for("dispatch.json"));
+#if AFD_HAS_EXCEPTIONS
+    CHECK(executed >= 13);
+#else
+    CHECK(executed >= 10);
+#endif
+}
+
+#ifdef AFD_HAS_MCP_STDIO
+TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
+    CHECK(dispatch_vectors::run_mcp_cases(afd_test::load_vectors("dispatch.json"), false) >= 3);
+}
+
+TEST_CASE("each core MCP dispatch case keeps its result without confirmations (#4414)") {
+    CHECK(dispatch_vectors::run_mcp_cases(afd_test::load_vectors_for("dispatch.json"), true) >= 1);
 }
 #endif
 
