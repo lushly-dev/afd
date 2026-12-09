@@ -33,7 +33,7 @@ use super::codec::{
     merge_version_sealed, mirror_requires_v1_envelope, open_pending_record_row,
     open_pending_version_row, parse_version_i64, seal_memory_change_row, seal_memory_record_row,
     seal_memory_version_row, tokenize_body_columns, unwrap_v1_blob_pending,
-    upsert_marker_across_epochs, wrap_v1_blob_keyed,
+    upsert_marker_across_epochs,
 };
 use super::erase::append_outbox_notices;
 use super::write::{
@@ -320,7 +320,8 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                         .transpose()?;
 
                     let (old_ek, _) = lookup_epoch(&keys_c, rec_epoch)?;
-                    let (mut effective_rec_mirror, exact_rec_sm, body_plain, stored_body_blob) =
+                    let rec_had_v1_env = mirror_requires_v1_envelope(rec_mirror.meta.as_ref());
+                    let (mut effective_rec_mirror, exact_rec_sm, body_plain, existing_body_blob) =
                         if rec_aad == AAD_VERSION_V2 {
                             let arch_sm = archived_rec_sm
                                 .ok_or_else(|| StoreError::SealInvalid { id: rec_id.clone() })?;
@@ -332,22 +333,23 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                                 &arch_sm,
                             )?;
                             verify_archived_record_mirror(&rec_id, &opened_m, &rec_mirror)?;
-                            let plain = open_memory_part(
-                                rk,
-                                &MemoryAad {
-                                    aad_version: AAD_VERSION_V2,
-                                    space_id: &space_c,
-                                    record_id: &opened_m.record_id,
-                                    owner: &opened_m.owner,
-                                    part: MemorySealPart::Body,
-                                    mirror_sha256: Some(&sha),
-                                },
-                                &opened.sealed_record,
-                            )
-                            .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })?;
-                            (opened_m, Some(arch_sm), plain, opened.sealed_record)
+                            let plain = zeroize::Zeroizing::new(
+                                open_memory_part(
+                                    rk,
+                                    &MemoryAad {
+                                        aad_version: AAD_VERSION_V2,
+                                        space_id: &space_c,
+                                        record_id: &opened_m.record_id,
+                                        owner: &opened_m.owner,
+                                        part: MemorySealPart::Body,
+                                        mirror_sha256: Some(&sha),
+                                    },
+                                    &opened.sealed_record,
+                                )
+                                .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })?,
+                            );
+                            (opened_m, Some(arch_sm), plain, Some(opened.sealed_record))
                         } else {
-                            let rec_req_env = mirror_requires_v1_envelope(rec_mirror.meta.as_ref());
                             let raw_v1 = unwrap_v1_blob_pending(
                                 old_ek,
                                 &space_c,
@@ -356,41 +358,50 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                                 &rec_id,
                                 0,
                                 &opened.sealed_record,
-                                rec_req_env,
+                                rec_had_v1_env,
                             )?;
-                            let plain = open_memory_part(
-                                rk,
-                                &MemoryAad {
-                                    aad_version: AAD_VERSION_V1,
-                                    space_id: &space_c,
-                                    record_id: &rec_id,
-                                    owner: &rec_mirror.owner,
-                                    part: MemorySealPart::Body,
-                                    mirror_sha256: None,
-                                },
-                                &raw_v1,
-                            )
-                            .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })?;
-                            let wrapped_v1 = wrap_v1_blob_keyed(
-                                rk,
-                                &space_c,
-                                "memory_records",
-                                &rec_id,
-                                0,
-                                &raw_v1,
-                            )?;
-                            (rec_mirror, None, plain, wrapped_v1)
+                            let plain = zeroize::Zeroizing::new(
+                                open_memory_part(
+                                    rk,
+                                    &MemoryAad {
+                                        aad_version: AAD_VERSION_V1,
+                                        space_id: &space_c,
+                                        record_id: &rec_id,
+                                        owner: &rec_mirror.owner,
+                                        part: MemorySealPart::Body,
+                                        mirror_sha256: None,
+                                    },
+                                    &raw_v1,
+                                )
+                                .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })?,
+                            );
+                            (rec_mirror, None, plain, None)
                         };
 
                     let parsed = super::codec::parse_body_plain(&rec_id, &body_plain)?;
                     if rec_aad == AAD_VERSION_V1 {
+                        let padded_body_len = crate::seal::padded_len(
+                            body_plain.len(),
+                            crate::seal::PaddingBucket::Content,
+                        )? + 1
+                            + 24
+                            + 16;
+                        let bucketed_body_len = i64::try_from(padded_body_len).map_err(|_| {
+                            StoreError::TooLarge("stored_bytes overflow".to_owned())
+                        })?;
+                        let meta = effective_rec_mirror
+                            .meta
+                            .get_or_insert_with(|| Value::Object(serde_json::Map::new()));
+                        if let Some(map) = meta.as_object_mut() {
+                            map.entry("_archivedStoredBytes".to_owned())
+                                .or_insert_with(|| Value::from(effective_rec_mirror.stored_bytes));
+                            map.remove("_v1Envelope");
+                        }
                         effective_rec_mirror.content_hash =
                             Some(parsed.content_hash.as_str().to_owned());
                         effective_rec_mirror.tags = canonical_access_tokens(&parsed.tags);
-                        effective_rec_mirror.stored_bytes =
-                            i64::try_from(stored_body_blob.len()).map_err(|_| {
-                                StoreError::TooLarge("stored_bytes overflow".to_owned())
-                            })?;
+                        effective_rec_mirror.stored_bytes = bucketed_body_len;
+                        effective_rec_mirror.aad_version = AAD_VERSION_V2;
                     }
                     let cols = tokenize_body_columns(&parsed.subject, &parsed.tags, &parsed.text);
                     let tok_counts = [
@@ -462,8 +473,8 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                         lk_cur,
                         rk,
                         &effective_rec_mirror,
-                        None,
-                        Some(stored_body_blob),
+                        existing_body_blob.is_none().then_some(body_plain.as_slice()),
+                        existing_body_blob,
                     )?;
                     if let Some(exact_sm) = exact_rec_sm {
                         sealed_rec.sealed_mirror = exact_sm;
@@ -474,9 +485,9 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                              SET record_lookup = $1, partition_id = $2, epoch = $3, owner_lookup = $4, \
                                  project_lookup = $5, agent_id_lookup = $6, agent_lookup = $7, \
                                  session_lookup = $8, capture_key_lookup = $9, content_hash_lookup = $10, \
-                                 tags = $11, stored_bytes = $12, access = $13, sealed_record = $14, \
-                                 sealed_mirror = $15 \
-                             WHERE record_lookup OPERATOR(pg_catalog.=) $16"
+                                 tags = $11, stored_bytes = $12, aad_version = $13, access = $14, \
+                                 sealed_record = $15, sealed_mirror = $16 \
+                             WHERE record_lookup OPERATOR(pg_catalog.=) $17"
                         ),
                         &[
                             &sealed_rec.record_lookup,
@@ -491,6 +502,7 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                             &sealed_rec.content_hash_lookup,
                             &sealed_rec.tags,
                             &sealed_rec.stored_bytes,
+                            &sealed_rec.aad_version,
                             &sealed_rec.access,
                             &sealed_rec.sealed_record,
                             &sealed_rec.sealed_mirror,
@@ -531,7 +543,7 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                         ver_mirror.tags_tokens = tok_counts[1];
                         ver_mirror.text_tokens = tok_counts[2];
 
-                        let (effective_vm, exact_vsm, ver_sha) = if ver_aad == AAD_VERSION_V2 {
+                        let (mut effective_vm, exact_vsm, ver_sha) = if ver_aad == AAD_VERSION_V2 {
                             let arch_vsm = archived_ver_sm
                                 .ok_or_else(|| StoreError::SealInvalid { id: rec_id.clone() })?;
                             let (opened_vm, sha) = open_mirror::<MemoryVersionMirror>(
@@ -551,9 +563,7 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                             let (old_ver_ek, _) = lookup_epoch(&keys_c, ver_epoch)?;
                             let ver_req_env =
                                 mirror_requires_v1_envelope(effective_vm.meta.as_ref())
-                                    || mirror_requires_v1_envelope(
-                                        effective_rec_mirror.meta.as_ref(),
-                                    );
+                                    || rec_had_v1_env;
                             unwrap_v1_blob_pending(
                                 old_ver_ek,
                                 &space_c,
@@ -573,19 +583,21 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                         let ver_plain_opt = if raw_ver_blob.is_empty() {
                             None
                         } else {
-                            let plain = open_memory_part(
-                                rk,
-                                &MemoryAad {
-                                    aad_version: effective_vm.aad_version,
-                                    space_id: &space_c,
-                                    record_id: &rec_id,
-                                    owner: &effective_rec_mirror.owner,
-                                    part: MemorySealPart::Version(ver_u32),
-                                    mirror_sha256: ver_sha.as_ref(),
-                                },
-                                &raw_ver_blob,
-                            )
-                            .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })?;
+                            let plain = zeroize::Zeroizing::new(
+                                open_memory_part(
+                                    rk,
+                                    &MemoryAad {
+                                        aad_version: effective_vm.aad_version,
+                                        space_id: &space_c,
+                                        record_id: &rec_id,
+                                        owner: &effective_rec_mirror.owner,
+                                        part: MemorySealPart::Version(ver_u32),
+                                        mirror_sha256: ver_sha.as_ref(),
+                                    },
+                                    &raw_ver_blob,
+                                )
+                                .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })?,
+                            );
                             Some(plain)
                         };
                         let effective_ver_extra: MemoryVersionExtra = effective_vm
@@ -597,26 +609,29 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                                     .map_err(|_| StoreError::SealInvalid { id: rec_id.clone() })
                             })?;
                         // The copy the store keeps: at aad 2 the sealed mirror's, not the plaintext (#3855).
-                        umbel_store::archive::check_archived_memory_envelope(&effective_ver_extra.envelope, &rec_id)?;
+                        umbel_store::archive::check_archived_memory_envelope(
+                            &effective_ver_extra.envelope,
+                            &rec_id,
+                        )?;
                         merge_version_sealed(
                             &rec_id,
                             &effective_ver_extra,
                             &effective_vm,
-                            ver_plain_opt.as_deref(),
+                            ver_plain_opt.as_deref().map(Vec::as_slice),
                         )?;
 
-                        let stored_ver_blob = if effective_vm.aad_version == AAD_VERSION_V1 {
-                            wrap_v1_blob_keyed(
-                                rk,
-                                &space_c,
-                                "memory_versions",
-                                &rec_id,
-                                u64::from(ver_u32),
-                                &raw_ver_blob,
-                            )?
-                        } else {
-                            raw_ver_blob
-                        };
+                        let (ver_plain_for_seal, existing_ver_blob) =
+                            if effective_vm.aad_version == AAD_VERSION_V1 {
+                                if let Some(map) =
+                                    effective_vm.meta.as_mut().and_then(Value::as_object_mut)
+                                {
+                                    map.remove("_v1Envelope");
+                                }
+                                effective_vm.aad_version = AAD_VERSION_V2;
+                                (ver_plain_opt.as_deref().map(Vec::as_slice), None)
+                            } else {
+                                (None, Some(raw_ver_blob))
+                            };
 
                         let mut sealed_v = seal_memory_version_row(
                             &space_c,
@@ -625,8 +640,8 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                             rk,
                             &effective_rec_mirror.owner,
                             &effective_vm,
-                            None,
-                            Some(stored_ver_blob),
+                            ver_plain_for_seal,
+                            existing_ver_blob,
                         )?;
                         if let Some(vsm) = exact_vsm {
                             sealed_v.sealed_mirror = vsm;
@@ -636,9 +651,10 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                                 "UPDATE {s}.memory_versions \
                                  SET record_lookup = $1, partition_id = $2, epoch = $3, \
                                      subject_tokens = $4, tags_tokens = $5, text_tokens = $6, \
-                                     access = $7, sealed_version = $8, sealed_mirror = $9 \
-                                 WHERE record_lookup OPERATOR(pg_catalog.=) $10 \
-                                   AND record_version OPERATOR(pg_catalog.=) $11"
+                                     aad_version = $7, access = $8, sealed_version = $9, \
+                                     sealed_mirror = $10 \
+                                 WHERE record_lookup OPERATOR(pg_catalog.=) $11 \
+                                   AND record_version OPERATOR(pg_catalog.=) $12"
                             ),
                             &[
                                 &sealed_v.record_lookup,
@@ -647,6 +663,7 @@ pub(crate) fn bind_pending_memory_keys_in_space(
                                 &sealed_v.subject_tokens,
                                 &sealed_v.tags_tokens,
                                 &sealed_v.text_tokens,
+                                &sealed_v.aad_version,
                                 &sealed_v.access,
                                 &sealed_v.sealed_version,
                                 &sealed_v.sealed_mirror,
