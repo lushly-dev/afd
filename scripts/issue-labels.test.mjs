@@ -726,6 +726,21 @@ describe('the author rule (#4149)', () => {
 		assert.match(err, /#37's intake:accepted could not be dated .*MISSING_CONFIG.*it is held/);
 	});
 
+	it('JSON names an issue whose dated read failed, as issue-check does (#4343)', async () => {
+		const { gh } = fakeGh({
+			issues: [issue(37, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
+		});
+		const { out } = await exec(['dispatch', '--json'], gh);
+		const [read] = JSON.parse(out).undatedReads;
+		assert.equal(read.number, 37);
+		assert.match(read.reason, /^the gateway's dated read failed: .*MISSING_CONFIG/);
+		const checked = JSON.parse((await exec(['check', '37', '--json'], gh)).out);
+		assert.deepEqual(
+			checked.undatedReads.map((r) => r.number),
+			[37]
+		);
+	});
+
 	it('takes the repository only from a github.com issue URL', () => {
 		const { issueRepository } = issueLabels;
 		assert.equal(issueRepository('https://github.com/lushly-dev/afd/issues/7'), 'lushly-dev/afd');
@@ -788,7 +803,21 @@ describe('the author rule (#4149)', () => {
 		const other = async () => ({ number: 43, labels: ['intake:accepted'], accepted: STANDS });
 		const { out, err } = await exec(['dispatch', '--json'], gh, TRUST, other);
 		assert.deepEqual(JSON.parse(out).dispatchable, []);
-		assert.match(err, /issue-get read #43/);
+		assert.match(err, /issue-get for issue 42 answered for 43/);
+	});
+
+	it("words a read of another issue as the plugin's gateway port does (#4343)", async () => {
+		const { gh } = fakeGh({
+			issues: [issue(42, [...planned, 'intake:accepted'], [], undefined, MALLORY)],
+		});
+		const other = async () => ({ number: 43, labels: ['intake:accepted'], accepted: STANDS });
+		const { out } = await exec(['dispatch', '--json'], gh, TRUST, other);
+		assert.deepEqual(JSON.parse(out).undatedReads, [
+			{
+				number: 42,
+				reason: "the gateway's dated read failed: issue-get for issue 42 answered for 43",
+			},
+		]);
 	});
 
 	it('a label taken off since the list is judged as the gateway reads it now', async () => {

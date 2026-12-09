@@ -53,6 +53,9 @@ class Backlog:
     windows: dict[str, Any] | None = None
     #: The file the hold messages name: the adapter's ``major_windows``.
     windows_source: str = WINDOWS_FILE
+    #: Why each outside issue's dated read failed, which holds it (#4343): issue-check names
+    #: it, so an outage does not read as an acceptance the owner must give again.
+    undated: dict[int, str] = field(default_factory=dict)
 
     @property
     def claimed(self) -> frozenset[int]:
@@ -122,7 +125,8 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
     wrong = [(n, issue.number) for n, issue in pairs if issue.number != n]
     if wrong:  # A read of another issue would lend it this one's labels and acceptance.
         raise WorldError(f"The read of issue {wrong[0][0]} returned issue {wrong[0][1]}")
-    issues = [dated(github, issue, trust) for issue in issues]
+    undated: dict[int, str] = {}
+    issues = [dated(github, issue, trust, undated) for issue in issues]
     pulls = github.open_pull_requests()
     with_open_pr = frozenset(n for pr in pulls for n in pr.closes)
     open_prs: dict[int, list[PullRequest]] = {}
@@ -154,14 +158,18 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
         factory.config.base_branch,
         factory.windows(),
         factory.config.major_windows or "major_windows (not set in [plugins.factory])",
+        undated,
     )
 
 
-def dated(github: GitHub, issue: Issue, trust: Trust | None) -> Issue:
+def dated(
+    github: GitHub, issue: Issue, trust: Trust | None, failures: dict[int, str] | None = None
+) -> Issue:
     """``issue`` with its acceptance dated when it is outside work carrying ``intake:accepted``
     (#4343): the list read gives no dates, so it is read again by number through the gateway,
     whose read dates the label and counts only the owner's or the App's. A read that fails
-    leaves the acceptance undated, which holds the issue, as cell-register would."""
+    leaves the acceptance undated, which holds the issue, as cell-register would, and records
+    why in ``failures``."""
     if (
         trust is None
         or trust.trusts(issue.author)
@@ -172,14 +180,18 @@ def dated(github: GitHub, issue: Issue, trust: Trust | None) -> Issue:
         return issue
     try:
         read = github.get_issue(issue.number)
-    except WorldError:
-        return replace(issue, acceptance=Acceptance(None, None))
-    if read.number != issue.number:  # A read of another issue dates nothing here.
-        return replace(issue, acceptance=Acceptance(None, None))
-    # Only the labels and their dates come from the second read, as in issue-labels.mjs: a label
-    # taken off since the list read is judged as it now is.
-    undated = Acceptance(None, None) if ACCEPTED in read.labels else None
-    return replace(issue, labels=read.labels, acceptance=read.acceptance or undated)
+    except WorldError as exc:
+        why = f"the gateway's dated read failed: {exc}"
+    else:
+        if read.number == issue.number:
+            # Only the labels and their dates come from the second read, as in
+            # issue-labels.mjs: a label taken off since the list read is judged as it now is.
+            undated = Acceptance(None, None) if ACCEPTED in read.labels else None
+            return replace(issue, labels=read.labels, acceptance=read.acceptance or undated)
+        why = f"the gateway's dated read returned issue {read.number}"
+    if failures is not None:
+        failures[issue.number] = why
+    return replace(issue, acceptance=Acceptance(None, None))
 
 
 def dispatchable(backlog: Backlog) -> list[int]:
@@ -246,6 +258,12 @@ def check(backlog: Backlog) -> dict[str, Any]:
         "staleClaims": stale_claims(backlog),
         "held": held,
     }
+    if backlog.undated:
+        # Held because the acceptance could not be dated, not because the owner must act.
+        report["undatedReads"] = [
+            {"number": number, "reason": reason}
+            for number, reason in sorted(backlog.undated.items())
+        ]
     if backlog.trust is not None and backlog.trust.problem:
         # Every author reads as outside; say why rather than leave the holds unexplained.
         report["trustedAuthors"] = {"problem": backlog.trust.problem}

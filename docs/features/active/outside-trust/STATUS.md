@@ -38,7 +38,10 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   names, so no branch's copy counts. The dated read counts `intake:accepted` only when the owner
   (as a user) or the gateway's App (as a bot) added it last, and no other actor added it in the
   same second, so a collaborator with triage permission who adds it on GitHub leaves the issue
-  held.
+  held. Live on the gateway host since 2026-12-09T03:57:55Z (release `9a2207de3`, with
+  `"trustedAuthors": {"lushly-dev/afd": "scripts/policy/trusted-authors.json"}` in
+  `/etc/factory-gateway/gateway.json`); the live `issue-claim` refusal check
+  (`NOT_DISPATCHABLE`) is pending the first outside-authored AFD issue.
 - **Dated reads in the reports** ([#4343](https://github.com/lushly-dev/afd/issues/4343), item 1):
   `issue-labels.mjs check` and `dispatch`, and the plugin's `issue-check` with or without
   numbers, read each open outside issue carrying `intake:accepted` again through the gateway's
@@ -50,6 +53,29 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   or it does not answer), the issue is held and stderr says so. The plugin also needs the
   gateway's `claim-list`, so a gateway outage fails its whole check; a failed second read alone
   holds the issue.
+- **Recovery, ingest order and timeline depth** ([#4343](https://github.com/lushly-dev/afd/issues/4343),
+  items 4 to 6): `lane-host-set` with `recover` judges each queue entry rebuilt from refs by the
+  author rule again, over its claims', its local and published cells', its entries already
+  queued, its pending hand-off's for the head the ref holds and its open pull request's issues.
+  It leaves out (`rebuilt.refused`) one that closes outside work the owner no longer accepts:
+  it takes its pull request out of GitHub's merge queue and off auto-merge, deletes its queue
+  ref and then drops the branch's hand-off requests (read before the refs, so none names a newer
+  head; read again after the refs for issues), keeping the ref and requests with a reason, for a
+  person to clear, when a pull request or ref step cannot finish; ingest judges a request that
+  survives as any hand-off (by the issues it lists, or its cell's when it omits them), so one
+  with an empty list is no more than a fresh hand-off of that head with no issues (#4682 covers
+  issues closed by commit messages or hand-made PR links). A failed read (a gateway that does
+  not answer gives `GATEWAY_UNAVAILABLE`), or, with refs queued, an unreadable trusted-authors
+  list, stops recovery unchanged (`READ_FAILED`). Ingest deletes the queue ref of a head the author rule
+  refuses before dropping the request, so recovery cannot queue it; with an older entry waiting
+  on that ref, the request stays on origin until the entry has gone. Otherwise ingest keeps
+  main's order: the newest request for a branch in one inbox read decides, since the queue ref
+  holds its head, and a refused newest request takes the older one with it (pinned by a test;
+  the owner confirmed it on 2026-12-09). The gateway's dated read pages back past the last
+  100 label and rename events, up to 10 more pages, until it holds the latest `intake:accepted`
+  add and every event in its second; behind that, or with an event GitHub gave as null, the
+  acceptance stays undated and the issue held. The plugin's `issue-check` and
+  `issue-labels.mjs --json` name an issue whose dated read failed in `undatedReads`.
 - **Pull requests** ([#4150](https://github.com/lushly-dev/afd/issues/4150), #4236): `ci-ok`
   fails a pull request from a fork or from an author off the `pullRequests` list, and one that
   changes the list without the owner's approval comment at its head.
@@ -77,15 +103,15 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 
 ## Not done
 
-- **The rest of [#4343](https://github.com/lushly-dev/afd/issues/4343)**: lane-host recovery that
-  does not recheck acceptance; ingest that supersedes an older hand-off before the newer one's
-  check; and the dated read's 100-event timeline depth.
+- **Recovery and ingest races** ([#4673](https://github.com/lushly-dev/afd/issues/4673)): a recovery
+  between a sender's ref push and its request, recovery reading unvalidated inbox payloads,
+  cross-repository closing references, recovery's write order, and a late older hand-off
+  replacing a newer queued head.
+- **Issues a merge closes outside the entry** ([#4682](https://github.com/lushly-dev/afd/issues/4682)):
+  a closing keyword in a commit message (the GitHub lane's fold keeps it) or a link added by
+  hand in the Development sidebar closes an issue the queue entry does not name, so the author
+  rule never judges it.
 - **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
-
-## Before #4343's claim check holds in production
-
-- Redeploy the gateway from `main` and add `"trustedAuthors": {"lushly-dev/afd": "scripts/policy/trusted-authors.json"}`
-  to its `gateway.json`. Without the key, `issue-claim` and `issue-label` apply no author rule.
 
 ## Known gaps
 

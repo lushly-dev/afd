@@ -308,3 +308,428 @@ def test_a_newer_queue_ref_cannot_be_deleted_by_an_older_attempt(make_run):
     with pytest.raises(WorldError, match="changed"):
         run.factory().world.git.delete_queue_ref("fix/a", "old")
     assert run.world_data()["originQueueRefs"] == [{"branch": "fix/a", "head": "new"}]
+
+
+def _trusting_owner(tmp_path):
+    """The example repository with a trusted-author list naming only example-owner."""
+    import json
+
+    from conftest import example_repository
+
+    target = example_repository(tmp_path / "with-list")
+    adapter = (target / "botcore.toml").read_text(encoding="utf-8")
+    adapter = adapter.replace(
+        "[plugins.factory]\n", '[plugins.factory]\ntrusted_authors = "trusted-authors.json"\n', 1
+    )
+    (target / "botcore.toml").write_text(adapter, encoding="utf-8")
+    listed = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]}
+    (target / "trusted-authors.json").write_text(json.dumps(listed), encoding="utf-8")
+    return target
+
+
+LABELS = ["status:in-progress", "execution:bounded"]
+STRANGER = {"login": "example-stranger", "is_bot": False}
+OWNER = {"login": "example-owner", "is_bot": False}
+
+
+def _recovering(make_run, author_104=STRANGER, **more):
+    """host-offline with #104 by ``author_104`` (no intake:accepted), #105 and #106 by others."""
+    return make_run(
+        "host-offline",
+        now=OFFLINE["now"],
+        issues=[
+            {"number": 104, "labels": LABELS, "author": author_104, **ISSUE},
+            {"number": 105, "labels": LABELS, "author": OWNER, **ISSUE},
+            {"number": 106, "labels": ["status:triage"], "author": STRANGER, **ISSUE},
+        ],
+        **more,
+    )
+
+
+async def test_recovery_leaves_out_a_queued_branch_whose_acceptance_no_longer_stands(
+    make_run, tmp_path
+):
+    """#4343: recovery rebuilds the queue from refs, so it judges each entry's issues again,
+    as lane-enqueue would. Outside work the owner no longer accepts is not queued, and its
+    queue ref goes, so no later recovery queues it again."""
+    run = _recovering(make_run)
+    host = run.host(target=_trusting_owner(tmp_path))
+    data = (await run.call("lane_host_set", host=host, id="mini", recover=True)).data
+    assert data["rebuilt"]["queue"] == 1
+    [refused] = data["rebuilt"]["refused"]
+    assert refused["branch"] == "feat/export-csv"
+    assert "#104 is from outside account user example-stranger" in refused["reasons"][0]
+    state = run.state()
+    assert [e["branch"] for e in state["queue"]] == ["fix/retry-backoff"]
+    cells = {c["branch"]: c["state"] for c in state["cells"]}
+    assert cells == {"feat/export-csv": "working", "fix/retry-backoff": "queued"}
+    assert [r["branch"] for r in run.world_data()["originQueueRefs"]] == ["fix/retry-backoff"]
+
+
+async def test_recovery_judges_the_issues_a_pending_hand_off_and_an_open_pr_name(
+    make_run, tmp_path
+):
+    """The ref may hold a newer head whose hand-off names an issue no claim does."""
+    run = _recovering(
+        make_run,
+        author_104=OWNER,
+        handoffInbox={
+            "req-new": {
+                "id": "req-new",
+                "branch": "fix/retry-backoff",
+                "head": "c3d4e5f",
+                "issues": [106],
+                "session": True,
+            }
+        },
+        pullRequests=[{"number": 9, "branch": "feat/export-csv", "closes": [106]}],
+        prs={"9": {"number": 9, "branch": "feat/export-csv", "state": "OPEN", "head": "b2c3d4e"}},
+    )
+    host = run.host(target=_trusting_owner(tmp_path))
+    result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+    assert result.success, result.error
+    data = result.data
+    assert sorted(r["branch"] for r in data["rebuilt"]["refused"]) == [
+        "feat/export-csv",
+        "fix/retry-backoff",
+    ]
+    assert run.state()["queue"] == []
+
+
+async def test_recovery_takes_a_refused_branch_s_pr_out_of_the_merge_queue(make_run, tmp_path):
+    pr = {"number": 9, "branch": "feat/export-csv", "state": "OPEN", "head": "b2c3d4e"}
+    queued = {**pr, "queue": {"state": "QUEUED", "position": 1, "groupHead": "f" * 7}}
+    run = _recovering(
+        make_run,
+        pullRequests=[{"number": 9, "branch": "feat/export-csv", "closes": [104]}],
+        prs={"9": queued},
+        mergeQueue={"entries": [{"pr": 9}]},
+    )
+    host = run.host(target=_trusting_owner(tmp_path))
+    assert (await run.call("lane_host_set", host=host, id="mini", recover=True)).success
+    assert run.world_data()["dequeued"] == [{"pr": 9, "head": "b2c3d4e"}]
+
+
+async def test_recovery_takes_a_refused_pr_off_auto_merge(make_run, tmp_path):
+    """The gateway's pr-dequeue turns auto-merge off as well, so a refused branch's PR set to
+    auto-merge is taken out as a queued one is, and its ref goes."""
+    pr = {"number": 9, "branch": "feat/export-csv", "state": "OPEN", "head": "b2c3d4e"}
+    run = _recovering(
+        make_run,
+        pullRequests=[{"number": 9, "branch": "feat/export-csv", "closes": [104]}],
+        prs={"9": {**pr, "autoMerge": True}},
+    )
+    host = run.host(target=_trusting_owner(tmp_path))
+    result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+    assert result.success, result.error
+    assert "autoMerge" not in run.world_data()["prs"]["9"]
+    assert [r["branch"] for r in run.world_data()["originQueueRefs"]] == ["fix/retry-backoff"]
+
+
+async def test_recovery_changes_nothing_when_it_cannot_judge(make_run, tmp_path):
+    """A failed read, or a trusted-authors list that cannot be read (which trusts no one and
+    would refuse the owner's own work), stops the recovery with nothing changed."""
+    target = _trusting_owner(tmp_path)
+    unreadable = tmp_path / "unreadable"
+    import shutil
+
+    shutil.copytree(target, unreadable)
+    (unreadable / "trusted-authors.json").write_text("{not json", encoding="utf-8")
+    for more, where in (
+        ({"outcomes": {"handoffInboxRead": "fail: origin did not answer"}}, target),
+        ({}, unreadable),
+    ):
+        run = _recovering(make_run, author_104=OWNER, **more)
+        before = run.state()
+        result = await run.call(
+            "lane_host_set", host=run.host(target=where), id="mini", recover=True
+        )
+        assert result.error.code == "READ_FAILED", result.error
+        assert run.state() == before
+        assert len(run.world_data()["originQueueRefs"]) == 2
+
+
+async def test_recovery_gives_a_stale_local_cell_of_a_refused_branch_its_issues(make_run, tmp_path):
+    """A local cell left from before keeps a list without the refused issue: the recovered
+    cell, with every issue the branch may close, replaces it, so its next hand-off is judged."""
+    run = _recovering(make_run)
+    with run.store.update("stale cell") as state:
+        state["cells"].append({"branch": "feat/export-csv", "issues": [105], "state": "working"})
+    host = run.host(target=_trusting_owner(tmp_path))
+    assert (await run.call("lane_host_set", host=host, id="mini", recover=True)).success
+    [cell] = [c for c in run.state()["cells"] if c["branch"] == "feat/export-csv"]
+    assert cell["issues"] == [104, 105]
+
+
+async def test_recovery_judges_the_issues_local_and_published_cells_name(make_run, tmp_path):
+    """A claim can lapse while a cell still names the branch's issue: recovery judges the
+    lane host's own cells and the published snapshot's, fleet cells as well as sessions'."""
+    target = _trusting_owner(tmp_path)
+    run = _recovering(make_run, author_104=OWNER)
+    with run.store.update("local cell") as state:
+        state["cells"].append({"branch": "fix/retry-backoff", "issues": [106], "state": "working"})
+    data = (
+        await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    ).data
+    assert [r["branch"] for r in data["rebuilt"]["refused"]] == ["fix/retry-backoff"]
+    published = {"cells": [{"branch": "feat/export-csv", "issues": [106], "state": "queued"}]}
+    run = _recovering(make_run, author_104=OWNER, handoffStatus=published)
+    data = (
+        await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    ).data
+    assert [r["branch"] for r in data["rebuilt"]["refused"]] == ["feat/export-csv"]
+
+
+async def test_recovery_keeps_the_issues_of_a_hand_off_for_the_head_it_queues(make_run, tmp_path):
+    """A request for the head the ref holds is the one ingest would take: its issues stay
+    on the queued entry, which the lane's closing references come from. A request for another
+    head is superseded and judges nothing; a fork's PR of the same branch name is not the
+    branch's."""
+    request = {"session": True, "issues": [106]}
+    run = _recovering(
+        make_run,
+        author_104=OWNER,
+        handoffInbox={
+            "req-same": {
+                **request,
+                "id": "req-same",
+                "branch": "feat/export-csv",
+                "head": "b2c3d4e",
+                "issues": [105],
+            },
+            "req-old": {
+                **request,
+                "id": "req-old",
+                "branch": "fix/retry-backoff",
+                "head": "a1a1a1a",
+            },
+        },
+        pullRequests=[
+            {"number": 9, "branch": "fix/retry-backoff", "closes": [106], "crossRepository": True}
+        ],
+        prs={"9": {"number": 9, "branch": "fix/retry-backoff", "state": "OPEN", "head": "f" * 7}},
+    )
+    host = run.host(target=_trusting_owner(tmp_path))
+    result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+    assert result.success, result.error
+    assert "refused" not in result.data["rebuilt"]
+    issues = {e["branch"]: e["issues"] for e in run.state()["queue"]}
+    assert issues == {"feat/export-csv": [104, 105], "fix/retry-backoff": [105]}
+
+
+async def test_recovery_drops_a_refused_head_s_requests_and_judges_entries_already_queued(
+    make_run, tmp_path
+):
+    """Once a refused ref is gone, its head's hand-off requests go too, so ingest cannot queue
+    the head. An issue kept only on an entry already queued here is judged as well."""
+    request = {"session": True, "branch": "feat/export-csv", "head": "b2c3d4e", "issues": [104]}
+    run = _recovering(make_run, handoffInbox={"req-1": {**request, "id": "req-1"}})
+    data = (
+        await run.call(
+            "lane_host_set",
+            host=run.host(target=_trusting_owner(tmp_path)),
+            id="mini",
+            recover=True,
+        )
+    ).data
+    assert [r["branch"] for r in data["rebuilt"]["refused"]] == ["feat/export-csv"]
+    assert run.world_data()["handoffInbox"] == {}
+    # An older head's request goes too; while the ref has to stay, every request stays, since
+    # the next recovery reads the issues from them.
+    older = {**request, "head": "a1a1a1a", "issues": []}
+    for outcomes, left in (
+        ({}, []),
+        ({"deleteQueue": {"feat/export-csv": "fail: gateway refused"}}, ["req-0", "req-1"]),
+    ):
+        run = _recovering(
+            make_run,
+            handoffInbox={"req-1": {**request, "id": "req-1"}, "req-0": {**older, "id": "req-0"}},
+            outcomes=outcomes,
+        )
+        host = run.host(target=_trusting_owner(tmp_path))
+        assert (await run.call("lane_host_set", host=host, id="mini", recover=True)).success
+        assert sorted(run.world_data()["handoffInbox"]) == left, outcomes
+    run = _recovering(make_run, author_104=OWNER)
+    with run.store.update("queued here") as state:
+        state["queue"].append({"branch": "fix/retry-backoff", "head": "c3d4e5f", "issues": [106]})
+    data = (
+        await run.call(
+            "lane_host_set",
+            host=run.host(target=_trusting_owner(tmp_path)),
+            id="mini",
+            recover=True,
+        )
+    ).data
+    assert [r["branch"] for r in data["rebuilt"]["refused"]] == ["fix/retry-backoff"]
+
+
+SESSION_HEAD = "d" * 40
+
+
+def _refused_session_branch(make_run, outcomes):
+    """host-offline plus a session branch queued at SESSION_HEAD whose open PR closes #106
+    (unaccepted) while its pending request names no issues."""
+    return _recovering(
+        make_run,
+        originQueueRefs=[
+            {"branch": "feat/export-csv", "head": "b2c3d4e"},
+            {"branch": "fix/retry-backoff", "head": "c3d4e5f"},
+            {"branch": "feat/session", "head": SESSION_HEAD},
+        ],
+        pullRequests=[{"number": 9, "branch": "feat/session", "closes": [106]}],
+        prs={"9": {"number": 9, "branch": "feat/session", "state": "OPEN", "head": SESSION_HEAD}},
+        handoffInbox={
+            "req-s": {
+                "id": "req-s",
+                "session": True,
+                "gatewayRoute": "session",
+                "machine": "laptop",
+                "branch": "feat/session",
+                "head": SESSION_HEAD,
+                "issues": [],
+            }
+        },
+        outcomes=outcomes,
+    )
+
+
+async def test_recovery_keeps_a_refused_branch_s_requests_until_its_ref_goes(make_run, tmp_path):
+    """#4343: the ref goes before the requests. While the ref stays, so do the requests, for the
+    next recovery to read; a request the gateway will not delete after the ref has gone is
+    named in the branch's reasons."""
+    target = _trusting_owner(tmp_path)
+    for outcomes, why in (
+        (
+            {"deleteQueue": {"feat/session": "fail: gateway refused"}},
+            "its queue ref could not be deleted: gateway refused",
+        ),
+        (
+            {"handoffInboxDelete": {"req-s": "fail: gateway refused"}},
+            "hand-off req-s could not be deleted",
+        ),
+    ):
+        run = _refused_session_branch(make_run, outcomes)
+        host = run.host(target=target)
+        result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+        assert result.success, result.error
+        reasons = {r["branch"]: r["reasons"] for r in result.data["rebuilt"]["refused"]}
+        assert any(why in r for r in reasons["feat/session"]), reasons
+        assert list(run.world_data()["handoffInbox"]) == ["req-s"], outcomes
+        refs = {r["branch"] for r in run.world_data()["originQueueRefs"]}
+        assert ("feat/session" in refs) == ("deleteQueue" in outcomes), outcomes
+
+
+async def test_recovery_keeps_a_hand_off_sent_while_it_reads(make_run, tmp_path, monkeypatch):
+    """#4343: the inbox is read before the refs, and a refused branch's requests go only after
+    its ref, so a hand-off sent during recovery, ref then request, is never deleted with the
+    refused head's."""
+    from botcore_factory.fixture_parts import FixtureGit
+
+    run = _recovering(make_run)
+    newer = {
+        "id": "req-new",
+        "session": True,
+        "branch": "feat/export-csv",
+        "head": "c" * 40,
+        "issues": [105],
+    }
+    reads = FixtureGit.queue_refs
+
+    def queue_refs(self):
+        refs = reads(self)
+        if "req-new" not in self.store.data.setdefault("handoffInbox", {}):
+            self.store.data["handoffInbox"]["req-new"] = newer
+            self.store.data["originQueueRefs"] = [
+                {**r, "head": newer["head"]} if r["branch"] == newer["branch"] else r
+                for r in self.store.data["originQueueRefs"]
+            ]
+            self.store.save()
+        return refs
+
+    monkeypatch.setattr(FixtureGit, "queue_refs", queue_refs)
+    target = _trusting_owner(tmp_path)
+    result = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert result.success, result.error
+    assert list(run.world_data()["handoffInbox"]) == ["req-new"]
+
+
+async def test_recovery_judges_a_hand_off_sent_between_its_inbox_and_ref_reads(
+    make_run, tmp_path, monkeypatch
+):
+    """#4343: the inbox is read again after the refs, so a hand-off whose ref and request both
+    land between the first inbox read and the ref read is judged with its request's issues."""
+    from botcore_factory.fixture_parts import FixtureGit
+
+    run = _recovering(make_run, author_104=OWNER)
+    newer = {
+        "id": "req-new",
+        "session": True,
+        "branch": "fix/retry-backoff",
+        "head": "e" * 40,
+        "issues": [106],
+    }
+    reads = FixtureGit.queue_refs
+
+    def queue_refs(self):
+        if "req-new" not in self.store.data.setdefault("handoffInbox", {}):
+            self.store.data["handoffInbox"]["req-new"] = newer
+            self.store.data["originQueueRefs"] = [
+                {**r, "head": newer["head"]} if r["branch"] == newer["branch"] else r
+                for r in self.store.data["originQueueRefs"]
+            ]
+            self.store.save()
+        return reads(self)
+
+    monkeypatch.setattr(FixtureGit, "queue_refs", queue_refs)
+    target = _trusting_owner(tmp_path)
+    result = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert result.success, result.error
+    assert [r["branch"] for r in result.data["rebuilt"]["refused"]] == ["fix/retry-backoff"]
+
+
+async def test_recovery_keeps_a_refused_ref_it_could_not_take_out_and_says_why(make_run, tmp_path):
+    """A PR GitHub still holds queued, or a ref the gateway would not delete, keeps the ref
+    for the next recovery to judge again; the recovery itself stands, with the reason."""
+    pr = {"number": 9, "branch": "feat/export-csv", "state": "OPEN", "head": "b2c3d4e"}
+    queued = {**pr, "queue": {"state": "QUEUED", "position": 1, "groupHead": "f" * 7}}
+    target = _trusting_owner(tmp_path)
+    for more, why in (
+        (
+            {
+                "pullRequests": [{"number": 9, "branch": "feat/export-csv", "closes": [104]}],
+                "prs": {"9": queued},
+                "mergeQueue": {"entries": [{"pr": 9}]},
+                "outcomes": {"dequeuePr": "gone"},
+            },
+            "PR #9 is still in GitHub's merge queue or set to auto-merge",
+        ),
+        (
+            {
+                "pullRequests": [
+                    {"number": 9, "branch": "feat/export-csv", "closes": [104]},
+                    {"number": 10, "branch": "feat/export-csv", "closes": []},
+                ],
+                "prs": {
+                    "9": queued,
+                    "10": {**pr, "number": 10, "autoMerge": True},
+                },
+                "mergeQueue": {"entries": [{"pr": 9}]},
+                "outcomes": {"dequeuePr": "gone"},
+            },
+            # The first PR left in the queue does not stop the second being tried and named.
+            "PR #10 is still in GitHub's merge queue or set to auto-merge",
+        ),
+        (
+            {"outcomes": {"deleteQueue": {"feat/export-csv": "fail: gateway refused"}}},
+            "its queue ref could not be deleted: gateway refused",
+        ),
+    ):
+        run = _recovering(make_run, **more)
+        result = await run.call(
+            "lane_host_set", host=run.host(target=target), id="mini", recover=True
+        )
+        assert result.success, result.error
+        [refused] = result.data["rebuilt"]["refused"]
+        assert why in refused["reasons"][-1], refused
+        assert [e["branch"] for e in run.state()["queue"]] == ["fix/retry-backoff"]
+        assert len(run.world_data()["originQueueRefs"]) == 2

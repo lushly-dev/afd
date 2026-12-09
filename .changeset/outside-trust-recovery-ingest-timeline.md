@@ -1,0 +1,12 @@
+---
+"lushly-botcore": patch
+---
+
+### Fixed
+
+- **Outside work stays held through lane-host recovery, hand-off ingest and long timelines** (lushly-dev/afd#4343).
+  - `lane-host-set` with `recover` judges each queue entry it rebuilds from refs by the author rule again. It judges the issues of the entry's claims, its local and published cells, any entry already queued here, its pending hand-off for the head the ref holds, and the closing references of its open pull request (not a fork's). A queued entry keeps all of these issues. An entry that closes outside work the owner no longer accepts is left out and listed in `rebuilt.refused`. Its pull request is taken out of GitHub's merge queue and off auto-merge, then its queue ref is deleted, then the branch's hand-off requests are dropped. The inbox is read before the refs, so no request dropped names a newer head, and again after them, so a hand-off sent in between is judged with its request's issues. If the pull request or ref step fails, or GitHub still holds the pull request, the ref and the requests are kept for a person to clear and the reason is listed; a request that cannot be deleted after the ref has gone is listed too, and ingest judges the issues it names. A failed read, or a trusted-authors list that cannot be read while refs are queued, stops the recovery with `READ_FAILED` (or `GATEWAY_UNAVAILABLE` when the gateway does not answer) and changes nothing.
+  - Hand-off ingest deletes the queue ref of a head the author rule refuses before it drops the request, so recovery cannot queue it later; a request whose ref cannot be deleted waits for the next tick. When an older entry of the branch is waiting on that ref, the request stays on origin, where a recovery reads it, until that entry has gone.
+  - The gateway's dated one-issue read pages back past the last 100 label and rename events, up to 10 more pages, until it holds the latest `intake:accepted` add and every event in its second. Behind that, or when GitHub gives an event as null, the acceptance stays undated and the issue held.
+  - `issue-check`, and `scripts/issue-labels.mjs check --json` and `dispatch --json`, list an outside issue whose dated read failed in `undatedReads`, with the reason, rather than holding it silently.
+  - A test pins hand-off ingest's order: the newest request for a branch in one inbox read decides, because its head is the one in the branch's queue ref. When the author rule refuses it, the older request goes too, and the branch's author hands it off again once the owner accepts the work.

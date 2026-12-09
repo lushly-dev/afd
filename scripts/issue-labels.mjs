@@ -509,7 +509,10 @@ async function dateAcceptances(ctx, issues) {
 		}
 		try {
 			const read = await ctx.gatewayIssue(issue.number, issue.repo);
-			if (read?.number !== issue.number) throw new Error(`issue-get read #${read?.number}`);
+			if (read?.number !== issue.number) {
+				// Worded as the plugin's gateway port words it.
+				throw new Error(`issue-get for issue ${issue.number} answered for ${read?.number}`);
+			}
 			if (!Array.isArray(read.labels)) throw new Error('issue-get gave no labels');
 			const labels = read.labels.map((label) => (typeof label === 'string' ? label : label?.name));
 			const acceptance = labels.includes(ACCEPTED) ? (read.accepted ?? UNDATED) : null;
@@ -519,6 +522,8 @@ async function dateAcceptances(ctx, issues) {
 			ctx.error(
 				`issue-labels: #${issue.number}'s ${ACCEPTED} could not be dated through the factory gateway (${why}); it is held`
 			);
+			// Kept for JSON output, as cell-register's issue-check gives it as undatedReads.
+			ctx.undated.push({ number: issue.number, reason: `the gateway's dated read failed: ${why}` });
 			dated.push({ ...issue, acceptance: UNDATED });
 		}
 	}
@@ -590,9 +595,17 @@ function readOpenPrIssues(ctx) {
 	return new Set(rows.flatMap((pr) => (pr.closingIssuesReferences ?? []).map((ref) => ref.number)));
 }
 
-/** Why every author reads as outside, for JSON output, as the plugin's issue-check gives it. */
-function trustedAuthors(ctx) {
-	return ctx.trust.problem ? { trustedAuthors: { problem: ctx.trust.problem } } : {};
+/**
+ * Why issues are held without the owner having to act, for JSON output, as the plugin's
+ * issue-check gives it: the acceptances that could not be dated, and why every author reads as
+ * outside.
+ */
+function holdContext(ctx) {
+	const undated = [...ctx.undated].sort((a, b) => a.number - b.number);
+	return {
+		...(undated.length > 0 ? { undatedReads: undated } : {}),
+		...(ctx.trust.problem ? { trustedAuthors: { problem: ctx.trust.problem } } : {}),
+	};
 }
 
 function report(ctx, issues, json) {
@@ -612,7 +625,7 @@ function report(ctx, issues, json) {
 	const accepted = results.filter((result) => result.accepted).map((result) => result.number);
 	if (json) {
 		const out = { checked: results.length, untriaged, accepted, violations: failing };
-		ctx.log(JSON.stringify({ ...out, ...trustedAuthors(ctx) }, null, 2));
+		ctx.log(JSON.stringify({ ...out, ...holdContext(ctx) }, null, 2));
 	} else {
 		for (const result of failing) {
 			ctx.log(`#${result.number} ${result.title}`);
@@ -670,7 +683,7 @@ async function runDispatch(ctx, values) {
 	);
 	if (values.json) {
 		const rows = dispatchable.map(({ number, title, labels }) => ({ number, title, labels }));
-		ctx.log(JSON.stringify({ dispatchable: rows, held, ...trustedAuthors(ctx) }, null, 2));
+		ctx.log(JSON.stringify({ dispatchable: rows, held, ...holdContext(ctx) }, null, 2));
 		return 0;
 	}
 	for (const issue of dispatchable) {
@@ -724,6 +737,8 @@ export async function run(argv, deps = {}) {
 		gatewayIssue: deps.gatewayIssue ?? defaultGatewayIssue,
 		log: deps.log ?? console.log,
 		error: deps.error ?? console.error,
+		// The accepted outside issues whose acceptance the gateway could not date.
+		undated: [],
 		// Read only by dispatch; a test passes null for a file that cannot be read.
 		windows: () => ('windows' in deps ? deps.windows : loadWindows()),
 	};
