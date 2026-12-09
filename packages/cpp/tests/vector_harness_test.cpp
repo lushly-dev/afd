@@ -2,7 +2,9 @@
 // checks meant to catch a drifted vector file do fail.
 #include "afd/afd.hpp"
 
+#include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "vector_harness.hpp"
@@ -106,3 +108,59 @@ TEST_CASE("vector harness: content without text has no tool result" * doctest::s
     CHECK(afd_test::tool_text(response).is_null());
 }
 #endif
+
+TEST_CASE("vector harness: registry paths pick members, every element and keyed elements") {
+    Json data{{"a", Json::array({Json{{"id", "x"}, {"b", 1}}, Json{{"id", "y"}, {"b", 2}},
+                                 Json{{"id", 3}}, "text"})},
+              {"c", {{"d", 4}}}};
+    const auto pointers = [&](std::string_view path) {
+        std::vector<std::string> out;
+        for (const auto& slot : afd_test::select_vector_slots(data, path)) {
+            out.push_back(slot.pointer().to_string());
+        }
+        return out;
+    };
+    CHECK(pointers("c/d") == std::vector<std::string>{"/c/d"});
+    CHECK(pointers("a[*]/b") == std::vector<std::string>{"/a/0/b", "/a/1/b"});
+    CHECK(pointers("a[id=y]") == std::vector<std::string>{"/a/1"});
+    CHECK(pointers("a[id=3]") == std::vector<std::string>{"/a/2"});
+    CHECK(pointers("missing/b").empty());
+    CHECK(pointers("c[*]").empty());
+    CHECK(pointers("a[id]").empty());
+    CHECK(pointers("a[*").empty());
+
+    auto slots = afd_test::select_vector_slots(data, "a[*]/b");
+    const auto more = afd_test::select_vector_slots(data, "c/d");
+    slots.insert(slots.end(), more.begin(), more.end());
+    afd_test::remove_vector_slots(data, slots);
+    CHECK(data ==
+          Json{{"a", Json::array({Json{{"id", "x"}}, Json{{"id", "y"}}, Json{{"id", 3}}, "text"})},
+               {"c", Json::object()}});
+    afd_test::remove_vector_slots(data, afd_test::select_vector_slots(data, "a[*]"));
+    CHECK(data["a"] == Json::array());
+}
+
+TEST_CASE("vector harness: load_vectors_for strips what the registry gives unclaimed profiles") {
+    const Json full = afd_test::load_vectors("tool-strategies.json");
+    CHECK(afd_test::load_vectors_for("tool-strategies.json", {"contexts", "confirmations"}) ==
+          full);
+    const Json core = afd_test::load_vectors_for("tool-strategies.json");
+    // removeNames: the context tools leave each list, and nothing else does.
+    const auto ttl_tools = [](const Json& file) {
+        for (const auto& server : file["servers"]) {
+            if (server["id"] == "ttl") {
+                return server["lists"][0]["tools"];
+            }
+        }
+        return Json(nullptr);
+    };
+    Json kept = Json::array();
+    for (const auto& tool : ttl_tools(full)) {
+        if (std::find(full["contextTools"].begin(), full["contextTools"].end(), tool) ==
+            full["contextTools"].end()) {
+            kept.push_back(tool);
+        }
+    }
+    CHECK(kept.size() < ttl_tools(full).size());
+    CHECK(ttl_tools(core) == kept);
+}

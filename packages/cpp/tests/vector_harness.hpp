@@ -1,6 +1,7 @@
-// What every C++ test that reads spec/vectors/ shares: loading a vector file, this language's
-// gap check, named cases with skip-by-name, the generic expected-CommandResult comparison and
-// JSON-RPC framing over afd::mcp::StdioServer::handle_message. Test-only, not installed.
+// What every C++ test that reads spec/vectors/ shares: loading a vector file (whole, or as an
+// implementation of the core alone runs it, #4414), this language's gap check, named cases with
+// skip-by-name, the generic expected-CommandResult comparison and JSON-RPC framing over
+// afd::mcp::StdioServer::handle_message. Test-only, not installed.
 //
 // Feature-specific checks (replay markers, batch items, hook payloads) stay in their files.
 // Everything here is `inline` in a named namespace, so a unity build can put any test files
@@ -11,6 +12,7 @@
 
 #include "afd/afd.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <fstream>
 #include <functional>
@@ -22,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #if AFD_HAS_MCP_STDIO
 #include "afd/mcp_stdio.hpp"
@@ -43,9 +46,8 @@ std::string parse_problem(const Parsed& parsed) {
     return problem(parsed);
 }
 
-/// One file under spec/vectors/ (AFD_VECTORS_DIR), parsed; the test fails if it cannot be.
-inline afd::Json load_vectors(std::string_view name) {
-    const std::string path = std::string(AFD_VECTORS_DIR) + "/" + std::string(name);
+/// A JSON file, parsed; the test fails if it cannot be.
+inline afd::Json load_json_path(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     REQUIRE_MESSAGE(in.good(), "could not open " << path);
     if (!in.good()) {
@@ -58,6 +60,11 @@ inline afd::Json load_vectors(std::string_view name) {
         return nullptr;
     }
     return std::move(*parsed);
+}
+
+/// One file under spec/vectors/ (AFD_VECTORS_DIR), parsed; the test fails if it cannot be.
+inline afd::Json load_vectors(std::string_view name) {
+    return load_json_path(std::string(AFD_VECTORS_DIR) + "/" + std::string(name));
 }
 
 /// The member at `path`, or `null` when any step is missing or not an object.
@@ -74,6 +81,232 @@ inline afd::Json member(const afd::Json& value, std::initializer_list<std::strin
         at = &*it;
     }
     return *at;
+}
+
+/// One slot a spec/registry.json path picks: member `key` of the object at `parent`, or element
+/// `index` of the array there.
+struct VectorSlot {
+    afd::Json::json_pointer parent;
+    bool element = false;
+    std::string key;
+    std::size_t index = 0;
+
+    [[nodiscard]] afd::Json::json_pointer pointer() const {
+        return element ? parent / index : parent / key;
+    }
+};
+
+/// Member `key` of `item` as TypeScript's `String()` writes it, for `[key=value]` and the `parts`
+/// keys; nothing when `item` has no such member.
+inline std::optional<std::string> vector_member_text(const afd::Json& item, std::string_view key) {
+    if (!item.is_object()) {
+        return std::nullopt;
+    }
+    const auto it = item.find(key);
+    if (it == item.end()) {
+        return std::nullopt;
+    }
+    return it->is_string() ? it->get<std::string>() : it->dump();
+}
+
+/// The slots a spec/registry.json path picks: segments split by `/`, where `name[*]` walks every
+/// element of array `name` and `name[key=value]` the elements whose `key` is `value`. Only slots
+/// that exist; a malformed path picks none. This is the grammar spec/registry.md states, with
+/// string or integer keys; TypeScript's `select` also reads forms no registry path uses (a numeric
+/// step into an array, two `=` in a selector), which this does not.
+inline std::vector<VectorSlot> select_vector_slots(const afd::Json& json, std::string_view path) {
+    std::vector<std::pair<afd::Json::json_pointer, const afd::Json*>> nodes{
+        {afd::Json::json_pointer(), &json}};
+    std::vector<VectorSlot> picked;
+    while (true) {
+        const auto slash = path.find('/');
+        const std::string_view segment = path.substr(0, slash);
+        std::string_view name = segment;
+        std::optional<std::string_view> selector;
+        if (const auto open = segment.find('['); open != std::string_view::npos) {
+            if (segment.back() != ']') {
+                return {};
+            }
+            name = segment.substr(0, open);
+            selector = segment.substr(open + 1, segment.size() - open - 2);
+            const auto equals = selector->find('=');
+            const bool keyed =
+                equals != std::string_view::npos && equals > 0 && equals + 1 < selector->size();
+            if ((*selector != "*" && !keyed) ||
+                selector->find_first_of("[]") != std::string_view::npos) {
+                return {};
+            }
+        }
+        if (name.empty() || name.find(']') != std::string_view::npos) {
+            return {};
+        }
+        std::vector<std::pair<afd::Json::json_pointer, const afd::Json*>> next;
+        picked.clear();
+        const std::string key(name);
+        for (const auto& [at, node] : nodes) {
+            if (!node->is_object()) {
+                continue;
+            }
+            const auto it = node->find(key);
+            if (it == node->end()) {
+                continue;
+            }
+            if (!selector) {
+                picked.push_back({.parent = at, .key = key});
+                next.emplace_back(at / key, &*it);
+                continue;
+            }
+            if (!it->is_array()) {
+                continue;
+            }
+            const auto equals = selector->find('=');
+            for (std::size_t index = 0; index < it->size(); ++index) {
+                const afd::Json& item = (*it)[index];
+                if (*selector != "*" && vector_member_text(item, selector->substr(0, equals)) !=
+                                            std::string(selector->substr(equals + 1))) {
+                    continue;
+                }
+                picked.push_back({.parent = at / key, .element = true, .index = index});
+                next.emplace_back(at / key / index, &item);
+            }
+        }
+        nodes = std::move(next);
+        if (slash == std::string_view::npos) {
+            return picked;
+        }
+        path.remove_prefix(slash + 1);
+    }
+}
+
+/// Removes each slot. Array slots go last first, so earlier indexes stay valid.
+inline void remove_vector_slots(afd::Json& json, const std::vector<VectorSlot>& slots) {
+    for (auto it = slots.rbegin(); it != slots.rend(); ++it) {
+        afd::Json& parent = json[it->parent];
+        if (it->element) {
+            parent.erase(it->index);
+        } else {
+            parent.erase(it->key);
+        }
+    }
+}
+
+/// Keeps only the elements of each array slot that `keep` accepts.
+template <typename Keep>
+void retain_in_vector_slots(afd::Json& json, const std::vector<VectorSlot>& slots, Keep&& keep) {
+    for (const auto& slot : slots) {
+        afd::Json& list = json[slot.pointer()];
+        if (!list.is_array()) {
+            continue;
+        }
+        afd::Json kept = afd::Json::array();
+        for (const auto& item : list) {
+            if (keep(item)) {
+                kept.push_back(item);
+            }
+        }
+        list = std::move(kept);
+    }
+}
+
+/// spec/vectors/<name> as an implementation that claims only `profiles` runs it (#2904,
+/// spec/registry.md, "Running the core alone"): the setup spec/registry.json's `profileSetup`
+/// gives to a profile it does not claim is left out, and so are the sections and entries `parts`
+/// gives to such a profile. With no profiles, this is the core alone. Mirrors TypeScript's
+/// loadVectorsFor (packages/core/test-support/vectors.ts).
+inline afd::Json load_vectors_for(std::string_view name,
+                                  std::initializer_list<std::string_view> profiles = {}) {
+    const std::string file = "spec/vectors/" + std::string(name);
+    afd::Json json = load_vectors(name);
+    const afd::Json registry = load_json_path(AFD_SPEC_REGISTRY_FILE);
+    // Compared as strings: MSVC finds `Json == std::string_view` ambiguous (C2666).
+    const auto claimed = [&](const afd::Json& owner) {
+        if (!owner.is_string()) {
+            return false;
+        }
+        const std::string owner_name = owner.get<std::string>();
+        return owner_name == "core" ||
+               std::any_of(profiles.begin(), profiles.end(),
+                           [&](std::string_view p) { return owner_name == p; });
+    };
+    const auto list = [](const afd::Json& value, std::string_view key) {
+        afd::Json found = member(value, {key});
+        return found.is_array() ? found : afd::Json::array();
+    };
+    const auto text = [](const afd::Json& value, std::string_view key) {
+        const afd::Json found = member(value, {key});
+        return found.is_string() ? found.get<std::string>() : std::string{};
+    };
+
+    for (const auto& setup : list(registry, "profileSetup")) {
+        if (member(setup, {"file"}) != afd::Json(file) || claimed(member(setup, {"profile"}))) {
+            continue;
+        }
+        for (const auto& rule : list(setup, "removeNames")) {
+            const afd::Json names = list(json, text(rule, "listedIn"));
+            const auto slots = select_vector_slots(json, text(rule, "from"));
+            retain_in_vector_slots(json, slots, [&](const afd::Json& item) {
+                return std::find(names.begin(), names.end(), item) == names.end();
+            });
+        }
+        for (const auto& path : list(setup, "remove")) {
+            remove_vector_slots(
+                json, select_vector_slots(json, path.is_string() ? path.get<std::string>() : ""));
+        }
+    }
+
+    std::vector<afd::Json> records;
+    for (const auto& part : list(registry, "parts")) {
+        if (member(part, {"file"}) == afd::Json(file)) {
+            records.push_back(part);
+        }
+    }
+    // Deeper entries first, so an entry inside an item another rule removes is still found.
+    std::vector<afd::Json> rules;
+    for (const auto& part : records) {
+        for (const auto& rule : list(part, "entries")) {
+            rules.push_back(rule);
+        }
+    }
+    const auto depth = [&](const afd::Json& rule) {
+        const std::string path = text(rule, "path");
+        return std::count(path.begin(), path.end(), '/');
+    };
+    std::stable_sort(rules.begin(), rules.end(),
+                     [&](const afd::Json& a, const afd::Json& b) { return depth(a) > depth(b); });
+    for (const auto& rule : rules) {
+        const std::string key = text(rule, "key");
+        std::set<std::string, std::less<>> dropped;
+        const afd::Json owners = member(rule, {"owners"});
+        if (owners.is_object()) {
+            for (const auto& [owner, names] : owners.items()) {
+                if (claimed(afd::Json(owner)) || !names.is_array()) {
+                    continue;
+                }
+                for (const auto& entry : names) {
+                    if (entry.is_string()) {
+                        dropped.insert(entry.get<std::string>());
+                    }
+                }
+            }
+        }
+        const auto slots = select_vector_slots(json, text(rule, "path"));
+        retain_in_vector_slots(json, slots, [&](const afd::Json& item) {
+            const auto value = vector_member_text(item, key);
+            return !value || dropped.find(*value) == dropped.end();
+        });
+    }
+    for (const auto& part : records) {
+        const afd::Json sections = member(part, {"sections"});
+        if (!sections.is_object() || !json.is_object()) {
+            continue;
+        }
+        for (const auto& [section, owner] : sections.items()) {
+            if (!claimed(owner)) {
+                json.erase(section);
+            }
+        }
+    }
+    return json;
 }
 
 /// Why the file's `gaps` lists C++, or nothing when it does not.

@@ -29,9 +29,19 @@ from afd.server import (
     create_approval_middleware,
     create_server,
 )
-from tests.vector_support import SPEC, assert_result, cases, load, python_gap
+from tests.vector_support import SPEC, assert_result, cases, load, load_for, python_gap
 
 VECTORS = load("dispatch.json")
+# The file as an implementation of the core alone runs it (#2904, #4414).
+CORE_VECTORS = load_for("dispatch.json")
+# The cases the core leaves out: the contexts, approvals and confirmations profiles' (registry.json).
+PROFILE_CASES = {
+    "out-of-context",
+    "out-of-context-before-validation",
+    "approval-required",
+    "mcp-confirmation-required",
+    "mcp-confirmation-acknowledged",
+}
 GAPS = python_gap(VECTORS) or {}
 
 
@@ -64,6 +74,9 @@ def _build_server(
     hooks: list[str],
     on_command_calls: list[tuple[str, Any, Any]],
     on_error_calls: list[Exception],
+    vectors: dict[str, Any] = VECTORS,
+    *,
+    core_alone: bool = False,
 ):
     middleware = []
     if case.get("middleware") == "throw":
@@ -101,7 +114,7 @@ def _build_server(
                 schema=_pydantic_schema_for(field["schema"]),
                 required=field.get("required", False),
             )
-            for field in VECTORS["setup"]["contextFields"]
+            for field in vectors["setup"]["contextFields"]
         ]
         if case.get("withContextFields")
         else None
@@ -117,16 +130,17 @@ def _build_server(
 
     server = create_server(
         "dispatch-vectors",
-        contexts=[ContextConfig(name=name) for name in VECTORS["setup"]["contexts"]],
+        contexts=[ContextConfig(name=name) for name in vectors["setup"].get("contexts", [])],
         context_fields=context_fields,
         middleware=middleware,
-        confirmations="enforce" if case["surface"] == "mcp" else "off",
+        # Enforcing confirmPrompt is the confirmations profile's.
+        confirmations="enforce" if case["surface"] == "mcp" and not core_alone else "off",
         dev_mode=case.get("devMode", False),
         on_command=on_command,
         on_error=on_error,
     )
 
-    for cmd in VECTORS["setup"]["commands"]:
+    for cmd in vectors["setup"]["commands"]:
         behavior = cmd["behavior"]
 
         def make_handler(cmd_behavior: str):
@@ -189,6 +203,30 @@ async def test_registry_surface_registers_the_context_commands_as_plain_commands
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", cases(VECTORS["cases"], name="id"))
 async def test_dispatch_vector(case: dict[str, Any]):
+    await _run_case(VECTORS, case, core_alone=False)
+
+
+def test_the_core_alone_leaves_out_every_contexts_and_profile_case():
+    setup = CORE_VECTORS["setup"]
+    assert "contexts" not in setup
+    assert "contextCommands" not in setup
+    assert not any("contexts" in command for command in setup["commands"])
+    assert not any("activeContext" in case["call"] for case in CORE_VECTORS["cases"])
+    ids = {case["id"] for case in CORE_VECTORS["cases"]}
+    assert ids.isdisjoint(PROFILE_CASES)
+    assert len(CORE_VECTORS["cases"]) == len(VECTORS["cases"]) - len(PROFILE_CASES)
+    # The file on disk is not changed.
+    assert load("dispatch.json") == VECTORS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", cases(CORE_VECTORS["cases"], name="id"))
+async def test_dispatch_vector_core_alone(case: dict[str, Any]):
+    """Each core case keeps its expected result with the profiles' setup removed (#4414)."""
+    await _run_case(CORE_VECTORS, case, core_alone=True)
+
+
+async def _run_case(vectors: dict[str, Any], case: dict[str, Any], *, core_alone: bool) -> None:
     gap = case.get("gap")
     if gap and gap in GAPS:
         pytest.skip(f"dispatch {gap}: documented Python gap, {GAPS[gap]}")
@@ -196,7 +234,9 @@ async def test_dispatch_vector(case: dict[str, Any]):
     hooks: list[str] = []
     on_command_calls: list[tuple[str, Any, Any]] = []
     on_error_calls: list[Exception] = []
-    server = _build_server(case, hooks, on_command_calls, on_error_calls)
+    server = _build_server(
+        case, hooks, on_command_calls, on_error_calls, vectors, core_alone=core_alone
+    )
     call = case["call"]
 
     if case["surface"] == "mcp":
@@ -249,7 +289,7 @@ async def test_dispatch_vector(case: dict[str, Any]):
             assert meta["traceId"] == call["traceId"]
         if "actorKind" in call:
             assert meta["actorKind"] == call["actorKind"]
-        cmd = next(c for c in VECTORS["setup"]["commands"] if c["name"] == call["command"])
+        cmd = next(c for c in vectors["setup"]["commands"] if c["name"] == call["command"])
         assert meta["commandVersion"] == cmd["version"]
 
 
