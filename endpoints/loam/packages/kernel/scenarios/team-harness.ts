@@ -18,7 +18,11 @@ import { createKernelParts, type KernelParts } from '../src/kernel.js';
 import type { MemberRoleV1 } from '../src/scope/access.js';
 import { scopedDeployment, scopedPorts } from '../src/scope/fixtures.js';
 import { createFixedEnvironment, createSeededRandom, createSteppingClock } from '../src/session.js';
-import type { ServerCallRequestV1, TrustRecordSnapshotV1 } from '../src/trust-records.js';
+import type {
+	ServerCallAnswerV1,
+	ServerCallRequestV1,
+	TrustRecordSnapshotV1,
+} from '../src/trust-records.js';
 import type { KernelPorts } from '../src/types.js';
 import type { P7SeedV1, SeededDraftV1 } from './p7-drafts.js';
 import { builderOptions } from './seeds.js';
@@ -82,9 +86,23 @@ export async function createTeamHarness(
 		 * or an answer here, inside the workspace's queue, to change the roster across it.
 		 */
 		afterRosterRead?: (person: string) => Promise<void>;
+		/**
+		 * Step 13's units (10.5, 10.6): what `api/kernel/call` answers `person`'s browser, in place of the server's own
+		 * answer when it returns one (a snapshot too large to keep, a `generation` of `''`).
+		 */
+		answer?: (
+			person: string,
+			request: ServerCallRequestV1,
+			answered: ServerCallAnswerV1
+		) => ServerCallAnswerV1 | undefined | Promise<ServerCallAnswerV1 | undefined>;
+		/** Run before each call of an installed app's handler in `person`'s browser: a unit holds one in flight here. */
+		beforeHandler?: (person: string, command: string) => Promise<void>;
+		/** Told when an installed app's handler worker in `person`'s browser is closed. */
+		workerClosed?: (person: string, instance: string) => void;
 	} = {}
 ): Promise<TeamHarnessV1> {
 	const appCheck = options.appCheck ?? checkPort;
+	const { answer, beforeHandler, workerClosed } = options;
 	const roster = new Map(people.map((each) => [each.id, each.role]));
 	const clock = createSteppingClock();
 	const store = new MemoryAdapter();
@@ -179,7 +197,28 @@ export async function createTeamHarness(
 			const generation = snapshot.success
 				? (snapshot.data as TrustRecordSnapshotV1).generation
 				: '';
-			return { result, generation };
+			const answered: ServerCallAnswerV1 = { result, generation };
+			return (await answer?.(person, request, answered)) ?? answered;
+		};
+		// The handler worker, held and watched where a unit asks (step 13).
+		const openHandlerWorker: NonNullable<KernelPorts['openHandlerWorker']> = async (
+			instance,
+			code,
+			opened
+		) => {
+			const frame = await builder.openHandlerWorker(instance, code, opened);
+			return {
+				ready: frame.ready,
+				onRequest: (handler) => frame.onRequest(handler),
+				async call(request, signal, onRequest) {
+					await beforeHandler?.(person, request.command);
+					return frame.call(request, signal, onRequest);
+				},
+				close() {
+					workerClosed?.(person, instance);
+					frame.close();
+				},
+			};
 		};
 		const parts = await createKernelParts({
 			store: browserStore,
@@ -194,7 +233,7 @@ export async function createTeamHarness(
 			ports: {
 				...scopedPorts(),
 				serverCall,
-				openHandlerWorker: builder.openHandlerWorker,
+				openHandlerWorker,
 				watchMembership(listener) {
 					listeners.add(listener);
 					return () => listeners.delete(listener);
@@ -305,6 +344,15 @@ export async function seedTeam(
 			throw new Error(`seed: app-publish-approve: ${JSON.stringify(approved)}`);
 	}
 	for (const person of seed.people) await (await harness.browser(person.id)).focus();
+	// Each of `installed`'s team installs (step 13's `p7-team-installed`), after its person's grant review.
+	for (const [person, artifacts] of Object.entries(seed.installed ?? {}))
+		for (const artifact of artifacts) {
+			const installed = await installAs((await harness.browser(person)).parts.kernel, {
+				artifact,
+				version: 1,
+			});
+			if (!installed.success) throw new Error(`seed: app-install: ${JSON.stringify(installed)}`);
+		}
 	return harness;
 }
 

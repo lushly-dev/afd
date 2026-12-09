@@ -1,12 +1,13 @@
 /**
- * P7-B1's and P7-B3's hosted cases (phase 7 specification, 10.9 and section 19; steps 11 and 12): team publication and
- * install on the development
+ * P7-B1's, P7-B3's and P7-B4's hosted cases (phase 7 specification, 10.9 and section 19; steps 11 to 13): team
+ * publication, install and revocation on the development
  * profile at `/loam/`, with the built shell in Chromium and Ada (an owner) and Bea (a member) signed in two browser
  * contexts. Bea offers a version from her builder's Export tab; Ada hears of it after her refresh, her approval view
  * shows the files against the last approved version, and she approves it; `loam.sqlite` holds the record; and no
  * entry of the team operations, in either browser's journal or the server's, holds the marker the version carries.
  * Then Ada installs an approved version from her Team view, after the grant review in the slot, runs one of its
- * commands, and Bea's copy does not see what Ada's wrote.
+ * commands, and Bea's copy does not see what Ada's wrote. Last, Ada revokes a version from her Team view: her install
+ * stops at once, and Bea's own install of it runs until her browser's refresh, then stops.
  */
 
 import { readFileSync } from 'node:fs';
@@ -350,5 +351,64 @@ describe('P7-B3: a second person installs on the hosted lane (10.9)', () => {
 					expect(entry.text, entry.command).not.toContain(MARKER);
 				}
 		expect(scanned).toBeGreaterThanOrEqual(3);
+	}, 180_000);
+});
+
+describe('P7-B4: revocation on the hosted lane (10.9)', () => {
+	it('Ada revokes from the Team view: her install stops at once, and Bea’s second browser context stops at its refresh', async () => {
+		const ada = await signedIn('ada@acme.example');
+		const bea = await signedIn('bea@acme.example');
+		// An app of its own, so its instance is not the earlier cases' (D209's claim).
+		const created = await must<{ artifact: { id: string; files: Record<string, string> } }>(
+			bea,
+			'app-create',
+			{ title: 'Larder', headless: true }
+		);
+		const artifact = created.artifact.id;
+		await publish(bea, artifact, {
+			'loam-app.toml': `${created.artifact.files['loam-app.toml']}${NOTES_COMMANDS.replaceAll('pantry', 'larder')}`,
+			'src/handlers.js': NOTES_HANDLERS,
+		});
+		await must(bea, 'app-publish-team', { artifact, version: 1 });
+		await must(ada, 'app-publish-approve', { artifact, version: 1 });
+		await must(bea, 'larder-note-add', { text: 'Bea’s own' });
+
+		// Ada installs it from the Team view, after the grant review.
+		await ada.page.evaluate(() => window.dispatchEvent(new Event('online')));
+		await must(ada, 'section-open', { section: 'builder', path: 'team' });
+		const team = ada.page.locator('loam-main loam-builder');
+		const key = `${artifact}/1`.replace(/[^a-z0-9]/gi, '-');
+		const install = team.locator(`#team-install-${key}`);
+		await expect.poll(() => install.count(), { timeout: 15_000 }).toBe(1);
+		await install.click();
+		const slot = ada.page.locator('loam-modal dialog[open]');
+		await expect.poll(() => slot.count(), { timeout: 15_000 }).toBe(1);
+		await slot.locator('button', { hasText: 'Confirm' }).click();
+		await expect
+			.poll(async () => (await call(ada, 'larder-note-list')).success, { timeout: 15_000 })
+			.toBe(true);
+
+		// Revoke: a reason, then the confirmation that names what it stops.
+		await team.locator(`#team-revoke-${key}`).click();
+		await team.locator(`#team-revoke-reason-${key}`).fill('Wrong totals.');
+		expect(await team.locator(`#team-revoke-note-${key}`).textContent()).toContain(
+			'Every install of version 1 stops'
+		);
+		await team.locator(`#team-do-revoke-${key}`).click();
+		await expect
+			.poll(async () => (await call(ada, 'larder-note-list')).error?.code, { timeout: 15_000 })
+			.toBe('APP_VERSION_REVOKED');
+		expect(
+			rows<{ artifact: string; version: number; revoked?: { reason: string } }>('app_team_version')
+				.filter((row) => row.artifact === artifact)
+				.map((row) => row.revoked?.reason)
+		).toEqual(['Wrong totals.']);
+
+		// Bea's browser has not heard until its refresh: her own install runs, then stops.
+		expect((await call(bea, 'larder-note-list')).success).toBe(true);
+		await bea.page.evaluate(() => window.dispatchEvent(new Event('online')));
+		await expect
+			.poll(async () => (await call(bea, 'larder-note-list')).error?.code, { timeout: 15_000 })
+			.toBe('APP_VERSION_REVOKED');
 	}, 180_000);
 });

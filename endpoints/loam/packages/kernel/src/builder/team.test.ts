@@ -33,6 +33,7 @@ import {
 	teamVersionKey,
 } from './records.js';
 import { artifactTaintSources } from './redact.js';
+import { createRevocation } from './revoke.js';
 import { createTeamCommands } from './team.js';
 import { createTeamVersions, settleRemovedMember } from './team-server.js';
 
@@ -692,8 +693,39 @@ describe('P7-B2: no agent (T5), publication half', () => {
 			roster: () => undefined,
 			deploymentInstances: () => [],
 		});
-		const all = [...browser.commands, ...server.commands];
-		expect(all).toHaveLength(11);
+		// Step 13's `app-revoke-self`, the browser's alone (10.2).
+		const revocation = createRevocation({
+			store,
+			workspace: 'personal',
+			kit: DOCUMENT_KIT,
+			apps: () => ({}) as never,
+			person: () => undefined,
+			teamRows: async () => [],
+			ownCopy: () => false,
+			versions: { installedFor: async () => [] },
+			serial: (work) => work(),
+			teamLock: (work) => work(),
+			owned: async () => ({
+				refusal: DOCUMENT_KIT.kernelFailure('APP_ARTIFACT_NOT_FOUND', 'No', 'No'),
+			}),
+		});
+		const all = [...browser.commands, ...server.commands, ...revocation.commands];
+		expect(all.map((command) => command.name).sort()).toEqual([
+			'app-publish-approve',
+			'app-publish-approve',
+			'app-publish-decline',
+			'app-publish-decline',
+			'app-publish-team',
+			'app-publish-withdraw',
+			'app-publish-withdraw',
+			'app-revoke',
+			'app-revoke',
+			'app-revoke-self',
+			'app-team-list',
+			'app-version-files',
+			'app-version-files',
+			'app-version-offer',
+		]);
 		for (const command of all)
 			expect(command.jsonSchema, command.name).toEqual(zodToJsonSchema(command.inputSchema));
 	});

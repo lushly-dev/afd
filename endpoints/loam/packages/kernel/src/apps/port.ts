@@ -52,6 +52,11 @@ export interface AppPortOptions {
 	 */
 	admits?(command: string, scope: ScopeV1 | undefined, input?: unknown): boolean;
 	load(): Promise<AppDefinitionV1>;
+	/**
+	 * An installed artifact's stop (phase 7 specification, 10.6): while it answers, every call through this port, every
+	 * surface's and frame's included, answers it, so a port issued before the stop reaches nothing.
+	 */
+	stopped?(): Promise<CommandResult<never> | undefined>;
 	/** A view's broker, closed over one caller's `call`: the port's, or a surface's (3.6). */
 	/** `scope`, the surface's: a linked call's result reaches it only from a call in that scope. */
 	view?(
@@ -148,6 +153,19 @@ export function createAppPort(options: AppPortOptions): {
 	 * call always at the workspace. The scope middleware's own lines follow (3.4).
 	 */
 	function checkedCall<T>(
+		name: unknown,
+		given: unknown,
+		callOptions: AppCallOptions | undefined,
+		binding: Binding
+	): Promise<CommandResult<T>> {
+		const stopped = options.stopped;
+		if (!stopped) return checkedNow<T>(name, given, callOptions, binding);
+		return stopped().then((halted) =>
+			halted ? (halted as CommandResult<T>) : checkedNow<T>(name, given, callOptions, binding)
+		);
+	}
+
+	function checkedNow<T>(
 		name: unknown,
 		given: unknown,
 		callOptions: AppCallOptions | undefined,

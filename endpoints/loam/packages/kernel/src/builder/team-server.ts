@@ -83,7 +83,7 @@ export interface TeamVersionDeps {
 }
 
 export interface TeamVersionParts {
-	/** The five commands the server serves (10.3). */
+	/** The six commands the server serves (10.3). */
 	commands: ZodCommandDefinition[];
 	/** The snapshot's `teamVersions` for `person` (10.5): approved ones for every member, others for their publisher and owners. */
 	visibleTo(person: string, owner: boolean): Promise<TeamVersionV1[]>;
@@ -272,7 +272,7 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 			return {
 				refusal: fail(
 					'OWNER_REQUIRED',
-					'Only an owner of the workspace can answer an offer',
+					'Only an owner of the workspace can do this',
 					'Ask an owner of the workspace to do this'
 				),
 			};
@@ -730,6 +730,99 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 			),
 	});
 
+	// ─── app-revoke (10.2, 10.6; D207, D225) ────────────────────────────────────
+
+	const revokeInput = z.strictObject({
+		artifact: idSchema,
+		version: z.optional(versionSchema),
+		reason: z.string().check(z.minLength(1), z.maxLength(TEAM_LIMITS.reasonChars)),
+	});
+
+	/**
+	 * An owner's revocation of an approved version, or with no `version` of every approved one of the artifact that is
+	 * not revoked, in one batch inside the queue: a revocation is final, and the approval it ends is kept as it was.
+	 */
+	const appRevoke = kit.define<typeof revokeInput, { versions: TeamVersionV1[] }>({
+		name: 'app-revoke',
+		title: 'Revoke a team version',
+		description:
+			"An owner's revocation of an approved team version, or of every live one of an app: every copy stops at once where it is revoked and at each browser's next refresh",
+		category: 'builder',
+		mutation: true,
+		destructive: true,
+		undoable: false,
+		executionTime: 'fast',
+		expose: EXPOSE,
+		input: revokeInput,
+		jsonSchema: {
+			type: 'object',
+			properties: {
+				artifact: ID_JSON,
+				version: VERSION_JSON,
+				reason: { type: 'string', minLength: 1, maxLength: TEAM_LIMITS.reasonChars },
+			},
+			required: ['artifact', 'reason'],
+			additionalProperties: false,
+		} as JsonSchema,
+		async handler(input, context) {
+			const invalid = badReason(input.reason);
+			if (invalid) return invalid;
+			return serial(async () => {
+				const who = await caller(context, true);
+				if ('refusal' in who) return who.refusal;
+				const by = badBy(who.person);
+				if (by) return by;
+				const held = (await records()).filter((row) => row.artifact === input.artifact);
+				const named =
+					input.version === undefined ? held : held.filter((row) => row.version === input.version);
+				if (named.length === 0)
+					return input.version === undefined
+						? fail(
+								'APP_VERSION_NOT_FOUND',
+								`The team has no version of '${input.artifact}'`,
+								"List the team's apps with app-team-list"
+							)
+						: notFound(input.artifact, input.version);
+				const live = named.filter((row) => row.approval.state === 'approved' && !row.revoked);
+				if (live.length === 0) {
+					const [first] = named;
+					return fail(
+						'APP_VERSION_NOT_REVOCABLE',
+						input.version === undefined
+							? `'${first?.instance}' has no approved version that is not revoked`
+							: `Version ${input.version} of '${first?.instance}' is ${first?.revoked ? 'revoked already' : first?.approval.state}, not approved`,
+						first?.approval.state === 'pending'
+							? 'Decline a pending offer with app-publish-decline, or its publisher withdraws it with app-publish-withdraw'
+							: "List the team's versions with app-team-list to see each one's state"
+					);
+				}
+				const at = new Date(kit.callNow(context)).toISOString();
+				const reason = input.reason.trim();
+				const next = live.map(
+					(row): TeamVersionV1 => ({ ...row, revoked: { by: who.person, at, reason } })
+				);
+				const [first, ...rest] = next as [TeamVersionV1, ...TeamVersionV1[]];
+				await write(
+					first,
+					rest.flatMap((row) => {
+						const path = pathOf(
+							TEAM_VERSION_TABLE,
+							teamVersionKey(workspace, row.artifact, row.version)
+						);
+						return [
+							{ method: 'DELETE' as const, path },
+							{ method: 'PUT' as const, path, body: row },
+						];
+					})
+				);
+				return kit.success(
+					{ versions: next.map(shown) },
+					{ reasoning: `Revoked ${next.length} version${next.length === 1 ? '' : 's'}` }
+				);
+			});
+		},
+	});
+
 	// ─── app-version-files ──────────────────────────────────────────────────────
 
 	const appVersionFiles = kit.define<typeof answerInput, TeamVersionFilesResultV1>({
@@ -780,6 +873,7 @@ export function createTeamVersions(deps: TeamVersionDeps): TeamVersionParts {
 			appPublishApprove,
 			appPublishDecline,
 			appPublishWithdraw,
+			appRevoke,
 			appVersionFiles,
 		] as unknown as ZodCommandDefinition[],
 		async visibleTo(person, owner) {

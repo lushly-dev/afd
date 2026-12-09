@@ -41,7 +41,6 @@ import {
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
 	TEAM_COPY_TABLE,
-	TEAM_REVOKED_TABLE,
 	teamVersionKey,
 } from './records.js';
 import { sha256TextDigest } from './redact.js';
@@ -259,7 +258,7 @@ export function versionDigest(
 	return sha256TextDigest(canonical).digest;
 }
 
-const shownVersion = ({
+export const shownVersion = ({
 	id: _id,
 	workspace: _workspace,
 	remote: _remote,
@@ -295,6 +294,12 @@ export interface VersionCommandDeps {
 	endPreview(artifact: string): void;
 	/** Step 11's copy of the artifact's team versions (10.1), which the version list and the drop read. */
 	teamCopy?(artifact: string): Promise<TeamVersionV1[]>;
+	/** Step 13's stop of an install (10.5, 10.6): why it loads stopped, or undefined while it runs. */
+	stopOf?(
+		row: ArtifactInstallV1,
+		instance: string,
+		local?: StoredAppVersionV1
+	): Promise<CommandResult<never> | undefined>;
 }
 
 const READ_EXPOSE = Object.freeze({ palette: true, agent: true, mcp: true, cli: true });
@@ -344,6 +349,13 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 				now,
 				limits: deps.limits,
 			});
+		// Its stop, read from the store at each call (10.6), so a revocation another tab made, which this kernel has not
+		// heard, refuses here too, and this tab's install drains.
+		const stopIn = async (install: ArtifactInstallV1) => {
+			const stopped = await deps.stopOf?.(install, instance);
+			if (stopped) deps.apps().stopArtifact?.(instance, stopped, false);
+			return stopped;
+		};
 		const spec: ArtifactInstallSpecV1 = {
 			artifact: version.artifact,
 			instance,
@@ -376,7 +388,14 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 						`Version ${version.version} of '${instance}' is no longer installed: another window deleted it or installed another`,
 						'Reload the shell, which loads what is installed'
 					);
-				return undefined;
+				return stopIn(install);
+			},
+			async stopNow() {
+				const install = await store.get<ArtifactInstallV1>(
+					ARTIFACT_INSTALL_TABLE,
+					installId(workspace, version.artifact, person)
+				);
+				return install ? stopIn(install) : undefined;
 			},
 			loaded: () => remember(spec),
 		};
@@ -420,22 +439,20 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 		const rows = all.filter((row) => row.person === person);
 		const specs: ArtifactInstallSpecV1[] = [];
 		for (const row of rows) {
-			// A version this browser knows revoked does not load (10.7; step 13 loads it as revoked instead).
-			if (await store.get(TEAM_REVOKED_TABLE, teamVersionKey(workspace, row.artifact, row.version)))
-				continue;
-			const team = await deps.teamCopy?.(row.artifact);
+			// A stopped install loads stopped, its commands registered and refusing (10.6, 10.7's load).
 			if (row.audience === 'team') {
-				// The load's read of the copy (10.7): a team install runs while the copy holds its version approved.
+				// A team install runs the copy its install fetched; without it there is nothing to load.
 				const copy = await store.get<ArtifactTeamCopyV1>(
 					TEAM_COPY_TABLE,
 					teamVersionKey(workspace, row.artifact, row.version)
 				);
-				const held = team?.find((each) => each.version === row.version);
-				if (copy && held?.approval.state === 'approved' && !held.revoked)
-					specs.push(specOf(copy, copy.instance, person, 'team'));
+				if (!copy) continue;
+				const spec = specOf(copy, copy.instance, person, 'team');
+				const stopped = await deps.stopOf?.(row, copy.instance);
+				if (stopped) spec.stopped = stopped;
+				specs.push(spec);
 				continue;
 			}
-			if (team?.some((each) => each.version === row.version && each.revoked)) continue;
 			const [artifact, version] = await Promise.all([
 				deps.findArtifact(row.artifact),
 				store.get<StoredAppVersionV1>(
@@ -443,8 +460,11 @@ export function createVersionCommands(deps: VersionCommandDeps) {
 					artifactVersionRecordId(row.artifact, row.version)
 				),
 			]);
-			if (!artifact || !version || version.workspace !== workspace || version.revoked) continue;
-			specs.push(specOf(version, artifact.instance, person));
+			if (!artifact || !version || version.workspace !== workspace) continue;
+			const spec = specOf(version, artifact.instance, person);
+			const stopped = await deps.stopOf?.(row, artifact.instance, version);
+			if (stopped) spec.stopped = stopped;
+			specs.push(spec);
 		}
 		return specs;
 	}

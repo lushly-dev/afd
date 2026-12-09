@@ -61,6 +61,7 @@ import {
 	validateMetadataText,
 } from './records.js';
 import { artifactTaintSources, redactBuilderRecord, redactBuilderResultData } from './redact.js';
+import { createRevocation } from './revoke.js';
 import { createTeamCommands, publicationOf, type TeamCommandDeps } from './team.js';
 import { createVersionCommands } from './versions.js';
 
@@ -112,8 +113,18 @@ export interface ArtifactCommandDeps {
 
 export interface BuilderParts {
 	commands: ZodCommandDefinition[];
-	/** Step 11's part of `trust-record-settle` (10.5): the copy's batch operations and, once written, its notices. */
-	teamSettle: ReturnType<typeof createTeamCommands>['settle'];
+	/**
+	 * Step 11's part of `trust-record-settle` (10.5): the copy's batch operations and, once written, its notices; with
+	 * step 13's revocation (10.5's second, 10.6): the revoked versions it adds and the stop it lifts, then the stops.
+	 */
+	teamSettle(
+		rows: readonly unknown[],
+		staleSince?: number
+	): Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }>;
+	/** Step 13's stop of a refused snapshot (10.5). */
+	teamStale: ReturnType<typeof createRevocation>['teamStale'];
+	/** Step 13's write of `app-revoke`'s answer, which `route()` runs before it answers (10.3, 10.6). */
+	afterAnswer: ReturnType<typeof createRevocation>['afterAnswer'];
 	/** Step 12's lock, which `app-install`'s final write and the copy's settle share (10.7). */
 	teamLock: InstallCommands['teamLock'];
 	/** `app-install`'s grant review, as the confirmations gate asks it (10.7). */
@@ -319,6 +330,7 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		},
 		endPreview: (artifact) => previews.endPreview(artifact),
 		teamCopy: (artifact) => team.copyOf(artifact),
+		stopOf: (row, instance, local) => revocation.stopOf(row, instance, local),
 	});
 
 	// Step 11: team publication (10.1 to 10.5), and the `publication` every read shows, read from the versions and the copy.
@@ -333,6 +345,9 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		serial,
 		owned,
 		internals: deps.internals,
+		offered: async () => {
+			if (await revocation.isStale()) await revocation.reconcile();
+		},
 	});
 	// Step 12: install and uninstall (10.7), and this builder's team installs whose entries its redaction keeps lossy.
 	const teamInstalls = new Set<string>();
@@ -353,6 +368,23 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 		serial,
 		markTeamInstall: (traceId) => teamInstalls.add(traceId),
 		checkUnavailable: (cause) => checkUnavailable(cause),
+		stale: () => revocation.isStale(),
+	});
+	// Step 13: revocation (10.5, 10.6): which installs stop, `app-revoke-self`, `app-revoke`'s answer and the settle's part.
+	const revocation = createRevocation({
+		store,
+		workspace,
+		kit,
+		apps: deps.apps,
+		person: () => deps.person?.(),
+		teamRows: team.stored,
+		ownCopy: () => deps.trust?.()?.ownCopy() === true,
+		versions: published,
+		serial,
+		teamLock: installs.teamLock,
+		owned,
+		notice: deps.notice,
+		internals: deps.internals,
 	});
 	/** Each row with its `publication` read (10.1), not the one stored. */
 	const withPublication = async (rows: StoredAppArtifactV1[]): Promise<StoredAppArtifactV1[]> => {
@@ -1171,8 +1203,22 @@ export function createArtifactParts(deps: ArtifactCommandDeps): BuilderParts {
 			...exported.commands,
 			...team.commands,
 			...installs.commands,
+			...revocation.commands,
 		] as unknown as ZodCommandDefinition[],
-		teamSettle: team.settle,
+		async teamSettle(rows, staleSince) {
+			const copy = await team.settle(rows);
+			const revoked = await revocation.settle(rows, staleSince);
+			return {
+				ops: [...copy.ops, ...revoked.ops],
+				// The stops first: a notice that cannot be written never leaves a revoked install running.
+				async done(context) {
+					await revoked.done(context);
+					await copy.done(context);
+				},
+			};
+		},
+		teamStale: revocation.teamStale,
+		afterAnswer: revocation.afterAnswer,
 		teamLock: installs.teamLock,
 		installAsk: installs.installAsk,
 		redactResultData: redactBuilderResultData,

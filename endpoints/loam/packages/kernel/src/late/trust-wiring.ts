@@ -69,6 +69,9 @@ export interface TrustWiringParts {
 	/** Phase 7's team copy (its 10.5), the builder's. */
 	team?: HostedDeps['team'];
 	teamLock?: HostedDeps['teamLock'];
+	/** Its step 13 (10.5, 10.6): the refused snapshot's stop, and `app-revoke`'s answer written here. */
+	teamStale?: HostedDeps['teamStale'];
+	afterAnswer?: HostedDeps['afterAnswer'];
 }
 
 /** What `late/` asks of the wiring after it has run; absent where nothing is routed. */
@@ -166,6 +169,8 @@ export async function wireTrustRecords(
 		onConfirmationsRefreshed: built.onConfirmationsRefreshed,
 		team: built.team,
 		teamLock: built.teamLock,
+		teamStale: built.teamStale,
+		afterAnswer: built.afterAnswer,
 		kit: DOCUMENT_KIT,
 	});
 	byName.set(parts.settle.name, parts.settle);

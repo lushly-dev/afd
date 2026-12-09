@@ -4,8 +4,8 @@
  * It lists `app-team-list`'s versions: the person's own offers with Withdraw, and for an owner each pending one with
  * Review, which opens the approval view: the changelog, the commands and grants, `app-version-files`' check report,
  * the bundles' sizes and the digest, and the files against the last approved version of the same app, with Approve and
- * Decline (a reason); each approved version has Install (step 12), whose grant review the shell shows. Revoke (step 13)
- * joins it later. A version's title, changelog and files are
+ * Decline (a reason); each approved version has Install (step 12), whose grant review the shell shows, and for an owner
+ * Revoke (step 13): a reason, then a confirmation that names what it stops. A version's title, changelog and files are
  * their author's (3.7): text, never markup.
  */
 
@@ -219,6 +219,9 @@ export class TeamView {
 	/** The version whose approval view is open, by its id. */
 	#reviewing: string | null = null;
 	#review: { files: VersionFiles; before?: VersionFiles | undefined } | null = null;
+	/** The approved version whose Revoke form is open, by its id, and the reason typed so far (10.5). */
+	#revoking: string | null = null;
+	#revokeReason = '';
 	#note = 'Loading…';
 	#reads = 0;
 	#status: HTMLElement;
@@ -320,6 +323,19 @@ export class TeamView {
 			withdraw.id = `team-withdraw-${key}`;
 			actions.push(withdraw);
 		}
+		// Revoke (step 13), an owner's: a reason, then a confirmation that says what it stops (10.5, 10.6).
+		const live = version.approval.state === 'approved' && !version.revoked;
+		const revoking = live && this.#me.owner && this.#revoking === version.id;
+		if (live && this.#me.owner && !revoking) {
+			const revoke = button('Revoke', () => {
+				this.#revoking = version.id;
+				this.#revokeReason = '';
+				this.render();
+				this.element.querySelector<HTMLElement>(`#team-revoke-reason-${key}`)?.focus();
+			});
+			revoke.id = `team-revoke-${key}`;
+			actions.push(revoke);
+		}
 		return el(
 			'li',
 			{},
@@ -333,8 +349,50 @@ export class TeamView {
 			...(version.approval.state === 'declined' && version.approval.reason
 				? [el('p', {}, `Declined: ${version.approval.reason}`)]
 				: []),
-			...(actions.length > 0 ? [el('div', { class: 'row' }, ...actions)] : [])
+			...(actions.length > 0 ? [el('div', { class: 'row' }, ...actions)] : []),
+			...(revoking ? this.#revokeForm(version, key) : [])
 		);
+	}
+
+	/** The Revoke form of `version`: why, and the confirmation, which names what revoking stops (10.6). */
+	#revokeForm(version: TeamVersionV1, key: string): HTMLElement[] {
+		const field = el('input', {
+			id: `team-revoke-reason-${key}`,
+			name: 'reason',
+			maxlength: '500',
+			autocomplete: 'off',
+			'aria-describedby': `team-revoke-note-${key}`,
+		}) as HTMLInputElement;
+		field.value = this.#revokeReason;
+		field.addEventListener('input', () => {
+			this.#revokeReason = field.value;
+			field.removeAttribute('aria-invalid');
+		});
+		const confirm = button('Revoke for everyone', () => {
+			const text = field.value.trim();
+			if (text === '') {
+				field.setAttribute('aria-invalid', 'true');
+				this.#say('Say why you revoke it');
+				return field.focus();
+			}
+			return this.#answer('app-revoke', version, { reason: text }, 'Revoked');
+		});
+		confirm.id = `team-do-revoke-${key}`;
+		const cancel = button('Cancel', () => {
+			this.#revoking = null;
+			this.render();
+			this.element.querySelector<HTMLElement>(`#team-revoke-${key}`)?.focus();
+		});
+		cancel.id = `team-revoke-cancel-${key}`;
+		return [
+			el('label', { for: field.id }, 'Why revoke it'),
+			el(
+				'p',
+				{ class: 'meta', id: `team-revoke-note-${key}` },
+				`Every install of version ${version.version} stops, in every browser of the team, yours included. This cannot be undone.`
+			),
+			el('div', { class: 'row' }, field, confirm, cancel),
+		];
 	}
 
 	/** The approval view of `version`: its files, and the last approved version's of the same app to compare. */
@@ -482,9 +540,17 @@ export class TeamView {
 		);
 	}
 
-	/** Approve, decline, withdraw or install `version`: the server or the install answers (10.4, 10.7), and the list reads again. */
+	/**
+	 * Approve, decline, withdraw, revoke or install `version`: the server or the install answers (10.4, 10.6, 10.7), and
+	 * the list reads again.
+	 */
 	async #answer(
-		command: 'app-publish-approve' | 'app-publish-decline' | 'app-publish-withdraw' | 'app-install',
+		command:
+			| 'app-publish-approve'
+			| 'app-publish-decline'
+			| 'app-publish-withdraw'
+			| 'app-revoke'
+			| 'app-install',
 		version: TeamVersionV1,
 		more: Record<string, string>,
 		done: string
@@ -496,6 +562,7 @@ export class TeamView {
 		})) as Answer;
 		if (!answer.success) return this.#say(failed(answer));
 		this.#say(`${done}: ${version.instance} version ${version.version}`);
+		this.#revoking = null;
 		this.#close();
 		await this.read();
 		this.element.querySelector<HTMLElement>('#builder-team')?.focus();

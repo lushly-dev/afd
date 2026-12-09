@@ -227,6 +227,9 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	// Its step 12 (10.7): on every lane; an artifact the browser does not hold is APP_ARTIFACT_NOT_FOUND.
 	'app-install': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },
 	'app-uninstall': { instance: 'dual' },
+	// Its step 13 (10.6): `app-revoke` is hosted only; `app-revoke-self` runs on every lane.
+	'app-revoke': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', reason: 'Sweep.' },
+	'app-revoke-self': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa', version: 1, reason: 'Sweep.' },
 	'app-usage-get': { instance: 'dual' },
 	// Its step 10 (section 11, D215): export, and import whole or in parts, of files that are no app.
 	'app-export': { artifact: 'art_aaaaaaaaaaaaaaaaaaaa' },

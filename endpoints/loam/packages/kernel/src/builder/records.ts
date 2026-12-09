@@ -294,10 +294,40 @@ export interface ArtifactTeamCopyV1 {
 }
 
 /**
- * The revocations this browser knows (10.1, 10.6), key `<workspace>/<artifact>/<version>`, only ever added to. Step 13
- * writes it; step 12's final write and load read it, so an install never lands on a version this browser knows revoked.
+ * The revocations this browser knows (10.1, 10.6), key `<workspace>/<artifact>/<version>`, only ever added to: by the
+ * copy's settle, for each version its snapshot holds revoked, and by `app-revoke`'s answer. The final write of
+ * `app-install`, the apps runtime's load and the settle's revocation read it.
  */
 export const TEAM_REVOKED_TABLE = 'app_team_revoked';
+
+/** A row of {@link TEAM_REVOKED_TABLE}. */
+export interface TeamRevokedV1 {
+	id: string;
+	workspace: string;
+	artifact: string;
+	version: number;
+	/** The revocation's `at`, `by` and `reason`, as the answer or snapshot that told this browser gave them. */
+	at: string;
+	by: string;
+	reason: string;
+}
+
+/**
+ * A refused snapshot's stop (10.5), key `<workspace>`: set when `trust-record-settle` refuses a snapshot for its size,
+ * and removed only by a settle of a snapshot fetched after `refusedAt`. While it stands, every team install in this
+ * browser, and every self install of a version this browser tried to offer, answers `APP_TEAM_STALE`.
+ */
+export const TEAM_STALE_TABLE = 'app_team_stale';
+
+/** A row of {@link TEAM_STALE_TABLE}: `refusedAt` on the kernel's clock, in milliseconds. */
+export interface TeamStaleV1 {
+	id: string;
+	workspace: string;
+	person: string | null;
+	refusedAt: number;
+	/** Lifted by a snapshot fetched after it: kept, so the next refusal's stamp is later still. */
+	lifted?: true;
+}
 
 /** Store key of a row in {@link ARTIFACT_INSTALL_TABLE}. */
 export const installId = (workspace: string, artifact: string, person: string): string =>

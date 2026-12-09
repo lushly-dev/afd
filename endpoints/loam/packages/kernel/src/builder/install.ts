@@ -99,6 +99,8 @@ export interface InstallCommandDeps {
 	serial<T>(work: () => Promise<T>): Promise<T>;
 	/** This builder's mark of a team install's entry, which its redaction keeps lossy (10.3's replay). */
 	markTeamInstall(traceId: string): void;
+	/** Step 13 (10.5): whether a refused snapshot's stop stands, which the final write reads. */
+	stale?(): Promise<boolean>;
 	checkUnavailable(cause?: unknown): CommandResult<never>;
 }
 
@@ -449,6 +451,15 @@ export function createInstallCommands(deps: InstallCommandDeps) {
 				'APP_VERSION_REVOKED',
 				`Version ${plan.version} of '${plan.instance}' was revoked, so it was not installed`,
 				'Install the newest approved version with app-install',
+				{ version: plan.version }
+			);
+		// A refused snapshot's stop (10.5): the copy may not show a revocation, so a team version, or a self version this
+		// browser tried to offer, does not install until a later snapshot settles.
+		if ((team || local?.offered) && (await deps.stale?.()))
+			return fail(
+				'APP_TEAM_STALE',
+				"Loam could not refresh the team's apps, so it installed nothing",
+				'Reload the page; if it persists, ask an operator',
 				{ version: plan.version }
 			);
 		if (team ? held?.approval.state !== 'approved' : local?.workspace !== workspace)

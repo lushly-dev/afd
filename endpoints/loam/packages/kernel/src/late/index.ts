@@ -1092,6 +1092,8 @@ export async function createLateParts(
 		noteInbox: (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true }),
 		team: builder.teamSettle,
 		teamLock: builder.teamLock,
+		teamStale: builder.teamStale,
+		afterAnswer: builder.afterAnswer,
 	};
 	trust = await wireTrustRecords(byName, deps, own);
 	// 8.1's precedence for kernel keybindings and overrides (8.3).
@@ -1319,7 +1321,11 @@ export async function createLateParts(
 				{ human: HUMAN_COMMANDS, owner: OWNER_COMMANDS },
 				reportLate
 			),
-		hidden: (apps) => new Set(apps.filter((app) => !app.available).map((app) => app.instance)),
+		// Phase 7's 10.6: a revoked or stale install stays callable by name, and leaves the lists with refused apps.
+		hidden: (apps) =>
+			new Set(
+				apps.filter((app) => !app.available || app.state === 'refused').map((app) => app.instance)
+			),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
 		pagehideSaves,

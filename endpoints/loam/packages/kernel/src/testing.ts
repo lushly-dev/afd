@@ -772,7 +772,9 @@ export async function replayKernel(
 				// Phase 7's step 11 (its 10.3): the offer's server answer, after the `offered` mark it writes again.
 				entry?.command === 'app-publish-team' ||
 				// Step 12 (its 10.3): the version an own install resolved, which the replay installs again.
-				entry?.command === 'app-install'
+				entry?.command === 'app-install' ||
+				// Step 13 (its 10.3): the revocation's server answer, which `route()`'s after-answer hook writes again.
+				entry?.command === 'app-revoke'
 			)
 				return entry.result;
 			if (
@@ -1127,7 +1129,11 @@ export async function replayKernel(
 								data
 							),
 						};
-					} else if (name === 'app-publish' || name === 'app-version-list') {
+					} else if (
+						name === 'app-publish' ||
+						name === 'app-version-list' ||
+						name === 'app-revoke-self'
+					) {
 						// D215: a version's manifest is journaled as its digest, so the replay compares it so (phase 7's step 12).
 						result = { ...result, data: redactBuilderResultData(name, data) };
 					} else if (

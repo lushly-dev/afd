@@ -173,6 +173,9 @@ export function canOpen(
 	if (!app) return unknownApp(instance);
 	const off = disabledRefusal(scope, instance);
 	if (off) return off;
+	// Phase 7's 10.6: a stopped install opens nowhere, and says why.
+	if (app.state === 'refused' && /^APP_(VERSION_REVOKED|TEAM_STALE)$/.test(app.error?.code ?? ''))
+		return { success: false, error: app.error } as CommandResult<never>;
 	// An app its experiment holds out is not present (phase 4 specification, 5.3): it opens nowhere.
 	if (app.state === 'gated')
 		return kernelFailure(
