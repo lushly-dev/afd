@@ -7,6 +7,11 @@ logical cores, available memory when the solo validation started (clamped to tot
 per-slot floors so a lightweight validation never over-promises slots for heavier builds),
 persists that reading in local lane state, and republishes the host readiness record when
 ``measured`` or ``suggestedSlots`` changes.
+
+A lane that validates in Loam OS machines budgets each slot from the machine's memory limit plus
+``MACHINE_OVERHEAD_GB`` instead (lushly-dev/afd#4716): the host's free-memory drop also catches
+whatever else the host runs, and the machine's own peak counts page cache up to its limit. A
+reading taken in the other mode does not carry its peak over.
 """
 
 from __future__ import annotations
@@ -25,6 +30,13 @@ MIN_SLOT_MEMORY_GB = 12.0
 MIN_CORES_PER_SLOT = 4
 #: Upper bound so one formula never opens unbounded slots on a single host.
 MAX_SUGGESTED_SLOTS = 8
+#: Host memory a Loam OS machine is assumed to use beyond its own memory limit (container runtime,
+#: shim and kernel bookkeeping outside its control group). Unmeasured, so conservative; the lane
+#: records each solo machine run's host free-memory drop so it can be checked (lushly-dev/afd#4716).
+MACHINE_OVERHEAD_GB = 2.0
+#: ``hostMeasurement.mode`` values: a local slot process, or a Loam OS machine.
+SLOT_MODE = "slot"
+MACHINE_MODE = "machine"
 
 
 def suggest_slots(
@@ -74,7 +86,8 @@ def estimated_slot_memory_gb(state: dict[str, Any]) -> float:
 
 def measured_suggested_slots(factory: Factory, state: dict[str, Any]) -> int | None:
     """Local ``suggestedSlots`` computed from ``lane.hostMeasurement`` and current host hardware
-    and ``host.minFreeGb``, if at least one solo validation has been recorded."""
+    and ``host.minFreeGb``, if at least one passed validation (solo in slot mode) has been
+    recorded."""
     measurement = state.get("lane", {}).get("hostMeasurement")
     if not isinstance(measurement, dict):
         return None
@@ -176,7 +189,8 @@ def effective_slots(
 
 
 def local_measurement(factory: Factory, cores: int, memory_gb: float) -> tuple[bool, int] | None:
-    """Suggested slots computed from local solo validation measurements, if any exist."""
+    """Suggested slots computed from local validation measurements (solo in slot mode), if
+    any exist."""
     state = factory.store.read()
     measurement = state.get("lane", {}).get("hostMeasurement")
     if not isinstance(measurement, dict):
@@ -244,22 +258,37 @@ def update_measurement(
     cores: int,
     memory_gb: float,
     min_free_gb: float,
-    peak_memory_gb: float,
+    peak_memory_gb: float | None = None,
     available_memory_gb: float | None = None,
+    machine_memory_gb: float | None = None,
     at: str,
 ) -> int:
-    """Fold one solo validation's peak and starting available memory into
-    ``lane_state['hostMeasurement']`` and return the resulting ``suggestedSlots``."""
+    """Fold one passed validation into ``lane_state['hostMeasurement']`` and return the resulting
+    ``suggestedSlots``.
+
+    With ``machine_memory_gb`` (the Loam OS machine's memory limit) the slot budget is that limit
+    plus ``MACHINE_OVERHEAD_GB``, the current one rather than a ratchet, since it is configuration.
+    Otherwise ``peak_memory_gb`` is a solo slot process's measured drop, ratcheted up. A previous
+    reading from the other mode is dropped, so a switch to machines does not keep a stale
+    slot-mode peak in force (lushly-dev/afd#4716); ``availableMemoryGb``, a host reading, carries
+    over. ``available_memory_gb`` is None for a run that overlapped another and so could not read
+    the host's free memory alone."""
+    mode = MACHINE_MODE if machine_memory_gb is not None else SLOT_MODE
     prev = lane_state.get("hostMeasurement")
     prev_dict = prev if isinstance(prev, dict) else {}
-    prev_count = prev_dict.get("validations", 0)
+    same_mode = (prev_dict.get("mode") or SLOT_MODE) == mode
+    prev_count = prev_dict.get("validations", 0) if same_mode else 0
     validations = (
         prev_count + 1
         if isinstance(prev_count, int) and not isinstance(prev_count, bool) and prev_count > 0
         else 1
     )
-    prior_peak = _non_negative_number(prev_dict.get("peakMemoryGb")) or 0.0
-    max_peak = round(max(prior_peak, max(0.0, peak_memory_gb)), 2)
+    if machine_memory_gb is not None:
+        slot_peak = round(max(0.0, machine_memory_gb) + MACHINE_OVERHEAD_GB, 2)
+    else:
+        prior = _non_negative_number(prev_dict.get("peakMemoryGb")) if same_mode else None
+        prior_peak = prior or 0.0
+        slot_peak = round(max(prior_peak, max(0.0, peak_memory_gb or 0.0)), 2)
     prior_avail = _non_negative_number(prev_dict.get("availableMemoryGb"))
     current_avail = (
         round(max(0.0, available_memory_gb), 2) if available_memory_gb is not None else None
@@ -271,15 +300,19 @@ def update_measurement(
         cores=cores,
         memory_gb=memory_gb,
         min_free_gb=min_free_gb,
-        peak_memory_gb=max_peak,
+        peak_memory_gb=slot_peak,
         available_memory_gb=latest_avail,
     )
     measurement: dict[str, Any] = {
+        "mode": mode,
         "validations": validations,
-        "peakMemoryGb": max_peak,
+        "peakMemoryGb": slot_peak,
         "suggestedSlots": suggested,
         "updatedAt": at,
     }
+    if machine_memory_gb is not None:
+        measurement["machineMemoryGb"] = round(max(0.0, machine_memory_gb), 2)
+        measurement["overheadGb"] = MACHINE_OVERHEAD_GB
     if latest_avail is not None:
         measurement["availableMemoryGb"] = latest_avail
     lane_state["hostMeasurement"] = measurement

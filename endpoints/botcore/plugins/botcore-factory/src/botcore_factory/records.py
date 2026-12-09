@@ -46,7 +46,10 @@ kind                    required fields                                     writ
                         cannot give back, GB, sampled so a lower bound,
                         and the kernel's kills at the machine's limit),
                         availableMemoryGb (host free memory when solo validation
-                        started, GiB),
+                        started, GiB; in machine mode too), memoryLimitGb
+                        and hostMemoryDropGb (machine mode: the machine's
+                        memory limit, and how far host free memory fell
+                        while it ran alone, lushly-dev/afd#4716),
                         testChanges (authoritative,
                         run from the base's clean checkout on the folded
                         commit, lushly-dev/afd#1387)

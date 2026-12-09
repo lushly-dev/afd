@@ -105,6 +105,7 @@ VALIDATION_FIELDS = (
     "baselineFreeMemoryGb",
     "minFreeMemoryGb",
     "validationConcurrent",
+    "machineHostSample",
     "machineRun",
     "lastMachinePollAt",
     "machineHoldSince",

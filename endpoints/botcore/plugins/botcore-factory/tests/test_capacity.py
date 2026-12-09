@@ -8,7 +8,13 @@ from pathlib import PurePath
 import pytest
 from test_lane import entry_of, run_steps
 
-from botcore_factory.capacity import MAX_SUGGESTED_SLOTS, publish_measurement, suggest_slots
+from botcore_factory.capacity import (
+    MACHINE_OVERHEAD_GB,
+    MAX_SUGGESTED_SLOTS,
+    publish_measurement,
+    suggest_slots,
+    update_measurement,
+)
 from botcore_factory.commands import POLICIES
 from botcore_factory.fixture_parts import FixtureGit, FixtureMachine
 from botcore_factory.lane import Step
@@ -991,3 +997,65 @@ async def test_remote_lane_status_ignores_local_host_measurement(make_run):
     status = (await run.call("lane_status")).data
     assert status["host"]["isLaneHost"] is False
     assert status["slots"] == {"total": 2, "busy": 0}
+
+
+GHOSTWHEEL = {"cores": 24, "memory_gb": 60.5, "min_free_gb": 8.0}
+
+
+def test_a_machine_reading_drops_a_stale_slot_mode_peak_and_count():
+    lane = {
+        "hostMeasurement": {
+            "validations": 19,
+            "peakMemoryGb": 21.79,
+            "availableMemoryGb": 50.23,
+            "suggestedSlots": 1,
+            "updatedAt": "2026-12-05T02:57:00Z",
+        }
+    }
+    suggested = update_measurement(lane, **GHOSTWHEEL, machine_memory_gb=16.0, at="now")
+    # (min(60.5, 50.23) - 8) // (16 + 2) = 2 (lushly-dev/afd#4716).
+    assert suggested == 2
+    measurement = lane["hostMeasurement"]
+    assert measurement["mode"] == "machine"
+    assert measurement["validations"] == 1
+    assert measurement["peakMemoryGb"] == 16.0 + MACHINE_OVERHEAD_GB
+    assert measurement["availableMemoryGb"] == 50.23
+
+
+def test_a_slot_reading_after_machine_readings_starts_its_peak_over():
+    lane: dict = {}
+    update_measurement(lane, **GHOSTWHEEL, machine_memory_gb=16.0, available_memory_gb=50.0, at="a")
+    update_measurement(lane, **GHOSTWHEEL, machine_memory_gb=16.0, at="b")
+    assert lane["hostMeasurement"]["validations"] == 2
+    suggested = update_measurement(
+        lane, **GHOSTWHEEL, peak_memory_gb=13.0, available_memory_gb=50.0, at="c"
+    )
+    measurement = lane["hostMeasurement"]
+    assert (measurement["mode"], measurement["validations"]) == ("slot", 1)
+    assert measurement["peakMemoryGb"] == 13.0
+    assert "machineMemoryGb" not in measurement and "overheadGb" not in measurement
+    assert suggested == 3
+
+
+def test_slot_readings_still_ratchet_their_peak_up():
+    lane: dict = {}
+    update_measurement(lane, **GHOSTWHEEL, peak_memory_gb=14.0, available_memory_gb=50.0, at="a")
+    update_measurement(lane, **GHOSTWHEEL, peak_memory_gb=9.0, available_memory_gb=50.0, at="b")
+    assert lane["hostMeasurement"]["peakMemoryGb"] == 14.0
+    assert lane["hostMeasurement"]["validations"] == 2
+
+
+@pytest.mark.parametrize(
+    ("limit", "available", "expected"),
+    [
+        (16.0, 50.23, 2),  # ghostwheel today
+        (16.0, 30.0, 1),  # little free: host.minFreeGb still comes off first
+        (8.0, 50.23, 3),  # a small size is floored at 12 GB per slot
+    ],
+)
+def test_machine_slots_keep_min_free_and_the_slot_floor(limit, available, expected):
+    lane: dict = {}
+    suggested = update_measurement(
+        lane, **GHOSTWHEEL, machine_memory_gb=limit, available_memory_gb=available, at="a"
+    )
+    assert suggested == expected
