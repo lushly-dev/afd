@@ -199,6 +199,18 @@ describe('values at the edge of the schema', () => {
 		expect(formatValue(123456789012345)).toBe('123456789012345');
 		expect(formatValue(0.1 + 0.2)).toBe('0.3');
 	});
+
+	it.each([
+		[86.81, 86.82, 'up 0.01'],
+		[93.36, 93.34, 'down 0.02'],
+		[0.1, 0.3, 'up 0.2'],
+		[1e-7, 3e-7, 'up 2e-7'],
+		[-86.81, -86.82, 'down 0.01'],
+		[2 ** 52, 2 ** 52 + 1, 'up 1'],
+	])('describes the change from %d to %d as %s', (a, b, way) => {
+		const trend = measureTrend(series([a, b]), 'k') as NonNullable<ReturnType<typeof measureTrend>>;
+		expect(describeTrend(trend)).toContain(`, ${way} since `);
+	});
 });
 
 describe('resolveSelection', () => {

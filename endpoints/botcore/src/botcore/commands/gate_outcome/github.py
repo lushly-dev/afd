@@ -14,6 +14,8 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
@@ -132,6 +134,19 @@ class GitHub:
     checked_at: int | None = None  # requests made when the allowance was last asked for
     graphql_allowance: dict | None = None  # the account's GraphQL allowance as last seen
     graphql_checked_at: int | None = None
+    whole: int | None = None  # the collection's own limit while one source is held to a share
+
+    @contextmanager
+    def share(self, most: int) -> Iterator[None]:
+        """Hold the requests made inside to `most` more, within the limit, so one source cannot
+        spend what a later source needs (#4528). A request past it raises Stop('requests')."""
+        kept = self.limit
+        self.limit = min(kept, self.used + most)
+        self.whole = kept if self.limit < kept else None  # a share as large as the limit is none
+        try:
+            yield
+        finally:
+            self.limit, self.whole = kept, None
 
     def _request(self, endpoint: str, query: str | None = None) -> Answer:
         if self.used >= self.limit:

@@ -509,7 +509,12 @@ def read_main(  # noqa: C901, PLR0912, PLR0913 - the source, start to end
     read, stopped = read_github(gh, repo, wanted, at) if wanted else ([], None)
     if isinstance(stopped, Stop):
         limits = {
-            "requests": f"requests: reached the limit of {gh.limit} requests",
+            "requests": (
+                f"requests: reached the limit of {gh.limit} requests"
+                if gh.whole is None
+                else f"requests: used its share, {gh.limit} of the limit of {gh.whole} requests; "
+                "the rest is kept for the reviews source"
+            ),
             "allowance": "allowance: the account's hourly GitHub allowance is down to half",
         }
         why = why or limits[stopped.why]

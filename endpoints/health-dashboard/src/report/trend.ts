@@ -137,7 +137,10 @@ function describeChange(
 	to: TrendChange['to'],
 	direction: MeasureDirection
 ): TrendChange {
-	const delta = to.value - from.value;
+	const delta = roundTo(
+		to.value - from.value,
+		Math.max(decimalPlaces(from.value), decimalPlaces(to.value))
+	);
 	let verdict: ChangeVerdict = 'changed';
 	if (delta === 0) verdict = 'unchanged';
 	else if (direction !== 'neutral')
@@ -145,7 +148,22 @@ function describeChange(
 	return { from, to, delta, verdict };
 }
 
-/** `90.75` stays `90.75`; floating-point noise from a subtraction doesn't. */
+/** The digits after the point that `value` is written with: 2 for `86.81`, 7 for `1e-7`. */
+function decimalPlaces(value: number): number {
+	const [mantissa = '', exponent = '0'] = String(value).split('e');
+	return Math.max(0, (mantissa.split('.')[1]?.length ?? 0) - Number(exponent));
+}
+
+/**
+ * Rounds a difference to the operands' own precision. Its noise sits below the operands'
+ * magnitude, not its own, so `86.82 - 86.81` (`0.009999999999990905`) keeps it at 12
+ * significant digits and becomes `0.01` only here (#4708).
+ */
+function roundTo(value: number, places: number): number {
+	if (places === 0 || places > 100) return value;
+	return Number(value.toFixed(places));
+}
+
 /** Strips floating-point noise (`0.1 + 0.2`) from fractions; integers are exact already. */
 const cleanFloat = (value: number) =>
 	Number.isInteger(value) ? value : Number.parseFloat(value.toPrecision(12));

@@ -4,9 +4,9 @@
 use super::*;
 use std::sync::Mutex;
 
-/// Held by every test that starts a program. On Linux a script written by one thread and
-/// run while another thread forks can fail with `ETXTBSY` (rust-lang/rust#114554), because
-/// the fork briefly inherits the open write handle; one test at a time avoids it.
+/// Held by every test that starts a stand-in program, so their scripts' calls do not interleave.
+/// It does not stop `ETXTBSY`: other tests in the crate start programs without it, which is why
+/// `script` waits until the program it wrote can run (#4662).
 static SPAWN: Mutex<()> = Mutex::new(());
 
 pub(super) fn spawning() -> std::sync::MutexGuard<'static, ()> {
@@ -43,10 +43,13 @@ pub(super) fn script(unix: &str, windows: &str) -> Script {
         let path = dir.path().join("runtime");
         std::fs::write(
             &path,
-            format!("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/args.txt\"\n{unix}\n"),
+            format!(
+                "#!/bin/sh\n[ -n \"$LOAM_OS_STUB_PROBE\" ] && exit 0\necho \"$@\" >> \"$(dirname \"$0\")/args.txt\"\n{unix}\n"
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wait_until_runnable(&path);
         let _ = windows;
         path
     };
@@ -65,6 +68,53 @@ pub(super) fn script(unix: &str, windows: &str) -> Script {
         path
     };
     Script { dir, path }
+}
+
+/// Wait until a script just written can be run. On Linux a thread that forks while the script
+/// is still open for writing hands the write handle to its child until that child execs, and
+/// running the script meanwhile fails with `ETXTBSY` ("Text file busy", rust-lang/rust#114554;
+/// #4662). The handle here is already closed, so once one run starts no later fork can hold it.
+/// Under `LOAM_OS_STUB_PROBE` the script exits at once and records no call.
+#[cfg(unix)]
+fn wait_until_runnable(path: &std::path::Path) {
+    for _ in 0..200 {
+        match std::process::Command::new(path)
+            .env("LOAM_OS_STUB_PROBE", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("the stand-in runtime could not run: {error}"),
+            Ok(_) => return,
+        }
+    }
+    panic!("the stand-in runtime stayed busy for two seconds");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stand_in_still_open_for_writing_is_waited_for_and_records_no_call() {
+    // #4662's cause, made to happen: while a write handle is open, Linux refuses to run it.
+    let script = script("echo ran", "echo ran");
+    let held = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&script.path)
+        .unwrap();
+    let busy = std::process::Command::new(&script.path)
+        .status()
+        .unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::ExecutableFileBusy);
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+    });
+    wait_until_runnable(&script.path);
+    closer.join().unwrap();
+    assert!(script.calls().is_empty(), "{:?}", script.calls());
 }
 
 #[test]
