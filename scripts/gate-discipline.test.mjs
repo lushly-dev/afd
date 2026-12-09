@@ -28,11 +28,13 @@ import {
 	classifyAddedCasesForFile,
 	compareTestFile,
 	extractTestCases,
+	formatAddedTestsSection,
 	formatReport,
 	LANGUAGES,
 	matchAddedCaseToFailures,
 	proveAddedTests,
 	reportTestChanges,
+	weighAddedTests,
 } from './report-test-changes.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
@@ -1458,6 +1460,100 @@ test('test changes: compares a renamed file with its old self, and a commit rang
 		JSON.parse(result.stdout).findings.map(({ file, kind }) => `${kind} ${file}`),
 		['skip-added src/old.test.ts → src/new.test.ts']
 	);
+});
+
+test('test changes: weighs added tests against added source, and lists each new test file', () => {
+	const lines = (count, text) => `${text}\n`.repeat(count);
+	const { root, git, commit } = history(
+		{
+			'src/app.ts': 'export const a = 1;\n',
+			'src/app.test.ts': SUITE,
+			'src/old-name.test.ts': SUITE,
+			'crate/src/lib.rs': 'pub fn a() {}\n#[test]\nfn t() { assert!(true); }\n',
+			'crate/src/plain.rs': 'pub fn b() {}\n',
+		},
+		{
+			// Three source lines, against a ten-line new test file and two lines in an old one.
+			'src/app.ts': `export const a = 1;\n${lines(3, 'export const b = 2;')}`,
+			'src/app.test.ts': `${SUITE}${lines(2, "it('c', () => { expect(3).toBe(3); });")}`,
+			'src/new.test.ts': lines(10, "it('n', () => { expect(1).toBe(1); });"),
+			// A helper under a test folder is no test file, and weighs as test lines.
+			'src/__mocks__/client.ts': lines(4, 'export const mock = 1;'),
+			'src/types.d.ts': lines(5, 'export type T = string;'),
+			'docs/notes.md': lines(6, 'text'),
+			// Rust: a file holding source and tests is neither side alone.
+			'crate/src/lib.rs': `pub fn a() {}\n#[test]\nfn t() { assert!(true); }\n${lines(7, '// more')}`,
+			'crate/src/plain.rs': `pub fn b() {}\n${lines(2, 'pub fn c() {}')}`,
+			'crate/tests/it.rs': lines(3, '#[test]\nfn i() { assert!(true); }'),
+			// A new source file with inline tests is no new test file; a `tests.rs` module is one.
+			'crate/src/parser.rs': `pub fn p() {}\n#[test]\nfn t() { assert!(true); }\n`,
+			'crate/src/net/tests.rs': lines(2, '#[test]\nfn n() { assert!(true); }'),
+			'flows/a.scenario.yaml': 'steps:\n  - command: a\n    expect: {}\n',
+			// A package named `testing` ships source; a `testing` folder inside `src` holds helpers.
+			'packages/testing/src/assertions.ts': lines(2, 'export const assertOk = 1;'),
+			'src/testing/helpers.ts': lines(1, 'export const helper = 1;'),
+		}
+	);
+	git('mv', 'src/old-name.test.ts', 'src/new-name.test.ts');
+	// A renamed file's added line is counted under its new name.
+	writeFileSync(join(root, 'src/new-name.test.ts'), `${SUITE}it('r', () => {});\n`);
+	git('add', '-A');
+	commit('work');
+	const result = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work', '--json');
+	assert.equal(result.status, 0, result.stderr);
+	const { added, findings } = JSON.parse(result.stdout);
+	assert.deepEqual(findings, []);
+	assert.deepEqual(added.languages, {
+		JavaScript: { testLines: 18, sourceLines: 5, ratio: 3.6 },
+		Rust: { testLines: 10, sourceLines: 2, mixedLines: 10, ratio: 5 },
+		Scenario: { testLines: 3, sourceLines: 0, ratio: null },
+	});
+	// A renamed test file is not new, and neither is a helper.
+	assert.deepEqual(
+		added.newTestFiles.sort((a, b) => a.file.localeCompare(b.file)),
+		[
+			{ file: 'crate/src/net/tests.rs', language: 'Rust', lines: 4 },
+			{ file: 'crate/tests/it.rs', language: 'Rust', lines: 6 },
+			{ file: 'flows/a.scenario.yaml', language: 'Scenario', lines: 3 },
+			{ file: 'src/new.test.ts', language: 'JavaScript', lines: 10 },
+		]
+	);
+	const markdown = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work').stdout;
+	assert.match(markdown, /Nothing found: .*\n\n### Added tests\n/);
+	assert.match(markdown, /- JavaScript: 18 test lines, 5 source lines \(3\.6 to 1\)\n/);
+	assert.match(
+		markdown,
+		/- Rust: 10 test lines, 2 source lines \(5 to 1\), 10 lines in files that hold both\n/
+	);
+	assert.match(markdown, /- Scenario: 3 test lines, 0 source lines\n/);
+	assert.match(markdown, /New test files:\n\n(?:- `[^`]+` \(\d+ lines\)\n?){4}$/);
+	assert.match(markdown, /- `src\/new\.test\.ts` \(10 lines\)/);
+});
+
+test('test changes: the added-tests section follows the findings, and is absent when no code changed', () => {
+	const { root, git, commit } = history(
+		{ 'src/a.test.ts': SUITE, 'README.md': 'a\n' },
+		{ 'src/a.test.ts': "it('a', () => { expect(1).toBe(1); });\n", 'src/a.ts': 'export {};\n' }
+	);
+	git('add', '-A');
+	commit('work');
+	const lost = run('report-test-changes.mjs', root, '--base', 'main', '--head', 'work').stdout;
+	assert.match(
+		lost,
+		/Each item needs a stated reason[^\n]*\n\n### Added tests\n\n[^\n]+\n\n- JavaScript: 0 test lines, 1 source line \(0 to 1\)\n$/
+	);
+	assert.deepEqual(formatAddedTestsSection({ languages: {}, newTestFiles: [] }), []);
+	// An empty new test file adds no line, and is still listed.
+	const empty = weighAddedTests(
+		[{ added: 0, to: 'src/empty.test.ts' }],
+		new Map([['src/empty.test.ts', 'JavaScript']]),
+		new Set(['src/empty.test.ts'])
+	);
+	assert.match(formatAddedTestsSection(empty).join('\n'), /`src\/empty\.test\.ts` \(0 lines\)/);
+	assert.deepEqual(weighAddedTests([{ added: 9, to: 'README.md' }], new Map(), new Set()), {
+		languages: {},
+		newTestFiles: [],
+	});
 });
 
 test('test changes: says so when nothing was lost, and fails clearly on a missing base', () => {

@@ -18,6 +18,11 @@
  * - a coverage floor lowered or dropped in the ratchets config (`check-coverage-ratchets.mjs`), a
  *   group or unit removed from it, or a unit's include or exclude changed: floors only rise.
  *
+ * It also weighs what the branch added, in an `Added tests` section: per language, the lines
+ * added to test files and to source files and their ratio, and each new test file with its
+ * line count. That side is counted and never judged: a reviewer reads it to ask whether a new
+ * file's cases could sit in an existing file or table.
+ *
  * It is a report, not a gate: it exits 0 whatever it finds, because a deleted test is often
  * right (the code it tested went too). What it removes is the chance that nobody noticed.
  * Counting is lexical, per file: a test moved to another file shows as one fewer here, and
@@ -325,6 +330,112 @@ const MAX_QUOTED = 5;
 const quote = (lines, pattern) =>
 	lines.filter((entry) => pattern.test(entry.text)).slice(0, MAX_QUOTED);
 
+/** Source files per language, for the weight of added tests. Test files are `LANGUAGES`' own. */
+const SOURCES = [
+	{
+		name: 'JavaScript',
+		owns: (file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file),
+	},
+	{ name: 'Python', owns: (file) => file.endsWith('.py') },
+	{ name: 'Rust', owns: (file) => file.endsWith('.rs') },
+	{ name: 'C++', owns: (file) => /\.(?:cpp|cc|cxx|h|hh|hpp|hxx)$/.test(file) },
+];
+/**
+ * Helpers, fixtures and mocks that are no test file themselves: their lines weigh as test lines.
+ * A `testing` folder counts unless `src` follows it: `packages/testing/src` is a package's source.
+ */
+const TEST_SUPPORT =
+	/(^|\/)(?:tests?|__tests__|__mocks__|__fixtures__|fixtures|e2e|testing(?!\/src\/))\/|(^|\/)conftest\.py$/;
+/** A Rust file here holds only tests; any other with a `#[test]` holds source too. */
+const RUST_TEST_ONLY = /(^|\/)(?:tests|benches)\/|(?:^|\/|_)tests?\.rs$/;
+
+/** `[{added, to}]` from `git diff --numstat`: lines added per file (0 for a binary file). */
+function addedLineCounts(git, base, head) {
+	const fields = git(['diff', '-z', '--numstat', '-M', base, ...(head ? [head] : [])]).split('\0');
+	const counts = [];
+	for (let i = 0; i < fields.length; i++) {
+		const match = fields[i].match(/^(\d+|-)\t(?:\d+|-)\t(.*)$/s);
+		if (!match) continue;
+		// A rename's line ends at the tab; its old and new paths are the next two fields.
+		let to = match[2];
+		if (to === '') {
+			i += 2;
+			to = fields[i];
+		}
+		counts.push({ added: match[1] === '-' ? 0 : Number(match[1]), to });
+	}
+	return counts;
+}
+
+/**
+ * What the branch added, by weight: per language, lines added to test files and to source
+ * files, their ratio, and each new test file. `owned` maps a changed test file to the language
+ * that read it, and `born` holds the new ones. It counts and never judges.
+ */
+export function weighAddedTests(counts, owned, born) {
+	const languages = {};
+	const row = (name) => {
+		languages[name] ??= { testLines: 0, sourceLines: 0 };
+		return languages[name];
+	};
+	const newTestFiles = [];
+	for (const { added, to } of counts) {
+		const language = owned.get(to);
+		if (language) {
+			// Rust tests sit beside the code they test, so such a file is neither side alone.
+			if (language === 'Rust' && !RUST_TEST_ONLY.test(to)) {
+				row(language).mixedLines = (row(language).mixedLines ?? 0) + added;
+				continue;
+			}
+			row(language).testLines += added;
+			if (born.has(to)) newTestFiles.push({ file: to, language, lines: added });
+			continue;
+		}
+		const source = SOURCES.find((candidate) => candidate.owns(to));
+		if (!source) continue;
+		row(source.name)[TEST_SUPPORT.test(to) ? 'testLines' : 'sourceLines'] += added;
+	}
+	for (const [name, entry] of Object.entries(languages)) {
+		if (entry.testLines + entry.sourceLines + (entry.mixedLines ?? 0) === 0) delete languages[name];
+		else
+			entry.ratio =
+				entry.sourceLines > 0
+					? Math.round((entry.testLines / entry.sourceLines) * 100) / 100
+					: null;
+	}
+	return { languages, newTestFiles };
+}
+
+const MAX_NEW_FILES = 30;
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+/** The `Added tests` section, or nothing when the branch added no test file and no line to one or to source. */
+export function formatAddedTestsSection(added) {
+	const rows = Object.entries(added?.languages ?? {});
+	const born = added?.newTestFiles ?? [];
+	if (rows.length === 0 && born.length === 0) return [];
+	const out = [
+		'',
+		'### Added tests',
+		'',
+		'Lines added to test files against source files. Counted, not judged.',
+		'',
+	];
+	for (const [name, { testLines, sourceLines, mixedLines, ratio }] of rows)
+		out.push(
+			`- ${name}: ${plural(testLines, 'test line')}, ${plural(sourceLines, 'source line')}` +
+				(ratio === null ? '' : ` (${ratio} to 1)`) +
+				(mixedLines ? `, ${plural(mixedLines, 'line')} in files that hold both` : '')
+		);
+	if (born.length > 0) {
+		out.push(...(rows.length > 0 ? [''] : []), 'New test files:', '');
+		for (const { file, lines } of born.slice(0, MAX_NEW_FILES))
+			out.push(`- \`${file}\` (${plural(lines, 'line')})`);
+		if (born.length > MAX_NEW_FILES) out.push(`- and ${born.length - MAX_NEW_FILES} more`);
+	}
+	return out;
+}
+
 /** The findings for one changed file: what it lost, given its text before and after. */
 export function compareTestFile(
 	file,
@@ -444,6 +555,8 @@ export function reportTestChanges({
 	const findings = [];
 	const totals = {};
 	let testFiles = 0;
+	const owned = new Map();
+	const newFiles = new Set();
 	const tally = (name, measures) => {
 		totals[name] ??= { files: 0, before: {}, after: {} };
 		const total = totals[name];
@@ -474,11 +587,13 @@ export function reportTestChanges({
 		const language = candidates.find((candidate) => !candidate.holds || candidate.holds(texts));
 		if (language) {
 			testFiles += 1;
+			if (after !== undefined) owned.set(to, language.name);
 			if (added || before === undefined) {
 				// New files enter the totals, so a test moved into one nets out. Only an
 				// unconditional skip in one is a finding, since that test has never run; a
 				// conditional one (`importorskip`, `skipIf`) runs where its condition holds.
 				if (after === undefined) continue;
+				newFiles.add(to);
 				const measures = { after: language.measure(after, to) };
 				tally(language.name, measures);
 				const born = measures.after.unconditional ?? measures.after.skips;
@@ -540,7 +655,15 @@ export function reportTestChanges({
 					: undefined,
 		});
 	}
-	return { base, mergeBase, head: head ?? 'working tree', testFiles, totals, findings };
+	return {
+		base,
+		mergeBase,
+		head: head ?? 'working tree',
+		testFiles,
+		totals,
+		findings,
+		added: weighAddedTests(addedLineCounts(git, mergeBase, head), owned, newFiles),
+	};
 }
 
 const KIND_LABELS = {
@@ -586,6 +709,7 @@ export function formatReport(report) {
 		out.push(
 			`Nothing found: no test file deleted, no test, assertion or skip count worse and no assertion line changed (${report.testFiles} test ${report.testFiles === 1 ? 'file' : 'files'} compared). The counts are lexical; read the test diffs too.`
 		);
+		out.push(...formatAddedTestsSection(report.added));
 		if (report.addedProof) out.push(...formatAddedProofSection(report.addedProof));
 		return out.join('\n');
 	}
@@ -603,6 +727,7 @@ export function formatReport(report) {
 			);
 	}
 	out.push('', 'Each item needs a stated reason in the pull request; the reviewer checks it.');
+	out.push(...formatAddedTestsSection(report.added));
 	if (report.addedProof) out.push(...formatAddedProofSection(report.addedProof));
 	return out.join('\n');
 }
@@ -622,6 +747,8 @@ export function toMeasuresDocument(report, { source = 'test-change-report', targ
 		if (name === 'Scenario') continue;
 		testsNetDelta += (row.after?.tests ?? 0) - (row.before?.tests ?? 0);
 	}
+	const addedRows = Object.values(report.added?.languages ?? {});
+	const sumAdded = (key) => addedRows.reduce((sum, row) => sum + (row[key] ?? 0), 0);
 	return {
 		schema_version: MEASURES_SCHEMA_VERSION,
 		source,
@@ -682,6 +809,34 @@ export function toMeasuresDocument(report, { source = 'test-change-report', targ
 				value: testsNetDelta,
 				unit: 'tests',
 				direction: 'higher_is_better',
+			},
+			{
+				key: 'test_lines_added',
+				label: 'Lines added to test files',
+				value: sumAdded('testLines'),
+				unit: 'lines',
+				direction: 'neutral',
+			},
+			{
+				key: 'source_lines_added',
+				label: 'Lines added to source files',
+				value: sumAdded('sourceLines'),
+				unit: 'lines',
+				direction: 'neutral',
+			},
+			{
+				key: 'mixed_lines_added',
+				label: 'Lines added to files holding source and tests',
+				value: sumAdded('mixedLines'),
+				unit: 'lines',
+				direction: 'neutral',
+			},
+			{
+				key: 'test_files_added',
+				label: 'New test files',
+				value: report.added?.newTestFiles.length ?? 0,
+				unit: 'files',
+				direction: 'neutral',
 			},
 		],
 	};
