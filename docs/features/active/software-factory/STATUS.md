@@ -53,8 +53,12 @@ the owner's decision of 2026-12-08 (relayed through Focus); a second such final 
 named, no one named, a PR it was not given, or a verdict of another shape ejects as before. A
 `Co-authored-by:` line in the queue's commit no longer skips the hook: in a repository that accepts
 such lines it is not why the final failed, so the hook judges and the line stays in the detail. Each
-run of the hook is a `queue-attribution` record (`SCHEMA` 8), not an event, so it wakes no one. AFD
-sets no hook yet: its finals write no report, and its own extractor is #4661.
+run of the hook is a `queue-attribution` record (`SCHEMA` 8), not an event, so it wakes no one. AFD's
+hook is `scripts/merge-lane-attribution.mjs` (#4661): it reads the failed jobs' logs, since AFD's
+finals write no report, and names an entry only when its change explains every failing Vitest or
+pytest file, TypeScript error and coverage floor and no other entry changed those units. A path that
+names more than one tracked file, an unread change, a log cut or overflowed, a failed job that
+names nothing it reads, or a lefthook command other than test or typecheck failing is none.
 
 #### lane-prioritize puts one branch first without dropping anyone, 2026-12-05
 
