@@ -962,6 +962,130 @@ describe('Phase C1b: service webhook delivery on writes', () => {
 		expect(serialized).not.toContain('#beef00');
 	});
 
+	it('withholds an old value whose reference another branch wrote from a branch-filtered webhook (#3929)', async () => {
+		const { createMemoryKeyStore, generateKeyToken, hashKeyToken } = await import(
+			'@lushly-dev/violet-afd/worker'
+		);
+		const { getDb } = await import('../src/middleware/context.js');
+		const keys = createMemoryKeyStore();
+		const now = new Date().toISOString();
+		const root = generateKeyToken();
+		await keys.insert(
+			{ id: 'root', name: 'Root', scopes: ['*'], node: null, origins: [], createdAt: now },
+			await hashKeyToken(root),
+		);
+
+		const delivered: Array<{ url: string; body: Record<string, unknown> }> = [];
+		const app = createApp();
+		const env = {
+			ENVIRONMENT: 'production',
+			USE_MEMORY_DATABASE: true,
+			KEY_STORE: keys,
+			WEBHOOK_LOOKUP: async () => [{ address: '93.184.216.34', family: 4 }],
+			WEBHOOK_TRANSPORT: async (req: PinnedWebhookTransportRequest) => {
+				delivered.push({
+					url: req.url.toString(),
+					body: JSON.parse(req.body) as Record<string, unknown>,
+				});
+				return { status: 200, redirected: false };
+			},
+		};
+		const req = async (method: string, path: string, body?: unknown) =>
+			app.request(
+				path,
+				{
+					method,
+					headers: {
+						'X-API-Key': root,
+						...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+					},
+					...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+				},
+				env,
+			);
+
+		for (const node of [
+			{ name: 'base', type: 'shared' },
+			{ name: 'client-a', type: 'custom', parentId: 'base' },
+			{ name: 'client-b', type: 'custom', parentId: 'base' },
+			{ name: 'client-b-web', type: 'product', parentId: 'client-b' },
+		]) {
+			expect((await req('POST', '/api/v1/nodes', node)).status).toBe(201);
+		}
+		// client-b's alias names a token that exists only in client-b-web, so it does not resolve
+		// in client-a, where a root key copies it
+		expect(
+			(
+				await req('POST', '/api/v1/nodes/client-b-web/tokens', {
+					token: 'color.b.web-secret',
+					value: '#dead00',
+				})
+			).status,
+		).toBe(201);
+		expect(
+			(
+				await req('POST', '/api/v1/nodes/client-b/tokens', {
+					token: 'color.b.points',
+					value: '{color.b.web-secret}',
+				})
+			).status,
+		).toBe(201);
+		expect(
+			(
+				await req('POST', '/api/v1/tokens/copy', {
+					nodeId: 'client-a',
+					token: 'color.b.points',
+					fromNodeId: 'client-b',
+					asTokenId: 'color.a.points',
+				})
+			).status,
+		).toBe(201);
+
+		const probe = createApp();
+		let dbRef: ReturnType<typeof getDb> | undefined;
+		probe.get('/__db', (c) => {
+			dbRef = getDb(c);
+			return c.json({ ok: true });
+		});
+		await probe.request('/__db', {}, env);
+		for (const [id, nodeFilter] of [
+			['wh_client_a', 'client-a'],
+			['wh_all', undefined],
+		] as const) {
+			await dbRef?.createWebhook({
+				id,
+				url: `https://${id.replace('_', '-')}.example/hook`,
+				secret: 'whsec_test_secret_1234567890',
+				events: ['token.updated'],
+				...(nodeFilter ? { nodeFilter } : {}),
+				active: true,
+				createdAt: now,
+				updatedAt: now,
+			});
+		}
+
+		expect(
+			(
+				await req('PUT', '/api/v1/nodes/client-a/tokens/color.a.points', {
+					value: '#beef00',
+				})
+			).status,
+		).toBe(200);
+
+		expect(delivered).toHaveLength(2);
+		const scoped = delivered.find((d) => d.url.includes('wh-client'))?.body;
+		expect(scoped?.data).toMatchObject({
+			nodeId: 'client-a',
+			tokenId: 'color.a.points',
+			oldValue: { unresolvedReference: true },
+			newValue: '#beef00',
+		});
+		expect(JSON.stringify(scoped)).not.toContain('color.b.web-secret');
+		// A webhook on the whole tree reads the old value as it was
+		const whole = delivered.find((d) => d.url.includes('wh-all'))?.body;
+		expect(JSON.stringify(whole)).toContain('color.b.web-secret');
+	});
+
 	it('redacts cross-branch fromNode/includes/replacedBy in webhook payloads when originNodeId is in branch', async () => {
 		const { createMemoryKeyStore, generateKeyToken, hashKeyToken } = await import(
 			'@lushly-dev/violet-afd/worker'

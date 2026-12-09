@@ -6,10 +6,12 @@
  */
 
 import type { ResolutionScope } from '../engine/resolution-cache.js';
+import { parseReference, tokenOrigin } from '../engine/resolver.js';
 import type { Database } from '../storage.js';
 import { TokenDomainError } from '../tokens.js';
 import { ErrorCodes } from '../types/error-codes.js';
 import type { Node } from '../types/node.js';
+import type { ResolvedToken, TokenMetadata } from '../types/token.js';
 
 /** Pre-resolved subtree membership for a node-bound caller. */
 export interface ResolvedBoundScope {
@@ -210,4 +212,177 @@ export function sanitizeResolutionError(
 		return 'Token inheritance or copy resolution exceeded maximum depth';
 	}
 	return 'Token inheritance resolution failed due to a dependency cycle or depth limit';
+}
+
+/**
+ * What a bound caller reads in place of a value whose unfollowed reference came from outside its
+ * branch: the reference names a token id there (#3929). `violet-export-record` writes the same.
+ */
+export const UNRESOLVED_REFERENCE: { readonly unresolvedReference: true } = Object.freeze({
+	unresolvedReference: true,
+});
+
+/** `resolvedValue` in place of such a value; it is a string so it still fits the field */
+export const UNRESOLVED_REFERENCE_TEXT = '[unresolved reference]';
+
+/** Which parts of a resolved token a bound caller may not read */
+export interface WithheldTokenParts {
+	/**
+	 * `owner`, `deprecatedBy` and a constraint's `contrastAgainst` (see `withholdMetadata`): written
+	 * outside the caller's branch, however many copies carried them
+	 */
+	metadata: boolean;
+	/** The text of `referenceError`: the value, or a token on its path, was written outside the branch */
+	reference: boolean;
+	/** The value itself: written outside the branch, and holding a reference that does not resolve */
+	value: boolean;
+	/** `reason`: free text written with a value outside the branch */
+	reason: boolean;
+}
+
+/**
+ * Token metadata without what names an owner or another token: `owner`, `deprecatedBy` and a
+ * contrast constraint's `contrastAgainst`, any of which can name something that exists only in the
+ * branch that wrote it (#4408).
+ */
+export function withholdMetadata<M extends Partial<TokenMetadata>>(metadata: M): M {
+	const { owner: _owner, deprecatedBy: _deprecatedBy, ...rest } = metadata;
+	const withheld = rest as M;
+	if (metadata.constraint?.contrastAgainst !== undefined) {
+		const { contrastAgainst: _against, ...constraint } = metadata.constraint;
+		withheld.constraint = constraint;
+	}
+	return withheld;
+}
+
+/** Which parts of `token` a bound caller may not read; nothing for an unbound caller. */
+export function withheldTokenParts(
+	token: ResolvedToken,
+	bound: ResolvedBoundScope | null | undefined,
+): WithheldTokenParts {
+	if (!bound) return { metadata: false, reference: false, value: false, reason: false };
+	const origin = tokenOrigin(token);
+	const hiddenValue = !isVisibleSource(bound, origin.valueFrom);
+	// A value written outside the branch is withheld whole once any reference in it fails: a
+	// composite stops at its first failure, so later fields can name tokens no error lists
+	const value = Boolean(token.referenceError) && hiddenValue;
+	return {
+		metadata: !isVisibleSource(bound, origin.metadataFrom),
+		reference:
+			value ||
+			Boolean(
+				token.referenceError && origin.referenceFrom.some((id) => !isVisibleSource(bound, id)),
+			),
+		value,
+		reason: hiddenValue && token.reason !== undefined,
+	};
+}
+
+/**
+ * `token` as a bound caller may read it (#3929, #4408):
+ *
+ * - `owner`, `deprecatedBy` and `contrastAgainst` are left out when the `add` that wrote them lies
+ *   outside the caller's branch and ancestors, however many copies carried them in; `reason` is
+ *   left out when the value was written there.
+ * - A reference that does not resolve keeps its error code, but its message and path name only
+ *   the token when a value on that path came from outside the branch: the path's last id may be
+ *   a token that exists only there.
+ * - A value written outside the branch that holds such a reference is `UNRESOLVED_REFERENCE`, its
+ *   `resolvedValue` `UNRESOLVED_REFERENCE_TEXT`, and it has no `aliasOf`.
+ *
+ * Node ids (`resolvedAt`, lineage) are the caller's to withhold; this covers what a value says.
+ * Returns `token` itself when nothing is withheld.
+ */
+export function scopeResolvedToken<T extends ResolvedToken>(
+	token: T,
+	bound: ResolvedBoundScope | null | undefined,
+): T {
+	const withheld = withheldTokenParts(token, bound);
+	if (!withheld.metadata && !withheld.reference && !withheld.reason) return token;
+	const scoped: T = { ...token };
+	if (withheld.metadata && token.metadata) {
+		scoped.metadata = withholdMetadata(token.metadata);
+	}
+	if (withheld.reason) delete scoped.reason;
+	if (withheld.reference && token.referenceError) {
+		scoped.referenceError = {
+			code: token.referenceError.code,
+			message: `Token '${token.id}' holds a reference that does not resolve in this node; the reference came from outside this key's branch, so its target is withheld`,
+			path: [token.id],
+		};
+	}
+	if (withheld.value) {
+		scoped.value = UNRESOLVED_REFERENCE as unknown as T['value'];
+		scoped.finalValue = UNRESOLVED_REFERENCE as unknown as T['finalValue'];
+		scoped.resolvedValue = UNRESOLVED_REFERENCE_TEXT;
+		delete scoped.aliasOf;
+	}
+	return scoped;
+}
+
+/**
+ * Whether `value` holds a reference (`{ ref }` or a `"{a.b}"` alias, nested ones included) to a
+ * token id outside `known`. A lineage step that carried a value in from another node shows that
+ * value; when the reference does not name a token the caller's node holds, it can name a token
+ * that exists only in another branch (#3929).
+ */
+export function namesUnknownToken(value: unknown, known: ReadonlySet<string>): boolean {
+	const reference = parseReference(value);
+	if (reference) return !known.has(reference.ref);
+	if (Array.isArray(value)) return value.some((item) => namesUnknownToken(item, known));
+	if (typeof value === 'object' && value !== null) {
+		return Object.values(value).some((item) => namesUnknownToken(item, known));
+	}
+	return false;
+}
+
+/**
+ * A lineage step as a bound caller may read it: a value carried in from another node (a copy,
+ * include or reset) is `UNRESOLVED_REFERENCE` when it names a token outside `known`.
+ */
+export function scopeHistoryValue<T extends { fromNode?: string; value?: unknown }>(
+	entry: T,
+	known: ReadonlySet<string>,
+	bound: ResolvedBoundScope | null | undefined,
+): T {
+	if (!bound || !entry.fromNode || !namesUnknownToken(entry.value, known)) return entry;
+	return { ...entry, value: UNRESOLVED_REFERENCE };
+}
+
+/**
+ * Whether a recorded change's old value (an audit record's `oldValue`, which a webhook's
+ * `token.updated` carries too) is withheld from a reader who sees only the nodes `visible` accepts:
+ * it held a reference its node could not follow, and the node that wrote it lies outside the view,
+ * so it can name a token there (#3929). `metadata` is the record's: a record made before the old
+ * value's origin was recorded has no `oldValueWrittenAt`, and then any reference in the value is
+ * withheld.
+ */
+export function withholdsRecordedOldValue(
+	metadata: unknown,
+	oldValue: unknown,
+	visible: (nodeId: string) => boolean,
+): boolean {
+	const record =
+		metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+			? (metadata as Record<string, unknown>)
+			: {};
+	if (typeof record.oldValueWrittenAt === 'string') {
+		return record.oldValueUnresolved === true && !visible(record.oldValueWrittenAt);
+	}
+	return namesUnknownToken(oldValue, new Set());
+}
+
+/**
+ * `token` as constraint checks read it for a bound caller (`validateConstraints`'s `view`): its value
+ * scoped like `scopeResolvedToken`, so no value, message or `actual` repeats what another branch
+ * wrote, but with its own `reason`, which ramp checks need to judge an off-ramp value and which no
+ * check's message repeats. Withholding it would turn a reasoned value into a violation.
+ */
+export function scopeTokenForChecks(
+	token: ResolvedToken,
+	bound: ResolvedBoundScope | null | undefined,
+): ResolvedToken {
+	const scoped = scopeResolvedToken(token, bound);
+	if (scoped === token || token.reason === undefined) return scoped;
+	return { ...scoped, reason: token.reason };
 }

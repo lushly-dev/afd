@@ -14,6 +14,7 @@ import {
 	assertInBoundSubtree,
 	boundRootOrInput,
 	isVisibleSource,
+	scopeTokenForChecks,
 } from './scope.js';
 import { selectSubtree } from './subtree.js';
 
@@ -82,6 +83,7 @@ export async function nodeViolations(
 		report = await validateConstraints(scope.db, node.id, {
 			onlyViolating: true,
 			cache,
+			view: (token) => scopeTokenForChecks(token, scope.bound),
 		});
 	} catch (error) {
 		if (error instanceof InheritanceResolutionError || error instanceof TokenDomainError) {

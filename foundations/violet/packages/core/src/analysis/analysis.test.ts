@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMemoryDatabase } from '../db/memory.js';
 import { TokenDomainError } from '../tokens.js';
+import { ConstraintSchema } from '../types/constraint.js';
 import { NodeSchema } from '../types/node.js';
 import type { OperationRecord } from '../types/operation.js';
 import {
@@ -288,6 +289,222 @@ describe('violet-core/analysis', () => {
 				expect(seen.operationHistory).toBeUndefined();
 			}
 		}
+	});
+
+	it("withholds another branch's owner however many copies carried it (#4408)", async () => {
+		const db = await borrowed();
+		// A second hop inside the bound branch: a-dark copies product-a's copy, so a-dark's own
+		// history names only product-a, which the caller may see
+		await addOp(db, 'a-dark', {
+			type: 'copy',
+			tokenId: 'brand.mark',
+			fromNode: 'product-a',
+			asTokenId: 'brand.mark.dark',
+		});
+		const unbound = await resolveNodeTokens({ db }, { nodeId: 'a-dark' });
+		expect(unbound.tokens.find((token) => token.id === 'brand.mark.dark')).toMatchObject({
+			metadata: { owner: 'team-b' },
+		});
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		for (const includeLineage of [false, true]) {
+			const seen = await resolveNodeTokens({ db, bound }, { nodeId: 'a-dark', includeLineage });
+			const hop = seen.tokens.find((token) => token.id === 'brand.mark.dark');
+			expect(hop).toMatchObject({ resolvedValue: '#123456', resolvedAt: 'a-dark' });
+			expect(hop?.metadata).toMatchObject({ category: 'color' });
+			expect(JSON.stringify(seen)).not.toContain('team-b');
+			expect(JSON.stringify(seen)).not.toContain('product-b');
+		}
+	});
+
+	it('withholds a reference another branch wrote when it does not resolve here, however it arrived (#3929)', async () => {
+		const db = await branches();
+		await addOp(db, 'product-b', {
+			type: 'add',
+			tokenId: 'color.b.secret',
+			value: JSON.stringify('#abcdef'),
+			metadata: JSON.stringify({ category: 'color' }),
+		});
+		await addOp(db, 'product-b', {
+			type: 'add',
+			tokenId: 'color.b.alias',
+			value: JSON.stringify({ ref: 'color.b.secret' }),
+			metadata: JSON.stringify({ category: 'color' }),
+		});
+		await addOp(db, 'product-a', {
+			type: 'copy',
+			tokenId: 'color.b.alias',
+			fromNode: 'product-b',
+			asTokenId: 'color.a.alias',
+		});
+		// Two hops: a-dark copies product-a's copy, whose history names only product-a
+		await addOp(db, 'a-dark', {
+			type: 'copy',
+			tokenId: 'color.a.alias',
+			fromNode: 'product-a',
+			asTokenId: 'color.a.alias.dark',
+		});
+		// product-a's own token pointing at the copy: its text is the caller's, its error's path is not
+		await addOp(db, 'product-a', {
+			type: 'add',
+			tokenId: 'color.a.points',
+			value: JSON.stringify('{color.a.alias}'),
+			metadata: JSON.stringify({ category: 'color' }),
+		});
+		// product-a's own broken reference keeps its full error
+		await addOp(db, 'product-a', {
+			type: 'add',
+			tokenId: 'color.a.own',
+			value: JSON.stringify('{color.a.missing}'),
+			metadata: JSON.stringify({ category: 'color' }),
+		});
+
+		const unbound = await resolveNodeTokens({ db }, { nodeId: 'a-dark' });
+		expect(JSON.stringify(unbound)).toContain('color.b.secret');
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		for (const nodeId of ['product-a', 'a-dark']) {
+			for (const includeLineage of [false, true]) {
+				const seen = await resolveNodeTokens({ db, bound }, { nodeId, includeLineage });
+				expect(JSON.stringify(seen)).not.toContain('color.b.secret');
+				const byId = new Map(seen.tokens.map((token) => [token.id, token]));
+				const copied = byId.get(nodeId === 'a-dark' ? 'color.a.alias.dark' : 'color.a.alias');
+				expect(copied).toMatchObject({
+					value: { unresolvedReference: true },
+					finalValue: { unresolvedReference: true },
+					resolvedValue: '[unresolved reference]',
+					referenceError: { code: 'TOKEN_REFERENCE_NOT_FOUND' },
+				});
+				expect(copied).not.toHaveProperty('aliasOf');
+				expect(byId.get('color.a.points')).toMatchObject({
+					value: '{color.a.alias}',
+					aliasOf: 'color.a.alias',
+					referenceError: { path: ['color.a.points'] },
+				});
+				expect(byId.get('color.a.own')?.referenceError?.path).toEqual([
+					'color.a.own',
+					'color.a.missing',
+				]);
+			}
+		}
+	});
+
+	/** product-b's composite, with a contrast target and a reason, copied twice into product-a's branch */
+	async function copiedComposite() {
+		const db = await branches();
+		// product-a's own broken alias, resolved before the copy: its memoized error names only
+		// product-a's tokens, and the copied composite fails with that same error
+		await addOp(db, 'product-a', {
+			type: 'add',
+			tokenId: 'color.a.broken',
+			value: JSON.stringify('{color.a.nothing}'),
+			metadata: JSON.stringify({ category: 'color' }),
+		});
+		await addOp(db, 'product-b', {
+			type: 'add',
+			tokenId: 'color.b.secret',
+			value: JSON.stringify('#abcdef'),
+			metadata: JSON.stringify({ category: 'color' }),
+		});
+		await addOp(db, 'product-b', {
+			type: 'add',
+			tokenId: 'shadow.b.mix',
+			value: JSON.stringify({ first: '{color.a.broken}', second: '{color.b.secret}' }),
+			metadata: JSON.stringify({
+				category: 'shadow',
+				constraint: { type: 'color', contrastAgainst: 'color.b.hidden-target' },
+			}),
+			reason: 'asked for by team-b',
+		});
+		await addOp(db, 'product-a', { type: 'copy', tokenId: 'shadow.b.mix', fromNode: 'product-b' });
+		await addOp(db, 'a-dark', {
+			type: 'copy',
+			tokenId: 'shadow.b.mix',
+			fromNode: 'product-a',
+			asTokenId: 'shadow.a.mix',
+		});
+		return db;
+	}
+
+	/** What a bound caller and a root caller read of product-a and a-dark */
+	async function readCopiedComposite() {
+		const db = await copiedComposite();
+		const unbound = JSON.stringify(await resolveNodeTokens({ db }, { nodeId: 'a-dark' }));
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		const seen = [];
+		for (const nodeId of ['product-a', 'a-dark']) {
+			const tokens = await resolveNodeTokens({ db, bound }, { nodeId, includeLineage: true });
+			seen.push(tokens.tokens.find((token) => token.id.endsWith('.mix')));
+		}
+		return { unbound, seen };
+	}
+
+	it('withholds a copied composite whose memoized error names only the branch (#3929)', async () => {
+		const { unbound, seen } = await readCopiedComposite();
+		expect(unbound).toContain('color.b.secret');
+		for (const mix of seen) {
+			expect(JSON.stringify(mix)).not.toContain('color.b.secret');
+			expect(mix).toMatchObject({ value: { unresolvedReference: true } });
+		}
+	});
+
+	it('withholds a contrast target another branch wrote, however many copies carried it (#4408)', async () => {
+		const { unbound, seen } = await readCopiedComposite();
+		expect(unbound).toContain('color.b.hidden-target');
+		for (const mix of seen) {
+			expect(JSON.stringify(mix)).not.toContain('color.b.hidden-target');
+			expect(mix).toMatchObject({
+				metadata: { category: 'shadow', constraint: { type: 'color' } },
+			});
+		}
+	});
+
+	it('withholds a reason another branch wrote with a copied value', async () => {
+		const { unbound, seen } = await readCopiedComposite();
+		expect(unbound).toContain('team-b');
+		for (const mix of seen) {
+			expect(mix).toBeDefined();
+			expect(JSON.stringify(mix)).not.toContain('team-b');
+		}
+	});
+
+	it("checks a copied value's own reason for a bound caller, as for an unbound one", async () => {
+		const db = await branches();
+		await db.setConstraints('base', [
+			ConstraintSchema.parse({
+				id: 'space-ramp',
+				name: 'Spacing ramp',
+				applyTo: 'space.*',
+				severity: 'error',
+				config: { type: 'ramp', ramp: 'ref.space.*', requireOffRampReason: true },
+			}),
+		]);
+		await addOp(db, 'base', {
+			type: 'add',
+			tokenId: 'ref.space.4',
+			value: JSON.stringify('4px'),
+			metadata: JSON.stringify({ category: 'spacing' }),
+		});
+		// Off the ramp, with a reason, written in product-b and copied into product-a
+		await addOp(db, 'product-b', {
+			type: 'add',
+			tokenId: 'space.b.odd',
+			value: JSON.stringify('7px'),
+			metadata: JSON.stringify({ category: 'spacing' }),
+			reason: 'optical alignment',
+		});
+		await addOp(db, 'product-a', { type: 'copy', tokenId: 'space.b.odd', fromNode: 'product-b' });
+
+		const bound = await resolveBoundSubtree(db, 'product-a');
+		const unbound = await analyzeCompliance({ db }, { nodeId: 'product-a' });
+		const seen = await analyzeCompliance({ db, bound }, { nodeId: 'product-a' });
+		expect(seen.score).toBe(unbound.score);
+		expect(seen.issues).toEqual([]);
+		// The reason itself is still withheld from what the bound caller reads
+		const resolved = await resolveNodeTokens({ db, bound }, { nodeId: 'product-a' });
+		expect(resolved.tokens.find((token) => token.id === 'space.b.odd')).not.toHaveProperty(
+			'reason',
+		);
 	});
 
 	it("leaves broken references out of a page's view, bound or not", async () => {

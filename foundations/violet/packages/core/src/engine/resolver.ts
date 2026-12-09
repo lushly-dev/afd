@@ -251,6 +251,8 @@ async function walkChain(
 							value,
 							metadata,
 							resolvedAt: currentNodeId,
+							valueFrom: currentNodeId,
+							metadataFrom: currentNodeId,
 							...(reason !== undefined ? { reason } : {}),
 							history: [{ nodeId: currentNodeId, operation: 'add', value }],
 						});
@@ -265,6 +267,7 @@ async function walkChain(
 					if (existing) {
 						existing.value = value;
 						existing.resolvedAt = currentNodeId;
+						existing.valueFrom = currentNodeId;
 						// Explicitly replace/clear any ancestor's prior reason
 						existing.reason = reason;
 						existing.history.push({
@@ -278,6 +281,8 @@ async function walkChain(
 							value,
 							metadata: getDefaultMetadata(),
 							resolvedAt: currentNodeId,
+							valueFrom: currentNodeId,
+							metadataFrom: currentNodeId,
 							...(reason !== undefined ? { reason } : {}),
 							history: [{ nodeId: currentNodeId, operation: 'override', value }],
 						});
@@ -313,6 +318,7 @@ async function walkChain(
 							if (existing) {
 								existing.value = ancestorToken.value;
 								existing.resolvedAt = targetAncestor;
+								existing.valueFrom = tokenOrigin(ancestorToken).valueFrom;
 								existing.reason = ancestorToken.reason;
 								existing.history.push({
 									nodeId: currentNodeId,
@@ -348,11 +354,16 @@ async function walkChain(
 								fromNode: op.fromNode || '',
 								...(targetId !== op.tokenId ? { fromToken: op.tokenId } : {}),
 							};
+							// The value and metadata keep the node that wrote them, however many copies
+							// carried them here (#4408)
+							const origin = tokenOrigin(sourceToken);
 							const existing = tokenMap.get(targetId);
 							if (existing) {
 								existing.value = sourceToken.value;
 								existing.metadata = sourceToken.metadata;
 								existing.resolvedAt = currentNodeId;
+								existing.valueFrom = origin.valueFrom;
+								existing.metadataFrom = origin.metadataFrom;
 								existing.reason = sourceToken.reason;
 								existing.history.push(step);
 							} else {
@@ -360,6 +371,8 @@ async function walkChain(
 									value: sourceToken.value,
 									metadata: sourceToken.metadata,
 									resolvedAt: currentNodeId,
+									valueFrom: origin.valueFrom,
+									metadataFrom: origin.metadataFrom,
 									...(sourceToken.reason !== undefined ? { reason: sourceToken.reason } : {}),
 									history: [step],
 								});
@@ -387,10 +400,13 @@ async function walkChain(
 							value: token.value,
 							fromNode: includeId,
 						};
+						const origin = tokenOrigin(token);
 						tokenMap.set(token.id, {
 							value: token.value,
 							metadata: token.metadata,
 							resolvedAt: token.resolvedAt,
+							valueFrom: origin.valueFrom,
+							metadataFrom: origin.metadataFrom,
 							...(token.reason !== undefined ? { reason: token.reason } : {}),
 							history: existing ? [...existing.history, step] : [step],
 						});
@@ -432,7 +448,41 @@ function toResolvedTokens(
 
 	// Convert to ResolvedToken array
 	return Array.from(tokenMap.entries()).map(([id, data]) =>
-		toResolvedToken(id, data, references.resolve(id), fullChain, includeLineage),
+		toResolvedToken(id, data, references.resolve(id), fullChain, includeLineage, tokenMap),
+	);
+}
+
+/**
+ * Where a resolved token's text came from: the nodes whose operations wrote its value and its
+ * metadata, followed back through copies, includes and resets, and, when a reference could not be
+ * followed, the nodes that wrote the values its error names. A bound caller's view withholds what
+ * any of them outside its branch wrote (see `scopeResolvedToken`).
+ */
+export interface TokenOrigin {
+	valueFrom: string;
+	metadataFrom: string;
+	/** The `valueFrom` of each token on `referenceError.path` this node holds; empty without an error */
+	referenceFrom: readonly string[];
+}
+
+/**
+ * Origins of the tokens the resolver returned, kept beside them rather than on them so they never
+ * reach a response: they are node ids, which a bound caller may not see.
+ */
+const tokenOrigins = new WeakMap<ResolvedToken, TokenOrigin>();
+
+/**
+ * Where a resolved token's value and metadata came from. A token the resolver did not return
+ * (a copy made with spread, or one built by hand) answers with its `resolvedAt` for both, which
+ * is right for every token no copy or include carried.
+ */
+export function tokenOrigin(token: ResolvedToken): TokenOrigin {
+	return (
+		tokenOrigins.get(token) ?? {
+			valueFrom: token.resolvedAt,
+			metadataFrom: token.resolvedAt,
+			referenceFrom: token.referenceError ? [token.resolvedAt] : [],
+		}
 	);
 }
 
@@ -446,9 +496,10 @@ function toResolvedToken(
 	reference: ReferenceResult,
 	fullChain: string[],
 	includeLineage: boolean,
+	tokenMap: ReadonlyMap<string, TokenStateEntry>,
 ): ResolvedToken {
 	const aliasOf = parseReference(data.value)?.ref;
-	return {
+	const token: ResolvedToken = {
 		id,
 		value: data.value,
 		resolvedValue: resolveValue(reference.ok ? reference.value : data.value),
@@ -462,6 +513,21 @@ function toResolvedToken(
 		// A copy, so callers can't change a cached chain's history
 		operationHistory: includeLineage ? [...data.history] : undefined,
 	};
+	tokenOrigins.set(token, {
+		valueFrom: data.valueFrom,
+		metadataFrom: data.metadataFrom,
+		// A memoized error's path can start at another token, so the token's own origin is added
+		referenceFrom: reference.ok
+			? []
+			: [
+					data.valueFrom,
+					...reference.error.path.flatMap((pathId) => {
+						const entry = tokenMap.get(pathId);
+						return entry ? [entry.valueFrom] : [];
+					}),
+				],
+	});
+	return token;
 }
 
 /**
@@ -511,7 +577,14 @@ export class ChainTokens {
 			// take errors from a pass in resolveInheritance's order
 			reference = this.#orderedReferences().resolve(tokenId);
 		}
-		return toResolvedToken(tokenId, data, reference, this.#chain, includeLineage);
+		return toResolvedToken(
+			tokenId,
+			data,
+			reference,
+			this.#chain,
+			includeLineage,
+			this.#state.tokens,
+		);
 	}
 
 	#lazyReferences(): ReferenceResolver {

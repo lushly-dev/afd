@@ -15,6 +15,7 @@
  * recorded and never fail the write itself.
  */
 
+import { UNRESOLVED_REFERENCE, withholdsRecordedOldValue } from '@lushly-dev/violet-core/analysis';
 import type {
 	AuditEvent,
 	DeliveryUpdate,
@@ -76,6 +77,11 @@ export interface TreeChange {
 	 * `token.updated`: the token is back to what the node has without the operation.
 	 */
 	removedOperation?: { type: string; oldValue: unknown };
+	/**
+	 * A `token.updated` record's metadata: where its `oldValue` was written, so a webhook scoped to a
+	 * subtree is not sent a reference another branch wrote (#3929; `withholdsRecordedOldValue`)
+	 */
+	oldValueRecord?: unknown;
 }
 
 /** A webhook event as the service sends it. */
@@ -302,6 +308,7 @@ export function changeFromAuditEvent(event: AuditEvent): TreeChange | undefined 
 					oldValue: parseJson(event.oldValue),
 					newValue: parseJson(event.newValue),
 				},
+				oldValueRecord: parseJson(event.metadata) ?? {},
 			};
 		case 'token_deleted':
 			return { eventType: 'token.removed', nodeId, tokenId, data: { nodeId, tokenId } };
@@ -639,7 +646,17 @@ function eventFor(
 		const reached = reach.get(change);
 		const visible = reached ? viewOf(reached.index)?.visible : undefined;
 		if (!filter || !visible) return change.data;
-		if (visible.has(change.nodeId)) return redactWebhookData(change.data, visible);
+		if (visible.has(change.nodeId)) {
+			const data = redactWebhookData(change.data, visible);
+			const oldValue = (data as { oldValue?: unknown }).oldValue;
+			if (
+				change.oldValueRecord !== undefined &&
+				withholdsRecordedOldValue(change.oldValueRecord, oldValue, (id) => visible.has(id))
+			) {
+				return { ...data, oldValue: UNRESOLVED_REFERENCE } as WebhookEventData;
+			}
+			return data;
+		}
 		// One of the webhook's own nodes. A change matches only when it reaches the webhook's node, and
 		// reach takes in a node's whole subtree, so every matched change reaches all of `sorted`
 		return {

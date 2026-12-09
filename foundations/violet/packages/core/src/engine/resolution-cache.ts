@@ -17,6 +17,14 @@ export interface TokenStateEntry {
 	value: TokenValue;
 	metadata: TokenMetadata;
 	resolvedAt: string;
+	/**
+	 * The node whose operation wrote `value`, followed back through copies, includes and resets.
+	 * Unlike `resolvedAt`, a copy does not move it, so a bound caller's view can withhold what a
+	 * value names however many copies carried it (#3929).
+	 */
+	valueFrom: string;
+	/** The node whose `add` wrote `metadata`, followed back the same way (#4408) */
+	metadataFrom: string;
 	reason?: string;
 	history: Array<{
 		nodeId: string;

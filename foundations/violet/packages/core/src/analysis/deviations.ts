@@ -17,6 +17,7 @@ import {
 	NodeNotFoundError,
 	assertInBoundSubtree,
 	sanitizeResolutionError,
+	scopeResolvedToken,
 } from './scope.js';
 
 /**
@@ -136,7 +137,8 @@ export async function analyzeDeviations(
 		const comparedAncestry = await db.getAncestryChain(comparedTo);
 		const baseline = await resolveInheritance(db, comparedTo, comparedAncestry, false);
 		for (const token of baseline) {
-			baselineTokens.set(token.id, token.resolvedValue);
+			// What another branch wrote stays withheld from a bound caller (#3929)
+			baselineTokens.set(token.id, scopeResolvedToken(token, bound).resolvedValue);
 		}
 	} catch (error) {
 		if (error instanceof InheritanceResolutionError) {

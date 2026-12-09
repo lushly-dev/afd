@@ -2,6 +2,8 @@ import {
 	type ResolvedBoundScope,
 	isVisibleSource,
 	sanitizeResolutionError,
+	scopeHistoryValue,
+	scopeResolvedToken,
 } from '@lushly-dev/violet-core/analysis';
 import { InheritanceResolutionError, resolveInheritance } from '@lushly-dev/violet-core/engine';
 import type { ResolvedToken } from '@lushly-dev/violet-core/types';
@@ -115,8 +117,8 @@ export const tokenLineageCommand = defineVioletCommand<typeof InputSchema, Outpu
 			throw error;
 		}
 
-		const token = resolvedTokens.find((t) => t.id === input.tokenId);
-		if (!token) {
+		const resolved = resolvedTokens.find((t) => t.id === input.tokenId);
+		if (!resolved) {
 			return failure(
 				{
 					code: ErrorCodes.TOKEN_NOT_FOUND,
@@ -134,8 +136,13 @@ export const tokenLineageCommand = defineVioletCommand<typeof InputSchema, Outpu
 			);
 		}
 
-		// Walk the chain root -> target, listing what happened to the token at each node
-		const history = token.operationHistory ?? [];
+		// What another branch wrote stays withheld from a bound caller, however many copies carried
+		// it: the value, and a step's value that names a token this node lacks (#3929)
+		const token = scopeResolvedToken(resolved, bound);
+		const known = new Set(resolvedTokens.map((t) => t.id));
+		const history = (token.operationHistory ?? []).map((entry) =>
+			scopeHistoryValue(entry, known, bound),
+		);
 		const chain: Output['chain'] = [];
 		const owners = new Map<string, string | undefined>();
 		const ownerOf = async (id: string) => {

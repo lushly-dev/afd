@@ -18,6 +18,9 @@ import {
 	assertInBoundSubtree,
 	isVisibleSource,
 	sanitizeResolutionError,
+	scopeHistoryValue,
+	scopeResolvedToken,
+	withholdMetadata,
 } from './scope.js';
 
 /** Which node to resolve, which of its tokens to keep and whether to include each token's lineage */
@@ -147,7 +150,10 @@ export async function resolveNode(
 
 	// Withhold outside-branch node ids and identifying source metadata for bound callers
 	if (bound) {
-		filteredTokens = filteredTokens.map((t) => {
+		const known = new Set(resolvedTokens.map((t) => t.id));
+		filteredTokens = filteredTokens.map((original) => {
+			// The metadata's and the value's own origin, however many copies carried them (#3929, #4408)
+			const t = scopeResolvedToken(original, bound);
 			const history = t.operationHistory;
 			const hiddenResolvedAt = !isVisibleSource(bound, t.resolvedAt);
 			// `override` / `reset` preserve the underlying token's metadata while updating
@@ -162,12 +168,12 @@ export async function resolveNode(
 
 			let metadata = t.metadata;
 			if (hiddenMetadataSource && metadata) {
-				const { owner: _owner, deprecatedBy: _dep, ...safeMetadata } = metadata;
-				metadata = safeMetadata;
+				metadata = withholdMetadata(metadata);
 			}
 
 			const operationHistory = input.includeLineage
-				? history?.map((entry) => {
+				? history?.map((raw) => {
+						const entry = scopeHistoryValue(raw, known, bound);
 						if (entry.fromNode && !isVisibleSource(bound, entry.fromNode)) {
 							const { fromNode: _fn, fromToken: _ft, ...rest } = entry;
 							return { ...rest, outsideScope: true };
