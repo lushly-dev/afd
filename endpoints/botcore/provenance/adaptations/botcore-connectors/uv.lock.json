@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/uv.lock",
+  "upstream_sha256": "4645ec86806de5308848216c363444eabcc27eabed54c025ae9f37dcdb1c2640",
+  "staged_sha256": "4645ec86806de5308848216c363444eabcc27eabed54c025ae9f37dcdb1c2640",
+  "current_import_sha256": "b4733e8c7454e964e294617aa0816147536f031f5d66e5f96248b6a03fc271b7",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Refresh dependencies within declared constraints"
+}

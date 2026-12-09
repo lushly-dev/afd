@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/refactoring-learn/references/refactoring-catalog.md",
+  "upstream_sha256": "d0cdfecf6221641fc51973daf77d08fe847ba44423c17aa50a8ef12da4b840d9",
+  "staged_sha256": "d0cdfecf6221641fc51973daf77d08fe847ba44423c17aa50a8ef12da4b840d9",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

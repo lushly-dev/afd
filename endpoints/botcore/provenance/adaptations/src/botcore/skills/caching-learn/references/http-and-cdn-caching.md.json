@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/caching-learn/references/http-and-cdn-caching.md",
+  "upstream_sha256": "f80576c2135458059d62329893f4bdc2c15120a1571198aed02481adddc124bf",
+  "staged_sha256": "f80576c2135458059d62329893f4bdc2c15120a1571198aed02481adddc124bf",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

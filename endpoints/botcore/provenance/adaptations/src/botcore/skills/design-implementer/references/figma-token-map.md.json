@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/design-implementer/references/figma-token-map.md",
+  "upstream_sha256": "047a8684c0cd18f9380d0292fb6b54878e78d151db6f65497803c53ac4b04069",
+  "staged_sha256": "047a8684c0cd18f9380d0292fb6b54878e78d151db6f65497803c53ac4b04069",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

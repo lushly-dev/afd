@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/docs-manager/SKILL.md",
+  "upstream_sha256": "e5b35b54872fe5353a779e7016d4095607fc13c3cde3f2aa2217c8e754695305",
+  "staged_sha256": "e5b35b54872fe5353a779e7016d4095607fc13c3cde3f2aa2217c8e754695305",
+  "current_import_sha256": "23abf6fa4f8138c55f7f10b84a97d0803b8e2041b82e9d3772c6b2e143b8180b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Rewrite to the commands' real behaviour; merge docs-update and content-humanizer; Describe the docs checks as they now are (lushly-dev/afd#779); Add guidance for editing AI-assisted prose: substance first, formulas over word lists, rewrite instead of swapping, check meaning after a rewriting pass; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/issue_tree.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4c28ef19e593cb60cdfecc3b8291178505446a7d5a149d9ced390cd7c76ddaaa",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway: issue types and parents through issue-create and issue-set (#2729); Factory gateway: an unanswered unkeyed issue-create or issue-comment is not retryable (#2850); Put the unanswered filing's title search in details, never in a command line (#2907); Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings; Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; Hold an owner-parked issue at the gateway, cell release and owner-queue (#4773); Refuse only a real park or unpark, so a cell release can keep status:parked (#4773); Keep refusing intake:accepted before the read; check status:parked after it (#4773); Move the owner's label rules out of gateway/service.py into gateway/owner_holds.py (#4773)"
+}

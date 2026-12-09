@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/error-handling-learn/references/api-error-design.md",
+  "upstream_sha256": "d030868904b61ceb2e27ca6fa50c6e9b872d5a385fc91655d2f3e995a75cf615",
+  "staged_sha256": "d030868904b61ceb2e27ca6fa50c6e9b872d5a385fc91655d2f3e995a75cf615",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

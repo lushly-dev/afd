@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/disk/__init__.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "5906bee713ac9ee0880d64188e2494325c8c1717c6043ed3f15e83c9dae8e8e8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "disk-report: report worktree build output, caches and volumes (lushly-dev/afd#1688); disk-reclaim: carry out tiers 0 and 1 (lushly-dev/afd#1689); disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-reclaim tier 2, disk-keep, disk-unkeep, disk-restore (lushly-dev/afd#1694); disk-remove-proof: remove a worktree the test-effectiveness proof marked, on request or once its run was cut off; disk-report and disk-reclaim know it (lushly-dev/afd#3183); Point the disk command docstrings at the disk hygiene feature's new folder, docs/features/complete/disk-hygiene/, after the epic closed (#1684)"
+}

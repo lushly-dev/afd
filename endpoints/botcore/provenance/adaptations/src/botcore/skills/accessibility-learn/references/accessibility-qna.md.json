@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/accessibility-qna.md",
+  "upstream_sha256": "8db322a29817c203ff36fe2564e0ecfa3b7d1edb81ed0bc4257dcaee60e83e7f",
+  "staged_sha256": "8db322a29817c203ff36fe2564e0ecfa3b7d1edb81ed0bc4257dcaee60e83e7f",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

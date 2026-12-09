@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/report.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "1d7d0fb9f6d3577ec3e932ae3e716ffc2622ed9950e8574110a3141d352a9e3d",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): apply ruff format; Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493)"
+}

@@ -18,19 +18,25 @@
  * document. A row both sides changed records one file both edited, which git merged cleanly (or
  * the merge would conflict outside the records): its hash (and `manifest_shape_sha256` when
  * present) is read from the merged file as that unit hashes it (pre-release bytes for Violet's
- * released manifests and changelogs) and its reasons are joined. Health keeps its rows in
- * `provenance.json` and pins its digest in `endpoints/health/tests/test_provenance.py`, which is
- * updated only when both sides' pins matched their own records and no conflict lies outside
- * `RECORD_SHA256`. Any other value both sides changed, differently, is a real conflict: the
- * script exits 1 naming it and writes nothing. Otherwise it writes the merged manifests, recomputes
- * each sha256 the merged `provenance.json` commits, copies Botcore's records to their packaged
- * mirror and stages the files. It touches nothing but records, and refuses an unmerged path that is
+ * released manifests and changelogs) and its reasons are joined. Botcore keeps each row in its own
+ * file, `provenance/adaptations/<path>.json`, and commits neither `adaptations.json` nor a packaged
+ * mirror (#4787), so only branches that record the same file conflict, on that file's row, which
+ * merges the same way. A branch from before that still edits `adaptations.json` has the rows it
+ * changed moved into their files, merged with the other side's, and the old copies removed. Health
+ * keeps its rows in `provenance.json` and pins its digest in
+ * `endpoints/health/tests/test_provenance.py`, which is updated only when both sides' pins matched
+ * their own records and no conflict lies outside `RECORD_SHA256`. Any other value both sides
+ * changed, differently, is a real conflict: the script exits 1 naming it and writes nothing.
+ * Otherwise it writes the merged manifests, recomputes each sha256 the merged `provenance.json`
+ * commits, copies Botcore's records to their packaged mirror while neither side keeps per-file
+ * rows, and stages the files. It touches nothing but records, and refuses an unmerged path that is
  * not one. The unit's own provenance tests then check the result, as they check any edit.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
@@ -38,7 +44,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
 	manifestShape,
@@ -55,10 +61,13 @@ export const UNITS = [
 	{ dir: 'foundations/specimen/provenance', root: '' },
 	// Violet hashes released manifests and changelogs as they were before release (violetBeforeRelease).
 	{ dir: 'foundations/violet/provenance', root: '', beforeHash: 'violet' },
+	// Botcore keeps one row per file under `rows` and no mirror since #4787; a branch from before
+	// still has both, which a merge with one that does not moves into the rows and removes.
 	{
 		dir: 'endpoints/botcore/provenance',
 		mirror: 'endpoints/botcore/src/botcore/provenance',
 		root: 'endpoints/botcore',
+		rows: 'adaptations',
 	},
 	// Health keeps its file rows in provenance.json and pins its digest in test_provenance.py.
 	{
@@ -87,6 +96,12 @@ export class RecordConflict extends Error {}
 export function unitOf(path) {
 	const pinned = UNITS.find((u) => u.pinFile === path);
 	if (pinned) return { unit: pinned, name: posix.basename(path), pin: true };
+	const sharded = UNITS.find((u) => u.rows && path.startsWith(`${u.dir}/${u.rows}/`));
+	if (sharded) {
+		if (!path.endsWith('.json')) return null;
+		const name = path.slice(sharded.dir.length + 1);
+		return { unit: sharded, name, row: name.slice(sharded.rows.length + 1, -'.json'.length) };
+	}
 	const parent = posix.dirname(path);
 	const unit = UNITS.find((u) => u.dir === parent || u.mirror === parent);
 	return unit && path.endsWith('.json') ? { unit, name: posix.basename(path) } : null;
@@ -291,6 +306,69 @@ export function mergeHealthPin({
 	return merged.replace(PIN_PLACEHOLDER, `RECORD_SHA256 = "${mergedSha256}"`);
 }
 
+const ADAPTATIONS = 'adaptations.json';
+
+/** A row's path as Botcore's verifier accepts it: relative, `/`-separated, inside the unit. */
+const isRowPath = (path) =>
+	typeof path === 'string' &&
+	path !== '' &&
+	!/[\\:]/.test(path) &&
+	path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+
+/** `adaptations.json`'s rows by path, refusing a manifest whose rows a migration cannot trust. */
+function legacyRows(value, label) {
+	if (value === undefined) return new Map();
+	if (!isObject(value) || !Array.isArray(value.files))
+		throw new RecordConflict(`${label}'s ${ADAPTATIONS} has no files list`);
+	const rows = new Map();
+	for (const row of value.files) {
+		if (!isObject(row) || !isRowPath(row.path))
+			throw new RecordConflict(`${label}'s ${ADAPTATIONS} has an invalid row path`);
+		if (rows.has(row.path))
+			throw new RecordConflict(`${label}'s ${ADAPTATIONS} records ${row.path} twice`);
+		rows.set(row.path, row);
+	}
+	return rows;
+}
+
+/**
+ * A unit whose rows are files of their own: its envelope and frozen manifests merge as `mergeUnit`
+ * merges them, each conflicting row merges as `mergeRow` merges it, and a side that still keeps
+ * `adaptations.json` has the rows it changed moved into their files. Every row path is checked
+ * before anything is written, a row is never removed (the recorder keeps a deleted file's row),
+ * and a manifest without a readable files list refuses. Returns the files to write, relative to
+ * the unit's directory, and those to remove.
+ */
+export function mergeRowFiles(read) {
+	const out = mergeUnit({ ...read, names: () => read.names().difference(new Set([ADAPTATIONS])) });
+	const rowFile = (path) => `${read.rows}/${path}.json`;
+	const place = (path, versions) => {
+		if (!isRowPath(path)) throw new RecordConflict(`invalid row path: ${JSON.stringify(path)}`);
+		for (const row of versions)
+			if (row !== undefined && (!isObject(row) || row.path !== path))
+				throw new RecordConflict(`${rowFile(path)} holds another path's row`);
+		const row = mergeRow(...versions, `$.files[${path}]`, read.readFile);
+		if (row === undefined) throw new RecordConflict(`the merge would remove the row for ${path}`);
+		out[rowFile(path)] = encode(row);
+	};
+	for (const path of read.conflictedRows) place(path, read.versions(rowFile(path)));
+	const sides = ['HEAD', 'MERGE_HEAD'];
+	const legacy = sides.filter((side) => !read.hasRows(side) && read.version(side, ADAPTATIONS));
+	if (legacy.length === 0) return { files: out, remove: [], legacy: false };
+	if (legacy.length > 1 || read.hasRows('base'))
+		throw new RecordConflict(`${ADAPTATIONS} and per-file rows cannot be merged from this base`);
+	const before = legacyRows(read.version('base', ADAPTATIONS), 'the merge base');
+	const changed = legacyRows(read.version(legacy[0], ADAPTATIONS), legacy[0]);
+	const other = sides.find((side) => side !== legacy[0]);
+	for (const path of new Set([...before.keys(), ...changed.keys()])) {
+		const [b, l] = [before.get(path), changed.get(path)];
+		if (same(b, l)) continue;
+		const kept = read.version(other, rowFile(path));
+		place(path, legacy[0] === 'HEAD' ? [b, l, kept] : [b, kept, l]);
+	}
+	return { files: out, remove: [ADAPTATIONS], legacy: true };
+}
+
 /** Merges one unit's records; returns the files to write as `{ name: text }`. */
 export function mergeUnit(read) {
 	const names = new Set(['provenance.json', ...read.names()]);
@@ -432,7 +510,7 @@ export function resolve(git, root, { onlyOwn = false } = {}) {
 				return []; // The unit has no records on that side.
 			}
 		};
-		const files = mergeUnit({
+		const read = {
 			names: () => new Set(['HEAD', 'MERGE_HEAD'].flatMap(listed)),
 			versions: (name) =>
 				[base, 'HEAD', 'MERGE_HEAD'].map((ref) => show(ref, `${unit.dir}/${name}`)),
@@ -453,23 +531,58 @@ export function resolve(git, root, { onlyOwn = false } = {}) {
 				}
 				return raw;
 			},
-		});
-		merged.push([unit, files]);
+		};
+		const ref = (side) => (side === 'base' ? base : side);
+		const hasRows = (side) =>
+			git(['ls-tree', '-d', '--name-only', ref(side), '--', `${unit.dir}/${unit.rows}`]).trim() !==
+			'';
+		if (unit.rows && ['HEAD', 'MERGE_HEAD'].some(hasRows)) {
+			const result = mergeRowFiles({
+				...read,
+				rows: unit.rows,
+				conflictedRows: unmerged
+					.map(unitOf)
+					.filter((found) => found?.unit === unit && found.row !== undefined)
+					.map((found) => found.row),
+				hasRows,
+				version: (side, name) => {
+					const raw = showRaw(ref(side), `${unit.dir}/${name}`);
+					if (raw === undefined) return undefined;
+					try {
+						return JSON.parse(raw);
+					} catch {
+						throw new RecordConflict(`${side}:${unit.dir}/${name} is not valid JSON`);
+					}
+				},
+			});
+			const remove = result.remove.map((name) => `${unit.dir}/${name}`);
+			// The packaged mirror is no longer committed: whatever of it the merge left goes too.
+			if (result.legacy && unit.mirror)
+				remove.push(...new Set(git(['ls-files', '--', unit.mirror]).split('\n').filter(Boolean)));
+			merged.push([unit, result.files, { mirror: false, remove }]);
+			continue;
+		}
+		merged.push([unit, mergeUnit(read)]);
 	}
 	// Every unit merged before any is written, so a conflict in one leaves all of them as they were.
 	const written = [];
-	for (const [unit, files] of merged)
-		for (const dir of [unit.dir, unit.mirror].filter(Boolean))
+	const removed = [];
+	for (const [unit, files, { mirror = true, remove = [] } = {}] of merged) {
+		for (const dir of [unit.dir, mirror && unit.mirror].filter(Boolean))
 			for (const [name, text] of Object.entries(files)) {
+				mkdirSync(dirname(join(root, dir, name)), { recursive: true });
 				writeFileSync(join(root, dir, name), text);
 				written.push(`${dir}/${name}`);
 			}
+		removed.push(...remove);
+	}
 	for (const [pinPath, text] of pins) {
 		writeFileSync(join(root, pinPath), text);
 		written.push(pinPath);
 	}
-	git(['add', '--', ...written]);
-	return written;
+	if (written.length) git(['add', '--', ...written]);
+	if (removed.length) git(['rm', '-q', '-f', '--ignore-unmatch', '--', ...removed]);
+	return [...written, ...removed];
 }
 
 function isEntry() {

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_disk_reclaim_safety.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "886f7a5a3e973353cb581c7ba7f5f430f099f1285e89d375f22af51fcec9a42b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "disk-reclaim and setup review fixes: kernel lock, rechecks, handle-based deletion (lushly-dev/afd#1689, #1690); disk hygiene verification fixes: lasting tool paths, git timeouts (lushly-dev/afd#1690); disk hygiene: deep and long-path walks, Windows lock record (lushly-dev/afd#1688, #1689); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+}

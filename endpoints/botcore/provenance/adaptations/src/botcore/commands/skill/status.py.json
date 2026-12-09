@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/status.py",
+  "upstream_sha256": "9f9d5ef2a1172d587f613ee0e40eb369dfa9a8bc0330cc72999012212b2bd356",
+  "staged_sha256": "9f9d5ef2a1172d587f613ee0e40eb369dfa9a8bc0330cc72999012212b2bd356",
+  "current_import_sha256": "e961cf240cb039b486507403b818288c656cf2b7f3786e76fdd0621771c4ec53",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Report local copies of retired skills as retired"
+}

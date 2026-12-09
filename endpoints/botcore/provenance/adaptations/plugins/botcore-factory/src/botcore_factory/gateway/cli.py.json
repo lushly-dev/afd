@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/cli.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "768478f775149821948da8313bab2913d39eb27ec8e93e4863b79ff49964f1ef",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report App key age, installation token remaining time, and GraphQL rate limit in gateway-status (#1833); Format Botcore, add mypy type checking and py.typed marker (#1757); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Use a neutral host in actor-id examples, not the owner's machine name (#2472); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466); Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605); Owner token off disk: token owner hands it over on the terminal; lane-host-probe names owner.token files (#4175); Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175); Owner token off disk, focused-pass fixes: signals are noted and only end the wait for Enter, so the revoke always runs; SIGQUIT watched; no core file (#4175); #4175: revoke an unacknowledged owner token before closing the terminal, and name SIGTERM in the watched signals; #4175: open the owner's terminal without O_NOCTTY where the platform has none, so the refusals reach the caller on Windows; Narrow POSIX-only code for mypy on Windows; Hold an outside account's issue at the gateway's issue-claim and count intake:accepted only from the owner or the App (#4343); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+}

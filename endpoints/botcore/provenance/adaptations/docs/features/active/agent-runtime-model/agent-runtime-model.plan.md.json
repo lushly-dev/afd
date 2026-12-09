@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/active/agent-runtime-model/agent-runtime-model.plan.md",
+  "upstream_sha256": "26f41e0160ff4dfd067a25fbe0b7a68c6920185e69dc7d39efbf4e5ce7348046",
+  "staged_sha256": "26f41e0160ff4dfd067a25fbe0b7a68c6920185e69dc7d39efbf4e5ce7348046",
+  "current_import_sha256": "26f41e0160ff4dfd067a25fbe0b7a68c6920185e69dc7d39efbf4e5ce7348046",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

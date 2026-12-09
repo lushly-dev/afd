@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_optional_connectors.py",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "current_import_sha256": "fd5272f11c6d96882be812d82efcb21192c6929e004f4338922d3ad41436ffdb",
+  "stage_classification": "not-in-staging",
+  "stage_reason": "Not selected in the frozen staged-input payload",
+  "import_classification": "added-after-staging",
+  "import_reason": "Prove missing wildcard integration fails before session effects"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/gate-discipline/scripts/check-portability.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "0e0776c95cb5056db8c6239693b3114a1ce10f87ca7e4826b8308c345edaf1b7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Seed scripts/check-portability.mjs, converged with Lushly's copy, in the gate-discipline skill (lushly-dev/afd#2834); Seed scripts/check-portability.mjs, converged with Lushly's copy, in the gate-discipline skill, and check the wheel ships it (lushly-dev/afd#2834); The seeded portability check fails closed in a work tree git cannot list, ignores the caller's GIT_* variables and refuses a named file that is not there, so Lushly can swap its copy (lushly-dev/lushly#3105).; The seeded portability check fails closed in a work tree git cannot list (with git's reason), ignores the caller's git location variables and refuses a named file that is not there, so Lushly can swap its copy (lushly-dev/lushly#3105).; Fix gate-discipline quarantine reference skips (#3407) and portability realpath self-skip and read errors (#3408)"
+}

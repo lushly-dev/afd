@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/plugin-builder/references/entry-points.md",
+  "upstream_sha256": "d66453111969c4f0e2501c334489cbc8b71cee99b91fdf94d6a2b6953ea3860b",
+  "staged_sha256": "d66453111969c4f0e2501c334489cbc8b71cee99b91fdf94d6a2b6953ea3860b",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

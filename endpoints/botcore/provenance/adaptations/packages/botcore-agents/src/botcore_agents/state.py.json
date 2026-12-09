@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/state.py",
+  "upstream_sha256": "b20a8dc05d57fc15ccf8342e904d88ce0fdd04c518762ffbe77c79b3ec76a57c",
+  "staged_sha256": "b20a8dc05d57fc15ccf8342e904d88ce0fdd04c518762ffbe77c79b3ec76a57c",
+  "current_import_sha256": "53b7771b57175689b9d5d84394dc7ca4b0973d16139b0515fa0979534d480417",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Normalize imports under package Ruff rules; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/botcore-config/references/precedence.md",
+  "upstream_sha256": "42aa6eeae2796282d5616088e260d391d0041c5295d45e4d597ee1cfd6e32579",
+  "staged_sha256": "42aa6eeae2796282d5616088e260d391d0041c5295d45e4d597ee1cfd6e32579",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

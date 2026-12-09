@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/ux-component-pattern/tooltips.md",
+  "upstream_sha256": "5262e509b6c0a9300a54499a8aefdac2e40959b2759a8e4395a6e81a3f71706a",
+  "staged_sha256": "5262e509b6c0a9300a54499a8aefdac2e40959b2759a8e4395a6e81a3f71706a",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

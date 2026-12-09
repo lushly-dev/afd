@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_runner.py",
+  "upstream_sha256": "d65512203bbed369f21c5ae05af4c92100af738443ab7c2e8db6a7300a7903b7",
+  "staged_sha256": "d65512203bbed369f21c5ae05af4c92100af738443ab7c2e8db6a7300a7903b7",
+  "current_import_sha256": "751c66d27c6a122cef671dff723f4bd5785542c8b6431afc0b3c7b76e6a90c2d",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Prove missing executables/modules and timeout differ from failed checks; cover budgets; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778)"
+}

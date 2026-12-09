@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/caching-learn/references/frontend-data-caching.md",
+  "upstream_sha256": "1e53dc1e981fe225ad2c2a0b2a21e73036d459c2596dc9c3766d295617fcda33",
+  "staged_sha256": "1e53dc1e981fe225ad2c2a0b2a21e73036d459c2596dc9c3766d295617fcda33",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

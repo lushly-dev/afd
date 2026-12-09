@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_cli.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "a7d3a5aed74ed70120e6aa0bd37b71a6d42ca8774350ed22e8fc8d86c00490f6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Phase 3 remote hand-off commands and origin git-ref transport (#3515 / PR #3528); Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands; Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane"
+}

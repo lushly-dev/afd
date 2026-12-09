@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_research.py",
+  "upstream_sha256": "0c46ad5c63912aed517ed611a0c9f0a4cb49690828cc1d604a3d268858c1339a",
+  "staged_sha256": "0c46ad5c63912aed517ed611a0c9f0a4cb49690828cc1d604a3d268858c1339a",
+  "current_import_sha256": "5d32cbac125ca52c5622c9b46a31ec0c4486c8c1a872ac968a4317eba328dbe8",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Test research streaming against SDK 1/2 result objects and per-call budgets"
+}

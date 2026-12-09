@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/git-manager/references/git-hooks.md",
+  "upstream_sha256": "2014e85c4285a53eb32c68a432052806e28b849ad52289ee3c3ada4d190d367b",
+  "staged_sha256": "2014e85c4285a53eb32c68a432052806e28b849ad52289ee3c3ada4d190d367b",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_afd_aliases.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "23346630119eb27314faceaac03342702680fd184d1c2010cdf3b7f9a0527dc9",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Use afd.direct.DirectContext, not the CommandContext alias afd 0.15.0 removes, with an import test (lushly-dev/afd#2952)"
+}

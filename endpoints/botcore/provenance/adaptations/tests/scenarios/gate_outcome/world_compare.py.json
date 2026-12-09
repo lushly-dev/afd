@@ -1,0 +1,11 @@
+{
+  "path": "tests/scenarios/gate_outcome/world_compare.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "158dc9271f66cb10470e44c9bd4b7d4312c582c5ce25df526628adc840e9bd6b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493)"
+}

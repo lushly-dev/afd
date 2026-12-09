@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/multi-language-config/multi-language-config.plan.md",
+  "upstream_sha256": "56a2ea04b2e09ef1fd1b271378f590d72c3cf144d60d6891047c89d4ffa535f2",
+  "staged_sha256": "56a2ea04b2e09ef1fd1b271378f590d72c3cf144d60d6891047c89d4ffa535f2",
+  "current_import_sha256": "56a2ea04b2e09ef1fd1b271378f590d72c3cf144d60d6891047c89d4ffa535f2",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_real_github_attribution.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2459cb3dcf908d71665807f00e5460b6cc12574af4c1cbd06a522a6e177dee66",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Lane asks a repository's attribution hook whose PR broke a queue final and re-queues its own entry once (#4362)"
+}

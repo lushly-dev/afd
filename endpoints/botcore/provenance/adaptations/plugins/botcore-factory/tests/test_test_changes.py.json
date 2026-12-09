@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_test_changes.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "968edd7c47d63104ec2af591e84550800b8db064b74ada25aea643a3dd227da6",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Update report-test-changes.mjs path to canonical scripts/ location (#1801); Format 2 gate decisions and factory gate-change hold (#3490); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+}

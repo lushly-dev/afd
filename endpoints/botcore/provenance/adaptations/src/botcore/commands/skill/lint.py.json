@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/lint.py",
+  "upstream_sha256": "9ff339fcefa9da1ddd0273d84535c4aa58ff2d476d245c71af266710c29bf83d",
+  "staged_sha256": "9ff339fcefa9da1ddd0273d84535c4aa58ff2d476d245c71af266710c29bf83d",
+  "current_import_sha256": "e38a40a581e5455c04de788993772c643dd416fed3b212c20af8e9c9f14b1d6e",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "One skill rule set for both linters, with the listing budget; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, and SK020 openai.yaml skill lint rule; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, SK020 openai.yaml lint, and RunLock label"
+}

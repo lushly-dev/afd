@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_middleware.py",
+  "upstream_sha256": "cc82863c10ae4906e6b39b530ac85add9706916f15dd8815a3b26d7f6a1f15cb",
+  "staged_sha256": "cc82863c10ae4906e6b39b530ac85add9706916f15dd8815a3b26d7f6a1f15cb",
+  "current_import_sha256": "42a485be53348099d527071cbc389a5af6c685bcb2b9b13138f821202fa4910c",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Normalize imports under selected Ruff rules"
+}

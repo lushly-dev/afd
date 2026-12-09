@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/__init__.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f32a4d287c22b484c0d976873964589726b373a2fda47b21ac48e119a3e4495d",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795); M1 step 11 (#2923): validate_in='machine', Loam OS loopback client, lane rules, external verify-record check and hook-free push; Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings; lushly-dev/afd#3464: integrate validate_in='machine' base sync and wire gateway into test_lane_machine.py"
+}

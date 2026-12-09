@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/refactoring-learn/SKILL.md",
+  "upstream_sha256": "537a4b1944d639395d1c57cdb364fa246ae3cd48549bd4a3be3c096f3fd73185",
+  "staged_sha256": "537a4b1944d639395d1c57cdb364fa246ae3cd48549bd4a3be3c096f3fd73185",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

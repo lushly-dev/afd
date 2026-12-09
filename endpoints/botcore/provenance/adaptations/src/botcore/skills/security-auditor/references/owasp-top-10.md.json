@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/security-auditor/references/owasp-top-10.md",
+  "upstream_sha256": "09d4450354ba10f1f876148e1736051dadc13ab86fc76492aeb89db4da3af07a",
+  "staged_sha256": "09d4450354ba10f1f876148e1736051dadc13ab86fc76492aeb89db4da3af07a",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

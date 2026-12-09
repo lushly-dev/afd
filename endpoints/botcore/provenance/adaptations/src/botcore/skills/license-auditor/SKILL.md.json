@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/license-auditor/SKILL.md",
+  "upstream_sha256": "b572a2346147b7ff14597d4c8830d9e2c6e10edd8793d60bc0b34e42a8d27979",
+  "staged_sha256": "b572a2346147b7ff14597d4c8830d9e2c6e10edd8793d60bc0b34e42a8d27979",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_listen.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "40a8a3212549da2ffa68f49c4c32a2af5b0f2421a885a2e5fb61190f4a4ab0c7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bind the gateway's launch daemon to the host's listen file, not a tracked address (#2472); Move tailnet-range test fixtures to the range's edge addresses, which the tailnet-literal check allows (#2472); Run the factory gateway on Linux: render and check a systemd unit from the listen file, and test the Linux install, reconfigure and import scripts (#3892)"
+}

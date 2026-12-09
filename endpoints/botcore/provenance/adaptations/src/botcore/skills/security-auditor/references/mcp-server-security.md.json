@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/security-auditor/references/mcp-server-security.md",
+  "upstream_sha256": "17dd49951a67420cc4b08ed7b1bb69346caf79177e1de147cb9a18960c0cbf90",
+  "staged_sha256": "17dd49951a67420cc4b08ed7b1bb69346caf79177e1de147cb9a18960c0cbf90",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/conftest.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c9d94f51055819e034f6c58621d373eae896affc79a3e7f7473576881169b515",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; Gateway tests move tmp_path off a %TEMP% the Windows token store refuses (#2696); Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713)"
+}

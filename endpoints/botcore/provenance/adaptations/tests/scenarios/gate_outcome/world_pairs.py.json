@@ -1,0 +1,11 @@
+{
+  "path": "tests/scenarios/gate_outcome/world_pairs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c66eeddd8d517882b16707651cd0e000edd184ce5f56a2dfb6cb3b3ccd78dc2a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, and Scenarios 06 & 10; Phase 3C (#3489): report check failure labels, catches, findings_passed, review comparison, Pass 1/2 review fixes, and Scenarios 06 & 10; Phase 3C (#3489): apply ruff format; gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "tests/integration/scenarios/agent-memory.yaml",
+  "upstream_sha256": "8327db30e40b6007c4846ee5dcdbda354912f123a26daee4b24257c03633c6c2",
+  "staged_sha256": "8327db30e40b6007c4846ee5dcdbda354912f123a26daee4b24257c03633c6c2",
+  "current_import_sha256": "8327db30e40b6007c4846ee5dcdbda354912f123a26daee4b24257c03633c6c2",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

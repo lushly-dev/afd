@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/browser-automation/references/diagnostics.md",
+  "upstream_sha256": "88a9f8a4b8c2b29319ec2f9accd0d2968459afec35bc0472f3964d94f6237526",
+  "staged_sha256": "88a9f8a4b8c2b29319ec2f9accd0d2968459afec35bc0472f3964d94f6237526",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

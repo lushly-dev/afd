@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/disk/cargo.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6731c1c35aa24c0664e07f16d2eb360a834b8bf187216ddd8174be17184eea3b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Disk hygiene prevention: idle-worktree warning, Cargo arrangement check, Factory slots managed (#1695); The hourly job always ends and says what it waited for (#1902, #1903); Fix Cargo build-dir aged cleanup defaults, bucket leaf handling, scoped busy check, and low-space aged pressure escalation (lushly-dev/afd#2373); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Align merged #2377 disk files with ruff format and mypy strict types (#1757)"
+}

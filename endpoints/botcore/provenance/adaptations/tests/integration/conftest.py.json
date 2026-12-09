@@ -1,0 +1,10 @@
+{
+  "path": "tests/integration/conftest.py",
+  "upstream_sha256": "b16cc0da8a80ddb1339f0b7e3b13354db40f3c095db9a3294988191a1d9e2ae8",
+  "staged_sha256": "b16cc0da8a80ddb1339f0b7e3b13354db40f3c095db9a3294988191a1d9e2ae8",
+  "current_import_sha256": "b16cc0da8a80ddb1339f0b7e3b13354db40f3c095db9a3294988191a1d9e2ae8",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

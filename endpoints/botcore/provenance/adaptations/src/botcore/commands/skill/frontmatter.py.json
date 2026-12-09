@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/frontmatter.py",
+  "upstream_sha256": "cb17e59fe77388fceedf410ea4ac0f5e48f832c4f8ad37405c06928f4409f60e",
+  "staged_sha256": "cb17e59fe77388fceedf410ea4ac0f5e48f832c4f8ad37405c06928f4409f60e",
+  "current_import_sha256": "3b8faff2e49cc91253bb143102ff92df0d55c54aafabc0d54fbbfe101711e04b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Read and write ownership under metadata, falling back to the top level"
+}

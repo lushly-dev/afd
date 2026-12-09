@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_events.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7015f123278fc627ad0357f35b4be6e971cd539aa996235b66e8b52415aac27c",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Skip resolved events when delivering a lane wake (#1608)"
+}

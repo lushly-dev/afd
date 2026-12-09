@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/agent-orchestration/00-overview.plan.md",
+  "upstream_sha256": "ecd5185edb52e6e415b713e3447856a59ac1aa8736710c098d227af51c586d71",
+  "staged_sha256": "ecd5185edb52e6e415b713e3447856a59ac1aa8736710c098d227af51c586d71",
+  "current_import_sha256": "ecd5185edb52e6e415b713e3447856a59ac1aa8736710c098d227af51c586d71",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

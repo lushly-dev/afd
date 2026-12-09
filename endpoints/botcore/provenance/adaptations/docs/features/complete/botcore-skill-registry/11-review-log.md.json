@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/botcore-skill-registry/11-review-log.md",
+  "upstream_sha256": "267bd818653973a133f33adfab713fa56a3281bc6be88816a86344a7b3189181",
+  "staged_sha256": "267bd818653973a133f33adfab713fa56a3281bc6be88816a86344a7b3189181",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Removed references to projects outside this repository: a completed planning record, part of the author note and one example"
+}

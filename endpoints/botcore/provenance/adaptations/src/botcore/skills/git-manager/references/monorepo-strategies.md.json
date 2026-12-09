@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/git-manager/references/monorepo-strategies.md",
+  "upstream_sha256": "b3c39c1df84b05d6240cd10a00aa4f94b30d5f2dae58745bc8259ba2b11d7ca4",
+  "staged_sha256": "b3c39c1df84b05d6240cd10a00aa4f94b30d5f2dae58745bc8259ba2b11d7ca4",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

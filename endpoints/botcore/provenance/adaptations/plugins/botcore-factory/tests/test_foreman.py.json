@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_foreman.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "9da18bdcb0027deaf093b7708b1db99124fc62d4aa239b8c388b7b66ae8e194b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; botcore-factory bug sweep: lane runs review_evidence on the base's .nvmrc Node (#4009), foreman-handoff gives the lane back to a named session (#4004), cell-register takes back a stranded fleet branch (#4003), gateway-audit keeps every target and window claims (#3964); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+}

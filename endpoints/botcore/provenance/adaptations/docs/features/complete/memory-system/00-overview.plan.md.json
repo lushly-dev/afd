@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/memory-system/00-overview.plan.md",
+  "upstream_sha256": "461c048370e1c551dfdbb39aed02180b6c5afdb93b5c4bbe40ea603c8cb15cfc",
+  "staged_sha256": "461c048370e1c551dfdbb39aed02180b6c5afdb93b5c4bbe40ea603c8cb15cfc",
+  "current_import_sha256": "461c048370e1c551dfdbb39aed02180b6c5afdb93b5c4bbe40ea603c8cb15cfc",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

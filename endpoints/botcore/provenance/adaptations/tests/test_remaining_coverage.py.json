@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_remaining_coverage.py",
+  "upstream_sha256": "93b35c327491cb6291006758b8eccb29b1819201c2b12eb33077f7b8deccf0a3",
+  "staged_sha256": "93b35c327491cb6291006758b8eccb29b1819201c2b12eb33077f7b8deccf0a3",
+  "current_import_sha256": "f8d5235b99b609fc0e54d6df16c008132af28b6d4bdbe9d209b505f6b76a5d7e",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Count only run_external_tool's own warning in its not-found test (lushly-dev/afd#1467); compare worktree paths as git lists them, with forward slashes on Windows; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

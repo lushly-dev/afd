@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/tests/test_resolve_connector_commands.py",
+  "upstream_sha256": "bcfe318eca2860dc214ec1899bb1b6c8c2f94d1a8440c76f857550f12c378903",
+  "staged_sha256": "bcfe318eca2860dc214ec1899bb1b6c8c2f94d1a8440c76f857550f12c378903",
+  "current_import_sha256": "28444d2ef563e9571e67afadbeb3fb6a8c23d904bba08352b6ecd13321fcf442",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

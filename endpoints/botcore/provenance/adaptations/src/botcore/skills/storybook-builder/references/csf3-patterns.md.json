@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/storybook-builder/references/csf3-patterns.md",
+  "upstream_sha256": "42b2e366be8984c79cae87f63f0095192bbd4b806e2c4b26c25483d2087ad185",
+  "staged_sha256": "42b2e366be8984c79cae87f63f0095192bbd4b806e2c4b26c25483d2087ad185",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/__init__.py",
+  "upstream_sha256": "f646def04e11250e03b0ee81477b45705c5dd6c4eee89ecc0eb1dbae95f418f9",
+  "staged_sha256": "f646def04e11250e03b0ee81477b45705c5dd6c4eee89ecc0eb1dbae95f418f9",
+  "current_import_sha256": "dc37238651a8c17b4b4230049b05336127d16ff365746b1fe50b836319d62c83",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Export the shared skill rules"
+}

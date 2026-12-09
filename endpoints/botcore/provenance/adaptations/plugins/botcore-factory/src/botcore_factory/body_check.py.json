@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/body_check.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4f5de720a5d1cae7cf73ac9cb5486ea8bd5bea2bf04781ffb6fc410a8404bc43",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body (lushly-dev/afd#3187); botcore-factory: the adapter's body_check checks the pull request body lane-enqueue reads and, with the base's copy, the whole body the lane posts, ejecting as body-invalid; a repair's open pull request is given that body before the push (lushly-dev/afd#3187); Refuse a PR body whose prose holds a closing keyword the gateway's pr-open refuses, at lane-enqueue and before the lane posts (lushly-dev/afd#4034); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+}

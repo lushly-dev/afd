@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/tests/test_errors.py",
+  "upstream_sha256": "3e68eaa6c8f9f07e246c5d58f9f8e544d17d3e21aa65027474bcbdb339c2ad0b",
+  "staged_sha256": "3e68eaa6c8f9f07e246c5d58f9f8e544d17d3e21aa65027474bcbdb339c2ad0b",
+  "current_import_sha256": "3e68eaa6c8f9f07e246c5d58f9f8e544d17d3e21aa65027474bcbdb339c2ad0b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

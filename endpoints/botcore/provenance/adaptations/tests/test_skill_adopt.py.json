@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_skill_adopt.py",
+  "upstream_sha256": "218540879fdb9889e34c77ff84edd2014a9450551ea804426e5fa0b7d23216a0",
+  "staged_sha256": "218540879fdb9889e34c77ff84edd2014a9450551ea804426e5fa0b7d23216a0",
+  "current_import_sha256": "8f308f7b21db1c7561b5d227b46eb57b508da4c35658726e3017caaea69ea551",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Cover ownership recorded under metadata"
+}

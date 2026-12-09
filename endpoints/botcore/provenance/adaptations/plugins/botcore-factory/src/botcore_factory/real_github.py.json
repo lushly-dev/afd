@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/real_github.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "16feb05b53a9537039147eec1d22a197aa40793c8110dc8150271354fb3c8349",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lushly-dev/afd#3464: split real_github.py and gateway/service_merge.py under 1500-line limit and guard non-ASCII digit comment IDs; lushly-dev/afd#3467: report lane-heartbeat on /heartbeat and accept interactive /session hand-offs behind GitHub's merge queue; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964); Hold a breaking issue in dispatch until its unit's major window opens: parent epic, major_windows adapter field, breaking label (lushly-dev/afd#4144); Breaking-issue hold after review: same-repository parents, epic and gap validation shared with scripts/issue-labels.mjs, the configured windows file in messages (lushly-dev/afd#4144); Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; issue-check dates an outside issue's intake:accepted through the gateway before judging it (#4343 item 1); Lane asks a repository's attribution hook whose PR broke a queue final and re-queues its own entry once (#4362); Writer tokens wired into cells, sessions and the lane, step 1b of #4365; Rewrite closing keywords in folded commits and reject unlisted PR closing links (#4682)"
+}

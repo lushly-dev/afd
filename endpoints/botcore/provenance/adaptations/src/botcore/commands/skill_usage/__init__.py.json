@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/skill_usage/__init__.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "725fc846d864db83fd7a7d06d77fb69f7dffa7ade311b0528546f2784a10efb5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
+}

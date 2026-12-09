@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/project-manager/references/cli-commands.md",
+  "upstream_sha256": "a9bd8d441814fad0a1fae995677b8d185649253ce19793616479b42603204de4",
+  "staged_sha256": "a9bd8d441814fad0a1fae995677b8d185649253ce19793616479b42603204de4",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

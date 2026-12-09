@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/utils/runner.py",
+  "upstream_sha256": "7ba281e687b104eaa76f7a033880413553b68915912351d54efbe36048dc2a79",
+  "staged_sha256": "7ba281e687b104eaa76f7a033880413553b68915912351d54efbe36048dc2a79",
+  "current_import_sha256": "a7108ca3c8c9efcf7b18aa0c47623156bdd8d3392654f689b8c2190e867402c5",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Classify missing tool, timeout and failed checks; scale truncation with the budget; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format and type-check botcore after base sync (#1757)"
+}

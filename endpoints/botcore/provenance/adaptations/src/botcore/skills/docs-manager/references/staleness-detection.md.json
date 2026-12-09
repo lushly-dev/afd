@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/docs-manager/references/staleness-detection.md",
+  "upstream_sha256": "1ab34a8eb74cac447a24d9a3e128e78d79025e72e330e600c3ddbbace4361826",
+  "staged_sha256": "1ab34a8eb74cac447a24d9a3e128e78d79025e72e330e600c3ddbbace4361826",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

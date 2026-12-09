@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_cdp_diagnostics.py",
+  "upstream_sha256": "8b3e796fde33ae93e79b525c27e29c39de7d8d577048d72907fb334688a716ea",
+  "staged_sha256": "8b3e796fde33ae93e79b525c27e29c39de7d8d577048d72907fb334688a716ea",
+  "current_import_sha256": "0d0cdc0cb674709381c784c7421d959687895ea8531cd62564965eb8abca331a",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Normalize imports under selected Ruff rules; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format and type-check botcore after base sync (#1757)"
+}

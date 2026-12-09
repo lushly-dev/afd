@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/content-humanizer/references/vocabulary.md",
+  "upstream_sha256": "0b46b79a8555dc61048cea3a9ae4afa4d2eb0199204ce8b23738523e7fd87b80",
+  "staged_sha256": "0b46b79a8555dc61048cea3a9ae4afa4d2eb0199204ce8b23738523e7fd87b80",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

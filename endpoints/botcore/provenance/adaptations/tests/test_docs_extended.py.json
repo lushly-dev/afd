@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_docs_extended.py",
+  "upstream_sha256": "a9b9691d994ddd271c5ce73486c96e59a0dcc1d42ce9907a73c69b2ac264e5ab",
+  "staged_sha256": "a9b9691d994ddd271c5ce73486c96e59a0dcc1d42ce9907a73c69b2ac264e5ab",
+  "current_import_sha256": "27d3969679b8ae1dc64b6db5421f36a500625efac9f467aff13a8c463194f3cf",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Cover whole-repository docs checks (lushly-dev/afd#779); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

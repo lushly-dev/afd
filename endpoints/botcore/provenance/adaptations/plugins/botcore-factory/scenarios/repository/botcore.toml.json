@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/scenarios/repository/botcore.toml",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "a6ea68f84b17d93da600f5fd5a87a5e6b3b183c173842ec76660cf6bc86083c7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lushly-dev/afd#3278: experience review, before-and-after screens, HTML run digest, pr-preview and owner-queue"
+}

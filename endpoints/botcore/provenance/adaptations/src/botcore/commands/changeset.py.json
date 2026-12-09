@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/changeset.py",
+  "upstream_sha256": "0d24d8ca9606dfdd10642ddf62875e1ff8dba22b64b60058e55ac2e3c1ed3cc6",
+  "staged_sha256": "345c233c8f96f3ca2f6deecde804bb635bd64af89ffb8ebfde096572cbb5c921",
+  "current_import_sha256": "345c233c8f96f3ca2f6deecde804bb635bd64af89ffb8ebfde096572cbb5c921",
+  "stage_classification": "modified-upstream",
+  "stage_reason": "Deny npm/category protocol mixing and unowned deletions",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

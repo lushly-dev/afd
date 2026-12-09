@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/lane_advance.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "595480202c52e6be17af9efff955cc1c78b3400734f5d27e1ddb37b035ab69f5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964); Carry a main-moved rerun's unreached suites from the attempt's last full pass, bound by --prior at the push (lushly-dev/afd#4789)"
+}

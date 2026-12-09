@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/scenarios/run.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "1475c9dd1200baf9bda21749030d7378544c370fe8807f9e2b46be58221d46d0",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Include step commandError in scenario runner failure output (#4747)"
+}

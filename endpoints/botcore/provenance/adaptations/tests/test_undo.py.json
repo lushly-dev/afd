@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_undo.py",
+  "upstream_sha256": "bd5539f0dec0320171c046aea74a6e2f6c7fface19afb57360a678226b4e967c",
+  "staged_sha256": "bd5539f0dec0320171c046aea74a6e2f6c7fface19afb57360a678226b4e967c",
+  "current_import_sha256": "bd5539f0dec0320171c046aea74a6e2f6c7fface19afb57360a678226b4e967c",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

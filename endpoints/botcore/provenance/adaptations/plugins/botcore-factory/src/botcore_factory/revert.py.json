@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/revert.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2deadb75b8363a2fc08f8ab4278ba60a1464f4540589c3bb640be8e5dcdb74aa",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings"
+}

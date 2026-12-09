@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/pyproject.toml",
+  "upstream_sha256": "7ca2c9706030c7627bcd900cd9294144c23cdda883e10fe9c1aec011fb843e79",
+  "staged_sha256": "7ca2c9706030c7627bcd900cd9294144c23cdda883e10fe9c1aec011fb843e79",
+  "current_import_sha256": "7ca2c9706030c7627bcd900cd9294144c23cdda883e10fe9c1aec011fb843e79",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

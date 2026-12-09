@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_evidence.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "801fd1ceda1697548a15eda7c44ca1c6bafe9150ad7da0ada203952e1c8a3831",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Give the tag test its own git identity, as CI has none (#4091); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_pairs_regressions.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b9e5e2c5c4656290bc7c617fc68e8ba89d2ed1bd32e79046ae9287db6b95d2ba",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488)"
+}

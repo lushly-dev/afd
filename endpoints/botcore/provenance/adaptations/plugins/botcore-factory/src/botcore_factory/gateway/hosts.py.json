@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/hosts.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "95b91fa515b6e84fb2043054b7e190c0e884f2d1b5aa65c9c1a25b7dca754935",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Fix provenance CRLF guard (#2390), skill-usage dubious-ownership git config fallback (#2370), and factory gateway journal pruning and scoped reads (#2413); Journal behind the host only with redact: secret commands (afd-python); Gateway journal keeps only audit fields; journal behind the host needs redact (afd-python secret); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Bug sweep: journal range reads and one seq across days and restarts (#3138), T3 Code worktree ownership from its threads (#3065), stale plans of removed provider instances and one plan read in lane-status (#2991); Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Factory gateway G2: carry a review across a lane's clean merge of main; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595)"
+}

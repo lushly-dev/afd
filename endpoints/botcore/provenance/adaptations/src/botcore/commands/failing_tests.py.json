@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/failing_tests.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c780dee7b28d3011b0378d289faed5c2e80d9fb282c29e9d892dc174863200bd",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182); failing-tests-read: its no-log refusal names --file and standard input for a command-line caller"
+}

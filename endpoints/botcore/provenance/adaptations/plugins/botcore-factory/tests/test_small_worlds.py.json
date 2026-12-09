@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_small_worlds.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "9a4226b1399b582fd3aef444928b0df01f70bb489db211278ee99b833b5da59e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Verified recovery step 4: explore the factory's fixture worlds and judge each refusal's recovery; lane-prioritize: move a lane entry to the front of the factory queue"
+}

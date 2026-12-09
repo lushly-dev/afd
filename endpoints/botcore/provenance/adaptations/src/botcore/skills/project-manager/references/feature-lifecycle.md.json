@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/project-manager/references/feature-lifecycle.md",
+  "upstream_sha256": "9bb70d83320dacc3145b4a398f058874e9bfccd3c42a704662cd699404b5f85b",
+  "staged_sha256": "9bb70d83320dacc3145b4a398f058874e9bfccd3c42a704662cd699404b5f85b",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

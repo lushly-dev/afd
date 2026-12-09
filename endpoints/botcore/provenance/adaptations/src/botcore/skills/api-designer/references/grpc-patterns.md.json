@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/api-designer/references/grpc-patterns.md",
+  "upstream_sha256": "7d4642e5c939b6ef332eb7b35f4143d1d403733eb09ae64c3e5fd565ea3e23ec",
+  "staged_sha256": "7d4642e5c939b6ef332eb7b35f4143d1d403733eb09ae64c3e5fd565ea3e23ec",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

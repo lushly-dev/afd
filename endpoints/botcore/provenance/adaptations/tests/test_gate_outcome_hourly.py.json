@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_hourly.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "71c863c6e28fbb7a68ad1f9c00039ea21188bfcf1ad630f631e19e509caff9fd",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Integrate #2547 main source with #2484 hourly collection and folding; Test hourly main source does not fetch into remote-tracking refs or FETCH_HEAD; Fetch origin remote-tracking branch when OWN_REF is ahead on manual main collection; Assert origin/HEAD or origin/main in manual tip fetch regression test; Say the gate outcome collection is working while it reads its record and builds pairs (#4199); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+}

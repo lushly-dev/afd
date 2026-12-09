@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/data-modeling-learn/SKILL.md",
+  "upstream_sha256": "6f82e0f85dab8a314f307e60305f68a58f83b5e2054555f8f51d985a30efaedf",
+  "staged_sha256": "6f82e0f85dab8a314f307e60305f68a58f83b5e2054555f8f51d985a30efaedf",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

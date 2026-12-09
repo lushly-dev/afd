@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/pyproject.toml",
+  "upstream_sha256": "e8dd2a9d1fa2afe1e84ad789998319b92cf846cfdf722756ca9bd3afb6147c50",
+  "staged_sha256": "e8dd2a9d1fa2afe1e84ad789998319b92cf846cfdf722756ca9bd3afb6147c50",
+  "current_import_sha256": "00d94027d3a551fcf94530285e5925222934d19dfaf13aabfb0e9c94c6fc6e9a",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Declare optional connectors extra for wildcard discovery; Unpublished plugins state Development Status 2 - Pre-Alpha, the PyPI classifier of the repository's In development maturity (lushly-dev/afd#2473)"
+}

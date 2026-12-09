@@ -1,0 +1,10 @@
+{
+  "path": "tests/integration/scenarios/agent-lifecycle.yaml",
+  "upstream_sha256": "ec9a7dd6bcc56afdbf79538683915ee53f29cd57ee9b0567ad85d4872febf28b",
+  "staged_sha256": "ec9a7dd6bcc56afdbf79538683915ee53f29cd57ee9b0567ad85d4872febf28b",
+  "current_import_sha256": "ec9a7dd6bcc56afdbf79538683915ee53f29cd57ee9b0567ad85d4872febf28b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_harness.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f19933db4a4b970390869de6533072d82a62d6cb5976bd44b997599a93ae7045",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule"
+}

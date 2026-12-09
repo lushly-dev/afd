@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/tests/test_namespace_reset.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "14f01af38e20a4f4766050306470020706c7bfd17753a6a92cd6fbe9c649da70",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Resolving an agent's tools keeps the orchestrator (lushly-dev/afd#780)"
+}

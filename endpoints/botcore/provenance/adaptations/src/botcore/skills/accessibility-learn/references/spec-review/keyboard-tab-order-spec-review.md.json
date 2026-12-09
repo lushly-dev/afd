@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/spec-review/keyboard-tab-order-spec-review.md",
+  "upstream_sha256": "05a63f4dac0f4145500df105a32a35d17ce6a97de2df838a4a2c645f58638d70",
+  "staged_sha256": "05a63f4dac0f4145500df105a32a35d17ce6a97de2df838a4a2c645f58638d70",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

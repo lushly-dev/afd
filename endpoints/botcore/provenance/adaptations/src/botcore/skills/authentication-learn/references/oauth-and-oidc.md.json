@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/authentication-learn/references/oauth-and-oidc.md",
+  "upstream_sha256": "a84747b269bdb92fd938d39a51fdf6a232b4cc1341c39fa52c3d8d0fd335e593",
+  "staged_sha256": "a84747b269bdb92fd938d39a51fdf6a232b4cc1341c39fa52c3d8d0fd335e593",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

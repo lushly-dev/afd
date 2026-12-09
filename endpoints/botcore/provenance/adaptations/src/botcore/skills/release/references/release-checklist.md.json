@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/release/references/release-checklist.md",
+  "upstream_sha256": "7254d96665d2b9eed6f8e82044ef09bc38b2d77e476b33b99ecb38a8496f5c95",
+  "staged_sha256": "7254d96665d2b9eed6f8e82044ef09bc38b2d77e476b33b99ecb38a8496f5c95",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

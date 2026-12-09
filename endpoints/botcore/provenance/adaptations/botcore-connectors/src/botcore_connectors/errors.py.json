@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/src/botcore_connectors/errors.py",
+  "upstream_sha256": "7e27e1306ce0234c469eb0278697e6f69d6692c82e4a4fb95faf6b38b4a50f5f",
+  "staged_sha256": "7e27e1306ce0234c469eb0278697e6f69d6692c82e4a4fb95faf6b38b4a50f5f",
+  "current_import_sha256": "76940f7435eaac9ec461230ae122c807e12f4ed7bb95a4f09515f04a06160a0b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Connectors read the GitHub token from the environment only and declare only the service effect"
+}

@@ -14,6 +14,10 @@ SHA, classifications and reasons for each transition. Both provenance directorie
 contain identical bytes; immutable source/staging digests are pinned in the verifier.
 The envelope advertises the frozen manifests' hashes and explicit original authority/quarantine;
 since lushly-dev/afd#1610 the build stamps `adaptations.json`'s hash into the packaged copy only.
+Since lushly-dev/afd#4787 the repository keeps each row of `adaptations.json` in its own file,
+`provenance/adaptations/<path>.json`, and commits neither `adaptations.json` nor the packaged
+directory: the build assembles both. The rows were moved from the committed file unchanged,
+and their assembly was that file byte for byte (sha256 `5d55192d…0c`).
 The immutable Git baseline contains 532 paths (531 staged selections plus the original
 AGENTS reference). The frozen staged input contains 523 unchanged upstream files,
 8 modified upstream files and 10 staging additions. The current chain classifies

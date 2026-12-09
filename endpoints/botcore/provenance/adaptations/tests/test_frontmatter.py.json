@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_frontmatter.py",
+  "upstream_sha256": "fc17eb52ea1131b58ad61680b7e019926d23af0caa0bb2bb86c00b3838fe6e18",
+  "staged_sha256": "fc17eb52ea1131b58ad61680b7e019926d23af0caa0bb2bb86c00b3838fe6e18",
+  "current_import_sha256": "361edc9ee4690d8da0b043048dd25f7fd4c7984958812eb0be5bb2a6ab018916",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Expect the nine bundled skills that remain"
+}

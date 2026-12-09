@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/claims.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "91ba1e16edbf8414b9567b5ab3c55423344fe02c413b016054027adc4fafd4b5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Let a release end only its own branch's claim, so a session that loses a claim race leaves the winner's claim standing; Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); Claim comments name the machine by a random alias kept per machine and the session by a hash, not their names (#2472); Readiness records and the lane host go by the machine's alias, not its host name (#3288); Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings"
+}

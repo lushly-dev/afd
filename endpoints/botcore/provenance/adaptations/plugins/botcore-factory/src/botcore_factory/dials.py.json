@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/dials.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ca1ffa294199b3b0cd70a1ea6abe5b9a4647924353d3ed4d79940f0a37adb598",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory: start cells only on a Claude plan (cells.claudeOnly); skip Claude's Fable window as a plan (#1498); Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); botcore-factory: cells.providers replaces cells.claudeOnly, admitting Claude and Antigravity plans and never Codex by default; fable.ceiling retired (#2371); botcore-factory: wake a fresh foreman session per lane event through a signed T3 Code webhook (lushly-dev/afd#3277); Add CommandPolicy confirmation policies (static, conditional, and require_human), plug _HostConfirmationGate into AFD's native ConfirmationGate seam, unlock the no-contexts confirmation conformance vector, and enforce human-only confirmation for botcore-factory review.* dials (#1791)"
+}

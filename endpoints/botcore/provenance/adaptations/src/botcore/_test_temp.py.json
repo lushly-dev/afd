@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/_test_temp.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f0e4fbf7b73770be3865e0487f4652adefeaed85e064a570920babc60b33c860",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713)"
+}

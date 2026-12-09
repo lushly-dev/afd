@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/checks.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4bbd98dcd059804a53e8227991ebfd47defd2be1793133c3f297dfa845e19d1b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); gate-outcome-collect reads review findings, proofs, local verify runs and decision files; gate-outcome-report by class and by decision (lushly-dev/afd#3188); Harden gate_outcome free text on write and read, support where: local by check, and add resumable two-phase PR listing (#3324); Add gate-outcome-replay, head-path collection, decision outcome tracking, and review fixes (#3491); Address Pass 3 & Pass 4 review findings for #3491; Address Pass 3 & Pass 4 review findings and extract replay_draft (#3491); Format botcore files with ruff format (#3491); Phase 4B (#3491): gate-outcome-replay and decision outcome tracking"
+}

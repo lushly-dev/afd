@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/dev/core.py",
+  "upstream_sha256": "ac146604bdd5e90f492ae40e21192ad4102e35ad4111a2a165d78025b6f76558",
+  "staged_sha256": "ac146604bdd5e90f492ae40e21192ad4102e35ad4111a2a165d78025b6f76558",
+  "current_import_sha256": "f24b83c5e068e0c9e757b75889b81765d8af72e2e431373bcc5d0f15fbd7e62e",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Preserve unavailable/error/failed native-tool outcomes; Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

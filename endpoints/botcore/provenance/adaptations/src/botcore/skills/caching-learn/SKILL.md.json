@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/caching-learn/SKILL.md",
+  "upstream_sha256": "930388570a2f04d6849e4befaffa903f2140d1e97d3998989f318a80b16ab496",
+  "staged_sha256": "930388570a2f04d6849e4befaffa903f2140d1e97d3998989f318a80b16ab496",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

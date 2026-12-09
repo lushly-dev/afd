@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-agents/tests/test_connector_tool_host.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ff47f5a841f0f5f4a2d3e34d3187e7cf1f82b86f83668d18d31d77abdf38d475",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Admit the connectors plugin to managed hosts so bridged LLM connector tools are policy-checked; document per-command shell approval and the trusted-local opt-in; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; Connectors read the GitHub token from the environment only and declare only the service effect"
+}

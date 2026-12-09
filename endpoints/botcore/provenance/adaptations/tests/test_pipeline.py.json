@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_pipeline.py",
+  "upstream_sha256": "5d593cba30a2df73d38d685912b863ab6d1d8e1c53932c5285bb6ee59ec795c5",
+  "staged_sha256": "5d593cba30a2df73d38d685912b863ab6d1d8e1c53932c5285bb6ee59ec795c5",
+  "current_import_sha256": "426e1c44e050bbea4ebd1e8c4b9b86cd1908a9f798f209a12cbb3a42d1ae6d0d",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

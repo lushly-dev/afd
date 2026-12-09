@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_trunk_core.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b9aa3c0dc14dd4e46320a8f840eab7cd1fe386f9c13d05cd187882d769b3f258",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands"
+}

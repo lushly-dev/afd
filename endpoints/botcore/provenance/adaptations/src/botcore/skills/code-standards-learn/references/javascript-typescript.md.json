@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/code-standards-learn/references/javascript-typescript.md",
+  "upstream_sha256": "79657a06a1c907cd4d27dfb7d76d1cd986f213342b6f2151a2661f6f6d8f2bc6",
+  "staged_sha256": "79657a06a1c907cd4d27dfb7d76d1cd986f213342b6f2151a2661f6f6d8f2bc6",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

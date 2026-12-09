@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/state-learn/references/python-state.md",
+  "upstream_sha256": "8550ad75b2f8503f496da7c9af8311dc26e425ca39f0001cdf6db40056f2df6c",
+  "staged_sha256": "8550ad75b2f8503f496da7c9af8311dc26e425ca39f0001cdf6db40056f2df6c",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

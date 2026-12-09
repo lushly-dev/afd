@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_writer_wiring.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "cd58a47aa045b1a2d59fe4d5c4d473ced6a94a3324a83bd42384a80b12b9b9b8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: the session lock goes on unlocked when the file system refuses flock, and a kept lapse at the earliest time is issued again; #4365 step 1b: the fixture binds a session writer without saving the world; park and drop tests expect the writer-list revocation; #4365 step 1b: writer tests read mode bits and the session lock only where the platform has them"
+}

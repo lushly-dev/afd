@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_github_call.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "cc643a5ab820be34e647612e52478cc21cbed1dcfc31ee28797d5b432630cafc",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome: retry gh api with --allow-escape-sequences when gh 2.104+ refuses a job log"
+}

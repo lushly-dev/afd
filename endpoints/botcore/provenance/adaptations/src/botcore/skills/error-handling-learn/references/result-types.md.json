@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/error-handling-learn/references/result-types.md",
+  "upstream_sha256": "ab10237394766a13253530b8ea55187eb90cd8282e4fe66b850f7f662ab1d7d0",
+  "staged_sha256": "ab10237394766a13253530b8ea55187eb90cd8282e4fe66b850f7f662ab1d7d0",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

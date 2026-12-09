@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_skill_lint_sk008.py",
+  "upstream_sha256": "8b22998a2e3698820aaa473c5a4e11254934c242ac4cd8d2119334a9582172fc",
+  "staged_sha256": "8b22998a2e3698820aaa473c5a4e11254934c242ac4cd8d2119334a9582172fc",
+  "current_import_sha256": "d293a62fc1321d83fa63fb16168a5159fe517264043d3c68f353d9a90595be3e",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Check references on skills without a references directory"
+}

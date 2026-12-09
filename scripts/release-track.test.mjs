@@ -199,15 +199,14 @@ function fixture(t, { fragments = {} } = {}) {
 		'endpoints/botcore/uv.lock',
 		'source = { editable = "." }\nsource = { editable = "../../python" }\n'
 	);
-	write('endpoints/botcore/provenance/adaptations.json', {
-		files: [
-			'CHANGELOG.md',
-			'package.json',
-			'pyproject.toml',
-			'src/botcore/__init__.py',
-			'uv.lock',
-		].map((path) => ({ path })),
-	});
+	for (const path of [
+		'CHANGELOG.md',
+		'package.json',
+		'pyproject.toml',
+		'src/botcore/__init__.py',
+		'uv.lock',
+	])
+		write(`endpoints/botcore/provenance/adaptations/${path}.json`, { path });
 	// A lockfile inside the unit that its provenance does not record.
 	write(
 		'endpoints/botcore/plugins/factory/uv.lock',

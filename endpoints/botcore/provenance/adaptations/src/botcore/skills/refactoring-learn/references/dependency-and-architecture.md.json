@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/refactoring-learn/references/dependency-and-architecture.md",
+  "upstream_sha256": "13f450e45b9c5ce687a12e2012e1adb0dd1ac886ba9eb6d1225837d0c1aa156a",
+  "staged_sha256": "13f450e45b9c5ce687a12e2012e1adb0dd1ac886ba9eb6d1225837d0c1aa156a",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

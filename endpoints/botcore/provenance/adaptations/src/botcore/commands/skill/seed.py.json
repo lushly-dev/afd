@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/seed.py",
+  "upstream_sha256": "493177197b3fc4aa0a0de00e5d1c8e25379df772261ed52a67417f1c7754197b",
+  "staged_sha256": "493177197b3fc4aa0a0de00e5d1c8e25379df772261ed52a67417f1c7754197b",
+  "current_import_sha256": "da5b24010b315d2a763b389ef8de9c8c4bc0a2fff6b4a110f258527db0217d90",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Remove managed copies of retired skills; report copies seed must keep"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/gateway_test_helper.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "46543c5858530a3f4983e69353f0d82a576994728f55c068db560901b359d40a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Route botcore-factory real_world port through factory gateway (#3464); Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 2 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 3 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 4 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 5 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 6 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 7 review findings; Route botcore-factory GitHub writes through factory gateway (#3464) and address Pass 8 review findings; lushly-dev/afd#3608: route queue-ref deletion and handoff refs through the gateway (rebased onto origin/main dd37f5201); Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Factory gateway G2: carry a review across a lane's clean merge of main; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Writer tokens for the factory gateway, step 1a of #4365; Writer tokens wired into cells, sessions and the lane, step 1b of #4365"
+}

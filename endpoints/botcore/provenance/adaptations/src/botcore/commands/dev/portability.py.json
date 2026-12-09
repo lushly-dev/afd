@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/dev/portability.py",
+  "upstream_sha256": "34807e496fafb1f654f1d0ee15ee3c7b93d38eb9b093285138998b02c014749c",
+  "staged_sha256": "34807e496fafb1f654f1d0ee15ee3c7b93d38eb9b093285138998b02c014749c",
+  "current_import_sha256": "20e044e15770b604509674b53adb6b60b16aaf87af822727ffb595e06ef5527c",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Make the diff-scoped quality gate pass on main: portability markers, lint scope, format decision (lushly-dev/afd#513); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Format Botcore, add mypy type checking and py.typed marker (#1757); Replace remaining production assert statements with explicit runtime checks (#1757)"
+}

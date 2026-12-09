@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/concurrency-learn/references/agentic-concurrency.md",
+  "upstream_sha256": "162ac9387b21ee429b08daad8a7746a8baa5942ce12c9f01cc55a6d05d3c301e",
+  "staged_sha256": "162ac9387b21ee429b08daad8a7746a8baa5942ce12c9f01cc55a6d05d3c301e",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

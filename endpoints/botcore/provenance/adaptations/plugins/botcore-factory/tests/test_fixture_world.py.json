@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_fixture_world.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "ef37832e2d22f8abe48c74d84ec2ffa63117a3b6e5dec72791b9e76cff8b45d3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot)"
+}

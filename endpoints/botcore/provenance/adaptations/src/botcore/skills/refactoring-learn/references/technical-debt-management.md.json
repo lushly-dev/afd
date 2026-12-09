@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/refactoring-learn/references/technical-debt-management.md",
+  "upstream_sha256": "37b7360d6063f2365c1333aea8936a1549835cf879aade433cf7fbea82b3a264",
+  "staged_sha256": "37b7360d6063f2365c1333aea8936a1549835cf879aade433cf7fbea82b3a264",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

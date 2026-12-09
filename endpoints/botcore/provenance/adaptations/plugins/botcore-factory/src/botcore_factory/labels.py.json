@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/labels.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f98b791abaa98adec0bf5557c3d96878c348f25c607ba81b3156a66f0c2aa78d",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement lane-revert and cell-park factory commands (Jobs 11 & 16, #3508); Hold a breaking issue in dispatch until its unit's major window opens: parent epic, major_windows adapter field, breaking label (lushly-dev/afd#4144); Breaking-issue hold after review: same-repository parents, epic and gap validation shared with scripts/issue-labels.mjs, the configured windows file in messages (lushly-dev/afd#4144); Factory dispatch reads a whole-number float gap like the release check (afd#4144); Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; Hold an outside account's issue at the gateway's issue-claim and count intake:accepted only from the owner or the App (#4343); Add status:parked as an exclusive status label, never dispatchable (#4773)"
+}

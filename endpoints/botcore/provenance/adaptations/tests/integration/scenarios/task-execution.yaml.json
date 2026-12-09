@@ -1,0 +1,10 @@
+{
+  "path": "tests/integration/scenarios/task-execution.yaml",
+  "upstream_sha256": "9981b7091e2205658295eacc48c0ad332f95a09969b2064765ec35dcfebac0e9",
+  "staged_sha256": "9981b7091e2205658295eacc48c0ad332f95a09969b2064765ec35dcfebac0e9",
+  "current_import_sha256": "9981b7091e2205658295eacc48c0ad332f95a09969b2064765ec35dcfebac0e9",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

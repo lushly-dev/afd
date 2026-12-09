@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_state.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e0d2e25b54a48ca634e3a555bd381ce7f26f10ce517921aecc69a76be495a6f8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Run every sibling package's, plugin's and mock integration scenario's tests in CI, the factory on macOS and Windows, and a multi-process lock test; a lock file being deleted on Windows counts as held (lushly-dev/afd#1793); Wake the foreman on a flake and count flaky reruns per merge (lushly-dev/afd#3313)"
+}

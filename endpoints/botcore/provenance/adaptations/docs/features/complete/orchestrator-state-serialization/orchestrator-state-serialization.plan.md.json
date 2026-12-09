@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/orchestrator-state-serialization/orchestrator-state-serialization.plan.md",
+  "upstream_sha256": "4590ab91d1017dbf57b20bebad37170723956cbae1d8360e32f449339ccfb474",
+  "staged_sha256": "4590ab91d1017dbf57b20bebad37170723956cbae1d8360e32f449339ccfb474",
+  "current_import_sha256": "4590ab91d1017dbf57b20bebad37170723956cbae1d8360e32f449339ccfb474",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

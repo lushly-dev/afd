@@ -1038,6 +1038,32 @@ def test_a_branch_s_own_nvmrc_never_picks_the_regenerator_s_node(lane):
     assert not lane.state()["lane"].get("paused")
 
 
+def test_two_cells_recording_the_same_botcore_file_merge_under_afd_s_own_globs(lane):
+    """lushly-dev/afd#4787: Botcore keeps a file per recorded path, so two cells that record the
+    same file conflict on that file's row alone. AFD's botcore.toml merges it rather than ejecting;
+    without the rows' glob, `*` stops at the `/` and the lane ejected it as a conflict."""
+    from botcore.config import load_config
+    from conftest import REPO_ROOT
+
+    from botcore_factory import FactoryPlugin
+
+    config = load_config(workspace=REPO_ROOT, discovered_plugins={"factory": FactoryPlugin()})
+    specs = config.plugins["factory"].regenerate
+    row = (
+        "endpoints/botcore/provenance/adaptations/"
+        "plugins/botcore-factory/src/botcore_factory/docs.py.json"
+    )
+    lane.change_world(outcomes={"merge": {"feat/export-csv": f"conflict: {row}"}})
+    actions = run_steps(lane, 1, regenerate=specs)
+    assert actions[:2] == [
+        "regenerated provenance for feat/export-csv",
+        "validating feat/export-csv in slot 1",
+    ]
+    assert not events(lane, "ejected")
+    rerecorded = next(r for r in lane.store.read_records() if r["kind"] == "provenance-rerecorded")
+    assert rerecorded["paths"] == [row]
+
+
 def test_a_conflict_outside_the_generated_files_still_ejects(lane):
     lane.change_world(outcomes={"merge": {"feat/export-csv": f"conflict: {RECORDS}, src/a.ts"}})
     assert "ejected feat/export-csv (conflict)" in regenerating(lane)

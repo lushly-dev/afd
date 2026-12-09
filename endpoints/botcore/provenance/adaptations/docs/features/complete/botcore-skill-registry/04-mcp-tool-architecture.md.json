@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/botcore-skill-registry/04-mcp-tool-architecture.md",
+  "upstream_sha256": "fff67fd472e166d98b94090e935f46854574c67f1521f8076f0e774ae05656d5",
+  "staged_sha256": "fff67fd472e166d98b94090e935f46854574c67f1521f8076f0e774ae05656d5",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Removed references to projects outside this repository: a completed planning record, part of the author note and one example"
+}

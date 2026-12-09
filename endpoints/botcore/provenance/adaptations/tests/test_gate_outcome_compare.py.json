@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_gate_outcome_compare.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e24d1e88d1dec7bf99641d33d65dcb51d7c6ff5b8cc1c1682a7aff4bbefb4807",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add two-period comparison, work mix, authoring-model attribution, and per-check catches_per_100_changes (#3493)"
+}

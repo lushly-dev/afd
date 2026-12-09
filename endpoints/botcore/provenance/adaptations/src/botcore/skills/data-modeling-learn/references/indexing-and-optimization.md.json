@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/data-modeling-learn/references/indexing-and-optimization.md",
+  "upstream_sha256": "949caecb44141b53b0ed467e5be9d1cb3bcffff55a8a80968525b86174aa2d71",
+  "staged_sha256": "949caecb44141b53b0ed467e5be9d1cb3bcffff55a8a80968525b86174aa2d71",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

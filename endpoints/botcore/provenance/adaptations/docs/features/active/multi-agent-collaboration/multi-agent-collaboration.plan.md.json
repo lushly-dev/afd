@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/active/multi-agent-collaboration/multi-agent-collaboration.plan.md",
+  "upstream_sha256": "4f1370b6d06c214bd4e788635af6a5f6c64ac8be9357879ec5774cb71c98eea7",
+  "staged_sha256": "4f1370b6d06c214bd4e788635af6a5f6c64ac8be9357879ec5774cb71c98eea7",
+  "current_import_sha256": "4f1370b6d06c214bd4e788635af6a5f6c64ac8be9357879ec5774cb71c98eea7",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

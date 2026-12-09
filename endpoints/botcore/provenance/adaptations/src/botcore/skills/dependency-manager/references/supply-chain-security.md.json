@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dependency-manager/references/supply-chain-security.md",
+  "upstream_sha256": "404f9912febad732a80e929ae05c1cda2595fcc54cb13d8ef931d242ae9e1eb9",
+  "staged_sha256": "404f9912febad732a80e929ae05c1cda2595fcc54cb13d8ef931d242ae9e1eb9",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

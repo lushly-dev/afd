@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/migration-learn/references/database-evolution.md",
+  "upstream_sha256": "1700ba3d0941e2435ab23a2f20a5bcee0c6d29bc07405d444e2b45f20b813e63",
+  "staged_sha256": "1700ba3d0941e2435ab23a2f20a5bcee0c6d29bc07405d444e2b45f20b813e63",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

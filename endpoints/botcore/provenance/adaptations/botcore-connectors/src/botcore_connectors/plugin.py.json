@@ -1,0 +1,10 @@
+{
+  "path": "botcore-connectors/src/botcore_connectors/plugin.py",
+  "upstream_sha256": "1d0d0eb880fba09657132e7a3bdaca2e411d8466c69cfd785a012193b24e69fd",
+  "staged_sha256": "1d0d0eb880fba09657132e7a3bdaca2e411d8466c69cfd785a012193b24e69fd",
+  "current_import_sha256": "f43d19890f04e6f0afdc746124a66caf00a61c79feb8f77d4b78fae391ee9dba",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Admit the connectors plugin to managed hosts so bridged LLM connector tools are policy-checked; document per-command shell approval and the trusted-local opt-in; Connectors read the GitHub token from the environment only and declare only the service effect"
+}

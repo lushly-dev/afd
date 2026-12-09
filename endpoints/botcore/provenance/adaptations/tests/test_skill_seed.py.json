@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_skill_seed.py",
+  "upstream_sha256": "9382144522fdf35e2292dff558aa29f8414a6e564315af839ec032f9651c2027",
+  "staged_sha256": "9382144522fdf35e2292dff558aa29f8414a6e564315af839ec032f9651c2027",
+  "current_import_sha256": "c8d088811237a6dd06746ff54a5447c93eb854104ea70d09fc250238c123173f",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Cover retired-skill removal, reporting and include/skip"
+}

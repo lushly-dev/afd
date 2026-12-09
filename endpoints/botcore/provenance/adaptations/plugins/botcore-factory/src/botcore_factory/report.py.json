@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/report.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "92fbcda34d080dfb4a1e18c96c236f45fc8326ad1e407f06a1a34ed0afc1bc4a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Every factory refusal carries a structured recovery, checked by its jobs (verified recovery, step 3); verified recovery step 4: small-worlds explorer and lane-report's recovery; A validation suite that passed only on its single retry is recorded as the validated record's flaky, named in the pull request and counted by lane-report (lushly-dev/afd#2997); Wake the foreman on a flake and count flaky reruns per merge (lushly-dev/afd#3313)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/migration-learn/references/incremental-patterns.md",
+  "upstream_sha256": "9611c0143aca18286416bbd73b3b9b947eb8f43e2c652d3240f2d0bc1ef27ecd",
+  "staged_sha256": "9611c0143aca18286416bbd73b3b9b947eb8f43e2c652d3240f2d0bc1ef27ecd",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

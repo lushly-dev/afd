@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/skill-manager/references/reference-files.md",
+  "upstream_sha256": "4701f8ae24df3ac3dfe67cfd60fa8881354a8bafa7d67a6044c11dada5b4393f",
+  "staged_sha256": "4701f8ae24df3ac3dfe67cfd60fa8881354a8bafa7d67a6044c11dada5b4393f",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

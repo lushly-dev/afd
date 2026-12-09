@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/gate-discipline/scripts/check-test-configs.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6fec1d1f5b5a9a899e34e9597be94f6ac57ce52e06e88373a91fe1e3dbfdbf35",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Moved from AFD's scripts/check-test-configs.mjs (lushly-dev/afd#1405) and generalised for seeded repositories; Added the test-change report, scripts/report-test-changes.mjs, to the gate-discipline skill (lushly-dev/afd#1387, step 4). Written in AFD, not derived from Lushly; the two checks export the patterns it shares.; Quarantine check reads a chain past runIf/skipIf (lushly-dev/afd#2927); config check reads passWithNoTests in shared and imported Vitest modules and added paths, refuses computed keys and false-led expressions (lushly-dev/afd#2942); Quarantine check reads a chain past runIf/skipIf (lushly-dev/afd#2927); config check reads passWithNoTests in shared and imported Vitest modules and added paths, refuses computed keys, assignments and false-led expressions (lushly-dev/afd#2942)"
+}

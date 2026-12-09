@@ -1,0 +1,10 @@
+{
+  "path": "plugins/botcore-teams/src/botcore_teams/config.py",
+  "upstream_sha256": "1f1f89abed2823896cb36b1d69b12a0416d8d7fb1430ef08e23df7652a3b6a47",
+  "staged_sha256": "1f1f89abed2823896cb36b1d69b12a0416d8d7fb1430ef08e23df7652a3b6a47",
+  "current_import_sha256": "1f1f89abed2823896cb36b1d69b12a0416d8d7fb1430ef08e23df7652a3b6a47",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

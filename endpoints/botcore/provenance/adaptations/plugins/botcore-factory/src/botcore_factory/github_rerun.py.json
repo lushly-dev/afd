@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/github_rerun.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fe778717f52b60bcbe7522c52f947354f007e10eea943207f88a56b01ca42c05",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Re-run cancelled sibling workflows when a body edit makes ci-ok fail (#3501); Issue #3609: add /lane & /owner workflow-rerun gateway command and route github_rerun.py through GatewayBridge; Route Actions workflow reruns through the factory gateway (#3609)"
+}

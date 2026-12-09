@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/owner_holds.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "aa4dc962b5514f9373cc1acd598c22a865b8fa89527dfabb1c7aa573e14493ec",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Move the owner's label rules out of gateway/service.py into gateway/owner_holds.py (#4773)"
+}

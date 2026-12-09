@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/squash.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "c99d90dcfcb6b861b8e9e23b52340189724cb43968dd0a6ba6b8b95dc741a57f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Give every Factory squash merge the branch's own messages as its body, so GitHub credits no co-author; send stdin as bytes (lushly-dev/afd#1515); The lane folds each branch it validates into one commit (lushly-dev/afd#1809); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); the fleet lane names a cell's threads in its fold, and skill-usage-triggers judges by them (#1887); botcore-factory: the lane's fold refuses a fix without a Found-by: line the fix-commit inventory reads (lushly-dev/afd#3185); botcore-factory: name each Found-by: line the lane's fold cannot read, and raise the botcore floor to 0.11.0 for gate_outcome's reader (lushly-dev/afd#3185); botcore-factory: the lane's fold checks the commit that lands by git's subject and its stored message, byte for byte (lushly-dev/afd#3185); botcore-factory: git_subject trims by git's own isspace, and the floor is 0.10.0, the first release with gate_outcome's reader (lushly-dev/afd#3185); Rewrite closing keywords in folded commits and reject unlisted PR closing links (#4682)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/llm-integration-learn/references/cost-optimization.md",
+  "upstream_sha256": "81f326cb144dea562dbb953d021f0df30ffbb3d9baf722316198b119f3eb907f",
+  "staged_sha256": "81f326cb144dea562dbb953d021f0df30ffbb3d9baf722316198b119f3eb907f",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

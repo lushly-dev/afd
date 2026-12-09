@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_cell_env.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "41af351b8b4d1cafc4b9dfc045c5f898adc9f95989813bec0e990644ef4e1950",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605); factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006); Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: writer tests read mode bits and the session lock only where the platform has them"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/performance-learn/references/lazy-loading.md",
+  "upstream_sha256": "4684c1d30c3a5305a320e6f6cb30c3774b9f65ad2d2ddc36c5fc829144c0c0d3",
+  "staged_sha256": "4684c1d30c3a5305a320e6f6cb30c3774b9f65ad2d2ddc36c5fc829144c0c0d3",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

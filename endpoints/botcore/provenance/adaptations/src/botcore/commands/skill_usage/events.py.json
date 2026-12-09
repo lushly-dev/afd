@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/skill_usage/events.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "50e64e936603cc81e6ae14f985f521903a54283407dca1cc5ecae51f13a8a71f",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); skill usage reads what a project holds from its default branch (lushly-dev/afd#1904); Fix PowerShell quoting in the skill-usage shell reader (#1847); Format Botcore, add mypy type checking and py.typed marker (#1757); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830)"
+}

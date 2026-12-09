@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/assistive-tech/screen-magnification.md",
+  "upstream_sha256": "a5c6e007dd3c4c63296de84dc6fdf6d19e2a0fcdddbc413ad096a1f36fc9ca38",
+  "staged_sha256": "a5c6e007dd3c4c63296de84dc6fdf6d19e2a0fcdddbc413ad096a1f36fc9ca38",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

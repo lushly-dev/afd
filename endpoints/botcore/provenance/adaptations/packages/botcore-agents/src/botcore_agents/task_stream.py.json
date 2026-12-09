@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/task_stream.py",
+  "upstream_sha256": "d4cc5445734a0bb7f8d5a44c3d298fe630a033a353726b4d524b183bbd6f0897",
+  "staged_sha256": "d4cc5445734a0bb7f8d5a44c3d298fe630a033a353726b4d524b183bbd6f0897",
+  "current_import_sha256": "6a606eb012a30e6274bc0095cea675e368e8aa83a5fa662263c24c2af19a7c04",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_skill_lint.py",
+  "upstream_sha256": "3307fcf37824f4b2dc0133e82dc9fc10e30b0897c44a3716a37f017f3af7ebaa",
+  "staged_sha256": "3307fcf37824f4b2dc0133e82dc9fc10e30b0897c44a3716a37f017f3af7ebaa",
+  "current_import_sha256": "c6b4add276f40ef1559de9864b5946cf142c002dbcbd153da88bcae79fcb0686",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Cover the shared rules, strict mode and the listing budget; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, and SK020 openai.yaml skill lint rule; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, SK020 openai.yaml lint, and RunLock label"
+}

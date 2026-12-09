@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-agents/src/botcore_agents/orchestrator.py",
+  "upstream_sha256": "633b1e7c3a0277b6389eaeb73c38502e56d716dcb9a86b227ee0710eb23f2dc4",
+  "staged_sha256": "633b1e7c3a0277b6389eaeb73c38502e56d716dcb9a86b227ee0710eb23f2dc4",
+  "current_import_sha256": "fb948bb6579e6461e75821c9cce00a2cfce51bd576ba015e71d7dae77d14e9ac",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Return actionable unavailable integration before starting an LLM session; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+}

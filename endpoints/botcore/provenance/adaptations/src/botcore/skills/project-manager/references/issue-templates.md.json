@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/project-manager/references/issue-templates.md",
+  "upstream_sha256": "7b3273e571bfe80b6ec04e5f7ca6a61bd3d5505c2ec161d1e232e3af6c85d5c2",
+  "staged_sha256": "7b3273e571bfe80b6ec04e5f7ca6a61bd3d5505c2ec161d1e232e3af6c85d5c2",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

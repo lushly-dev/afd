@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/gateway_audit_helper.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b66de00190261b2f7b8c80f84ffd4e2949017be3cf004076c8f7fb93950aa387",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory bug sweep: one test file per review finding, so each proof is its own"
+}

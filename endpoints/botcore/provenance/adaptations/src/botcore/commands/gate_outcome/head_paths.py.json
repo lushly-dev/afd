@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/head_paths.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "33fae52bb6384705a7b8076302b8c35dab896adcf582f8315b0a52673f374fa3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472)"
+}

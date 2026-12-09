@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/dev/quality.py",
+  "upstream_sha256": "219d9a8fecc0360b6b5320f5bcce49cb3fe1a296cf4f945cbbba4efffc5678c2",
+  "staged_sha256": "219d9a8fecc0360b6b5320f5bcce49cb3fe1a296cf4f945cbbba4efffc5678c2",
+  "current_import_sha256": "2a0784c014ade4964fb2edb8eb0d856671f593fcf7bf0eed2901709a8b1a1e40",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Fix Batch 5 P0/P1 bugs (#1871-#1875); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

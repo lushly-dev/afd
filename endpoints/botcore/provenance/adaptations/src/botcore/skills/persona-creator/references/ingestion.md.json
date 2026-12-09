@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/persona-creator/references/ingestion.md",
+  "upstream_sha256": "85d49f6675ac9c56b5a2670941dbbbec9cc98bbc6176e816d04a18d015c8c5d7",
+  "staged_sha256": "85d49f6675ac9c56b5a2670941dbbbec9cc98bbc6176e816d04a18d015c8c5d7",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

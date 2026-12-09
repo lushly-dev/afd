@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/systems-architect/references/ddd-strategic-design.md",
+  "upstream_sha256": "1f12f96a967913ab01931bd09f5a2a2ea432f9fdb0dddc34fafefbccdf8761f2",
+  "staged_sha256": "1f12f96a967913ab01931bd09f5a2a2ea432f9fdb0dddc34fafefbccdf8761f2",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/component-tester/references/shadow-dom.md",
+  "upstream_sha256": "3d77cc361f4918f21954377fb587e5af3b23cbf30ab5c72816e56dafe13a7e90",
+  "staged_sha256": "3d77cc361f4918f21954377fb587e5af3b23cbf30ab5c72816e56dafe13a7e90",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

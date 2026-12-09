@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/cdp/__init__.py",
+  "upstream_sha256": "278e27d0e2e7198b2d15e3743f1d9d14ce204a3ac1047dea024b34a5d10a2a0c",
+  "staged_sha256": "278e27d0e2e7198b2d15e3743f1d9d14ce204a3ac1047dea024b34a5d10a2a0c",
+  "current_import_sha256": "519ae96e2a2a42284c68475fe47116c57a168c85e0cb54d5997d834af8627a44",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514)"
+}

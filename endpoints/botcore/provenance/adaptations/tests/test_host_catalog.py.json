@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_host_catalog.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fdde9693456207eef5f3888d120bd5a960743dc1173bd31a1a3920cb30477751",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Serve managed hosts through AFD CommandDefinitions with structured effect metadata, single-pass policy middleware, MCP exposure filtering, legacy create_mcp_server deprecation and protocol/vector conformance (lushly-dev/afd#1791)"
+}

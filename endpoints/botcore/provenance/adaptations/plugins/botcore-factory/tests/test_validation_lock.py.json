@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_validation_lock.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7018a1f6e6c64c4e89d5be52b5f3653112156c5e41473e33272f0afb419e9b04",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD)"
+}

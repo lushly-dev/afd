@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/renames.py",
+  "upstream_sha256": "a8b289bf5f6f1f9532a1f550e812dbb89b6127d26b7a635bfddf517a15e67630",
+  "staged_sha256": "a8b289bf5f6f1f9532a1f550e812dbb89b6127d26b7a635bfddf517a15e67630",
+  "current_import_sha256": "1fb98aa5bf1d764c561294691c93db52f8485f62fd3f6364a94c4efc047700d6",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Add the retired-skill list; drop renames whose target was retired"
+}

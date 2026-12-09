@@ -46,7 +46,8 @@ export const TRACKS = {
 		],
 		// An imported unit: every file the version step rewrites is recorded again.
 		provenance: 'scripts/record_provenance.py',
-		provenanceRecords: 'provenance/adaptations.json',
+		// One file per recorded path, `<path>.json`, since #4787.
+		provenanceRecords: 'provenance/adaptations',
 	},
 	rust: {
 		package: 'afd-rust',
@@ -282,7 +283,7 @@ export function releaseChangelog(changelog, { section, version, tagPrefix }) {
 		fail(
 			`The changelog has entries under "## [Unreleased]" (line ${unreleased.line}); move each to a fragment in .changeset/ first`
 		);
-	if (new RegExp(`^## \\[${version.replace(/\./g, '\\.')}\\]`, 'm').test(text))
+	if (new RegExp(`^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]`, 'm').test(text))
 		fail(`The changelog already has a section for ${version}`);
 	let result = text.replace(UNRELEASED, (heading) => `${heading}\n\n${section}`);
 	const link = new RegExp(

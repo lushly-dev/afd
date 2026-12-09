@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/standards-requirements/section-508.md",
+  "upstream_sha256": "1f2078d1225b82850bc549eaf67efaa5e599664359f9ddbb117d26876dfa8f44",
+  "staged_sha256": "1f2078d1225b82850bc549eaf67efaa5e599664359f9ddbb117d26876dfa8f44",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/fixture_writers.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "808861dfd222f5f41db2e41614fd32d1ca966242c95400b3498313048238661b",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: the fixture binds a session writer without saving the world; park and drop tests expect the writer-list revocation"
+}

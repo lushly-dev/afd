@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/index.py",
+  "upstream_sha256": "d2e374c2bfe60b090b13556466eb49add73adbc74d0ccd848a51b5e5abb39416",
+  "staged_sha256": "d2e374c2bfe60b090b13556466eb49add73adbc74d0ccd848a51b5e5abb39416",
+  "current_import_sha256": "d2e374c2bfe60b090b13556466eb49add73adbc74d0ccd848a51b5e5abb39416",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/commands-learn/references/context-injection.md",
+  "upstream_sha256": "e707287144c54eb257aff88d291332408704a42abdf1e62e140d42bbc2801a7b",
+  "staged_sha256": "e707287144c54eb257aff88d291332408704a42abdf1e62e140d42bbc2801a7b",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

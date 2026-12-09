@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/service_merge.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "72d4681f507cb3d57853d122bddb56d6d2b3e9a6a1f9315adac1ee314a671166",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "lushly-dev/afd#3464: split real_github.py and gateway/service_merge.py under 1500-line limit and guard non-ASCII digit comment IDs; Add the foreman's cancel-only pr-dequeue gateway command (#4047); agent-tooling sweep: defect-sweep refuses commands that run other code beside the test (#3179); gateway claim and release write only the labels they change (#4165); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Rewrite closing keywords in folded commits and reject unlisted PR closing links (#4682)"
+}

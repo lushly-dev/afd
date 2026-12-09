@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/agent-config/references/examples.md",
+  "upstream_sha256": "d4257de3adb625da2183525cd5ec9b2e732456820ca08100df490763d1f34217",
+  "staged_sha256": "d4257de3adb625da2183525cd5ec9b2e732456820ca08100df490763d1f34217",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

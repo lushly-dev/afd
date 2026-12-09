@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_cli_catalog.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fe934804cdc664f317a420fffe8e05a1f4f180dd30fb9f80debccfe8a02adeb1",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792); Every core command on the managed surface, the CLI generated from the host catalog (#1792)"
+}

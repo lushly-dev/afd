@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_skill_usage_claude_code.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "5fabf14bc7504d1fb250127f45dce86a5aef91ad6e31a609e9d60751ab2fb6f8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Fix Windows disk-walk words, skill usage record line endings and file-as-folder handling (#2173); Teams task_status passes task_id (#2174); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

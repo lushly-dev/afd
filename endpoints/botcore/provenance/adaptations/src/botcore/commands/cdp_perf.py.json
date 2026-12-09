@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/cdp_perf.py",
+  "upstream_sha256": "30dce29b53c8dde3d69658407dcc3f02cb1b523eba6f67febb6a0ac6c1f5a524",
+  "staged_sha256": "30dce29b53c8dde3d69658407dcc3f02cb1b523eba6f67febb6a0ac6c1f5a524",
+  "current_import_sha256": "7e60a37bd9536a3439fd58115fd3f76b40328f074de4aaaf9bd78ac1c106b222",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Format and type-check botcore after base sync (#1757)"
+}

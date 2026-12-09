@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/cdp/diagnostics.py",
+  "upstream_sha256": "c4fe45de0ec3f37b7a8d84dcdcc31fc29a8180c07508932075c4258ec076f765",
+  "staged_sha256": "c4fe45de0ec3f37b7a8d84dcdcc31fc29a8180c07508932075c4258ec076f765",
+  "current_import_sha256": "cd97f7b768405123a2b5d5e5c106d72a62669fbde8f0e45c84ec4319a6acb27b",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778)"
+}

@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_disk_tier2.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fdf52a8d927087b8442aaa134eb50633e93e30a653397d736abf5eb265bfa763",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "disk-reclaim tier 2, disk-keep, disk-unkeep, disk-restore (lushly-dev/afd#1694); disk tier 2 first-review fixes: hidden edits, private state, pins, T3 and volume checks (lushly-dev/afd#1694); disk tier 2 verification fixes (lushly-dev/afd#1694); disk tier 2: --cc merge paths, rev-list stdin (lushly-dev/afd#1694); Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Bug sweep: journal range reads and one seq across days and restarts (#3138), T3 Code worktree ownership from its threads (#3065), stale plans of removed provider instances and one plan read in lane-status (#2991); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080)"
+}

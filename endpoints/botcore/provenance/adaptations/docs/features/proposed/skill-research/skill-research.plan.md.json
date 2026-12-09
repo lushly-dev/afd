@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/proposed/skill-research/skill-research.plan.md",
+  "upstream_sha256": "1db97fa6e4ca590686f000f6503b2cc66e36075d38f56631098ff9545068fe99",
+  "staged_sha256": "1db97fa6e4ca590686f000f6503b2cc66e36075d38f56631098ff9545068fe99",
+  "current_import_sha256": "1f2482aa9e28c9c543e939b8f10d9aef099e961028d94769f321b59876a16cf3",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Removed references to projects outside this repository: a completed planning record, part of the author note and one example"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/standards-requirements/accessible-canada-act.md",
+  "upstream_sha256": "6c5ecc2101e4750992d65feb76a9cf5a873c657c8a41b1b78f00a0dc4b838cdc",
+  "staged_sha256": "6c5ecc2101e4750992d65feb76a9cf5a873c657c8a41b1b78f00a0dc4b838cdc",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/context.py",
+  "upstream_sha256": null,
+  "staged_sha256": "36060a185d437f6646c1577a45072821983de70a9f9c55a0ce09ee6b649fd195",
+  "current_import_sha256": "c634238a6cf341d70788b5e844c17ef4531848a78fe03d3749dec24aa97460d0",
+  "stage_classification": "added-in-staging",
+  "stage_reason": "Add the explicit task-local worktree/target context",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Add the remote-caller profile, profile effects and the per-call context; Format Botcore, add mypy type checking and py.typed marker (#1757); Replace remaining production assert statements with explicit runtime checks (#1757)"
+}

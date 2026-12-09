@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_coverage_gaps.py",
+  "upstream_sha256": "d40ad6f85c4c4bf69c14712a854608d8312752c01e93f42d34f714be30784ac1",
+  "staged_sha256": "d40ad6f85c4c4bf69c14712a854608d8312752c01e93f42d34f714be30784ac1",
+  "current_import_sha256": "a2fcea24a40f24933e4cfacc3974b737bc808d2f4b918c63df1461157567ab21",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Follow the merged skill rules; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

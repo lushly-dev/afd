@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/commands/gate_outcome/pairs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3194b44b2fc2f3da4a3adfb8b76d59439618190ff27216aacf7a612eb9c30abe",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Phase 3B CI failing tests, streak pairing, and pair labels (#3488); Fix Pass 1 & Pass 2 review findings on Phase 3B CI failing-test extraction, streak pairing, and diff classification (#3488); Split schema/log hygiene into pairs_schema.py and fix Pass 1 & Pass 2 review findings (#3488); Fix Pass 3 review findings on Phase 3B (#3488); Fix Pass 4 review findings on Phase 3B (#3488); Say the gate outcome collection is working while it reads its record and builds pairs (#4199); gate-outcome: answer local pairing ancestry from one history walk, so the hourly step finishes; gate-outcome: a pull request run's tested base from its checkout, no superseded while a later run in the window is unread, failed-job logs before passed attempts and unreadable ones asked again; paths step moved to head_paths.py (#4470, #4471, #4472); gate-outcome: leave out a superseded or unresolved pair while a later run of its workflow on its pull request is unread (#4527)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/accessibility-learn/references/assistive-tech/braille-display.md",
+  "upstream_sha256": "405a451893197419d5878299dd720f334c8885333846ca0f4e981fa3fbefae3a",
+  "staged_sha256": "405a451893197419d5878299dd720f334c8885333846ca0f4e981fa3fbefae3a",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

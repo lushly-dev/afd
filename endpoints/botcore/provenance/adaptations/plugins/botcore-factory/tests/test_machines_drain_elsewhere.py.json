@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_machines_drain_elsewhere.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "d7b191fabbe2b2c340dbed4abff8970720eb5d15967e14534275c349771a00ae",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Recorder writes raw UTF-8 like provenance-merge.mjs (#3503); lane hand-off without a published status leaves the request for the lane host (#3966); a drain off the lane host is refused (#3937)"
+}

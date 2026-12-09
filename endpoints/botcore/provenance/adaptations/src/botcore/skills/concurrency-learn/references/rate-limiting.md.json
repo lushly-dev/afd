@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/concurrency-learn/references/rate-limiting.md",
+  "upstream_sha256": "8047cf278fdc18ab1379367c0fb355fdba50f14aa350a668e4c1ebbc083775e7",
+  "staged_sha256": "8047cf278fdc18ab1379367c0fb355fdba50f14aa350a668e4c1ebbc083775e7",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

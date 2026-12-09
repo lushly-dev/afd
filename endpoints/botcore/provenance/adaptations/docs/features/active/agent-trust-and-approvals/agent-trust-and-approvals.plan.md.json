@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/active/agent-trust-and-approvals/agent-trust-and-approvals.plan.md",
+  "upstream_sha256": "4c8abb88842009ffdfdce9c61b9e660b0eeed175966b7917e9cba7e26eb3ec5d",
+  "staged_sha256": "4c8abb88842009ffdfdce9c61b9e660b0eeed175966b7917e9cba7e26eb3ec5d",
+  "current_import_sha256": "4c8abb88842009ffdfdce9c61b9e660b0eeed175966b7917e9cba7e26eb3ec5d",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

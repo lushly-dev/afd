@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/cdp/interaction.py",
+  "upstream_sha256": "59ce8b2e30dd31f6a1b53c69542e42f8d20d17f94da57b370295fa3161f3fd85",
+  "staged_sha256": "59ce8b2e30dd31f6a1b53c69542e42f8d20d17f94da57b370295fa3161f3fd85",
+  "current_import_sha256": "cf8d78f3d800f3cfe97ead4e7cdd847616a342eac0324c2076c0356d363f4700",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}

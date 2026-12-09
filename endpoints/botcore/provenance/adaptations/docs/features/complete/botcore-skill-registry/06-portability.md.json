@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/botcore-skill-registry/06-portability.md",
+  "upstream_sha256": "a50b6347c1495f49b8cfd48f9b7597deaf3b034288ecf449192458a35b9f55e7",
+  "staged_sha256": "a50b6347c1495f49b8cfd48f9b7597deaf3b034288ecf449192458a35b9f55e7",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Removed references to projects outside this repository: a completed planning record, part of the author note and one example"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/dependency-manager/references/vendoring-and-forking.md",
+  "upstream_sha256": "b687b7cca4beea2a791bd11d594be5f4e9b091f3953123fe29c050cf5bade4cc",
+  "staged_sha256": "b687b7cca4beea2a791bd11d594be5f4e9b091f3953123fe29c050cf5bade4cc",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

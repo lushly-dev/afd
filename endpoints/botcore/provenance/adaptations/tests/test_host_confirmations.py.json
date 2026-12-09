@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_host_confirmations.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "7e4ccdbe39f2018f4b49a7229dc3b66c6f2314f4252944ba245eaa68b3c6df2c",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add CommandPolicy confirmation policies (static, conditional, and require_human), plug _HostConfirmationGate into AFD's native ConfirmationGate seam, unlock the no-contexts confirmation conformance vector, and enforce human-only confirmation for botcore-factory review.* dials (#1791)"
+}

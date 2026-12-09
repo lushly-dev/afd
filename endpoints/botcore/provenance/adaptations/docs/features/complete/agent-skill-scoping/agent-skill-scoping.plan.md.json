@@ -1,0 +1,10 @@
+{
+  "path": "docs/features/complete/agent-skill-scoping/agent-skill-scoping.plan.md",
+  "upstream_sha256": "ba03457d68e6234de082261472e6722c7f3631454d60cc57432cc4f94b4f9acc",
+  "staged_sha256": "ba03457d68e6234de082261472e6722c7f3631454d60cc57432cc4f94b4f9acc",
+  "current_import_sha256": "ba03457d68e6234de082261472e6722c7f3631454d60cc57432cc4f94b4f9acc",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

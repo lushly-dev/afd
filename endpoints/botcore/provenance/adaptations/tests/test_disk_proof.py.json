@@ -1,0 +1,11 @@
+{
+  "path": "tests/test_disk_proof.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6fb1fad3a21f1b3153082bf11dc910a8c4d041f3a77926d52f6fd5d7a05548d2",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "disk-remove-proof: remove a worktree the test-effectiveness proof marked, on request or once its run was cut off; disk-report and disk-reclaim know it (lushly-dev/afd#3183); disk-remove-proof review fixes: git's absolute path, the walk held to the worktree's volume, a final check that only .git is left, one forced remove that keeps the mark until git's record goes, the caller or its starters as the proof's own request, strict marks, whole process listings, a one-sided start check, and a missing folder forgotten only on request (lushly-dev/afd#3183); disk-remove-proof verification fixes: the sweep never takes a running proof, the caller's own included; reclaim uses the proof's strict process listing; git dropping its record but not the folder is said; mark keys documented (lushly-dev/afd#3183); disk proof listing: a Windows command line holding a line break no longer makes every process listing unreadable (#3229 follow-up)"
+}

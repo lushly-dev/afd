@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/concurrency-learn/references/synchronization-primitives.md",
+  "upstream_sha256": "416742c26c118ad4be99f4cd9f97aeceb501768cd4b0c6bee42d3386381407a7",
+  "staged_sha256": "416742c26c118ad4be99f4cd9f97aeceb501768cd4b0c6bee42d3386381407a7",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

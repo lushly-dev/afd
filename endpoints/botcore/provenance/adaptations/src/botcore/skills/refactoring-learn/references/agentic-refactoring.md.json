@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/refactoring-learn/references/agentic-refactoring.md",
+  "upstream_sha256": "e994500b51c8e86490f6d5437fdef8affa9eec093456a89d5b949c9a3c4a59b3",
+  "staged_sha256": "e994500b51c8e86490f6d5437fdef8affa9eec093456a89d5b949c9a3c4a59b3",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

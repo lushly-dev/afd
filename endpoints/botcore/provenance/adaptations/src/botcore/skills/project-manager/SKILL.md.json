@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/project-manager/SKILL.md",
+  "upstream_sha256": "5c30ba3f1af8c92d68846cd907da4d2876b2a31353d3b48ac6a10f6585e9c661",
+  "staged_sha256": "5c30ba3f1af8c92d68846cd907da4d2876b2a31353d3b48ac6a10f6585e9c661",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

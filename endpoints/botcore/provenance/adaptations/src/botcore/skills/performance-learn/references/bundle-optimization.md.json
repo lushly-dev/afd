@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/performance-learn/references/bundle-optimization.md",
+  "upstream_sha256": "2c445f0dee3bd57d815c7de4911ff96a7a3638d305f7b1273af1b8fe0f71d71a",
+  "staged_sha256": "2c445f0dee3bd57d815c7de4911ff96a7a3638d305f7b1273af1b8fe0f71d71a",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

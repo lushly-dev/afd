@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/cli.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6176f6a9b6892cb698f28f50ac3a7ade1b3e243240527702399e1a0ad759163d",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006); Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; Writer tokens wired into cells, sessions and the lane, step 1b of #4365"
+}

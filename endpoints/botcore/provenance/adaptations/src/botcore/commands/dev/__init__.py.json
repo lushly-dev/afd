@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/dev/__init__.py",
+  "upstream_sha256": "ffa6b40b9003c5efd4174a6e9f74b9a500f92111f36e4918de43082c06045054",
+  "staged_sha256": "ffa6b40b9003c5efd4174a6e9f74b9a500f92111f36e4918de43082c06045054",
+  "current_import_sha256": "be3683a42dd329f957afc88bb757a806057ca9ae4272cf9793e4c49ca957e9d2",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, and SK020 openai.yaml skill lint rule; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, SK020 openai.yaml lint, and RunLock label"
+}

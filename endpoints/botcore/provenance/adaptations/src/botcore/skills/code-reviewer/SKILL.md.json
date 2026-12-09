@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/code-reviewer/SKILL.md",
+  "upstream_sha256": "3813666b152b84308385b64514bddffc80fdfaef3eb48124c97bffecc74c1465",
+  "staged_sha256": "3813666b152b84308385b64514bddffc80fdfaef3eb48124c97bffecc74c1465",
+  "current_import_sha256": "830849174bc034c57491a46ae0e5c543421549c95030705b2234d24696c36feb",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Rewrite for current models and merge the review skill into it; code-reviewer 2.1.0: a test deleted, skipped or loosened with no stated reason is a blocker, and a bug fix with no test seen failing is an improvement; reads the test-change report (lushly-dev/afd#1387, step 4).; Add opt-in --prove-added mode and proof helper module to report-test-changes.mjs, plus reviewer guidance for passed-without-the-change cases (lushly-dev/afd#3494); Versioned by pnpm version-track botcore (lushly-botcore 0.16.0); Bump skill versions for lushly-botcore 0.16.0; Name the factory gateway's review-record in code-reviewer (factory gateway G2, #3470); Accept a declined review blocker with its reason; calibrate the code-reviewer skill's blockers and re-checks (lushly-dev/afd#4714)"
+}

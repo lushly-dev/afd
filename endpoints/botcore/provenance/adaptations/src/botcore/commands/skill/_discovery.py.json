@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/skill/_discovery.py",
+  "upstream_sha256": "0fb9929b52bc7e79c4029a220c7ff5b9c8cf792951dea3e9b6b7615580ab43bf",
+  "staged_sha256": "0fb9929b52bc7e79c4029a220c7ff5b9c8cf792951dea3e9b6b7615580ab43bf",
+  "current_import_sha256": "0fb9929b52bc7e79c4029a220c7ff5b9c8cf792951dea3e9b6b7615580ab43bf",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "unchanged-staged",
+  "import_reason": "Imported exact frozen staged-input bytes"
+}

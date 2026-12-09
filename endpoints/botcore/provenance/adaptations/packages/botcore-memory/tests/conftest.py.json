@@ -1,0 +1,10 @@
+{
+  "path": "packages/botcore-memory/tests/conftest.py",
+  "upstream_sha256": "7c3346f23711f45f9af333634a69fabb676d28fb4c13721923f8281fb9e7b829",
+  "staged_sha256": "7c3346f23711f45f9af333634a69fabb676d28fb4c13721923f8281fb9e7b829",
+  "current_import_sha256": "67bc6b83520cbfe527919c96ca2e6b08bff8a74ecae120cc3b6debca8ed4d947",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys; Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713)"
+}

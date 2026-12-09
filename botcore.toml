@@ -347,6 +347,10 @@ paths = [
     "foundations/specimen/provenance/*.json",
     "foundations/violet/provenance/*.json",
     "endpoints/botcore/provenance/*.json",
+    # Botcore's rows, one file per recorded path: two cells that record the same file conflict on
+    # its row, which the script merges (lushly-dev/afd#4787). The two globs above still cover a
+    # branch from before, whose adaptations.json and packaged mirror the script moves into rows.
+    "endpoints/botcore/provenance/adaptations/**",
     "endpoints/botcore/src/botcore/provenance/*.json",
     "endpoints/health/provenance/provenance.json",
     "endpoints/health/tests/test_provenance.py",

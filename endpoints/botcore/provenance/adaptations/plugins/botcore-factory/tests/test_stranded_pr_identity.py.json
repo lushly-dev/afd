@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_stranded_pr_identity.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "dc1724ff3f03cc117ed9f7a5aed016fee2cba259d1af6c30f50306f646618eb3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "botcore-factory bug sweep: one test file per review finding, so each proof is its own"
+}

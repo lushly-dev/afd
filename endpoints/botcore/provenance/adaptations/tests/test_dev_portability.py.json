@@ -1,0 +1,10 @@
+{
+  "path": "tests/test_dev_portability.py",
+  "upstream_sha256": "0a86d3c81a5edab3e4107dabbd6b7f4726c8ba8a039616a2c7cff88a50b461fd",
+  "staged_sha256": "0a86d3c81a5edab3e4107dabbd6b7f4726c8ba8a039616a2c7cff88a50b461fd",
+  "current_import_sha256": "366981a55eeb5cde790e4983599886c0ac5f8d444427c5c8bd38b847554f08c3",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Make the diff-scoped quality gate pass on main: portability markers, lint scope, format decision (lushly-dev/afd#513); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356)"
+}

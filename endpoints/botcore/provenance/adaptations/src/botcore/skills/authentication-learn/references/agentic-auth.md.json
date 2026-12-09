@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/authentication-learn/references/agentic-auth.md",
+  "upstream_sha256": "affd91b977be8f940ec2b231a90e2e58b88c121e20dd0d1176045480dddbb4d4",
+  "staged_sha256": "affd91b977be8f940ec2b231a90e2e58b88c121e20dd0d1176045480dddbb4d4",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

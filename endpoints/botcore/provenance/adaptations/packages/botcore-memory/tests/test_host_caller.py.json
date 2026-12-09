@@ -1,0 +1,11 @@
+{
+  "path": "packages/botcore-memory/tests/test_host_caller.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "26eafb684a1e42b378918558709ef3fcbff095cd91b86e97a7cf8f8c65389c67",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Keep principals lowercase so case-only id differences never share a store file; require Botcore 0.8.0 and refuse unnamed managed calls; keep agent_name descriptive inside named host calls; add a verified, backed-up move of default memory; refuse trailing newlines in scope ids and keys; Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505)"
+}

@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/skills/state-learn/references/server-state.md",
+  "upstream_sha256": "2b84677f85dd42f3b50a300e070cc0b849ef46c44e80070dc978c85b39aa754b",
+  "staged_sha256": "2b84677f85dd42f3b50a300e070cc0b849ef46c44e80070dc978c85b39aa754b",
+  "current_import_sha256": null,
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "deleted-after-staging",
+  "import_reason": "Explicitly excluded during reviewed import"
+}

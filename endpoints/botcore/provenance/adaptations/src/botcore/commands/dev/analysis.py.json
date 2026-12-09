@@ -1,0 +1,10 @@
+{
+  "path": "src/botcore/commands/dev/analysis.py",
+  "upstream_sha256": "2b8aada9f650958b3c1468df70e468b4e179675647fa14f5cf419b264ca1b6ce",
+  "staged_sha256": "2b8aada9f650958b3c1468df70e468b4e179675647fa14f5cf419b264ca1b6ce",
+  "current_import_sha256": "e0d80abd204f86a6db791d18335773ade6655322b87ab841df156cc069440bd8",
+  "stage_classification": "unchanged-upstream",
+  "stage_reason": "Staged bytes match the immutable upstream Git object",
+  "import_classification": "modified-after-staging",
+  "import_reason": "Imported exact frozen staged-input bytes; Split modules over 500 lines with no behaviour change (lushly-dev/afd#514); Relative paths in the dev and docs checks, a routing AGENTS.md check, sibling package lint and tests (lushly-dev/afd#1355, #1128, #1359, #1356); Format Botcore, add mypy type checking and py.typed marker (#1757)"
+}
