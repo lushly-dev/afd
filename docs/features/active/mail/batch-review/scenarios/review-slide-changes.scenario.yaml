@@ -1,0 +1,52 @@
+# Draft JTBD scenario for the batch review kit's second user (batch-review/spec.md, section 8, job
+# B4). Checked, never run by F9: no deck app exists. The owner has said they plan one (Loam's STATUS,
+# "The owner plans further first-party apps"), and it will have its own specification. The `deck-`
+# commands below are placeholders drafted only to test that `loam-batch-review`'s contract can carry
+# a deck's changes: a shared instruction, each slide as it is and as it would be, slide order, and a
+# change that is applied and undone rather than sent. Their names, inputs and codes bind nothing.
+# What a scenario cannot show: the slides drawn before and after in the kit (F9a's specimen
+# `batch-review-before-after`); a change applied without Loam's held-command confirmation, so in one
+# part (the contract's `ceiling: null`).
+name: Review an agent's changes to many slides at once
+description: >-
+  When an agent proposes the same change to many slides of a deck, I want to read the change once,
+  see each slide as it is and as it would be, apply the ones I accept in one go and undo them
+  together, so that I restyle a deck without opening every slide.
+job: review-slide-changes
+tags: [f9-second-user, draft]
+steps:
+  - description: The proposed change shows its instruction once and each slide before and after, in deck order
+    command: deck-change-show
+    input: { change: 1 }
+    expect:
+      success: true
+      data:
+        change:
+          id: 1
+          state: proposed
+          shared: { instruction: { exists: true } }
+          slides:
+            length: 12
+            containsMatch: { slide: 4, order: 4, differs: true, before: { exists: true }, after: { exists: true } }
+  - description: Applying the slides chosen, at the revision reviewed, applies them as one change
+    command: deck-change-apply
+    input: { change: 1, revision: "${{ steps[0].data.change.revision }}", slides: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
+    expect:
+      success: true
+      data:
+        change: { state: applied, applied: { length: 10 } }
+  - description: Applying again at the revision reviewed is refused, since the deck moved
+    command: deck-change-apply
+    input: { change: 1, revision: "${{ steps[0].data.change.revision }}", slides: [11] }
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        suggestion: { contains: deck-change-show }
+  - description: The applied slides are undone together
+    command: deck-change-undo
+    input: { change: 1 }
+    expect:
+      success: true
+      data:
+        change: { state: proposed }
