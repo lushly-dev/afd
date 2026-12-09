@@ -19,7 +19,8 @@ four steps, in order, each going on where the record already holds what GitHub w
    reads last, so a group step that passed has its commands' seconds as the allowance permits.
 
 A collection stops at its own limit (`requests`) or when the account's allowance is down to
-half, whichever comes first, and the next goes on from there.
+half, whichever comes first, and the next goes on from there. When `reviews` is collected too,
+`main` may use only half the limit, so `reviews` always has the rest.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1167,10 +1169,15 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
             state.pop(REBUILD_KEYS[source])
 
     if "main" in sources:
-        main_source, whole = _collect_main(
-            root or Path.cwd(), repo, collection, redo["main"],
-            do_fetch=do_fetch, fetch_error=fetch_error,
-        )  # fmt: skip
+        # With `reviews` after it, `main` may spend half the limit: a commit GitHub answers null
+        # for is asked for again every collection, and would leave a small limit none (#4528).
+        # It rounds up, so a limit of 1 is still `main`'s and leaves `reviews` nothing.
+        shared = gh.share((requests + 1) // 2) if "reviews" in sources else nullcontext()
+        with shared:
+            main_source, whole = _collect_main(
+                root or Path.cwd(), repo, collection, redo["main"],
+                do_fetch=do_fetch, fetch_error=fetch_error,
+            )  # fmt: skip
         found["main"] = main_source
         if whole:
             rebuilt("main")

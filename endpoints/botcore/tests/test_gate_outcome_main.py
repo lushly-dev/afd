@@ -576,6 +576,18 @@ def test_a_collection_held_to_its_requests_is_partly_read_and_goes_on(garden: Ga
     assert main_source(again)["status"] == "read"
 
 
+def test_main_without_reviews_reaches_the_limit_and_holds_no_share(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4528: only a collection of `reviews` too holds `main` to a share of the limit."""
+    monkeypatch.setattr(main, "BATCH", 1)  # one request for each fix's pull request
+    for n in range(6):  # GitHub answers null for each, so each is asked for every collection
+        garden.land(f"fix: mend {n} (#{50 + n})\n", {f"docs/{n}.md": "x\n"}, day(2, n))
+    for requests in (1, 4):
+        data = ok(collect_cmd(sources=["main"], since_days=7, requests=requests))
+        assert main_source(data)["why"] == f"requests: reached the limit of {requests} requests"
+
+
 def test_days_not_collected_give_no_merged_count(garden: Garden) -> None:
     garden.land("fix: mend (#31)\n", {"docs/a.md": "x\n"}, day(1))
     garden.graph.pulls[31] = []

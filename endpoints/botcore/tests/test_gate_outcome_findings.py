@@ -1788,7 +1788,7 @@ def bench_comments(
     """The bench's GitHub answering `pulls` as its closed pull requests, each pull request's own
     answer with its `comments` count, and `parts_of` its comments: what was asked, in order."""
     asked: list[str] = []
-    base_call = bench.github.call  # type: ignore[attr-defined]
+    base_call = github.call  # the bench's, or what a test set over it
 
     def fake_call(endpoint: str, query: str | None = None) -> github.Answer:
         from urllib.parse import parse_qs, urlsplit
@@ -1879,6 +1879,53 @@ def test_finding_2_repeated_bounded_collections_finish(
     assert ok(collect_cmd(since_days=7, sources=["reviews"], requests=5))["sources"][0][
         "status"] == "read"  # fmt: skip
     assert asked == ["pulls"], asked
+
+
+def test_main_leaves_reviews_its_share_of_a_small_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4528: `main` reads before `reviews` and asks again every collection for a commit GitHub
+    answers null for. Held to half the limit, it cannot spend all of a small one, so the pull
+    request `reviews` left pending is read whole by a later collection of both sources."""
+    from botcore.commands.gate_outcome import collect_evidence, main
+    from botcore.commands.gate_outcome import gate_outcome_collect as collect_cmd
+    from botcore.commands.skill_usage.store import local
+    from tests.test_gate_outcome import NOW as BENCH_NOW
+    from tests.test_gate_outcome import Bench, iso, ok
+    from tests.test_gate_outcome_main import Garden, day
+
+    bench = Bench(tmp_path, monkeypatch)
+    garden = Garden(bench)
+    garden.plant()
+    # Twelve fixes naming pull requests GitHub answers null for, one to a GraphQL request: more
+    # than the whole limit, every collection.
+    monkeypatch.setattr(main, "BATCH", 1)
+    for n in range(12):
+        garden.land(f"fix: mend {n} (#{500 + n})\n", {f"docs/{n}.md": "x\n"}, day(2, n))
+    monkeypatch.setattr(reviews, "PAGE", 4)
+    merged = BENCH_NOW - timedelta(days=1)
+    three = [one("1"), one("2"), one("3")]
+    chatter = [{"id": n, "user": {"login": "author"}, "body": f"Note {n}."} for n in range(1, 9)]
+    parts = [{"id": 100 + k, "user": {"login": "author"}, "body": part(k, 3, three[k - 1 : k])}
+             for k in (1, 2, 3)]  # fmt: skip
+    pulls = [{"number": 7, "state": "closed", "merged_at": iso(merged), "updated_at": iso(merged),
+              "body": fenced([header(three, parts=3, digest=bound(three))]),
+              "user": {"login": "author"}}]  # fmt: skip
+    asked = bench_comments(bench, monkeypatch, pulls, {7: [*chatter[:3], *parts, *chatter[3:]]})
+    # `reviews` alone at a limit too small for #7's eleven comments leaves it pending.
+    first = ok(collect_cmd(since_days=7, sources=["reviews"], requests=3))
+    assert first["sources"][0]["status"] == "partly", first
+    assert collect_evidence.PARTS_KEY in record.load_state(bench.folder())
+    for _ in range(3):
+        out = ok(collect_cmd(since_days=7, sources=["main", "reviews"], requests=10))
+        (held,) = [source for source in out["sources"] if source["source"] == "main"]
+        assert held["status"] == "partly" and "share, 5 of the limit of 10" in held["why"], held
+        assert out["requests_used"] <= 10  # noqa: PLR2004 - the limit
+    loaded = record.load_record(record.state_dir(), "bench-org/beds", local())
+    lines = {line["pr"]: line for line in loaded.reviews.values()}
+    assert lines[7]["status"] == "reviewed", (lines, asked)
+    assert [f["id"] for f in lines[7]["findings"]] == ["1", "2", "3"]
+    assert collect_evidence.PARTS_KEY not in record.load_state(bench.folder())
 
 
 class Hub:
