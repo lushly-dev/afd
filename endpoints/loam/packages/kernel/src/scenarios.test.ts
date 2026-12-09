@@ -243,6 +243,20 @@ const P4_ROWS_OF: Readonly<Record<string, string>> = Object.freeze({
 	'owner-ceiling': 'P4-E4: ',
 });
 const SLICE = new Set(namesTagged(PHASE_5, 'slice'));
+/**
+ * Phase 7's (its section 19), each file the row's Test column names: the slice and `describe-an-app` are P7-A6's, each
+ * of milestone B's three is its row's and P7-B2's (their agent steps), and each of milestone C's is its row's.
+ * `usage-by-surface` and `export-and-import` run under no row: P7-A9's and P7-A8's name none.
+ */
+const P7_ROWS_OF: Readonly<Record<string, string>> = Object.freeze({
+	...Object.fromEntries(P7_SLICE_JOBS.map((name) => [name, 'P7-A6: '])),
+	'team-publish-approved': 'P7-B1: P7-B2: ',
+	'install-a-team-app': 'P7-B3: P7-B2: ',
+	'revoke-a-version': 'P7-B4: P7-B2: ',
+	'declared-document-type': 'P7-C1: ',
+	'automation-runs': 'P7-C2: ',
+	'affordance-graded': 'P7-C3: ',
+});
 
 for (const [phase, directory, runs, fallback, row] of [
 	['phase 3', PHASE_3, RUNS_3, 'p4-base', ''],
@@ -268,7 +282,7 @@ for (const [phase, directory, runs, fallback, row] of [
 				? `${row}${P4_ROWS_OF[name] ?? ''}`
 				: SLICE.has(name)
 					? 'P5-A1: '
-					: (MILESTONE_B_ROWS[name] ?? '');
+					: (MILESTONE_B_ROWS[name] ?? P7_ROWS_OF[name] ?? '');
 			it(`${rows}passes ${name}`, async () => {
 				const { passed, detail } = await runFile(directory, `${name}.scenario.yaml`, fallback);
 				expect(passed, detail).toBe(true);

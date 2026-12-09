@@ -1,5 +1,5 @@
 /**
- * P2-E14, P3-E16, P4-E16, P6-E8 and phase 5's milestone A: the exit check over recorded runs. The fixtures in loam-exit-check/ are a manual run of each
+ * P2-E14, P3-E16, P4-E16, P6-E8, phase 5's milestones and phase 7's exit (step 18): the exit check over recorded runs. The fixtures in loam-exit-check/ are a manual run of each
  * workflow on one commit, every job a success, the Loam run's log in `gh run view --log`'s layout, with
  * Vitest's verbose and node's spec reporters as each step prints them, colour included, and the minimum
  * counts that log meets exactly.
@@ -34,6 +34,9 @@ import {
 	P6_EXIT_ROWS,
 	P6_M1_ROWS,
 	P6_MINIMUMS_FILE,
+	P7_BUDGET_ROWS,
+	P7_MINIMUMS_FILE,
+	P7_ROWS,
 	PHASES,
 	parseArgs,
 	ROWS,
@@ -766,7 +769,7 @@ test('P3-E16: a budget row whose figure is not a number fails, as a row missing'
 });
 
 test('P3-E16: a phase the check has no rows for is refused, not read as phase 2', () => {
-	for (const phase of [1, 7])
+	for (const phase of [1, 8])
 		assert.throws(() => checkExit({ ...p3(), phase }), /no rows for phase/, String(phase));
 });
 
@@ -1285,7 +1288,7 @@ test('#902: every shard must print a result, and a missing title names each shar
 });
 
 test('P6-E8: phase 6 rejects unknown milestones, and M1 lists the rows of 5.3', () => {
-	assert.throws(() => checkExit({ ...p6(), phase: 7 }), /no rows for phase 7/);
+	assert.throws(() => checkExit({ ...p6(), phase: 8 }), /no rows for phase 8/);
 	assert.throws(() => checkExit({ ...p6(), phase: '6-m2' }), /no rows for phase 6-m2/);
 	assert.deepEqual(
 		P6_M1_ROWS.map(({ row }) => row),
@@ -1681,7 +1684,7 @@ test('Milestone A: the arguments are three run ids with `--phase 5 --milestone a
 	// Phase 2's, 3's, 4's and 6-m1's arguments are as they were: two ids.
 	assert.equal(parseArgs(['1', '2']).phase, 2);
 	assert.equal(parseArgs(['1', '2', '3']), null);
-	assert.throws(() => checkExit({ ...p5(), phase: 7 }), /no rows for phase 7/);
+	assert.throws(() => checkExit({ ...p5(), phase: 8 }), /no rows for phase 8/);
 });
 
 test('Milestone A: a missing third run fails, and so does a desktop run of another commit', () => {
@@ -3174,5 +3177,458 @@ test('P6-E8: full phase 6 row table matches spec Section 19 Place column, and co
 				`${placeName} step for ${key}`
 			);
 		}
+	}
+});
+
+// Phase 7's exit (`--phase 7`, step 18): three runs on one commit, phase 6's loam run with P7-A5's timing step after
+// the unit step, its desktop run, and ci-run.json. The logs hold one passing title for each row in each place section
+// 19 names (a scenario's chain counting for each of its rows), titles with each kind of note the tests write, and
+// section 14's bundle rows; the minimums are those counts.
+const P7_TEXT = {
+	units: (row) =>
+		`endpoints/loam/packages/kernel test:  ✓ src/builder/p7.test.ts > ${row}: a case of the row 4ms`,
+	hostUnits: (row) => ` ✓ src/team-hooks.test.ts > ${row}: a case on the server 4ms`,
+	p7a5Timing: (row) =>
+		` ✓ src/builder/check.test.ts > ${row}: a 2 MiB draft is checked within 2 s 912ms`,
+	chromium: (row) => ` ✓ |chromium| test/browser/p7.test.ts > ${row}: a case in Chromium 30ms`,
+	firefox: (row) => ` ✓ |firefox| test/browser/p7.test.ts > ${row}: a case in Firefox 30ms`,
+	webkit: (row) => ` ✓ |webkit| test/browser/p7.test.ts > ${row}: a case in WebKit 30ms`,
+	hosted: (row) => ` ✓ test/hosted/builder-team.test.ts > ${row}: a case on the hosted lane 90ms`,
+	desktopLinux: (row) => ` ✓ test/renderer.test.ts > ${row}: a case in WebKitGTK 40ms`,
+	desktopWindows: (row) => ` ✓ test/renderer.test.ts > ${row}: a case in WebView2 40ms`,
+	desktopMacos: (row) => ` ✓ test/macos/barrier.test.ts > ${row}: a case in WKWebView 40ms`,
+};
+// Titles as the tests write them, each counting once in the unit step: a note, and a scenario's chain of rows.
+const P7_NOTED_UNITS = {
+	A4: 'P7-A4 (D214)',
+	A5: 'P7-A5 review 10',
+	A6: 'P7-A6 (T5, T10, T12)',
+	A9: 'P7-A9 (section 8)',
+	C2: 'P7-C2 (13.4)',
+	C3: 'P7-C3 (3.7)',
+};
+const P7_CHAINED_UNITS = new Set(['B1', 'B2']);
+const P7_BUDGET_TEXT = [
+	'JavaScript, minified                                 366,924    of 374,050    98%',
+	'JavaScript, gzip                                     110,041    of 112,170    98%',
+	"The kernel's `late` chunk and its imports, minified  203,948    of 204,830    100%",
+	"The renderer frame's `bootstrap.js`, minified        16,944     of 17,290     98%",
+	"The renderer frame's `kit.js`, the 11 Violet elements, gzip 33,544     of 36,000     93%",
+	"The chrome's `worker` chunk, a worker app's view and handlers, minified 4,144      of 4,400      94%",
+	"The chrome's `builder` chunk, the builder section, minified 21,589     of 22,030     98%",
+	"The builder stage's `stage-export` and `preview-surface` chunks, minified 8,035      of 8,135      99%",
+	"The builder's `stage-team` chunk, the Team view, minified 9,095      of 9,200      99%",
+	"The kernel's `app-events` chunk, an app's publish checks and `app-event-append`, minified 5,078      of 5,090      100%",
+	"The kernel's `kit-content` chunk, `document-content-get` and `-set`, minified 8,360      of 8,540      98%",
+	"The kernel's `automation-wiring` and `-executor` chunks, the automations' commands and executor, minified 32,618     of 32,700     100%",
+	"The chrome's `automations` chunk, the settings' Automations entry, minified 4,326      of 4,415      98%",
+	"The chrome's `kit-editors` chunk, the text and table editors with `violet-data-grid`, minified 228,383    of 232,560    98%",
+	"The kernel's `copilot-builder` chunks, the copilot's `builder` profile and its preamble, minified 20,607     of 21,020     98%",
+];
+
+const p7LoamRun = () => {
+	const run = p6ExitLoamRun();
+	const build = job(run, LOCATIONS.units.job);
+	const at = build.steps.findIndex((step) => step.name === LOCATIONS.units.step) + 1;
+	build.steps.splice(at, 0, {
+		name: LOCATIONS.p7a5Timing.step,
+		number: at + 1,
+		status: 'completed',
+		conclusion: 'success',
+	});
+	return run;
+};
+
+const p7Lines = (workflow) =>
+	P7_ROWS.flatMap(({ row, in: places }) =>
+		places
+			.filter((key) => (LOCATIONS[key].workflow ?? 'loam') === workflow)
+			.flatMap((key) => {
+				if (key === 'units' && P7_CHAINED_UNITS.has(row))
+					return row === 'B1'
+						? [
+								line(
+									LOCATIONS.units,
+									"endpoints/loam/packages/kernel test:  ✓ src/scenarios.test.ts > Loam's runner: phase 7's milestone B's scenarios > P7-B1: P7-B2: passes team-publish-approved 173ms"
+								),
+							]
+						: [];
+				const id = key === 'units' && P7_NOTED_UNITS[row] ? P7_NOTED_UNITS[row] : `P7-${row}`;
+				return [line(LOCATIONS[key], P7_TEXT[key](id))];
+			})
+	);
+
+const p7Minimums = () =>
+	Object.fromEntries(
+		P7_ROWS.map(({ row, in: places }) => [row, Object.fromEntries(places.map((key) => [key, 1]))])
+	);
+
+/** Phase 7's runs with the Chromium suite in one job, as before #902; `p7All` is them as today's workflow runs them. */
+const p7Unsharded = () => ({
+	loam: p7LoamRun(),
+	ci: JSON.parse(fixture('ci-run.json')),
+	desktop: p6ExitDesktopRun(),
+	log: [
+		...P7_BUDGET_TEXT.map((text) => line(LOCATIONS.budget, text)),
+		...p7Lines('loam'),
+		// A title of another phase, and a mention of a row mid-title, count for no P7 row.
+		line(
+			LOCATIONS.units,
+			'endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > P6-E1: not phase 7 4ms'
+		),
+		line(
+			LOCATIONS.units,
+			"endpoints/loam/packages/kernel test:  ✓ src/scenarios.test.ts > Loam's runner: phase 7's scenarios > passes usage-by-surface, which P7-A9 names nowhere 120ms"
+		),
+	].join('\n'),
+	desktopLog: p7Lines('desktop').join('\n'),
+	phase: 7,
+	minimums: p7Minimums(),
+});
+const p7All = () => sharded(p7Unsharded());
+
+const P7_UNITS_WHERE = '("Build, unit and Chromium", step "Unit suites with coverage")';
+const P7_HOSTED_WHERE =
+	'("Hosted development profile", step "Hosted criterion against the development profile")';
+
+test('Phase 7 exit: all green passes across 3 runs, each row counted in every place section 19 names, with section 14', () => {
+	const { problems, report, observed } = checkExit(p7All());
+	assert.deepEqual(problems, []);
+	assert.ok(report[3].startsWith('loam-desktop.yml run 42700000003'));
+	for (const expected of [
+		'P7-A1: Units 1',
+		'P7-A2: Units 1; Chromium 1; Firefox 1; WebKit 1',
+		'P7-A3: Units 1; Units, `loam-host` 1; Chromium 1; Firefox 1; WebKit 1; Desktop on Linux 1; Desktop on Windows 1; Desktop on macOS 1',
+		"P7-A5: Units 1; P7-A5's timing 1",
+		'P7-A6: Units 1; Chromium 1',
+		'P7-B1: Units 1; Units, `loam-host` 1; Hosted 1',
+		'P7-B2: Units 1; Units, `loam-host` 1',
+		'P7-C2: Units 1; Units, `loam-host` 1; Chromium 1; Hosted 1',
+	])
+		assert.ok(report.includes(expected), expected);
+	assert.match(
+		report.find((entry) => entry.startsWith("Section 14's bundle rows:")),
+		/^Section 14's bundle rows: Bundle budget JavaScript, minified 366924 of 374050, JavaScript, gzip 110041 of 112170, The renderer frame's `bootstrap\.js`, minified 16944 of 17290, .*The chrome's `automations` chunk 4326 of 4415$/
+	);
+	assert.deepEqual(observed, p7Minimums());
+	assert.deepEqual(minimumsShape(7, observed), {
+		a: Object.fromEntries(Object.entries(p7Minimums()).filter(([row]) => row.startsWith('A'))),
+		b: Object.fromEntries(Object.entries(p7Minimums()).filter(([row]) => row.startsWith('B'))),
+		c: Object.fromEntries(Object.entries(p7Minimums()).filter(([row]) => row.startsWith('C'))),
+	});
+});
+
+test('Phase 7 exit: a row with no passing title in a place it names fails, by row and place, in every place kind', () => {
+	// A row gone from every place: each place names it.
+	const gone = p7All();
+	gone.log = without(gone.log, 'P7-B3:');
+	assert.deepEqual(problemsOf(gone), [
+		`P7-B3: no passing title in Units ${P7_UNITS_WHERE}`,
+		`P7-B3: no passing title in Hosted ${P7_HOSTED_WHERE}`,
+	]);
+	// One place of a row, of each kind, gone while its other places pass.
+	for (const [key, row, where] of [
+		['units', 'P7-A1', P7_UNITS_WHERE],
+		[
+			'hostUnits',
+			'P7-C3',
+			`("Hosted development profile", step "The hosted server's unit suites with coverage")`,
+		],
+		['p7a5Timing', 'P7-A5', `("Build, unit and Chromium", step "P7-A5's timing, uninstrumented")`],
+		['firefox', 'P7-A4', '("Firefox suites", step "The mount, the view and the chord in Firefox")'],
+		['webkit', 'P7-A2', '("WebKit suites", step "The mount, the view and the chord in WebKit")'],
+		['hosted', 'P7-C2', P7_HOSTED_WHERE],
+	]) {
+		const input = p7All();
+		input.log = input.log
+			.split('\n')
+			.filter(
+				(entry) =>
+					!(
+						entry.startsWith(`${LOCATIONS[key].job}\t${LOCATIONS[key].step}\t`) &&
+						entry.includes(`${row}`)
+					)
+			)
+			.join('\n');
+		assert.ok(
+			problemsOf(input).includes(`${row}: no passing title in ${LOCATIONS[key].label} ${where}`),
+			`${key}: ${problemsOf(input).join('\n')}`
+		);
+	}
+	// The macOS barrier's title gone: a P6 title in the same step does not stand in for it, and the step says it is silent.
+	const macos = p7All();
+	macos.desktopLog = without(macos.desktopLog, 'in WKWebView').concat(
+		`\n${line(LOCATIONS.desktopMacos, ' ✓ test/macos/barrier.test.ts > D153 & P6-D4 on macOS WKWebView > P6-D4: refuses invoke 40ms')}`
+	);
+	assert.deepEqual(problemsOf(macos), [
+		'P7-A3: no passing title in Desktop on macOS ("Desktop on macOS", step "WKWebView frame-to-IPC barrier (D153 and P6-D4)")',
+	]);
+	// A title in the wrong step counts nowhere: the hosted job's unit step is not its hosted criterion.
+	const moved = p7All();
+	moved.log = moved.log.replace(
+		line(LOCATIONS.hosted, P7_TEXT.hosted('P7-B4')),
+		line(LOCATIONS.hostUnits, P7_TEXT.hosted('P7-B4'))
+	);
+	assert.deepEqual(problemsOf(moved), [`P7-B4: no passing title in Hosted ${P7_HOSTED_WHERE}`]);
+	// A Firefox step that printed nothing fails by itself, naming the step, as well as each row's place there.
+	const silent = p7All();
+	silent.log = silent.log
+		.split('\n')
+		.filter((entry) => !entry.startsWith(`${LOCATIONS.firefox.job}\t`))
+		.join('\n');
+	const silentProblems = problemsOf(silent);
+	assert.equal(
+		silentProblems[0],
+		'Firefox: step "The mount, the view and the chord in Firefox" of loam.yml\'s "Firefox suites" printed no Vitest result line; the Firefox suites printed no result the check can read'
+	);
+	assert.deepEqual(
+		silentProblems.slice(1),
+		['A2', 'A3', 'A4'].map(
+			(row) =>
+				`P7-${row}: no passing title in Firefox ("Firefox suites", step "The mount, the view and the chord in Firefox")`
+		)
+	);
+});
+
+test('Phase 7 exit: a missing run, job or step fails, and so does a count below its minimum or a place with none recorded', () => {
+	// A run from before the Chromium suite's shards (#902) is no phase 7 run, though phase 6 accepts one.
+	const unsharded = problemsOf(p7Unsharded());
+	assert.ok(
+		unsharded.includes('loam.yml run 42700000001: job "Chromium suite, shard 2 of 4" is missing'),
+		unsharded.join('\n')
+	);
+	assert.deepEqual(
+		checkRun(p7Unsharded().loam, WORKFLOWS.loam, {
+			historicalJobs: [WORKFLOWS.loam.beforeShardsJobs],
+		}),
+		[]
+	);
+	const { desktop: _, ...noDesktop } = p7All();
+	assert.equal(
+		problemsOf(noDesktop)[0],
+		'phase 7 reads three runs: no loam-desktop.yml run and log were given, the third id'
+	);
+	// A push run of the desktop workflow skips Windows: not a manual run, and the job not a success.
+	const pushed = p7All();
+	pushed.desktop.event = 'push';
+	job(pushed.desktop, 'Desktop on Windows').conclusion = 'skipped';
+	assert.deepEqual(problemsOf(pushed).slice(0, 2), [
+		'loam-desktop.yml run 42700000003 was triggered by push, not workflow_dispatch, so its gates were not all open',
+		'loam-desktop.yml run 42700000003: job "Desktop on Windows" is skipped, not success',
+	]);
+	// P7-A5's timing step missing from the loam run.
+	const noTiming = p7All();
+	const build = job(noTiming.loam, LOCATIONS.units.job);
+	build.steps = build.steps.filter((step) => step.name !== LOCATIONS.p7a5Timing.step);
+	assert.ok(
+		problemsOf(noTiming).includes(
+			`P7-A5's timing: job "Build, unit and Chromium" has no step "P7-A5's timing, uninstrumented"`
+		)
+	);
+	const low = p7All();
+	low.minimums.A1.units = 2;
+	delete low.minimums.C3.hostUnits;
+	assert.deepEqual(problemsOf(low), [
+		`P7-A1: 1 passing titles in Units, fewer than the 2 ${P7_MINIMUMS_FILE} records`,
+		`P7-C3: ${P7_MINIMUMS_FILE} records no minimum for Units, \`loam-host\``,
+	]);
+});
+
+test('Phase 7 exit: any P7 title not a plain pass fails, in either log, and a title claims its rows by its own segment', () => {
+	const input = p7All();
+	input.log += `\n${line(LOCATIONS.chromium, ' ↓ |chromium| test/browser/p7.test.ts > P7-A6: a skipped case 0ms')}`;
+	input.desktopLog += `\n${line(LOCATIONS.desktopWindows, ' × test/renderer.test.ts > P7-A3: a failed case 40ms')}`;
+	input.log += `\n${line(LOCATIONS.units, 'endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > P7-C1: a flaky case (retry x1) 4ms')}`;
+	// A note the strict form does not take keeps a title from any count, never from condition 3.
+	input.log += `\n${line(LOCATIONS.units, 'endpoints/loam/packages/kernel test:  ↓ src/a.test.ts > P7-A6 (section 3.7): refused 1ms')}`;
+	input.log += `\n${line(LOCATIONS.units, 'endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > P7-A6 (a note): counted nowhere 1ms')}`;
+	assert.deepEqual(problemsOf(input), [
+		'P7-A6 is marked skip in "Build, unit and Chromium", step "Chromium suite against the built shell (phase 0\'s E1 to E10, phase 1\'s so far, A1 to A3; the walk is its own job)": ↓ |chromium| test/browser/p7.test.ts > P7-A6: a skipped case 0ms',
+		'P7-C1 is marked retried in "Build, unit and Chromium", step "Unit suites with coverage": endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > P7-C1: a flaky case (retry x1) 4ms',
+		'P7-A6 is marked skip in "Build, unit and Chromium", step "Unit suites with coverage": endpoints/loam/packages/kernel test:  ↓ src/a.test.ts > P7-A6 (section 3.7): refused 1ms',
+		'P7-A3 is marked fail in "Desktop on Windows", step "Desktop suite under tauri-driver": × test/renderer.test.ts > P7-A3: a failed case 40ms',
+	]);
+	const claims = (title) =>
+		readTitles(
+			line(LOCATIONS.units, `endpoints/loam/packages/kernel test:  ✓ src/a.test.ts > ${title} 4ms`),
+			'P7'
+		).flatMap(({ rows }) => rows);
+	assert.deepEqual(
+		claims(
+			"Loam's runner: phase 7's milestone B's scenarios > P7-B1: P7-B2: passes team-publish-approved"
+		),
+		['B1', 'B2']
+	);
+	for (const [title, rows] of [
+		['P7-A5 review 10: a schema kept at a path', ['A5']],
+		['P7-A5 review: what the first review found > a case', ['A5']],
+		['P7-A6 (T5, T10, T12): a scripted session', ['A6']],
+		['P7-A6 (3.7): the exemption', ['A6']],
+		['P7-A6 (section 8): the preamble', ['A6']],
+		['P7-A3 (D153): no message', ['A3']],
+		['P7-C2 (13.4): runs nothing published', ['C2']],
+		// No row: an unknown note, a row of no milestone, a mention mid-title, and another phase's title.
+		['P7-A1 (a note): a case', []],
+		['P7-D1: a case', []],
+		["Loam's runner: phase 7's scenarios > passes usage-by-surface", []],
+		['P6-D4: refuses invoke', []],
+	])
+		assert.deepEqual(claims(title), rows, title);
+});
+
+test("Phase 7 exit: section 14's bundle rows are read under D115, though no row's place names them", () => {
+	assert.deepEqual(readBudgetWithin(p7All().log, P7_BUDGET_ROWS).problems, []);
+	const missing = p7All();
+	missing.log = without(missing.log, "The chrome's `automations` chunk");
+	assert.deepEqual(problemsOf(missing), [
+		`Section 14's bundle rows: Bundle budget: no "The chrome's \`automations\` chunk" row in the step's log`,
+	]);
+	const over = p7All();
+	over.log = over.log.replace('16,944     of 17,290     98%', '17,300     of 17,290     OVER');
+	assert.deepEqual(problemsOf(over), [
+		`Section 14's bundle rows: Bundle budget: "The renderer frame's \`bootstrap.js\`, minified" is 17300, over 17290`,
+	]);
+});
+
+test('Phase 7 exit: the arguments are three run ids with `--phase 7`, and the committed file fails closed while it holds placeholders', () => {
+	assert.deepEqual(parseArgs(['--phase', '7', '1', '2', '3', '--print-minimums']), {
+		ids: ['1', '2', '3'],
+		phase: 7,
+		allowRerun: false,
+		printMinimums: true,
+	});
+	for (const argv of [
+		['1', '2', '--phase', '7'],
+		['1', '2', '3', '4', '--phase', '7'],
+		['1', '2', '3', '--phase', '7', '--milestone', 'a'],
+		['1', '2', '3', '--phase', '7', '--phase', '7'],
+		['1', '2', '3', '--phase', '8'],
+	])
+		assert.equal(parseArgs(argv), null, argv.join(' '));
+	const dir = mkdtempSync(join(tmpdir(), 'loam-exit-p7-'));
+	const written = join(dir, 'minimums.json');
+	try {
+		const { minimums, ...input } = p7All();
+		const shape = minimumsShape(7, minimums);
+		const problem = `${written} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`;
+		writeFileSync(written, JSON.stringify({ placeholder: ['c'], minimums: shape }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { 7: written } }).problems, [problem]);
+		writeFileSync(written, JSON.stringify({ minimums: shape }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { 7: written } }).problems, []);
+		// A milestone's row kept under another milestone's key is no minimum for it.
+		const { C3, ...restC } = shape.c;
+		writeFileSync(
+			written,
+			JSON.stringify({ minimums: { ...shape, a: { ...shape.a, C3 }, c: restC } })
+		);
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { 7: written } }).problems, [
+			`P7-C3: ${written} records no minimum for Units`,
+			`P7-C3: ${written} records no minimum for Units, \`loam-host\``,
+		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Phase 7 exit: the row table is section 19's Place column, its places the Place table's, and the committed minimums a run's", () => {
+	const spec = readFileSync(join(root, 'endpoints/loam/docs/phases/7-builder/spec.md'), 'utf8');
+	const section19 = spec.slice(
+		spec.indexOf('## 19. Exit criterion and tests'),
+		spec.indexOf('## 20. Implementation plan')
+	);
+	const rows = section19
+		.split('\n')
+		.filter((entry) => /^\| P7-[ABC]\d+ \|/.test(entry))
+		.map((entry) => entry.split(' | '))
+		.map(([id, , place]) => [id.slice(5), place]);
+	assert.deepEqual(
+		rows.map(([row]) => row),
+		P7_ROWS.map(({ row }) => row)
+	);
+	// Each row's places, pinned, so a place dropped from the table and the minimums together still fails here.
+	const BROWSERS = ['chromium', 'firefox', 'webkit'];
+	const DESKTOP = ['desktopLinux', 'desktopWindows', 'desktopMacos'];
+	assert.deepEqual(Object.fromEntries(P7_ROWS.map(({ row, in: places }) => [row, places])), {
+		A1: ['units'],
+		A2: ['units', ...BROWSERS],
+		A3: ['units', 'hostUnits', ...BROWSERS, ...DESKTOP],
+		A4: ['units', 'hostUnits', ...BROWSERS],
+		A5: ['units', 'p7a5Timing'],
+		A6: ['units', 'chromium'],
+		A7: ['units'],
+		A8: ['units'],
+		A9: ['units'],
+		B1: ['units', 'hostUnits', 'hosted'],
+		B2: ['units', 'hostUnits'],
+		B3: ['units', 'hosted'],
+		B4: ['units', 'hosted'],
+		C1: ['units', 'chromium'],
+		C2: ['units', 'hostUnits', 'chromium', 'hosted'],
+		C3: ['units', 'hostUnits'],
+	});
+	// Each place kind of the column, and the keys that read it: Units both halves (P7-A5's timing step its own),
+	// Browsers Chromium with Firefox and WebKit, Desktop the three jobs, Hosted the criterion.
+	const KIND = {
+		units: 'Units',
+		hostUnits: 'Units',
+		p7a5Timing: 'Units',
+		chromium: 'Browsers',
+		firefox: 'Browsers',
+		webkit: 'Browsers',
+		desktopLinux: 'Desktop',
+		desktopWindows: 'Desktop',
+		desktopMacos: 'Desktop',
+		hosted: 'Hosted',
+	};
+	for (const [row, place] of rows) {
+		const { in: places } = P7_ROWS.find((entry) => entry.row === row);
+		const kinds = place.match(/\b(?:Units|Browsers|Desktop|Hosted)\b/g);
+		assert.deepEqual(
+			[...new Set(places.map((key) => KIND[key]))].sort(),
+			[...new Set(kinds)].sort(),
+			`P7-${row}`
+		);
+		// Every row reads the loam job's unit step, where its scenarios run too; a browser row reads Chromium; a
+		// desktop row every job; a row of all three engines Firefox and WebKit too.
+		assert.ok(places.includes('units'), `P7-${row}`);
+		if (kinds.includes('Browsers')) assert.ok(places.includes('chromium'), `P7-${row}`);
+		if (kinds.includes('Desktop'))
+			for (const key of ['desktopLinux', 'desktopWindows', 'desktopMacos'])
+				assert.ok(places.includes(key), `P7-${row} ${key}`);
+		if (/all three engines/.test(place))
+			for (const key of ['firefox', 'webkit']) assert.ok(places.includes(key), `P7-${row} ${key}`);
+	}
+	// The Place table names each job and step the check reads.
+	const placeTable = new Map(
+		section19
+			.slice(
+				section19.indexOf('| Place | Workflow and job | Step |'),
+				section19.indexOf('| # | Criterion |')
+			)
+			.split('\n')
+			.filter(
+				(entry) =>
+					entry.startsWith('| ') && !entry.startsWith('| Place ') && !entry.startsWith('| --- ')
+			)
+			.map((entry) => {
+				const [, name, jobCol, stepCol] = entry.split('|').map((cell) => cell.trim());
+				return [name, { jobCol, stepCol }];
+			})
+	);
+	for (const [key, kind] of Object.entries(KIND)) {
+		const entry = placeTable.get(kind);
+		assert.ok(entry, `Section 19's Place table has no "${kind}" row`);
+		assert.ok(entry.jobCol.includes(`\`${LOCATIONS[key].job}\``), `${kind} job for ${key}`);
+		assert.ok(entry.stepCol.includes(`\`${LOCATIONS[key].step}\``), `${kind} step for ${key}`);
+	}
+	// The committed minimums: a manual run's, by milestone, each row's every place at least 1.
+	assert.equal(minimumsArePlaceholders(P7_MINIMUMS_FILE, ['a', 'b', 'c']), false);
+	const committed = readMinimums(P7_MINIMUMS_FILE);
+	assert.deepEqual(Object.keys(committed), ['a', 'b', 'c']);
+	for (const { row, in: places } of P7_ROWS) {
+		const section = committed[row[0].toLowerCase()];
+		assert.deepEqual(Object.keys(section[row] ?? {}), places, `P7-${row}`);
+		for (const key of places)
+			assert.ok(section[row][key] >= 1, `P7-${row} ${key}: ${section[row][key]}`);
 	}
 });

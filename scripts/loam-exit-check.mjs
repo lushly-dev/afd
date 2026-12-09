@@ -2,7 +2,7 @@
 /**
  * Loam's exit check: `node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 5
  * --milestone c | --phase 6 --milestone m1]`, `node scripts/loam-exit-check.mjs <loam run id> <ci run id>
- * <loam-desktop run id> [--phase 5 --milestone a | --phase 6]`, or `node scripts/loam-exit-check.mjs <loam run id>
+ * <loam-desktop run id> [--phase 5 --milestone a | --phase 6 | --phase 7]`, or `node scripts/loam-exit-check.mjs <loam run id>
  * <ci run id> <loam-desktop run id> <loam-plugins run id> --phase 5 [--milestone b]`. Phase 2's, by default, as
  * below; `--phase 3` is phase 3's local and hosted parts, after this comment's list.
  *
@@ -94,6 +94,14 @@
  * copilot end-to-end row P6-X1, over the loam and ci runs alone (2 ids), failing closed while `placeholder` lists
  * `"c"`. `--phase 5` without `--milestone` is phase 5's whole exit (step 18): milestones A, B and C together over
  * all four runs, failing closed if any of `a`, `b` or `c` is still a placeholder.
+ *
+ * `--phase 7` is step 18 of the phase 7 specification (endpoints/loam/docs/phases/7-builder/spec.md, sections 14, 19
+ * and 20), the whole exit across three runs (`loam.yml`, `ci.yml`, `loam-desktop.yml`) on one commit: P7-A1 to P7-A9,
+ * P7-B1 to P7-B4 and P7-C1 to P7-C3, each in the places section 19 names (the table's `7` entry): "Units" both halves
+ * (and P7-A5's uninstrumented timing step), "Browsers" Chromium, and Firefox and WebKit where the row runs there,
+ * "Desktop" the desktop workflow's Linux, Windows and macOS jobs, and "Hosted" the hosted criterion. Condition 3 reads
+ * every `P7-` title in the loam and desktop logs. Section 14's bundle rows are read under D115, as phase 5's section 16
+ * is, though no row's place names them. loam-exit-check.p7.minimums.json holds the counts by milestone (`a`, `b`, `c`).
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -121,6 +129,9 @@ import {
 	P6_EXIT_ROWS,
 	P6_M1_ROWS,
 	P6_MINIMUMS_FILE,
+	P7_BUDGET_ROWS,
+	P7_MINIMUMS_FILE,
+	P7_ROWS,
 	PHASE_MILESTONES,
 	PHASES,
 	REPOSITORY,
@@ -149,6 +160,9 @@ export {
 	P6_EXIT_ROWS,
 	P6_M1_ROWS,
 	P6_MINIMUMS_FILE,
+	P7_BUDGET_ROWS,
+	P7_MINIMUMS_FILE,
+	P7_ROWS,
 	PHASE_MILESTONES,
 	PHASES,
 	REPOSITORY,
@@ -185,7 +199,16 @@ const ROW_TITLES = {
 	// Every milestone's (plus step 9's `P5-S9-<n>`), so condition 3 reads any phase 5 title (while leaving `P5-B-opt` excluded per D149).
 	// A note names the case a title proves, as the tests write it (`P5-A2 (D153): `, `(S1)` to `(S3)`): nothing else.
 	P5: /^(?:P5-(?:[ABC]\d+|S9-\d+)(?: \([DST]\d+\))?: )+/,
+	// Section 19's rows, milestones A to C. A note names what a title proves, as the tests write it: a decision or
+	// threats (`(D219)`, `(T5, T10, T12)`), a section (`(3.7)`, `(section 8)`), or a review's finding (`review 10`).
+	P7: /^(?:P7-[ABC]\d+(?: \((?:[DT]\d+(?:, [DT]\d+)*|\d+(?:\.\d+)?|section \d+)\)| review(?: \d+)?)?: )+/,
 };
+/**
+ * A segment that starts with a row's ID in any form, for condition 3 alone: a result that is no plain pass is a
+ * finding even when a note the strict form does not take (`P7-A6 (section 3.7): `) keeps it from any count. Phase 7's
+ * only, so the earlier exits read as they were recorded (phase 5's `P5-B-opt` stays excluded, D149).
+ */
+const LOOSE_ROW_TITLES = { P7: /^P7-[ABC]\d+(?!\d)/ };
 const VITEST_STATUS = { '✓': 'pass', '×': 'fail', '↓': 'skip', '□': 'todo' };
 const NODE_STATUS = { '✔': 'pass', '✖': 'fail', '﹣': 'skip' };
 const RETRIED = /\(retry x\d+\)/;
@@ -210,7 +233,7 @@ function claimedRows(segments, rowTitle) {
  * whose title claims a row, with its job, step, status and rows. Only a result line counts: Vitest's verbose
  * shape anywhere, node's spec shape in the lean-path step. A status is `pass` only for a passing mark with
  * no retry and no node directive (`# SKIP`, `# TODO`, `# EXPECTED FAILURE`); an unknown mark is its own
- * status, so a change of format fails closed. `prefix` is the phase whose titles it reads, `P2` to `P6`;
+ * status, so a change of format fails closed. `prefix` is the phase whose titles it reads, `P2` to `P7`;
  * each is read alone, so an earlier phase's reading is the same with a later phase's titles in the log.
  */
 export function readTitles(log, prefix = 'P2') {
@@ -236,10 +259,17 @@ export function readTitles(log, prefix = 'P2') {
 				? node[3].trim().toLowerCase()
 				: (NODE_STATUS[mark] ?? `unknown mark "${mark}"`);
 		} else continue;
-		const rows = claimedRows(segments, rowTitle);
-		if (rows.length === 0) continue;
 		if (status === 'pass' && RETRIED.test(text)) status = 'retried';
-		titles.push({ job, step, status, rows, text: text.trim() });
+		const rows = claimedRows(segments, rowTitle);
+		if (rows.length > 0) titles.push({ job, step, status, rows, text: text.trim() });
+		else if (status !== 'pass' && LOOSE_ROW_TITLES[prefix]) {
+			// No pass, so no count: its rows are named only for condition 3's message.
+			const loose = segments
+				.map((segment) => LOOSE_ROW_TITLES[prefix].exec(segment)?.[0])
+				.filter(Boolean);
+			if (loose.length > 0)
+				titles.push({ job, step, status, rows: [loose.at(-1).slice(3)], text: text.trim() });
+		}
 	}
 	return titles;
 }
@@ -740,9 +770,10 @@ export function checkExit({
 	const problems = [
 		...checkRun(loam, WORKFLOWS.loam, {
 			allowRerun,
-			// A run from before the shards (#902) is accepted for any phase, phase 2's older list for its own.
+			// A run from before the shards (#902) is accepted unless the phase's exit postdates them (`shardsOnly`),
+			// phase 2's older list for its own.
 			historicalJobs: [
-				WORKFLOWS.loam.beforeShardsJobs,
+				...(PHASES[phase].shardsOnly ? [] : [WORKFLOWS.loam.beforeShardsJobs]),
 				...(phase === 2 ? [WORKFLOWS.loam.phase2HistoricalJobs] : []),
 			],
 		}),
@@ -888,13 +919,13 @@ export function fetchRuns(loamId, ciId, desktopId, pluginsId) {
 
 const USAGE = [
 	'usage: node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 5 --milestone c | --phase 6 --milestone m1] [--allow-rerun] [--print-minimums]',
-	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> [--phase 5 --milestone a | --phase 6] [--allow-rerun] [--print-minimums]',
+	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> [--phase 5 --milestone a | --phase 6 | --phase 7] [--allow-rerun] [--print-minimums]',
 	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> <loam-plugins run id> --phase 5 [--milestone b] [--allow-rerun] [--print-minimums]',
 ].join('\n');
 
 /**
  * The arguments, or null when they are not the usage's: two run ids, three for a phase that reads the
- * desktop run (`--phase 5 --milestone a`, `--phase 6`), or four for one that also reads the plugins run,
+ * desktop run (`--phase 5 --milestone a`, `--phase 6`, `--phase 7`), or four for one that also reads the plugins run,
  * and each flag at most once; `--milestone` only with `--phase 5` or `6`. Phase 5 runs whole without
  * `--milestone` (four ids), and phase 6 runs whole without `--milestone` (three ids). A milestone is the
  * table's `'<phase>-<milestone>'`.
@@ -911,7 +942,7 @@ export function parseArgs(argv) {
 		if (!values.includes(value) || argv.indexOf(flag, at + 1) !== -1) return null;
 		return value;
 	};
-	const phaseValue = take('--phase', ['2', '3', '4', '5', '6']);
+	const phaseValue = take('--phase', ['2', '3', '4', '5', '6', '7']);
 	const milestone = take('--milestone', Object.values(PHASE_MILESTONES).flat());
 	if (phaseValue === null || milestone === null) return null;
 	const rest = argv.filter((_, index) => !taken.has(index));

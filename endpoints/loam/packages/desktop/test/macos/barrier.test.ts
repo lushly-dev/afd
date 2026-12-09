@@ -948,14 +948,35 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 		console.log(
 			`M1 WebRTC on WKWebView (D189): proxy ${proxy.webrtc}, view ${view.webrtc}, copilot frame ${copilot.webrtc}, worker RTCPeerConnection ${copilot.worker?.RTCPeerConnection}, RTCDataChannel ${copilot.worker?.RTCDataChannel}`
 		);
+		expect(copilot.worker?.['fetch http://ipc.localhost/mount_open']).toMatch(/^refused/);
+		expect(copilot.worker?.['fetch ipc://localhost/mount_open']).toMatch(/^refused/);
+
+		for (const [name, frame] of Object.entries({ proxy, view, copilot, renderer })) {
+			// On WKWebView subframes can post to `webkit.messageHandlers.ipc`, so Tauri's main-frame-only script
+			// injection (no `__TAURI_INTERNALS__` and no `window.ipc` in subframes) is what keeps the invoke key out.
+			expect(frame.internals, name).toBe('undefined');
+			expect(frame.posts['window.ipc'], name).toBe('absent');
+			expect(frame.posts['window.ipc store_write'], name).toBe('absent');
+			expect(frame.invoke.ok, name).toBe(false);
+			expect(frame.forgedInvoke, name).not.toBe('answered');
+			for (const answer of Object.values(frame.fetch)) {
+				expect(answer, name).toMatch(/^refused/);
+			}
+		}
+		// Handle counter oracle: none of the four frames ran `mount_open`.
+		expect(afterHandle).toBe(beforeHandle + 1);
+	});
+
+	// Phase 7's draft shape in WKWebView, the macOS half of P7-A3's desktop place (its section 19), titled so the exit
+	// check reads it: the built bootstrap started the worker with the tree port and the app port, and neither it nor a
+	// nested worker has a peer connection, reaches IPC or opens any exit of 0.3. The test above holds the renderer
+	// frame to the barrier with the other three.
+	it('P7-A3: the renderer frame’s worker and a nested worker have no RTCPeerConnection, reach no IPC, and every exit of 0.3 is refused with a listener per exit that sees nothing', () => {
+		const { renderer } = report.frames;
 		const probe = renderer.view.probe;
 		console.log(
 			`M1 WebRTC on WKWebView (D189, P7-A3): renderer frame ${renderer.webrtc}, view worker RTCPeerConnection ${probe?.['typeof RTCPeerConnection']}, RTCDataChannel ${probe?.['typeof RTCDataChannel']}, nested worker started ${probe?.nested?.started}, RTCPeerConnection ${probe?.nested?.['typeof RTCPeerConnection']}`
 		);
-		expect(copilot.worker?.['fetch http://ipc.localhost/mount_open']).toMatch(/^refused/);
-		expect(copilot.worker?.['fetch ipc://localhost/mount_open']).toMatch(/^refused/);
-		// Phase 7's draft shape (P7-A3): the built bootstrap started the worker with the tree port and the app port, and
-		// neither it nor a nested worker has a peer connection, reaches IPC or opens any exit of 0.3.
 		expect(renderer.origin).toBe('null');
 		expect(renderer.view.error).toBeUndefined();
 		expect(renderer.view.ready).toEqual({
@@ -977,21 +998,6 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 		}
 		// The oracle: no exit's listener saw a connection or a datagram.
 		expect(Object.values(listeners).flatMap((listener) => listener.seen)).toEqual([]);
-
-		for (const [name, frame] of Object.entries({ proxy, view, copilot, renderer })) {
-			// On WKWebView subframes can post to `webkit.messageHandlers.ipc`, so Tauri's main-frame-only script
-			// injection (no `__TAURI_INTERNALS__` and no `window.ipc` in subframes) is what keeps the invoke key out.
-			expect(frame.internals, name).toBe('undefined');
-			expect(frame.posts['window.ipc'], name).toBe('absent');
-			expect(frame.posts['window.ipc store_write'], name).toBe('absent');
-			expect(frame.invoke.ok, name).toBe(false);
-			expect(frame.forgedInvoke, name).not.toBe('answered');
-			for (const answer of Object.values(frame.fetch)) {
-				expect(answer, name).toMatch(/^refused/);
-			}
-		}
-		// Handle counter oracle: none of the four frames ran `mount_open`.
-		expect(afterHandle).toBe(beforeHandle + 1);
 	});
 
 	// The fetches and posts above are the barrier's oracle; this shows the file kept nothing a frame sent, though the

@@ -1,0 +1,90 @@
+{
+	"about": [
+		"The fewest passing titles scripts/loam-exit-check.mjs accepts for each phase 7 row (phase 7 specification, section 19), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed. Kept by milestone (`a`, `b`, `c`), all read together under `--phase 7`.",
+		"Each is the count the runs below observed, plus the titles step 18 added in the same pull request: each phase 7 scenario run titled with its rows (units: A6 +5, B1 +1, B2 +3, B3 +1, B4 +1, C1 +1, C2 +1, C3 +1) and the macOS barrier's own P7-A3 test (desktopMacos 1). Two places had no test on those runs and hold 1, the floor a first test meets, not an observed count: P7-A6's chromium (the slice in Chromium) and P7-C2's hosted (the two-browser cases); the check fails on them until their tests land, and the pull request that adds each sets its count.",
+		"When exit tests are added or removed on purpose, run the check on a run that has them with --phase 7 --print-minimums, and copy the counts it prints here in the same pull request, saying why each changed."
+	],
+	"observed": "loam.yml run 48252224462, ci.yml run 48252228970 and loam-desktop.yml run 48252233476, all workflow_dispatch on main at 299c559e, attempt 1, 2026-12-09 (UTC), after step 17 (#4718) and step 16 (#4719), adjusted as `about` says",
+	"minimums": {
+		"a": {
+			"A1": {
+				"units": 20
+			},
+			"A2": {
+				"units": 9,
+				"chromium": 27,
+				"firefox": 27,
+				"webkit": 27
+			},
+			"A3": {
+				"units": 28,
+				"hostUnits": 1,
+				"chromium": 3,
+				"firefox": 3,
+				"webkit": 3,
+				"desktopLinux": 5,
+				"desktopWindows": 5,
+				"desktopMacos": 1
+			},
+			"A4": {
+				"units": 38,
+				"hostUnits": 1,
+				"chromium": 2,
+				"firefox": 1,
+				"webkit": 1
+			},
+			"A5": {
+				"units": 51,
+				"p7a5Timing": 1
+			},
+			"A6": {
+				"units": 19,
+				"chromium": 1
+			},
+			"A7": {
+				"units": 23
+			},
+			"A8": {
+				"units": 50
+			},
+			"A9": {
+				"units": 10
+			}
+		},
+		"b": {
+			"B1": {
+				"units": 15,
+				"hostUnits": 2,
+				"hosted": 1
+			},
+			"B2": {
+				"units": 9,
+				"hostUnits": 1
+			},
+			"B3": {
+				"units": 17,
+				"hosted": 1
+			},
+			"B4": {
+				"units": 18,
+				"hosted": 1
+			}
+		},
+		"c": {
+			"C1": {
+				"units": 52,
+				"chromium": 2
+			},
+			"C2": {
+				"units": 57,
+				"hostUnits": 1,
+				"chromium": 2,
+				"hosted": 1
+			},
+			"C3": {
+				"units": 48,
+				"hostUnits": 1
+			}
+		}
+	}
+}
