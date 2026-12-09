@@ -451,6 +451,11 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      # The frozen prepare shares this checkout's Git common directory and the runner's home, so the
+      # finish step refuses a git configuration that changed after this step (#4611).
+      - name: Record the git configuration
+        id: git-configuration
+        run: node scripts/release-recover.mjs record
       # A stranded claim (#4161) is recovered by repacking its frozen source: a worktree at the
       # approved revision is installed, gated and packed here, before the tag token exists. GH_TOKEN
       # reaches only the API checks and the download of the stranded run's Specimen hosts, which
@@ -483,15 +488,21 @@ jobs:
           # GITHUB_TOKEN when the App's was not created.
           credential=$(printf 'x-access-token:%s' "${TAG_TOKEN:-$GH_TOKEN}" | base64 -w0)
           echo "::add-mask::$credential"
-          export GIT_CONFIG_COUNT=1
+          # No hook runs in this step's git commands, `git tag` and `git push` included (#4611): with
+          # LEFTHOOK=0 the repository's own do nothing, and any other was left by the frozen prepare.
+          unset GIT_CONFIG_PARAMETERS
+          export GIT_CONFIG_COUNT=2
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $credential"
+          export GIT_CONFIG_KEY_1=core.hooksPath
+          export GIT_CONFIG_VALUE_1=/dev/null
           node scripts/release-recover.mjs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_TOKEN: ${{ steps.tag-token.outputs.token }}
           NPM_CONFIG_PROVENANCE: true
           RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
+          RECOVERY_GIT_CONFIGURATION: ${{ steps.git-configuration.outputs.git-configuration }}
       # The recovery script holds its own claim when it fails; a cancelled or killed run cannot, so
       # this holds whatever claim GitHub shows this attempt owning (none, if it took none), from the
       # frozen checkout when there is one, as the release job's hold does.

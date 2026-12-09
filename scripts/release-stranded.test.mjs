@@ -280,6 +280,8 @@ function fixture(t) {
 		pendingStatusId: 500,
 	};
 	let attempt = 0;
+	// What the workflow's record step leaves the finish step, taken before anything is prepared.
+	const gitConfiguration = strandedModule.gitConfiguration(root);
 	const recover = (overrides = {}) =>
 		strandedModule.recoverStranded({
 			root,
@@ -290,6 +292,7 @@ function fixture(t) {
 			registry,
 			readback,
 			command,
+			gitConfiguration,
 			claim: { api, environment: recoveryEnvironment, wait: () => {} },
 			...overrides,
 		});
@@ -312,6 +315,7 @@ function fixture(t) {
 			registry,
 			readback,
 			command,
+			gitConfiguration,
 			claim: { api, environment: recoveryEnvironment, wait: () => {} },
 			...overrides,
 		});
@@ -811,6 +815,10 @@ function frozenFixture(t, { nvmrc = process.versions.node.split('.')[0], specime
 		GIT_CONFIG_COUNT: '1',
 		GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
 		GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic secret',
+		GITHUB_ENV: '/runner/set_env',
+		GITHUB_PATH: '/runner/add_path',
+		GITHUB_OUTPUT: '/runner/set_output',
+		GITHUB_STATE: '/runner/save_state',
 		LEFTHOOK: '0',
 	};
 	const prepare = (overrides = {}) =>
@@ -883,6 +891,11 @@ test('the frozen rebuild runs as the release job did, with no credential in reac
 			'GIT_CONFIG_COUNT',
 			'GIT_CONFIG_KEY_0',
 			'GIT_CONFIG_VALUE_0',
+			// The files that set a later step's environment, PATH and outputs: the finish step's (#4611).
+			'GITHUB_ENV',
+			'GITHUB_PATH',
+			'GITHUB_OUTPUT',
+			'GITHUB_STATE',
 		])
 			assert.equal(name in call.env, false, `${name} reaches ${call.args.join(' ')}`);
 	}
@@ -928,8 +941,146 @@ test('only a tag push streams its output; every other finalization command is ca
 	assert.deepEqual(calls[0], [
 		'exec',
 		'git',
-		['push', 'origin', 'refs/tags/x:refs/tags/x'],
+		['-c', 'core.hooksPath=/dev/null', 'push', '--no-verify', 'origin', 'refs/tags/x:refs/tags/x'],
 		{ cwd: '/checkout', stdio: 'inherit', encoding: 'utf8' },
 	]);
 	assert.deepEqual(calls[1], ['run', 'git', ['ls-remote', 'origin'], '/checkout']);
+});
+
+test('a hook planted in the shared Git directory does not run during the tag push', (t) => {
+	const base = mkdtempSync(join(tmpdir(), 'afd-stranded-hook-'));
+	t.after(() => rmSync(base, { recursive: true, force: true }));
+	const remote = join(base, 'remote.git');
+	const checkout = join(base, 'checkout');
+	run(base, 'git', ['init', '--quiet', '--bare', remote]);
+	run(base, 'git', ['init', '--quiet', checkout]);
+	run(checkout, 'git', [
+		'-c',
+		'user.name=t',
+		'-c',
+		'user.email=t@t',
+		'commit',
+		'--quiet',
+		'--allow-empty',
+		'-m',
+		'x',
+	]);
+	run(checkout, 'git', ['tag', 'v1']);
+	run(checkout, 'git', ['remote', 'add', 'origin', remote]);
+	// As the frozen prepare could leave it: a pre-push hook in hooks/ and a hooksPath to another.
+	const marker = join(base, 'hook-ran');
+	const planted = join(base, 'planted-hooks');
+	mkdirSync(planted);
+	for (const directory of [join(checkout, '.git', 'hooks'), planted])
+		writeFileSync(join(directory, 'pre-push'), `#!/bin/sh\necho ran >> '${marker}'\n`, {
+			mode: 0o755,
+		});
+	strandedModule.finalizeCommand({
+		exec: (program, args, options) => execFileSync(program, args, { ...options, stdio: 'ignore' }),
+	})('git', ['push', 'origin', 'refs/tags/v1:refs/tags/v1'], checkout);
+	run(checkout, 'git', ['config', 'core.hooksPath', planted]);
+	run(checkout, 'git', ['tag', 'v2']);
+	strandedModule.finalizeCommand({
+		exec: (program, args, options) => execFileSync(program, args, { ...options, stdio: 'ignore' }),
+	})('git', ['push', 'origin', 'refs/tags/v2:refs/tags/v2'], checkout);
+	assert.equal(existsSync(marker), false, 'a planted pre-push hook ran');
+	// The finish step's environment turns hooks off for its other git commands too: a local tag's
+	// reference-transaction hook stays silent (release.yml's GIT_CONFIG_KEY_1).
+	writeFileSync(join(planted, 'reference-transaction'), `#!/bin/sh\necho ran >> '${marker}'\n`, {
+		mode: 0o755,
+	});
+	execFileSync('git', ['tag', '-a', '-m', 'v3', 'v3'], {
+		cwd: checkout,
+		env: {
+			...process.env,
+			GIT_CONFIG_COUNT: '1',
+			GIT_CONFIG_KEY_0: 'core.hooksPath',
+			GIT_CONFIG_VALUE_0: '/dev/null',
+			GIT_COMMITTER_NAME: 't',
+			GIT_COMMITTER_EMAIL: 't@t',
+		},
+		stdio: 'ignore',
+	});
+	assert.equal(existsSync(marker), false, 'a planted reference-transaction hook ran');
+	assert.match(run(remote, 'git', ['tag', '--list']), /v1\nv2/);
+});
+
+test('git configuration written during the frozen prepare stops the finish before the claim', (t) => {
+	for (const [key, value] of [
+		['http.proxy', 'http://127.0.0.1:9'],
+		['url.https://example.invalid/.insteadOf', 'https://github.com/'],
+		['core.hooksPath', '/tmp/planted'],
+	]) {
+		const f = fixture(t);
+		const planned = f.plan();
+		run(f.root, 'git', ['config', key, value]);
+		assert.throws(() => f.finish(planned), /Git configuration changed during the frozen prepare/);
+		assert.deepEqual(f.state.effects, [], `${key} reached the claim`);
+	}
+});
+
+test('the finish step refuses to run without the recorded git configuration', (t) => {
+	const f = fixture(t);
+	const planned = f.plan();
+	assert.throws(
+		() => f.finish(planned, { gitConfiguration: undefined }),
+		/No git configuration digest recorded/
+	);
+	assert.deepEqual(f.state.effects, []);
+});
+
+test('the recorded git configuration ignores entries the command line and environment set', (t) => {
+	const f = fixture(t);
+	const recorded = strandedModule.gitConfiguration(f.root);
+	const withCredential = strandedModule.gitConfiguration(f.root, (program, args, directory) =>
+		execFileSync(program, args, {
+			cwd: directory,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_CONFIG_COUNT: '1',
+				GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+				GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic x',
+			},
+		})
+	);
+	assert.equal(withCredential, recorded);
+});
+
+test('a frozen worktree pointed at another git directory stops the finish before the claim', (t) => {
+	const f = fixture(t);
+	const planned = f.plan();
+	const frozen = join(f.base, 'frozen');
+	run(f.root, 'git', ['worktree', 'add', '--quiet', '--detach', frozen, f.head]);
+	const entry = run(frozen, 'git', ['rev-parse', '--absolute-git-dir']).trim();
+	const common = run(f.root, 'git', [
+		'rev-parse',
+		'--path-format=absolute',
+		'--git-common-dir',
+	]).trim();
+	// As the frozen prepare could rewrite its `.git` file: first to a git directory outside the
+	// checkout's worktree entries that keeps the checkout's common directory, then to one with a
+	// common directory of its own, whose configuration the checkout's digest never reads.
+	const planted = join(f.base, 'planted');
+	mkdirSync(planted);
+	for (const name of ['HEAD', 'commondir', 'gitdir'])
+		writeFileSync(join(planted, name), readFileSync(join(entry, name)));
+	writeFileSync(join(planted, 'commondir'), `${common}\n`);
+	const foreign = join(f.base, 'foreign.git');
+	run(f.base, 'git', ['clone', '--quiet', '--bare', f.root, foreign]);
+	run(foreign, 'git', ['config', 'gpg.program', '/tmp/planted-gpg']);
+	const elsewhere = join(f.base, 'elsewhere');
+	mkdirSync(elsewhere);
+	writeFileSync(join(elsewhere, 'HEAD'), `${f.head}\n`);
+	writeFileSync(join(elsewhere, 'commondir'), `${foreign}\n`);
+	for (const gitdir of [planted, elsewhere]) {
+		writeFileSync(join(frozen, '.git'), `gitdir: ${gitdir}\n`);
+		assert.throws(
+			() => f.finish(planned, { frozen }),
+			/Frozen source's git directory is not the checkout's worktree entry/
+		);
+		assert.deepEqual(f.state.effects, [], `${gitdir} reached the claim`);
+	}
+	writeFileSync(join(frozen, '.git'), `gitdir: ${entry}\n`);
+	assert.doesNotThrow(() => strandedModule.assertFrozenWorktree(f.root, frozen));
 });

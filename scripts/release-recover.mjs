@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /** Explicit operator recovery of a reviewed, artifact-bound npm publication. */
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { releaseClaim } from './release-claim.mjs';
 import { finalizeRelease } from './release-finalize.mjs';
@@ -21,7 +20,9 @@ import {
 } from './release-operations/recovery-approval.mjs';
 import { hash, json, run } from './release-operations/shared.mjs';
 import {
+	finalizeCommand,
 	finishStranded,
+	gitConfiguration,
 	holdClaim,
 	planStranded,
 	prepareFrozenSource,
@@ -29,9 +30,27 @@ import {
 
 // A stranded claim's recovery runs in two steps: `prepare` (no tag token) installs, gates and
 // repacks the frozen source; the default step finishes it. An evidence recovery needs only the second.
+// `record`, its own step before `prepare`, writes the checkout's git configuration digest as a step
+// output that `finish` compares (#4611); the frozen prepare can reach neither that step nor its output.
 const [phase = 'finish', ...extra] = process.argv.slice(2);
-if (!['prepare', 'finish'].includes(phase) || extra.length)
-	throw new Error('Usage: release-recover.mjs [prepare|finish]');
+if (!['record', 'prepare', 'finish'].includes(phase) || extra.length)
+	throw new Error('Usage: release-recover.mjs [record|prepare|finish]');
+if (phase === 'record') {
+	if (!process.env.GITHUB_OUTPUT) throw new Error('record writes a GitHub step output');
+	appendFileSync(
+		process.env.GITHUB_OUTPUT,
+		`git-configuration=${gitConfiguration(process.cwd())}\n`
+	);
+	process.exit(0);
+}
+// Before any other git command here, so a changed configuration applies to none of them.
+if (
+	phase === 'finish' &&
+	gitConfiguration(process.cwd()) !== process.env.RECOVERY_GIT_CONFIGURATION
+)
+	throw new Error(
+		'Git configuration changed since the record step, or was not recorded; recover from a fresh run'
+	);
 
 const repository = 'lushly-dev/afd';
 const root = process.cwd();
@@ -101,6 +120,7 @@ function finishRepack() {
 		approval,
 		output,
 		plan: json(planFile),
+		gitConfiguration: process.env.RECOVERY_GIT_CONFIGURATION,
 	});
 	console.log(
 		`Recovered the stranded claim ${approval.pendingStatusId} from a repack of ${approval.sourceRevision}`
@@ -210,11 +230,7 @@ function recoverRetained() {
 			plan,
 			receipt,
 			receiptFile,
-			command: (program, args, directory) =>
-				program === 'git' && args[0] === 'push'
-					? (execFileSync(program, args, { cwd: directory, stdio: 'inherit', encoding: 'utf8' }) ??
-						'')
-					: run(program, args, directory),
+			command: finalizeCommand(),
 		});
 		const result = releaseClaim({ action: 'complete', root: frozen, claim, plan, receipt });
 		save('npm-claim-result.json', result);
