@@ -23,9 +23,24 @@ describe('describeState', () => {
 		).toEqual({
 			value: [{ file: { name: 'a.png', size: 2, type: 'image/png' } }],
 			at: '[date 1970-01-01T00:00:00.000Z]',
-			none: '[undefined]',
+			none: { $undefined: true },
 		});
 		expect(describeState(new Date(Number.NaN))).toBe('[date invalid]');
+	});
+
+	it('keeps undefined apart from the text [undefined], and present through JSON (#4359)', () => {
+		const text = describeState({ value: '[undefined]' });
+		const none = describeState({ value: undefined });
+		expect(text).toEqual({ value: '[undefined]' });
+		expect(none).not.toEqual(text);
+		expect(JSON.parse(JSON.stringify(none))).toEqual({ value: { $undefined: true } });
+		expect(describeState([undefined])).toEqual([{ $undefined: true }]);
+	});
+
+	it('escapes a real object of the undefined tag form, so it does not read as undefined', () => {
+		expect(describeState({ $undefined: true })).not.toEqual(describeState(undefined));
+		expect(describeState({ $undefined: true })).toEqual({ $$undefined: true });
+		expect(describeState({ $$undefined: 1, other: 2 })).toEqual({ $$$undefined: 1, other: 2 });
 	});
 
 	it('gives a value of a class, and a cycle, as the capture describes them', () => {

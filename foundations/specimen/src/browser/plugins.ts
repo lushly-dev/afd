@@ -88,10 +88,18 @@ export async function enrichSchema(
 	return schema;
 }
 
-/** A value inspection can report: functions and nodes are described, cycles are cut. */
+/** A real key that could read as the `undefined` tag's gains a `$`, so the tag stays unique. */
+export const tagKey = (key: string): string => (/^\$+undefined$/.test(key) ? `$${key}` : key);
+
+/**
+ * A value inspection can report: functions and nodes are described, cycles are cut. `undefined`
+ * becomes `{ $undefined: true }`, a tag no string can take, so a field holding `undefined` stays
+ * present through JSON and never compares equal to the text `[undefined]` (#4359). A real key of
+ * one or more `$` and `undefined` gains a `$` (`tagKey`), so no real object takes the tag's form.
+ */
 export function describe(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
 	if (typeof value === 'function') return `[function ${value.name || 'anonymous'}]`;
-	if (typeof value === 'undefined') return '[undefined]';
+	if (typeof value === 'undefined') return { $undefined: true };
 	if (typeof value === 'bigint' || typeof value === 'symbol') return `[${typeof value}]`;
 	if (value === null || typeof value !== 'object') return value;
 	if (typeof Node !== 'undefined' && value instanceof Node)
@@ -101,6 +109,6 @@ export function describe(value: unknown, depth = 0, seen = new WeakSet<object>()
 	seen.add(value);
 	if (Array.isArray(value)) return value.map((item) => describe(item, depth + 1, seen));
 	return Object.fromEntries(
-		Object.entries(value).map(([key, item]) => [key, describe(item, depth + 1, seen)])
+		Object.entries(value).map(([key, item]) => [tagKey(key), describe(item, depth + 1, seen)])
 	);
 }

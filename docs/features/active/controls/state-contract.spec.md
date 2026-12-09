@@ -347,7 +347,8 @@ await claim(select, 'state:value', 'shows-b', () => expect(trigger).toHaveTextCo
   the capture phase, with
   its `detail` as the event channel describes it. The record is a new channel of the evidence,
   `state`, kept only in contract and coverage runs. Values are compared structurally after the
-  same serialization, a `File` by its name, size and type.
+  same serialization, a `File` by its name, size and type, and `undefined` as
+  `{ $undefined: true }`, which no string equals (#4359).
 - **Plumbing.** `runStory` passes only `observe` to the browser today
   (`foundations/specimen/src/contract.ts:36`); C1 also passes each tag's declarations.
   `ContractRun.rules` becomes a list, and `ContractFinding` gains `property` and `story`

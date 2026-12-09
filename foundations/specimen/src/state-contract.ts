@@ -98,7 +98,11 @@ export function stateWatch(
 	};
 }
 
-/** Structural equality of two serialized values, keys in any order. */
+/**
+ * Structural equality of two serialized values, keys in any order. The recorder gives `undefined`
+ * as `{ $undefined: true }` (`describe()` in `browser/plugins.ts`), so it never equals a string,
+ * the text `[undefined]` included, and a key holding it is still a present key (#4359).
+ */
 function same(left: unknown, right: unknown): boolean {
 	if (Object.is(left, right)) return true;
 	if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null)

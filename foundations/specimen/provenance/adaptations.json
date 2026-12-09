@@ -2520,11 +2520,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "ef40372fa7a9cb6a177330956a5e549999fda619b5d9557fc3ff18f82396f45e",
+      "current_import_sha256": "3f090ab4a963114ecaf263b701d8d078c0b82df79c3d3bacc6893fefc8bf6ff8",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "T05 step 3 plugins and inspection: the four plugin points (manifest schema source with plugin enrichment, context-provider themes, versioned token maps validated together, named command runners and command steps), a plain custom-element plugin fixture, specimen-inspect, and the FAST-AF plugin as a new private quarantined unit; publication authority unchanged; Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037)"
+      "import_reason": "T05 step 3 plugins and inspection: the four plugin points (manifest schema source with plugin enrichment, context-provider themes, versioned token maps validated together, named command runners and command steps), a plain custom-element plugin fixture, specimen-inspect, and the FAST-AF plugin as a new private quarantined unit; publication authority unchanged; Add multi-checkpoint capture sets, pin.clock, job config entries, and AFD-free job plugin points (#2037); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
     },
     {
       "path": "foundations/specimen/src/manifest.ts",
@@ -8758,11 +8758,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "910a67c9989e923179ff3ff7eb8a39addf229ff7f34a682a9d9716c80bb1e216",
+      "current_import_sha256": "bf285bf36c793b95499483afb8fdf2455f60130dc05fc086a63b30d6b421a9ef",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333)"
+      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
     },
     {
       "path": "foundations/specimen/src/state-contract.test.ts",
@@ -8770,11 +8770,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "498b42249f386c8723e65e3fbf8dad0c19046ab13085b4ec269fa6e59b3461fa",
+      "current_import_sha256": "5b22d0400dc3e3edb2e3717421f40c149dd019ff112a2dc6ba5b3a76d9aa350d",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275)"
+      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
     },
     {
       "path": "foundations/specimen/src/state-contract.ts",
@@ -8782,11 +8782,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "3e5f82d00eb8ad1a51c0d09331eadd19d3047d245b52620a04d7b494eb697897",
+      "current_import_sha256": "942d967734d338b62b4800c6accca7c3a94ba3392a9454aecfc81d2888160c27",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275)"
+      "import_reason": "Controls phase C1 (#4222): the component state contract in the story contract: state and stateless guide fields with their load checks, person() and script() play helpers and the evidence's state channel, the nine component-state@1 codes with per-tag severity in contract.state, and their fixtures; publication authority unchanged; Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); Settle deferred state members and skip protected fields in state checks (#4328); give the packed consumer check's first render a longer deadline (#4297); correct the raw /@fs/ alias comment after a real Windows check (#4275); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
     },
     {
       "path": "foundations/specimen/src/state.test.ts",
@@ -8842,11 +8842,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "1f666c77fd65e7ba7aa7cbb8bd97b9f60d8513a0419dcc88a79ae5ef96989f7d",
+      "current_import_sha256": "5cdc58741b4875831835cb54f9fc75f2952042394f48ac7f4b38193c4d1a0601",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333)"
+      "import_reason": "Controls phase C1 (#4222): component-state@1 rule set, person() and script() evidence, state and stateless guide fields, and their fixtures; Close the six component-state@1 gaps review of C1 found (#4333); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
     },
     {
       "path": "foundations/specimen/src/state-schema.ts",
@@ -8950,11 +8950,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "84faafcf65df08c5b6ad9003a90db06423b3de96e36ad7cd9fff9b4dda0845dd",
+      "current_import_sha256": "7604ebdbe20e2351f9b557958025e75afa52d75957045fab9a2dd790d1dc7b3b",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645)"
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359)"
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",
