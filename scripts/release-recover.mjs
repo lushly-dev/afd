@@ -20,37 +20,23 @@ import {
 } from './release-operations/recovery-approval.mjs';
 import { hash, json, run } from './release-operations/shared.mjs';
 import {
+	downloadStrandedSpecimenHosts,
 	finalizeCommand,
 	finishStranded,
-	gitConfiguration,
 	holdClaim,
 	planStranded,
 	prepareFrozenSource,
 } from './release-operations/stranded.mjs';
 
-// A stranded claim's recovery runs in two steps: `prepare` (no tag token) installs, gates and
-// repacks the frozen source; the default step finishes it. An evidence recovery needs only the second.
-// `record`, its own step before `prepare`, writes the checkout's git configuration digest as a step
-// output that `finish` compares (#4611); the frozen prepare can reach neither that step nor its output.
+// A stranded claim's recovery runs across three jobs (#4731): `preflight` (read-only GH_TOKEN, no
+// frozen code) validates the approval and downloads any Specimen hosts; `prepare` (its own job with
+// no credentials) installs, gates and repacks the frozen source; `finish` (the credentialed job,
+// never running frozen code) restores the prepared plan and tarballs, creates its own worktree,
+// verifies every registry tarball byte-for-byte, and finalizes. An evidence recovery needs only
+// `preflight` (to see it is not stranded) and `finish`.
 const [phase = 'finish', ...extra] = process.argv.slice(2);
-if (!['record', 'prepare', 'finish'].includes(phase) || extra.length)
-	throw new Error('Usage: release-recover.mjs [record|prepare|finish]');
-if (phase === 'record') {
-	if (!process.env.GITHUB_OUTPUT) throw new Error('record writes a GitHub step output');
-	appendFileSync(
-		process.env.GITHUB_OUTPUT,
-		`git-configuration=${gitConfiguration(process.cwd())}\n`
-	);
-	process.exit(0);
-}
-// Before any other git command here, so a changed configuration applies to none of them.
-if (
-	phase === 'finish' &&
-	gitConfiguration(process.cwd()) !== process.env.RECOVERY_GIT_CONFIGURATION
-)
-	throw new Error(
-		'Git configuration changed since the record step, or was not recorded; recover from a fresh run'
-	);
+if (!['preflight', 'prepare', 'finish'].includes(phase) || extra.length)
+	throw new Error('Usage: release-recover.mjs [preflight|prepare|finish]');
 
 const repository = 'lushly-dev/afd';
 const root = process.cwd();
@@ -70,19 +56,39 @@ const output = temporary && join(temporary, 'npm-recovery');
 const stranded = approval.mode === STRANDED_MODE;
 if (phase === 'prepare' && !stranded) console.log('An evidence recovery has nothing to prepare');
 else {
-	const original = api(`actions/runs/${approval.runId}/attempts/${approval.attempt}`);
-	if (stranded) {
-		validateStrandedAttempt(approval, original);
-		validateNoRetainedEvidence(
-			approval,
-			api(`actions/runs/${approval.runId}/artifacts?per_page=100`)
-		);
-		if (approval.failure)
-			validateStrandedFailureAttempt(
+	// `prepare` runs in a credential-free job (#4731); `preflight` and `finish` both run the API checks.
+	if (phase !== 'prepare') {
+		const original = api(`actions/runs/${approval.runId}/attempts/${approval.attempt}`);
+		if (stranded) {
+			validateStrandedAttempt(approval, original);
+			validateNoRetainedEvidence(
 				approval,
-				api(`actions/runs/${approval.failure.runId}/attempts/${approval.failure.attempt}`)
+				api(`actions/runs/${approval.runId}/artifacts?per_page=100`)
 			);
-	} else validateOriginalAttempt(approval, original);
+			if (approval.failure)
+				validateStrandedFailureAttempt(
+					approval,
+					api(`actions/runs/${approval.failure.runId}/attempts/${approval.failure.attempt}`)
+				);
+		} else validateOriginalAttempt(approval, original);
+	}
+	if (phase === 'preflight') {
+		if (!process.env.GITHUB_OUTPUT) throw new Error('preflight writes a GitHub step output');
+		let specimen = false;
+		if (stranded) {
+			requireHostedTemp();
+			specimen = downloadStrandedSpecimenHosts({ root, temporary, approval });
+		}
+		appendFileSync(process.env.GITHUB_OUTPUT, `stranded=${stranded}\nspecimen=${specimen}\n`);
+	} else {
+		requireHostedTemp();
+		if (!stranded) recoverRetained();
+		else if (phase === 'prepare') prepareRepack();
+		else finishRepack();
+	}
+}
+
+function requireHostedTemp() {
 	if (
 		!temporary ||
 		!isAbsolute(temporary) ||
@@ -90,14 +96,11 @@ else {
 		process.env.RUNNER_OS !== 'Linux'
 	)
 		throw new Error('Recovery requires a GitHub hosted runner temporary directory');
-	if (!stranded) recoverRetained();
-	else if (phase === 'prepare') prepareRepack();
-	else finishRepack();
 }
 
 /**
- * The stranded run retained no plan. This step, which has no tag token, checks out its source and
- * installs, gates and repacks it with no credential in its environment, leaving the sealed plan.
+ * The stranded run retained no plan. This job, which has no credentials (#4731), checks out its
+ * source and installs, gates and repacks it, leaving the sealed plan and tarballs for upload.
  */
 function prepareRepack() {
 	const frozen = join(temporary, 'npm-recovery-source');
@@ -109,18 +112,37 @@ function prepareRepack() {
 	const plan = planStranded({ frozen, approval, output, artifactsDirectory });
 	console.log(`Repacked ${plan.artifacts.length} packages at ${approval.sourceRevision}`);
 }
-/** The step with the tag token: re-verify the prepared plan, then adopt, finalize and complete. */
+/**
+ * The credentialed recovery job: restore the prepared plan and tarballs from the prepare job's
+ * artifact, create a clean worktree at the approved revision, re-verify every registry tarball
+ * byte-for-byte, then adopt, finalize and complete.
+ */
 function finishRepack() {
-	const planFile = join(output, 'npm-plan.json');
+	const prepared = join(temporary, 'npm-recovery-prepared');
+	const planFile = join(prepared, 'npm-recovery', 'npm-plan.json');
 	if (!existsSync(planFile))
-		throw new Error(`Run the prepare step first: no repacked plan at ${planFile}`);
+		throw new Error(`Run the prepare job first: no repacked plan at ${planFile}`);
+	const frozen = join(temporary, 'npm-recovery-source');
+	if (existsSync(output) || existsSync(frozen)) throw new Error('Recovery output already exists');
+	const plan = json(planFile);
+	if (
+		plan?.sourceRevision !== approval.sourceRevision ||
+		plan.intentDigest !== approval.intentDigest
+	)
+		throw new Error('Repacked plan differs from the recovery approval');
+	restoreRecoveryArtifacts(plan, prepared, temporary);
+	run('git', ['worktree', 'add', '--detach', frozen, approval.sourceRevision], root);
+	mkdirSync(output);
+	const save = (name, value) =>
+		writeFileSync(join(output, name), `${JSON.stringify(value, null, '\t')}\n`);
+	save('npm-plan.json', plan);
+	save('recovery-approval.json', approval);
 	finishStranded({
 		root,
-		frozen: join(temporary, 'npm-recovery-source'),
+		frozen,
 		approval,
 		output,
-		plan: json(planFile),
-		gitConfiguration: process.env.RECOVERY_GIT_CONFIGURATION,
+		plan,
 	});
 	console.log(
 		`Recovered the stranded claim ${approval.pendingStatusId} from a repack of ${approval.sourceRevision}`

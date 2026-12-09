@@ -218,6 +218,8 @@ main_checks = [
     "!Read npm release state",
     "!Publish",
     "!Version PRs",
+    "!Inspect held npm recovery",
+    "!Prepare stranded recovery source",
     "!Reconcile held npm publication",
     "!Specimen host (*",
     "!deploy",

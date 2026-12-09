@@ -409,16 +409,103 @@ jobs:
           PR_TOKEN: ${{ steps.pr-token.outputs.token }}
           APP_SLUG: ${{ steps.pr-token.outputs.token != '' && steps.pr-token.outputs.app-slug || '' }}
 
-  recover:
+  # Validates the recovery approval and, for a stranded claim, downloads any prebuilt Specimen hosts
+  # before the unprivileged prepare job runs any code from the frozen source (#4731).
+  recover-preflight:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    name: Inspect held npm recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      stranded: ${{ steps.preflight.outputs.stranded }}
+      specimen: ${{ steps.preflight.outputs.specimen }}
+      hosts_artifact: npm-recovery-specimen-hosts-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Inspect recovery approval
+        id: preflight
+        run: node scripts/release-recover.mjs preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
+      - name: Upload stranded Specimen hosts
+        if: steps.preflight.outputs.specimen == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-recovery-specimen-hosts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/specimen-hosts/
+          if-no-files-found: error
+          retention-days: 30
+
+  # A stranded claim (#4161) is recovered by repacking its frozen source in a job of its own with
+  # no credentials (#4731): no GH_TOKEN, no TAG_TOKEN, no OIDC, no npm environment, and no pnpm
+  # cache writes. Only the sealed plan and repacked tarballs cross to the credentialed recovery
+  # job as an artifact.
+  recover-prepare:
+    needs: recover-preflight
+    if: needs.recover-preflight.outputs.stranded == 'true'
+    name: Prepare stranded recovery source
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      prepared_artifact: npm-recovery-prepared-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download stranded Specimen hosts
+        if: needs.recover-preflight.outputs.specimen == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.recover-preflight.outputs.hosts_artifact }}
+          path: ${{ runner.temp }}/specimen-hosts
+      - name: Prepare the frozen source
+        run: node scripts/release-recover.mjs prepare
+        env:
+          RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
+      - name: Upload prepared stranded recovery
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-recovery-prepared-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/npm-recovery/npm-plan.json
+            ${{ runner.temp }}/npm-recovery/recovery-approval.json
+            ${{ runner.temp }}/npm-plan.json.artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  recover:
+    needs: [recover-preflight, recover-prepare]
+    if: >-
+      !cancelled() &&
+      needs.recover-preflight.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.recover-prepare.result)
     name: Reconcile held npm publication
     runs-on: ubuntu-latest
     concurrency: ${{ github.workflow }}-${{ github.ref }}-recovery
     # The release job's cap and for the same reason (readback waits per wave of uploads); a stranded
-    # claim's recovery also installs and gates the frozen source, then reads every artifact back in
-    # turn before finalization reads them again. Exceeding it cancels the job, which holds its claim.
-    # The tag token below lasts one hour, so a slower recovery uploads everything and then holds at
-    # its tags, for a finalization-only recovery to finish.
+    # claim's recovery reads every artifact back in turn before finalization reads them again.
+    # Exceeding it cancels the job, which holds its claim. The tag token below lasts one hour, so a
+    # slower recovery uploads everything and then holds at its tags, for a finalization-only
+    # recovery to finish.
     timeout-minutes: 240
     # npm trusted publishers name this environment, which deploys only from main (platform-releases.md).
     environment: npm
@@ -433,8 +520,8 @@ jobs:
       run:
         shell: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash -e {0}
     steps:
-      # No credential stays in git config, which the frozen worktree shares: only the finish step
-      # gives git one, through its environment (#4278).
+      # No credential stays in git config: only the finish step gives git one, through its
+      # environment (#4278). No frozen source code runs in this job (#4731).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -451,20 +538,12 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      # The frozen prepare shares this checkout's Git common directory and the runner's home, so the
-      # finish step refuses a git configuration that changed after this step (#4611).
-      - name: Record the git configuration
-        id: git-configuration
-        run: node scripts/release-recover.mjs record
-      # A stranded claim (#4161) is recovered by repacking its frozen source: a worktree at the
-      # approved revision is installed, gated and packed here, before the tag token exists. GH_TOKEN
-      # reaches only the API checks and the download of the stranded run's Specimen hosts, which
-      # come first; the install, gate and pack run without it. An evidence recovery skips this.
-      - name: Prepare the frozen source
-        run: node scripts/release-recover.mjs prepare
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
+      - name: Download prepared stranded recovery
+        if: needs.recover-preflight.outputs.stranded == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.recover-prepare.outputs.prepared_artifact }}
+          path: ${{ runner.temp }}/npm-recovery-prepared
       # GITHUB_TOKEN cannot create a ref at a commit whose workflow files differ from main's, which a
       # workflow change merged during the release causes (#952). This token is created late and
       # reaches only the next step. Without the App, or if the token cannot be created, the push
@@ -488,8 +567,7 @@ jobs:
           # GITHUB_TOKEN when the App's was not created.
           credential=$(printf 'x-access-token:%s' "${TAG_TOKEN:-$GH_TOKEN}" | base64 -w0)
           echo "::add-mask::$credential"
-          # No hook runs in this step's git commands, `git tag` and `git push` included (#4611): with
-          # LEFTHOOK=0 the repository's own do nothing, and any other was left by the frozen prepare.
+          # No hook runs in this step's git commands, `git tag` and `git push` included (#4611).
           unset GIT_CONFIG_PARAMETERS
           export GIT_CONFIG_COUNT=2
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
@@ -502,7 +580,6 @@ jobs:
           TAG_TOKEN: ${{ steps.tag-token.outputs.token }}
           NPM_CONFIG_PROVENANCE: true
           RECOVERY_APPROVAL: ${{ inputs.recovery_approval }}
-          RECOVERY_GIT_CONFIGURATION: ${{ steps.git-configuration.outputs.git-configuration }}
       # The recovery script holds its own claim when it fails; a cancelled or killed run cannot, so
       # this holds whatever claim GitHub shows this attempt owning (none, if it took none), from the
       # frozen checkout when there is one, as the release job's hold does.

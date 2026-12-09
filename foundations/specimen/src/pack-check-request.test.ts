@@ -44,9 +44,12 @@ describe('fingerprintsOnly requests', () => {
 		);
 		expect(parseContractRequest({ keepPackPass: true })).toEqual({ keepPackPass: true });
 		expect(() => parseContractRequest({ keepPackPass: 1 })).toThrow(/expected a boolean/);
-		// A library option: the commands' schemas do not take it yet (an exported schema's change
-		// needs a major release of Specimen's units).
-		expect(packRequestSchema.safeParse({ reusePass: true }).success).toBe(false);
-		expect(contractRequestSchema.safeParse({ keepPackPass: true }).success).toBe(false);
+		// The commands' schemas accept both options (#4645), and fingerprintsOnly still refuses reusePass.
+		expect(packRequestSchema.safeParse({ reusePass: true }).success).toBe(true);
+		expect(packCheckRequestSchema.safeParse({ reusePass: true, workers: 2 }).success).toBe(true);
+		expect(
+			packCheckRequestSchema.safeParse({ fingerprintsOnly: true, reusePass: true }).success
+		).toBe(false);
+		expect(contractRequestSchema.safeParse({ keepPackPass: true }).success).toBe(true);
 	});
 });

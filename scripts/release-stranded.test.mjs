@@ -848,6 +848,9 @@ function frozenFixture(t, { nvmrc = process.versions.node.split('.')[0], specime
 }
 test('the frozen rebuild runs as the release job did, with no credential in reach', (t) => {
 	const f = frozenFixture(t);
+	assert.throws(() => f.prepare(), /Missing prebuilt Specimen hosts from recovery preflight/);
+	mkdirSync(join(f.base, 'specimen-hosts'), { recursive: true });
+	f.calls.length = 0;
 	const toolchain = f.prepare();
 	assert.deepEqual(toolchain, { node: process.version, pnpm: '12.22.0' });
 	const summary = f.calls.map(({ kind, program, args }) =>
@@ -856,24 +859,17 @@ test('the frozen rebuild runs as the release job did, with no credential in reac
 	assert.deepEqual(summary, [
 		`run git worktree add`,
 		'run pnpm --version',
-		'run gh run download',
 		'exec pnpm install --frozen-lockfile',
 		'exec pnpm check:all',
 		'exec node tests/consumers/afd/verify-artifacts.mjs',
 		'exec node foundations/specimen/host/stage.mjs linux-x64-gnu',
 		'exec node foundations/specimen/host/stage.mjs win32-x64',
 	]);
-	const download = f.calls.find(({ program }) => program === 'gh');
-	assert.deepEqual(download.args.slice(2), [
-		'123',
-		'--repo',
-		'lushly-dev/afd',
-		'--pattern',
-		'specimen-host-binary-*',
-		'--dir',
-		join(f.base, 'specimen-hosts'),
-	]);
-	assert.equal(download.env.GH_TOKEN, 'gh', 'only the download is authenticated');
+	assert.equal(
+		f.calls.some(({ program }) => program === 'gh'),
+		false,
+		'the credential-free prepare job never calls gh'
+	);
 	assert.match(
 		f.calls.at(-1).args.at(-1),
 		/specimen-host-binary-win32-x64[\\/]specimen-host\.exe$/
@@ -899,6 +895,46 @@ test('the frozen rebuild runs as the release job did, with no credential in reac
 		])
 			assert.equal(name in call.env, false, `${name} reaches ${call.args.join(' ')}`);
 	}
+});
+test('recovery preflight downloads Specimen hosts only when Specimen is selected (#4731)', (t) => {
+	const f = frozenFixture(t);
+	const calls = [];
+	const downloaded = strandedModule.downloadStrandedSpecimenHosts({
+		root: join(f.base, 'repo'),
+		temporary: f.base,
+		approval: { runId: '123', sourceRevision: 'a'.repeat(40) },
+		environment: f.environment,
+		command: (program, args, directory, options) => {
+			calls.push({ program, args, directory, env: options?.env });
+			if (program === 'git') return JSON.stringify({ selectedUnits: ['specimen'] });
+			return '';
+		},
+	});
+	assert.equal(downloaded, true);
+	const download = calls.find(({ program }) => program === 'gh');
+	assert.deepEqual(download.args, [
+		'run',
+		'download',
+		'123',
+		'--repo',
+		'lushly-dev/afd',
+		'--pattern',
+		'specimen-host-binary-*',
+		'--dir',
+		join(f.base, 'specimen-hosts'),
+	]);
+	assert.equal(download.env.GH_TOKEN, 'gh');
+	const skipped = strandedModule.downloadStrandedSpecimenHosts({
+		root: join(f.base, 'repo'),
+		temporary: f.base,
+		approval: { runId: '123', sourceRevision: 'a'.repeat(40) },
+		environment: f.environment,
+		command: (program) => {
+			if (program === 'gh') throw new Error('unexpected gh call');
+			return JSON.stringify({ selectedUnits: ['afd-core'] });
+		},
+	});
+	assert.equal(skipped, false);
 });
 test('the frozen rebuild refuses another Node or pnpm before installing', (t) => {
 	for (const [options, command] of [
@@ -1019,14 +1055,34 @@ test('git configuration written during the frozen prepare stops the finish befor
 	}
 });
 
-test('the finish step refuses to run without the recorded git configuration', (t) => {
+test('the finish step refuses a malformed recorded git configuration digest', (t) => {
 	const f = fixture(t);
 	const planned = f.plan();
 	assert.throws(
-		() => f.finish(planned, { gitConfiguration: undefined }),
+		() => f.finish(planned, { gitConfiguration: '' }),
 		/No git configuration digest recorded/
 	);
 	assert.deepEqual(f.state.effects, []);
+});
+
+test('the finish step succeeds without gitConfiguration and refuses a forged plan channel (#4731)', (t) => {
+	const f = fixture(t);
+	const planned = f.plan();
+	assert.throws(
+		() => f.finish({ ...planned, distTag: 'canary' }, { gitConfiguration: undefined }),
+		/Repacked plan channel differs from the frozen source inventory/
+	);
+	assert.throws(
+		() =>
+			f.finish(
+				{ ...planned, route: planned.route === 'npm-main' ? 'npm-prerelease' : 'npm-main' },
+				{ gitConfiguration: undefined }
+			),
+		/Repacked plan channel differs from the frozen source inventory/
+	);
+	assert.deepEqual(f.state.effects, []);
+	const completed = f.finish(planned, { gitConfiguration: undefined });
+	assert.equal(completed.claim.state, 'succeeded');
 });
 
 test('the recorded git configuration ignores entries the command line and environment set', (t) => {
