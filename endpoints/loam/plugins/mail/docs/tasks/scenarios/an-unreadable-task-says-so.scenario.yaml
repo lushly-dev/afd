@@ -1,0 +1,50 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 8). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync). `[restart: mail]` is a directive
+# the build adds to Loam's runner (tasks/spec.md, 9.3): the fixture instance is stopped and started
+# again before the step, so its in-memory task store is empty, as the engine's is after a restart.
+# The instance's `-32602` does not say why it no longer knows the task, so Loam says neither that
+# the work runs nor that it ended (tasks/spec.md, 6.5).
+name: A task Loam can no longer read says so
+description: >-
+  When the engine restarted while my long command ran, I want to be told Loam can no longer read the
+  task and where the work's own state is, so that I am shown neither a task running for ever nor an
+  outcome Loam does not know.
+job: an-unreadable-task-says-so
+tags: [loam-runner, f8]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: The person starts the sync of account 1 as a task
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: "[restart: mail] After the engine restarted, reading the task says Loam cannot read it, and where to look"
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 30000
+    expect:
+      success: false
+      error:
+        code: HOST_LOAM_TASK_UNREADABLE
+        suggestion: { contains: mail-status }
+  - description: The person's list shows it unreadable, so the indicator stops counting it as running
+    command: task-list
+    input: {}
+    expect:
+      success: true
+      data:
+        tasks:
+          '0':
+            id: "${{ steps[0].data.task.id }}"
+            state: unreadable
+  - description: The engine's own state is still the record of its work
+    command: mail-status
+    input: {}
+    expect:
+      success: true
+      data:
+        work:
+          sync: { exists: true }

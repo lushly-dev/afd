@@ -1,0 +1,58 @@
+# Draft JTBD scenario for Mail's step F8 (tasks/spec.md, section 3, job 2). Checked, not run, until
+# built. Runs in Loam's runner on f8-base (see follow-a-long-sync). `[reload]` is a directive the
+# build adds to Loam's runner (tasks/spec.md, 9.3): the page is reloaded before the step, so the
+# kernel starts again from its store and keeps nothing in memory. In the kernel's own units the
+# runner builds a new kernel over the same store; in Chromium and on the desktop it reloads the page.
+# What a scenario cannot show: the desktop app quit and opened again (T-D2), which reads the same
+# SQLite store.
+name: A long sync is still there after a reload
+description: >-
+  When I reload Loam, or open it again, while a long sync runs, I want to see that the sync is still
+  running and follow it again, so that I do not start it a second time.
+job: still-running-after-reload
+tags: [loam-runner, f8, slice]
+clock: '2026-12-08T09:00:00Z'
+steps:
+  - description: The person starts the sync of account 1 as a task
+    command: task-start
+    input: { command: mail-sync, input: { account: 1 } }
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+  - description: "[reload] After a reload, the person's tasks still list it, as last read"
+    command: task-list
+    input: { state: running }
+    advanceClockMs: 20000
+    expect:
+      success: true
+      data:
+        tasks:
+          '0':
+            id: "${{ steps[0].data.task.id }}"
+            command: mail-sync
+            instance: mail
+            state: working
+          '1': { notExists: true }
+  - description: Reading it by its id reaches the engine again, and it is still working
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 15000
+    expect:
+      success: true
+      data:
+        task:
+          state: working
+          statusMessage: { contains: account 1 }
+  - description: Starting the same sync again is not needed, and the task finishes as before
+    command: task-get
+    input: { task: "${{ steps[0].data.task.id }}" }
+    advanceClockMs: 60000
+    expect:
+      success: true
+      data:
+        task:
+          state: completed
+        result:
+          success: true
