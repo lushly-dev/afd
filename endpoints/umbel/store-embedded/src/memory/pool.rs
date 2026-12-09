@@ -520,10 +520,7 @@ impl MemoryPool {
         if !self.path.exists() {
             return Err(missing());
         }
-        let mut conn = match self
-            .idle
-            .connect(&self.path, || connect(&self.path, self.timeout))
-        {
+        let mut conn = match self.idle.connect(|| connect(&self.path, self.timeout)) {
             Ok(conn) => conn,
             Err(_) if !self.path.exists() => return Err(missing()),
             Err(fail) => return Err(fail.into()),
@@ -617,9 +614,7 @@ impl MemoryPool {
             // file left unmarked.
             let _ = exclusion::apply(&self.path, self.exclude);
         }
-        let mut conn = self
-            .idle
-            .connect(&self.path, || connect(&self.path, self.timeout))?;
+        let mut conn = self.idle.connect(|| connect(&self.path, self.timeout))?;
         initialise(&mut conn, self.timeout)?;
         create_schema(
             &mut conn,

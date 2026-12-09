@@ -75,10 +75,11 @@ umbel-store-embedded = { path = ".", features = ["testkit"] }
 # `memory_erasure_bytes.rs` and `memory_backup.rs` read sealed blobs and destroyed keys back.
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 
-# The workspace lints, with one scoped exception (phase 3 section 5.4, D87): the macOS exclusion
-# calls `setxattr`, `getxattr` and `removexattr` through `libc`, which is `unsafe`, so
-# `unsafe_code` is `deny`, not `forbid`, and only `memory/exclusion.rs` allows it. Hand-written
-# `unsafe` anywhere else stays refused.
+# The workspace lints, with two scoped exceptions, so `unsafe_code` is `deny`, not `forbid`: the
+# macOS exclusion calls `setxattr`, `getxattr` and `removexattr` through `libc` (phase 3 section
+# 5.4, D87, `memory/exclusion.rs`), and the idle connections read the file a SQLite connection
+# opened from its own handle through SQLite's C API (#4684, `opened_file.rs`). Only those two
+# modules allow it. Hand-written `unsafe` anywhere else stays refused.
 [lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

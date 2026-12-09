@@ -1,5 +1,6 @@
-# Cargo settings for every Rust workspace in this repository: Umbel, the afd crate, Specimen's
-# host and the todo example's backend. Agents build them in many worktrees, often into one shared
+# Cargo settings for every Rust workspace in this repository: Umbel, Loam's (OS, desktop and the
+# mail engine), the afd crate, Specimen's host, the todo example's backend and the prototypes
+# under docs/. Agents build them in many worktrees, often into one shared
 # CARGO_TARGET_DIR, so each build's footprint is kept small. `pnpm rust:sweep` evicts what
 # builds no longer read.
 
@@ -13,3 +14,22 @@ incremental = false
 # keep full debug info, so backtraces and debuggers still see their code.
 [profile.dev.package."*"]
 debug = false
+
+[env]
+# The bundled SQLite (`libsqlite3-sys`'s `bundled` feature) is compiled with
+# `SQLITE_FCNTL_FILESTAT`, which answers a connection's own file descriptor on Unix, in every
+# workspace here that builds it: Umbel, Loam OS, Loam desktop, the mail engine and the mail store
+# bench. Umbel's idle connections, in Umbel's workspace and in the Loam OS host's, read which file
+# each connection opened from it rather than from the path
+# (`endpoints/umbel/store-embedded/src/opened_file.rs`, #4684). On Unix a build without it still
+# works, but every connection set then reads by path; Windows reads the handle through
+# `SQLITE_FCNTL_WIN32_GET_HANDLE` and needs neither flag. A `LIBSQLITE3_FLAGS` already set in the
+# environment takes the place of this one.
+#
+# SQLite calls both features diagnostic. They also define the SQL functions
+# `sqlite_filestat(schema)` and `sqlite_walstat(schema)`, which describe a connection's files,
+# locks and WAL; none of these workspaces runs SQL a caller supplies. SQLite 3.54.1 registers both
+# functions under `SQLITE_DEBUG || SQLITE_ENABLE_FILESTAT` but defines `sqlite_walstat`'s only under
+# `SQLITE_DEBUG || SQLITE_ENABLE_WALSTAT`, so it does not compile with `SQLITE_ENABLE_FILESTAT`
+# alone, and `SQLITE_ENABLE_WALSTAT` is set as well.
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_FILESTAT -DSQLITE_ENABLE_WALSTAT"

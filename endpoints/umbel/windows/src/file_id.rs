@@ -11,7 +11,7 @@
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -33,22 +33,22 @@ pub fn file_identity(file: &File) -> io::Result<(i128, i128)> {
     Ok((i128::from(volume), id.cast_signed()))
 }
 
-/// Return `(volume_serial_number, file_id)` for an open [`File`] handle via
+/// Return `(volume_serial_number, file_id)` for an open handle, a [`File`] or one borrowed, via
 /// `GetFileInformationByHandleEx(FileIdInfo)`: the 64-bit volume serial number and the 128-bit
 /// file id, which is unique on ReFS (a Dev Drive) as well as NTFS.
 ///
 /// # Errors
 /// Returns the OS error reported by `GetFileInformationByHandleEx` if the handle cannot be
 /// queried.
-pub fn file_id_128(file: &File) -> io::Result<(u64, u128)> {
+pub fn file_id_128(file: impl AsHandle) -> io::Result<(u64, u128)> {
     let mut info = MaybeUninit::<FILE_ID_INFO>::zeroed();
     let size = u32::try_from(std::mem::size_of::<FILE_ID_INFO>()).map_err(io::Error::other)?;
-    // SAFETY: `file` owns a live OS handle for the duration of the call, and `info.as_mut_ptr()`
+    // SAFETY: `file` is a live OS handle for the duration of the call, and `info.as_mut_ptr()`
     // points to valid, properly aligned writable storage of `size` bytes for `FILE_ID_INFO`, the
     // structure `FileIdInfo` fills.
     let ok = unsafe {
         GetFileInformationByHandleEx(
-            file.as_raw_handle() as HANDLE,
+            file.as_handle().as_raw_handle() as HANDLE,
             FileIdInfo,
             info.as_mut_ptr().cast(),
             size,
