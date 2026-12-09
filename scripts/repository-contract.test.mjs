@@ -948,6 +948,38 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 			/^\t\treporters: process\.env\.GITHUB_ACTIONS === 'true' \? \['verbose', 'github-actions'\] : \['verbose'\],$/m,
 			`health/${config}`
 		);
+	// Phase 7's places (its section 19): the renderer's own suite in each engine's job, the engines' and the desktop's
+	// configs verbose, and P7-A5's uninstrumented timing in the `loam` job, each read by `--phase 7`.
+	for (const config of [
+		'endpoints/loam/packages/web/vitest.engines.config.ts',
+		'endpoints/loam/packages/renderer/vitest.browser.config.ts',
+		'endpoints/loam/packages/desktop/vitest.desktop.config.ts',
+		'endpoints/loam/packages/desktop/vitest.macos.config.ts',
+	])
+		assert.match(
+			read(config),
+			/^\t\treporters: process\.env\.GITHUB_ACTIONS === 'true' \? \['verbose', 'github-actions'\] : \['verbose'\],$/m,
+			config
+		);
+	for (const [job, engine] of [
+		['loam', 'chromium'],
+		['firefox', 'firefox'],
+		['webkit', 'webkit'],
+	]) {
+		const block =
+			new RegExp(`^ {2}${job}:\\n[\\s\\S]*?(?=^ {2}[\\w-]+:\\n|$(?![\\s\\S]))`, 'm').exec(
+				loam
+			)?.[0] ?? '';
+		assert.match(
+			block,
+			new RegExp(`^ {10}pnpm -F @lushly-dev/loam-renderer test:browser --project ${engine}$`, 'm'),
+			job
+		);
+	}
+	assert.match(
+		loam,
+		/- name: P7-A5's timing, uninstrumented\n {8}run: pnpm -F @lushly-dev\/loam-kernel test:p7-a5-timing\n/
+	);
 	assert.match(read('packages/server/src/entry-points.test.ts'), /'P2-E2: /);
 	assert.match(read('scripts/plugin-manifest.test.mjs'), /test\("P2-E11: /);
 });

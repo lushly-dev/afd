@@ -34,7 +34,8 @@ export const WORKFLOWS = {
 			'OCI image',
 		],
 		// The jobs before the Chromium suite and the walk were split, with the whole suite in "Build, unit and Chromium"
-		// and every seed in "Editor walk": the runs phase 6's exit was recorded on. Accepted for any phase, though the runs
+		// and every seed in "Editor walk": the runs phase 6's exit was recorded on. Accepted for any phase but one marked
+		// `shardsOnly` (phase 7), though the runs
 		// recorded for phases 3 to 5 and for phase 6's M1 have fewer jobs still and were refused before this list too. No
 		// split run can be read as one, since none has an "Editor walk". #3996's two shards of 2026-12-03 had no manual run.
 		beforeShardsJobs: [
@@ -121,6 +122,26 @@ export const LOCATIONS = {
 		})),
 	},
 	budget: { label: 'Bundle budget', job: LOAM_JOB, step: 'Bundle budget', evidence: 'budget' },
+	// Phase 7's P7-A5: the 2 MiB draft's timing, in a step of its own with coverage off (#4489).
+	p7a5Timing: {
+		label: "P7-A5's timing",
+		job: LOAM_JOB,
+		step: "P7-A5's timing, uninstrumented",
+		silent: "P7-A5's timing printed no result the check can read",
+	},
+	// #706's engines, where phase 7's renderer suite (P7-A2, P7-A3) runs beside the web host's.
+	firefox: {
+		label: 'Firefox',
+		job: 'Firefox suites',
+		step: 'The mount, the view and the chord in Firefox',
+		silent: 'the Firefox suites printed no result the check can read',
+	},
+	webkit: {
+		label: 'WebKit',
+		job: 'WebKit suites',
+		step: 'The mount, the view and the chord in WebKit',
+		silent: 'the WebKit suites printed no result the check can read',
+	},
 	// As the Chromium suite's, in three jobs since #902. `before` is where a run from before the split walked every seed.
 	walk: {
 		label: 'Editor walk',
@@ -590,6 +611,67 @@ export const P5_BUDGET_ROWS = [
 	'The copilot runtime for the OpenAI kinds',
 ];
 
+/**
+ * Phase 7's rows: section 19 of endpoints/loam/docs/phases/7-builder/spec.md, by its Place column. "Units" is both
+ * halves since D162, the `loam` job's unit step and `loam-host`'s in the hosted job, each named where its row has
+ * titles; P7-A5's adds the step its timing runs in. "Browsers" is Chromium, and Firefox and WebKit where the row says
+ * all three engines or its tests run there; "Desktop" the desktop workflow's three jobs; "Hosted" the hosted
+ * criterion. A row's scenarios run in the unit step (`kernel/src/scenarios.test.ts`), titled with their rows. Change a
+ * row here only with its spec row.
+ */
+export const P7_ROWS = [
+	{ row: 'A1', in: ['units'] },
+	// "Browsers, all three engines": the renderer's own suite in each; its units (P7-A2's `app-kit-list`) in the unit step.
+	{ row: 'A2', in: ['units', 'chromium', 'firefox', 'webkit'] },
+	{
+		row: 'A3',
+		in: [
+			'units',
+			'hostUnits',
+			'chromium',
+			'firefox',
+			'webkit',
+			'desktopLinux',
+			'desktopWindows',
+			'desktopMacos',
+		],
+	},
+	{ row: 'A4', in: ['units', 'hostUnits', 'chromium', 'firefox', 'webkit'] },
+	{ row: 'A5', in: ['units', 'p7a5Timing'] },
+	{ row: 'A6', in: ['units', 'chromium'] },
+	{ row: 'A7', in: ['units'] },
+	{ row: 'A8', in: ['units'] },
+	{ row: 'A9', in: ['units'] },
+	{ row: 'B1', in: ['units', 'hostUnits', 'hosted'] },
+	{ row: 'B2', in: ['units', 'hostUnits'] },
+	{ row: 'B3', in: ['units', 'hosted'] },
+	{ row: 'B4', in: ['units', 'hosted'] },
+	{ row: 'C1', in: ['units', 'chromium'] },
+	{ row: 'C2', in: ['units', 'hostUnits', 'chromium', 'hosted'] },
+	{ row: 'C3', in: ['units', 'hostUnits'] },
+];
+
+/**
+ * Section 14's rows, by the start of the label the budget script prints: first paint's two, which 14.1 keeps, then
+ * each row phase 7 added (14.2, and the amendments 14.4 to 14.18). Under D115, as phase 6's.
+ */
+export const P7_BUDGET_ROWS = [
+	'JavaScript, minified',
+	'JavaScript, gzip',
+	"The renderer frame's `bootstrap.js`, minified",
+	"The renderer frame's `kit.js`, the 11 Violet elements",
+	"The chrome's `worker` chunk",
+	"The chrome's `builder` chunk",
+	"The builder stage's `stage-export` and `preview-surface` chunks",
+	"The builder's `stage-team` chunk",
+	"The kernel's `copilot-builder` chunks",
+	"The kernel's `app-events` chunk",
+	"The kernel's `kit-content` chunk",
+	"The chrome's `kit-editors` chunk",
+	"The kernel's `automation-wiring` and `-executor` chunks",
+	"The chrome's `automations` chunk",
+];
+
 /** The committed minimum count of passing titles for each row and place (see the file's `about`). */
 export const MINIMUMS_FILE = 'loam-exit-check.minimums.json';
 /** Phase 3's, in the same shape; E12 reads phase 2's file. */
@@ -600,6 +682,8 @@ export const P4_MINIMUMS_FILE = 'loam-exit-check.p4.minimums.json';
 export const P6_MINIMUMS_FILE = 'loam-exit-check.p6.minimums.json';
 /** Phase 5's, in phase 6's shape, by milestone: `{ "minimums": { "a": { "A1": { "kernelUnits": n } } } }`. */
 export const P5_MINIMUMS_FILE = 'loam-exit-check.p5.minimums.json';
+/** Phase 7's, in phase 6's shape, by milestone: `{ "minimums": { "a": { "A1": { "units": n } } } }`. */
+export const P7_MINIMUMS_FILE = 'loam-exit-check.p7.minimums.json';
 
 /**
  * Each phase the check reads, by its number: its title prefix, its rows, its minimums file, and its budget.
@@ -695,6 +779,24 @@ export const PHASES = {
 		budgetLine: "Section 16's bundle rows",
 		desktop: true,
 		plugins: true,
+		line: {},
+	},
+	// Phase 7 exit (step 18): section 19's rows across the loam, ci and desktop runs, and section 14's bundle rows,
+	// though no row's place names the budget (`budgetLine`). Its minimums are kept by milestone, as section 1 has them.
+	7: {
+		prefix: 'P7',
+		rows: P7_ROWS,
+		minimumsFile: P7_MINIMUMS_FILE,
+		milestoneKeys: {
+			a: P7_ROWS.filter(({ row }) => row.startsWith('A')),
+			b: P7_ROWS.filter(({ row }) => row.startsWith('B')),
+			c: P7_ROWS.filter(({ row }) => row.startsWith('C')),
+		},
+		budgetRows: P7_BUDGET_ROWS,
+		budgetLine: "Section 14's bundle rows",
+		desktop: true,
+		// Its runs postdate #902's shards, so a run with the Chromium suite in one job is refused.
+		shardsOnly: true,
 		line: {},
 	},
 };

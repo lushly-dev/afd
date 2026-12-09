@@ -1073,14 +1073,20 @@ test('a frozen worktree pointed at another git directory stops the finish before
 	mkdirSync(elsewhere);
 	writeFileSync(join(elsewhere, 'HEAD'), `${f.head}\n`);
 	writeFileSync(join(elsewhere, 'commondir'), `${foreign}\n`);
-	for (const gitdir of [planted, elsewhere]) {
+	// Git for Windows marks a worktree's `.git` file hidden, and Windows refuses to truncate a hidden
+	// file (EPERM), so each rewrite replaces it.
+	const pointAt = (gitdir) => {
+		rmSync(join(frozen, '.git'));
 		writeFileSync(join(frozen, '.git'), `gitdir: ${gitdir}\n`);
+	};
+	for (const gitdir of [planted, elsewhere]) {
+		pointAt(gitdir);
 		assert.throws(
 			() => f.finish(planned, { frozen }),
 			/Frozen source's git directory is not the checkout's worktree entry/
 		);
 		assert.deepEqual(f.state.effects, [], `${gitdir} reached the claim`);
 	}
-	writeFileSync(join(frozen, '.git'), `gitdir: ${entry}\n`);
+	pointAt(entry);
 	assert.doesNotThrow(() => strandedModule.assertFrozenWorktree(f.root, frozen));
 });
