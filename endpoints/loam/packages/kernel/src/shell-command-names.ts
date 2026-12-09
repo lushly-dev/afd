@@ -214,8 +214,8 @@ export const SHELL_COMMAND_NAMES = [
 	// Its step 13 (10.6): revoke a team version, an owner's, or a self version, its author's.
 	'app-revoke',
 	'app-revoke-self',
-	// Its step 16 (13.2, 13.4): the person's automations (D231), last, so the shell's tools before them keep their place
-	// under an agent's 128-tool list (4.5).
+	// Its step 16 (13.2, 13.4): the person's automations (D231); `buildCopilotTools` ranks these ahead of app and other
+	// shell tools so deployments past the 128-tool cap keep them visible (#4720).
 	'automation-option-list',
 	'automation-create',
 	'automation-list',

@@ -297,10 +297,9 @@ export function createAppEvents(options: AppEventsOptionsV1): AppEventsInnerV1 {
 }
 
 const enc = encodeURIComponent;
-const pad = (seq: number): string => String(seq).padStart(15, '0');
 const streamId = (workspace: string, person: string): string => `${workspace}\u0000${person}`;
 const rowId = (workspace: string, person: string, seq: number): string =>
-	`${streamId(workspace, person)}\u0000${pad(seq)}`;
+	`${streamId(workspace, person)}\u0000${String(seq).padStart(15, '0')}`;
 
 interface HeadRowV1 {
 	id: string;
@@ -321,15 +320,22 @@ const isConflict = (cause: unknown): boolean => (cause as { status?: number })?.
  * same person) conflicts on its `createOnly` row, and the batch is tried again from the head.
  */
 export async function appendAppEvents(store: DataAdapter, append: AppEventAppendV1): Promise<void> {
-	const { workspace, person } = append;
+	const { workspace, person, traceId, events } = append;
 	const id = streamId(workspace, person);
-	const keys = append.events.map((_, index) => `${id}\u0000${append.traceId}\u0000${index}`);
+	const keyOf = (i: number) => `${id}\u0000${traceId}\u0000${i}`;
 	for (let attempt = 0; attempt < APPEND_ATTEMPTS; attempt++) {
-		const written = await Promise.all(keys.map((key) => store.get(APP_EVENT_KEY_TABLE, key)));
-		const fresh = append.events
-			.map((event, index) => ({ event, key: keys[index] as string }))
-			.filter((_, index) => written[index] === null);
-		if (fresh.length === 0) return;
+		const fresh: Array<{ event: HeldAppEventV1; key: string }> = [];
+		for (let i = 0; i < events.length; i++) {
+			const key = keyOf(i);
+			if (await store.get(APP_EVENT_KEY_TABLE, key)) continue;
+			const old = await store.get<{ workspace?: string; person?: string }>(
+				APP_EVENT_KEY_TABLE,
+				`${traceId}\u0000${i}`
+			);
+			if (old?.workspace === workspace && old.person === person) continue;
+			fresh.push({ event: events[i] as HeldAppEventV1, key });
+		}
+		if (!fresh.length) return;
 		const head = (await store.get<HeadRowV1>(APP_EVENT_HEAD_TABLE, id)) ?? {
 			id,
 			workspace,
@@ -372,20 +378,13 @@ export async function appendAppEvents(store: DataAdapter, append: AppEventAppend
 		// Retention (13.2): the oldest go in the batch that writes, with their keys, so one person's apps push out only
 		// their own person's events.
 		const oldest = Math.max(head.oldest, seq - APP_EVENT_RETENTION + 1);
-		const pruned: number[] = [];
-		for (let at = head.oldest; at < oldest; at++) pruned.push(at);
-		const prunedRows = await Promise.all(
-			pruned.map((at) => store.get<AppEventRowV1>(APP_EVENT_TABLE, rowId(workspace, person, at)))
-		);
-		pruned.forEach((at, index) => {
-			operations.push({
-				method: 'DELETE',
-				path: `/${APP_EVENT_TABLE}/${enc(rowId(workspace, person, at))}`,
-			});
-			const key = prunedRows[index]?.key;
+		for (let at = head.oldest; at < oldest; at++) {
+			const rid = rowId(workspace, person, at);
+			const key = (await store.get<AppEventRowV1>(APP_EVENT_TABLE, rid))?.key;
+			operations.push({ method: 'DELETE', path: `/${APP_EVENT_TABLE}/${enc(rid)}` });
 			if (key !== undefined)
 				operations.push({ method: 'DELETE', path: `/${APP_EVENT_KEY_TABLE}/${enc(key)}` });
-		});
+		}
 		operations.push({
 			method: 'PUT',
 			path: `/${APP_EVENT_HEAD_TABLE}/${enc(id)}`,

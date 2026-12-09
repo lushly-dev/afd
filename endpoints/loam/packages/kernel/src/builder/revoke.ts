@@ -27,6 +27,7 @@ import {
 	ARTIFACT_VERSION_TABLE,
 	type ArtifactInstallV1,
 	artifactVersionRecordId,
+	SELF_REVOKED_TABLE,
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
 	TEAM_LIMITS,
@@ -437,18 +438,32 @@ export function createRevocation(deps: RevokeDeps) {
 							'Ask an owner to revoke it with app-revoke'
 						),
 					};
+				const revokedAt = new Date(kit.callNow(context)).toISOString();
 				const next: StoredAppVersionV1 = {
 					...version,
 					revoked: {
 						by: owned.person,
-						at: new Date(kit.callNow(context)).toISOString(),
+						at: revokedAt,
 						reason,
 					},
 				};
 				const path = `/${ARTIFACT_VERSION_TABLE}/${encodeURIComponent(version.id)}`;
+				const key = teamVersionKey(workspace, input.artifact, input.version);
 				const { summary } = await store.batch([
 					{ method: 'DELETE', path },
 					{ method: 'PUT', path, body: next },
+					{
+						method: 'PUT',
+						path: `/${SELF_REVOKED_TABLE}/${encodeURIComponent(key)}`,
+						body: {
+							id: key,
+							workspace,
+							owner: owned.person,
+							artifact: input.artifact,
+							version: input.version,
+							at: revokedAt,
+						},
+					},
 				]);
 				if (summary.failed > 0)
 					throw new Error(`The store could not revoke version ${input.version}`);

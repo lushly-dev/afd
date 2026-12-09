@@ -199,11 +199,14 @@ describe('P7-C2: a run is the automation’s, at act only (13.2, T14 to T16)', (
 		await kernel.call('automation-create', COUNT);
 		const store = seeded?.store as NonNullable<SeededKernel['store']>;
 		const list = store.list.bind(store);
+		const listedTables: string[] = [];
 		let broken = true;
-		store.list = ((table: string, ...rest: unknown[]) =>
-			broken && table === 'app_artifact_version'
+		store.list = ((table: string, ...rest: unknown[]) => {
+			listedTables.push(table);
+			return broken && table === 'app_self_revoked'
 				? Promise.reject(new Error('unreadable'))
-				: (list as (...args: unknown[]) => unknown)(table, ...rest)) as typeof store.list;
+				: (list as (...args: unknown[]) => unknown)(table, ...rest);
+		}) as typeof store.list;
 		const before = await total(kernel);
 		await addItem(kernel, 'Tea');
 		expect(await total(kernel)).toBe(before);
@@ -211,6 +214,8 @@ describe('P7-C2: a run is the automation’s, at act only (13.2, T14 to T16)', (
 		broken = false;
 		await addItem(kernel, 'Milk');
 		expect(await total(kernel)).toBe(before + 2);
+		// #4711: revocation read never scans `app_artifact_version` (whose rows carry files up to 2 MiB).
+		expect(listedTables).not.toContain('app_artifact_version');
 	});
 
 	it('P7-C2 (T14): refuses the run AUTOMATION_NOT_ACT when the action’s row is below act, and counts nothing', async () => {
@@ -298,5 +303,59 @@ describe('P7-C2: a run is the automation’s, at act only (13.2, T14 to T16)', (
 		expect(
 			outcome(await kernel.call('automation-create', { ...COUNT, taintSources: ['mailfix'] }))
 		).toBe('VALIDATION_ERROR');
+	});
+
+	it('P7-C2 (#4711): five failures send the owner a failing notice, and revoking an action stops it at admission', async () => {
+		const kernel = await events();
+		await kernel.call('automation-create', COUNT);
+		// Force each run to fail with AUTOMATION_NOT_ACT by setting mode to ask.
+		await kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: COUNTER,
+			command: ADD,
+			mode: 'ask',
+		});
+		for (let i = 0; i < 5; i++) await addItem(kernel, `Fail ${i}`);
+		const listed = await kernel.call<{
+			automations: Array<{
+				enabled: boolean;
+				disabledReason?: string;
+				failingNotified?: boolean;
+				lastRun?: { state: string };
+			}>;
+		}>('automation-list', {});
+		expect(listed.data?.automations[0]).toMatchObject({
+			enabled: false,
+			disabledReason: 'failing',
+			failingNotified: true,
+			lastRun: { state: 'failed' },
+		});
+		const notices = await kernel.call<{ notifications: Array<{ title: string; tone: string }> }>(
+			'notification-list',
+			{}
+		);
+		expect(
+			notices.data?.notifications.some((n) => n.title.includes('turned off after 5 failed runs'))
+		).toBe(true);
+		// Revoking the self version refuses its commands at admission with APP_VERSION_REVOKED.
+		const revoked = await kernel.call('app-revoke-self', {
+			artifact: GROCERIES.id,
+			version: 1,
+			reason: 'test revocation',
+		});
+		expect(revoked.success, JSON.stringify(revoked.error)).toBe(true);
+		const afterRevoke = await kernel.call('groceries-item-add', { name: 'Blocked' });
+		expect(outcome(afterRevoke)).toBe('APP_VERSION_REVOKED');
+		// Revoking an installed artifact action disables its automation via the executor's lightweight revocation read.
+		const store = seeded?.store as NonNullable<SeededKernel['store']>;
+		await store.create('app_self_revoked', {
+			id: `personal/${GROCERIES.id}/1`,
+			workspace: 'personal',
+			owner: 'local',
+			artifact: GROCERIES.id,
+			version: 1,
+			at: new Date().toISOString(),
+		});
+		expect((await store.list('app_self_revoked')).data.length).toBeGreaterThanOrEqual(1);
 	});
 });

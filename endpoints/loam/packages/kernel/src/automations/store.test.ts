@@ -13,6 +13,7 @@ import {
 	AUTOMATION_LIMITS,
 	AUTOMATION_RUN_TABLE,
 	AUTOMATION_STATE_TABLE,
+	AUTOMATION_STATE_VER_TABLE,
 	type AutomationRunRowV1,
 	type AutomationStateV1,
 	type AutomationWriteV1,
@@ -409,5 +410,124 @@ describe('P7-C2: automations claim, settle and runs (13.2)', () => {
 			finishedAt: 2,
 			automation: { id: 'aut_aaaaaaaaaaaaaaaaaaaa', event: 'evt_aaaaaaaaaaaaaaaaaaaa' },
 		});
+	});
+
+	it('P7-C2 (#4711): enforces the 50-automation limit atomically across concurrent creates', async () => {
+		const store = new MemoryAdapter();
+		const a = createAutomationStore(store, 'personal', seeded(101));
+		const b = createAutomationStore(store, 'personal', seeded(202));
+		for (let i = 0; i < AUTOMATION_LIMITS.perPerson - 1; i++) await a.create(ADA, WRITE, i);
+		const results = await Promise.allSettled([
+			a.create(ADA, WRITE, 50),
+			b.create(ADA, WRITE, 51),
+			a.create(ADA, WRITE, 52),
+		]);
+		const ok = results.filter((r) => r.status === 'fulfilled');
+		const rejected = results.filter((r) => r.status === 'rejected');
+		expect(ok).toHaveLength(1);
+		expect(rejected).toHaveLength(2);
+		for (const r of rejected)
+			expect((r as PromiseRejectedResult).reason).toMatchObject({ code: 'AUTOMATION_LIMIT' });
+		expect(await a.list(ADA)).toHaveLength(AUTOMATION_LIMITS.perPerson);
+	});
+
+	it('P7-C2 (#4711): versions automation_state writes, records lastRun, and persists failingNotified', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(303));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 6);
+		let now = 10;
+		for (let i = 0; i < AUTOMATION_LIMITS.failures; i++) {
+			const [claim] = (
+				await automations.claimRound(ADA, { executor: 'exe_a', automations: [id] }, now)
+			).claims;
+			expect(claim).toBeDefined();
+			const settled = await automations.settle(
+				ADA,
+				{
+					executor: 'exe_a',
+					run: claim?.run as string,
+					state: 'failed',
+					call: { command: 'counter-add', mode: 'act', outcome: 'error', code: 'COMMAND_FAILED' },
+					errorCode: 'COMMAND_FAILED',
+				},
+				now + 5
+			);
+			if (i === AUTOMATION_LIMITS.failures - 1) expect(settled.disabled).toBe('failing');
+			now += 10;
+		}
+		const [beforeNotify] = await automations.list(ADA);
+		expect(beforeNotify?.disabledReason).toBe('failing');
+		expect(beforeNotify?.failingNotified).toBeUndefined();
+		expect(beforeNotify?.lastRun).toEqual({ state: 'failed', at: now - 5 });
+		await automations.claimRound(
+			ADA,
+			{ executor: 'exe_a', automations: [], notified: [id] },
+			now + 1
+		);
+		const [afterNotify] = await automations.list(ADA);
+		expect(afterNotify?.failingNotified).toBe(true);
+		const state = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		expect((state?.version ?? 0) > 0).toBe(true);
+	});
+
+	it('P7-C2 (#4711): rejects stale-version claim writes and retries settle after a concurrent state bump', async () => {
+		const store = new MemoryAdapter();
+		const automations = createAutomationStore(store, 'personal', seeded(404));
+		const { id } = await automations.create(ADA, WRITE, 0);
+		await publish(store, 2);
+		// Pre-create the next version key so a stale-version claim conflicts and writes nothing.
+		await store.create(AUTOMATION_STATE_VER_TABLE, {
+			id: `${id}\u00001`,
+			workspace: 'personal',
+			owner: ADA,
+		});
+		const conflicted = await automations.claimRound(
+			ADA,
+			{ executor: 'exe_a', automations: [id] },
+			10
+		);
+		expect(conflicted.claims).toEqual([]);
+		expect((await store.list(AUTOMATION_RUN_TABLE)).data).toHaveLength(0);
+		// Advance state.version to match the pre-created key, claim, then simulate a concurrent state bump before settle.
+		const st0 = (await store.get<AutomationStateV1>(
+			AUTOMATION_STATE_TABLE,
+			id
+		)) as AutomationStateV1;
+		await store.update(AUTOMATION_STATE_TABLE, id, { ...st0, version: 1 } as never);
+		const [claim] = (
+			await automations.claimRound(ADA, { executor: 'exe_a', automations: [id] }, 20)
+		).claims;
+		expect(claim).toBeDefined();
+		const st1 = (await store.get<AutomationStateV1>(
+			AUTOMATION_STATE_TABLE,
+			id
+		)) as AutomationStateV1;
+		// Concurrent writer bumps version by 1 (and moves cursor forward) while settle is about to write.
+		await store.create(AUTOMATION_STATE_VER_TABLE, {
+			id: `${id}\u0000${(st1.version ?? 0) + 1}`,
+			workspace: 'personal',
+			owner: ADA,
+		});
+		await store.update(AUTOMATION_STATE_TABLE, id, {
+			...st1,
+			version: (st1.version ?? 0) + 1,
+			cursor: st1.cursor + 1,
+		} as never);
+		// Settle sees the updated version (or retries on conflict) and preserves the concurrent cursor advance.
+		const settled = await automations.settle(
+			ADA,
+			{
+				executor: 'exe_a',
+				run: claim?.run as string,
+				state: 'done',
+				call: { command: 'counter-add', mode: 'act', outcome: 'ok' },
+			},
+			25
+		);
+		expect(settled.state).toBe('done');
+		const after = await store.get<AutomationStateV1>(AUTOMATION_STATE_TABLE, id);
+		expect(after?.cursor).toBe(st1.cursor + 1);
+		expect(after?.lastRun).toEqual({ state: 'done', at: 25 });
 	});
 });

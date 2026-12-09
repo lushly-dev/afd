@@ -22,6 +22,7 @@ interface AutomationRow {
 	action: { instance: string; command: string };
 	enabled: boolean;
 	disabledReason?: 'failing' | 'revoked';
+	lastRun?: { state: string; at: number };
 }
 interface TriggerOption {
 	instance: string;
@@ -49,14 +50,15 @@ const failed = (answer: Answer): string =>
 		.join('. ');
 
 const OFF_WORDS: Record<NonNullable<AutomationRow['disabledReason']>, string> = {
-	failing: 'Off: its last five runs failed. Delete it and make it again to retry.',
-	revoked: 'Off: the version of the app it calls was taken back.',
+	failing: 'Off: last five runs failed. Delete and recreate to retry.',
+	revoked: 'Off: the app version it calls was revoked.',
 };
 
 const RUN_WORDS: Record<string, string> = {
 	claimed: 'running now',
+	running: 'running now',
 	done: 'succeeded',
-	failed: 'failed',
+	missed: 'missed events',
 };
 
 /** A constant typed as the action's schema says: a number, a true or false, or else the text as written. */
@@ -113,7 +115,7 @@ export class LoamAutomationsSection extends SettingsElement {
 		this.#body.replaceChildren(
 			...(rows.length === 0
 				? [el('p', { class: 'note' }, 'You have no automations.')]
-				: rows.map((row) => this.#row(row, last.get(`automation:${row.id}`))))
+				: rows.map((row) => this.#row(row, last.get(`automation:${row.id}`), runs.success)))
 		);
 		this.#form.replaceChildren(
 			...(options.success && options.data
@@ -129,13 +131,19 @@ export class LoamAutomationsSection extends SettingsElement {
 	}
 
 	/** One automation: what starts it, what it calls, whether it is on, its last run, and Delete. */
-	#row(row: AutomationRow, run: RunRow | undefined): HTMLElement {
+	#row(row: AutomationRow, run: RunRow | undefined, runsOk: boolean): HTMLElement {
 		const id = `automation-${row.id}`;
 		const remove = el('button', { type: 'button' }, 'Delete') as HTMLButtonElement;
 		remove.addEventListener('click', () => {
 			void this.#delete(row);
 		});
-		const when = run ? new Date(run.finishedAt ?? run.startedAt).toLocaleString() : '';
+		const last =
+			row.lastRun ?? (run ? { state: run.state, at: run.finishedAt ?? run.startedAt } : undefined);
+		const lastLine = last
+			? `Last run ${RUN_WORDS[last.state] ?? last.state}, ${new Date(last.at).toLocaleString()}.`
+			: runsOk
+				? 'It has not run yet.'
+				: 'Last run could not be read.';
 		return el(
 			'section',
 			{ class: 'section', id, 'aria-labelledby': `${id}-title` },
@@ -150,11 +158,7 @@ export class LoamAutomationsSection extends SettingsElement {
 				{ class: 'note' },
 				row.enabled ? 'On.' : (OFF_WORDS[row.disabledReason ?? 'failing'] ?? 'Off.')
 			),
-			el(
-				'p',
-				{ class: 'note' },
-				run ? `Last run ${RUN_WORDS[run.state] ?? run.state}, ${when}.` : 'It has not run yet.'
-			),
+			el('p', { class: 'note' }, lastLine),
 			remove
 		);
 	}
@@ -166,7 +170,7 @@ export class LoamAutomationsSection extends SettingsElement {
 				el(
 					'p',
 					{ class: 'note' },
-					'To make an automation, an app must publish an event and another must offer an action.'
+					'To make an automation, one app must publish an event and another must offer an action.'
 				),
 			];
 		const pick = (id: string, label: string, items: Array<[string, string]>) => {
@@ -229,7 +233,7 @@ export class LoamAutomationsSection extends SettingsElement {
 			el(
 				'p',
 				{ class: 'note' },
-				'It runs as you, only where agents act on their own for you, and keeps running after you close Loam.'
+				'Runs as you where agents act on their own, and keeps running after you close Loam.'
 			),
 			create,
 		];

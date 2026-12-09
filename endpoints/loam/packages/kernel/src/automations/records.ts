@@ -13,6 +13,10 @@ import type { RunCallSummaryV1, RunV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 export const AUTOMATION_TABLE = 'automation';
 /** Each automation's cursor, open claim, failures in a row and why it is off, apart from its record (14.15). */
 export const AUTOMATION_STATE_TABLE = 'automation_state';
+/** Monotonic version keys for {@link AUTOMATION_STATE_TABLE}, inserted with `createOnly` to serialize state writes (#4711). */
+export const AUTOMATION_STATE_VER_TABLE = 'automation_state_ver';
+/** Per-person slot rows (0..49), inserted with `createOnly` to enforce the 50-automation limit across tabs (#4711). */
+export const AUTOMATION_SLOT_TABLE = 'automation_slot';
 /** Each run, a claim or a miss, by its id: `RunV1.id`. */
 export const AUTOMATION_RUN_TABLE = 'automation_run';
 /** A claim's `(automation, seq)`, inserted with `createOnly`, so one event runs an automation at most once. */
@@ -85,14 +89,21 @@ export interface AutomationV1 {
 	createdAt: number;
 	updatedAt: number;
 	disabledReason?: 'failing' | 'revoked';
+	/** The automation's own most recent run, so settings never loses it past a 100-run global slice (#4711). */
+	lastRun?: { state: AutomationRunStateV1; at: number };
+	/** True once the owner's failing notice has been written; absent while the executor still needs to send it (#4711). */
+	failingNotified?: true;
 	taintSources: string[];
 }
 
 /** The stored record: {@link AutomationV1} without its state, which {@link AutomationStateV1} keeps. */
-export interface StoredAutomationV1 extends Omit<AutomationV1, 'enabled' | 'disabledReason'> {
+export interface StoredAutomationV1
+	extends Omit<AutomationV1, 'enabled' | 'disabledReason' | 'lastRun' | 'failingNotified'> {
 	workspace: string;
 	/** Whether the trigger's app was an artifact's at create (Q14 (b)); a run checks the event's own `source` again. */
 	triggerArtifact?: string;
+	/** The slot (0..49) in {@link AUTOMATION_SLOT_TABLE} held by this automation (#4711). */
+	slot?: number;
 }
 
 /**
@@ -103,11 +114,17 @@ export interface AutomationStateV1 {
 	id: string;
 	workspace: string;
 	owner: string;
+	/** Monotonic write version checked via {@link AUTOMATION_STATE_VER_TABLE} (#4711). */
+	version?: number;
 	/** The last `seq` of the owner's stream it has passed. */
 	cursor: number;
 	/** Runs that failed in a row; a done run sets it to 0. */
 	failures: number;
 	disabledReason?: 'failing' | 'revoked';
+	/** Set once the owner's failing notice was written (#4711). */
+	failingNotified?: true;
+	/** The automation's own most recent run (#4711). */
+	lastRun?: { state: AutomationRunStateV1; at: number };
 	/** The claim not yet ended, which a claim reads instead of listing the runs. */
 	open?: { run: string; seq: number; leaseUntil: number };
 	/** Set by its first claim or miss, so `ifNoRun` (its create's undo, 13.4) refuses however old the run. */
@@ -165,6 +182,8 @@ export interface AutomationClaimInputV1 {
 	revoked?: Array<{ artifact: string; version: number }>;
 	/** Automations whose action's instance runs a revoked version: turned off, `disabledReason: 'revoked'`. */
 	disable?: string[];
+	/** Failing automations whose owner notice was written: marks `failingNotified: true` on their state (#4711). */
+	notified?: string[];
 }
 
 /** `automation-settle`'s input (13.2). */
@@ -210,6 +229,10 @@ export function shownAutomation(
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		...(state?.disabledReason !== undefined ? { disabledReason: state.disabledReason } : {}),
+		...(state?.lastRun !== undefined ? { lastRun: { ...state.lastRun } } : {}),
+		...(state?.disabledReason === 'failing' && state.failingNotified
+			? { failingNotified: true as const }
+			: {}),
 		taintSources: [...row.taintSources],
 	};
 }

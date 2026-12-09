@@ -327,6 +327,11 @@ export interface ArtifactTeamCopyV1 {
  * `app-install`, the apps runtime's load and the settle's revocation read it.
  */
 export const TEAM_REVOKED_TABLE = 'app_team_revoked';
+/**
+ * Revoked self versions this browser knows, keyed `<workspace>/<artifact>/<version>` (#4711): tiny rows with no files,
+ * so the automations executor checks revocation without scanning `app_artifact_version`.
+ */
+export const SELF_REVOKED_TABLE = 'app_self_revoked';
 
 /** A row of {@link TEAM_REVOKED_TABLE}. */
 export interface TeamRevokedV1 {

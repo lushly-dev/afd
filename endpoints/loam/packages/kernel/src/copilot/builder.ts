@@ -30,12 +30,17 @@ export const BUILDER_TOOLS: readonly string[] = Object.freeze([
 	'app-artifact-delete',
 ]);
 
+/** The four builder entry points an ordinary session keeps visible (section 8). */
+const ORDINARY_BUILDER_TOOLS: readonly string[] = Object.freeze([
+	'app-create',
+	'app-artifact-list',
+	'app-artifact-get',
+	'app-usage-get',
+]);
+
 /** The ones an ordinary session never lists or calls: every tool of {@link BUILDER_TOOLS} but four (section 8). */
 export const BUILDER_ONLY_TOOLS: readonly string[] = Object.freeze(
-	BUILDER_TOOLS.filter(
-		(name) =>
-			!['app-create', 'app-artifact-list', 'app-artifact-get', 'app-usage-get'].includes(name)
-	)
+	BUILDER_TOOLS.filter((name) => !ORDINARY_BUILDER_TOOLS.includes(name))
 );
 
 /** D219's bound commands: their `artifact` is the session's, filled when omitted, refused when another. */
@@ -71,7 +76,7 @@ export const listing = (
 	session: Pick<CopilotSessionV1, 'profile'>
 ): [drops: (name: string) => boolean, first: readonly string[]] => [
 	(name) => dropsTool(session, name),
-	session.profile === 'builder' ? BUILDER_TOOLS : [],
+	session.profile === 'builder' ? BUILDER_TOOLS : ORDINARY_BUILDER_TOOLS,
 ];
 
 /** What {@link bind} decides for one call: the input to dispatch, or why it is refused before dispatch. */
