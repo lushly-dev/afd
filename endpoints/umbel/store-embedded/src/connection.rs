@@ -122,7 +122,7 @@ impl Pool {
         // Its identity is the file this first connection opened (`crate::idle`).
         let idle = Idle::for_file(&space_dir, crate::DATABASE_FILE, MAX_IDLE, timeout);
         let mut conn = idle
-            .connect(&path, || connect(&path, timeout))
+            .connect(|| connect(&path, timeout))
             .map_err(StoreError::from)?;
         initialise(&mut conn, &space_dir, &path, space, timeout).map_err(StoreError::from)?;
         let post_ctx = crate::move_gate::GateContext::new(
@@ -357,7 +357,7 @@ impl Pool {
             Some(conn) => conn,
             None => self
                 .idle
-                .connect(&self.path, || connect(&self.path, self.timeout))
+                .connect(|| connect(&self.path, self.timeout))
                 .map_err(StoreError::from)?,
         };
         let result = work(&mut conn);

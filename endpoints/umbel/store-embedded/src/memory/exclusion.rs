@@ -6,8 +6,9 @@
 //! The store sets it through `libc`, spawning no process. On other systems nothing is set and
 //! nothing fails.
 //!
-//! This is the crate's only `unsafe` code: three foreign calls, each given NUL-terminated strings
-//! that outlive the call and a buffer with its true length.
+//! This is one of the crate's two modules with `unsafe` code (with `opened_file.rs`): three
+//! foreign calls, each given NUL-terminated strings that outlive the call and a buffer with its
+//! true length.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

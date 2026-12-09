@@ -61,6 +61,8 @@ mod move_state;
 #[cfg(feature = "store")]
 mod move_target;
 #[cfg(feature = "store")]
+mod opened_file;
+#[cfg(feature = "store")]
 mod readable_graph;
 #[cfg(feature = "store")]
 mod schema;

@@ -1446,9 +1446,7 @@ fn a_borrowed_meta_read_keeps_the_callers_lock_timeout() {
         )
         .expect("meta");
     let idle = crate::idle::Idle::for_file(dir.path(), MEMORY_FILE, 2, Duration::from_secs(30));
-    let lender = idle
-        .connect(&path, || Connection::open(&path))
-        .expect("open");
+    let lender = idle.connect(|| Connection::open(&path)).expect("open");
     crate::busy::set_busy_timeout(&lender, Duration::from_secs(30)).expect("timeout");
     // A lender for the file at the path in every way but its timeout.
     assert_eq!(
