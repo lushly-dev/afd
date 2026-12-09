@@ -99,6 +99,8 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             id: The machine, as lane-host-list names it.
             drain: Move at queue-empty; no new cells meanwhile.
             recover: Replace a host that went offline: rebuild the queue and claims here.
+                On the current host, judge again the queue refs no entry waits on and take
+                out the refused ones a recovery had to keep.
         """
         return await execute(lambda: success(machines.host_set(get(), id, drain, recover)))
 

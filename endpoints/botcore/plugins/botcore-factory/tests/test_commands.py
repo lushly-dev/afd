@@ -1472,7 +1472,10 @@ def test_the_newest_hand_off_decides_even_when_the_author_rule_refuses_it(make_r
     with run.store.update("ingest-both") as state:
         ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions)
     assert ingested == 0, actions
-    assert any("superseded handoff req-old for feat/both" in a for a in actions), actions
+    # #4673: a session's older request is stale once its queue ref names the newer head.
+    assert any(
+        "dropped handoff req-old (the queue ref for feat/both no longer names" in a for a in actions
+    ), actions
     assert any("dropped handoff req-new" in a for a in actions), actions
     assert run.state()["queue"] == []
     with run.store.update("ingest-again") as state:

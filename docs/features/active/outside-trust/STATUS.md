@@ -101,12 +101,18 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   `~/.config/factory-gateway`, or that directory when it cannot be listed. Live on the gateway
   host since its reinstall from `main` on 2026-12-06, after which the owner rotated the token.
 
+- **Recovery and ingest races** ([#4673](https://github.com/lushly-dev/afd/issues/4673)): ingest
+  judges the issues a request adds to a head already waiting (a recovery between the sender's
+  ref and its request queued it without them), and drops a session's request whose queue ref no
+  longer names its head, or a fleet hand-off older than the one its cell took. Recovery reads
+  issues only from requests ingest would take, keeps other repositories' closing references
+  apart, writes `FACTORY_LANE_HOST` before touching origin, and records a refused ref it had to
+  keep, which ingest holds and `lane-host-set <host> recover` on the lane host retries. Left as
+  is: a same-head request adds issues to the entry and never narrows them, and a branch known
+  only by a claim is a fleet cell to ingest after recovery.
+
 ## Not done
 
-- **Recovery and ingest races** ([#4673](https://github.com/lushly-dev/afd/issues/4673)): a recovery
-  between a sender's ref push and its request, recovery reading unvalidated inbox payloads,
-  cross-repository closing references, recovery's write order, and a late older hand-off
-  replacing a newer queued head.
 - **Issues a merge closes outside the entry** ([#4682](https://github.com/lushly-dev/afd/issues/4682)):
   a closing keyword in a commit message (the GitHub lane's fold keeps it) or a link added by
   hand in the Development sidebar closes an issue the queue entry does not name, so the author

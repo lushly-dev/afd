@@ -19,7 +19,7 @@ from typing import Any
 
 from afd import Recovery
 
-from botcore_factory import capacity, queue
+from botcore_factory import capacity, handoff, queue
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.intake import read_backlog
@@ -171,6 +171,21 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
             recovery=EXTERNAL,
         )
     current = world.github.get_variable(LANE_HOST_VARIABLE)
+    if current == host_id and recover:
+        # A ref an earlier recovery refused but could not take out (a PR GitHub still held, a
+        # gateway that refused) is judged again and dropped once it can be (#4673). Only on
+        # the lane host, whose store recorded it.
+        if current not in world.machine.names():
+            raise Refusal(
+                "NOT_LANE_HOST",
+                f"The lane runs on {current}, not on this machine, so only {current} knows the "
+                "refs its recovery kept",
+                f"Run lane-host-set {host_id} with recover on {current}",
+                recovery=EXTERNAL,
+            )
+        with factory.store.update(f"lane-host-set {host_id} recover") as state:
+            retried = _retry_kept_refs(factory, state)
+        return {"host": {"id": host_id}, "previous": current, "retried": retried}
     if current == host_id:
         return {"host": {"id": host_id}, "previous": current}
     if current in world.machine.names() and host_id == world.machine.alias():
@@ -195,8 +210,12 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
         )
     with factory.store.update(f"lane-host-set {host_id}") as state:
         if recover:
-            rebuilt = _recover(factory, state)
+            # Judged and rebuilt first, then the variable, and only then origin's writes: a
+            # variable write that fails rolls the local state back with nothing on origin
+            # changed, so the recovery can be run again as it was (#4673).
+            rebuilt, to_drop = _recover(factory, state)
             world.github.set_variable(LANE_HOST_VARIABLE, host_id)
+            state["lane"]["keptRefs"] = _drop_refused(factory, to_drop)
             return {"host": {"id": host_id}, "previous": current, "rebuilt": rebuilt}
         busy = _busy(factory, state) if current else []
         if busy and drain:
@@ -364,12 +383,19 @@ def _recovered_queue_entry(
     }
 
 
-def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
+#: A refused ref to take out: the ref, its PRs in GitHub's merge queue, the ids of its
+#: branch's hand-off requests, and the reasons it was refused, which a failed step adds to.
+_Drop = tuple[dict[str, Any], list[tuple[int, str]], list[str], list[str]]
+
+
+def _recover(factory: Factory, state: dict[str, Any]) -> tuple[dict[str, Any], list[_Drop]]:
     """Rebuild the queue from origin's queue refs, fleet cells from GitHub's claims, and queued
-    session cells from the published hand-off status snapshot."""
+    session cells from the published hand-off status snapshot. Nothing is written to origin
+    here: the refused refs come back for :func:`_drop_refused` to take out once the lane host
+    variable names this machine."""
     trust = factory.trust()
     trusting = trust is not None
-    refs, (requests, pull_closes, request_ids) = _refs_and_pending(factory, trusting)
+    refs, pending = _refs_and_pending(factory, trusting)
     backlog = read_backlog(factory)
     session_snaps, published = _read_session_snapshots(factory)
     claims_by_branch: dict[str, dict[str, Any]] = {}
@@ -420,9 +446,15 @@ def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
         )
     local_cells = {cell.get("branch"): cell for cell in state["cells"]}
     waiting = [*state["queue"], *state["held"]]
-    to_drop: list[
-        tuple[dict[str, Any], list[int], list[tuple[int, str]], list[str], list[str]]
-    ] = []
+    # Ingest's own check, against the cells this recovery leaves: a request it would drop
+    # (a session's on a fleet cell's branch, an unauthenticated route, malformed issues) names
+    # no issue here either (#4673).
+    requests, request_ids = _eligible_requests(
+        factory, pending, _recovered_cells(state, session_snaps, published)
+    )
+    pull_closes = pending[1]
+    to_drop: list[_Drop] = []
+    refused_known: dict[str, list[int]] = {}
     for ref in refs:
         branch = ref["branch"]
         snap_cell = session_snaps.get(branch)
@@ -458,7 +490,8 @@ def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
             refused.append({"branch": branch, "reasons": reasons})
             pulls = _merge_queued_pulls(factory, branch)
             ids = request_ids.get(branch, [])
-            to_drop.append((ref, known, pulls, ids, reasons))
+            to_drop.append((ref, pulls, ids, reasons))
+            refused_known[branch] = known
             continue
         # Kept whole: ingest takes a request for this head as already queued, and the lane's
         # closing references come from the entry.
@@ -469,9 +502,7 @@ def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
     for branch, snap_cell in session_snaps.items():
         if branch not in by_branch and snap_cell.get("state") == "ejected":
             by_branch[branch] = _recover_session_cell(branch, snap_cell)
-    for ref, _, pulls, ids, reasons in to_drop:
-        _drop_refused_ref(factory, ref, pulls, ids, reasons)
-    refused_branches = {ref["branch"]: known for ref, known, *_ in to_drop}
+    refused_branches = refused_known
     existing_by_branch = {cell["branch"]: idx for idx, cell in enumerate(state["cells"])}
     for branch, known in refused_branches.items():
         if branch in existing_by_branch and branch not in session_snaps:
@@ -490,7 +521,124 @@ def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
     state["held"] = []
     state["lane"].update(running=False, draining=False, drainTo=None)
     claims = sum(1 for claim in backlog.claims.values() if claim is not None)
-    return {"queue": len(queued), "claims": claims, **({"refused": refused} if refused else {})}
+    rebuilt = {"queue": len(queued), "claims": claims, **({"refused": refused} if refused else {})}
+    return rebuilt, to_drop
+
+
+def _drop_refused(factory: Factory, to_drop: list[_Drop]) -> list[dict[str, str]]:
+    """Take each refused ref out; the ``(branch, head)`` of each that had to stay, which
+    ingest holds and ``lane-host-set recover`` on this host retries (#4673)."""
+    return [
+        {"branch": str(ref["branch"]), "head": str(ref["head"])}
+        for ref, pulls, ids, reasons in to_drop
+        if not _drop_refused_ref(factory, ref, pulls, ids, reasons)
+    ]
+
+
+def _retry_kept_refs(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
+    """On the lane host, judge again each ref a recovery refused but had to keep, while origin's
+    ref still names the head it refused, and take out those still refused (#4673). A ref that
+    moved on is a newer hand-off, left to ingest; one now accepted is left to ingest too."""
+    kept = [k for k in state["lane"].get("keptRefs", []) if isinstance(k, dict)]
+    if not kept:
+        return {"judged": 0}
+    trust = factory.trust()
+    refs, pending = _refs_and_pending(factory, trust is not None)
+    heads = {str(r["branch"]): str(r["head"]).lower() for r in refs}
+    live = [
+        ref
+        for ref in refs
+        if any(
+            k.get("branch") == ref["branch"] and str(k.get("head")).lower() == heads[ref["branch"]]
+            for k in kept
+        )
+    ]
+    if trust is not None and trust.problem and live:
+        raise Refusal(
+            "READ_FAILED",
+            f"Could not judge the kept queue refs by the author rule: {trust.problem}",
+            "Nothing was changed; fix the list of trusted authors, then retry lane-host-set with "
+            "recover",
+            recovery=EXTERNAL,
+        )
+    session_snaps, published = _read_session_snapshots(factory)
+    requests, request_ids = _eligible_requests(
+        factory, pending, _recovered_cells(state, session_snaps, published)
+    )
+    local_cells = {cell.get("branch"): cell for cell in state["cells"]}
+    to_drop: list[_Drop] = []
+    refused: list[dict[str, Any]] = []
+    for ref in live:
+        branch = ref["branch"]
+        known = sorted(
+            {
+                *_issue_numbers((local_cells.get(branch) or {}).get("issues")),
+                *published.get(branch, ()),
+                *requests.get((branch, str(ref["head"]).lower()), ()),
+                *pending[1].get(branch, ()),
+            }
+        )
+        reasons = _unaccepted_work(factory, branch, known)
+        if reasons:
+            refused.append({"branch": branch, "reasons": reasons})
+            to_drop.append(
+                (ref, _merge_queued_pulls(factory, branch), request_ids.get(branch, []), reasons)
+            )
+    state["lane"]["keptRefs"] = _drop_refused(factory, to_drop)
+    # Accepted now: ingest takes a request still pending for the head; with none, the branch
+    # has to be handed off again, so it is named.
+    still = {str(k["branch"]) for k in state["lane"]["keptRefs"]}
+    taken = {str(r["branch"]) for r in refused}
+    released = sorted(str(ref["branch"]) for ref in live if ref["branch"] not in taken | still)
+    return {
+        "judged": len(live),
+        **({"refused": refused} if refused else {}),
+        **({"released": released} if released else {}),
+    }
+
+
+def _recovered_cells(
+    state: dict[str, Any],
+    session_snaps: dict[str, dict[str, Any]],
+    published: dict[str, set[int]],
+) -> list[dict[str, Any]]:
+    """The cells whose kind is known, to judge requests by as ingest does: the published ones,
+    sessions' and fleet cells', and the lane host's own for every other branch. A branch known
+    only by a claim is left out: a session claims its issues as a fleet cell does, so its
+    requests' issues are judged rather than taken for a fleet cell's (#4673)."""
+    cells: dict[str, dict[str, Any]] = {
+        branch: {"branch": branch, **({"session": True} if branch in session_snaps else {})}
+        for branch in published
+    }
+    for cell in state["cells"]:
+        if isinstance(cell.get("branch"), str):
+            cells.setdefault(cell["branch"], cell)
+    return list(cells.values())
+
+
+def _eligible_requests(
+    factory: Factory,
+    pending: tuple[list[tuple[dict[str, Any], bool]], dict[str, set[int]]],
+    cells: list[dict[str, Any]],
+) -> tuple[dict[tuple[str, str], set[int]], dict[str, list[str]]]:
+    """The issues hand-off requests name, by ``(branch, head)``, from only the requests ingest
+    would take with their own issues: a session's that passes ingest's check against ``cells``
+    (#4673). A fleet hand-off is judged by its cell's issues, as ingest judges it. The ids are
+    every request's from the first inbox read, for a refused branch's to be dropped with it."""
+    by_head: dict[tuple[str, str], set[int]] = {}
+    ids: dict[str, list[str]] = {}
+    view = {"cells": cells}
+    for req, first in pending[0]:
+        branch = str(req.get("branch") or "")
+        if first and req.get("id"):
+            ids.setdefault(branch, []).append(str(req["id"]))
+        if req.get("session") is not True or req.get("_malformed") or not branch:
+            continue
+        reason, issues = handoff._inbox_rejection_reason(factory, view, req)
+        if reason is None and issues:
+            key = (branch, str(req.get("head") or "").lower())
+            by_head.setdefault(key, set()).update(issues)
+    return by_head, ids
 
 
 def _recovery_read_failed(exc: WorldError) -> Refusal:
@@ -502,48 +650,39 @@ def _recovery_read_failed(exc: WorldError) -> Refusal:
     )
 
 
-def _refs_and_pending(factory: Factory, trusting: bool) -> tuple[list[dict[str, Any]], Any]:
+def _refs_and_pending(
+    factory: Factory, trusting: bool
+) -> tuple[list[dict[str, Any]], tuple[list[tuple[dict[str, Any], bool]], dict[str, set[int]]]]:
     """Origin's queue refs and, when trusting, :func:`_pending_issues`. The inbox is read before
     the refs: the sender pushes its ref before its request, so every request read then, and
     dropped with a refused branch, names the head a ref holds or an older one, never a newer
     head. It is read again after the refs, for issues only: a hand-off sent, ref and request,
     between the two reads is judged with its request's issues (#4343)."""
     if not trusting:
-        return factory.world.git.queue_refs(), ({}, {}, {})
-    requests, pull_closes, request_ids = _pending_issues(factory)
+        return factory.world.git.queue_refs(), ([], {})
+    requests, pull_closes = _pending(factory)
     refs = factory.world.git.queue_refs()
-    later, later_closes, _ = _pending_issues(factory)
-    for key, issues in later.items():
-        requests.setdefault(key, set()).update(issues)
+    later, later_closes = _pending(factory)
     for branch, closes in later_closes.items():
         pull_closes.setdefault(branch, set()).update(closes)
-    return refs, (requests, pull_closes, request_ids)
+    tagged = [(req, True) for req in requests] + [(req, False) for req in later]
+    return refs, (tagged, pull_closes)
 
 
-def _pending_issues(
-    factory: Factory,
-) -> tuple[dict[tuple[str, str], set[int]], dict[str, set[int]], dict[str, list[str]]]:
-    """The issues pending hand-off requests name, by ``(branch, head)``, and those this
-    repository's open PRs close, by branch (#4343). A fork's PR of the same branch name is not
-    the branch's."""
-    by_head: dict[tuple[str, str], set[int]] = {}
+def _pending(factory: Factory) -> tuple[list[dict[str, Any]], dict[str, set[int]]]:
+    """The pending hand-off requests, and the issues this repository's open PRs close, by
+    branch (#4343). A fork's PR of the same branch name is not the branch's, and a closing
+    reference to another repository's issue is not this one's (#4673)."""
     by_branch: dict[str, set[int]] = {}
-    ids: dict[str, list[str]] = {}
     try:
         requests = factory.world.git.handoff_inbox()
         pulls = factory.world.github.open_pull_requests()
     except WorldError as exc:
         raise _recovery_read_failed(exc) from exc
-    for req in requests:
-        if isinstance(req, dict):
-            key = (str(req.get("branch") or ""), str(req.get("head") or "").lower())
-            by_head.setdefault(key, set()).update(_issue_numbers(req.get("issues")))
-            if req.get("id"):
-                ids.setdefault(key[0], []).append(str(req["id"]))
     for pr in pulls:
         if not pr.cross_repository:
             by_branch.setdefault(pr.branch, set()).update(pr.closes)
-    return by_head, by_branch, ids
+    return [req for req in requests if isinstance(req, dict)], by_branch
 
 
 def _drop_refused_ref(
@@ -552,7 +691,7 @@ def _drop_refused_ref(
     pulls: list[tuple[int, str]],
     ids: list[str],
     reasons: list[str],
-) -> None:
+) -> bool:
     """Take a refused branch's PRs out of GitHub's merge queue, delete its queue ref, then drop
     its hand-off requests (``ids``, every head's: the ref holds the newest, so ingest would
     otherwise queue the refused head or one it replaced). Each step runs only once the one
@@ -562,7 +701,8 @@ def _drop_refused_ref(
     judges it as any hand-off: by the issues it names, or, naming none, by its cell's. One with
     an empty list is no more than a fresh hand-off of that head with no issues; a commit
     message or a hand-made PR link closing an issue the entry does not name is #4682. The
-    recovery still stands (its state is not rolled back past writes already made)."""
+    recovery still stands (its state is not rolled back past writes already made). Whether
+    the ref is gone."""
     branch = str(ref["branch"])
     github = factory.world.github
     kept = len(reasons)
@@ -581,17 +721,18 @@ def _drop_refused_ref(
                 "must take it out and delete the queue ref"
             )
     if len(reasons) > kept:
-        return
+        return False
     try:
         factory.world.git.delete_queue_ref(branch, ref["head"])
     except WorldError as exc:
         reasons.append(f"its queue ref could not be deleted: {exc}")
-        return
+        return False
     for req_id in ids:
         try:
             factory.world.git.delete_handoff_inbox(req_id)
         except WorldError as exc:
             reasons.append(f"hand-off {req_id} could not be deleted; ingest judges it again: {exc}")
+    return True
 
 
 def _merge_queued_pulls(factory: Factory, branch: str) -> list[tuple[int, str]]:

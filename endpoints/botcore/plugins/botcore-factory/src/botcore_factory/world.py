@@ -115,6 +115,9 @@ class PullRequest:
     cross_repository: bool = False
     #: Whether a bot (the factory gateway's App) opened it, not a person.
     by_bot: bool = False
+    #: Closing references to issues in another repository, as ``owner/name#number``: never one
+    #: of this repository's issues, whatever their number (#4673).
+    foreign_closes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

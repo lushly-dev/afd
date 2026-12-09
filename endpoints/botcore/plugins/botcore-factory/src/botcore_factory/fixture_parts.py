@@ -152,15 +152,14 @@ class FixtureGitHub(FixtureWriters):
                 base=listed.get(number, {}).get("base", "main"),
                 cross_repository=bool(listed.get(number, {}).get("crossRepository", False)),
                 by_bot=bool(listed.get(number, {}).get("byBot", True)),  # The gateway's PRs.
+                foreign_closes=tuple(listed.get(number, {}).get("foreignCloses", ())),
             )
             for number, issues in sorted(closes.items())
         ]
 
     def get_variable(self, name: str) -> str | None:
-        if name == LANE_HOST_VARIABLE:
-            val = self.store.data.get("laneHost")
-            return str(val) if val is not None else None
-        val = self.store.data.get("variables", {}).get(name)
+        variables = self.store.data.get("variables", {})
+        val = self.store.data.get("laneHost") if name == LANE_HOST_VARIABLE else variables.get(name)
         return str(val) if val is not None else None
 
     def signed_in(self) -> bool:
@@ -518,6 +517,7 @@ class FixtureGitHub(FixtureWriters):
         return dict(self.store.data.get("mainChecks", {}).get(commit, {}))
 
     def set_variable(self, name: str, value: str) -> None:
+        _fail(self.store, "setVariable", name)
         if name == LANE_HOST_VARIABLE:
             self.store.data["laneHost"] = value
         else:
