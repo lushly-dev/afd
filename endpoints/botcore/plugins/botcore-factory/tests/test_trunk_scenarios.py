@@ -57,6 +57,7 @@ def test_trunk_job(results, job):
             step["index"],
             step["command"],
             step.get("error"),
+            step.get("commandError"),
             [f["description"] for f in step["failed"]],
         )
         for step in scenario["steps"]

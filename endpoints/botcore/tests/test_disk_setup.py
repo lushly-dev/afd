@@ -1630,6 +1630,33 @@ def test_a_step_keeps_what_it_did_and_says_how_long_it_has_been_silent(
     assert other.wait(5) and isinstance(other.outcome["raised"], KeyboardInterrupt)
 
 
+def test_step_where_tolerates_a_running_thread_and_non_frame_objects(let_go) -> None:
+    """Walking a step's stack while its thread pushes and pops frames never crashes (#4742)."""
+    started, stop = threading.Event(), let_go()
+
+    def churn(depth: int) -> None:
+        if depth > 0:
+            churn(depth - 1)
+
+    def work() -> None:
+        started.set()
+        while not stop.is_set():
+            churn(6)
+
+    step = steps.Step("running", work)
+    try:
+        assert started.wait(10)
+        traces = [step.where() for _ in range(100)]
+    finally:
+        stop.set()
+        assert step.wait(5)
+
+    assert all(isinstance(trace, str) for trace in traces)
+    assert any(traces)
+    # CPython 3.11 can surface a non-frame (such as _asyncio.Task) from a live frame walk.
+    assert steps.frames_text(object()) == ""  # type: ignore[arg-type]
+
+
 def test_a_step_that_is_left_stops_at_its_next_word(
     monkeypatch: pytest.MonkeyPatch, let_go
 ) -> None:

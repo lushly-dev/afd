@@ -56,12 +56,18 @@ def test_every_job_has_a_route():
 
 
 @pytest.fixture(scope="module")
-def results() -> dict:
+def results(tmp_path_factory: pytest.TempPathFactory) -> dict:
     node = shutil.which("node")
     assert node, "Node is required to run the jobs through AFD's TypeScript scenario runner"
     files = [str(GATEWAY / f"{name}.scenario.yaml") for name in ROUTES]
+    # Run under pytest's temp root, which conftest moves off a Windows %TEMP%
+    # that the token store refuses (#4747).
+    temp_root = str(tmp_path_factory.mktemp("gateway-scenarios"))
     env = {
         **os.environ,
+        "TEMP": temp_root,
+        "TMP": temp_root,
+        "TMPDIR": temp_root,
         "FACTORY_PYTHON": sys.executable,
         "FACTORY_HARNESS": "botcore_factory.gateway.harness",
         "FACTORY_SCENARIO_ENV": json.dumps(
@@ -91,6 +97,7 @@ def test_job(results, job):
             step["index"],
             step["command"],
             step.get("error"),
+            step.get("commandError"),
             [f["description"] for f in step["failed"]],
         )
         for step in scenario["steps"]

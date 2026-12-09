@@ -209,7 +209,10 @@ class Step:
 
     def where(self) -> str:
         """The thread's stack as text, for the job's log."""
-        return frames_text(sys._current_frames().get(self._thread.ident or 0))  # noqa: SLF001
+        ident = self._thread.ident
+        if ident is None:
+            return ""
+        return frames_text(sys._current_frames().get(ident))  # noqa: SLF001
 
 
 def _line(filename: str, number: int, name: str) -> str:
@@ -218,10 +221,19 @@ def _line(filename: str, number: int, name: str) -> str:
 
 def frames_text(frame: FrameType | None) -> str:
     """A stack, outermost first, without the source lines: reading those opens files, and
-    this is written when something has stopped answering."""
+    this is written when something has stopped answering.
+
+    Walking another thread's live frames can observe a non-frame object (or a cycle) if the
+    thread pushes or pops frames concurrently on CPython 3.11; stop at the first non-frame
+    or repeated frame rather than crashing (#4742)."""
     lines = []
-    while frame is not None:
-        lines.append(_line(frame.f_code.co_filename, frame.f_lineno, frame.f_code.co_name))
+    seen: set[FrameType] = set()
+    while isinstance(frame, FrameType):
+        if frame in seen:
+            break
+        seen.add(frame)
+        code = frame.f_code
+        lines.append(_line(code.co_filename, frame.f_lineno, code.co_name))
         frame = frame.f_back
     return "".join(reversed(lines))
 
