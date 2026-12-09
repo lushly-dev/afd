@@ -31,6 +31,22 @@ struct CacheState {
     /// Monotonic counter incremented ONLY when a full `list_all_live_epoch_keys()` reconciliation
     /// finishes (distinguishing full epoch-set verification from `clear_long_lived()`).
     epochs_reconcile_epoch: u64,
+    /// Monotonic key-set counter binding downstream window caches (#4422). It advances with
+    /// `reconcile_epoch` on every eviction, clear, rollback and generation change, and on a
+    /// same-generation reconciliation only when that reconciliation loses a key: `retain` drops a
+    /// cached epoch key, or an epoch in `prev_live_set` is missing from the new live set. A
+    /// periodic reconciliation that proves nothing was retired leaves it unchanged, so verified
+    /// window rows survive it. It also advances when the `state_lookup` pair is republished at
+    /// the same generation with different bytes.
+    keyset_epoch: u64,
+    /// Live epoch set from the last full reconciliation, so a key deleted out of band that was
+    /// loaded but never cached still advances `keyset_epoch` at the next reconciliation. `None`
+    /// until the first reconciliation, which then advances `keyset_epoch` unconditionally.
+    prev_live_set: Option<HashSet<(String, String, u64)>>,
+    /// `(generation, digest)` of the last published `state_lookup` pair, kept after the pair
+    /// itself is cleared so a same-generation republish with different bytes advances
+    /// `keyset_epoch`. A one-way SHA-256 digest, never key material.
+    state_lookup_pair_digest: Option<(u64, [u8; 32])>,
     last_checked: Option<Instant>,
     /// Monotonic instant when cached entries (`epochs`, `long_lived`, `absent_long_lived`) were
     /// last reconciled against the durable keyring tables. Never extended by an unchanged
@@ -133,6 +149,9 @@ impl KeyringCache {
                 generation: 0,
                 reconcile_epoch: 0,
                 epochs_reconcile_epoch: 0,
+                keyset_epoch: 0,
+                prev_live_set: None,
+                state_lookup_pair_digest: None,
                 last_checked: None,
                 verified_at: None,
                 epochs: HashMap::new(),
@@ -159,10 +178,12 @@ impl KeyringCache {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.caching_enabled = false;
         guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+        guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
         guard.epochs.clear();
         guard.long_lived.clear();
         guard.absent_long_lived.clear();
         guard.state_lookup_pair = None;
+        guard.state_lookup_pair_digest = None;
         guard.last_checked = None;
         guard.verified_at = None;
     }
@@ -178,6 +199,7 @@ impl KeyringCache {
         if guard.epochs.is_empty()
             && guard.long_lived.is_empty()
             && guard.state_lookup_pair.is_none()
+            && guard.state_lookup_pair_digest.is_none()
         {
             return None;
         }
@@ -292,10 +314,12 @@ impl KeyringCache {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+            guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
             guard.epochs.clear();
             guard.long_lived.clear();
             guard.absent_long_lived.clear();
             guard.state_lookup_pair = None;
+            guard.state_lookup_pair_digest = None;
             guard.last_checked = None;
             guard.verified_at = None;
             return Err(StoreError::Corrupt(format!(
@@ -340,10 +364,12 @@ impl KeyringCache {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+                guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
                 guard.epochs.clear();
                 guard.long_lived.clear();
                 guard.absent_long_lived.clear();
                 guard.state_lookup_pair = None;
+                guard.state_lookup_pair_digest = None;
                 guard.generation = guard.generation.max(db_gen);
                 guard.last_checked = None;
                 guard.verified_at = None;
@@ -411,7 +437,22 @@ impl KeyringCache {
                 } else {
                     guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
                     guard.epochs_reconcile_epoch = guard.epochs_reconcile_epoch.wrapping_add(1);
+                    let cached_before = guard.epochs.len();
                     guard.epochs.retain(|key, _| live_set.contains(key));
+                    // Advance the key-set stamp unless this reconciliation proves no key the
+                    // window caches could have verified under was retired (#4422): same
+                    // generation, no cached epoch key dropped, and no epoch from the previous
+                    // live set missing (covers a key loaded but never cached).
+                    let lost_key = guard.generation != db_gen
+                        || guard.epochs.len() != cached_before
+                        || guard
+                            .prev_live_set
+                            .as_ref()
+                            .is_none_or(|prev| prev.iter().any(|key| !live_set.contains(key)));
+                    if lost_key {
+                        guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
+                    }
+                    guard.prev_live_set = Some(live_set);
                     // Clear long-lived positive and negative caches so any rotated/created/retired/
                     // deleted long-lived key reloads and verifies cleanly on next access.
                     guard.long_lived.clear();
@@ -438,9 +479,11 @@ impl KeyringCache {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+        guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
         guard.long_lived.clear();
         guard.absent_long_lived.clear();
         guard.state_lookup_pair = None;
+        guard.state_lookup_pair_digest = None;
     }
 
     /// Drop and zeroize cached keys if no generation check has completed within
@@ -458,13 +501,16 @@ impl KeyringCache {
             && (!guard.epochs.is_empty()
                 || !guard.long_lived.is_empty()
                 || !guard.absent_long_lived.is_empty()
-                || guard.state_lookup_pair.is_some())
+                || guard.state_lookup_pair.is_some()
+                || guard.state_lookup_pair_digest.is_some())
         {
             guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+            guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
             guard.epochs.clear();
             guard.long_lived.clear();
             guard.absent_long_lived.clear();
             guard.state_lookup_pair = None;
+            guard.state_lookup_pair_digest = None;
             guard.last_checked = None;
             guard.verified_at = None;
         }
@@ -568,6 +614,7 @@ impl KeyringCache {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.reconcile_epoch = guard.reconcile_epoch.wrapping_add(1);
+        guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
         guard
             .epochs
             .remove(&(backend_id.to_owned(), schema_name.to_owned(), epoch));
@@ -735,9 +782,9 @@ impl KeyringCache {
         Err(StoreError::Busy)
     }
 
-    /// Return the dedicated `(state_lookup, state_lookup_prev)` pair and its atomic reconciliation
-    /// stamp if it was previously published after a bracketed `gen_before == gen_after == expected_gen`
-    /// verification.
+    /// Return the dedicated `(state_lookup, state_lookup_prev)` pair and its atomic window-cache
+    /// stamp `(generation, keyset_epoch)` if it was previously published after a bracketed
+    /// `gen_before == gen_after == expected_gen` verification.
     #[must_use]
     pub fn load_state_lookup_pair_cached(
         &self,
@@ -759,7 +806,34 @@ impl KeyringCache {
         if *pair_gen != expected_gen {
             return None;
         }
-        Some(((guard.generation, guard.reconcile_epoch), (**pair).clone()))
+        Some(((guard.generation, guard.keyset_epoch), (**pair).clone()))
+    }
+
+    /// The window-cache stamp `(generation, keyset_epoch)` while a verified `state_lookup` pair
+    /// is still published for `expected_gen`, or `None` once a reconciliation, clear or
+    /// generation change has withdrawn it. A caller that loaded the pair earlier compares this
+    /// with the stamp it got then, so a reconciliation that ran in between (and could have found
+    /// the pair's keys gone) makes it reload the pair even when no epoch key was retired.
+    #[must_use]
+    pub fn published_state_lookup_pair_stamp(&self, expected_gen: u64) -> Option<(u64, u64)> {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.caching_enabled
+            || expected_gen == 0
+            || guard.generation != expected_gen
+            || guard.last_checked.is_none()
+            || guard.verified_at.is_none()
+        {
+            return None;
+        }
+        match guard.state_lookup_pair.as_ref() {
+            Some((pair_gen, _)) if *pair_gen == expected_gen => {
+                Some((guard.generation, guard.keyset_epoch))
+            }
+            _ => None,
+        }
     }
 
     /// Current local reconciliation/invalidation counter (used to reject delayed publications
@@ -774,9 +848,12 @@ impl KeyringCache {
 
     /// Publish a verified `(state_lookup, state_lookup_prev)` pair for `verified_gen`, ONLY if
     /// the cache is still at `(verified_gen, expected_reconcile_epoch)` with valid verification
-    /// timestamps. Returns `Some(stamp)` captured atomically under the write lock (`(0, 0)` when
-    /// caching is disabled), or `None` if a concurrent invalidation or reconciliation occurred so
-    /// the caller retries instead of returning stale material.
+    /// timestamps. Returns `Some((generation, keyset_epoch))` captured atomically under the write
+    /// lock (`(0, 0)` when caching is disabled), or `None` if a concurrent invalidation or
+    /// reconciliation occurred so the caller retries instead of returning stale material.
+    ///
+    /// A pair republished at the same generation with bytes differing from the last published
+    /// pair advances `keyset_epoch` first, so window caches bound to the old pair are swept.
     pub fn store_state_lookup_pair(
         &self,
         verified_gen: u64,
@@ -797,8 +874,16 @@ impl KeyringCache {
             && guard.last_checked.is_some()
             && guard.verified_at.is_some()
         {
+            let digest = state_lookup_pair_digest(cur, prev);
+            if guard
+                .state_lookup_pair_digest
+                .is_some_and(|(pair_gen, old)| pair_gen == verified_gen && old != digest)
+            {
+                guard.keyset_epoch = guard.keyset_epoch.wrapping_add(1);
+            }
+            guard.state_lookup_pair_digest = Some((verified_gen, digest));
             guard.state_lookup_pair = Some((verified_gen, Box::new((cur.clone(), prev.cloned()))));
-            return Some((guard.generation, guard.reconcile_epoch));
+            return Some((guard.generation, guard.keyset_epoch));
         }
         None
     }
@@ -835,8 +920,11 @@ impl KeyringCache {
         guard.generation
     }
 
-    /// Return `(generation, reconcile_epoch)` when caching is enabled and positively verified,
-    /// or `(0, 0)` otherwise (used to bind downstream window caches to live keyring state).
+    /// Return the key-set stamp `(generation, keyset_epoch)` when caching is enabled and
+    /// positively verified, or `(0, 0)` otherwise. Unlike `reconcile_epoch`, it survives a
+    /// periodic reconciliation that retires no key (#4422). The window caches receive it with
+    /// the `state_lookup` pair (`load_state_lookup_pair_cached`, `store_state_lookup_pair`), and
+    /// `bytes_admit` brackets its snapshot with [`Self::published_state_lookup_pair_stamp`].
     #[must_use]
     pub fn cache_stamp(&self) -> (u64, u64) {
         let guard = self
@@ -850,7 +938,16 @@ impl KeyringCache {
         {
             return (0, 0);
         }
-        (guard.generation, guard.reconcile_epoch)
+        (guard.generation, guard.keyset_epoch)
+    }
+
+    /// Current key-set counter binding downstream window caches (see [`Self::cache_stamp`]).
+    #[must_use]
+    pub fn keyset_epoch(&self) -> u64 {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keyset_epoch
     }
 
     #[cfg(test)]
@@ -871,11 +968,34 @@ impl KeyringCache {
     }
 }
 
+/// Domain-separated SHA-256 of a `(state_lookup, state_lookup_prev)` pair, compared across
+/// republications at one generation (never stored alongside or instead of key material).
+fn state_lookup_pair_digest(
+    cur: &Zeroizing<[u8; KEY_BYTES]>,
+    prev: Option<&Zeroizing<[u8; KEY_BYTES]>>,
+) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"umbel/keyring-cache/state-lookup-pair/v1");
+    hasher.update(&cur[..]);
+    match prev {
+        Some(p) => {
+            hasher.update([1u8]);
+            hasher.update(&p[..]);
+        }
+        None => hasher.update([0u8]),
+    }
+    hasher.finalize().into()
+}
+
 impl super::Keyring {
-    /// Current `(generation, reconcile_epoch)` reconciliation stamp for binding downstream caches.
+    /// `(generation, keyset_epoch)` while the verified `state_lookup` pair is still published for
+    /// `generation`, else `(0, 0)` (see [`KeyringCache::published_state_lookup_pair_stamp`]).
     #[must_use]
-    pub(crate) fn cache_stamp(&self) -> (u64, u64) {
-        self.cache.cache_stamp()
+    pub(crate) fn published_state_lookup_pair_stamp(&self, generation: u64) -> (u64, u64) {
+        self.cache
+            .published_state_lookup_pair_stamp(generation)
+            .unwrap_or((0, 0))
     }
 
     /// Load long-lived key `name` directly from the durable backend without consulting the
@@ -895,8 +1015,9 @@ impl super::Keyring {
 
     /// Load `(state_lookup, state_lookup_prev)` from a single consistent keyring generation after
     /// forcing a generation check against the backend, also returning the verified keyring
-    /// generation and cache reconciliation stamp `(generation, reconcile_epoch)` so downstream
-    /// window caches invalidate automatically on any keyring reconciliation or epoch-key eviction.
+    /// generation and window-cache stamp `(generation, keyset_epoch)` so downstream window caches
+    /// invalidate automatically on any generation change, epoch-key eviction or reconciliation
+    /// that retires a key, but survive a periodic reconciliation that retires none (#4422).
     ///
     /// # Errors
     /// [`StoreError::Busy`] if the keyring generation kept advancing across retries, or
@@ -961,4 +1082,4 @@ impl super::Keyring {
 
 #[cfg(test)]
 #[path = "cache_tests.rs"]
-mod tests;
+pub(crate) mod tests;

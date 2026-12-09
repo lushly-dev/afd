@@ -440,3 +440,67 @@ fn partial_purge_fold_and_batched_reconcile_preserve_survivor_xid_reuse() {
     );
     assert_eq!(guard.total_rows, 2);
 }
+
+/// End to end on the keyring stamp (#4422): a window cached under `KeyringCache::cache_stamp`
+/// survives a periodic live-set reconciliation that retires no key, and is swept by the first
+/// reconciliation after one of its epoch keys is deleted out of band.
+#[test]
+fn window_survives_unchanged_reconciliation_and_is_swept_when_its_epoch_key_is_retired() {
+    use crate::keyring::KeyringCache;
+    use crate::keyring::cache::tests::BarrierKeyringBackend;
+    use crate::seal::KEY_BYTES;
+    use std::time::Duration;
+
+    let reload = Duration::from_millis(100);
+    let backend = BarrierKeyringBackend::new(1, [], None, 0);
+    backend.set_epoch("s", 1, [0x01; KEY_BYTES]);
+    let keyring = KeyringCache::new(reload);
+    keyring.force_refresh(&backend).expect("first refresh");
+    keyring
+        .get_or_load_epoch(&backend, "main", "s", 1)
+        .expect("load epoch 1");
+    let stamp = keyring.cache_stamp();
+
+    let cache = VerifiedWindowCache::<u64>::default();
+    let row = VerifiedRow {
+        id: 1,
+        write_xid: 10,
+        sig: compute_row_sig(1, &[1; 32], 1, 100, 200, &[2; 16], &[3; 16]),
+        at_ms: 100,
+        expires_ms: 200,
+        payload: 10,
+    };
+    cache.replace_key(b"k", &[row], snap(11, &[]), dgen(&[(1, 0)]), stamp);
+    assert!(cache.watermark(b"k", stamp).is_some());
+
+    // A periodic reconciliation with nothing retired keeps the stamp, so the window stays warm.
+    std::thread::sleep(reload + Duration::from_millis(20));
+    keyring.maybe_refresh(&backend).expect("periodic refresh");
+    let unchanged = keyring.cache_stamp();
+    assert_eq!(unchanged, stamp);
+    assert!(
+        cache.watermark(b"k", unchanged).is_some(),
+        "a reconciliation that retires no key must keep the verified window"
+    );
+    let (hits, missing) = cache.lookup_matching_xids(b"k", &[(1, 10)], unchanged);
+    assert_eq!((hits.len(), missing.len()), (1, 0));
+
+    // Deleting the window's epoch key out of band (no generation bump) advances the stamp at the
+    // next reconciliation, which sweeps the window so the next read re-fetches and re-verifies.
+    backend.delete_epoch("s", 1);
+    std::thread::sleep(reload + Duration::from_millis(20));
+    keyring
+        .maybe_refresh(&backend)
+        .expect("periodic refresh after delete");
+    let retired = keyring.cache_stamp();
+    assert!(retired > stamp);
+    assert!(cache.watermark(b"k", retired).is_none());
+    let (hits, missing) = cache.lookup_matching_xids(b"k", &[(1, 10)], retired);
+    assert!(hits.is_empty());
+    assert_eq!(missing, vec![1]);
+    assert!(cache.inner.lock().unwrap().buckets.is_empty());
+    assert!(matches!(
+        keyring.get_or_load_epoch(&backend, "main", "s", 1),
+        Err(StoreError::EpochMissing { epoch: 1 })
+    ));
+}

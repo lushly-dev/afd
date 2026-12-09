@@ -2,10 +2,10 @@
 //!
 //! Every cached row is AEAD-verified against its sealed mirror and bound to PostgreSQL's
 //! trigger-stamped `write_xid` (`pg_current_xact_id()`), its 32-byte row signature, and the live
-//! keyring cache reconciliation stamp `(generation, reconcile_epoch)`. (`sealed_key` is not read
+//! keyring cache key-set stamp `(generation, keyset_epoch)`. (`sealed_key` is not read
 //! during admission; `snapshot_rows()` opens and authenticates `sealed_key` directly.) Buckets are
 //! keyed by the opaque HMAC lookup digest (`cur_lookup`) rather than plaintext logical keys, and
-//! stale-stamp buckets are swept immediately whenever the live keyring reconciliation stamp
+//! stale-stamp buckets are swept immediately whenever the live keyring key-set stamp
 //! advances.
 //!
 //! On the hot path, a single SQL query reads the key's `limit_delete_gen` bucket counter(s) (`O(1)`)
@@ -28,8 +28,16 @@
 //!   triggers or write `limit_delete_gen` (`SELECT`-only grant), while DBAs/schema owners are
 //!   outside the integrity boundary for plain bookkeeping and trigger/statement behaviour.
 //! - Cached epoch verification persists at most until the keyring cache's periodic live-set
-//!   reconciliation (`reload_interval`, 30 s) or immediately on any generation bump, which advances
-//!   `reconcile_epoch` and sweeps prior buckets.
+//!   reconciliation (`reload_interval`, 30 s) finds a key it was verified under retired, or
+//!   immediately on any generation bump or epoch eviction, each of which advances `keyset_epoch`
+//!   and sweeps prior buckets. A periodic reconciliation that retires no key leaves the stamp
+//!   unchanged, so verified rows survive it instead of being re-fetched every 30 s (#4422).
+//!   "Retires" means the epoch row is gone from the keyring's live set: every supported path
+//!   that creates, re-wraps or destroys an epoch key, or its period key, advances `generation`,
+//!   but an out-of-band rewrite of a row's `wrapped_key` or of its period key's state without a
+//!   generation bump is not seen by a same-generation reconciliation. Such tampering is
+//!   outside the bound; before #4422 the 30 s sweep re-verified the window, but with the epoch
+//!   key the keyring cache still held, so it passed then too.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -488,7 +496,7 @@ impl<T: Copy> WindowCacheInner<T> {
     }
 
     /// Synchronize the cache with `keyring_stamp`, immediately sweeping stale-stamp buckets
-    /// whenever the live keyring reconciliation stamp advances (or caching is disabled).
+    /// whenever the live keyring key-set stamp advances (or caching is disabled).
     /// Returns `true` when `keyring_stamp` is live and current.
     fn sync_stamp(&mut self, keyring_stamp: (u64, u64)) -> bool {
         if keyring_stamp == (0, 0) {

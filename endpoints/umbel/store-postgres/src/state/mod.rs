@@ -557,12 +557,18 @@ impl PgStateContext {
         })
     }
 
+    /// Force a keyring generation check and return the generation with the stamp of the
+    /// `state_lookup` pair still published for it, `(0, 0)` when a reconciliation or clear has
+    /// withdrawn the pair since it was loaded (so a bracketing caller retries and reloads it).
     pub(crate) fn force_refresh_keyring_gen_and_stamp(
         &self,
     ) -> Result<(u64, (u64, u64)), StoreError> {
         self.keyring_call(|| {
             let generation = self.keyring.force_refresh()?;
-            Ok((generation, self.keyring.cache_stamp()))
+            Ok((
+                generation,
+                self.keyring.published_state_lookup_pair_stamp(generation),
+            ))
         })
     }
 

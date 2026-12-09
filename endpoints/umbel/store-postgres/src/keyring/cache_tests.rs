@@ -13,9 +13,12 @@ use crate::keyring::{
 };
 use crate::seal::{EpochKey, KEY_BYTES};
 
-struct BarrierKeyringBackend {
+pub(crate) struct BarrierKeyringBackend {
     generation: AtomicU64,
     keys: Mutex<HashMap<String, [u8; KEY_BYTES]>>,
+    /// Live epoch keys served by `load_epoch_key` and listed by `list_all_live_epoch_keys`
+    /// (empty unless a test adds them with `set_epoch`).
+    epochs: Mutex<HashMap<(String, String, u64), [u8; KEY_BYTES]>>,
     /// Optional `(pause_before_release, resume_after_reconcile)` barriers fired on the first
     /// `max_pauses` calls to `get_or_create_long_lived` / `load_long_lived` AFTER reading from
     /// `keys`.
@@ -30,7 +33,7 @@ struct BarrierKeyringBackend {
 }
 
 impl BarrierKeyringBackend {
-    fn new(
+    pub(crate) fn new(
         generation: u64,
         initial: impl IntoIterator<Item = (&'static str, [u8; KEY_BYTES])>,
         pause: Option<(Arc<Barrier>, Arc<Barrier>)>,
@@ -43,6 +46,7 @@ impl BarrierKeyringBackend {
         Self {
             generation: AtomicU64::new(generation),
             keys: Mutex::new(map),
+            epochs: Mutex::new(HashMap::new()),
             pause,
             pause_count: AtomicUsize::new(0),
             max_pauses,
@@ -79,7 +83,23 @@ impl BarrierKeyringBackend {
         }
     }
 
-    fn set_key(&self, name: &str, value: [u8; KEY_BYTES]) {
+    /// Add or replace a live epoch key without advancing `generation`.
+    pub(crate) fn set_epoch(&self, schema: &str, epoch: u64, value: [u8; KEY_BYTES]) {
+        self.epochs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(("main".to_owned(), schema.to_owned(), epoch), value);
+    }
+
+    /// Delete a live epoch key out of band, without advancing `generation`.
+    pub(crate) fn delete_epoch(&self, schema: &str, epoch: u64) {
+        self.epochs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&("main".to_owned(), schema.to_owned(), epoch));
+    }
+
+    pub(crate) fn set_key(&self, name: &str, value: [u8; KEY_BYTES]) {
         self.keys
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -93,7 +113,7 @@ impl BarrierKeyringBackend {
             .remove(name);
     }
 
-    fn bump_generation(&self) -> u64 {
+    pub(crate) fn bump_generation(&self) -> u64 {
         self.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 }
@@ -153,8 +173,18 @@ impl KeyringBackend for BarrierKeyringBackend {
         })
     }
 
-    fn load_epoch_key(&self, _: &str, _: &str, epoch: u64) -> Result<EpochKey, StoreError> {
-        Err(StoreError::EpochMissing { epoch })
+    fn load_epoch_key(
+        &self,
+        backend_id: &str,
+        schema_name: &str,
+        epoch: u64,
+    ) -> Result<EpochKey, StoreError> {
+        self.epochs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(backend_id.to_owned(), schema_name.to_owned(), epoch))
+            .map(|bytes| EpochKey::from_bytes(*bytes))
+            .ok_or(StoreError::EpochMissing { epoch })
     }
 
     fn mark_epoch_current(&self, _: &str, _: &str, _: u64) -> Result<(), StoreError> {
@@ -185,7 +215,13 @@ impl KeyringBackend for BarrierKeyringBackend {
             enter.wait();
             release.wait();
         }
-        Ok(HashSet::new())
+        Ok(self
+            .epochs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect())
     }
 
     fn max_period_id(&self, _: &str) -> Result<u64, StoreError> {
@@ -527,10 +563,11 @@ fn state_lookup_pair_cache_rejects_unverified_individual_entries_and_clears_on_r
     );
     assert!(cache.load_state_lookup_pair_cached(g2).is_none());
     let epoch_after_clear = cache.reconcile_epoch();
+    let keyset = cache.keyset_epoch();
     let published_stamp = cache
         .store_state_lookup_pair(g2, epoch_after_clear, &cur2, Some(&prev2))
         .expect("publish verified gen-2 pair");
-    assert_eq!(published_stamp, (g2, epoch_after_clear));
+    assert_eq!(published_stamp, (g2, keyset));
     let (cached_stamp, (cached_cur, cached_prev)) = cache
         .load_state_lookup_pair_cached(g2)
         .expect("verified pair cached at gen 2");
@@ -886,4 +923,255 @@ fn load_state_lookup_pair_fresh_retries_across_same_generation_invalidation() {
         Some(&new_prev),
         "load_state_lookup_pair_fresh must return replacement previous key"
     );
+}
+
+/// Short reload interval for the key-set stamp tests: long enough that one test step stays inside
+/// it, short enough that sleeping past it keeps the tests fast.
+const KEYSET_RELOAD: Duration = Duration::from_millis(100);
+
+fn past_reload_interval() {
+    std::thread::sleep(KEYSET_RELOAD + Duration::from_millis(20));
+}
+
+/// A cache at generation 1 holding epoch 1 of schema `s`, with epochs `live` in the keyring.
+fn keyset_fixture(live: &[u64]) -> (Arc<BarrierKeyringBackend>, KeyringCache) {
+    let backend = Arc::new(BarrierKeyringBackend::new(1, [], None, 0));
+    for &epoch in live {
+        backend.set_epoch("s", epoch, [u8::try_from(epoch).unwrap(); KEY_BYTES]);
+    }
+    let cache = KeyringCache::new(KEYSET_RELOAD);
+    cache
+        .force_refresh(backend.as_ref())
+        .expect("first refresh");
+    cache
+        .get_or_load_epoch(backend.as_ref(), "main", "s", 1)
+        .expect("load epoch 1");
+    assert!(cache.has_cached_epoch("main", "s", 1));
+    (backend, cache)
+}
+
+#[test]
+fn keyset_stamp_survives_periodic_reconciliation_that_retires_no_key() {
+    let (backend, cache) = keyset_fixture(&[1, 2]);
+    let stamp = cache.cache_stamp();
+    assert_ne!(stamp, (0, 0));
+    let reconcile_before = cache.reconcile_epoch();
+
+    // Positive verification expires, so the next refresh runs a full live-set reconciliation.
+    // Nothing changed in the keyring, so the window-cache stamp must stay put (#4422).
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("periodic refresh");
+    assert_ne!(
+        cache.reconcile_epoch(),
+        reconcile_before,
+        "the periodic refresh must have reconciled the live set"
+    );
+    assert_eq!(cache.cache_stamp(), stamp);
+    assert!(cache.has_cached_epoch("main", "s", 1));
+
+    // And again: a second unchanged reconciliation still keeps the stamp.
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("second periodic refresh");
+    assert_eq!(cache.cache_stamp(), stamp);
+}
+
+#[test]
+fn keyset_stamp_advances_when_cached_epoch_key_is_deleted_out_of_band() {
+    let (backend, cache) = keyset_fixture(&[1]);
+    let stamp = cache.cache_stamp();
+
+    // Deleted without a generation bump: the next reconciliation, within `reload_interval`,
+    // drops the cached key and so advances the stamp.
+    backend.delete_epoch("s", 1);
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("periodic refresh");
+    assert!(!cache.has_cached_epoch("main", "s", 1));
+    let after = cache.cache_stamp();
+    assert_eq!(after.0, stamp.0, "generation did not move");
+    assert!(
+        after > stamp,
+        "dropping a cached epoch key must advance the stamp"
+    );
+}
+
+#[test]
+fn keyset_stamp_advances_when_previously_live_uncached_epoch_disappears() {
+    // Epoch 2 is live at the first reconciliation but never cached here (as for a key another
+    // reader loaded while a reconciliation rejected its insert).
+    let (backend, cache) = keyset_fixture(&[1, 2]);
+    assert!(!cache.has_cached_epoch("main", "s", 2));
+    let stamp = cache.cache_stamp();
+
+    backend.delete_epoch("s", 2);
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("periodic refresh");
+    assert!(
+        cache.has_cached_epoch("main", "s", 1),
+        "epoch 1 is still live"
+    );
+    assert!(
+        cache.cache_stamp() > stamp,
+        "an epoch missing from the previous live set must advance the stamp"
+    );
+
+    // The new live set is now the baseline: the next unchanged reconciliation keeps the stamp.
+    let stamp = cache.cache_stamp();
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("next periodic refresh");
+    assert_eq!(cache.cache_stamp(), stamp);
+}
+
+#[test]
+fn keyset_stamp_advances_on_generation_eviction_clear_and_idle_expiry() {
+    let (backend, cache) = keyset_fixture(&[1]);
+
+    let stamp = cache.cache_stamp();
+    backend.bump_generation();
+    cache
+        .force_refresh(backend.as_ref())
+        .expect("refresh gen 2");
+    assert!(
+        cache.cache_stamp() > stamp,
+        "a generation change advances the stamp"
+    );
+
+    let keyset = cache.keyset_epoch();
+    cache.evict_epoch("main", "s", 1);
+    assert!(
+        cache.keyset_epoch() > keyset,
+        "evict_epoch advances the stamp"
+    );
+
+    let keyset = cache.keyset_epoch();
+    cache.clear_long_lived();
+    assert!(
+        cache.keyset_epoch() > keyset,
+        "clear_long_lived advances the stamp"
+    );
+
+    cache
+        .force_refresh(backend.as_ref())
+        .expect("reconcile after eviction");
+    cache
+        .get_or_load_epoch(backend.as_ref(), "main", "s", 1)
+        .expect("reload epoch 1");
+    let keyset = cache.keyset_epoch();
+    past_reload_interval();
+    cache.expire_if_idle();
+    assert!(!cache.has_cached_epoch("main", "s", 1));
+    assert!(
+        cache.keyset_epoch() > keyset,
+        "idle expiry advances the stamp"
+    );
+    assert_eq!(cache.cache_stamp(), (0, 0));
+
+    let keyset = cache.keyset_epoch();
+    cache.disable_caching();
+    assert!(
+        cache.keyset_epoch() > keyset,
+        "disabling caching advances the stamp"
+    );
+}
+
+#[test]
+fn keyset_stamp_advances_when_state_lookup_pair_is_republished_with_new_bytes() {
+    let (backend, cache) = keyset_fixture(&[1]);
+    let generation = cache.cached_generation();
+    let key_a = Zeroizing::new([0xA1; KEY_BYTES]);
+    let key_b = Zeroizing::new([0xB2; KEY_BYTES]);
+
+    let first = cache
+        .store_state_lookup_pair(generation, cache.reconcile_epoch(), &key_a, None)
+        .expect("publish pair A");
+    assert_eq!(first, cache.cache_stamp());
+
+    assert_eq!(
+        cache.published_state_lookup_pair_stamp(generation),
+        Some(first)
+    );
+
+    // A reconciliation clears the pair, so a caller bracketing a read with the published pair's
+    // stamp retries and reloads it, though the window-cache stamp is unchanged. Republishing the
+    // same bytes keeps the stamp.
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("periodic refresh");
+    assert!(cache.load_state_lookup_pair_cached(generation).is_none());
+    assert_eq!(cache.cache_stamp(), first);
+    assert_eq!(cache.published_state_lookup_pair_stamp(generation), None);
+    let same = cache
+        .store_state_lookup_pair(generation, cache.reconcile_epoch(), &key_a, None)
+        .expect("republish pair A");
+    assert_eq!(same, first);
+    assert_eq!(
+        cache.published_state_lookup_pair_stamp(generation),
+        Some(first)
+    );
+
+    // Different bytes at the same generation advance it, and the cached pair reports the new one.
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("periodic refresh");
+    let changed = cache
+        .store_state_lookup_pair(generation, cache.reconcile_epoch(), &key_b, None)
+        .expect("publish pair B");
+    assert_eq!(changed.0, generation);
+    assert!(changed > first);
+    let (cached_stamp, _) = cache
+        .load_state_lookup_pair_cached(generation)
+        .expect("pair B cached");
+    assert_eq!(cached_stamp, changed);
+
+    // Adding a `state_lookup_prev` changes the pair too.
+    let with_prev = cache
+        .store_state_lookup_pair(generation, cache.reconcile_epoch(), &key_b, Some(&key_a))
+        .expect("publish pair (B, A)");
+    assert!(with_prev > changed);
+}
+
+#[test]
+fn idle_expiry_erases_the_state_lookup_pair_digest() {
+    // No epoch key is cached, so after a reconciliation clears the pair only its digest is left.
+    let backend = Arc::new(BarrierKeyringBackend::new(1, [], None, 0));
+    let cache = KeyringCache::new(KEYSET_RELOAD);
+    let generation = cache
+        .force_refresh(backend.as_ref())
+        .expect("first refresh");
+    let key = Zeroizing::new([0xC3; KEY_BYTES]);
+    cache
+        .store_state_lookup_pair(generation, cache.reconcile_epoch(), &key, None)
+        .expect("publish pair");
+    past_reload_interval();
+    cache
+        .maybe_refresh(backend.as_ref())
+        .expect("periodic refresh");
+    assert!(cache.load_state_lookup_pair_cached(generation).is_none());
+    let digest_held = || {
+        cache
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state_lookup_pair_digest
+            .is_some()
+    };
+    assert!(digest_held());
+
+    // The reaper still schedules a wake for it, and idle expiry erases it.
+    assert!(cache.time_until_expiry().is_some());
+    past_reload_interval();
+    cache.expire_if_idle();
+    assert!(!digest_held(), "idle expiry must erase the pair digest");
+    assert_eq!(cache.time_until_expiry(), None);
 }
