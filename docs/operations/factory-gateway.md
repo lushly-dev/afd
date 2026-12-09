@@ -434,9 +434,11 @@ credential control until G4/G5 removes the owner credential from cell hosts.
     Codex has no `CLAUDE_ENV_FILE`, `codex-session-start` cannot inject environment variables:
     launch Codex cells with `build_cell_env` so `GH_TOKEN` carries the configured read-only token,
     and review/trust `.codex/hooks.json` in Codex (`/hooks`) on each host before relying on
-    project hooks. These commands have no fallback for a missing `node` (Codex's shell on
-    Windows is not POSIX): without `node` on its PATH the guard does not run, so launch Codex
-    cells with it.
+    project hooks. Each handler sets `"onFailure": "block"` and appends a fallback tail
+    (`|| (echo ... 1>&2 && exit 2)`) that works in both POSIX `sh` and Windows `cmd.exe`: when
+    `node` is not on the hook's `PATH` (or the loader exits non-zero), it writes to stderr and
+    exits `2`, stopping the Codex session instead of failing open (#4267). Start Codex sessions
+    with the `.nvmrc` Node on `PATH`.
 - **Age reporting:** pass `--read-only-token <path>` (a mode `0600` regular file owned by the
   service account) to `factory-gateway-admin serve` so `gateway-status` reports
   `ages.readOnlyToken` in seconds beside `ages.appKey` and `ages.token`. The gateway reads and

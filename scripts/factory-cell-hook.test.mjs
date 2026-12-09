@@ -1596,6 +1596,70 @@ describe('factory-cell-hook: CLI end-to-end (Claude & Codex, including subdirect
 		}
 	});
 
+	it('stops a Codex session when node is not on the hook PATH (#4267)', () => {
+		const codex = JSON.parse(readFileSync(join(REPO_ROOT, '.codex', 'hooks.json'), 'utf8'));
+		const hooks = Object.entries(codex.hooks).flatMap(([event, groups]) =>
+			groups
+				.flatMap((g) => g.hooks)
+				.filter((h) => h.command.includes('factory-cell-hook.mjs'))
+				.map((h) => ({ event, command: h.command }))
+		);
+		assert.equal(hooks.length, 2, 'SessionStart and PreToolUse Bash guards');
+		const dir = makeTempWorktree('cell/codex-no-node');
+		try {
+			const emptyPathEnv = {
+				...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
+				...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+				PATH: '',
+				FACTORY_CELL: '1',
+			};
+			const shells = [{ name: 'platform shell', shell: true }];
+			if (process.platform === 'win32' && HOOK_SHELL) {
+				shells.push({ name: 'POSIX shell', shell: HOOK_SHELL });
+			}
+			for (const { name, shell } of shells) {
+				const probe = spawnSync('node -v', {
+					shell,
+					cwd: dir,
+					encoding: 'utf8',
+					env: emptyPathEnv,
+				});
+				assert.notEqual(probe.status, 0, `${name} PATH must lack node`);
+				for (const { event, command } of hooks) {
+					const stopped = spawnSync(command, {
+						shell,
+						cwd: dir,
+						input: JSON.stringify({ cwd: dir }),
+						encoding: 'utf8',
+						env: emptyPathEnv,
+					});
+					assert.equal(
+						stopped.status,
+						2,
+						`${event} (${name}) did not exit 2 without node (got ${stopped.status})`
+					);
+					assert.match(stopped.stderr, /factory cell hook failed or node is not on the hook PATH/);
+				}
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('sets onFailure: "block" on every registered Codex hook handler (#4267)', () => {
+		const codex = JSON.parse(readFileSync(join(REPO_ROOT, '.codex', 'hooks.json'), 'utf8'));
+		const hooks = Object.entries(codex.hooks).flatMap(([event, groups]) =>
+			groups
+				.flatMap((g) => g.hooks)
+				.filter((h) => h.command.includes('factory-cell-hook.mjs'))
+				.map((h) => ({ event, onFailure: h.onFailure }))
+		);
+		assert.equal(hooks.length, 2, 'SessionStart and PreToolUse Bash guards');
+		for (const { event, onFailure } of hooks) {
+			assert.equal(onFailure, 'block', `${event} must set onFailure: "block" to fail closed`);
+		}
+	});
+
 	it('wires .claude/settings.json (naming gh, git push, PowerShell & guard-edit) and .codex/hooks.json', () => {
 		const claudeText = readFileSync(join(REPO_ROOT, '.claude', 'settings.json'), 'utf8');
 		const claude = JSON.parse(claudeText);
