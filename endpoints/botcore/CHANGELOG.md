@@ -11,6 +11,33 @@ as a dated section when a release is prepared, so nothing is added under `Unrele
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-09
+
+A minor release with two changes:
+- **Gate-outcome collector:** it reads a review block that declines a blocker. The session that owns a change now decides which review findings to take (#4714). Every collecting machine should move to this version together, soon after it is released: an older collector reads such a block as unreadable and keeps that reading even after it upgrades (#4715).
+- **Writer tokens:** Botcore's token store keeps scoped tokens that can expire, and `botcore.host_http.current_token()` gives a served command the token behind its call. A token whose scope or expiry this version cannot read is not active. On top of that, the factory gateway issues writer tokens, each bound to one branch, and the factory uses them for cells and sessions (#4365). The new checks are off by default, so nothing that works today is refused.
+
+### Added
+
+- **Botcore's token store keeps scoped tokens** (lushly-dev/afd#4365). `TokenStore.issue` takes an optional `scope` (`repo`, `branch`, `kind`, `issuer`) and `expires_at`, and `TokenRecord` carries both. A lapsed token is not active, and neither is a token whose stored scope or expiry this version cannot read: a scope is never widened by being misread. `botcore.host_http.current_token()` gives a served command the verified token behind its call, over HTTP calls, uploads and MCP.
+- **The factory gateway issues writer tokens, one per cell or session, bound to one branch** (lushly-dev/afd#4365).
+  - **Issuing.** `writer-issue` on the foreman route issues a cell's writer, and on the session route the session's own. The writer's machine is the issuer's. Only the maker of the branch's live claim issues for it (`NOT_HOLDER`), and only the issuer replaces an active writer (`WRITER_ACTIVE`).
+  - **Revoking and listing.** `writer-revoke` and `writer-list` serve the foreman, the session, the lane and the owner, by route.
+  - **What a writer can write.** A writer's `review-record`, `branch-push`, inbox `ref-publish` and `evidence-publish` are bound to its branch (`WRONG_BRANCH`), and a writer cannot claim, issue or delete a ref. A token with any other scope is refused on every command and upload (`SCOPE_UNREADABLE`), never read as unscoped. `review-record` keeps the writer and refuses to replace a record that another branch's writer made (`RECORD_NOT_YOURS`), and `review-get` returns `writer` and `branch`. For a claim, a writer acts as its issuer.
+  - **The new checks are off.** The gateway setting `writers.required`, off by default, refuses a review from a cell or session token that is not a writer. It also publishes `factory/review` as failure for a record no writer made. With it off, every caller that works today is unchanged.
+
+- **The factory uses the gateway's writer tokens** (lushly-dev/afd#4365, step 1b). Nothing that works today is refused.
+  - **Cells.** `cell-attach` with a worktree issues the cell's own writer, bound to its branch, into `<worktree>/.factory/cell.token`, and `factory-cell` prefers it to the host's `cell.token`. A cell with neither is refused `WRITER_MISSING` until the foreman attaches it.
+  - **Sessions.** `factory-cell` on the session route issues the session's own writer at its first review record, queue push or inbox hand-off, and keeps it in `.factory/session-writer.token`.
+  - **Revocations.** `lane-drop`, `cell-park` and the lane's landing revoke the branch's writers.
+  - **The lane.** The adapter setting `review_writer = "bound"` (the default stays `any`) accepts only a review recorded by the queued branch's own writer.
+  - **The audit.** `gateway-audit` adds `withoutWriter`, the reviews and queue pushes made by a token that is no writer, by actor.
+
+### Changed
+
+- **A review block may decline a blocker** (lushly-dev/afd#4714). The gate-outcome reader takes a finding labelled `blocker` with the disposition `declined`, as `scripts/findings.mjs` now records it: the session that owns a change takes the findings it agrees with and declines any other with its reason. A decision file that declines a blocker now settles it, without the warning. An older collector reads such a block as unreadable and keeps that reading after it upgrades (lushly-dev/afd#4715), so collecting machines move to this version together, soon after it is released.
+- **The code-reviewer skill (2.3.0) calibrates blockers and re-checks** (lushly-dev/afd#4714). A blocker says what reaches it on a supported path; a failure that needs contrived input or unsupported timing is at most an edge-case improvement. The author takes the findings it agrees with, records why it declined any other, and asks for a focused re-check only where a fix could have broken something; the re-check reports new defects only in what the fixes changed, apart from security.
+
 ## [0.22.0] - 2026-12-08
 
 A minor release. `lushly-botcore` changes in three places:
