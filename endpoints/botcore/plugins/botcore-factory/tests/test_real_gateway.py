@@ -1502,8 +1502,10 @@ def test_partial_claim_resume_still_enforces_assignee_decision_and_open_pr_holds
             "holder": {"branch": "fix/partial-held", "machine": "workstation"},
         },
     )
+    owner, name = gw.repo.split("/")
+    local = {"number": 701, "repository": {"name": name, "owner": {"login": owner}}}
     open_prs = json.dumps(
-        [{"number": 99, "headRefName": "fix/other", "closingIssuesReferences": [{"number": 701}]}]
+        [{"number": 99, "headRefName": "fix/other", "closingIssuesReferences": [local]}]
     )
     run = RecordingRun({"gh issue list": "[]", "gh pr list": open_prs})
     world, _ = _make_world(tmp_path, gw, route="foreman", run=run)

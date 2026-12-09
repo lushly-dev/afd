@@ -306,17 +306,22 @@ class GhGitHub(GitHubRerunMixin):
         )
         if len(rows) >= READ_LIMIT:
             raise WorldError(f"gh returned {len(rows)} PRs, the read limit; the list may be cut")
-        return [
-            PullRequest(
-                row["number"],
-                row.get("headRefName", ""),
-                tuple(ref["number"] for ref in row.get("closingIssuesReferences") or []),
-                base=row.get("baseRefName", ""),
-                cross_repository=bool(row.get("isCrossRepository")),
-                by_bot=bool((row.get("author") or {}).get("is_bot")),
+        repository = self.repository().lower()
+        pulls = []
+        for row in rows:
+            local, foreign = _split_closing_refs(row.get("closingIssuesReferences"), repository)
+            pulls.append(
+                PullRequest(
+                    row["number"],
+                    row.get("headRefName", ""),
+                    local,
+                    base=row.get("baseRefName", ""),
+                    cross_repository=bool(row.get("isCrossRepository")),
+                    by_bot=bool((row.get("author") or {}).get("is_bot")),
+                    foreign_closes=foreign,
+                )
             )
-            for row in rows
-        ]
+        return pulls
 
     def get_variable(self, name: str) -> str | None:
         try:
@@ -901,3 +906,27 @@ def _session_client(token: str) -> Any:
         err = resolved.get("error") if isinstance(resolved.get("error"), dict) else {}
         raise GatewayUnavailable(str((err or {}).get("message") or "No gateway for the writer"))
     return resolved
+
+
+def _split_closing_refs(refs: Any, repository: str) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    """A PR's closing references, split into this ``repository``'s issue numbers and the others
+    as ``owner/name#number`` (#4673). A reference that does not name its repository counts as
+    another repository's: read as local, it would be judged, and closed, as an issue it is not.
+    """
+    local: list[int] = []
+    foreign: list[str] = []
+    for ref in refs or []:
+        if not isinstance(ref, dict):
+            continue
+        number = ref.get("number")
+        repo = ref.get("repository")
+        repo = repo if isinstance(repo, dict) else {}
+        owner_row = repo.get("owner")
+        owner = owner_row.get("login") if isinstance(owner_row, dict) else None
+        name = repo.get("name")
+        where = f"{owner}/{name}" if owner and name else "<unknown>"
+        if where.lower() == repository and type(number) is int:
+            local.append(number)
+        else:
+            foreign.append(f"{where}#{number}")
+    return tuple(local), tuple(foreign)

@@ -28,13 +28,14 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from botcore_factory import change_report, queue, records
 from botcore_factory.adapter import matches
 from botcore_factory.cells import seated
-from botcore_factory.claims import format_time
+from botcore_factory.claims import format_time, parse_time
 from botcore_factory.events import POLL_SECONDS, answer, emit, is_open, view
 from botcore_factory.gateway.secrets import (
     BUILT_IN_RULES as GATEWAY_SECRET_RULES,
@@ -600,14 +601,20 @@ def _select_eligible_inbox_requests(
         eligible.append((req, req_issues))
     eligible.sort(key=lambda pair: (str(pair[0].get("requestedAt") or ""), str(pair[0]["id"])))
     by_branch: dict[str, tuple[dict[str, Any], list[int] | None]] = {}
+    sessions: list[tuple[dict[str, Any], list[int] | None]] = []
     for pair in eligible:
+        if pair[0].get("session") is True:
+            # Ordered by its queue ref in ingest, not by the sender's clock (#4673): a request
+            # whose ref names another head is stale there, whenever it was sent.
+            sessions.append(pair)
+            continue
         branch = str(pair[0]["branch"])
         previous = by_branch.get(branch)
         if previous is not None:
             _drop_inbox_ref(factory, str(previous[0]["id"]))
             actions.append(f"superseded handoff {previous[0]['id']} for {branch}")
         by_branch[branch] = pair
-    return list(by_branch.values())
+    return [*by_branch.values(), *sessions]
 
 
 def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list[str]) -> int:
@@ -618,9 +625,13 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         return 0
     ingested = 0
     seen_ids = set(state["lane"].get("ingestedHandoffs", []))
-    for req, req_issues in _select_eligible_inbox_requests(
-        factory, state, requests, seen_ids, actions
-    ):
+    eligible = _select_eligible_inbox_requests(factory, state, requests, seen_ids, actions)
+    # Read once, after the inbox: a request is pushed after its ref, so every ref read here
+    # is as new as the requests (#4673). Unread, session requests wait for the next tick.
+    queue_heads = (
+        _queue_heads(factory, actions) if any(r.get("session") is True for r, _ in eligible) else {}
+    )
+    for req, req_issues in eligible:
         req_id = str(req["id"])
         branch = str(req["branch"])
         head = str(req["head"])
@@ -631,11 +642,40 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         )
         if waiting is not None and waiting.get("state") == MERGE_QUEUED:
             continue
-        if waiting is not None and waiting.get("head") == head:
-            _record_ingested_id(state, req_id)
-            _drop_inbox_ref(factory, req_id)
+        if _kept_refused(state, branch, head):
+            # A recovery refused this head and could not take its ref out: the request waits
+            # with it for lane-host-set recover to retry (#4673).
+            actions.append(
+                f"held handoff {req_id}: a recovery refused {branch} at {head} and kept its ref; "
+                "lane-host-set recover on this host judges it again"
+            )
             continue
         cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
+        if is_session and queue_heads is None:
+            continue
+        stale = _stale(req, cell, queue_heads or {})
+        if stale is not None:
+            _record_ingested_id(state, req_id)
+            _drop_inbox_ref(factory, req_id)
+            actions.append(f"dropped handoff {req_id} ({stale})")
+            continue
+        if waiting is not None and waiting.get("head") == head:
+            if (
+                _settle_same_head(
+                    factory,
+                    state,
+                    waiting,
+                    cell,
+                    req_issues if is_session else None,
+                    req_id,
+                    actions,
+                    at,
+                )
+                and cell is not None
+                and isinstance(req.get("requestedAt"), str)
+            ):
+                cell["handoffAt"] = req["requestedAt"]
+            continue
         judged = req_issues if is_session and req_issues is not None else None
         if judged is None:
             judged = list((cell or {}).get("issues", []))
@@ -694,12 +734,137 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                 issues=tuple(cell.get("issues", [])),
             ),
         )
+        if isinstance(req.get("requestedAt"), str):
+            cell["handoffAt"] = req["requestedAt"]
         _record_ingested_id(state, req_id)
         seen_ids.add(req_id)
         _drop_inbox_ref(factory, req_id)
         actions.append(f"ingested handoff {branch} from {machine}")
         ingested += 1
     return ingested
+
+
+def _queue_heads(factory: Factory, actions: list[str]) -> dict[str, str] | None:
+    """Each queue ref's head by branch, read once a tick; ``None`` when it cannot be read,
+    which leaves session requests for the next tick."""
+    try:
+        return {str(r["branch"]): str(r["head"]).lower() for r in factory.world.git.queue_refs()}
+    except WorldError:
+        actions.append("left session hand-offs for the next tick: the queue refs were unread")
+        return None
+
+
+def _stale(req: dict[str, Any], cell: dict[str, Any] | None, heads: dict[str, str]) -> str | None:
+    """Why ``req`` is older than a hand-off already taken, or ``None`` (#4673). A session's is
+    stale once its branch's queue ref names another head, or none: a newer hand-off replaced
+    the ref, or a lane host deleted it on refusing the head, maybe another host, whose record
+    of the refusal this one cannot read. A fleet request is ordered by its sending time."""
+    branch, head = str(req["branch"]), str(req["head"])
+    if req.get("session") is not True:
+        return _superseded(req, cell)
+    if heads.get(branch) != head.lower():
+        return f"the queue ref for {branch} no longer names {head}"
+    return None
+
+
+def _kept_refused(state: dict[str, Any], branch: str, head: str) -> bool:
+    return any(
+        k.get("branch") == branch and str(k.get("head") or "").lower() == head.lower()
+        for k in state["lane"].get("keptRefs", [])
+    )
+
+
+def _superseded(req: dict[str, Any], cell: dict[str, Any] | None) -> str | None:
+    """Why a fleet ``req`` is older than the hand-off its cell last took, or ``None`` (#4673).
+    One delayed past a newer head's ingest would otherwise replace that head on a later tick.
+    Its queue ref cannot order it, since a session may overwrite that ref (the hardening ingest
+    keeps for fleet hand-offs). One cell sends from one machine, so its clock orders its own
+    requests; a time that does not parse orders nothing."""
+    sent_at, last_at = req.get("requestedAt"), (cell or {}).get("handoffAt")
+    sent, last = _parsed(sent_at), _parsed(last_at)
+    if sent is not None and last is not None and sent < last:
+        return f"sent at {sent_at}, before the hand-off taken at {last_at}"
+    return None
+
+
+def _parsed(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return parse_time(value)
+    except ValueError:
+        return None
+
+
+def _settle_same_head(
+    factory: Factory,
+    state: dict[str, Any],
+    waiting: dict[str, Any],
+    cell: dict[str, Any] | None,
+    issues: list[int] | None,
+    req_id: str,
+    actions: list[str],
+    at: str,
+) -> bool:
+    """A request for the head already waiting (#4673): a recovery between the sender's ref and
+    its request queued the head without the request's issues. Those it adds are judged with
+    the entry's: accepted, they join the entry and its cell; refused, the hand-off is refused
+    as ingest refuses any, the entry going if the lane has not started it. A failed read, or
+    an entry the lane has started, leaves the request for a later tick; whether it was taken."""
+    branch, head = str(waiting["branch"]), str(waiting["head"])
+    have = _int_issues(waiting.get("issues"))
+    added = [n for n in issues or [] if n not in have]
+    if added:
+        union = [*have, *added]
+        refusal = _judge_issues(factory, branch, union)
+        if refusal is None:
+            return False
+        if refusal:
+            if waiting.get("state") not in ("queued", "held"):
+                actions.append(f"kept the refused hand-off {req_id} while {branch} runs")
+                return False
+            for key in ("queue", "held"):
+                state[key] = [e for e in state[key] if e is not waiting]
+            if cell is not None and cell.get("state") in ("queued", "held"):
+                cell["state"] = "working"
+            # A gate-change hold on the attempt now gone waits for no one.
+            answer(state, "lane-drop", at, branch=branch)
+            actions.append(f"dequeued {branch} at {head}: {refusal}")
+            if not _forget_refused_head(factory, state, branch, head, actions):
+                return False
+            actions.append(f"dropped handoff {req_id}: {refusal}")
+        else:
+            waiting["issues"] = union
+            if cell is not None:
+                cell["issues"] = sorted({*_int_issues(cell.get("issues")), *added})
+            actions.append(f"added issues {added} to {branch} from hand-off {req_id}")
+    _record_ingested_id(state, req_id)
+    _drop_inbox_ref(factory, req_id)
+    return True
+
+
+def _int_issues(value: Any) -> list[int]:
+    return [n for n in value if type(n) is int] if isinstance(value, list) else []
+
+
+def _judge_issues(factory: Factory, branch: str, issues: list[int]) -> str | None:
+    """The author rule's refusal of ``issues`` for ``branch``, ``""`` when it admits them, or
+    ``None`` when they cannot be read, or when the trusted-author list cannot: judged by it,
+    the owner's own work would be refused."""
+    trust = factory.trust()
+    if trust is None or not issues:
+        return ""
+    if trust.problem:
+        return None
+    try:
+        rows = [factory.world.github.get_issue(number) for number in issues]
+    except WorldError:
+        return None
+    try:
+        queue._check_outside_work(factory, branch, {"issues": issues}, rows)
+    except Refusal as refused:
+        return refused.message
+    return ""
 
 
 def _admits_its_issues(

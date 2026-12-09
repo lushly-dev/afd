@@ -168,7 +168,24 @@ def test_gh_issue_view_comments_and_prs(tmp_path):
     run = FakeRun(
         {
             "gh pr list": json.dumps(
-                [{"number": 9, "headRefName": "fix/a", "closingIssuesReferences": [{"number": 7}]}]
+                [
+                    {
+                        "number": 9,
+                        "headRefName": "fix/a",
+                        "closingIssuesReferences": [
+                            {
+                                "number": 7,
+                                "repository": {"name": "afd", "owner": {"login": "Lushly-Dev"}},
+                            },
+                            # #4673: another repository's issue 8 is not this one's #8.
+                            {
+                                "number": 8,
+                                "repository": {"name": "other", "owner": {"login": "lushly-dev"}},
+                            },
+                            {"number": 6},
+                        ],
+                    }
+                ]
             ),
             "gh repo view": json.dumps({"nameWithOwner": "lushly-dev/afd"}),
         }
@@ -176,7 +193,9 @@ def test_gh_issue_view_comments_and_prs(tmp_path):
     github = GhGitHub(run, gateway=gw.client("lane"))
     assert github.get_issue(7).number == 7
     assert github.comments(7)[0].author == "jason"
-    assert github.open_pull_requests()[0].closes == (7,)
+    [pull] = github.open_pull_requests()
+    assert pull.closes == (7,)
+    assert pull.foreign_closes == ("lushly-dev/other#8", "<unknown>#6")
     assert github.repository() == "lushly-dev/afd" == github.repository()
     assert [args[:3] for args, _ in run.calls].count(["gh", "repo", "view"]) == 1
     assert [cmd for _, cmd, _ in gw.calls] == ["issue-get", "comment-list"]

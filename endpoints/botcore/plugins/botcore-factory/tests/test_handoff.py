@@ -126,7 +126,7 @@ async def test_lane_handoff_queues_branch_from_remote_machine_and_records_machin
 
     # The lane host, with its own store, ingests the request on its next step.
     lane_run = make_run("running", thisMachine="workstation")
-    lane_run.change_world(handoffInbox=inbox)
+    lane_run.change_world(handoffInbox=inbox, originQueueRefs=run.world_data()["originQueueRefs"])
     actions = step(lane_run.factory())
     assert any("ingested handoff feat/remote-session from laptop" in a for a in actions)
     entry = next(e for e in lane_run.store.read()["queue"] if e["branch"] == "feat/remote-session")
@@ -1662,6 +1662,13 @@ def test_interactive_session_handoff_through_session_route_lands_behind_merge_qu
         "handoff_status",
     ):
         monkeypatch.setattr(lane_fixture_git, name, getattr(lane_git, name))
+
+    def gateway_queue_refs():
+        # The queue ref the session published through the gateway, as origin holds it.
+        head = gw.raw_github.ref(gw.repo, "refs/factory/queue/feat/session-handoff")
+        return [{"branch": "feat/session-handoff", "head": head}] if head else []
+
+    monkeypatch.setattr(lane_fixture_git, "queue_refs", gateway_queue_refs)
     lane_git.publish_handoff_status(
         handoff.build_status_snapshot(
             lane_base_factory, lane_fixture.state(), "2030-01-01T12:00:00Z", lane_host="workstation"
@@ -2519,6 +2526,7 @@ def test_remote_session_repair_clears_issues_when_empty_list_explicit(make_run):
 
     # 1. Omitted issues preserves [42].
     run.change_world(
+        originQueueRefs=[{"branch": "feat/sess-clear", "head": "1" * 40}],
         handoffInbox={
             "req-keep-1": {
                 "id": "req-keep-1",
@@ -2529,7 +2537,7 @@ def test_remote_session_repair_clears_issues_when_empty_list_explicit(make_run):
                 "gatewayRoute": "session",
                 "requestedAt": "2030-01-01T12:00:00Z",
             }
-        }
+        },
     )
     with run.store.update("ingest-keep") as state:
         assert handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:00:01Z", []) == 1
@@ -2541,6 +2549,7 @@ def test_remote_session_repair_clears_issues_when_empty_list_explicit(make_run):
         state["queue"] = []
         state["cells"][0]["state"] = "ejected"
     run.change_world(
+        originQueueRefs=[{"branch": "feat/sess-clear", "head": "2" * 40}],
         handoffInbox={
             "req-clear-2": {
                 "id": "req-clear-2",
@@ -2552,7 +2561,7 @@ def test_remote_session_repair_clears_issues_when_empty_list_explicit(make_run):
                 "issues": [],
                 "requestedAt": "2030-01-01T12:01:00Z",
             }
-        }
+        },
     )
     with run.store.update("ingest-clear") as state:
         assert handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:01:01Z", []) == 1
@@ -2702,7 +2711,10 @@ def test_remote_repair_omitted_issues_does_not_overwrite_lane_with_stale_snapsho
             }
         ],
     )
-    lane.change_world(handoffInbox={inbox_reqs[0]["id"]: inbox_reqs[0]})
+    lane.change_world(
+        handoffInbox={inbox_reqs[0]["id"]: inbox_reqs[0]},
+        originQueueRefs=remote.world_data()["originQueueRefs"],
+    )
     with lane.store.update("ingest-omitted") as state:
         assert handoff.ingest_inbox(lane.factory(), state, "2030-01-01T12:00:01Z", []) == 1
     assert lane.state()["cells"][0]["issues"] == [84]
@@ -2894,6 +2906,7 @@ def test_recover_restores_published_ejected_session_without_queue_ref_or_claim(m
     assert cells.seated(run1.state()) == []
 
     run1.change_world(
+        originQueueRefs=[{"branch": "feat/ejected-no-ref", "head": "b" * 40}],
         handoffInbox={
             "rep-1": {
                 "id": "rep-1",
@@ -2904,7 +2917,7 @@ def test_recover_restores_published_ejected_session_without_queue_ref_or_claim(m
                 "gatewayRoute": "session",
                 "requestedAt": "2030-01-01T12:00:00Z",
             }
-        }
+        },
     )
     with run1.store.update("ingest-repair") as state:
         assert handoff.ingest_inbox(run1.factory(), state, "2030-01-01T12:00:01Z", []) == 1
@@ -2946,6 +2959,7 @@ def test_recover_restores_published_ejected_session_without_queue_ref_or_claim(m
         state["queue"] = []
     machines.host_set(run2.factory(), "mini", drain=False, recover=True)
     run2.change_world(
+        originQueueRefs=[{"branch": "feat/ejected-no-ref", "head": "c" * 40}],
         handoffInbox={
             "rep-2": {
                 "id": "rep-2",
@@ -2956,7 +2970,7 @@ def test_recover_restores_published_ejected_session_without_queue_ref_or_claim(m
                 "gatewayRoute": "session",
                 "requestedAt": "2030-01-01T12:01:00Z",
             }
-        }
+        },
     )
     with run2.store.update("ingest-repair-2") as state:
         assert handoff.ingest_inbox(run2.factory(), state, "2030-01-01T12:01:01Z", []) == 1
@@ -3221,3 +3235,122 @@ def test_redact_public_hides_a_whole_stateless_installation_token(make_run):
     assert handoff.redact_public(f"token {classic}.", factory) == "token <redacted>."
     name = "ghp_build-and-release-notes-for-the-gateway-example"
     assert handoff.redact_public(f"see {name}.", factory) == f"see {name}."
+
+
+def test_ingest_drops_a_session_request_its_queue_ref_no_longer_names(make_run):
+    """#4673: a session's request whose branch's queue ref names another head, or none, is
+    stale: a later hand-off replaced the ref, or a lane host deleted it on refusing the head
+    (perhaps another host, whose record of the refusal this one cannot read). Ingesting it
+    would queue a replaced or refused head."""
+    session = {"session": True, "gatewayRoute": "session", "machine": "laptop"}
+    cell = {
+        "branch": "feat/s",
+        "issues": [],
+        "plan": "session",
+        "route": "session",
+        "session": True,
+        "machine": "laptop",
+        "state": "queued",
+    }
+    for refs, queue, head in (
+        ([{"branch": "feat/s", "head": "2" * 40}], [{"head": "2" * 40}], "1" * 40),
+        ([], [], "3" * 40),
+    ):
+        run = make_run(
+            laneHost="workstation",
+            thisMachine="workstation",
+            cells=[cell],
+            queue=[{"branch": "feat/s", "state": "queued", "attempt": 1, **e} for e in queue],
+            originQueueRefs=refs,
+            handoffInbox={
+                "req-old": {
+                    **session,
+                    "id": "req-old",
+                    "branch": "feat/s",
+                    "head": head,
+                    "issues": [],
+                    "requestedAt": "2030-01-01T11:00:00Z",
+                }
+            },
+        )
+        actions: list[str] = []
+        with run.store.update("ingest") as state:
+            assert handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:00:00Z", actions) == 0
+        assert [e["head"] for e in run.state()["queue"]] == [e["head"] for e in queue]
+        assert run.world_data()["handoffInbox"] == {}
+        assert any("no longer names" in a for a in actions), actions
+    # Two in one read: the one its ref names is taken, though its sender's clock says older.
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        cells=[cell],
+        originQueueRefs=[{"branch": "feat/s", "head": "5" * 40}],
+        handoffInbox={
+            req_id: {
+                **session,
+                "id": req_id,
+                "branch": "feat/s",
+                "head": head,
+                "issues": [],
+                "requestedAt": sent,
+            }
+            for req_id, head, sent in (
+                ("req-a", "5" * 40, "2030-01-01T11:00:00Z"),
+                ("req-b", "4" * 40, "2030-01-01T11:30:00Z"),
+            )
+        },
+    )
+    with run.store.update("ingest") as state:
+        assert handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:00:00Z", []) == 1
+    assert [e["head"] for e in run.state()["queue"]] == ["5" * 40]
+    assert run.world_data()["handoffInbox"] == {}
+
+
+def test_ingest_drops_a_fleet_hand_off_older_than_the_one_it_took(make_run):
+    """#4673: a fleet hand-off delayed past a newer one's ingest does not replace the newer head
+    on a later tick. Its queue ref cannot order it (a session may write that ref), so the cell
+    keeps when the hand-off it took was sent."""
+    fleet = {"machine": "laptop", "gatewayRoute": "cell", "branch": "fix/fleet"}
+    run = make_run(
+        laneHost="workstation",
+        thisMachine="workstation",
+        cells=[
+            {
+                "branch": "fix/fleet",
+                "issues": [10],
+                "route": "codex:gpt-6",
+                "plan": "p1",
+                "machine": "laptop",
+                "state": "working",
+            }
+        ],
+    )
+    for req_id, head, sent in (
+        ("req-new", "2" * 40, "2030-01-01T12:00:02Z"),
+        ("req-old", "1" * 40, "2030-01-01T12:00:01Z"),
+    ):
+        run.change_world(
+            handoffInbox={req_id: {**fleet, "id": req_id, "head": head, "requestedAt": sent}}
+        )
+        actions: list[str] = []
+        with run.store.update("ingest") as state:
+            handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:01:00Z", actions)
+    assert [e["head"] for e in run.state()["queue"]] == ["2" * 40]
+    assert run.world_data()["handoffInbox"] == {}
+    assert any("before the hand-off taken at" in a for a in actions), actions
+    # A head a recovery queued from its ref: its own request, settled as the same head, orders
+    # the older one after it, whose time has a fraction the formatter leaves off a whole second.
+    with run.store.update("recovered") as state:
+        state["queue"] = [{"branch": "fix/fleet", "head": "3" * 40, "state": "queued"}]
+        state["cells"][0].pop("handoffAt")
+    for req_id, head, sent in (
+        ("req-same", "3" * 40, "2030-01-01T12:00:05Z"),
+        ("req-late", "1" * 40, "2030-01-01T12:00:04.500000Z"),
+    ):
+        run.change_world(
+            handoffInbox={req_id: {**fleet, "id": req_id, "head": head, "requestedAt": sent}}
+        )
+        with run.store.update("ingest") as state:
+            handoff.ingest_inbox(run.factory(), state, "2030-01-01T12:01:00Z", actions)
+    assert [e["head"] for e in run.state()["queue"]] == ["3" * 40]
+    assert run.world_data()["handoffInbox"] == {}

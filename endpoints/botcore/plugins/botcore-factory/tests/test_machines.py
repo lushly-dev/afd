@@ -328,6 +328,20 @@ def _trusting_owner(tmp_path):
 
 
 LABELS = ["status:in-progress", "execution:bounded"]
+#: What the gateway's session route writes on a hand-off request, which ingest checks for.
+SESSION_REQUEST = {"session": True, "gatewayRoute": "session", "machine": "laptop"}
+
+
+def _published_sessions(*branches):
+    """A hand-off status snapshot naming ``branches`` as sessions' cells, which recovery
+    rebuilds as session cells."""
+    return {
+        "cells": [
+            {"branch": b, "session": True, "state": "queued", "machine": "laptop"} for b in branches
+        ]
+    }
+
+
 STRANGER = {"login": "example-stranger", "is_bot": False}
 OWNER = {"login": "example-owner", "is_bot": False}
 
@@ -379,9 +393,10 @@ async def test_recovery_judges_the_issues_a_pending_hand_off_and_an_open_pr_name
                 "branch": "fix/retry-backoff",
                 "head": "c3d4e5f",
                 "issues": [106],
-                "session": True,
+                **SESSION_REQUEST,
             }
         },
+        handoffStatus=_published_sessions("fix/retry-backoff"),
         pullRequests=[{"number": 9, "branch": "feat/export-csv", "closes": [106]}],
         prs={"9": {"number": 9, "branch": "feat/export-csv", "state": "OPEN", "head": "b2c3d4e"}},
     )
@@ -394,6 +409,47 @@ async def test_recovery_judges_the_issues_a_pending_hand_off_and_an_open_pr_name
         "fix/retry-backoff",
     ]
     assert run.state()["queue"] == []
+
+
+async def test_recovery_ignores_the_issues_of_a_request_ingest_would_drop(make_run, tmp_path):
+    """#4673: recovery reads issues only from requests ingest would take with them. A session's
+    request on a fleet cell's branch, or one without the session route, names issues ingest
+    never judges, so they cannot make recovery refuse the branch's valid ref."""
+    fleet = {"cells": [{"branch": "fix/retry-backoff", "issues": [105], "state": "queued"}]}
+    for request in (
+        SESSION_REQUEST,  # On fix/retry-backoff, a published fleet cell's branch.
+        {"session": True, "gatewayRoute": "cell"},
+        {**SESSION_REQUEST, "issues": [106, {"bad": 1}]},
+    ):
+        run = _recovering(
+            make_run,
+            author_104=OWNER,
+            handoffStatus=fleet,
+            handoffInbox={
+                "req-x": {
+                    "issues": [106],
+                    **request,
+                    "id": "req-x",
+                    "branch": "fix/retry-backoff",
+                    "head": "c3d4e5f",
+                }
+            },
+        )
+        host = run.host(target=_trusting_owner(tmp_path))
+        result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+        assert result.success, result.error
+        assert "refused" not in result.data["rebuilt"], request
+        queued = {e["branch"]: e["issues"] for e in run.state()["queue"]}
+        assert queued == {"feat/export-csv": [104], "fix/retry-backoff": [105]}, request
+    # Known only by its claim, the branch may be a session's (sessions claim as cells do), so
+    # an authenticated session request's issues are judged.
+    request = {**SESSION_REQUEST, "id": "req-x", "branch": "fix/retry-backoff", "head": "c3d4e5f"}
+    run = _recovering(
+        make_run, author_104=OWNER, handoffInbox={"req-x": {**request, "issues": [106]}}
+    )
+    host = run.host(target=_trusting_owner(tmp_path))
+    result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+    assert [r["branch"] for r in result.data["rebuilt"]["refused"]] == ["fix/retry-backoff"]
 
 
 async def test_recovery_takes_a_refused_branch_s_pr_out_of_the_merge_queue(make_run, tmp_path):
@@ -485,10 +541,11 @@ async def test_recovery_keeps_the_issues_of_a_hand_off_for_the_head_it_queues(ma
     on the queued entry, which the lane's closing references come from. A request for another
     head is superseded and judges nothing; a fork's PR of the same branch name is not the
     branch's."""
-    request = {"session": True, "issues": [106]}
+    request = {**SESSION_REQUEST, "issues": [106]}
     run = _recovering(
         make_run,
         author_104=OWNER,
+        handoffStatus=_published_sessions("feat/export-csv", "fix/retry-backoff"),
         handoffInbox={
             "req-same": {
                 **request,
@@ -660,10 +717,12 @@ async def test_recovery_judges_a_hand_off_sent_between_its_inbox_and_ref_reads(
     land between the first inbox read and the ref read is judged with its request's issues."""
     from botcore_factory.fixture_parts import FixtureGit
 
-    run = _recovering(make_run, author_104=OWNER)
+    run = _recovering(
+        make_run, author_104=OWNER, handoffStatus=_published_sessions("fix/retry-backoff")
+    )
     newer = {
         "id": "req-new",
-        "session": True,
+        **SESSION_REQUEST,
         "branch": "fix/retry-backoff",
         "head": "e" * 40,
         "issues": [106],
@@ -733,3 +792,133 @@ async def test_recovery_keeps_a_refused_ref_it_could_not_take_out_and_says_why(m
         assert why in refused["reasons"][-1], refused
         assert [e["branch"] for e in run.state()["queue"]] == ["fix/retry-backoff"]
         assert len(run.world_data()["originQueueRefs"]) == 2
+
+
+async def test_recovery_changes_nothing_on_origin_when_the_lane_host_write_fails(
+    make_run, tmp_path
+):
+    """#4673: recovery takes refused refs out only once the lane host variable names this
+    machine. A variable write that fails rolls the local state back, and origin, untouched,
+    still holds every ref and request for the next try."""
+    request = {**SESSION_REQUEST, "id": "req-1", "branch": "feat/export-csv", "head": "b2c3d4e"}
+    run = _recovering(
+        make_run,
+        handoffInbox={"req-1": request},
+        outcomes={"setVariable": {"FACTORY_LANE_HOST": "fail: gateway refused"}},
+    )
+    before = run.state()
+    host = run.host(target=_trusting_owner(tmp_path))
+    result = await run.call("lane_host_set", host=host, id="mini", recover=True)
+    assert not result.success
+    assert run.state() == before
+    world = run.world_data()
+    assert len(world["originQueueRefs"]) == 2
+    assert list(world["handoffInbox"]) == ["req-1"]
+
+
+async def test_recover_on_the_lane_host_retries_a_refused_ref_it_kept(make_run, tmp_path):
+    """#4673: a refused ref recovery had to keep can be retried with recover on the host it
+    moved to, which judges that head again and takes it out; the lane's own entries are left
+    alone. Ingest holds the kept head meanwhile, so an empty-issue request cannot queue it.
+    Only the lane host, whose store recorded the kept ref, retries it."""
+    from botcore_factory import handoff
+
+    target = _trusting_owner(tmp_path)
+    run = _recovering(
+        make_run,
+        outcomes={"deleteQueue": {"feat/export-csv": "fail: gateway refused"}},
+        handoffStatus=_published_sessions("feat/export-csv"),
+    )
+    first = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert first.success, first.error
+    assert run.state()["lane"]["keptRefs"] == [{"branch": "feat/export-csv", "head": "b2c3d4e"}]
+    queued = run.state()["queue"]
+    request = {**SESSION_REQUEST, "id": "req-k", "branch": "feat/export-csv", "head": "b2c3d4e"}
+    run.change_world(handoffInbox={"req-k": {**request, "issues": []}})
+    actions: list[str] = []
+    with run.store.update("ingest") as state:
+        handoff.ingest_inbox(run.factory(target), state, OFFLINE["now"], actions)
+    assert run.state()["queue"] == queued
+    assert any(a.startswith("held handoff req-k") for a in actions), actions
+    run.change_world(outcomes={"deleteQueue": {"feat/export-csv": "ok"}})
+    run.change_world(thisMachine="laptop")
+    refused = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert refused.error.code == "NOT_LANE_HOST", refused.error
+    run.change_world(thisMachine="mini")
+    again = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert again.success, again.error
+    assert [r["branch"] for r in again.data["retried"]["refused"]] == ["feat/export-csv"]
+    assert [r["branch"] for r in run.world_data()["originQueueRefs"]] == ["fix/retry-backoff"]
+    assert run.state()["queue"] == queued
+    assert run.state()["lane"]["keptRefs"] == []
+    # Nothing kept: nothing to judge, and nothing changes.
+    last = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert last.data["retried"] == {"judged": 0}
+
+
+async def test_recover_names_a_kept_ref_it_now_accepts(make_run, tmp_path):
+    """#4673: a kept head the owner has since accepted is released, not dropped, and named:
+    ingest takes a request still pending for it, and without one it is handed off again."""
+    target = _trusting_owner(tmp_path)
+    run = _recovering(
+        make_run, outcomes={"deleteQueue": {"feat/export-csv": "fail: gateway refused"}}
+    )
+    assert (
+        await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    ).success
+    issues = [
+        {**i, "author": OWNER} if i["number"] == 104 else i for i in run.world_data()["issues"]
+    ]
+    run.change_world(issues=issues, outcomes={"deleteQueue": {"feat/export-csv": "ok"}})
+    again = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert again.data["retried"] == {"judged": 1, "released": ["feat/export-csv"]}
+    assert run.state()["lane"]["keptRefs"] == []
+    assert len(run.world_data()["originQueueRefs"]) == 2
+
+
+async def test_recover_retries_only_the_head_it_kept(make_run, tmp_path):
+    """#4673: once a newer hand-off has moved the ref, the head the recovery kept is gone: the
+    retry judges nothing, so the newer head, perhaps naming fewer issues, is left to ingest."""
+    target = _trusting_owner(tmp_path)
+    run = _recovering(
+        make_run, outcomes={"deleteQueue": {"feat/export-csv": "fail: gateway refused"}}
+    )
+    assert (
+        await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    ).success
+    refs = [
+        {**r, "head": "e" * 40} if r["branch"] == "feat/export-csv" else r
+        for r in run.world_data()["originQueueRefs"]
+    ]
+    run.change_world(originQueueRefs=refs, outcomes={"deleteQueue": {"feat/export-csv": "ok"}})
+    again = await run.call("lane_host_set", host=run.host(target=target), id="mini", recover=True)
+    assert again.data["retried"] == {"judged": 0}
+    assert run.world_data()["originQueueRefs"] == refs
+
+
+async def test_ingest_judges_a_request_for_a_head_recovery_queued_without_it(make_run, tmp_path):
+    """#4673: a recovery between a sender's queue ref and its request queues the head without
+    the request's issues. Ingest judges the issues the request adds, with the entry's: refused,
+    the entry and its ref go, as for any refused hand-off; accepted, they join the entry."""
+    from botcore_factory import handoff
+
+    target = _trusting_owner(tmp_path)
+    for issues, queued in (
+        ([104, 106], {"feat/export-csv": [104]}),
+        ([104], {"feat/export-csv": [104], "fix/retry-backoff": [104, 105]}),
+    ):
+        run = _recovering(
+            make_run, author_104=OWNER, handoffStatus=_published_sessions("fix/retry-backoff")
+        )
+        host = run.host(target=target)
+        assert (await run.call("lane_host_set", host=host, id="mini", recover=True)).success
+        late = {**SESSION_REQUEST, "id": "req-late", "branch": "fix/retry-backoff"}
+        run.change_world(handoffInbox={"req-late": {**late, "head": "c3d4e5f", "issues": issues}})
+        actions: list[str] = []
+        with run.store.update("ingest") as state:
+            handoff.ingest_inbox(run.factory(target), state, OFFLINE["now"], actions)
+        got = {e["branch"]: sorted(e["issues"]) for e in run.state()["queue"]}
+        assert got == queued, actions
+        refs = sorted(r["branch"] for r in run.world_data()["originQueueRefs"])
+        assert refs == sorted(queued), actions
+        assert run.world_data()["handoffInbox"] == {}, actions
