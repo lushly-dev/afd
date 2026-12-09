@@ -714,11 +714,18 @@ def _record_passed_validation(
     # an earlier solo run gave one, never budgeting from the host's whole RAM.
     prior = step.lane.get("hostMeasurement")
     known_available = isinstance(prior, dict) and prior.get("availableMemoryGb") is not None
+    # A drop below what the machine itself held that the kernel could not reclaim misread the
+    # host (something else freed memory while it ran): it budgets nothing (lushly-dev/afd#4761).
+    held_anon = memory.get("peakAnonGb", 0.0)
+    drop = host_sample[0] if host_sample is not None else None
+    if drop is not None and (drop <= 0 or drop < held_anon):
+        drop = None
     if limit_gb is not None and (host_sample is not None or known_available):
         step.record_host_measurement(
             None,
             host_sample[1] if host_sample is not None else None,
             machine_memory_gb=limit_gb,
+            host_drop_gb=drop,
         )
 
 

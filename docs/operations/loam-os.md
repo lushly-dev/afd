@@ -56,14 +56,19 @@ disk_gb = 30
   `lane-start` refuses with `HOST_CAPACITY_TOO_LOW` if `capacity.machines.max < lane.slots + 1`
   (or if `runtime.reachable` is `false`).
 - **Measured slots:** in machine mode the lane sizes `suggestedSlots` from the lane size's
-  `memory_gb` plus a 2 GB per-machine overhead allowance, not from how far the host's free memory
-  falls (lushly-dev/afd#4716): `(min(host RAM, free memory at the last solo start) −
-  host.minFreeGb) // max(12, memory_gb + 2)`, capped at one slot per 4 cores. The first machine
-  run that passes replaces a reading slot mode left (`hostMeasurement.mode`). Each passed machine
-  run's `validated` record carries `memoryLimitGb` and, when it ran alone, `hostMemoryDropGb`, the
-  host's own reading to check the allowance against. The formula budgets only the lane's slots:
-  raise `host.minFreeGb` to cover the cell seat (`sizes.cell` memory) and anything else the host
-  runs, such as another repository's lane.
+  `memory_gb` plus a 2 GB per-machine overhead allowance (lushly-dev/afd#4716), lowered to 1.25
+  times the highest host free-memory drop a solo machine run has shown once one has
+  (lushly-dev/afd#4761): `(min(host RAM, free memory at the last solo start) − host.minFreeGb) //
+  max(12, min(memory_gb + 2, 1.25 × drop))`, capped at one slot per 4 cores. Once a drop is
+  recorded it only ratchets up, so a later run that shared the host with other work can raise the
+  budget back to `memory_gb + 2` but never lower it. The first drop can still read low if other
+  work freed memory during that run; a drop of zero or below the machine's own `peakAnonGb` is not
+  used, and the 12 GB floor holds. A larger `memory_gb` starts the drop over. The first machine run that passes replaces a reading
+  slot mode left (`hostMeasurement.mode`). Each passed machine run's `validated` record carries
+  `memoryLimitGb` and, when it ran alone, `hostMemoryDropGb`; `hostMeasurement.hostMemoryDropGb`
+  is the highest so far. The formula budgets only the lane's slots: raise `host.minFreeGb` to
+  cover the cell seat (`sizes.cell` memory) and anything else the host runs, such as another
+  repository's lane.
 - **Step timeout (`[plugins.loamos.config.steps]`):** keep `max_timeout_seconds = 21600` (6 hours)
   so cold `pnpm verify --all` runs on the lane host fit within the ceiling.
 - **Policies (`[plugins.loamos.config.policies.*]`):** keep `none` (`hosts = []`) and `registries`

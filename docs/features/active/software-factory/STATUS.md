@@ -534,6 +534,22 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Machine slots budgeted from the measured host drop, 2026-12-09
+
+Pull request [#4777](https://github.com/lushly-dev/afd/pull/4777), for [#4761](https://github.com/lushly-dev/afd/issues/4761), after #4716 (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549), for
+[#3457](https://github.com/lushly-dev/afd/issues/3457)'s run at 2 slots):
+
+- **Budget:** a machine-mode slot is `min(memory limit + 2 GB, 1.25 × the highest
+  hostMemoryDropGb a solo machine run has shown)`, floored at 12 GB as before; until a run has
+  read a drop it stays limit + 2 GB. The highest drop is kept in `hostMeasurement` and only
+  ratchets up; a raised limit starts it over, and a drop below the machine's own `peakAnonGb` is
+  not used. On ghostwheel's 2026-12-09 numbers (drop 11.19, 42.15 GB free, `host.minFreeGb` 12)
+  that is 13.99 GB per slot and 2 slots, against 1 at 18 GB.
+- **Live:** ghostwheel's stored measurement predates the drop field, so `suggestedSlots` moves
+  on the first solo machine run that passes after the lane runs this code, not on the restart
+  alone. Checked with `test_capacity.py` and `test_lane_machine.py`; not yet seen live.
+
 #### Windows-only work may run on the workstation, 2026-12-04
 
 The workstation still carries no fleet load ([Host roles](#host-roles-a-dedicated-linux-lane-host-cells-on-linux-agent-runners-2026-11-30)),

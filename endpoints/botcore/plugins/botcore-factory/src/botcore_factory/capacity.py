@@ -11,7 +11,9 @@ persists that reading in local lane state, and republishes the host readiness re
 A lane that validates in Loam OS machines budgets each slot from the machine's memory limit plus
 ``MACHINE_OVERHEAD_GB`` instead (lushly-dev/afd#4716): the host's free-memory drop also catches
 whatever else the host runs, and the machine's own peak counts page cache up to its limit. A
-reading taken in the other mode does not carry its peak over.
+reading taken in the other mode does not carry its peak over. Once a solo machine run has read how
+far the host's free memory fell, the budget is the lower of that allowance and the highest such
+drop times ``MACHINE_DROP_MARGIN`` (lushly-dev/afd#4761).
 """
 
 from __future__ import annotations
@@ -34,6 +36,9 @@ MAX_SUGGESTED_SLOTS = 8
 #: shim and kernel bookkeeping outside its control group). Unmeasured, so conservative; the lane
 #: records each solo machine run's host free-memory drop so it can be checked (lushly-dev/afd#4716).
 MACHINE_OVERHEAD_GB = 2.0
+#: Headroom on the highest host free-memory drop a solo machine run has shown: a machine slot is
+#: budgeted ``min(limit + MACHINE_OVERHEAD_GB, drop * MACHINE_DROP_MARGIN)`` (lushly-dev/afd#4761).
+MACHINE_DROP_MARGIN = 1.25
 #: ``hostMeasurement.mode`` values: a local slot process, or a Loam OS machine.
 SLOT_MODE = "slot"
 MACHINE_MODE = "machine"
@@ -252,7 +257,7 @@ def publish_measurement(
     return "published"
 
 
-def update_measurement(
+def update_measurement(  # noqa: PLR0913 - keyword-only host and run readings
     lane_state: dict[str, Any],
     *,
     cores: int,
@@ -261,13 +266,17 @@ def update_measurement(
     peak_memory_gb: float | None = None,
     available_memory_gb: float | None = None,
     machine_memory_gb: float | None = None,
+    host_drop_gb: float | None = None,
     at: str,
 ) -> int:
     """Fold one passed validation into ``lane_state['hostMeasurement']`` and return the resulting
     ``suggestedSlots``.
 
     With ``machine_memory_gb`` (the Loam OS machine's memory limit) the slot budget is that limit
-    plus ``MACHINE_OVERHEAD_GB``, the current one rather than a ratchet, since it is configuration.
+    plus ``MACHINE_OVERHEAD_GB``, the current one rather than a ratchet, since it is configuration,
+    capped at ``MACHINE_DROP_MARGIN`` times the highest ``host_drop_gb`` (how far host free memory
+    fell while a machine ran alone) recorded so far, which ratchets up (lushly-dev/afd#4761) and
+    starts over when the limit grows.
     Otherwise ``peak_memory_gb`` is a solo slot process's measured drop, ratcheted up. A previous
     reading from the other mode is dropped, so a switch to machines does not keep a stale
     slot-mode peak in force (lushly-dev/afd#4716); ``availableMemoryGb``, a host reading, carries
@@ -283,8 +292,25 @@ def update_measurement(
         if isinstance(prev_count, int) and not isinstance(prev_count, bool) and prev_count > 0
         else 1
     )
-    if machine_memory_gb is not None:
-        slot_peak = round(max(0.0, machine_memory_gb) + MACHINE_OVERHEAD_GB, 2)
+    max_drop: float | None = None
+    limit_gb = round(max(0.0, machine_memory_gb), 2) if machine_memory_gb is not None else None
+    if limit_gb is not None:
+        slot_peak = round(limit_gb + MACHINE_OVERHEAD_GB, 2)
+        # A drop read on a smaller machine says nothing about a larger one: it carries over only
+        # while the limit has not grown.
+        prior_limit = _non_negative_number(prev_dict.get("machineMemoryGb")) if same_mode else None
+        prior_drop = (
+            _non_negative_number(prev_dict.get("hostMemoryDropGb"))
+            if prior_limit is not None and limit_gb <= prior_limit
+            else None
+        )
+        # A zero drop is no reading: the host's free memory did not fall while the machine ran.
+        drops = [
+            d for d in (prior_drop, _non_negative_number(host_drop_gb)) if d is not None and d > 0
+        ]
+        if drops:
+            max_drop = round(max(drops), 2)
+            slot_peak = min(slot_peak, round(max_drop * MACHINE_DROP_MARGIN, 2))
     else:
         prior = _non_negative_number(prev_dict.get("peakMemoryGb")) if same_mode else None
         prior_peak = prior or 0.0
@@ -310,9 +336,11 @@ def update_measurement(
         "suggestedSlots": suggested,
         "updatedAt": at,
     }
-    if machine_memory_gb is not None:
-        measurement["machineMemoryGb"] = round(max(0.0, machine_memory_gb), 2)
+    if limit_gb is not None:
+        measurement["machineMemoryGb"] = limit_gb
         measurement["overheadGb"] = MACHINE_OVERHEAD_GB
+        if max_drop is not None:
+            measurement["hostMemoryDropGb"] = max_drop
     if latest_avail is not None:
         measurement["availableMemoryGb"] = latest_avail
     lane_state["hostMeasurement"] = measurement
