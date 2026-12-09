@@ -1014,6 +1014,9 @@ importers:
       '@lushly-dev/afd-core':
         specifier: workspace:*
         version: link:../../../../packages/core
+      '@lushly-dev/loam-copilot':
+        specifier: workspace:*
+        version: link:../copilot
       '@lushly-dev/loam-kernel':
         specifier: workspace:*
         version: link:../kernel

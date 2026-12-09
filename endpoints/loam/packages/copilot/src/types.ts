@@ -156,6 +156,20 @@ export interface ModelPortV1 {
 /** An AG-UI event, as TanStack AI emits it. */
 export type AgUiEventV1 = { type: string; [key: string]: unknown };
 
+/**
+ * Phase 7's affordance grading (13.3, Q13 (a)): one prompt, the app's commands as tools, a fixed system line. The
+ * runtime makes one provider request through the model port and answers the model's first tool call; no tool runs.
+ */
+export interface AffordancePickInputV1 {
+	provider: CopilotProviderV1;
+	system: string;
+	prompt: string;
+	tools: ReadonlyArray<ToolDescriptorV1>;
+}
+
+/** The model's first tool call, by name with its input, or null when it answered in text or called nothing. */
+export type AffordancePickedV1 = { name: string; input: Record<string, unknown> } | null;
+
 /** 4.3's runtime adapter. TanStack AI is behind it, its types kept inside the adapter. */
 export interface CopilotRuntimeV1 {
 	turn(
@@ -196,6 +210,11 @@ export interface CopilotRuntimeV1 {
 		},
 		ports: { agent: AgentPortV1; model: ModelPortV1; signal: AbortSignal }
 	): AsyncIterable<AgUiEventV1>;
+	/** Phase 7's `affordance-pick` (13.3): one provider request, nothing run. Throws when the request fails. */
+	pick?(
+		input: AffordancePickInputV1,
+		ports: { model: ModelPortV1; signal: AbortSignal }
+	): Promise<AffordancePickedV1>;
 }
 
 /** A `MessagePort`, as the DOM, a worker and Node give one. */

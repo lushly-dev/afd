@@ -18,6 +18,10 @@
 			"types": "./dist/testing.d.ts",
 			"import": "./dist/testing.js"
 		},
+		"./affordance": {
+			"types": "./dist/builder/affordance-kit.d.ts",
+			"import": "./dist/builder/affordance-kit.js"
+		},
 		"./team-server": {
 			"types": "./dist/builder/team-server.d.ts",
 			"import": "./dist/builder/team-server.js"

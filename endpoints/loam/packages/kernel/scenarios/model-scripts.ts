@@ -290,7 +290,8 @@ reason = "Reads your recipes."
 	/**
 	 * Phase 7's job 13 (`affordance-graded`, on `p7-affordance`): one round per prompt of Groceries'
 	 * `tests/affordance.json`, in order. Right for the first three; for the fourth, "What do I still have to buy?", it
-	 * picks `groceries-item-add` instead of `groceries-item-list`. C0 makes how the grade plays it exact (13.3).
+	 * picks `groceries-item-add` instead of `groceries-item-list`. The test provider plays it to grading requests alone,
+	 * one round each (13.3), when the seed names it (`p7-affordance`).
 	 */
 	'grade-groceries': [
 		{ tools: [{ name: 'groceries-item-add', input: { name: 'milk' } }] },
@@ -350,12 +351,15 @@ export function createScenarioProvider(
 	options: {
 		extra?: Readonly<Record<string, ModelScriptV1>>;
 		compose?: (text: string) => string;
+		/** The script that answers phase 7's grading requests (13.3), one round each: a seed's `scripts`. */
+		grade?: string;
 		delayMs?: number;
 	} = {}
 ): TestProviderV1 {
 	return createTestProvider({
 		scripts: { ...MODEL_SCRIPTS, ...options.extra },
 		compose: options.compose ?? UNIT_SCRIPTS['echo-unit'],
+		...(options.grade ? { grade: options.grade } : {}),
 		...(options.delayMs !== undefined ? { delayMs: options.delayMs } : {}),
 	});
 }

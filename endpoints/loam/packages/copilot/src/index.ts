@@ -47,8 +47,14 @@ export {
 	SPECIALISTS_MAX,
 	specialistToolName,
 } from './subagents.js';
-export { type AdapterFactory, createTanStackRuntime, RUNTIME_LIMITS } from './tanstack.js';
 export {
+	type AdapterFactory,
+	createTanStackRuntime,
+	PICK_LIMITS,
+	RUNTIME_LIMITS,
+} from './tanstack.js';
+export {
+	AFFORDANCE_MARK,
 	createTestProvider,
 	type ModelScriptV1,
 	NO_SCRIPT,

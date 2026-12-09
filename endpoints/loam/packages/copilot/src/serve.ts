@@ -16,6 +16,7 @@ import type {
 	PortLike,
 	RuntimePortsV1,
 	SpecialistDescriptorV1,
+	ToolDescriptorV1,
 } from './types.js';
 
 interface RunMessage {
@@ -31,6 +32,16 @@ interface RunMessage {
 	preamble?: string;
 	nonce?: string;
 	limits?: { iterations?: number; outputTokens?: number; delegations?: number; seconds?: number };
+}
+
+/** Phase 7's grading request (13.3): one prompt, answered by the model's first tool call. */
+interface PickMessage {
+	key: 'affordance-pick';
+	runId: string;
+	provider: CopilotProviderV1;
+	system: string;
+	prompt: string;
+	tools: ToolDescriptorV1[];
 }
 
 interface DirectDelegationMessage {
@@ -105,6 +116,33 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 			post({ key: 'end', runId: message.runId, state, code: code ?? 'RUN_ERROR' });
 	}
 
+	/** One grading request (13.3): its answer is `picked`, with the call's name and input, none, or the failure's code. */
+	async function pick(message: PickMessage): Promise<void> {
+		const controller = new AbortController();
+		runs.set(message.runId, controller);
+		let answer: Record<string, unknown>;
+		try {
+			if (!runtime.pick)
+				throw Object.assign(new Error('No pick'), { code: 'COPILOT_PORT_REFUSED' });
+			const picked = await runtime.pick(
+				{
+					provider: message.provider,
+					system: message.system,
+					prompt: message.prompt,
+					tools: message.tools,
+				},
+				{ model, signal: controller.signal }
+			);
+			answer = picked ? { name: picked.name, input: picked.input } : {};
+		} catch (error) {
+			const code = (error as { code?: unknown })?.code;
+			answer = { code: typeof code === 'string' ? code : 'RUN_ERROR' };
+		} finally {
+			runs.delete(message.runId);
+		}
+		if (!controller.signal.aborted) post({ key: 'picked', runId: message.runId, ...answer });
+	}
+
 	async function runDelegation(
 		message: DirectDelegationMessage,
 		transferred: readonly PortLike[] | undefined
@@ -172,6 +210,8 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 			return;
 		}
 		if (message.key === 'run' && typeof message.runId === 'string') void run(message as RunMessage);
+		if (message.key === 'affordance-pick' && typeof message.runId === 'string')
+			void pick(message as unknown as PickMessage);
 		if (message.key === 'run-delegation' && typeof message.runId === 'string') {
 			void runDelegation(message as unknown as DirectDelegationMessage, transferred);
 		}

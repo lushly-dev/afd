@@ -17,6 +17,7 @@ import { measureJson, utf8Bytes } from '../limits.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ArtifactKit } from './artifacts.js';
 import {
+	AFFORDANCE_FILE,
 	type AppArtifactMetadataV1,
 	type AppCheckPortSource,
 	type AppCheckPortV1,
@@ -173,9 +174,6 @@ function isRenamedPath(path: readonly string[]): boolean {
 		key === 'resourceUri'
 	);
 }
-
-/** Milestone C's prompts (5.3, 13.3), whose `expect` values a rename rewrites. */
-export const AFFORDANCE_PATH = 'tests/affordance.json';
 
 /**
  * `tests/affordance.json` with each prompt's `expect` that begins `<from>-` renamed (13.3), so a renamed copy's prompts
@@ -634,14 +632,14 @@ export function createExportCommands(deps: ExportCommandDeps) {
 				`Rename the app in loam-app.toml yourself, to '${to}' or another id not taken, then import the package again`
 			);
 		// A longer id makes a longer manifest: the renamed one is held to the limits again.
-		const prompts = kept.files[AFFORDANCE_PATH];
+		const prompts = kept.files[AFFORDANCE_FILE];
 		const final: Record<string, string> = {
 			...kept.files,
 			'loam-app.toml': renamed,
-			...(prompts !== undefined ? { [AFFORDANCE_PATH]: renameAffordance(prompts, from, to) } : {}),
+			...(prompts !== undefined ? { [AFFORDANCE_FILE]: renameAffordance(prompts, from, to) } : {}),
 		};
 		// Each rewritten file, the manifest and the prompts, then the package.
-		const rewritten = ['loam-app.toml', ...(prompts !== undefined ? [AFFORDANCE_PATH] : [])];
+		const rewritten = ['loam-app.toml', ...(prompts !== undefined ? [AFFORDANCE_FILE] : [])];
 		const large = rewritten
 			.map((path) => ({ path, bytes: utf8Bytes(final[path] ?? '') }))
 			.find((each) => each.bytes > ARTIFACT_LIMITS.maxFileBytes);

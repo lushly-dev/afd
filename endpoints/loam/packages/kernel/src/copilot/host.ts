@@ -12,7 +12,13 @@ import {
 	newSessionNonce,
 	openChildPorts,
 } from './host-delegation.js';
+import { createPickers } from './host-pick.js';
+
+export { PICK_LIMITS, pickBody, pickBodyIs } from './host-pick.js';
+
 import type {
+	AffordancePickAnswerV1,
+	AffordancePickRequestV1,
 	CopilotAgentCapabilityV1,
 	CopilotDelegationCapabilityV1,
 	CopilotProviderKindV1,
@@ -101,6 +107,8 @@ export interface CopilotHostOptionsV1 {
 
 /** The runner the kernel is given, and the panel's side of it. */
 export interface CopilotHostV1 extends CopilotRunnerV1 {
+	/** Phase 7's grading request (13.3), in a runtime of its own beside the sessions'. */
+	pick(request: AffordancePickRequestV1): Promise<AffordancePickAnswerV1>;
 	/** The filtered events of a session's runs. Returns an unsubscribe. */
 	subscribe(session: string, listener: (event: PanelEventV1) => void): () => void;
 	/** The run id the panel's `ChatClient` chose for a session's next turn. */
@@ -924,6 +932,15 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 		return state;
 	}
 
+	// Grading pickers by provider kind (13.3), apart from every session's.
+	const pickers = createPickers({
+		options,
+		nextStreamId: () => `mst_${++streams}`,
+		checkPortMessage,
+		plain,
+		refusal,
+	});
+
 	function close(state: SessionState): void {
 		state.pendingChild = false;
 		if (state.activeChild) {
@@ -937,6 +954,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 	}
 
 	return {
+		pick: pickers.pick,
 		start(run) {
 			const state = open(run);
 			if (state.run && state.live) end(state, state.run, { state: 'stopped', stoppedBy: 'person' });
@@ -1076,6 +1094,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				close(state);
 			}
 			sessions.clear();
+			pickers.close();
 			expected.clear();
 			// The panel's subscriptions were the previous person's: none hears anything more.
 			listeners.clear();

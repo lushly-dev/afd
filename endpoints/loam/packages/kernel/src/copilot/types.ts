@@ -414,9 +414,28 @@ export interface CopilotRunV1 {
 	): void;
 }
 
+/**
+ * Phase 7's grading request (13.3, Q13 (a)): one prompt, the app's commands as tools and a fixed system line, answered
+ * by one provider request in the copilot's runtime with no tool run.
+ */
+export interface AffordancePickRequestV1 {
+	provider: CopilotProviderV1;
+	system: string;
+	prompt: string;
+	tools: ReadonlyArray<ToolDescriptorV1>;
+	signal?: AbortSignal;
+}
+
+/** The model's first tool call (null: a text answer or none), or the code of a request that failed. */
+export type AffordancePickAnswerV1 =
+	| { ok: true; picked: { name: string; input: Record<string, unknown> } | null }
+	| { ok: false; code: string };
+
 /** The host that runs turns: the web host's frame, or an in-process runtime in tests. */
 export interface CopilotRunnerV1 {
 	start(run: CopilotRunV1): void;
+	/** Phase 7's `affordance-pick` (13.3): absent, a host grades nothing (`ungraded`, `no-model`). */
+	pick?(request: AffordancePickRequestV1): Promise<AffordancePickAnswerV1>;
 	/**
 	 * Remove every runtime, as a change of person or a sign-out does (3.2): the kernel calls it once it has stopped
 	 * every running turn as `session-changed`.
@@ -468,6 +487,11 @@ export const MODEL_PORT_KEYS: Readonly<Record<string, readonly string[]>> = Obje
 	// `unit`, optional: a unit composer's request, counted toward its unit (7.3, 4.4).
 	send: Object.freeze(['id', 'key', 'provider', 'body', 'unit']),
 	cancel: Object.freeze(['key', 'stream']),
+});
+
+/** What a runtime may send on a grading picker's panel port (13.3): the answer to one pick, and nothing else. */
+export const PICK_PANEL_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	picked: Object.freeze(['key', 'runId', 'name', 'input', 'code']),
 });
 
 /**

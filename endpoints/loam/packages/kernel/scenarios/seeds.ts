@@ -466,6 +466,8 @@ export async function p5Base(options: {
 	scripts?: Record<string, ModelScriptV1>;
 	/** The unit composer's answer (7.3). Default: `echo-unit`. */
 	compose?: (text: string) => string;
+	/** The script that answers phase 7's grading requests (13.3): `p7-affordance`'s `grade-groceries`. */
+	grade?: string;
 	/**
 	 * `mailfix` and its transport, for a test that changes what it answers, or one whose server names no approver
 	 * (`mountedMailfix({ approver: false })`, 7.2). Default: a fresh one.
@@ -489,6 +491,7 @@ export async function p5Base(options: {
 	const provider = createScenarioProvider({
 		...(options.scripts ? { extra: options.scripts } : {}),
 		...(options.compose ? { compose: options.compose } : {}),
+		...(options.grade ? { grade: options.grade } : {}),
 	});
 	const host = createCopilotHost({
 		launcher: createInProcessLauncher(),
@@ -587,7 +590,7 @@ export async function builderOptions(gate?: () => Promise<void>): Promise<{
  * report and bundles are the check's own, and a preview starts its handlers in a Node handler worker.
  */
 export async function p7Base(
-	options: { appCheckGate?: () => Promise<void>; provider?: boolean } = {}
+	options: { appCheckGate?: () => Promise<void>; grade?: string; provider?: boolean } = {}
 ): Promise<SeededKernel> {
 	// `provider: false` is local mode's one person, Ada, for a unit that needs that lane (phase 7's step 12).
 	const seeded = await p5Base({ provider: true, builder: true, ...options });
@@ -652,7 +655,42 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p7-team-approved': () => p7Team('p7-team-approved'),
 	'p7-team-installed': () => p7Team('p7-team-installed'),
 	'p7-doctype': () => p7Overlay('p7-doctype'),
+	'p7-affordance': () => p7Affordance(),
 });
+
+/**
+ * `p7-affordance` from step 17 (13.3, 13.6): `p7-base` with Groceries written at revision 4, holding the four prompts
+ * of `tests/affordance.json`, unchecked; the test provider answers its grading requests with the seed's script,
+ * `grade-groceries`, one round per prompt.
+ */
+async function p7Affordance(): Promise<SeededKernel> {
+	const seed = P7_SEEDS['p7-affordance'];
+	const [draft] = seed?.drafts ?? [];
+	if (!seed || !draft) throw new Error("No phase 7 seed 'p7-affordance'");
+	const seeded = await p7Base({ ...(seed.scripts?.[0] ? { grade: seed.scripts[0] } : {}) });
+	if (!seeded.store) throw new Error('p7-affordance: p7-base provided no store');
+	const path = `/${ARTIFACT_TABLE}/${encodeURIComponent(draft.id)}`;
+	const row = await seeded.store.get<StoredAppArtifactV1>(ARTIFACT_TABLE, draft.id);
+	if (!row) throw new Error('p7-affordance: p7-base holds no Groceries');
+	const { bundles: _bundles, remote: _remote, ...kept } = row;
+	const { summary } = await seeded.store.batch([
+		{ method: 'DELETE', path },
+		{
+			method: 'PUT',
+			path,
+			body: {
+				...kept,
+				revision: draft.revision,
+				files: { ...draft.files },
+				draft: 'editing',
+				check: null,
+				updatedAt: new Date(4).toISOString(),
+			},
+		},
+	]);
+	if (summary.failed > 0) throw new Error('p7-affordance: the store refused revision 4');
+	return seeded;
+}
 
 /**
  * A local seed of phase 7's milestone C over `p7-base` (its 13.6): each of its drafts written at its revision and checked,

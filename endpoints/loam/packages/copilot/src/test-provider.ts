@@ -31,6 +31,11 @@ export interface TestProviderOptionsV1 {
 	 * function of its one message's text. Absent, it answers "No script".
 	 */
 	compose?: (text: string) => string;
+	/**
+	 * Phase 7's grading requests (13.3): the script, by name in `scripts`, whose rounds answer them one each, in the order
+	 * they arrive, from its first, around again past its last. Absent, a grading request answers "No script".
+	 */
+	grade?: string;
 	/** Between two chunks. Default 1 ms. */
 	delayMs?: number;
 	/** Wire SSE format emitted by the scripted provider. Default `'anthropic'` (also used for `kind = "test"`). */
@@ -105,6 +110,9 @@ function systemTextOf(body: Record<string, unknown>): string {
 	const sys = messages.find((message) => message.role === 'system');
 	return (sys ? textOf(sys.content) : undefined) ?? '';
 }
+
+/** The first line of phase 7's grading request (13.3), the kernel's `AFFORDANCE_SYSTEM`. */
+export const AFFORDANCE_MARK = 'Loam affordance grading.';
 
 /** Whether a request is a unit composer's: its system prompt is Loam's composer prompt (7.3). */
 function composing(body: Record<string, unknown>): string | undefined {
@@ -309,6 +317,7 @@ export function createTestProvider(options: TestProviderOptionsV1): TestProvider
 	const bodies: Record<string, unknown>[] = [];
 	const delay = options.delayMs ?? 1;
 	const render = options.format === 'openai' ? renderedOpenAi : rendered;
+	let graded = 0;
 	return {
 		bodies,
 		async send(body, signal) {
@@ -319,6 +328,18 @@ export function createTestProvider(options: TestProviderOptionsV1): TestProvider
 			const unit = composing(body);
 			if (unit !== undefined) {
 				const chunks = render(undefined, options.compose ? options.compose(unit) : NO_SCRIPT);
+				return {
+					status: 200,
+					body: (async function* () {
+						for (const chunk of chunks) yield encoder.encode(chunk);
+					})(),
+				};
+			}
+			if (systemTextOf(body).startsWith(AFFORDANCE_MARK)) {
+				const script = options.grade ? options.scripts[options.grade] : undefined;
+				const step = script && script.length > 0 ? script[graded % script.length] : undefined;
+				graded += 1;
+				const chunks = step ? render(step) : render(undefined, NO_SCRIPT);
 				return {
 					status: 200,
 					body: (async function* () {
