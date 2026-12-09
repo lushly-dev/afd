@@ -1497,7 +1497,7 @@ Recommendation: (a), with fair confidence. An approval is the workspace's decisi
 | P7-C2 | Units 63; `loam-host` 1; Chromium 2; Hosted 3 |
 | P7-C3 | Units 48; `loam-host` 1 |
 
-Section 14's bundle rows are all within their ceilings: first paint 367,084 of 374,050 minified and 110,102 of 112,170 gzip, and the nearest row to its ceiling the `automations` chunk at 4,404 of 4,415. The architecture's exit criterion is met by P7-A6 (described, built, checked, run on the console), P7-B1 and P7-B3 (approved, installed by a second person), P7-A8 (exported) and P7-C3 (graded). Open follow-ups: [#4668](https://github.com/lushly-dev/afd/issues/4668), [#4685](https://github.com/lushly-dev/afd/issues/4685), [#4690](https://github.com/lushly-dev/afd/issues/4690), [#4711](https://github.com/lushly-dev/afd/issues/4711) and [#4720](https://github.com/lushly-dev/afd/issues/4720), with this document's [follow-ups](#follow-ups).
+Section 14's bundle rows are all within their ceilings: first paint 367,084 of 374,050 minified and 110,102 of 112,170 gzip, and the nearest row to its ceiling the `automations` chunk at 4,404 of 4,415. The architecture's exit criterion is met by P7-A6 (described, built, checked, run on the console), P7-B1 and P7-B3 (approved, installed by a second person), P7-A8 (exported) and P7-C3 (graded). Follow-ups are this document's [follow-ups](#follow-ups) and their issues.
 
 ## Amendments to the architecture and the decision log
 
