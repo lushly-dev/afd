@@ -22,8 +22,9 @@ use umbel_store_postgres::{FilesKeyring, Keyring};
 use umbel_testkit_pg::PgCluster;
 
 use super::{
-    MoveTomlOpts, T0, call, certify_cluster_with_scope, human, render_move_toml, run_umbel_json_at,
-    seal_probes_at, seed_rich_space, spawn_umbel_crash, write_toml,
+    HANDLE_LOCK_PG_TIMEOUT_MS, MoveTomlOpts, T0, call, certify_cluster_with_scope, human,
+    render_move_toml, run_umbel_json_at, seal_probes_at, seed_rich_space, spawn_umbel_crash,
+    write_toml,
 };
 use crate::backends_pg::{
     assert_no_secrets_leaked, collect_secrets, runtime_pool, write_workspace,
@@ -156,7 +157,11 @@ async fn frozen_source_recovery_after_switched_and_no_backends_return_space_move
             max_freeze_minutes: 60,
             include_probes,
         })
-        .replacen("[store]\n", "[store]\nlock_timeout_ms = 200\n", 1)
+        .replacen(
+            "[store]\n",
+            &format!("[store]\nlock_timeout_ms = {HANDLE_LOCK_PG_TIMEOUT_MS}\n"),
+            1,
+        )
     };
 
     write_toml(ws.path(), &render_with_timeout("embedded", false));

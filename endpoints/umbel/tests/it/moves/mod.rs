@@ -51,6 +51,14 @@ use crate::support::{self, Scripted, agent, call};
 pub(super) const T0: i64 = MEM_NOW;
 pub(super) const MEMORY_CANARY: &str = "CANARY-MOVE-MEM-9317-SECRET-PHRASE";
 
+/// `store.lock_timeout_ms` for the handle-lock tests that also open PostgreSQL (#4652). Their
+/// `STORE_BUSY` phases wait out this timeout, but PostgreSQL uses the same value for its pool wait
+/// and its whole TCP, TLS and SCRAM handshake (phase 6 spec, sections 3.1 and 4.2). At 200 ms a
+/// loaded runner's handshake ran out and `store-init` answered `STORE_UNAVAILABLE` before any lock
+/// was taken. On an 8-core host at a load of 24 to 57, the three tests failed in every run at
+/// 200 ms and at 2 s, and passed in five of five runs at 5 s, the store's default.
+pub(super) const HANDLE_LOCK_PG_TIMEOUT_MS: u64 = 5_000;
+
 pub(super) fn human(id: &str) -> Actor {
     Actor::new(ActorKind::Human).with_id(id)
 }
