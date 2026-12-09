@@ -55,6 +55,23 @@ describe("violet-tool-result-card", () => {
     document.body.innerHTML = "";
   });
 
+  it("announces { expanded } on a person's press only, not on a script's write or toggleExpanded() (#4225)", async () => {
+    const el = await renderCard();
+    const heard: unknown[] = [];
+    el.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+    const button = el.shadowRoot?.querySelector(".summary") as HTMLButtonElement;
+
+    button.click();
+    button.click();
+    expect(heard).toEqual([{ expanded: true }, { expanded: false }]);
+
+    el.expanded = true;
+    el.toggleExpanded();
+    await nextFrame();
+    expect(el.expanded).toBe(false);
+    expect(heard).toHaveLength(2);
+  });
+
   describe("attributes and properties", () => {
     it("defaults to pending and collapsed", async () => {
       const card = await renderCard();

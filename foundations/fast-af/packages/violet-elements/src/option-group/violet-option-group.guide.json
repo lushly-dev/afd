@@ -1,6 +1,7 @@
 {
   "tag": "violet-option-group",
   "summary": "Labelled group of violet-option elements inside a violet-select, violet-combobox or violet-listbox.",
+  "stateless": "Its options and their parent list hold the state; group-state-change is not a person's change.",
   "usage": [
     {
       "id": "option-group.label",

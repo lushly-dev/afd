@@ -10,6 +10,24 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+/** Waits for the viewport's scroll to end, or 1.5 s when it does not move, and two frames more. */
+async function scrollSettled(carousel: VioletCarousel): Promise<void> {
+  const viewport = carousel.shadowRoot?.querySelector(".viewport");
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    viewport?.addEventListener(
+      "scrollend",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+  await nextFrame();
+  await nextFrame();
+}
+
 async function renderCarousel(markup?: string): Promise<VioletCarousel> {
   document.body.innerHTML =
     markup ??
@@ -40,13 +58,15 @@ describe("violet-carousel", () => {
     expect(dots?.length).toBe(3);
   });
 
-  it("updates the active slide when next is clicked", async () => {
+  it("announces change with the index when next is clicked (#4225)", async () => {
     const carousel = await renderCarousel();
 
-    let emittedIndex = -1;
-    carousel.addEventListener("slide-change", (event) => {
-      emittedIndex = (event as CustomEvent<{ activeIndex: number }>).detail.activeIndex;
-    });
+    const heard: Array<[string, unknown]> = [];
+    for (const type of ["change", "slide-change"]) {
+      carousel.addEventListener(type, (event) => {
+        heard.push([type, (event as CustomEvent).detail]);
+      });
+    }
 
     const nextButton = carousel.shadowRoot?.querySelector(
       "[part='next-button']",
@@ -55,7 +75,130 @@ describe("violet-carousel", () => {
     await nextFrame();
 
     expect(carousel.activeIndex).toBe(1);
-    expect(emittedIndex).toBe(1);
+    expect(heard).toEqual([["change", { activeIndex: 1 }]]);
+  });
+
+  it("announces one change for a jump, not the slides its scroll passes (#4225)", async () => {
+    const carousel = await renderCarousel();
+    const heard: unknown[] = [];
+    carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+    const dots = carousel.shadowRoot?.querySelectorAll<HTMLButtonElement>(".dot");
+    dots?.[2]?.click();
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(2);
+    expect(heard).toEqual([{ activeIndex: 2 }]);
+  });
+
+  it("announces nothing when activeIndex is set from script, through the scroll that follows (#4225)", async () => {
+    const carousel = await renderCarousel();
+    const heard: unknown[] = [];
+    carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+    carousel.activeIndex = 2;
+    await scrollSettled(carousel);
+    expect(carousel.activeIndex).toBe(2);
+
+    carousel.activeIndex = 0;
+    await scrollSettled(carousel);
+    expect(carousel.activeIndex).toBe(0);
+    expect(heard).toEqual([]);
+  });
+
+  it("announces change when a person's own scroll settles on another slide (#4225)", async () => {
+    const carousel = await renderCarousel();
+    const heard: unknown[] = [];
+    carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+    const viewport = carousel.shadowRoot?.querySelector(".viewport") as HTMLElement;
+    const slides = Array.from(carousel.children) as HTMLElement[];
+
+    viewport.scrollTo({ left: slides[1]?.offsetLeft ?? 0, behavior: "instant" });
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(1);
+    expect(heard).toEqual([{ activeIndex: 1 }]);
+  });
+
+  it("announces a person's scroll across several slides once, where it ends (#4225)", async () => {
+    const carousel = await renderCarousel();
+    const heard: unknown[] = [];
+    carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+    const viewport = carousel.shadowRoot?.querySelector(".viewport") as HTMLElement;
+    const slides = Array.from(carousel.children) as HTMLElement[];
+
+    viewport.scrollTo({ left: slides[2]?.offsetLeft ?? 0, behavior: "smooth" });
+    await scrollSettled(carousel);
+
+    expect(carousel.activeIndex).toBe(2);
+    expect(heard).toEqual([{ activeIndex: 2 }]);
+  });
+
+  describe("without scrollend", () => {
+    let restore: (() => void) | undefined;
+
+    afterEach(() => {
+      restore?.();
+      restore = undefined;
+    });
+
+    /**
+     * Hides `onscrollend` wherever the window's prototype chain defines it, so the carousel takes
+     * the browser for one without `scrollend`, and stops the `scrollend` events Chromium still
+     * sends before they reach the viewport's own listener.
+     */
+    function hideScrollEnd(carousel: VioletCarousel): void {
+      const removed: Array<[object, PropertyDescriptor]> = [];
+      for (let owner: object | null = globalThis; owner; owner = Object.getPrototypeOf(owner)) {
+        const descriptor = Object.getOwnPropertyDescriptor(owner, "onscrollend");
+        if (descriptor) {
+          removed.push([owner, descriptor]);
+          delete (owner as Record<string, unknown>).onscrollend;
+        }
+      }
+      const root = carousel.shadowRoot as ShadowRoot;
+      const stop = (event: Event) => event.stopImmediatePropagation();
+      root.addEventListener("scrollend", stop, { capture: true });
+      restore = () => {
+        root.removeEventListener("scrollend", stop, { capture: true });
+        for (const [owner, descriptor] of removed) {
+          Object.defineProperty(owner, "onscrollend", descriptor);
+        }
+      };
+      expect("onscrollend" in globalThis).toBe(false);
+    }
+
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it("keeps two script writes in a row quiet, ending on the second (#4225)", async () => {
+      const carousel = await renderCarousel();
+      hideScrollEnd(carousel);
+      const heard: unknown[] = [];
+      carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+
+      carousel.activeIndex = 1;
+      await pause(40);
+      carousel.activeIndex = 2;
+      await pause(1500);
+
+      expect(carousel.activeIndex).toBe(2);
+      expect(heard).toEqual([]);
+    });
+
+    it("announces a person's scroll across several slides once, after a pause (#4225)", async () => {
+      const carousel = await renderCarousel();
+      hideScrollEnd(carousel);
+      const heard: unknown[] = [];
+      carousel.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+      const viewport = carousel.shadowRoot?.querySelector(".viewport") as HTMLElement;
+      const slides = Array.from(carousel.children) as HTMLElement[];
+
+      viewport.scrollTo({ left: slides[2]?.offsetLeft ?? 0, behavior: "smooth" });
+      await pause(1500);
+
+      expect(carousel.activeIndex).toBe(2);
+      expect(heard).toEqual([{ activeIndex: 2 }]);
+    });
   });
 
   it("marks inactive slides inert and hidden", async () => {

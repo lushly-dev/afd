@@ -1,0 +1,19 @@
+{
+  "tag": "violet-carousel",
+  "summary": "Horizontally paged slides with previous and next buttons and pager dots; each slotted element is one slide.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "activeIndex",
+      "event": "change",
+      "personMethods": ["goTo", "next", "previous"]
+    }
+  ],
+  "usage": [
+    {
+      "id": "carousel.change",
+      "text": "change fires when a person's scroll, arrow key or press, or goTo(), next() or previous(), moves to another slide, with detail { activeIndex }. Setting activeIndex scrolls to that slide and fires nothing.",
+      "members": ["change", "activeIndex"]
+    }
+  ]
+}

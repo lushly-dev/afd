@@ -234,6 +234,7 @@ const template = html<VioletCarousel>`
             part="viewport"
             tabindex="0"
             @scroll="${(x) => x.handleViewportScroll()}"
+            @scrollend="${(x) => x.handleViewportScrollEnd()}"
             @keydown="${(x, c) => x.handleViewportKeydown(c.event as KeyboardEvent)}"
         >
             <div class="track" part="track">
@@ -269,12 +270,15 @@ const template = html<VioletCarousel>`
     </section>
 `;
 
+function hasScrollEnd(): boolean {
+  return "onscrollend" in globalThis;
+}
+
 /**
  * Slotted, manual carousel for horizontally paging arbitrary content.
  *
  * @summary Scroll-snap based carousel with generated previous/next controls, pager dots, and accessible current-slide announcements.
- * @fires slide-change - Emitted when the active slide changes. Detail: `{ activeIndex, slide }`.
- * @fires change - Emitted after the active slide changes.
+ * @fires change - Emitted when a person's scroll, key or press, or `goTo()`, `next()` or `previous()`, changes the active slide. Detail: `{ activeIndex }`. Assigning `activeIndex` emits nothing.
  * @slot - Slide content. Each top-level slotted element becomes one slide.
  * @csspart root - Carousel region wrapper.
  * @csspart viewport - Scrollable slide viewport.
@@ -300,6 +304,11 @@ export class VioletCarousel extends FASTElement {
   #connected = false;
   #syncingFromScroll = false;
   #scrollFrame = 0;
+  /** The slide the carousel is scrolling to itself, so the positions it passes are not a person's. */
+  #scrollTarget: number | null = null;
+  /** The index a person's scroll started from, until the scroll ends and the move is announced. */
+  #scrollFrom: number | null = null;
+  #scrollEndTimer = 0;
 
   public constructor() {
     super();
@@ -324,13 +333,16 @@ export class VioletCarousel extends FASTElement {
 
       this.#connected = true;
       this.#syncSlides();
-      this.#applyActiveState({ scroll: false, emit: false });
+      this.#applyActiveState({ scroll: false });
     });
   }
 
   public disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#connected = false;
+    this.#scrollTarget = null;
+    this.#scrollFrom = null;
+    window.clearTimeout(this.#scrollEndTimer);
 
     if (this.#scrollFrame) {
       cancelAnimationFrame(this.#scrollFrame);
@@ -343,10 +355,12 @@ export class VioletCarousel extends FASTElement {
       return;
     }
 
-    this.#applyActiveState({
-      scroll: !this.#syncingFromScroll,
-      emit: true,
-    });
+    if (!this.#syncingFromScroll) {
+      // A script's write or `goTo()` takes over from a person's unfinished scroll.
+      this.#scrollFrom = null;
+    }
+
+    this.#applyActiveState({ scroll: !this.#syncingFromScroll });
   }
 
   public slidesPerViewChanged(): void {
@@ -354,34 +368,45 @@ export class VioletCarousel extends FASTElement {
       return;
     }
 
-    this.#applyActiveState({
-      scroll: false,
-      emit: false,
-    });
+    this.#applyActiveState({ scroll: false });
   }
 
   public handleSlidesSlotChange(): void {
     this.#syncSlides();
-    this.#applyActiveState({ scroll: false, emit: false });
+    this.#applyActiveState({ scroll: false });
   }
 
   public handleViewportScroll(): void {
+    if (!hasScrollEnd()) {
+      // Without `scrollend`, a pause in scrolling ends it.
+      window.clearTimeout(this.#scrollEndTimer);
+      this.#scrollEndTimer = window.setTimeout(() => this.handleViewportScrollEnd(), 150);
+    }
+
     if (this.#scrollFrame) {
       return;
     }
 
     this.#scrollFrame = requestAnimationFrame(() => {
       this.#scrollFrame = 0;
-      const nextIndex = this.#getNearestSlideIndex();
-
-      if (nextIndex === this.activeIndex) {
+      if (this.#scrollTarget !== null) {
+        if (this.#getNearestSlideIndex() === this.#scrollTarget) {
+          this.#scrollTarget = null;
+        }
         return;
       }
-
-      this.#syncingFromScroll = true;
-      this.activeIndex = nextIndex;
-      this.#syncingFromScroll = false;
+      this.#syncFromScroll({ settled: false });
     });
+  }
+
+  /**
+   * A scroll has ended. Where it stopped is a person's: their own scroll's, or the carousel's own
+   * scroll's if it ended short of its slide because a person took over. The move is announced once.
+   */
+  public handleViewportScrollEnd(): void {
+    window.clearTimeout(this.#scrollEndTimer);
+    this.#scrollTarget = null;
+    this.#syncFromScroll({ settled: true });
   }
 
   public handleViewportKeydown(event: KeyboardEvent): boolean {
@@ -411,6 +436,7 @@ export class VioletCarousel extends FASTElement {
     }
   }
 
+  /** Acts as a person: moves to the slide and announces the change, as the pager's dots do. */
   public goTo(index: number): void {
     const nextIndex = this.#clampIndex(index);
     if (nextIndex === this.activeIndex) {
@@ -418,6 +444,7 @@ export class VioletCarousel extends FASTElement {
     }
 
     this.activeIndex = nextIndex;
+    this.#announce();
   }
 
   public next(): void {
@@ -488,7 +515,34 @@ export class VioletCarousel extends FASTElement {
     this.#syncChromeState();
   }
 
-  #applyActiveState(options: { scroll: boolean; emit: boolean }): void {
+  /**
+   * Follows a person's scroll to the nearest slide as it passes, and once it has settled announces
+   * the move if it ended on another slide than it started from.
+   */
+  #syncFromScroll(options: { settled: boolean }): void {
+    const nextIndex = this.#clampIndex(this.#getNearestSlideIndex());
+    if (nextIndex !== this.activeIndex) {
+      this.#scrollFrom ??= this.activeIndex;
+      this.#syncingFromScroll = true;
+      this.activeIndex = nextIndex;
+      this.#syncingFromScroll = false;
+    }
+
+    if (!options.settled || this.#scrollFrom === null) {
+      return;
+    }
+    const from = this.#scrollFrom;
+    this.#scrollFrom = null;
+    if (this.activeIndex !== from) {
+      this.#announce();
+    }
+  }
+
+  #announce(): void {
+    this.$emit("change", { activeIndex: this.activeIndex });
+  }
+
+  #applyActiveState(options: { scroll: boolean }): void {
     const clamped = this.#clampIndex(this.activeIndex);
     if (clamped !== this.activeIndex) {
       this.activeIndex = clamped;
@@ -509,25 +563,24 @@ export class VioletCarousel extends FASTElement {
     this.#syncChromeState();
 
     if (options.scroll && activeSlide) {
-      this.#scrollToSlide(activeSlide);
-    }
-
-    if (options.emit && activeSlide) {
-      this.$emit("slide-change", {
-        activeIndex: clamped,
-        slide: activeSlide,
-      });
-      this.$emit("change");
+      this.#scrollToSlide(activeSlide, clamped);
     }
   }
 
-  #scrollToSlide(slide: HTMLElement): void {
+  #scrollToSlide(slide: HTMLElement, index: number): void {
     const viewport = this.viewportElement;
     if (!viewport) {
       return;
     }
 
-    const left = slide.offsetLeft;
+    // Clamped, since a scroll to where the viewport already is fires no `scroll` or `scrollend`
+    // to end the target. A pending pause belongs to the scroll this one replaces.
+    const left = Math.max(
+      0,
+      Math.min(slide.offsetLeft, viewport.scrollWidth - viewport.clientWidth),
+    );
+    window.clearTimeout(this.#scrollEndTimer);
+    this.#scrollTarget = Math.abs(viewport.scrollLeft - left) < 1 ? null : index;
 
     if (typeof viewport.scrollTo === "function") {
       viewport.scrollTo({

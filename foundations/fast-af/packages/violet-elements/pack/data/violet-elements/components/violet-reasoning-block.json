@@ -91,7 +91,13 @@
 				"name": "--violet-icon-size"
 			}
 		],
-		"events": [],
+		"events": [
+			{
+				"basis": "declared",
+				"description": "Emitted when a person's press expands or collapses it. Detail: `{ expanded }`. Assigning `expanded`, or calling `toggleExpanded()`, emits nothing.",
+				"name": "change"
+			}
+		],
 		"slots": [
 			{
 				"basis": "observed",
@@ -134,7 +140,12 @@
 		{
 			"basis": "authored",
 			"id": "reasoning-block.toggle",
-			"text": "The reasoning goes in the default slot and shows only while expanded, which is off by default. The toggle flips expanded and fires no event. label (default \"Thinking\") is the toggle's text."
+			"text": "The reasoning goes in the default slot and shows only while expanded, which is off by default. label (default \"Thinking\") is the toggle's text."
+		},
+		{
+			"basis": "authored",
+			"id": "reasoning-block.change",
+			"text": "A person's press of the toggle flips expanded and fires change with detail { expanded }; setting expanded or calling toggleExpanded() fires nothing."
 		},
 		{
 			"basis": "authored",

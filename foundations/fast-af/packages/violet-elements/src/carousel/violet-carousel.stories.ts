@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -243,5 +244,42 @@ export const CardStrip: Story = {
     activeIndex: 0,
     slidesPerView: 2,
     loop: false,
+  },
+};
+
+export const State: Story = {
+  args: {
+    label: "State carousel",
+    appearance: "framed",
+    activeIndex: 0,
+    slidesPerView: 1,
+    loop: false,
+  },
+  play: async ({ canvasElement }) => {
+    const carousel = canvasElement.querySelector("violet-carousel") as VioletCarousel;
+    const viewport = carousel.shadowRoot?.querySelector("[part='viewport']") as HTMLElement;
+    const dots = Array.from(carousel.shadowRoot?.querySelectorAll(".dot") ?? []) as HTMLElement[];
+    const slides = Array.from(carousel.querySelectorAll("violet-card")) as HTMLElement[];
+    // Each act waits out the scroll it starts, so the next begins with the viewport still.
+    const settle = async (act: () => unknown) => {
+      const settled = scrollEnd(carousel);
+      await act();
+      await settled;
+    };
+    await person(carousel, "activeIndex", () => settle(() => userEvent.click(dots[2])));
+    // Pressing the current slide's dot moves nothing, so there is no scroll to wait out.
+    await person(carousel, "activeIndex", () => userEvent.click(dots[2]));
+    // A person's own scroll, as a swipe or a wheel makes, settling on the second slide.
+    await person(carousel, "activeIndex", () =>
+      settle(() => viewport.scrollTo({ left: slides[1].offsetLeft, behavior: "instant" })),
+    );
+    const scrolled = scrollEnd(carousel);
+    await script(carousel, "activeIndex", 0);
+    await scrolled;
+    await claim(carousel, "state:activeIndex", "shows-the-slide", async () => {
+      await expect(slides[0].hasAttribute("data-active")).toBe(true);
+      await expect(slides[1].hasAttribute("inert")).toBe(true);
+      await expect(dots[0].getAttribute("aria-pressed")).toBe("true");
+    });
   },
 };

@@ -1,6 +1,13 @@
 {
   "tag": "violet-tree",
   "summary": "Single-selection tree view of nested violet-tree-item elements, for hierarchies such as folders or categories.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "value",
+      "event": "change"
+    }
+  ],
   "usage": [
     {
       "id": "tree.structure",
@@ -13,8 +20,18 @@
     },
     {
       "id": "tree.events",
-      "text": "change fires on user selection with detail { value, itemId }; setting value from script fires nothing. expanded-change fires only when the user expands or collapses a branch.",
-      "members": ["change", "expanded-change", "value"]
+      "text": "change fires when a person's click, Enter or Space selects another item, with detail { value, itemId }. Selecting the selected item again and setting value from script fire no change.",
+      "members": ["change", "value"]
+    },
+    {
+      "id": "tree.activate",
+      "text": "activate fires for every pick by click, Enter or Space, the selected item again included, with detail { itemValue, itemId }; act on it to open what was chosen. It is not composed.",
+      "members": ["activate"]
+    },
+    {
+      "id": "tree.expanded-change",
+      "text": "expanded-change fires only when the user expands or collapses a branch.",
+      "members": ["expanded-change"]
     },
     {
       "id": "tree.not-form",

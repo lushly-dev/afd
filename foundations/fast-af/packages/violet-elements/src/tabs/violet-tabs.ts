@@ -143,7 +143,7 @@ function isVioletTabPanel(element: Element): element is VioletTabPanel {
  * @summary Token-driven tabs with automatic activation, panel linkage, and open or closed visual treatments.
  * @slot tab - Tab items.
  * @slot tabpanel - Panels paired to tabs in source order.
- * @fires change - Emitted when the active tab changes.
+ * @fires change - Emitted when a person's click or key changes the active tab. Detail: `{ activeid }`. Assigning `activeid` emits nothing.
  * @csspart tablist-shell - Wrapper around the tablist and divider.
  * @csspart tablist - Element carrying the tablist role.
  * @csspart panel-region - Wrapper around the active tab panels.
@@ -197,7 +197,7 @@ export class VioletTabs extends FASTElement {
     }
 
     tab.focus();
-    this.activeid = tab.id;
+    this.#activate(tab);
   };
 
   readonly #handleTabKeydown = (event: Event): void => {
@@ -247,7 +247,7 @@ export class VioletTabs extends FASTElement {
       case "Enter":
       case " ":
         keyboardEvent.preventDefault();
-        this.activeid = currentTab.id;
+        this.#activate(currentTab);
         break;
     }
   };
@@ -272,7 +272,7 @@ export class VioletTabs extends FASTElement {
     customElements.upgrade(this);
     this.#syncTabs();
     this.#syncPanels();
-    this.#applyState(false);
+    this.#applyState();
   }
 
   public disconnectedCallback(): void {
@@ -282,36 +282,36 @@ export class VioletTabs extends FASTElement {
 
   public appearanceChanged(): void {
     if (this.$fastController.isConnected) {
-      this.#applyState(false);
+      this.#applyState();
     }
   }
 
   public disabledChanged(): void {
     if (this.$fastController.isConnected) {
-      this.#applyState(false);
+      this.#applyState();
     }
   }
 
   public orientationChanged(): void {
     if (this.$fastController.isConnected) {
-      this.#applyState(false);
+      this.#applyState();
     }
   }
 
-  public activeidChanged(previous: string, next: string): void {
+  public activeidChanged(): void {
     if (this.$fastController.isConnected) {
-      this.#applyState(previous !== next);
+      this.#applyState();
     }
   }
 
   public handleTabSlotChange(): void {
     this.#syncTabs();
-    this.#applyState(false);
+    this.#applyState();
   }
 
   public handlePanelSlotChange(): void {
     this.#syncPanels();
-    this.#applyState(false);
+    this.#applyState();
   }
 
   #syncTabs(): void {
@@ -350,7 +350,19 @@ export class VioletTabs extends FASTElement {
     });
   }
 
-  #applyState(emitChange: boolean): void {
+  /**
+   * A person's click or key chooses a tab. It writes `activeid` as a script does and announces a
+   * change from here, not from the property's change callback, so a script's write stays quiet.
+   */
+  #activate(tab: VioletTab): void {
+    const previous = this.activeid;
+    this.activeid = tab.id;
+    if (this.activeid !== previous) {
+      this.$emit("change", { activeid: this.activeid });
+    }
+  }
+
+  #applyState(): void {
     if (this.tabs.length === 0) {
       this.activetab = null;
       this.hasPanels = this.panels.length > 0;
@@ -421,10 +433,6 @@ export class VioletTabs extends FASTElement {
     }
 
     this.hasPanels = this.panels.length > 0;
-
-    if (emitChange && activeTab) {
-      this.$emit("change", activeTab);
-    }
   }
 
   #resolveActiveIndex(): number {
@@ -468,7 +476,7 @@ export class VioletTabs extends FASTElement {
     }
 
     nextTab.focus();
-    this.activeid = nextTab.id;
+    this.#activate(nextTab);
   }
 
   #moveToBoundary(position: "start" | "end"): void {
@@ -484,7 +492,7 @@ export class VioletTabs extends FASTElement {
     }
 
     nextTab.focus();
-    this.activeid = nextTab.id;
+    this.#activate(nextTab);
   }
 
   #isTabDisabled(tab: VioletTab): boolean {

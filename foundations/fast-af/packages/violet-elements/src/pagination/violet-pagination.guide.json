@@ -1,0 +1,19 @@
+{
+  "tag": "violet-pagination",
+  "summary": "Page navigation: previous and next buttons around numbered page buttons, for moving through paged results.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "page",
+      "event": "change",
+      "personMethods": ["goToPage", "goPrevious", "goNext"]
+    }
+  ],
+  "usage": [
+    {
+      "id": "pagination.change",
+      "text": "change fires when a person's press, or goToPage(), goPrevious() or goNext(), moves to another page, with detail { page }. Setting page fires nothing.",
+      "members": ["change", "page"]
+    }
+  ]
+}

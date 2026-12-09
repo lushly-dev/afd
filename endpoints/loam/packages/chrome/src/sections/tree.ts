@@ -297,8 +297,11 @@ export class LoamTree extends FASTElement {
 		tree.addEventListener('pointerdown', () => {
 			this.#viaKey = false;
 		});
-		tree.addEventListener('change', (event) =>
-			this.#chosen(event as CustomEvent<{ value: string }>)
+		// `activate` comes for every pick, the selected item again included, which `change` does not
+		// announce; the tree's own `change` stays inside this section.
+		tree.addEventListener('change', (event) => event.stopPropagation());
+		tree.addEventListener('activate', (event) =>
+			this.#chosen(event as CustomEvent<{ itemValue: string }>)
 		);
 		tree.addEventListener('expanded-change', (event) => {
 			const { value, expanded } = (event as CustomEvent<{ value: string; expanded: boolean }>)
@@ -343,10 +346,9 @@ export class LoamTree extends FASTElement {
 		return undefined;
 	}
 
-	#chosen(event: CustomEvent<{ value: string }>): void {
-		event.stopPropagation();
+	#chosen(event: CustomEvent<{ itemValue: string }>): void {
 		if (this.#rendering) return;
-		const id = event.detail?.value;
+		const id = event.detail?.itemValue;
 		const node = typeof id === 'string' ? this.#find(id) : undefined;
 		if (!node) return;
 		const how = this.#viaKey ? 'enter' : 'press';

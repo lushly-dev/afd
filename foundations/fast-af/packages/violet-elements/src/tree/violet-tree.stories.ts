@@ -1,4 +1,5 @@
-import { expect, waitFor } from "@lushly-dev/specimen/test";
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
+import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
 import "../tree-item/violet-tree-item.define";
@@ -187,5 +188,31 @@ export const Invalid: Story = {
     errorText: "Select an operational branch before continuing.",
     value: "",
     invalid: true,
+  },
+};
+
+export const State: Story = {
+  args: {
+    label: "State tree",
+    appearance: "plain",
+    supportingText: "",
+    errorText: "",
+    value: "propagation",
+  },
+  play: async ({ canvasElement }) => {
+    const tree = canvasElement.querySelector("violet-tree") as VioletTree;
+    const item = (value: string) =>
+      canvasElement.querySelector(`violet-tree-item[value="${value}"]`) as HTMLElement;
+    const row = (value: string) =>
+      item(value).shadowRoot?.querySelector('[part~="row"]') as HTMLElement;
+    await person(tree, "value", () => userEvent.click(row("irrigation")));
+    // Choosing the selected item again announces no change; `activate` still comes.
+    await person(tree, "value", () => userEvent.click(row("irrigation")));
+    await person(tree, "value", () => userEvent.keyboard("{ArrowDown}{Enter}"));
+    await expect(tree.value).toBe("harvest");
+    await script(tree, "value", "inventory");
+    await claim(tree, "state:value", "marks-the-item", () =>
+      expect(item("inventory").getAttribute("aria-selected")).toBe("true"),
+    );
   },
 };

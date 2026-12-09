@@ -38,6 +38,23 @@ describe("violet-reasoning-block", () => {
     document.body.innerHTML = "";
   });
 
+  it("announces { expanded } on a person's press only, not on a script's write or toggleExpanded() (#4225)", async () => {
+    const el = await renderBlock();
+    const heard: unknown[] = [];
+    el.addEventListener("change", (event) => heard.push((event as CustomEvent).detail));
+    const button = el.shadowRoot?.querySelector(".toggle") as HTMLButtonElement;
+
+    button.click();
+    button.click();
+    expect(heard).toEqual([{ expanded: true }, { expanded: false }]);
+
+    el.expanded = true;
+    el.toggleExpanded();
+    await nextFrame();
+    expect(el.expanded).toBe(false);
+    expect(heard).toHaveLength(2);
+  });
+
   it("renders collapsed by default with the default label", async () => {
     const block = await renderBlock();
 

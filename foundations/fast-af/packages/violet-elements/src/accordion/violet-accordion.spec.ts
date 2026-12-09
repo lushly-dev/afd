@@ -56,6 +56,64 @@ describe("violet-accordion", () => {
     expect(items[1]?.hasAttribute("expanded")).toBe(true);
   });
 
+  it("announces change from each item a press changed, and none from the accordion (#4225)", async () => {
+    const accordion = await renderAccordion("single");
+    const items = Array.from(accordion.querySelectorAll("violet-accordion-item"));
+    const heard: Array<[number, unknown]> = [];
+    accordion.addEventListener("change", (event) => {
+      heard.push([items.indexOf(event.target as Element), (event as CustomEvent).detail]);
+    });
+
+    (items[1]?.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null)?.click();
+    await nextFrame();
+
+    expect(heard).toEqual([
+      [0, { expanded: false }],
+      [1, { expanded: true }],
+    ]);
+
+    // Collapsing the open item changes no sibling.
+    heard.length = 0;
+    (items[1]?.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null)?.click();
+    await nextFrame();
+    expect(heard).toEqual([[1, { expanded: false }]]);
+  });
+
+  it("collapses no item for a change from a panel's content or a nested accordion (#4225)", async () => {
+    document.body.innerHTML = `
+        <violet-accordion expand-mode="single">
+            <violet-accordion-item expanded>
+                <span slot="heading">First</span>
+                <input type="checkbox" />
+                <violet-accordion expand-mode="single">
+                    <violet-accordion-item>
+                        <span slot="heading">Inner</span>
+                        Inner body
+                    </violet-accordion-item>
+                </violet-accordion>
+            </violet-accordion-item>
+            <violet-accordion-item>
+                <span slot="heading">Second</span>
+                Second body
+            </violet-accordion-item>
+        </violet-accordion>
+    `;
+    await customElements.whenDefined("violet-accordion");
+    await nextFrame();
+    const outer = document.querySelector("violet-accordion") as VioletAccordion;
+    const first = outer.querySelector("violet-accordion-item") as HTMLElement;
+    const inner = outer.querySelector(
+      ":scope violet-accordion violet-accordion-item",
+    ) as HTMLElement;
+
+    (first.querySelector("input") as HTMLInputElement).click();
+    (inner.shadowRoot?.querySelector(".trigger") as HTMLButtonElement | null)?.click();
+    await nextFrame();
+
+    expect(inner.hasAttribute("expanded")).toBe(true);
+    expect(first.hasAttribute("expanded")).toBe(true);
+  });
+
   it("moves focus between enabled items with arrow keys", async () => {
     const accordion = await renderAccordion("multi");
     const items = accordion.querySelectorAll("violet-accordion-item");

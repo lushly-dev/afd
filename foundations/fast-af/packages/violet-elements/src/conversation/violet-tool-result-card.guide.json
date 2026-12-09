@@ -1,6 +1,13 @@
 {
   "tag": "violet-tool-result-card",
   "summary": "Collapsible card for a tool's output: a summary row with a status icon that expands to show the result and optional metadata.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "expanded",
+      "event": "change"
+    }
+  ],
   "usage": [
     {
       "id": "tool-result-card.state",
@@ -9,8 +16,13 @@
     },
     {
       "id": "tool-result-card.expand",
-      "text": "The result in the default slot and the footer slot show only while expanded. Clicking the summary row toggles expanded and fires no event; set expanded to open it from script.",
+      "text": "The result in the default slot and the footer slot show only while expanded. Set expanded, or call toggleExpanded(), to open or close it from script; neither fires an event.",
       "members": ["expanded", "footer"]
+    },
+    {
+      "id": "tool-result-card.change",
+      "text": "A person's click on the summary row toggles expanded and fires change with detail { expanded }.",
+      "members": ["change", "expanded"]
     }
   ],
   "a11y": [

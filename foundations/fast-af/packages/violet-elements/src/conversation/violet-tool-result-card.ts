@@ -210,7 +210,7 @@ const template = html<VioletToolResultCard>`
             part="summary"
             type="button"
             aria-expanded="${(x) => String(x.expanded)}"
-            @click="${(x) => x.toggleExpanded()}"
+            @click="${(x) => x.handleToggleClick()}"
         >
             <span class="status-icon" part="status-icon">
                 ${(x) =>
@@ -254,6 +254,7 @@ const template = html<VioletToolResultCard>`
  *
  * @summary Renders tool execution output with collapsible detail view.
  *          Maps to TanStack AI ToolResultPart.
+ * @fires change - Emitted when a person's press expands or collapses it. Detail: `{ expanded }`. Assigning `expanded`, or calling `toggleExpanded()`, emits nothing.
  * @slot summary - Compact result summary line.
  * @slot - Result body content.
  * @slot footer - Optional metadata.
@@ -284,8 +285,15 @@ export class VioletToolResultCard extends FASTElement {
     registerSystemChevronRightIcon();
   }
 
+  /** Expands or collapses it as a script's write: nothing is announced. */
   public toggleExpanded(): void {
     this.expanded = !this.expanded;
+  }
+
+  /** A person's press expands or collapses it and announces the change. */
+  public handleToggleClick(): void {
+    this.toggleExpanded();
+    this.$emit("change", { expanded: this.expanded });
   }
 
   public handleFooterSlotChange(): void {

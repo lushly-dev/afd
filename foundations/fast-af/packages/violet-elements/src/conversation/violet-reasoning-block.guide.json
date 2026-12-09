@@ -1,11 +1,23 @@
 {
   "tag": "violet-reasoning-block",
   "summary": "Collapsible block for a model's reasoning, collapsed by default, with a toggle labelled by label and a streaming indicator.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "expanded",
+      "event": "change"
+    }
+  ],
   "usage": [
     {
       "id": "reasoning-block.toggle",
-      "text": "The reasoning goes in the default slot and shows only while expanded, which is off by default. The toggle flips expanded and fires no event. label (default \"Thinking\") is the toggle's text.",
+      "text": "The reasoning goes in the default slot and shows only while expanded, which is off by default. label (default \"Thinking\") is the toggle's text.",
       "members": ["expanded", "label"]
+    },
+    {
+      "id": "reasoning-block.change",
+      "text": "A person's press of the toggle flips expanded and fires change with detail { expanded }; setting expanded or calling toggleExpanded() fires nothing.",
+      "members": ["change", "expanded"]
     },
     {
       "id": "reasoning-block.state",

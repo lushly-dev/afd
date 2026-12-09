@@ -1,11 +1,18 @@
 {
   "tag": "violet-accordion-item",
   "summary": "One collapsible section of a violet-accordion, with a heading slot and a body.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "expanded",
+      "event": "change"
+    }
+  ],
   "usage": [
     {
       "id": "accordion-item.parent",
-      "text": "Use it inside violet-accordion: its header button only fires a toggle-request event (detail.expanded), and the accordion sets the expanded attribute. Alone, a click changes nothing unless the page handles that event.",
-      "members": ["toggle-request", "expanded"]
+      "text": "A person's press of the header button toggles expanded and fires change with detail { expanded }; setting expanded from script fires nothing. In a single-mode violet-accordion, the items it collapses fire change too.",
+      "members": ["change", "expanded"]
     },
     {
       "id": "accordion-item.slots",

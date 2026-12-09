@@ -83,8 +83,11 @@ is not, so an agent never has to scan the code to learn what is current.
   **C3 (#4224), choices and dates,** merged in #4573:
   select, listbox, combobox, color-picker, file-upload, calendar, date-picker and
   date-range-picker declare their state and are held at `"error"`; see
-  [Phase C3's build](#phase-c3s-build-2026-12-05-merged-in-4573-base-ddd5c328). C4 to C6
-  are next.
+  [Phase C3's build](#phase-c3s-build-2026-12-05-merged-in-4573-base-ddd5c328).
+  **C4 (#4225), navigation and disclosure,** merged in #4727: tabs,
+  pagination, carousel, accordion-item, tree, reasoning-block and tool-result-card declare
+  their state and are held at `"error"`; see
+  [Phase C4's build](#phase-c4s-build-2026-12-07-merged-in-4727-base-c808fd03).
 
 - **Phase D, in an application, with the measure**
   ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
@@ -466,6 +469,45 @@ is not, so an agent never has to scan the code to learn what is current.
   `STATE_ANNOUNCED_TWICE`, `STATE_DETAIL_MISMATCH`, `STATE_NOT_ANNOUNCED`,
   `MISSING_SCRIPT_EVIDENCE`), and the new unit tests failed.
 
+### Phase C4's build, 2026-12-07, merged in #4727 (base `c808fd03`)
+
+- **The changes:** tabs, pagination, carousel, reasoning-block and tool-result-card announce
+  from the person's path, not the property's change callback, so a script's write is quiet:
+  tabs' `change` carries `{ activeid }` and no longer fires at startup; pagination's `change`
+  carries `{ page }` and `page-change` is gone; carousel's `change` carries `{ activeIndex }`,
+  `slide-change` is gone, and the positions a smooth scroll of its own passes are no longer
+  taken as a person's scroll (it tracks the slide it scrolls to until `scrollend`, with a
+  150 ms pause in its place where `scrollend` is missing), and a person's own scroll is
+  announced once, where it ends, not for each slide it passes; reasoning-block and
+  tool-result-card gain `change` `{ expanded }` on a person's press, through a new
+  `handleToggleClick()`, while `toggleExpanded()` stays a script's write. Accordion-item
+  toggles itself and announces `change` `{ expanded }`; a single-mode accordion hears that
+  `change` at its slot and collapses the others, each announcing its own, in place of
+  `toggle-request` and the accordion's own `change`. The tree takes its items'
+  `select-request` and `toggle-request` at its slot and stops them there, announces `change`
+  only when `value` changes, and gains `activate` (`{ itemValue, itemId }`, not composed) for
+  every pick; Loam's tree (`sections/tree.ts`) moved its listener to `activate` and still
+  stops the tree's `change`. Accordion, option, option-group, segment and tree-item declare
+  `stateless`; pagination and carousel gained guide files.
+- **Readings this step took** (the session's, not the owner's): pagination's `goToPage()`,
+  `goPrevious()` and `goNext()` and carousel's `goTo()`, `next()` and `previous()` are
+  `personMethods`, as the buttons call them; `activate`'s detail names `itemValue`, not
+  `value`, so it does not announce the tree's `value`; every declaration is a `view` entry,
+  as none is a value a form holds.
+- **Left as it is:** the tree's `expanded-change` detail holds `value` (the item's), which
+  section 2 reads as announcing the tree's `value`, so a play that expands a branch inside a
+  `person` window would report `STATE_ANNOUNCED_UNCHANGED`. The tree's expansion is out of
+  phase C (decision 3) and Loam reads that key (`sections/tree.ts:306`), so the `State` story
+  expands nothing; renaming the key belongs with the expansion follow-up C6 files.
+- **The stories:** each of the seven has a `State` story that changes the declared property in
+  `person()` (a press, a key, a re-press that changes nothing, and for the carousel a scroll of
+  its own), assigns it in `script()` and claims what is shown; accordion-item has a second,
+  `StateInSingleAccordion`, where a press on another item collapses the one recorded. `pnpm
+  test:stories` passes 482 of 482 stories with no `component-state@1` error; 17 warnings stay
+  for C5 and C6.
+- **The unit specs** of the nine changed components pass (119 tests), with new tests for each
+  announcement and each quiet write.
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
@@ -490,3 +532,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-05 | Phase C2 (#4223) | Claimed C2 once C1 merged. Declared the state of the eleven fields and toggles, fixed the five that broke a rule (checkbox, switch, radio-group, segmented-control, chat-composer), gave each a `State` story and held all eleven at `"error"` |
 | 2026-12-05 | Phase C3 (#4224) | Claimed C3 once C2 merged. Declared the state of the eight choices and dates, fixed the seven that broke a rule (select, listbox, combobox, file-upload, calendar, date-picker, date-range-picker), gave each a `State` story and held all eight at `"error"` |
 | 2026-12-06 | State check gaps (#4328), merged in #4478 | Settled state members a plugin deferred in the contract run, against the schema a story of the tag reports in the page (the manifest's when none does), with what is still missing a `GUIDE_UNKNOWN_MEMBER` error; left protected fields out of the state checks and `MISSING_STATE_DECLARATION`. Each case seen to fail before the fix. No `violet-elements` component changed |
+| 2026-12-07 | Phase C4 (#4225) | Claimed C4 and C5 together. Declared the state of the seven navigation and disclosure components, fixed each to announce only a person's change with the property in its detail, moved Loam's tree to the new `activate`, gave each a `State` story and held all seven at `"error"` |
