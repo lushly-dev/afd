@@ -59,6 +59,9 @@ End the turn in this order, leaving out any part with nothing to say except the 
 1. **Outcome.** If work was done, a few lines: what now works or was decided, the value it gives, and any risk or issue. Say plainly what did not work or was not checked.
 2. **Blocked on.** If progress needs input or action from the owner, exactly what.
 3. **Questions.** Number each. Begin each with a 1–3 word summary, then give your recommendation, the reason for it and your confidence in it. Only the closing line follows them.
-4. **Closing line.** If work remains or a question above is open: `Next recommended tasks: <specific actions>` (`prepare-pr`'s owner steps go here). If everything planned for the session is done and nothing above awaits an answer: `All work planned for this session is complete. Do you want to run /end-session to prepare for archive?` This question is not numbered.
+4. **Closing line.** The first of these that applies, as plain text starting the line, with nothing before it: no bold, bullet, quote or backticks (tools match these prefixes):
+   - If a blocker or question above awaits the owner, or there is work this session or the owner can start now: `Next recommended tasks: <specific actions>` (`prepare-pr`'s owner steps go here). It lists only steps for this session or the owner; another session's work is not one.
+   - Otherwise, if this session is not finished but has nothing to do now, such as a scheduled or event-woken run whose check found nothing to act on, or work that waits only on another session or a later run: `Nothing to do now: <why>. <what happens next>`, for example `Nothing to do now: #<n> is still open. The next scheduled run checks again.`
+   - Otherwise, when the work planned for the session is done: `All work planned for this session is complete. Do you want to run /end-session to prepare for archive?` This question is not numbered.
 
 A turn that only answers a question gives the answer, and ends with the closing line only while session work is under way.
