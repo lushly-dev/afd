@@ -11,6 +11,60 @@ as a dated section when a release is prepared, so nothing is added under `Unrele
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-09
+
+A minor release. 0.23.0 was versioned but never published, so this is the first PyPI release to carry its changes as well; read its section below too.
+
+What changes in the `lushly-botcore` wheel:
+
+- **Gate-outcome collector:** a failed job whose log is gone (a bare `gh: HTTP 404`) no longer ends the `ci` source. Review lines an older collector recorded as unreadable, declined blockers included, are read again, so 0.23.0's note that such a reading sticks no longer applies: go from 0.22.0 straight to 0.24.0. The `main` source leaves half the request limit to `reviews`, and on a partial clone with git before 2.44 a missing commit reads as missing instead of being fetched. Move every collecting machine to this version together.
+- **Disk:** `Step.where()` and `frames_text()` no longer raise on a running thread's stack on CPython 3.11.
+- **Provenance:** each recorded file keeps its own row file, so two pull requests that record different files no longer conflict.
+
+The rest is in `botcore-factory` and the gateway, which reach machines through a gateway release and a lane restart, not a PyPI upgrade. `status:parked` holds an issue for the owner. The lane acts only on claims in its queue (the Security entry, #4634). A lane that validates in Loam OS machines and whose adapter sets `revalidate` carries the last full pass when main moves. Of the three slot-budget entries under Fixed, the last (#4804: 1.25 times the highest of the latest 10 usable drops) is the rule now in force.
+
+### Added
+
+- **`botcore-factory` knows `status:parked`, the owner's "parked" signal** (lushly-dev/afd#4773). It is a status label like the others, so an issue carrying it beside another status label breaks the one-status rule, and `issue-check` and cell registration never offer or take a parked issue: only `status:planned` is dispatchable. A parked issue may keep its execution profile and an assigned `needs:decision`. The rule and its messages match `scripts/issue-labels.mjs` word for word.
+- **The factory gateway holds a parked issue for the owner.** `issue-claim` refuses one as `NOT_DISPATCHABLE`, a renewal included; `issue-release` and a dropped cell leave `status:parked` on an issue the owner parked while it was claimed, instead of restoring `status:planned`; and `issue-label` and `issue-create` refuse to add or remove `status:parked` (`FORBIDDEN`) on every route but `owner`. `owner-queue` and `lane-status`'s `waitingOnOwner` leave out a parked issue's `needs:decision` or `needs:operator`, so it raises no question until the owner unparks it. The label is unrelated to a parked cell (`cell-park`).
+
+### Changed
+
+- botcore-factory: a lane that validates in Loam OS machines and whose adapter sets the new `revalidate` command no longer runs the whole validation again when main moves under a passed branch. It keeps that attempt's last full pass as the anchor. The rerun runs `revalidate` with `{carry_from}`, the anchor's head, and `{moved}`, every file the new merged head differs from it in. The push's verify-record check gets the anchor's record as `--prior`. A refusal, or an anchor whose run cannot be read, requeues the branch `verify-mismatch` for a full validation and never ejects it. Without `revalidate`, reruns are unchanged (lushly-dev/afd#4789).
+
+- **Botcore's provenance keeps each recorded file's row in its own file** (#4787). The rows that were in `provenance/adaptations.json` are now `provenance/adaptations/<path>.json`, one file for each recorded path. `record_provenance.py --refresh` writes only the rows of the files it is given. The build assembles `adaptations.json` from the rows, sorted by path, and stamps its digest into the packaged `provenance.json` as before. The packaged copy under `src/botcore/provenance/` is no longer committed: the build writes all four records there. The wheel and sdist carry the same four records, byte for byte. Two pull requests that record different files no longer conflict in GitHub's merge queue. `scripts/provenance-merge.mjs` (run by `pnpm base:sync` and the factory lane) merges a row that two branches both recorded. When a branch from before this change merges `main`, it moves that branch's rows into their own files. Such a branch needs `pnpm base:sync` run twice. The first run uses the branch's own older resolver, which refuses; the second uses `main`'s resolver.
+
+### Fixed
+
+- `Step.where()` and `frames_text()` in `botcore.commands.disk.steps` now stop at the first non-frame object or repeated frame instead of raising `AttributeError` when walking a running thread's stack on CPython 3.11 (#4742).
+
+- botcore-factory: a lane that validates in Loam OS machines no longer lets one host free-memory drop that counted other work pin its slot budget. A run reads no drop while a GitHub Actions runner job (`Runner.Worker`, seen in `/proc` on Linux) runs on the host, and a slot-mode run measures nothing then; a drop above the machine's limit plus 2 GB, or a carried rerun's, is not used; and the budget is 1.25 times the highest of the latest 10 usable drops (`hostMeasurement.hostMemoryDrops`) rather than the all-time high, so an inflated reading ages out while a higher solo drop still raises it at once. A stored drop above the limit drops out on the next passed machine run; the budget comes back down from limit + 2 GB once a run with no runner job beside it reads a drop (lushly-dev/afd#4804).
+
+- botcore-factory: a lane that validates in Loam OS machines now budgets each slot as the lower of the machine's memory limit plus 2 GB and 1.25 times the highest host free-memory drop a solo machine run has shown (`hostMeasurement.hostMemoryDropGb`). The drop only ratchets up; a larger memory limit or a slot-mode reading starts it over, and a drop below the machine's own `peakAnonGb` is not used. Until a run has read a drop, the limit plus 2 GB stands. On ghostwheel's reading this moves `suggestedSlots` from 1 to 2 (lushly-dev/afd#4761).
+
+- botcore-factory: a lane that validates in Loam OS machines now measures the host from them. Each passed machine run budgets a slot as the machine's memory limit plus a 2 GB overhead allowance, so `suggestedSlots` no longer stays at the value an earlier slot-mode run recorded. A reading from the other mode no longer keeps its peak in force; `hostMeasurement` records its `mode`, and a passed machine run's `validated` record carries `memoryLimitGb` and, for a solo run, `hostMemoryDropGb` (lushly-dev/afd#4716).
+
+- `gate-outcome-collect` reads a bare `gh: HTTP 404` as GitHub's answer. A failed job's log that is gone, which `gh` reports that way with no message, is now recorded as gone and the collection goes on, instead of ending the whole `ci` source at the first such job on every run (lushly-dev/afd#4769).
+
+- Gate-outcome pairing no longer fetches a commit it lacks from a partial clone's promisor remote on a git that ignores `GIT_NO_LAZY_FETCH` (upstream git before 2.44, unless the distribution backported it). The git it runs now has `GIT_ALLOW_PROTOCOL` set to no real transport, so a fetch git starts for a missing object fails at once without contacting the remote, whatever the machine's `protocol.*.allow` settings say, and the commit reads as missing (#4643).
+
+- **`gate-outcome-collect`** holds the `main` source to half the request limit when `reviews` is collected too, so a small limit that `main` would spend on commits GitHub answers null for still leaves `reviews` enough to finish a pull request it left pending (#4528).
+
+- **`botcore-factory` closing references**: `fold_message` now rewrites GitHub closing keywords (`Closes`/`Fixes`/`Resolves`) to `Refs` in folded commits for GitHub mode as well as bare trunk, and `lane_merge` ejects any pull request whose `closingIssuesReferences` includes an unlisted, cross-repository, or truncated closing link before enqueueing (#4682).
+
+- **Outside work stays held through lane-host recovery, hand-off ingest and long timelines** (lushly-dev/afd#4343).
+  - `lane-host-set` with `recover` judges each queue entry it rebuilds from refs by the author rule again. It judges the issues of the entry's claims, its local and published cells, any entry already queued here, its pending hand-off for the head the ref holds, and the closing references of its open pull request (not a fork's). A queued entry keeps all of these issues. An entry that closes outside work the owner no longer accepts is left out and listed in `rebuilt.refused`. Its pull request is taken out of GitHub's merge queue and off auto-merge, then its queue ref is deleted, then the branch's hand-off requests are dropped. The inbox is read before the refs, so no request dropped names a newer head, and again after them, so a hand-off sent in between is judged with its request's issues. If the pull request or ref step fails, or GitHub still holds the pull request, the ref and the requests are kept for a person to clear and the reason is listed; a request that cannot be deleted after the ref has gone is listed too, and ingest judges the issues it names. A failed read, or a trusted-authors list that cannot be read while refs are queued, stops the recovery with `READ_FAILED` (or `GATEWAY_UNAVAILABLE` when the gateway does not answer) and changes nothing.
+  - Hand-off ingest deletes the queue ref of a head the author rule refuses before it drops the request, so recovery cannot queue it later; a request whose ref cannot be deleted waits for the next tick. When an older entry of the branch is waiting on that ref, the request stays on origin, where a recovery reads it, until that entry has gone.
+  - The gateway's dated one-issue read pages back past the last 100 label and rename events, up to 10 more pages, until it holds the latest `intake:accepted` add and every event in its second. Behind that, or when GitHub gives an event as null, the acceptance stays undated and the issue held.
+  - `issue-check`, and `scripts/issue-labels.mjs check --json` and `dispatch --json`, list an outside issue whose dated read failed in `undatedReads`, with the reason, rather than holding it silently.
+  - A test pins hand-off ingest's order: the newest request for a branch in one inbox read decides, because its head is the one in the branch's queue ref. When the author rule refuses it, the older request goes too, and the branch's author hands it off again once the owner accepts the work.
+
+- **`gate-outcome-collect`** (`reviews` source) now re-reads older `unreadable` review lines whose reason a newer reader can resolve (`finding`, `header`, `parts-unread`, `parts-failed`), revisiting pull requests past the listing window and writing a `REVIEW_RULES = 2` line so resolved reviews win in `Record` (#4715). Every machine sharing a gate-outcome record should upgrade to this release together so an older collector does not mark a re-read line as edited.
+
+### Security
+
+- **The factory gateway's lane acts only on claims in its queue** (lushly-dev/afd#4634). The lane route renews or releases a claim it did not make only while that claim's branch has a `refs/factory/queue/<branch>` ref, and at merge. A direct `issue-claim` renewal or `issue-release` on any other claim, such as a session's claim on an issue outside the queue, is refused with `CLAIM_NOT_YOURS`, as for any other caller. `lane-drop` releases a cell's claims before it deletes the queue ref, so it keeps working.
+
 ## [0.23.0] - 2026-12-09
 
 A minor release with two changes:
