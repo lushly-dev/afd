@@ -50,6 +50,7 @@ pub(super) fn insert_memory_item(
             let authority = req_str("authority")?;
             let expires = req_i64("expires")?;
             let created_rev = req_i64("createdRev")?;
+            umbel_store::archive::archived_memory_created_rev(created_rev, id)?;
             // Every live version counts toward the head check, as on PostgreSQL (#4539 row 20).
             *max_created_rev = (*max_created_rev).max(created_rev);
             let stored_bytes = req_i64("storedBytes")?;

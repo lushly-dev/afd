@@ -1003,6 +1003,100 @@ fn task_create_caller_clock_samples_after_acquiring_create_lock() {
     );
 }
 
+/// #4699: a purge in another transaction commits between one of `create`'s counts (`stage`, as
+/// [`PgTaskStore::with_room_check_hook`] names them) and its select of eviction candidates,
+/// removing every finished task. The create finds no candidate, counts again, sees room and
+/// creates the task, rather than answering `refused`. Two finished tasks fill `limits`.
+fn create_after_a_purge_between_count_and_select(stage: &'static str, limits: TaskLimits) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use umbel_store::state::TaskUpdate;
+    use umbel_store_postgres::PgTaskStore;
+
+    let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, stores) =
+        setup_state_env(StateClockMode::Caller);
+    // Two tasks finished at t = 2_000, which expire an hour later.
+    for n in 0..2 {
+        let id = format!("task-finished-{n}000000000000");
+        assert_eq!(
+            stores
+                .tasks
+                .create(
+                    &sample_task(&id, "owner-purge", 1_000, 30_000),
+                    limits,
+                    &|| 1_000
+                )
+                .expect("create task"),
+            TaskCreateOutcome::Created
+        );
+        assert!(
+            stores
+                .tasks
+                .update(
+                    &id,
+                    "owner-purge",
+                    &TaskUpdate::Completed {
+                        result: json!({ "content": [], "isError": false }),
+                        mutation_result: json!({ "content": [], "isError": false }),
+                        unstarted_result: json!({ "content": [], "isError": false }),
+                        approval_refusal: false,
+                        updated_ms: 2_000,
+                        ttl_ms: None,
+                    },
+                    &|| 2_000,
+                )
+                .expect("complete task")
+        );
+    }
+
+    // At `stage`, the hook purges at a time past their expiry, in its own transaction, while the
+    // create (whose own purge ran at t = 3_000 and removed nothing) holds its count.
+    let purged = Arc::new(AtomicBool::new(false));
+    let purged_in_hook = Arc::clone(&purged);
+    let purger = PgTaskStore::new(ctx.clone());
+    let hooked = PgTaskStore::new(ctx).with_room_check_hook(Arc::new(move |at| {
+        if at != stage || purged_in_hook.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let purger = purger.clone();
+        let removed = std::thread::spawn(move || purger.purge_expired(4_000_000))
+            .join()
+            .expect("purge thread")
+            .expect("concurrent purge");
+        assert_eq!(removed, 2, "the purge removes both finished tasks");
+    }));
+    let outcome = hooked
+        .create(
+            &sample_task("task-after-purge-000000000", "owner-purge", 3_000, 30_000),
+            limits,
+            &|| 3_000,
+        )
+        .expect("create after the purge");
+    assert!(purged.load(Ordering::SeqCst), "the hook ran at {stage}");
+    assert_eq!(outcome, TaskCreateOutcome::Created, "purged at {stage}");
+}
+
+#[test]
+fn task_create_succeeds_when_a_concurrent_purge_empties_the_owners_finished_tasks() {
+    create_after_a_purge_between_count_and_select(
+        "owner",
+        TaskLimits {
+            max_per_owner: 2,
+            max_total: 100,
+        },
+    );
+}
+
+#[test]
+fn task_create_succeeds_when_a_concurrent_purge_empties_every_finished_task() {
+    create_after_a_purge_between_count_and_select(
+        "total",
+        TaskLimits {
+            max_per_owner: 100,
+            max_total: 2,
+        },
+    );
+}
+
 #[test]
 fn state_database_clock_mode_agrees_across_skewed_caller_clocks() {
     let (_content_cluster, _keyring_cluster, _c_admin, _k_admin, _pg_kr, ctx, handle_a) =

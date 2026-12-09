@@ -24,7 +24,7 @@ use crate::seal::{
     MemorySealPart, access_lookups, canonical_access_tokens, lookup_value, open_memory_part,
     open_mirror, partition_id_lookup, seal_mirror, unwrap_data_key, wrap_data_key,
 };
-use crate::space::{EpochKeyMap, parse_rev_i64, parse_rfc3339_ms};
+use crate::space::{EpochKeyMap, parse_rfc3339_ms};
 use crate::tx::HeadRow;
 
 use super::archive::{
@@ -299,10 +299,13 @@ impl<'a> StreamingMemoryImporter<'a> {
                 let authority = req_str("authority")?;
                 let expires_at = req_i64("expires")?;
                 let created_rev = req_i64("createdRev")?;
+                // Checked as soon as it is read, as on the embedded backend (#4700).
+                let checked_created_rev =
+                    umbel_store::archive::archived_memory_created_rev(created_rev, &id)?;
+                self.max_created_rev = self.max_created_rev.max(checked_created_rev);
                 let orig_stored_bytes = req_i64("storedBytes")?;
                 let valid_from = req_i64("validFrom")?;
                 let recorded_at = req_i64("recordedAt")?;
-                self.max_created_rev = self.max_created_rev.max(parse_rev_i64(created_rev)?);
 
                 let access_arr: Vec<String> = serde_json::from_value(
                     obj.get("access")
