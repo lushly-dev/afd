@@ -266,8 +266,8 @@ function composedContains(host: Element, node: Node): boolean {
  *
  * @summary Token-driven dialog built on the native <dialog> element with modal/non-modal/alert types,
  *          CSS open/close animations, header/footer slots, and adjustable padding.
- * @fires open-change - Emitted after the dialog opens or closes.
- * @fires request-close - Emitted before close. Call preventDefault() to cancel.
+ * @fires open-change - Emitted after the dialog opens or closes. Detail: `{ open }`, with `reason` (`"keyboard"`, `"overlay"` or `"close-button"`) when the change was not a script's write of `open`, `show()` or `hide()`.
+ * @fires request-close - Emitted before a person's close. Detail: `{ source }`: `"keyboard"` for Escape, `"overlay"` for a press outside a non-modal dialog, `"close-button"`. Call preventDefault() to cancel.
  * @slot title - Dialog title text, auto-wired to aria-labelledby.
  * @slot - Dialog body content.
  * @slot footer - Action buttons area.
@@ -318,6 +318,15 @@ export class VioletDialog extends FASTElement {
   #triggerElement: Element | null = null;
   #focusPending = false;
   #closingProgrammatically = false;
+  /**
+   * Why `open` is about to change: a person's reason, `null` for a script's write, or
+   * `undefined` when nothing is pending. Set just before a call that changes `open`, and cleared
+   * when `open-change` carries it or the call changed nothing.
+   */
+  #cause: string | null | undefined = undefined;
+  #escapeTimer = 0;
+  /** An Escape keydown in this task, so the `cancel` that follows is the keyboard's. */
+  #escapePressed = false;
   #bodyObserver: ResizeObserver | null = null;
   #initialOpenFrame = 0;
 
@@ -371,6 +380,11 @@ export class VioletDialog extends FASTElement {
       return;
     }
 
+    // FAST calls this inside the setter a person's path uses too, so a reason set first stays.
+    if (this.#cause === undefined) {
+      this.#cause = null;
+    }
+
     if (this.open) {
       this.#openDialog();
     } else {
@@ -391,6 +405,8 @@ export class VioletDialog extends FASTElement {
   }
 
   public disconnectedCallback(): void {
+    this.#watchEscape(false);
+    this.#cause = undefined;
     this.#clearInitialOpenFrame();
     if (this.#dialogElement) {
       delete this.#dialogElement.dataset.initialOpen;
@@ -406,6 +422,19 @@ export class VioletDialog extends FASTElement {
       return;
     }
 
+    this.#bodyObserver?.disconnect();
+    this.bodyScrollable = false;
+    // `open` already false: `#closeDialog` closed it and announced that, once per write.
+    if (!this.open) {
+      return;
+    }
+
+    this.#watchEscape(false);
+    // A close the browser made with nothing pending: a second Escape, which Chrome lets close the
+    // dialog without `cancel` (no `<form method="dialog">` is inside).
+    if (this.#cause === undefined) {
+      this.#cause = "keyboard";
+    }
     this.#closingProgrammatically = true;
     this.open = false;
     this.#closingProgrammatically = false;
@@ -416,7 +445,7 @@ export class VioletDialog extends FASTElement {
     // elsewhere wins.
     this.#restoreFocus(!this.#focusMovedAway(true));
 
-    this.$emit("open-change", { open: false });
+    this.#announce(false);
   }
 
   public handleBodySlotChange(): void {
@@ -425,11 +454,22 @@ export class VioletDialog extends FASTElement {
     }
   }
 
+  /**
+   * The browser's close request: Escape, or with `closedby="any"` a press outside a non-modal
+   * dialog, which no key precedes.
+   */
   public handleCancel(event: Event): void {
     event.preventDefault();
-    this.requestClose("keyboard");
+    // Only a non-modal dialog takes a press outside (`closedby="any"`); another close request,
+    // such as a back gesture, counts as the keyboard's.
+    const outside = !this.#escapePressed && this.#dialogElement?.getAttribute("closedby") === "any";
+    this.requestClose(outside ? "overlay" : "keyboard");
   }
 
+  /**
+   * Acts as a person: asks to close with `request-close`, and unless it is cancelled closes with
+   * `source` as the `reason` of the `open-change` that follows.
+   */
   public requestClose(source: "close-button" | "keyboard" | "overlay"): void {
     const event = new CustomEvent("request-close", {
       bubbles: true,
@@ -441,6 +481,9 @@ export class VioletDialog extends FASTElement {
     this.dispatchEvent(event);
 
     if (!event.defaultPrevented) {
+      if (this.open && this.#dialogElement?.open) {
+        this.#cause = source;
+      }
       this.hide();
     }
   }
@@ -468,6 +511,11 @@ export class VioletDialog extends FASTElement {
   #openDialog(initial = false): void {
     const dialog = this.#dialogElement;
     if (!dialog || dialog.open) {
+      this.#cause = undefined;
+      // Moved while open: it stays open, and disconnecting stopped watching for Escape.
+      if (dialog?.open && this.isConnected) {
+        this.#watchEscape(true);
+      }
       return;
     }
 
@@ -508,8 +556,9 @@ export class VioletDialog extends FASTElement {
     }
 
     this.#observeBody();
+    this.#watchEscape(true);
 
-    this.$emit("open-change", { open: true });
+    this.#announce(true);
   }
 
   #closeDialog(): void {
@@ -519,6 +568,13 @@ export class VioletDialog extends FASTElement {
       delete dialog.dataset.initialOpen;
     }
     if (!dialog?.open) {
+      // Closed already: `handleClose`, writing `open`, announces with the cause it set. Otherwise
+      // the browser closed it and a script's write reached here before its `close` event, which
+      // will find `open` false: announce the write now.
+      if (!this.#closingProgrammatically) {
+        this.#watchEscape(false);
+        this.#announce(false);
+      }
       return;
     }
 
@@ -528,8 +584,41 @@ export class VioletDialog extends FASTElement {
       // In the same task as the native restore, so focus never paints on the recorded control
       // when the host names another one (#3976).
       this.#restoreFocus(!movedAway);
+      // Announced now, while `open` reads false, not at the `close` event a task later, which a
+      // reopening in this task would come before.
+      this.#watchEscape(false);
+      this.#announce(false);
     }
   }
+
+  #announce(open: boolean): void {
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open, reason } : { open });
+  }
+
+  #watchEscape(on: boolean): void {
+    const document = this.ownerDocument;
+    document.removeEventListener("keydown", this.#onKeydown, true);
+    window.clearTimeout(this.#escapeTimer);
+    this.#escapePressed = false;
+    if (on) {
+      document.addEventListener("keydown", this.#onKeydown, true);
+    }
+  }
+
+  /** The browser's `cancel` follows an Escape keydown in the same task. */
+  readonly #onKeydown = (event: KeyboardEvent): void => {
+    // An Escape that ends an IME composition cancels the composition, not the dialog.
+    if (event.key !== "Escape" || event.isComposing) {
+      return;
+    }
+    this.#escapePressed = true;
+    window.clearTimeout(this.#escapeTimer);
+    this.#escapeTimer = window.setTimeout(() => {
+      this.#escapePressed = false;
+    });
+  };
 
   /**
    * True when focus already sits on another control outside the dialog, such as the one whose

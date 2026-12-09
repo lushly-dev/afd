@@ -196,7 +196,7 @@ const template = html<VioletSnackbar>`
  *
  * @summary Lightweight snackbar surface for short-lived feedback near the bottom of the viewport.
  * @fires dismiss - Emitted when the snackbar closes. Detail: `{ reason: "timeout" | "dismiss-button" }`.
- * @fires open-change - Emitted when the open state changes. Detail: `{ open: boolean }`.
+ * @fires open-change - Emitted when the open state changes. Detail: `{ open }`, with `reason` (`"timeout"` or `"dismiss-button"`) when the timer or `dismiss()` closed it; a script's write of `open` has none.
  * @slot - Snackbar message content.
  * @slot action - Optional single action control. Presence disables auto-dismiss.
  * @csspart root - The outer card surface.
@@ -216,6 +216,8 @@ export class VioletSnackbar extends FASTElement {
   declare public timeout: string;
 
   #timeoutHandle: number | null = null;
+  /** The reason `dismiss()` closes with, carried out by the `open-change` it causes. */
+  #cause: string | undefined = undefined;
 
   public constructor() {
     super();
@@ -245,7 +247,9 @@ export class VioletSnackbar extends FASTElement {
     }
 
     this.#syncTimeout();
-    this.$emit("open-change", { open: next });
+    const reason = this.#cause;
+    this.#cause = undefined;
+    this.$emit("open-change", reason ? { open: next, reason } : { open: next });
   }
 
   public timeoutChanged(): void {
@@ -265,13 +269,16 @@ export class VioletSnackbar extends FASTElement {
     }
   }
 
+  /** Acts as a person: closes with `reason`, as the timer and the dismiss button do. */
   public dismiss(reason: "timeout" | "dismiss-button"): void {
     if (!this.open) {
       return;
     }
 
     this.#clearTimeout();
+    this.#cause = reason;
     this.open = false;
+    this.#cause = undefined;
     this.$emit("dismiss", { reason });
   }
 

@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, fn, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 
@@ -121,5 +122,31 @@ export const PatternDestructiveConfirm: Story = {
     specimen: {
       patternSetup: { library: "afd-defaults", pattern: "destructive-confirm", setup: "default" },
     },
+  },
+};
+
+/** A script's open and close echo with no reason; Cancel and Escape carry theirs, and confirming changes nothing. */
+export const State: Story = {
+  args: { initiallyOpen: false },
+  play: async ({ canvasElement }) => {
+    const dialog = canvasElement.querySelector("violet-confirm-dialog") as VioletConfirmDialog;
+    const part = (name: string) =>
+      dialog.shadowRoot?.querySelector<HTMLElement>(`[part="${name}"]`) as HTMLElement;
+    await script(dialog, "open", true);
+    await person(dialog, "open", () => userEvent.click(part("cancel-button")));
+    await script(dialog, "open", true);
+    await person(dialog, "open", () => userEvent.keyboard("{Escape}"));
+    await script(dialog, "open", true);
+    await person(dialog, "open", () => userEvent.click(part("confirm-button")));
+    await script(dialog, "open", false);
+    await claim(dialog, "state:open", "closes-the-native-dialog", async () => {
+      const inner = dialog.shadowRoot?.querySelector("violet-dialog") as HTMLElement;
+      const native = inner.shadowRoot?.querySelector("dialog") as HTMLDialogElement;
+      await waitFor(() => expect(native.open).toBe(false));
+      // Its fade-out ends, or is cancelled, before the page is checked.
+      await Promise.allSettled(
+        native.getAnimations({ subtree: true }).map((animation) => animation.finished),
+      );
+    });
   },
 };

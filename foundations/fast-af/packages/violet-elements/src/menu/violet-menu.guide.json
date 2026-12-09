@@ -1,6 +1,15 @@
 {
   "tag": "violet-menu",
   "summary": "Action menu: a slotted trigger opens a floating list of violet-menu-item actions. For choosing a value, use a select instead.",
+  "state": [
+    {
+      "binds": "view",
+      "property": "open",
+      "event": "open-change",
+      "lifecycle": true,
+      "reasons": ["trigger", "keyboard", "invoke", "light-dismiss"]
+    }
+  ],
   "usage": [
     {
       "id": "menu.structure",
@@ -19,6 +28,11 @@
     {
       "id": "menu.keyboard",
       "text": "In the open menu arrows wrap, Home and End jump, typed letters move to a matching item, Enter or Space invokes, Escape closes and refocuses the trigger, and Tab closes it and moves on."
+    },
+    {
+      "id": "menu.open-change",
+      "text": "open-change fires once per open or close with detail { open }, adding a person's reason: trigger, keyboard (Escape or Tab), invoke or light-dismiss. show(), hide(), toggle() and setting open have none.",
+      "members": ["open-change", "open"]
     }
   ],
   "a11y": [

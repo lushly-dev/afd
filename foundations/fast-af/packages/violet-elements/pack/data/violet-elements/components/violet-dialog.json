@@ -143,12 +143,12 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted after the dialog opens or closes.",
+				"description": "Emitted after the dialog opens or closes. Detail: `{ open }`, with `reason` (`\"keyboard\"`, `\"overlay\"` or `\"close-button\"`) when the change was not a script's write of `open`, `show()` or `hide()`.",
 				"name": "open-change"
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted before close. Call preventDefault() to cancel.",
+				"description": "Emitted before a person's close. Detail: `{ source }`: `\"keyboard\"` for Escape, `\"overlay\"` for a press outside a non-modal dialog, `\"close-button\"`. Call preventDefault() to cancel.",
 				"name": "request-close"
 			}
 		],
@@ -268,12 +268,17 @@
 		{
 			"basis": "authored",
 			"id": "dialog.request-close",
-			"text": "The close button and Escape fire a cancelable request-close with detail.source \"close-button\" or \"keyboard\"; preventDefault() keeps it open. hide() and removing open skip it."
+			"text": "The close button, Escape and a press outside a non-modal dialog fire a cancelable request-close with detail.source close-button, keyboard or overlay; preventDefault() keeps it open. hide() and removing open skip it."
 		},
 		{
 			"basis": "authored",
 			"id": "dialog.close-button",
 			"text": "The header close button shows unless no-close-button is set; with no title and no-close-button the header is hidden. Only set it when a footer action closes the dialog."
+		},
+		{
+			"basis": "authored",
+			"id": "dialog.open-change",
+			"text": "open-change fires once per open or close with detail { open }. A person's close adds reason, the same as request-close's source; setting open, show() and hide() have none."
 		}
 	]
 }

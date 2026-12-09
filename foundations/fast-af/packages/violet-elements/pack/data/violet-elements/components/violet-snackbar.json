@@ -162,7 +162,7 @@
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when the open state changes. Detail: `{ open: boolean }`.",
+				"description": "Emitted when the open state changes. Detail: `{ open }`, with `reason` (`\"timeout\"` or `\"dismiss-button\"`) when the timer or `dismiss()` closed it; a script's write of `open` has none.",
 				"name": "open-change"
 			}
 		],
@@ -199,12 +199,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
 			"kind": "a11y-statement"
 		},
 		{
@@ -228,6 +222,18 @@
 		"taxonomy.tone"
 	],
 	"status": "stable",
+	"summary": "Short-lived feedback near the bottom of the viewport, with an optional action and close button.",
 	"tag": "violet-snackbar",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "snackbar.timeout",
+			"text": "It closes itself after timeout (ms, default 6000) unless it has an action or is dismissible. Set timeout=\"0\" to keep it open until dismissed."
+		},
+		{
+			"basis": "authored",
+			"id": "snackbar.dismiss",
+			"text": "Closing by timeout, the close button or dismiss(reason) clears open, fires open-change with that reason, then dismiss with detail.reason (timeout or dismiss-button). Setting open from script fires only open-change."
+		}
+	]
 }

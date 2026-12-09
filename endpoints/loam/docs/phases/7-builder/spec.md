@@ -1146,6 +1146,16 @@ Mail step F9a ([#4076](https://github.com/lushly-dev/afd/issues/4076), approved 
 | --- | --- | --- | --- | --- |
 | `appEventsMinified` | 5,090 | **7,350** | 7,188 | Cross-tab `app_event_rate` CAS, pending publish drain in `commit()`, and bounded `app_event_tombstone` pruning |
 
+### 14.22 Amended 2026-12-09: the `new` chunk's ceiling for `violet-menu`
+
+The owner raised one ceiling on 2026-12-09 (D235), for violet-elements' Controls phase C5 ([#4226](https://github.com/lushly-dev/afd/issues/4226)), which is not a phase 7 step: `violet-menu` keeps one pending cause for its next `open-change`, so a person's open or close carries a `reason` and a script's carries none. The chrome's `new` chunk carries the menu.
+
+| Row | From | To | Measured |
+| --- | --- | --- | --- |
+| `newMinified` | 17,610 | **17,950** | 17,768 |
+
+17,950 is the measurement plus about 1%. The other rows are unchanged; the chrome's `overlays` chunk measures 11,808 of 12,200 before and after C5.
+
 ## 15. Accessibility
 
 The renderer adds no element of its own between the frame and the kit: every element a worker view draws is a kit element or a plain tag with its ARIA attributes, so phase 0's axe checks apply inside the frame. Scoped ids (4.2) keep `aria-labelledby`, `aria-describedby` and `<label for>` working. P7-A2 runs axe on the renderer frame with the full kit form of 0.5. Refused attributes are never silently replaced; an author who needs a label passes `aria-label`, which the allow-list keeps.

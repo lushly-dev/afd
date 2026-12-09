@@ -98,7 +98,7 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the popover opens or closes. Detail: `{ open: boolean }`.",
+				"description": "Emitted when the popover opens or closes. Detail: `{ open }`, with `reason` `\"trigger\"` for its trigger or anchor, or `\"light-dismiss\"` for Escape or a press outside. A script's change has none.",
 				"name": "open-change"
 			}
 		],
@@ -128,6 +128,11 @@
 			"basis": "observed",
 			"from": "components-popover--overview",
 			"html": "<violet-popover anchor open positioning=\"below\">\n            <violet-button appearance=\"secondary\" slot=\"trigger\" type=\"button\">Open details</violet-button>\n            <div style=\"display:grid;gap:var(--violet-space-stack-tight);\">\n                <strong style=\"margin:0;\">Propagation details</strong>\n                <p style=\"margin:0;\">Seeded trays are staged for transplanting next week.</p>\n            </div>\n        </violet-popover>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-popover--state",
+			"html": "<violet-popover anchor positioning=\"below\">\n            <violet-button appearance=\"secondary\" slot=\"trigger\" type=\"button\">Open details</violet-button>\n            <div style=\"display:grid;gap:var(--violet-space-stack-tight);\">\n                <strong style=\"margin:0;\">Propagation details</strong>\n                <p style=\"margin:0;\">Seeded trays are staged for transplanting next week.</p>\n            </div>\n        </violet-popover>"
 		}
 	],
 	"format": 2,
@@ -165,6 +170,11 @@
 			"basis": "authored",
 			"id": "popover.anchor-id",
 			"text": "anchor is looked up with document.getElementById when the popover connects or anchor changes, so the element must already exist in the document, not inside a shadow root."
+		},
+		{
+			"basis": "authored",
+			"id": "popover.open-change",
+			"text": "open-change fires once per open or close with detail { open }, adding reason trigger for its trigger or anchor and light-dismiss for the browser's close. show(), hide(), toggle() and setting open have none."
 		}
 	]
 }

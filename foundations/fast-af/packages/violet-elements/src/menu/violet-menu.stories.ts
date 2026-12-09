@@ -1,3 +1,4 @@
+import { claim, person, script } from "@lushly-dev/specimen/evidence";
 import { expect, userEvent, waitFor } from "@lushly-dev/specimen/test";
 import type { Meta, StoryObj } from "@lushly-dev/specimen/types";
 import {
@@ -296,5 +297,27 @@ export const DisabledItems: Story = {
       { label: "Sort", icon: "system/sort-ascending" },
       { label: "Close", icon: "system/close", disabled: true },
     ],
+  },
+};
+
+/** Its trigger, keys and an invoked item open and close it with their reason; a script's write echoes. */
+export const State: Story = {
+  args: { ...Overview.args },
+  play: async ({ canvasElement }) => {
+    const menu = canvasElement.querySelector("violet-menu") as VioletMenu;
+    const trigger = menu.querySelector('[slot="trigger"]') as HTMLElement;
+    await person(menu, "open", () => userEvent.click(trigger));
+    await person(menu, "open", () => userEvent.keyboard("{Escape}"));
+    await person(menu, "open", () => userEvent.keyboard("{ArrowDown}"));
+    await person(menu, "open", () => userEvent.keyboard("{Enter}"));
+    await expect(menu.open).toBe(false);
+    await script(menu, "open", true);
+    await script(menu, "open", false);
+    await claim(menu, "state:open", "hides-the-panel", async () => {
+      const panel = menu.shadowRoot?.querySelector('[part="panel"]') as HTMLElement;
+      await waitFor(() => expect(panel.matches(":popover-open")).toBe(false));
+      // Its fade-out ends, or is cancelled, before the page is checked.
+      await Promise.allSettled(panel.getAnimations().map((animation) => animation.finished));
+    });
   },
 };

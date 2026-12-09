@@ -75,3 +75,39 @@ describe("violet-snackbar", () => {
     expect(snackbar.open).toBe(false);
   });
 });
+
+function listen(target: EventTarget, types: string[]): Array<[string, unknown]> {
+  const heard: Array<[string, unknown]> = [];
+  for (const type of types) {
+    target.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+  }
+  return heard;
+}
+
+describe("violet-snackbar's open state (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("gives the timer's and dismiss()'s close a reason, and a script's none", async () => {
+    const snackbar = await renderSnackbar(`<violet-snackbar timeout="0">Synced.</violet-snackbar>`);
+    const heard = listen(snackbar, ["open-change", "dismiss"]);
+    snackbar.open = true;
+    snackbar.open = false;
+    snackbar.open = true;
+    snackbar.dismiss("dismiss-button");
+    snackbar.timeout = "20";
+    snackbar.open = true;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+      ["open-change", { open: false, reason: "dismiss-button" }],
+      ["dismiss", { reason: "dismiss-button" }],
+      ["open-change", { open: true }],
+      ["open-change", { open: false, reason: "timeout" }],
+      ["dismiss", { reason: "timeout" }],
+    ]);
+  });
+});

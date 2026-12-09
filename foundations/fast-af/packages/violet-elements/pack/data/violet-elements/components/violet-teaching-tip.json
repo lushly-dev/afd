@@ -126,12 +126,12 @@
 		"events": [
 			{
 				"basis": "declared",
-				"description": "Emitted when the teaching tip is closed by the user.",
+				"description": "Emitted after `open-change` when a person closed the teaching tip; not when a script did.",
 				"name": "dismiss"
 			},
 			{
 				"basis": "declared",
-				"description": "Emitted when the teaching tip opens or closes. Detail: `{ open: boolean }`.",
+				"description": "Emitted when the teaching tip opens or closes. Detail: `{ open }`, with `reason` `\"close-button\"` or `\"light-dismiss\"` (Escape or a press outside) when a person closed it. A script's change has none.",
 				"name": "open-change"
 			}
 		],
@@ -181,12 +181,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
-			"kind": "usage"
-		},
-		{
 			"kind": "a11y-statement"
 		},
 		{
@@ -209,6 +203,18 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Positioned onboarding overlay anchored to a trigger element, with a title, body, optional steps and a close button.",
 	"tag": "violet-teaching-tip",
-	"usage": []
+	"usage": [
+		{
+			"basis": "authored",
+			"id": "teaching-tip.open",
+			"text": "Nothing opens it for you: set open or call show(); hide() closes it. It anchors to its default-slot trigger, or to the element whose id anchor names."
+		},
+		{
+			"basis": "authored",
+			"id": "teaching-tip.open-change",
+			"text": "open-change fires once per open or close with detail { open }. A person's close adds reason close-button or light-dismiss (Escape or a press outside) and is followed by dismiss; a script's write has neither."
+		}
+	]
 }

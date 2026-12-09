@@ -187,18 +187,26 @@ describe("violet-confirm-dialog", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("keeps the inner dialog's open-change and request-close inside it", async () => {
+  it("keeps the inner dialog's open-change and request-close inside it, and announces its own (#4226)", async () => {
     const { dialog, opener } = await renderDialog();
-    const leaked = vi.fn();
-    document.body.addEventListener("open-change", leaked);
-    document.body.addEventListener("request-close", leaked);
+    const heard: Array<[string, unknown]> = [];
+    const record = (event: Event) => heard.push([event.type, (event as CustomEvent).detail]);
+    document.body.addEventListener("open-change", record);
+    document.body.addEventListener("request-close", record);
+    document.body.addEventListener("cancel", record);
     await openFrom(dialog, opener);
     await userEvent.keyboard("{Escape}");
     await settle();
-    document.body.removeEventListener("open-change", leaked);
-    document.body.removeEventListener("request-close", leaked);
+    document.body.removeEventListener("open-change", record);
+    document.body.removeEventListener("request-close", record);
+    document.body.removeEventListener("cancel", record);
     expect(dialog.open).toBe(false);
-    expect(leaked).not.toHaveBeenCalled();
+    // Only the confirm dialog's own: the script's opening echoed, then Escape's cancel and close.
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["cancel", null],
+      ["open-change", { open: false, reason: "keyboard" }],
+    ]);
   });
 
   it("falls back to the inner dialog's name without a heading", async () => {
@@ -252,5 +260,37 @@ describe("violet-confirm-dialog returnFocusTo (#3976)", () => {
     expect(nativeDialog(dialog)?.open).toBe(false);
     expect(document.activeElement).toBe(opener);
     expect(seen).not.toContain(intermediate);
+  });
+});
+
+describe("violet-confirm-dialog's open-change (#4226)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("echoes a script's show and hide once each, gives Cancel its reason, and a no-op write nothing", async () => {
+    const { dialog } = await renderDialog();
+    const heard: Array<[string, unknown]> = [];
+    for (const type of ["open-change", "cancel", "confirm"]) {
+      dialog.addEventListener(type, (event) => heard.push([type, (event as CustomEvent).detail]));
+    }
+    dialog.show();
+    await settle();
+    dialog.open = true;
+    dialog.hide();
+    await settle();
+    dialog.show();
+    await settle();
+    part(dialog, "confirm-button")?.click();
+    part(dialog, "cancel-button")?.click();
+    await settle();
+    expect(heard).toEqual([
+      ["open-change", { open: true }],
+      ["open-change", { open: false }],
+      ["open-change", { open: true }],
+      ["confirm", null],
+      ["cancel", null],
+      ["open-change", { open: false, reason: "cancel" }],
+    ]);
   });
 });
