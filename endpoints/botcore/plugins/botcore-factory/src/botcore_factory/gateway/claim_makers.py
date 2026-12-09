@@ -8,10 +8,16 @@ actor differs. Never written to GitHub.
 
 Exceptions, each for a caller that acts for the holder rather than as it:
 
-- the owner route acts for anyone (its own claims are recorded, so only it or the lane acts on
-  them);
-- the lane route acts for every queued entry (``pr-open``, ``pr-merge`` and its release at
-  merge check only that a claim has not moved to another branch);
+- the owner route acts for anyone (its own claims are recorded, so only it, or the lane for a
+  queued branch, acts on them);
+- the lane route acts for every queued entry: on a claim whose branch has a
+  ``refs/factory/queue/<branch>`` ref, which it renews and releases at drop (#4634), and in
+  ``pr-open``, ``pr-merge`` and its release at merge, which check only that a claim has not
+  moved to another branch. On any other claim it is checked like any caller, so it cannot
+  renew or release a session's claim on an issue outside the queue. The ref's existence is the
+  whole test: a cell or session may push a queue ref for any branch, which opens that branch's
+  claims to the lane only (the lane acts on the entries its own state holds), never to the
+  pusher;
 - a cell acts on the claim its foreman (or the lane) made at ``cell-register``: all cells on a
   host share one token today, so a cell is bound only to its foreman's machine, and only when
   both actors name the same one (``cell@<machine>``, ``foreman@<machine>``);
@@ -131,12 +137,21 @@ def _pruned(makers: dict[str, Any], now: datetime) -> dict[str, Any]:
     return kept
 
 
-def allowed(gw: Gateway, row: dict[str, Any] | None) -> bool:
-    """Whether the caller may act as the holder whose claim ``row`` records."""
-    if row is None or gw.route in ("owner", "lane"):
+def _queued(gw: Gateway, repo: str, branch: str) -> bool:
+    """Whether ``branch`` is a queued entry's: its ``refs/factory/queue/<branch>`` exists."""
+    from botcore_factory.gateway.service import QUEUE_PREFIX
+
+    return gw.github.ref(repo, f"{QUEUE_PREFIX}{branch}") is not None
+
+
+def allowed(gw: Gateway, repo: str, branch: str, row: dict[str, Any] | None) -> bool:
+    """Whether the caller may act as the holder on ``branch`` whose claim ``row`` records."""
+    if row is None or gw.route == "owner":
         return True
     caller = _caller(gw) or gw.route
     if caller == row.get("actor"):
+        return True
+    if gw.route == "lane" and _queued(gw, repo, branch):
         return True
     if gw.route == "cell" and row.get("route") in ("foreman", "lane"):
         # Both tokens must name the machine, and the same one: a token named only `cell-3`
@@ -151,7 +166,8 @@ def check(gw: Gateway, repo: str, claim: Claim, done: str) -> None:
     it; ``done`` says what was not done (``nothing was released``)."""
     from botcore_factory.gateway.service import refuse
 
-    if allowed(gw, maker(gw, repo, claim.number, claim.branch, claim.machine)):
+    row = maker(gw, repo, claim.number, claim.branch, claim.machine)
+    if allowed(gw, repo, claim.branch, row):
         return
     raise refuse(
         "CLAIM_NOT_YOURS",
@@ -159,8 +175,9 @@ def check(gw: Gateway, repo: str, claim: Claim, done: str) -> None:
         f"token made that claim; {done}",
         "Call with the token that made the claim: a session its own, a cell the cell token of "
         "the machine whose foreman made it, issued with an actor that names that machine "
-        "(cell@<machine>). Otherwise claim a free issue, wait for this lease to run out, or ask "
-        "the owner, whose route acts for any holder",
+        "(cell@<machine>); the lane acts only for a branch with a queue ref. Otherwise claim a "
+        "free issue, wait for this lease to run out, or ask the owner, whose route acts for "
+        "any holder",
         number=claim.number,
         holder=claim.holder(),
     )

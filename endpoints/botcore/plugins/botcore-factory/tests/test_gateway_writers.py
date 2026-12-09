@@ -253,9 +253,9 @@ def test_a_writer_acts_for_a_claim_as_the_token_that_issued_it(f):
     row = claim_makers.maker(f.gw.gateway("session"), REPO, 9, BRANCH, "desk-a")
     assert row is not None and row["actor"] == "session@desk-a"
     with f.gw.as_token(writer):
-        assert claim_makers.allowed(f.gw.gateway("session"), row)
+        assert claim_makers.allowed(f.gw.gateway("session"), REPO, BRANCH, row)
     with f.gw.as_token(f.other_session):
-        assert not claim_makers.allowed(f.gw.gateway("session"), row)
+        assert not claim_makers.allowed(f.gw.gateway("session"), REPO, BRANCH, row)
 
 
 # ── writers.required on what the gateway publishes ──────────────────────

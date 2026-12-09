@@ -167,9 +167,13 @@ own state and never in the comment, the actor of the token that made each claim,
 the claim its foreman (or lane) made only when both tokens name the same machine (issue cell
 and foreman tokens as `cell@<host>` and `foreman@<host>`), since all cells on a host share one
 token ([#4365](https://github.com/lushly-dev/afd/issues/4365) gives
-each its own). The lane acts for every queued entry, so `pr-open` and `pr-merge` still check only
-that a claim has not moved to another branch (`CLAIM_LOST`), and the owner route acts for any
-holder; the owner's own claims are bound to it. A renewal keeps the claim's maker. A claim made
+each its own). The lane acts for every queued entry: it renews or releases another token's claim
+only while that branch has a `refs/factory/queue/<branch>` ref
+([#4634](https://github.com/lushly-dev/afd/issues/4634)), and `pr-open` and `pr-merge` still check
+only that a claim has not moved to another branch (`CLAIM_LOST`). Any other claim is checked as
+for any caller, so the lane cannot release a session's claim outside the queue by mistake; the
+ref's existence is the whole test, and a cell or session may push one, which widens only the
+lane's reach. The owner route acts for any holder; the owner's own claims are bound to it. A renewal keeps the claim's maker. A claim made
 before this binding keeps working, unbound, until its lease runs out.
 
 ## Callers and tokens

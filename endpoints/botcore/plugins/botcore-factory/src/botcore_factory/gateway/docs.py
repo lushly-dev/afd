@@ -138,8 +138,9 @@ says whose it was. issue-release by the holder; a retry succeeds with changed: f
 The gateway keeps, privately, the token that made each claim: renewing or releasing it, or
 publishing its evidence, with another token refuses CLAIM_NOT_YOURS even when the holder is
 passed right. A cell acts on its foreman's claim when both tokens name the same machine
-(cell@<host>, foreman@<host>); the lane and the owner act for any holder; a renewal keeps the
-maker; a claim made before this binding keeps working, unbound, until its lease runs out.
+(cell@<host>, foreman@<host>); the owner acts for any holder, the lane only for a branch with
+a refs/factory/queue/<branch> ref (and at merge); a renewal keeps the maker; a claim made
+before this binding keeps working, unbound, until its lease runs out.
 Where the configuration names the repository's trusted-author list (trustedAuthors, read from
 the default branch), issue-claim refuses an issue from an account off it that the owner has
 not accepted: no intake:accepted, one older than the last edit or undated, or one added last
