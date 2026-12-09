@@ -30,6 +30,14 @@ move of main after the push, while the check runs or after it passed, does not t
 the branch merges on that check, as any pull request here does (``main`` does not require an
 up-to-date branch), and the record names ``checkBase``. Only the watch on main covers that move.
 
+A rerun on a moved main need not run everything again (lushly-dev/afd#4789). In a Loam OS machine,
+with the adapter's ``revalidate`` command, the requeue keeps the attempt's last full pass as its
+``anchor`` (its validated head and machine run). The next validation runs ``revalidate`` with the
+anchor's head and every file the new merged head differs from it in (``lane.py``), which runs
+again what those files reach and carries the rest from the anchor's record. The push's
+verify-record check binds the carried steps to that record (``loam_os.verify_machine_push``,
+``--prior``). A refused or unreadable anchor drops it, and the branch validates in full.
+
 A merge after either advance is watched on main (``uncheckedMerges``): when a check the adapter's
 ``main_checks`` selects fails on its merge commit, the lane pauses and raises ``main-broken``
 naming the PRs merged without a local re-check.
@@ -40,6 +48,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from botcore_factory import loam_os
 from botcore_factory.adapter import check_selected, matches
 from botcore_factory.lane_base import LaneTrouble, StepBase
 from botcore_factory.world import WorldError
@@ -47,6 +56,9 @@ from botcore_factory.world import WorldError
 #: More of main's changes than this is validated again rather than mapped to units.
 MAIN_CHANGES_LIMIT = 400
 UNITS_TIMEOUT_SECONDS = 120
+#: An anchor is carried from only this long after the rerun it was kept for: its record must be
+#: under a day old at the push (scripts/verify-record.mjs), and a validation may take hours.
+ANCHOR_MAX_MINUTES = 16 * 60
 #: The lane slot the units command runs in, checked out at the base being compared.
 UNITS_SLOT = "units"
 #: Main's checks are read as settled only this long after the merge, so a workflow GitHub
@@ -66,6 +78,7 @@ class Advancing(StepBase):
         guarded = reason is not None and self.check_stands_in(entry, old, new)
         if reason is not None and not guarded:
             entry["baseReruns"] = int(entry.get("baseReruns", 0)) + 1  # Kept across the rerun.
+            self.keep_anchor(entry)
             self.requeue(entry, "main-moved", detail=reason)
             return False
         entry.setdefault("validatedBase", old)
@@ -88,6 +101,63 @@ class Advancing(StepBase):
         why = f" ({entry['baseReruns']} reruns; its required check stands in)" if guarded else ""
         self.actions.append(f"advanced {entry['branch']} to {new}{why}")
         return True
+
+    def keep_anchor(self, entry: dict[str, Any]) -> None:
+        """Keep the pass a main-moved rerun may carry steps from: this validation's, when it ran
+        in full in a Loam OS machine. After a rerun that carried steps the anchor it carried from
+        stays, so every carried step goes back to one full run; a rerun whose record shows it ran
+        everything (a moved lockfile, say) is the new anchor."""
+        if not self.config.revalidate_command:
+            return
+        run, head = entry.get("machineRun"), entry.get("validatedHead")
+        if not run or not head:
+            return
+        if entry.get("carryFrom"):
+            host = self.world.loam_os
+            if host is None or not loam_os.full_record(host, str(run), str(head)):
+                return
+        entry["anchor"] = {
+            "attempt": entry["attempt"],
+            "queuedHead": entry.get("head"),
+            "head": head,
+            "run": str(run),
+            "at": self.at,
+        }
+
+    def carry(self, entry: dict[str, Any], head: str) -> dict[str, Any] | None:
+        """The ``revalidate`` command for ``entry`` at ``head`` and what it carries from, or None
+        for the full validation: no ``revalidate``, no anchor of this attempt and queued head,
+        an anchor too old for its record to stand at the push, or more moved files than
+        ``MAIN_CHANGES_LIMIT`` (lushly-dev/afd#4789). A rerun on a moved main only."""
+        template = self.config.revalidate_command
+        anchor = entry.get("anchor")
+        if not template or not isinstance(anchor, dict):
+            return None
+        if anchor.get("attempt") != entry["attempt"] or anchor.get("queuedHead") != entry.get(
+            "head"
+        ):
+            entry.pop("anchor", None)
+            return None
+        if self.minutes(anchor.get("at")) > ANCHOR_MAX_MINUTES:
+            entry.pop("anchor", None)
+            return None
+        try:
+            moved = self.world.git.diff_names(str(anchor["head"]), head)
+        except WorldError:
+            return None
+        if len(moved) > MAIN_CHANGES_LIMIT:
+            return None
+        args: list[str] = []
+        for part in template:
+            if part == "{moved}":
+                args.extend(moved)
+            else:
+                args.append(part.replace("{carry_from}", str(anchor["head"])))
+        if len(args) > loam_os.MAX_STEP_ARGS or any(
+            len(arg) > loam_os.MAX_STEP_ARG_CHARS for arg in args
+        ):
+            return None  # More than a Loam OS step takes: the full validation instead.
+        return {"args": args, "head": anchor["head"], "run": anchor["run"], "moved": len(moved)}
 
     def check_stands_in(self, entry: dict[str, Any], old: str, new: str) -> bool:
         """Whether the PR's required check stands in for validating again on ``new``: the attempt

@@ -63,6 +63,10 @@ DEFAULT_STEP_TIMEOUTS: dict[str, int] = {
 }
 #: Default verify-record output name requested in ``run-start``.
 VERIFY_RECORD_OUTPUT = "verify-record"
+#: A run-start step's limits (endpoints/loam-os/schemas/run-start.input.json): its arguments,
+#: the program included, and the characters of each.
+MAX_STEP_ARGS = 256
+MAX_STEP_ARG_CHARS = 4096
 #: Default external verify-record checker run from the clean review slot at ``base``.
 DEFAULT_VERIFY_RECORD_CHECK: tuple[str, ...] = (
     "node",
@@ -710,6 +714,10 @@ class PushTarget:
     expected_tree: str
     expected_base: str
     lease: str | None
+    #: A rerun that carried steps from an earlier full pass (lushly-dev/afd#4789): that pass's
+    #: run, whose verify record goes to the check as ``--prior``, and its validated head.
+    prior_run: str | None = None
+    prior_head: str | None = None
 
 
 @dataclass(frozen=True)
@@ -771,15 +779,39 @@ def _verify_host_run(
     return run, None
 
 
-def _verify_external_record(
-    config: FactoryConfig,
-    processes: Processes,
-    run: dict[str, Any],
-    target: PushTarget,
-    slot_head: str,
-    slot_tree: str,
-) -> PushVerification:
-    """Part 2: verify the external output digest and run ``main``'s ``acceptRecord`` seam."""
+def passed_record(host: LoamOsHost, run_id: str, head: str) -> tuple[str | None, str | None]:
+    """The verify record file of a run that passed on ``head``, or why there is none to read:
+    the run must have passed on that head, and the file must match the host's digest, as a
+    record checked at the push must (lushly-dev/afd#4789)."""
+    res = host.run_get(str(run_id))
+    if not res.success:
+        return None, f"Loam OS host could not confirm earlier run {run_id}: {res.error_code}"
+    run = res.data.get("run") if isinstance(res.data.get("run"), dict) else res.data
+    if not isinstance(run, dict) or run.get("state") != "passed":
+        return None, f"earlier Loam OS run {run_id} is not a passed run"
+    if run.get("head") != head:
+        return None, f"earlier Loam OS run {run_id} ran {run.get('head')!r}, not {head!r}"
+    location, refused = _record_file(run, str(run_id))
+    if refused is not None:
+        return None, f"earlier pass: {refused.reason}"
+    return location, None
+
+
+def full_record(host: LoamOsHost, run_id: str, head: str) -> bool:
+    """Whether the run that passed on ``head`` wrote a full verify record of it (schema 1, so
+    nothing carried), which a later rerun may carry from in its turn."""
+    try:
+        location, _why = passed_record(host, run_id, head)
+        if location is None:
+            return False
+        record = json.loads(Path(location).read_text(encoding="utf-8"))
+    except (OSError, ValueError, WorldError):
+        return False
+    return isinstance(record, dict) and record.get("schema") == 1 and record.get("head") == head
+
+
+def _record_file(run: dict[str, Any], run_id: str) -> tuple[str | None, PushVerification | None]:
+    """A run's verify-record output file, checked against the host's digest."""
     outputs = run.get("outputs") or []
     rec_out = next(
         (
@@ -790,55 +822,69 @@ def _verify_external_record(
         None,
     )
     if rec_out is None:
-        return PushVerification(
+        return None, PushVerification(
             False,
-            f"Loam OS run {target.run_id} returned no {VERIFY_RECORD_OUTPUT!r} output",
+            f"Loam OS run {run_id} returned no {VERIFY_RECORD_OUTPUT!r} output",
             "eject",
         )
     if rec_out.get("omitted"):
-        return PushVerification(
+        return None, PushVerification(
             False,
-            f"Loam OS run {target.run_id} omitted {VERIFY_RECORD_OUTPUT!r}: "
-            f"{rec_out.get('omitted')}",
+            f"Loam OS run {run_id} omitted {VERIFY_RECORD_OUTPUT!r}: {rec_out.get('omitted')}",
             "eject",
         )
     location = extract_file_location(rec_out.get("location"))
     if not location:
-        return PushVerification(
+        return None, PushVerification(
             False,
-            f"Loam OS run {target.run_id} verify-record output has no file location",
+            f"Loam OS run {run_id} verify-record output has no file location",
             "eject",
         )
     record_file = Path(location)
     if record_file.is_symlink() or not record_file.is_file():
-        return PushVerification(
+        return None, PushVerification(
             False,
             f"Verify record output {location} does not exist or is not a regular file",
             "eject",
         )
     expected_sha = rec_out.get("sha256")
     if not isinstance(expected_sha, str) or not expected_sha:
-        return PushVerification(
+        return None, PushVerification(
             False,
-            f"Loam OS run {target.run_id} verify-record output lacked sha256 digest",
+            f"Loam OS run {run_id} verify-record output lacked sha256 digest",
             "eject",
         )
     try:
         actual_sha = _file_sha256(record_file)
     except OSError as exc:
-        return PushVerification(
+        return None, PushVerification(
             False,
             f"Verify record output {location} could not be read: {exc}",
             "requeue",
         )
     if actual_sha != expected_sha:
-        return PushVerification(
+        return None, PushVerification(
             False,
             f"Verify record output {location} sha256 {actual_sha} disagrees with host "
             f"digest {expected_sha}",
             "eject",
         )
+    return location, None
 
+
+def _verify_external_record(
+    config: FactoryConfig,
+    processes: Processes,
+    run: dict[str, Any],
+    target: PushTarget,
+    slot_head: str,
+    slot_tree: str,
+    prior: str | None = None,
+) -> PushVerification:
+    """Part 2: verify the external output digest and run ``main``'s ``acceptRecord`` seam."""
+    location, refused = _record_file(run, target.run_id)
+    if refused is not None or location is None:
+        return refused or PushVerification(False, "no verify record", "eject")
     ref = f"refs/heads/{target.branch}"
     updates = f"{ref} {slot_head} {ref} {target.lease or ZERO_SHA}\n"
     template = list(config.verify_record_check or DEFAULT_VERIFY_RECORD_CHECK)
@@ -851,6 +897,8 @@ def _verify_external_record(
         .replace("{base}", target.expected_base)
         for part in template
     ]
+    if prior is not None:
+        argv += ["--prior", prior, "--prior-head", str(target.prior_head)]
     done = processes.run(
         argv,
         cwd=target.review_checkout,
@@ -926,4 +974,10 @@ def verify_machine_push(
     run, err = _verify_host_run(host, target, slot_head, slot_tree)
     if err is not None or run is None:
         return err or PushVerification(False, "Host run check failed", "requeue")
-    return _verify_external_record(config, processes, run, target, slot_head, slot_tree)
+    prior = None
+    if target.prior_run:
+        prior, why = passed_record(host, target.prior_run, str(target.prior_head))
+        if why is not None:
+            # Not the branch's failure: the lane validates it again in full.
+            return PushVerification(False, why, "requeue")
+    return _verify_external_record(config, processes, run, target, slot_head, slot_tree, prior)

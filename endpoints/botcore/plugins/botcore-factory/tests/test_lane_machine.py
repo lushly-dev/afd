@@ -1397,6 +1397,12 @@ def _setup_real_git_repo(tmp_path: Path) -> dict[str, Any]:
     shutil.copytree(REPO_ROOT / "scripts/affected", seed / "scripts/affected")
     (seed / "scripts/release").mkdir(parents=True)
     shutil.copyfile(REPO_ROOT / "scripts/release/tracks.mjs", seed / "scripts/release/tracks.mjs")
+    # The check binds a carried rerun with these (lushly-dev/afd#4789).
+    shutil.copyfile(REPO_ROOT / "scripts/verify-carry.mjs", seed / "scripts/verify-carry.mjs")
+    (seed / "scripts/ci").mkdir(exist_ok=True)
+    shutil.copyfile(
+        REPO_ROOT / "scripts/ci/parse-workflow.mjs", seed / "scripts/ci/parse-workflow.mjs"
+    )
     (seed / "README.md").write_text("base\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-m", "chore: base")

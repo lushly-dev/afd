@@ -255,12 +255,30 @@ class Merging(Advancing):
                     expected_tree=str(entry.get("tree") or ""),
                     expected_base=expected_base,
                     lease=cell.get("pushedHead"),
+                    prior_run=str(entry["carryRun"]) if entry.get("carryFrom") else None,
+                    prior_head=str(entry["carryFrom"]) if entry.get("carryFrom") else None,
                 ),
             )
         except WorldError as exc:
+            if entry.get("carryFrom"):
+                # The check could not read the carry (an older checker, a record it cannot
+                # parse): validate again in full rather than pause the lane.
+                entry.pop("anchor", None)
+                self.requeue(entry, "verify-mismatch", detail=f"carried steps unchecked: {exc}")
+                return False
             raise LaneTrouble(f"Verifying Loam OS run {run_id} before push failed: {exc}") from exc
         if verdict.ok:
+            if entry.get("carryFrom"):
+                entry["recordCheck"] = verdict.reason
             return True
+        if entry.get("carryFrom"):
+            # A rerun that carried steps whose record does not stand is the lane's to redo,
+            # never the branch's failure: it validates again in full (lushly-dev/afd#4789).
+            entry.pop("anchor", None)
+            self.requeue(
+                entry, "verify-mismatch", detail=f"carried steps refused: {verdict.reason}"
+            )
+            return False
         if verdict.action == "requeue":
             self.requeue(entry, "verify-mismatch", detail=verdict.reason)
         else:
@@ -342,10 +360,18 @@ class Merging(Advancing):
         return True
 
     def _verification_summary(self, entry: dict[str, Any]) -> str:
+        command = " ".join(lane_machine.validation_command(self, entry))
         verified = (
-            f"`{' '.join(self.config.validate_command or [])}` passed on {entry['validatedHead']} "
+            f"`{command}` passed on {entry['validatedHead']} "
             f"(base {entry.get('validatedBase', entry['base'])}, tree {entry.get('tree')})."
         )
+        if entry.get("carryFrom"):
+            verified += (
+                f" Main moved after the full validation passed on {entry['carryFrom']}, so this"
+                " rerun ran again what the files changed since then reach and could carry the"
+                " other steps from that pass. The push's verify-record check read: "
+                f"{entry.get('recordCheck') or 'nothing'}."
+            )
         if entry.get("flaky"):
             verified += f" {flaky_note(entry['flaky'])}"
         if entry.get("checkStandsIn"):

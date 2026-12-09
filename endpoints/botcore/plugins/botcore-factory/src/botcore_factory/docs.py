@@ -185,7 +185,15 @@ after `lane.maxBaseReruns` of those, a move that merges cleanly and touches no
 `revalidate_paths` (`gate_paths` when unset) advances it anyway, a `base-advanced` record with
 `reason` `rerun-limit`, and the PR's
 `required_check`, run on the pull request's merge ref, stands in; a move after the push merges
-on that check of the older main, `checkBase` in the record), pushes the validated commit through
+on that check of the older main, `checkBase` in the record; in a Loam OS machine with the
+adapter's `revalidate`, a `main-moved` rerun carries from the attempt's last full pass, its
+`anchor`: it runs `revalidate` with `{carry_from}` that pass's head and `{moved}` every file the
+new head differs from it in, for at most 16 hours after the rerun, 400 files and a Loam OS
+step's 256 arguments, and the push's verify-record check gets that pass's record and head as
+`--prior` and `--prior-head`; a rerun whose own record carried nothing is the next anchor; a
+refusal, a check that cannot run, or an anchor whose run cannot be read drops the anchor and
+requeues `verify-mismatch` for a full validation, never an ejection or a pause,
+lushly-dev/afd#4789), pushes the validated commit through
 the factory gateway's `branch-push` (with a lease on its own last push), posts
 `verification-record`, opens the PR via `pr-open`, checks its required check and merge state via
 `pr-status` and merges or enqueues it via `pr-merge` bound to that exact head. Where the base takes
@@ -623,7 +631,8 @@ attaches the report to the cell and attempt records, and holds `area:factory` br
 `run`; when a merge of the base conflicts only in those paths, the lane runs `run` in the slot
 while the merge is open, and it writes and stages them, then the lane commits the merge; a `run`
 that exits non-zero ejects as `conflict`, one that cannot run is the lane's trouble), and the
-lane's later keys: `validate`, `coverage`, `install`,
+lane's later keys: `validate`, `revalidate` (Loam OS machines only: the rerun after main moved,
+with `{carry_from}` as one argument and `{moved}` as the last), `coverage`, `install`,
 `required_check`, `base_branch` (default `main`), `units` (an argument list the lane runs with
 changed paths appended; it prints a JSON list of unit names, `"*"` for all), `shared_paths` (globs
 every unit reads), `revalidate_paths` (lockfiles, dependency manifests and toolchain pins main
@@ -638,7 +647,8 @@ and `state/keys/http.token`), `machine_url` (optional explicit loopback `http://
 `machine_image`, `machine_size`, `machine_step_policies`, `machine_step_timeouts` (seconds, 1 to
 21600), `machine_verify_record` (relative output path, default `.git/afd-verify-record.json`,
 required non-empty when `validate_in = "machine"`), `verify_record_check` (argument list run
-from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`),
+from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`; a
+rerun that carried steps appends `--prior <earlier record> --prior-head <its head>`),
 and the local trunk keys: `landing` (`"github"` by default, or `"trunk"`) and `trunk_repo`
 (path to the bare trunk repository, required when `landing = "trunk"`).
 Local Trunk commands: `check_plan(worktree)` returns `{tip, mergeable, conflicts, units, reused,

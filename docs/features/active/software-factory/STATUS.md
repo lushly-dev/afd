@@ -29,6 +29,29 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### A rerun after main moved runs again only what main's changes reach, 2026-12-09
+
+Issue [#4789](https://github.com/lushly-dev/afd/issues/4789): fleet/4414 passed its machine
+validation twice (about 2.5 hours each) and merged neither time, because each pass was followed
+by a factory merge on `main` that changed a shared input, and every such move ran the whole
+validation again. In a Loam OS machine with the adapter's new `revalidate` command, the lane now
+keeps the attempt's last full pass as its `anchor` when it requeues the branch `main-moved`. The
+rerun runs `pnpm verify --carry-from <anchor head> --moved <files>`, where the files are every
+path the new merged head differs from the anchor's in. Verify runs install, `pnpm check` and
+every planned suite whose workflow's own `pull_request.paths` match one of those files. It
+carries the passes of the others (`scripts/verify-carry.mjs`). A root lockfile, toolchain pin,
+`.gitattributes`, `architecture.json`, scope input or verify script among them runs everything,
+and such a rerun becomes the next anchor. The record of a rerun that carried steps is schema 2,
+which pre-push never accepts. The push's verify-record check, run from `main`'s checkout,
+accepts it only with the anchor's record and the head the host saw its run pass on (`--prior`,
+`--prior-head`). That record must be a full pass of that head under a day old in which every
+carried step, named for its own workflow, passed. Every file that differs since that head must
+be in `moved` (read NUL-separated, so a quoted name cannot hide), and `main`'s own `carryRefusal`
+must find each carried suite unreached. A refusal, a check that cannot run, or an anchor whose
+run cannot be read requeues `verify-mismatch` for a full validation and never ejects or pauses. Options 2 and 3 of the issue, merging
+on less than today's validation, were not taken. The lane on ghostwheel runs this once the
+foreman fast-forwards its checkout and restarts it.
+
 #### A failed queue final another PR broke no longer ejects the lane's entry, 2026-12-08
 
 Issue [#4362](https://github.com/lushly-dev/afd/issues/4362), the shared follow-up to
