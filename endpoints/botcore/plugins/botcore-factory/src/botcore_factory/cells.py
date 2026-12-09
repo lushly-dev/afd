@@ -608,7 +608,54 @@ def attach(
             cell["state"] = "working"
     if resolved_worktree is not None and Path(resolved_worktree).is_dir():
         cell_env.write_cell_marker(Path(resolved_worktree), branch)
+        writer = _issue_writer(factory, branch, Path(resolved_worktree))
+        with factory.store.update(f"cell-attach {branch} writer") as state:
+            cell = find(state, branch)
+            cell.pop("writer", None)
+            cell.pop("writerRefused", None)
+            cell.update(writer)
     return cell
+
+
+def _issue_writer(factory: Factory, branch: str, worktree: Path) -> dict[str, Any]:
+    """Issue the cell's writer token and write it to ``<worktree>/.factory/cell.token`` (#4365).
+
+    ``{"writer": id}``, or ``{"writerRefused": why}`` when the gateway issued none (a gateway
+    older than ``writer-issue``, a foreman token naming no machine, another caller's claim or
+    writer): the cell then writes with the host's ``cell.token`` while one is installed, so the
+    attach itself never fails for it. A refusal that says no writer is the cell's removes the
+    file, so the cell never presents one that is no longer its own; an outage, or another
+    issuer's active writer, leaves it as it was."""
+    try:
+        issued = factory.world.github.issue_writer(branch)
+        token = str(issued.get("token") or "")
+        if not token:
+            raise WorldError("the gateway's writer-issue answer held no token")
+        expires = issued.get("expiresAt")
+        cell_env.write_cell_writer(worktree, token, expires if isinstance(expires, str) else None)
+    except GatewayError as exc:
+        if not isinstance(exc, GatewayUnavailable) and exc.code != "WRITER_ACTIVE":
+            cell_env.remove_cell_writer(worktree)
+        return {"writerRefused": f"{exc.code}: {exc.error_message}"}
+    except (WorldError, OSError, ValueError) as exc:
+        cell_env.remove_cell_writer(worktree)
+        return {"writerRefused": str(exc)}
+    return {"writer": str(issued.get("id") or "")}
+
+
+def revoke_writers(factory: Factory, branch: str, worktree: str | None = None) -> dict[str, Any]:
+    """Revoke the writer tokens bound to ``branch`` once its entry lands, is dropped or its
+    cell parks (#4365): ``writersRevoked``, or ``writersNotRevoked`` naming why none could be.
+    Best effort: a writer left active lapses on its own, so its revocation never stops the
+    step it follows. The cell's own writer file in ``worktree`` goes too, so a parked cell
+    resumed before it is attached again writes with the host's token, never a revoked one."""
+    if worktree and Path(worktree).is_dir():
+        cell_env.remove_cell_writer(Path(worktree))
+    try:
+        revoked = factory.world.github.revoke_writers(branch)
+    except WorldError as exc:
+        return {"writersNotRevoked": str(exc)}
+    return {"writersRevoked": revoked} if revoked else {}
 
 
 def gate_allow(
@@ -953,7 +1000,12 @@ def drop(
         factory.store.append_record(
             records.make("dropped", now, state["lane"].get("runId"), branch=branch, reason=reason)
         )
-    return {"dropped": True, "released": released, "answered": answered}
+    return {
+        "dropped": True,
+        "released": released,
+        "answered": answered,
+        **revoke_writers(factory, branch, cell.get("worktree")),
+    }
 
 
 def _has_park_comment(comments: list[Any], branch: str, question: str) -> bool:
@@ -1116,6 +1168,7 @@ def park(
         "issues": issues,
         "leaseUntil": lease_until,
         "answered": answered,
+        **revoke_writers(factory, branch, cell.get("worktree")),
     }
 
 

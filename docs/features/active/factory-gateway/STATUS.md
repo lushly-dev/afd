@@ -1660,6 +1660,35 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     - Step 2, the owner's Botcore release and gateway update. It needs this Botcore, since the
       gateway imports `current_token`.
 
+- 2026-12-09: writer rollout step 1b, the factory's side of the writers
+  ([#4365](https://github.com/lushly-dev/afd/issues/4365)). Step 1a landed in #4688.
+  - **The lane.** The adapter's `review_writer` (`any`, the default, or `bound`). With `bound`
+    the lane accepts only a record of the queued branch whose writer was bound to it: a `session`
+    writer for a session's entry and a `cell` writer otherwise.
+  - **Cells.** `cell-attach` with a worktree issues the cell's writer on the foreman route into
+    `<worktree>/.factory/cell.token` (`0600`) and keeps its id in the cell record, or
+    `writerRefused` with the gateway's reason; the attach never fails for it. `factory-cell`
+    prefers that token to the host's `cell.token`, and a cell with neither is refused
+    `WRITER_MISSING`.
+  - **Sessions.** `factory-cell` on the session route issues the session's own writer lazily, at
+    its first review record, queue push or inbox hand-off, keeps it in
+    `.factory/session-writer.token`, and issues again for another branch, near its lapse or when
+    the gateway answers `UNAUTHORIZED`. Only those writes go through it: claims and host records
+    keep the session's own token. A gateway that issues none leaves the session's token in use.
+  - **Revocations.** `lane-drop` and `cell-park` revoke the branch's writers and remove the
+    worktree's `cell.token`, and the lane does when the branch lands. Each is best effort: a
+    writer left active lapses. A parked cell is attached again before it resumes, and a lapsed
+    cell writer is never presented (`cell-writer.json` keeps its lapse). The session route now
+    serves `writer-list`, so a session's own `lane-drop` revokes its writer; a foreman's drop of a
+    session's entry leaves the session's writer to lapse or to the lane's landing.
+  - **The audit.** `gateway-audit` answers `withoutWriter`, the reviews and queue pushes made by a
+    token that is no writer, by actor.
+  - **Checked:** the journal never holds a writer's token (it keeps a write's `success` only),
+    now a test in `test_gateway_server.py`.
+  - **Open:** Lushly's `scripts/review-record.mjs` issues the session writer in Lushly's
+    repository. Step 2, the owner's Botcore release and gateway update. Step 3 waits on every
+    foreman token naming its machine.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |

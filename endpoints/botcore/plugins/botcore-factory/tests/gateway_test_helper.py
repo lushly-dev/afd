@@ -140,9 +140,13 @@ class _MirroringFakeGitHub(FakeGitHub):
 class RouteClient:
     """``GatewayClient`` bound to one route of a ``FakeGatewayHarness``."""
 
-    def __init__(self, harness: FakeGatewayHarness, route: str) -> None:
+    def __init__(
+        self, harness: FakeGatewayHarness, route: str, token: TokenRecord | None = None
+    ) -> None:
         self._harness = harness
         self.route = route
+        #: The verified token the calls present, as botcore's HTTP host binds one (#4365).
+        self.token = token
 
     def call(
         self,
@@ -151,10 +155,15 @@ class RouteClient:
         *,
         on_behalf_of: str | None = None,
     ) -> dict[str, Any]:
-        return self._harness.call(self.route, command, arguments or {}, on_behalf_of=on_behalf_of)
+        return self._harness.call(
+            self.route, command, arguments or {}, on_behalf_of=on_behalf_of, token=self.token
+        )
 
     def upload(self, data: bytes, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self._harness.upload(self.route, data, params or {})
+        if self.token is None:
+            return self._harness.upload(self.route, data, params or {})
+        with self._harness.as_token(self.token):
+            return self._harness.upload(self.route, data, params or {}, actor_id=self.token.actor)
 
 
 class FakeGatewayHarness:
@@ -246,8 +255,8 @@ class FakeGatewayHarness:
             self.data_dir,
         )
 
-    def client(self, route: str = "owner") -> RouteClient:
-        return RouteClient(self, route)
+    def client(self, route: str = "owner", token: TokenRecord | None = None) -> RouteClient:
+        return RouteClient(self, route, token)
 
     def world_data(self) -> dict[str, Any]:
         return json.loads(self.github_file.read_text(encoding="utf-8"))

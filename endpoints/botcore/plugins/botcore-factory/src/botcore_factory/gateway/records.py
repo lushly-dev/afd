@@ -424,6 +424,7 @@ def gateway_audit(
     data: dict[str, Any] = {
         "entries": rows[offset : offset + limit],
         "outside": [row for row in outside if not wanted or row["target"] in wanted],
+        "withoutWriter": without_writer(gateway, rows),
         "notCovered": list(NOT_COVERED),
     }
     if whole_from is not None:
@@ -436,6 +437,26 @@ def gateway_audit(
         reasoning=f"{len(data['entries'])} of {len(rows)} gateway writes, "
         f"{len(data['outside'])} outside the gateway",
     )
+
+
+def without_writer(gateway: Gateway, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reviews and queue pushes that ``rows`` hold made with a token that is no writer, by
+    actor (#4365): ``{actor, reviews, queuePushes, last}``. The rollout retires the shared
+    ``cell.token`` once no ``cell@<host>`` actor is left here across three days of fleet runs,
+    and requires writers once nothing is."""
+    writer_actors = {record.actor for record in writers.store(gateway).list() if record.scope}
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        command, target = row["command"], str(row.get("target") or "")
+        review = command == "review-record"
+        push = command == "branch-push" and target.startswith("refs/factory/queue/")
+        actor = str(row["actor"].get("id") or "")
+        if not (review or push) or not row["success"] or not actor or actor in writer_actors:
+            continue
+        seen = found.setdefault(actor, {"actor": actor, "reviews": 0, "queuePushes": 0})
+        seen["reviews" if review else "queuePushes"] += 1
+        seen["last"] = row["timestamp"]
+    return sorted(found.values(), key=lambda seen: seen["actor"])
 
 
 # ── review records (G2) ────────────────────────────────────────────────────

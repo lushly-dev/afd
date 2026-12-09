@@ -130,7 +130,7 @@ def _main(name: str, argv: Sequence[str] | None = None) -> None:
     if "call" in args:  # Wherever click may find it: `--` can come first.
         cell = (root / CELL_MARKER_RELPATH).is_file()
         if name == "factory-cell":
-            bind_cell_gateway_env(session_call=session_call(args), cell=cell)
+            bind_cell_gateway_env(session_call=session_call(args), cell=cell, worktree=root)
             # Every call but an interactive session's, which kept its own route, is a cell's.
             cell = cell or (os.environ.get("FACTORY_GATEWAY_ROUTE") or "").strip("/ ") == "cell"
         if cell or is_cell_process():

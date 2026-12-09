@@ -500,6 +500,22 @@ class GitHub(Protocol):
         """A workflow job's log as text."""
         ...
 
+    def issue_writer(self, branch: str) -> dict[str, Any]:
+        """Issue a writer token bound to ``branch`` (gateway ``writer-issue``, #4365): ``id``,
+        ``token`` (shown once), ``expiresAt``. Its refusals are ``GatewayError``."""
+        ...
+
+    def use_session_writer(self, worktree: str, branch: str) -> None:
+        """On the gateway's ``session`` route, make this process's review record, queue push and
+        inbox hand-off of ``branch`` write with the session's own writer token, issued lazily
+        and kept in ``worktree`` (#4365); on any other route, nothing."""
+        ...
+
+    def revoke_writers(self, branch: str) -> list[str]:
+        """Revoke every active writer token bound to ``branch`` (gateway ``writer-list`` then
+        ``writer-revoke``): the ids revoked. A gateway that serves no ``writer-*`` revokes none."""
+        ...
+
     def dequeue_pr(self, pr: int, head: str) -> bool:
         """Take ``pr`` out of the merge queue at ``head`` (gateway ``pr-dequeue``): it stays
         open and is never merged by this. False when GitHub found it out of the queue already

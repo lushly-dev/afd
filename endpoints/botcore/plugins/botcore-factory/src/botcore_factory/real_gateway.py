@@ -15,7 +15,7 @@ import os
 import re
 import secrets
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -25,6 +25,8 @@ from botcore_factory.real_run import Run
 from botcore_factory.world import GatewayError, GatewayUnavailable, WorldError
 
 SETUP_DOC = "docs/operations/factory-gateway.md"
+QUEUE_PREFIX = "refs/factory/queue/"
+INBOX_PREFIX = "refs/factory/inbox/"
 DEFAULT_HEARTBEAT_TOKEN_FILE = "~/.config/factory-gateway/heartbeat.token"
 HEARTBEAT_TIMEOUT_SECONDS = 10.0
 _STANDALONE_CLOSES = re.compile(r"^[ \t]*Closes\s+#(\d+)[ \t]*$")
@@ -106,6 +108,27 @@ def _raise_for_result(command: str, result: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _refuse_missing_writer(route: str) -> None:
+    """A cell that has neither its own writer token nor a host ``cell.token`` to fall back to
+    waits for the foreman to attach its worktree (#4365): ``WRITER_MISSING``, never an outage."""
+    from botcore_factory.cell_env import WRITER_FILE_ENV
+
+    expected = (os.environ.get(WRITER_FILE_ENV) or "").strip()
+    if route.strip("/") != "cell" or not expected or Path(expected).exists():
+        return
+    token_file = (os.environ.get("FACTORY_GATEWAY_TOKEN_FILE") or "").strip()
+    if token_file and Path(token_file).expanduser().exists():
+        return  # The host's token is there but unusable: the gateway client's own message says why.
+    raise GatewayError(
+        "WRITER_MISSING",
+        f"This cell has no writer token ({expected}) and no host cell.token to fall back to",
+        suggestion=(
+            "Tell the foreman: it attaches this worktree (cell-attach with worktree), which "
+            "writes the cell's writer token; then retry the same call"
+        ),
+    )
+
+
 class GatewayBridge:
     """Lazy, fail-closed bridge from ``GhGitHub``/``CliGit`` to a gateway ``HostClient``."""
 
@@ -117,6 +140,42 @@ class GatewayBridge:
     ) -> None:
         self._client = client
         self._default_route = default_route
+        self._writer: Callable[[bool], GatewayBridge | None] | None = None
+
+    def route(self) -> str:
+        """The route this bridge calls: the environment's, else its default."""
+        env_route = (os.environ.get("FACTORY_GATEWAY_ROUTE") or "").strip().strip("/")
+        return env_route or (self._default_route or "").strip("/")
+
+    def use_writer(self, writer: Callable[[bool], GatewayBridge | None] | None) -> None:
+        """Make the writes a writer token opens (``review-record``, an inbox ``ref-publish`` and
+        a queue push with its upload) go through ``writer``'s bridge (#4365). ``writer(True)``
+        issues a new one, for a writer the gateway no longer accepts; a None bridge writes with
+        this bridge's own token."""
+        self._writer = writer
+
+    def _writing(self, command: str, arguments: dict[str, Any]) -> GatewayBridge | None:
+        if self._writer is None:
+            return None
+        ref = str(arguments.get("ref") or "")
+        if command == "review-record" or (
+            command == "ref-publish" and ref.startswith(INBOX_PREFIX)
+        ):
+            return self._writer(False)
+        return None
+
+    def _retry_renewed(
+        self, do: Callable[[GatewayBridge], dict[str, Any]], bridge: GatewayBridge
+    ) -> dict[str, Any]:
+        try:
+            return do(bridge)
+        except GatewayError as exc:
+            if self._writer is None or exc.code != "UNAUTHORIZED":
+                raise
+            # A writer the gateway no longer accepts: issue another, or, when it issues none,
+            # write with this bridge's own token, as a first write would.
+            renewed = self._writer(True)
+            return do(renewed if renewed is not None else GatewayBridge(self._resolve()))
 
     def _resolve(self) -> GatewayClient:
         if self._client is not None:
@@ -144,13 +203,18 @@ class GatewayBridge:
             )
             raw_details = err.get("details")
             details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+            _refuse_missing_writer(env_route)
             raise GatewayUnavailable(message, suggestion=suggestion, details=details)
         self._client = resolved
         return resolved
 
     def call(self, command: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        args = arguments or {}
+        writer = self._writing(command, args)
+        if writer is not None:
+            return self._retry_renewed(lambda bridge: bridge.call(command, args), writer)
         client = self._resolve()
-        return _raise_for_result(command, client.call(command, arguments or {}))
+        return _raise_for_result(command, client.call(command, args))
 
     def upload(self, data: bytes, repo: str) -> str:
         client = self._resolve()
@@ -172,7 +236,17 @@ class GatewayBridge:
         expected_head: str | None = None,
     ) -> dict[str, Any]:
         """Bundle ``head`` from ``worktree``, upload it to the gateway, and push ``ref`` via
-        ``branch-push``. Never falls back to ``git push``."""
+        ``branch-push``. Never falls back to ``git push``. A queue ref goes through the writer
+        bridge when one is in use (``use_writer``), its upload included, since an upload is
+        pushed only by the caller that made it."""
+        writer = self._writer(False) if self._writer and ref.startswith(QUEUE_PREFIX) else None
+        if writer is not None:
+            return self._retry_renewed(
+                lambda bridge: bridge.push_bundle(
+                    run, worktree, repo, ref, head, base=base, expected_head=expected_head
+                ),
+                writer,
+            )
         # Resolve the gateway client first so an unconfigured gateway fails before touching git.
         self._resolve()
         temp_ref = f"refs/factory/bundle/{secrets.token_hex(8)}"

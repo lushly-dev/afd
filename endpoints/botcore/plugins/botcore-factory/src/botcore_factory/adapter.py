@@ -233,6 +233,16 @@ class FactoryConfig(BaseModel):
         ),
     )
 
+    review_writer: Literal["any", "bound"] = Field(
+        default="any",
+        description=(
+            "With review_source gateway, which record the lane accepts: any passing record, or"
+            " (bound) only one whose branch is the queued entry's and whose writer token was bound"
+            " to it, a session writer for a session's hand-off and a cell writer otherwise"
+            " (factory gateway G2's amendment, #4365)"
+        ),
+    )
+
     @property
     def checks_reviews(self) -> bool:
         """Whether the lane checks a head's review at all: from the gateway, or by a command."""

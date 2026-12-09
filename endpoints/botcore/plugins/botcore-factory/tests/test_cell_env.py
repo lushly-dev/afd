@@ -225,8 +225,16 @@ def test_cell_attach_with_worktree_records_path_and_writes_cell_marker(tmp_path)
             }
         )
 
-    factory = SimpleNamespace(store=store)
+    issued = {"id": "tok_w1", "token": "bct_writer_secret"}
+    github = SimpleNamespace(issue_writer=lambda branch: issued)
+    factory = SimpleNamespace(store=store, world=SimpleNamespace(github=github))
     updated = cells.attach(factory, "cell/issue-3465", "thread-1", worktree=str(worktree))
+    # The cell's own writer token, bound to its branch, lands beside the marker (#4365).
+    assert updated["writer"] == "tok_w1" and "writerRefused" not in updated
+    writer = worktree / ".factory" / "cell.token"
+    assert writer.read_text(encoding="utf-8") == "bct_writer_secret\n"
+    assert os.name == "nt" or writer.stat().st_mode & 0o777 == 0o600  # No mode bits on Windows.
+    assert "bct_writer_secret" not in json.dumps(updated)
     assert updated["worktree"] == str(worktree.resolve())
     assert updated["state"] == "working"
     marker = worktree / CELL_MARKER_RELPATH

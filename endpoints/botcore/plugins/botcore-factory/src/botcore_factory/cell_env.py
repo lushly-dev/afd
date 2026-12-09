@@ -17,6 +17,7 @@ import secrets
 import shutil
 import stat
 from collections.abc import Mapping, MutableMapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 from botcore_factory.private_files import read_private_key_with_mtime
@@ -35,6 +36,12 @@ READ_ONLY_TOKEN_FILE_ENV = "FACTORY_CELL_READ_ONLY_TOKEN_FILE"
 CELL_GATEWAY_TOKEN_FILE_ENV = "FACTORY_GATEWAY_CELL_TOKEN_FILE"
 #: Relative path of the gitignored cell marker file inside a cell worktree.
 CELL_MARKER_RELPATH = Path(".factory") / "cell.json"
+#: The cell's own writer token, bound to its branch (#4365).
+CELL_WRITER_RELPATH = Path(".factory") / "cell.token"
+#: When that writer lapses, so a lapsed one is never presented.
+CELL_WRITER_META_RELPATH = Path(".factory") / "cell-writer.json"
+#: Where a cell's writer token is expected, set by ``bind_cell_gateway_env`` for its worktree.
+WRITER_FILE_ENV = "FACTORY_CELL_WRITER_FILE"
 #: Inherited GitHub credential keys cleared before a cell gets its read-only token.
 _CLEARED_GITHUB_ENV = (
     "GH_TOKEN",
@@ -106,11 +113,34 @@ def is_cell_process(env: Mapping[str, str] | None = None) -> bool:
     return env.get(CELL_FLAG_ENV) == "1" or bool((env.get(CELL_BRANCH_ENV) or "").strip())
 
 
+def cell_writer_file(worktree: Path | None, now: datetime | None = None) -> Path | None:
+    """The worktree's own writer token (``.factory/cell.token``) when one is there, not a link,
+    and not past the lapse ``cell-writer.json`` names."""
+    if worktree is None:
+        return None
+    path = Path(worktree) / CELL_WRITER_RELPATH
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        meta = json.loads((Path(worktree) / CELL_WRITER_META_RELPATH).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return path
+    from botcore_factory.claims import parse_time
+
+    lapses = meta.get("expiresAt") if isinstance(meta, dict) else None
+    try:
+        lapsed = isinstance(lapses, str) and parse_time(lapses) <= (now or datetime.now(UTC))
+    except ValueError:
+        lapsed = False  # The gateway still refuses a lapsed writer; never crash the call.
+    return None if lapsed else path
+
+
 def bind_cell_gateway_env(
     env: MutableMapping[str, str] | None = None,
     *,
     session_call: bool = False,
     cell: bool = False,
+    worktree: Path | None = None,
 ) -> None:
     """Put a ``factory-cell`` process on the gateway's ``cell`` route with the cell token.
 
@@ -128,20 +158,27 @@ def bind_cell_gateway_env(
     inherited token variables are cleared and ``FACTORY_GATEWAY_TOKEN_FILE`` points at the cell
     token, even one that is missing, so the gateway client refuses with its suggestion instead
     of sending a foreman's, lane's or session's token.
+
+    A cell's own writer token, which ``cell-attach`` writes to ``<worktree>/.factory/cell.token``
+    (#4365), is preferred to the host's: it is bound to the cell's branch. ``WRITER_FILE_ENV``
+    then names where it is expected, so a cell with neither is refused ``WRITER_MISSING``.
     """
     from botcore.host_client import load_token
 
     target: MutableMapping[str, str] = os.environ if env is None else env
     explicit = target.get(CELL_GATEWAY_TOKEN_FILE_ENV, "").strip()
     route = (target.get("FACTORY_GATEWAY_ROUTE") or "").strip().strip("/")
-    cell_file = _cell_gateway_token_file(target)
+    writer = cell_writer_file(worktree)
+    cell_file = str(writer) if writer is not None else _cell_gateway_token_file(target)
     if route in ("session", "owner") and not explicit and not cell and not is_cell_process(target):
         if session_call:
             return
         path = Path(cell_file)
         if not path.exists() and not path.is_symlink():
             return
-    if route == "cell" and not explicit:
+    if worktree is not None:
+        target[WRITER_FILE_ENV] = str(Path(worktree) / CELL_WRITER_RELPATH)
+    if route == "cell" and not explicit and writer is None:
         token, _, _, _ = load_token(
             token=target.get("FACTORY_GATEWAY_TOKEN"),
             token_file=target.get("FACTORY_GATEWAY_TOKEN_FILE"),
@@ -305,32 +342,30 @@ def build_cell_env(
     return result
 
 
-def write_cell_marker(worktree: Path, branch: str) -> Path:
-    """Write ``<worktree>/.factory/cell.json`` so cell hooks identify this worktree as a cell.
-
-    Refuses symlinks on ``.factory`` and ``.factory/cell.json`` (using ``O_NOFOLLOW`` on POSIX
-    and a link check + ``fstat`` regular-file check) so attaching a cell worktree can never
-    overwrite a file outside the worktree. Never writes any token or secret to disk.
-    """
-    if not branch or not branch.strip():
-        raise ValueError("branch must be a non-empty git branch name")
-    root = Path(worktree)
-    marker_dir = root / CELL_MARKER_RELPATH.parent
+def private_dir(worktree: Path) -> Path:
+    """``<worktree>/.factory``, made if missing and refused when it is a symlink."""
+    marker_dir = Path(worktree) / CELL_MARKER_RELPATH.parent
     if marker_dir.is_symlink():
         raise ValueError(f"{marker_dir} must be a directory, not a symlink")
     marker_dir.mkdir(exist_ok=True)
     if marker_dir.is_symlink() or not marker_dir.is_dir():
         raise ValueError(f"{marker_dir} must be a regular directory")
+    return marker_dir
 
-    marker = marker_dir / CELL_MARKER_RELPATH.name
+
+def write_private_file(worktree: Path, name: str, payload: bytes) -> Path:
+    """Write ``<worktree>/.factory/<name>`` with mode ``0600``, never through a link.
+
+    Refuses symlinks on ``.factory`` and the file (using ``O_NOFOLLOW`` on POSIX and a link
+    check + ``fstat`` regular-file check), writing a brand-new exclusive temp file and replacing
+    the target atomically, so neither a symlink nor a pre-existing hard link can overwrite
+    another inode outside the worktree.
+    """
+    marker_dir = private_dir(worktree)
+    marker = marker_dir / name
     if marker.is_symlink():
         raise ValueError(f"{marker} must be a regular file, not a symlink")
-    payload = (
-        json.dumps({"branch": branch.strip(), "readOnlyToken": True}, indent=2) + "\n"
-    ).encode("utf-8")
-    # Write to a brand-new exclusive temp file inside `.factory` and atomically replace
-    # `cell.json`, so neither a symlink nor a pre-existing hard link can overwrite another inode.
-    tmp_path = marker_dir / f".cell.json.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    tmp_path = marker_dir / f".{name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -358,3 +393,32 @@ def write_cell_marker(worktree: Path, branch: str) -> Path:
             tmp_path.unlink(missing_ok=True)
         raise
     return marker
+
+
+def write_cell_marker(worktree: Path, branch: str) -> Path:
+    """Write ``<worktree>/.factory/cell.json`` so cell hooks identify this worktree as a cell.
+    Never writes any token or secret (``write_cell_writer`` writes the cell's writer token)."""
+    if not branch or not branch.strip():
+        raise ValueError("branch must be a non-empty git branch name")
+    payload = (
+        json.dumps({"branch": branch.strip(), "readOnlyToken": True}, indent=2) + "\n"
+    ).encode("utf-8")
+    return write_private_file(worktree, CELL_MARKER_RELPATH.name, payload)
+
+
+def write_cell_writer(worktree: Path, token: str, expires_at: str | None = None) -> Path:
+    """Write the cell's writer token to ``<worktree>/.factory/cell.token`` (mode ``0600``,
+    ignored by git), which ``factory-cell`` prefers to the host's ``cell.token`` (#4365), and
+    its lapse beside it (``cell-writer.json``), so a lapsed writer is never presented."""
+    meta = json.dumps({"expiresAt": expires_at}) + "\n"
+    write_private_file(worktree, CELL_WRITER_META_RELPATH.name, meta.encode("utf-8"))
+    return write_private_file(
+        worktree, CELL_WRITER_RELPATH.name, (_validate_token_text(token, "writer") + "\n").encode()
+    )
+
+
+def remove_cell_writer(worktree: Path) -> None:
+    """Remove the cell's writer token and its lapse, once revoked or never issued."""
+    for relpath in (CELL_WRITER_RELPATH, CELL_WRITER_META_RELPATH):
+        with contextlib.suppress(OSError):
+            (Path(worktree) / relpath).unlink(missing_ok=True)

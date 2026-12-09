@@ -39,7 +39,7 @@ Run `triage-issues` first, then take work in `issue-check`'s `dispatchable` orde
 
 1. `cell-register {"issues": [n], "branch": "<branch>", "route": "<model/effort>", "session": "<your thread id>"}`. The lane claims the issues and assigns the plan; a refusal costs nothing. Issues that edit the same files go in one cell as a package: list them all, add `"related_because": "<what they share>"`, and raise `cells.issuesMax` to the count first if needed. Separate cells for them would conflict in the queue.
 2. `delegate_task` on the plan `cell-register` returned, on its `planProvider` (the plan can differ from `lane-status`'s if headroom moved), with `isolation: "worktree"` and [the cell brief](references/runbook.md#the-cell-brief).
-3. `cell-attach {"branch": "<branch>", "thread": "<childThreadId>", "worktree": "<worktree path>"}` (omit `worktree` only if the harness did not report one; passing it records `cell["worktree"]` and writes `<worktree>/.factory/cell.json` for the cell hooks).
+3. `cell-attach {"branch": "<branch>", "thread": "<childThreadId>", "worktree": "<worktree path>"}` (omit `worktree` only if the harness did not report one; passing it records `cell["worktree"]`, writes `<worktree>/.factory/cell.json` for the cell hooks, and issues the cell's own writer token into `<worktree>/.factory/cell.token`; a `writerRefused` in the answer means the cell writes with the host's `cell.token` for now, so report its reason).
 
 Take the route from [model routing](../../../docs/operations/model-routing.md): policy admits `Gemini 4 Neon medium` (Google/Antigravity) and `Opus 5.5 medium` (Claude) for cells, and keeps OpenAI/Codex plans off unattended cells. `cells.providers` (default `claude,antigravity`) keeps Codex plans off cells: on a Claude plan the route is `Opus 5.5 medium`, on an Antigravity plan `Gemini 4 Neon medium` (`cell-register`'s `cell.planProvider` says which). A cell runs wholly on its plan's provider, except that its first review adds a cross-provider second reviewer as `prepare-pr` says.
 
@@ -52,7 +52,7 @@ Never poll a cell or the lane. Ask the owner only for a product decision or oper
 
 ## Finish
 
-`lane-drop` any cell that will not come back, then wait for `queue-empty`: the lane may still be running `main`'s coverage. Then record the decision with `event-resolve {"id": "<event id>", "note": "Fleet finished"}`, `lane-report`, `gateway-audit` (to confirm every factory write is accounted for in the gateway journal) and `lane-stop`. Relay the merged PRs, what was ejected and why, the report's numbers, and what remains. Never delete a worktree or lock you did not make, or report dropped work as shipped.
+`lane-drop` any cell that will not come back, then wait for `queue-empty`: the lane may still be running `main`'s coverage. Then record the decision with `event-resolve {"id": "<event id>", "note": "Fleet finished"}`, `lane-report`, `gateway-audit` (to confirm every factory write is accounted for in the gateway journal, and to report `withoutWriter`: each actor that reviewed or pushed a queue ref without a writer token) and `lane-stop`. Relay the merged PRs, what was ejected and why, the report's numbers, and what remains. Never delete a worktree or lock you did not make, or report dropped work as shipped.
 
 Then tidy T3 Code, so that nothing from the run wakes later on an outdated brief:
 

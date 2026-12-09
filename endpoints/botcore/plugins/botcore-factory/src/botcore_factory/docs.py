@@ -591,7 +591,9 @@ exits 0 to accept and 3 to refuse, and any other exit is the lane's trouble), `r
 (`evidence`, the default, runs `review_evidence`; `gateway` reads the factory gateway's
 `review-get` for the exact head instead, at `lane-enqueue` and before each validation: only a
 passing record with a lane besides a self-review is accepted, and a gateway that cannot answer
-pauses the lane), `body_check`
+pauses the lane), `review_writer` (with `review_source = "gateway"`: `any`, the default, takes
+any passing record; `bound` takes only one of the queued branch made by its own writer token, a
+`session` writer for a session's entry and a `cell` writer otherwise, #4365), `body_check`
 (`{body_file}` names a file holding a pull request body; `lane-enqueue` runs it from the cell's
 worktree on the body file, and the lane runs it from the clean `review` slot at the base on the
 whole body it is about to post, before the push; it exits 0 to accept and 3 to refuse, and any

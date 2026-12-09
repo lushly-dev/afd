@@ -279,6 +279,56 @@ def test_a_hand_off_needs_no_carried_record_when_the_gateway_keeps_it(lane):
     assert run_steps(lane, **GATEWAY) == ["validating feat/export-csv in slot 1"]
 
 
+# ── the lane's review_writer (#4365) ───────────────────────────────────
+
+BOUND = {**GATEWAY, "review_writer": "bound"}
+FRONT = "feat/export-csv"
+
+
+def written(head: str, branch: str = FRONT, kind: str | None = "cell", by: str = FRONT) -> dict:
+    """A passing record of ``head`` for ``branch``, made by a ``kind`` writer of ``by``."""
+    row = {**record(head), "branch": branch}
+    if kind is not None:
+        row["writer"] = {"id": "tok_w1", "kind": kind, "branch": by, "machine": "desk-a"}
+    return row
+
+
+def test_with_review_writer_any_a_record_no_writer_made_still_passes(lane):
+    lane.change_world(reviews={"b2c3d4e": written("b2c3d4e", kind=None)})
+    assert run_steps(lane, **GATEWAY) == ["validating feat/export-csv in slot 1"]
+
+
+def test_with_review_writer_bound_the_branch_s_own_cell_writer_passes(lane):
+    lane.change_world(reviews={"b2c3d4e": written("b2c3d4e")})
+    assert run_steps(lane, **BOUND) == ["validating feat/export-csv in slot 1"]
+
+
+@pytest.mark.parametrize(
+    "found,why",
+    [
+        (written("b2c3d4e", kind=None), "No writer token bound to feat/export-csv"),
+        (written("b2c3d4e", branch="fix/retry-backoff"), "recorded for fix/retry-backoff"),
+        (written("b2c3d4e", by="fix/retry-backoff"), "cell writer of fix/retry-backoff"),
+        (written("b2c3d4e", kind="session"), "session writer of feat/export-csv, not a cell"),
+    ],
+    ids=["no-writer", "another-branch-s-record", "another-branch-s-writer", "a-session-writer"],
+)
+def test_with_review_writer_bound_any_other_record_ejects(lane, found, why):
+    lane.change_world(reviews={"b2c3d4e": found})
+    actions = run_steps(lane, **BOUND)
+    assert "ejected feat/export-csv (review-unverified)" in actions
+    assert why in events(lane, "ejected")[0]["detail"]
+
+
+@pytest.mark.parametrize("kind,passes", [("session", True), ("cell", False)])
+def test_with_review_writer_bound_a_session_s_entry_needs_a_session_writer(lane, kind, passes):
+    with lane.store.update("the front branch is a session's") as state:
+        state["queue"][0]["session"] = True
+    lane.change_world(reviews={"b2c3d4e": written("b2c3d4e", kind=kind)})
+    actions = run_steps(lane, **BOUND)
+    assert (actions == ["validating feat/export-csv in slot 1"]) is passes, actions
+
+
 # ── lane-enqueue ────────────────────────────────────────────────────────
 
 
