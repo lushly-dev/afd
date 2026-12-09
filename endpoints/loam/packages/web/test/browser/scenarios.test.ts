@@ -20,6 +20,14 @@
  * **Two files run on the desktop alone.** `approve-mail-send` and `person-sends-mail` need a mounted approval, which
  * milestone A gives the desktop alone (7.2): the web lane never reports `approvals: true`, so `mailfix`'s held send
  * cannot be released here. The first test shows that this lane opens it so; the desktop suite runs all nine.
+ *
+ * **P7-A6's Chromium place** (phase 7 specification, section 19): the builder's slice, its five files tagged `slice`,
+ * on `p7-base` made in the page: `p5-base` as above, then Groceries as the person makes it, `app-create` and two writes
+ * to the seed's files at its revision 3, checked by the shell's own `app-check`. The kernel's seed writes the record to
+ * its store under the fixed id `art_groceriesaaaaaaaaaaa`, which the built shell offers no command to choose, so each
+ * step's input names the page's Groceries where the file names that id; no step expects the id back. Its `act` row for
+ * `groceries-item-add` (`P7_AUTONOMY`), which backs nothing until a publish installs Groceries and which no slice step
+ * reads, is not made. A `[copy: preview]` step is the person's call on the preview copy, as the stage's console makes it.
  */
 
 import { cp, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -41,6 +49,7 @@ import {
 	writeMailfixPackages,
 } from '../../../kernel/scenarios/host-seed';
 import { createMailfixHandler } from '../../../kernel/scenarios/mailfix';
+import { GROCERIES } from '../../../kernel/scenarios/p7-drafts';
 import {
 	namesTagged,
 	readScenario,
@@ -70,6 +79,11 @@ const SLICE = namesTagged(PHASE_5, 'slice');
 /** The slice's files whose jobs need a mounted approval, which milestone A gives the desktop alone (7.2). */
 const DESKTOP_ONLY = ['approve-mail-send', 'person-sends-mail'];
 const CHROMIUM = SLICE.filter((name) => !DESKTOP_ONLY.includes(name));
+const PHASE_7 = fileURLToPath(
+	new URL('../../../../docs/phases/7-builder/scenarios/', import.meta.url)
+);
+/** Phase 7's milestone A slice (P7-A6): its files tagged `slice`, all on `p7-base`. */
+const P7_SLICE = namesTagged(PHASE_7, 'slice');
 /** Milestone B's bus scenarios (phase 5 specification, 18, P5-B4): jobs 10 to 13 on `p5-base`. */
 const MILESTONE_B_BUS = [
 	'app-call-needs-grant',
@@ -247,7 +261,7 @@ afterAll(async () => {
 });
 
 interface PageCall {
-	kind: 'person' | 'agent' | 'port';
+	kind: 'person' | 'agent' | 'port' | 'copy';
 	command: string;
 	input: unknown;
 	scope?: ScenarioScope;
@@ -269,6 +283,8 @@ function inPage(page: Page, call: PageCall): Promise<CommandResult<unknown>> {
 		const options = scope ? { scope } : {};
 		try {
 			if (kind === 'agent') return await kernel.agent.call(command, input, options);
+			if (kind === 'copy')
+				return await kernel.call(command, input, { ...options, copy: 'preview' });
 			if (kind === 'port') {
 				const port = kernel.appPort(instance as string);
 				return await (scope ? port.surface({ scope }) : port).call(command, input);
@@ -377,6 +393,85 @@ describe("P5-B4: milestone B's bus scenarios in Chromium, against the built shel
 			const opened = await seeded(seedOf(scenario, 'p5-base'));
 			try {
 				const { passed, detail } = await runScenario(scenario, hostOf(opened.page));
+				expect(passed, detail).toBe(true);
+				expect(opened.violations).toEqual([]);
+			} finally {
+				await opened.context.close();
+			}
+		}, 60_000);
+	}
+});
+
+/**
+ * `p7-base` in the page (the file's header): `p5-base`, then Groceries made by the person's own calls at the seed's
+ * revision, files and instance, and checked. Its id is the page's own.
+ */
+async function seededP7(): Promise<{ opened: ShellPage; groceries: string }> {
+	const opened = await seeded('p5-base');
+	const must = async <T>(command: string, input: unknown): Promise<T> => {
+		const done = await inPage(opened.page, { kind: 'person', command, input });
+		if (!done.success) throw new Error(`p7-base: ${command}: ${JSON.stringify(done.error)}`);
+		return done.data as T;
+	};
+	try {
+		const created = await must<{ artifact: { id: string; instance: string } }>('app-create', {
+			title: GROCERIES.title,
+			headless: GROCERIES.headless,
+		});
+		const { id, instance } = created.artifact;
+		const { 'README.md': readme, ...code } = GROCERIES.files;
+		await must('app-draft-write', { artifact: id, expectedRevision: 1, files: code });
+		await must('app-draft-write', {
+			artifact: id,
+			expectedRevision: 2,
+			files: { 'README.md': readme },
+		});
+		const checked = await must<{ report: { ok: boolean } }>('app-check', { artifact: id });
+		const read = await must<{ revision: number; files: Record<string, string> }>('app-draft-read', {
+			artifact: id,
+		});
+		// The seed's draft, whole: its instance, its revision, its files and nothing else, checked there.
+		expect({ instance, revision: read.revision, files: read.files, ok: checked.report.ok }).toEqual(
+			{
+				instance: GROCERIES.instance,
+				revision: GROCERIES.revision,
+				files: GROCERIES.files,
+				ok: true,
+			}
+		);
+		return { opened, groceries: id };
+	} catch (error) {
+		await opened.context.close();
+		throw error;
+	}
+}
+
+/** The host over a `p7-base` page: each input names the page's Groceries for the seed's id, and `[copy: preview]`. */
+function p7HostOf(page: Page, groceries: string): ScenarioHost {
+	const named = (input: unknown): unknown =>
+		input === undefined
+			? undefined
+			: JSON.parse(JSON.stringify(input).replaceAll(GROCERIES.id, groceries));
+	const host = hostOf(page);
+	return {
+		...host,
+		call: (command, input, scope) => host.call(command, named(input), scope),
+		agent: (command, input, scope) => host.agent(command, named(input), scope),
+		port: (instance, command, input, scope) => host.port(instance, command, named(input), scope),
+		copy: (command, input, scope) =>
+			inPage(page, { kind: 'copy', command, input: named(input), scope }),
+	};
+}
+
+describe("P7-A6: the builder's slice in Chromium, against the built shell", () => {
+	for (const name of P7_SLICE) {
+		it(`P7-A6: passes ${name}`, async () => {
+			const scenario = readScenario(PHASE_7, `${name}.scenario.yaml`);
+			// Every slice file runs on `p7-base`, the one seed made here.
+			expect(seedOf(scenario, 'p7-base')).toBe('p7-base');
+			const { opened, groceries } = await seededP7();
+			try {
+				const { passed, detail } = await runScenario(scenario, p7HostOf(opened.page, groceries));
 				expect(passed, detail).toBe(true);
 				expect(opened.violations).toEqual([]);
 			} finally {

@@ -1,7 +1,8 @@
 {
 	"about": [
 		"The fewest passing titles scripts/loam-exit-check.mjs accepts for each phase 7 row (phase 7 specification, section 19), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed. Kept by milestone (`a`, `b`, `c`), all read together under `--phase 7`.",
-		"Each is the count the runs below observed, plus the titles step 18 added in the same pull request: each phase 7 scenario run titled with its rows (units: A6 +5, B1 +1, B2 +3, B3 +1, B4 +1, C1 +1, C2 +1, C3 +1) and the macOS barrier's own P7-A3 test (desktopMacos 1). Two places had no test on those runs and hold 1, the floor a first test meets, not an observed count: P7-A6's chromium (the slice in Chromium) and P7-C2's hosted (the two-browser cases); the check fails on them until their tests land, and the pull request that adds each sets its count.",
+		"Each is the count the runs below observed, plus the titles step 18 added in the same pull request: each phase 7 scenario run titled with its rows (units: A6 +5, B1 +1, B2 +3, B3 +1, B4 +1, C1 +1, C2 +1, C3 +1) and the macOS barrier's own P7-A3 test (desktopMacos 1).",
+		"Two places had no test on those runs, and the tests written for them (#4744) set their counts: P7-A6's chromium is 5, its slice's five files in Chromium (`web/test/browser/scenarios.test.ts`, one `P7-A6: passes <file>` each), and P7-C2's hosted is 3, the hosted job's two-browser cases (`web/test/hosted/automations.test.ts`: exactly once while both devices claim, a device starting inside the call, the idle device's 30-second wake).",
 		"When exit tests are added or removed on purpose, run the check on a run that has them with --phase 7 --print-minimums, and copy the counts it prints here in the same pull request, saying why each changed."
 	],
 	"observed": "loam.yml run 48252224462, ci.yml run 48252228970 and loam-desktop.yml run 48252233476, all workflow_dispatch on main at 299c559e, attempt 1, 2026-12-09 (UTC), after step 17 (#4718) and step 16 (#4719), adjusted as `about` says",
@@ -39,7 +40,7 @@
 			},
 			"A6": {
 				"units": 19,
-				"chromium": 1
+				"chromium": 5
 			},
 			"A7": {
 				"units": 23
@@ -79,7 +80,7 @@
 				"units": 57,
 				"hostUnits": 1,
 				"chromium": 2,
-				"hosted": 1
+				"hosted": 3
 			},
 			"C3": {
 				"units": 48,
