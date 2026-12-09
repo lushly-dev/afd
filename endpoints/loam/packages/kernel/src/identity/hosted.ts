@@ -95,11 +95,31 @@ export interface HostedDeps {
 	 */
 	team?:
 		| ((
-				rows: readonly unknown[]
+				rows: readonly unknown[],
+				staleSince?: number
 		  ) => Promise<{ ops: BatchOperation[]; done(context: CommandContext): Promise<void> }>)
 		| undefined;
 	/** Phase 7's step 12: the workspace's team-install lock (its 10.7), held while the settle replaces the team copy. */
 	teamLock?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
+	/**
+	 * Phase 7's step 13 (its 10.5): a refused snapshot's stop. `since` reads when the stop standing now was set, which a
+	 * refresh reads before it fetches, so only a snapshot fetched after it lifts it; `refused` sets it.
+	 */
+	teamStale?:
+		| { since(): Promise<number | undefined>; refused(context: CommandContext): Promise<void> }
+		| undefined;
+	/**
+	 * Phase 7's step 13 (its 10.3, 10.6): `route()`'s after-answer hook, which answers `app-revoke` from `send`, or in a
+	 * replay from its own entry's recorded answer, and writes what that answer revoked before the call answers.
+	 */
+	afterAnswer?:
+		| ((
+				name: string,
+				input: unknown,
+				context: CommandContext,
+				send: () => Promise<CommandResult>
+		  ) => Promise<CommandResult>)
+		| undefined;
 	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z' | 'callNow'>;
 }
 
@@ -144,6 +164,11 @@ export interface HostedParts {
 
 const routedAllSet: ReadonlySet<string> = new Set(ROUTED_WRITES);
 const routedV1Set: ReadonlySet<string> = new Set(ROUTED_WRITES_V1);
+/**
+ * Phase 7's step 13 (its 10.3): routed calls whose answer `afterAnswer` reads before they answer, live or replayed, so a
+ * replay runs them from their own entry's recorded answer, never the recorded path.
+ */
+const AFTER_ANSWER: ReadonlySet<string> = new Set(['app-revoke']);
 
 /**
  * The thirteen commands a hosted browser's copilot routes to `POST <base>api/copilot/call` (phase 5, 10.2.5):
@@ -556,6 +581,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		// A snapshot refused for its size is journaled by its size alone, never itself: the journal keeps the entry whole,
 		// so a replay never stops at it (step 5's re-check).
 		oversized: z.optional(z.int().check(z.minimum(0))),
+		// Phase 7's 10.5: the refused snapshot's stop this refresh read before it fetched, which only it may lift.
+		staleSince: z.optional(z.number()),
 		migratedPerson: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
 	});
 	const settle = kit.define<typeof settleInput, { generation: string; projects: number }>({
@@ -571,6 +598,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			properties: {
 				reason: { type: 'string', enum: ['boot', 'call', 'refresh', 'session'] },
 				oversized: { type: 'integer', minimum: 0 },
+				staleSince: { type: 'number' },
 				migratedPerson: { type: 'string', minLength: 1, maxLength: 256 },
 				snapshot: {
 					type: 'object',
@@ -600,6 +628,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				deps.strip?.(
 					"This workspace's projects and apps are over what this page keeps, so they may be out of date"
 				);
+				// Phase 7's 10.5: the copy cannot show a revocation, so team installs stop until a later snapshot settles.
+				await deps.teamStale?.refused(context);
 				return kit.kernelFailure(
 					'TRUST_RECORDS_TOO_LARGE',
 					"The server's records for you are over what this page keeps, so this copy was left as it was",
@@ -642,7 +672,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			// Read in the same serialized step as the batch, so another tab's settle never writes between the two.
 			let team: Awaited<ReturnType<NonNullable<HostedDeps['team']>>> | undefined;
 			const settle = async () => {
-				team = await deps.team?.(snapshot.teamVersions ?? []);
+				team = await deps.team?.(snapshot.teamVersions ?? [], input.staleSince);
 				return applySettleBatch(snapshot, person, input.migratedPerson, now, team?.ops ?? []);
 			};
 			const { prevIds, prevPending } = await runSerialized(
@@ -900,6 +930,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			if (migrated === 'migrated') migratedPerson = person;
 		}
 
+		// Phase 7's 10.5: the stop standing before this fetch, which only a snapshot fetched after it may lift.
+		const staleSince = person === undefined ? undefined : await deps.teamStale?.since();
 		// Signed out, nobody's copy is shown: the next person's settle replaces it.
 		let snapshot = person === undefined ? EMPTY : await snapshotNow();
 		if (stopped || person !== deps.person()) return false;
@@ -925,6 +957,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		if (
 			!another &&
 			migratedPerson === undefined &&
+			staleSince === undefined &&
 			snapshot.generation === generation &&
 			reason !== 'boot'
 		) {
@@ -937,6 +970,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			reason,
 			snapshot,
 			...(migratedPerson !== undefined ? { migratedPerson } : {}),
+			...(staleSince !== undefined ? { staleSince } : {}),
 		};
 		const settled = await deps.runBoot('trust-record-settle', input);
 		return settled.success === true;
@@ -1129,7 +1163,13 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 						if (!isRoutedNow(command.name, input))
 							return command.handler(input, context) as Promise<CommandResult>;
 						// A6 again, at the handler: no path reaches the server for an agent.
-						return agentRefusal(context, command.name, input) ?? send(command.name, input, context);
+						const refused = agentRefusal(context, command.name, input);
+						if (refused) return refused;
+						const sent = () => send(command.name, input, context);
+						// Phase 7's `app-revoke` (its 10.3): its answer, live or a replay's recorded one, is written here first.
+						return AFTER_ANSWER.has(command.name) && deps.afterAnswer
+							? deps.afterAnswer(command.name, input, context, sent)
+							: sent();
 					},
 				} as ZodCommandDefinition;
 			}
@@ -1146,7 +1186,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			return command;
 		},
 		recorded: (name, input, context) =>
-			isRoutedNow(name, input) ||
+			(isRoutedNow(name, input) && !AFTER_ANSWER.has(name)) ||
 			(context !== undefined && isCopilotRoutedNow(context, name, input)),
 		routed: (name, input) => isRoutedNow(name, input),
 		after(name) {

@@ -284,7 +284,10 @@ export type LoamKernelErrorCode =
 	| 'APP_VERSION_EXISTS'
 	| 'APP_VERSION_REVOKED'
 	// Its step 12: install (10.7; D224).
-	| 'APP_INSTALL_CHECK_FAILED';
+	| 'APP_INSTALL_CHECK_FAILED'
+	// Its step 13: revocation (10.2, 10.5, 10.6; D207, D225).
+	| 'APP_VERSION_NOT_REVOCABLE'
+	| 'APP_TEAM_STALE';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline

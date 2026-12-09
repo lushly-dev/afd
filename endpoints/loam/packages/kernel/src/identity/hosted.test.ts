@@ -438,6 +438,8 @@ describe('P6-E4: the browser routes the trust-record commands and keeps a copy (
 			'app-publish-approve': TEAM_TARGET,
 			'app-publish-decline': { ...TEAM_TARGET, reason: 'Not yet' },
 			'app-publish-withdraw': TEAM_TARGET,
+			// Its step 13 (10.6).
+			'app-revoke': { ...TEAM_TARGET, reason: 'Not yet' },
 		};
 		const browserWrites = ROUTED_WRITES.filter((name) => name !== 'app-version-offer');
 		expect(Object.keys(inputs).sort()).toEqual([...browserWrites].sort());
@@ -904,6 +906,8 @@ async function runServerCommands(
 		['app-publish-approve', () => TEAM_TARGET, teamOutcome],
 		['app-publish-decline', () => ({ ...TEAM_TARGET, reason: 'Not yet' }), teamOutcome],
 		['app-publish-withdraw', () => TEAM_TARGET, teamOutcome],
+		// Its step 13 (10.6): an owner's revocation, `APP_TEAM_UNAVAILABLE` off the hosted lane too.
+		['app-revoke', () => ({ ...TEAM_TARGET, reason: 'Not yet' }), teamOutcome],
 		// Last so its P4-E17 refusal (`SHARED_RECORD_UNAVAILABLE`) on hosted-without-transport never shifts clock ticks of earlier commands.
 		['autonomy-set', () => ({ level: 'person', cap: 'ask' }), autonomyOutcome],
 	];
@@ -964,6 +968,7 @@ const SINCE_PINNED = [
 	'app-publish-approve',
 	'app-publish-decline',
 	'app-publish-withdraw',
+	'app-revoke',
 	'autonomy-set',
 ];
 const PINNED = JSON.parse(
@@ -1118,6 +1123,8 @@ describe('P6-E3: in a hosted provider deployment, every routed write is the serv
 			['app-publish-approve', TEAM_TARGET],
 			['app-publish-decline', { ...TEAM_TARGET, reason: 'Not yet' }],
 			['app-publish-withdraw', TEAM_TARGET],
+			// Its step 13 (10.6).
+			['app-revoke', { ...TEAM_TARGET, reason: 'Not yet' }],
 		];
 		expect(writes.map(([name]) => name).sort()).toEqual(
 			SERVER_COMMANDS.filter(

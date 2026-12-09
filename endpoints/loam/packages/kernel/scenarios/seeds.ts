@@ -650,6 +650,7 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p7-base': p7Base,
 	'p7-team': () => p7Team('p7-team'),
 	'p7-team-approved': () => p7Team('p7-team-approved'),
+	'p7-team-installed': () => p7Team('p7-team-installed'),
 	'p7-doctype': () => p7Overlay('p7-doctype'),
 });
 

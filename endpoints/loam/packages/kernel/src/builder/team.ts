@@ -1,9 +1,10 @@
 /**
  * @fileoverview The browser's half of team publication (phase 7 specification, 10.1 to 10.5; D206, D211, D223; step
  * 11): `app-publish-team`, which marks a self version offered and sends `app-version-offer`; `app-team-list`, read from
- * the copy; the browser's definitions of `app-publish-approve`, `-decline`, `-withdraw` and `app-version-files`, which
- * phase 6's `route()` sends to the server on the hosted lane and which answer `APP_TEAM_UNAVAILABLE` anywhere else; the
- * copy's settle and its notices; and the `publication` an artifact's reads show, read from the versions and the copy.
+ * the copy; the browser's definitions of `app-publish-approve`, `-decline`, `-withdraw`, `app-revoke` (step 13) and
+ * `app-version-files`, which phase 6's `route()` sends to the server on the hosted lane and which answer
+ * `APP_TEAM_UNAVAILABLE` anywhere else; the copy's settle and its notices; and the `publication` an artifact's reads
+ * show, read from the versions and the copy.
  *
  * In the builder's chunk, beside step 4's commands, so no chunk loaded before the builder pays for it.
  */
@@ -24,7 +25,9 @@ import {
 	type StoredAppArtifactV1,
 	type StoredAppVersionV1,
 	TEAM_LIMITS,
+	TEAM_REVOKED_TABLE,
 	TEAM_VERSION_TABLE,
+	type TeamRevokedV1,
 	teamVersionKey,
 } from './records.js';
 
@@ -65,6 +68,8 @@ export interface TeamCommandDeps {
 				recordedResult?(traceId: string | undefined): CommandResult | undefined;
 		  }
 		| undefined;
+	/** Step 13 (10.5): a version's `offered` mark was written, so a stop standing may now hold its self install. */
+	offered?(): Promise<void>;
 }
 
 const EXPOSE = Object.freeze({ palette: true, agent: true, mcp: false, cli: false });
@@ -133,10 +138,30 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 	 * The rows the store holds of this workspace, whoever's copy they are. The table is keyed by `<workspace>/<id>`, which
 	 * the store gives back as the row's `id`, so each row gets the server's own id again.
 	 */
-	const stored = async (): Promise<TeamVersionV1[]> =>
-		(await store.list<TeamVersionV1>(TEAM_VERSION_TABLE)).data
+	const stored = async (): Promise<TeamVersionV1[]> => {
+		// What this browser knows revoked (`app_team_revoked`, step 13) shows revoked before a snapshot holds it.
+		const [rows, revoked] = await Promise.all([
+			store.list<TeamVersionV1>(TEAM_VERSION_TABLE),
+			store.list<TeamRevokedV1>(TEAM_REVOKED_TABLE),
+		]);
+		const known = new Map(
+			revoked.data
+				.filter((row) => row.workspace === workspace)
+				.map((row) => [teamVersionKey(workspace, row.artifact, row.version), row])
+		);
+		return rows.data
 			.filter((row) => row.workspace === workspace)
-			.map((row) => ({ ...row, id: `${row.artifact}/${row.version}` }));
+			.map((row) => {
+				const told = known.get(teamVersionKey(workspace, row.artifact, row.version));
+				return {
+					...row,
+					id: `${row.artifact}/${row.version}`,
+					...(row.revoked || told === undefined
+						? {}
+						: { revoked: { by: told.by ?? '', at: told.at, reason: told.reason ?? '' } }),
+				};
+			});
+	};
 	/**
 	 * The copy of team versions `app-team-list` answers (10.1): what the server let this person see, by its last settle;
 	 * none while the store holds another person's (6.3), as phase 6's copied reads answer, until the settle replaces it.
@@ -157,6 +182,11 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 	const declineInput = z.strictObject({
 		artifact: idSchema,
 		version: z.number().check(z.int(), z.minimum(1)),
+		reason: z.string().check(z.minLength(1), z.maxLength(TEAM_LIMITS.reasonChars)),
+	});
+	const revokeInput = z.strictObject({
+		artifact: idSchema,
+		version: z.optional(z.number().check(z.int(), z.minimum(1))),
 		reason: z.string().check(z.minLength(1), z.maxLength(TEAM_LIMITS.reasonChars)),
 	});
 	const listInput = z.strictObject({ state: z.optional(z.enum(TEAM_STATES)) });
@@ -244,6 +274,8 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 				return { offer };
 			});
 			if ('refusal' in marked) return marked.refusal;
+			// A stop standing now holds the self install of a version this browser offered, from the mark on (10.5).
+			await deps.offered?.();
 			// A replay takes the server's answer from this call's own entry, never a server (10.3's replay).
 			if (deps.internals?.replaying === true) {
 				const recorded = deps.internals.recordedResult?.(context.traceId);
@@ -302,6 +334,34 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 				return trust ? trust.send(name, input, context) : Promise.resolve(unavailable());
 			},
 		}) as unknown as ZodCommandDefinition;
+
+	/**
+	 * `app-revoke` (10.3, 10.6; step 13): an owner's, sent on the hosted lane by `route()`, which writes its answer's
+	 * revocations here and stops their installs before it answers (the builder's `afterAnswer`).
+	 */
+	const appRevoke = kit.define<typeof revokeInput, unknown>({
+		name: 'app-revoke',
+		title: 'Revoke a team version',
+		description:
+			"An owner's revocation of an approved team version, or of every live one of an app, with a reason: every install of it stops",
+		category: 'builder',
+		mutation: true,
+		destructive: true,
+		undoable: false,
+		executionTime: 'fast',
+		expose: EXPOSE,
+		input: revokeInput,
+		jsonSchema: {
+			type: 'object',
+			properties: { artifact: ID_JSON, version: VERSION_JSON, reason: REASON_JSON },
+			required: ['artifact', 'reason'],
+			additionalProperties: false,
+		} as JsonSchema,
+		handler: (input, context) => {
+			const trust = hosted();
+			return trust ? trust.send('app-revoke', input, context) : Promise.resolve(unavailable());
+		},
+	});
 
 	// ─── app-team-list ──────────────────────────────────────────────────────────
 
@@ -414,6 +474,7 @@ export function createTeamCommands(deps: TeamCommandDeps) {
 				'Withdraw your own version offered to the team while it waits for an owner',
 				true
 			),
+			appRevoke,
 			appTeamList,
 			served(
 				'app-version-files',

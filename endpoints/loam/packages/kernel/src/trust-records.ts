@@ -34,7 +34,7 @@ export const ROUTED_WRITES_V1: readonly string[] = Object.freeze([
 
 /**
  * Phase 7's team commands the server serves (its 10.1, 10.3; step 11): routed whatever their input, and refused by
- * `HostModule.callAs`. `app-revoke` joins them with step 13.
+ * `HostModule.callAs`; `app-revoke` is step 13's.
  */
 export const TEAM_SERVER_COMMANDS = Object.freeze([
 	'app-version-offer',
@@ -42,6 +42,7 @@ export const TEAM_SERVER_COMMANDS = Object.freeze([
 	'app-publish-approve',
 	'app-publish-decline',
 	'app-publish-withdraw',
+	'app-revoke',
 ] as const);
 
 /** Run on the hosted server from a browser, in a hosted provider deployment (phase 6, 6.1; phase 5, 10.1). */
@@ -234,6 +235,8 @@ export interface TrustRecordSettleInputV1 {
 	oversized?: number;
 	/** Person whose one-time browser-local migration completed; written as `loam.trust-records-migrated~<person>` atomically. */
 	migratedPerson?: string;
+	/** Phase 7's 10.5: the refused snapshot's stop this refresh read before fetching, which only its settle may lift. */
+	staleSince?: number;
 }
 
 /** The largest snapshot the copy takes, as JSON (6.3): a larger one is `TRUST_RECORDS_TOO_LARGE`. */

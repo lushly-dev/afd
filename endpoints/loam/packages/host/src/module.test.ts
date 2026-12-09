@@ -420,6 +420,7 @@ describe('P5-C4: the HostModule seam on the real host (10.2.1, T37)', () => {
 			'app-publish-approve': target,
 			'app-publish-decline': { ...target, reason: 'No' },
 			'app-publish-withdraw': target,
+			'app-revoke': { ...target, reason: 'No' },
 		};
 		expect(Object.keys(inputs).sort()).toEqual([...TEAM_SERVER_COMMANDS].sort());
 		// No connected agent reaches one either: none is served over MCP (10.3).

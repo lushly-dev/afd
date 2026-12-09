@@ -114,7 +114,7 @@ export function redactBuilderResultData(
 	// D215: a version's manifest is journaled as its digest, as a read's file content is (step 8).
 	if (command === 'app-version-list' && Array.isArray(data.versions))
 		return { ...data, versions: data.versions.map(redactVersion) };
-	if (command === 'app-publish' && data.version !== undefined)
+	if ((command === 'app-publish' || command === 'app-revoke-self') && data.version !== undefined)
 		return { ...data, version: redactVersion(data.version) };
 	// Step 11 (10.3's journals): a team version's content is journaled as its digests, in either journal.
 	if (command === 'app-version-files') return digestFields(data, TEAM_CONTENT);

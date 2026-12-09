@@ -982,4 +982,43 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
 		approvedOn: '2026-12-08',
 	},
+	{
+		row: 'lateHostedMinified',
+		from: 16_300,
+		to: 16_450,
+		measured: 16_346,
+		reason:
+			"Phase 7 step 13's after-answer hook in `route()` for `app-revoke`, and the stale stop: the `staleSince` stamp a refresh reads before it fetches, and the refusal an oversized snapshot writes",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1416-amended-2026-12-08-step-13s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'appsMinified',
+		from: 528_680,
+		to: 529_640,
+		measured: 529_533,
+		reason:
+			"Phase 7 step 13's stop of a running install, at once or after its last call, a stopped install loaded with no worker, and its port reading the stop from the store at each call and refusing every call while stopped",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1416-amended-2026-12-08-step-13s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7532807804',
+		approvedOn: '2026-12-08',
+	},
+	{
+		row: 'builderTeamMinified',
+		from: 8_025,
+		to: 9_200,
+		measured: 9_095,
+		reason:
+			"Phase 7 step 13's Revoke in the Team view: its reason, the confirmation that names what stops, and its answer",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1416-amended-2026-12-08-step-13s-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7532807804',
+		approvedOn: '2026-12-08',
+	},
 ]);

@@ -80,6 +80,8 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	// Its step 12 (10.7): a person installs, after the grant review, and uninstalls.
 	'app-install',
 	'app-uninstall',
+	// Its step 13 (10.2): an author revokes a version of their own.
+	'app-revoke-self',
 ]);
 
 /**

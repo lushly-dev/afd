@@ -720,7 +720,18 @@ export async function createKernelParts(
 						? execute('agent', name, input, made, fields)
 						: run('agent', name, input, made, fields);
 				},
-				agentCommands: () => registries.agent.listCommands(),
+				// Phase 7's 10.6: a stopped install's commands leave every copilot's tool list, callable still by name.
+				agentCommands: () => {
+					const refused = new Set(
+						apps
+							.summaries()
+							.filter((app) => app.state === 'refused')
+							.map((app) => app.instance)
+					);
+					return registries.agent
+						.listCommands()
+						.filter((command) => !refused.has(apps.owners.get(command.name)?.instance as string));
+				},
 				paletteCommands: () => registries.palette.listCommands(),
 				journaled: journals,
 				// A top-level call past the queue, journaled as its own: a confirmed run, or `palette-run`'s (phase 4's 7.1, 7.2).

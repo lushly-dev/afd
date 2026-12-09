@@ -211,4 +211,7 @@ export const SHELL_COMMAND_NAMES = [
 	// Its step 12 (10.7): install an own or an approved team version, and uninstall it.
 	'app-install',
 	'app-uninstall',
+	// Its step 13 (10.6): revoke a team version, an owner's, or a self version, its author's.
+	'app-revoke',
+	'app-revoke-self',
 ] as const;

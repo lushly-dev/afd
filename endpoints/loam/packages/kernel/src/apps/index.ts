@@ -164,7 +164,8 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		packageUrl: string,
 		config: Readonly<Record<string, unknown>>,
 		granted: ReadonlySet<string>,
-		artifact?: ArtifactInstallSpecV1
+		artifact?: ArtifactInstallSpecV1,
+		stopped?: () => Promise<CommandResult<never> | undefined>
 	): { port: AppPort; invoke: NativeHost['invoke']; dispose?(): void } {
 		const names = (manifest.commands ?? []).map((command) => command.name);
 		let native: NativeHost | undefined;
@@ -205,6 +206,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			host,
 			ports,
 			granted,
+			...(stopped ? { stopped } : {}),
 			admits: (command, scope, input) =>
 				docCalls.isDocumentActionCommand(command)
 					? docCalls.admitsCall(record.instance, command, scope, input)
@@ -655,8 +657,14 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		host.onPacks(await loadPackManifests(packEntries, ports));
 	}
 
-	/** An installed artifact's own command names and its host's teardown, by instance (phase 7's section 10). */
-	const installed = new Map<string, () => void>();
+	/**
+	 * An installed artifact's host's teardown, by instance (phase 7's section 10), with its stop (10.6) and its calls
+	 * still running: a stopped install refuses each new call, and ends its host now or after its last running call.
+	 */
+	const installed = new Map<
+		string,
+		{ end(): void; running: number; stop?: { refusal: CommandResult<never>; now: boolean } }
+	>();
 	/** The artifact each installed instance is of (phase 7's 10.7): only another version of it may take its place. */
 	const artifactOf = new Map<string, string>();
 
@@ -666,8 +674,8 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	 */
 	function uninstallArtifact(instance: string, rebuild = true, replaced = false): boolean {
 		const record = records.get(instance);
-		const teardown = installed.get(instance);
-		if (record?.source !== 'artifact' || !teardown) return false;
+		const life = installed.get(instance);
+		if (record?.source !== 'artifact' || !life) return false;
 		const names = new Set(record.commands);
 		for (let index = commands.length - 1; index >= 0; index--)
 			if (names.has((commands[index] as ZodCommandDefinition).name)) commands.splice(index, 1);
@@ -675,7 +683,8 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		records.delete(instance);
 		installed.delete(instance);
 		artifactOf.delete(instance);
-		teardown();
+		// A draining stop's running calls finish first (D207), its host ending after the last.
+		if (!life.stop || life.stop.now || life.running === 0) life.end();
 		// The shell no longer shows an app it does not hold.
 		if (!replaced && host.state.activeApp() === instance) host.state.setActiveApp(null);
 		if (rebuild) host.setCommands(commands);
@@ -766,12 +775,54 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		const granted = new Set(
 			record.detail.grants.filter((grant) => grant.served).map((grant) => grant.name)
 		);
-		const { port, invoke, dispose } = hostFor(record, manifest, '', {}, granted, spec);
+		// A stopped one (10.6) starts no worker: its commands stay registered and each answers its refusal.
+		const held: { life?: NonNullable<ReturnType<typeof installed.get>> } = {};
+		const { port, invoke, dispose } = spec.stopped
+			? { port: undefined, invoke: undefined, dispose: undefined }
+			: hostFor(
+					record,
+					manifest,
+					'',
+					{},
+					granted,
+					spec,
+					async () => held.life?.stop?.refusal ?? (await spec.stopNow?.())
+				);
+		let ended = false;
+		const life: NonNullable<ReturnType<typeof installed.get>> = {
+			running: 0,
+			end() {
+				if (ended) return;
+				ended = true;
+				dispose?.();
+			},
+			...(spec.stopped ? { stop: { refusal: spec.stopped, now: true } } : {}),
+		};
+		held.life = life;
 		let definitions: ZodCommandDefinition[];
 		try {
-			// Only the person it is installed for runs it, and only while its install stands (section 10).
-			const admitted: NativeHost['invoke'] = async (name, input, context) =>
-				(await spec.admit?.(context)) ?? invoke(name, input, context);
+			// Only the person it is installed for runs it, and only while its install stands and is not stopped (section 10,
+			// 10.6): a call running when it is stopped now answers the stop's refusal, and its host ends after the last.
+			// Read afresh at each step: a stop may land while the call awaits.
+			const stop = () => life.stop;
+			const admitted: NativeHost['invoke'] = async (name, input, context) => {
+				if (stop() || !invoke) return stop()?.refusal as CommandResult<never>;
+				const refused = await spec.admit?.(context);
+				if (refused) return refused;
+				const halted = stop();
+				if (halted) return halted.refusal;
+				life.running++;
+				try {
+					const result = await invoke(name, input, context);
+					return stop()?.now ? (stop()?.refusal as CommandResult<never>) : result;
+				} catch (cause) {
+					const ended = stop();
+					if (ended?.now) return ended.refusal;
+					throw cause;
+				} finally {
+					if (--life.running === 0 && stop()) life.end();
+				}
+			};
 			definitions = (manifest.commands ?? []).map((command) => {
 				const definition = defineAppCommand(
 					command,
@@ -805,14 +856,33 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 				needsInput: needsInput(definition.jsonSchema),
 			});
 		}
-		record.port = port;
+		if (port) record.port = port;
+		if (spec.stopped) {
+			record.state = 'refused';
+			record.error = spec.stopped.error;
+		}
 		record.commands = definitions.map((definition) => definition.name);
 		records.set(instance, record);
-		installed.set(instance, () => dispose?.());
+		installed.set(instance, life);
 		artifactOf.set(instance, spec.artifact);
 		if (rebuild) host.setCommands(commands);
 		spec.loaded?.();
 		return { success: true, data: { instance } };
+	}
+
+	/** Phase 7's 10.6: stop a loaded install, which stays registered, refusing, and leaves every list. */
+	function stopArtifact(instance: string, refusal: CommandResult<never>, now: boolean): boolean {
+		const record = records.get(instance);
+		const life = installed.get(instance);
+		if (record?.source !== 'artifact' || !life) return false;
+		life.stop = { refusal, now: now || life.stop?.now === true };
+		record.state = 'refused';
+		record.error = refusal.error;
+		// Its open view closes (10.6).
+		if (host.state.activeApp() === instance) host.state.setActiveApp(null);
+		if (life.stop.now || life.running === 0) life.end();
+		host.setCommands(commands);
+		return true;
 	}
 
 	// The artifact versions installed for the shell's person (phase 7's section 10), loaded with the deployment's apps,
@@ -831,6 +901,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		installArtifact,
 		checkArtifactInstall,
 		uninstallArtifact: (instance) => uninstallArtifact(instance),
+		stopArtifact,
 		storeQuota: host.storeQuota,
 		commands,
 		owners,

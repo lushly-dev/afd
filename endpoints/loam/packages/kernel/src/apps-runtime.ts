@@ -57,6 +57,16 @@ export interface ArtifactInstallSpecV1 {
 	/** Told once the runtime has loaded it, so the builder counts it installed only then. */
 	loaded?(): void;
 	/**
+	 * Its stop as the store holds it now (phase 7's 10.6), read at each call through its port, so a revocation another
+	 * tab made stops it here too; a stop found stops it here, its running calls finishing.
+	 */
+	stopNow?(): Promise<CommandResult<never> | undefined>;
+	/**
+	 * Set when its version is revoked, or the team's records are stale (phase 7's 10.5, 10.6): it loads stopped, its
+	 * commands registered and each answering this refusal, with no worker started.
+	 */
+	stopped?: CommandResult<never>;
+	/**
 	 * The input schema a copilot reads for a command, in place of its manifest's (3.7: no author prose). The manifest's
 	 * own schema still validates the call, so the handler reads the input its author described.
 	 */
@@ -239,6 +249,12 @@ export interface AppsRuntime {
 	): CommandResult<never> | undefined;
 	/** Unload an installed artifact's instance; false when none is loaded under that id. */
 	uninstallArtifact?(instance: string): boolean;
+	/**
+	 * Stop a loaded artifact's instance (phase 7's 10.6): its view closes and every new call answers `refusal`; `now`
+	 * also ends its workers at once and answers its running calls with `refusal`, else they finish and its handler
+	 * worker ends after the last. False when none is loaded under that id.
+	 */
+	stopArtifact?(instance: string, refusal: CommandResult<never>, now: boolean): boolean;
 }
 
 /** The rail's order: `order`, then the instance (phase 2 specification, 7.3). */
