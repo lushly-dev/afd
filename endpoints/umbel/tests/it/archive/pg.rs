@@ -102,6 +102,20 @@ fn wipe_and_reinit_pg_space(
     );
 }
 
+/// Every item of the archive at `dir`, file by file in canonical file order, for a testkit import.
+fn read_archive_items(dir: &Path) -> Vec<umbel_store::archive::ArchiveItem> {
+    let mut items = Vec::new();
+    for name in ARCHIVE_FILES {
+        let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
+            continue;
+        };
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            items.push(serde_json::from_str(line).expect("an archive item"));
+        }
+    }
+    items
+}
+
 fn pg_key_admin(content: &PgCluster, keyring: Arc<Keyring>, space_id: &str) -> PgKeyAdmin {
     let schema = space_schema_name(&keyring, space_id);
     let pool = runtime_pool(content);
@@ -231,65 +245,27 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             let pg_from_emb = ws_pg_cli.path().join("backups/from-emb");
             copy_dir_recursive(&emb_archive_src, &pg_from_emb);
 
-            // 2. Production pending-row binding (`store-restore --keys` on PG space with pending
-            //    rows; deferred from step 4e to step 6): restore embedded archive into PG WITHOUT
-            //    `--keys` -> warning `MEMORY_KEYS_MISSING`, 2 pending records; then bind via
-            //    production CLI `store-restore path=backups/from-emb --keys <memory.keys>`!
+            // 2. Fail closed (#4539 row 26, D251): an embedded archive restored into PostgreSQL
+            //    without `--keys` is refused with `MEMORY_KEYS_MISSING` and writes nothing, so the
+            //    one-pass restore with `--keys` that follows finds the space empty.
             let (no_keys_out, no_keys_json) = run_umbel_json(
                 ws_pg_cli.path(),
                 &["call", "store-restore", "path=backups/from-emb"],
             );
             assert_no_secrets_leaked(&no_keys_out, &all_secrets);
             assert!(
-                no_keys_out.status.success() && no_keys_json["success"] == json!(true),
-                "restore without --keys should succeed with warning: {no_keys_json}"
+                !no_keys_out.status.success()
+                    && no_keys_json["error"]["code"] == json!("MEMORY_KEYS_MISSING"),
+                "restore without --keys must be refused: {no_keys_json}"
             );
-            assert_eq!(no_keys_json["data"]["memoryKeys"], json!("missing"));
-            assert_eq!(no_keys_json["data"]["unreadableMemory"], json!(2));
             assert!(
-                no_keys_json["warnings"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|w| w["code"] == json!("MEMORY_KEYS_MISSING")),
-                "expected MEMORY_KEYS_MISSING warning: {no_keys_json}"
+                no_keys_json["error"]["suggestion"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("keys=")),
+                "the refusal says how to supply the keys: {no_keys_json}"
             );
 
             let keyring = open_pg_keyring(&keyring_cluster, &hsm);
-            // Mutate graph state between keyless import and pending bind without advancing
-            // document or memory heads (e.g. `PgGraphStore::apply`/`clear`): valid keys must
-            // still bind cleanly instead of failing a whole-space content_digest check (#80).
-            {
-                use umbel_store::{DocGraph, GraphBatch, GraphStore, Node};
-                let schema = space_schema_name(&keyring, "main");
-                let ctx = umbel_store_postgres::space::PgSpaceContext::new(
-                    runtime_pool(&content),
-                    Arc::clone(&keyring),
-                    "pg",
-                    "main",
-                    schema,
-                    24,
-                );
-                let pg_graph = umbel_store_postgres::PgGraphStore::new(ctx);
-                pg_graph
-                    .apply(
-                        GraphBatch {
-                            entries: vec![(
-                                "notes/alpha".to_owned(),
-                                Some(DocGraph {
-                                    nodes: vec![Node {
-                                        id: "tag:post-import".to_owned(),
-                                        kind: "tag".to_owned(),
-                                        label: "post-import".to_owned(),
-                                    }],
-                                    edges: Vec::new(),
-                                }),
-                            )],
-                        },
-                        2,
-                    )
-                    .expect("apply graph between keyless import and pending bind");
-            }
             let keyfile_arg = emb_keyfile.display().to_string();
             let (bind_out, bind_json) = run_umbel_json(
                 ws_pg_cli.path(),
@@ -304,105 +280,36 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert_no_secrets_leaked(&bind_out, &all_secrets);
             assert!(
                 bind_out.status.success() && bind_json["success"] == json!(true),
-                "production store-restore --keys pending bind failed: {bind_json}"
+                "one-pass store-restore --keys after the refusal failed: {bind_json}"
             );
-            assert_eq!(bind_json["data"]["keysBound"], json!(2));
             assert_eq!(bind_json["data"]["memoryKeys"], json!("rewrapped"));
-            assert_eq!(bind_json["data"]["unreadableMemory"], json!(0));
-            // D250 / #4749: binding pending AD v1 records must reseal both `memory_records` and
-            // `memory_versions` to native AD v2.
-            {
-                let schema = space_schema_name(&keyring, "main");
-                let rec_aad = content
-                    .run_sql_socket(
-                        content.superuser(),
-                        content.database(),
-                        &format!(
-                            "SELECT DISTINCT aad_version FROM \"{}\".memory_records;",
-                            schema.as_str()
-                        ),
-                    )
-                    .expect("query bound memory_records aad_version");
-                assert_eq!(
-                    rec_aad.trim(),
-                    "2",
-                    "pending-key bind must reseal memory_records to AD v2 (#4749), got: {rec_aad}"
-                );
-                let ver_aad = content
-                    .run_sql_socket(
-                        content.superuser(),
-                        content.database(),
-                        &format!(
-                            "SELECT DISTINCT aad_version FROM \"{}\".memory_versions;",
-                            schema.as_str()
-                        ),
-                    )
-                    .expect("query bound memory_versions aad_version");
-                assert_eq!(
-                    ver_aad.trim(),
-                    "2",
-                    "pending-key bind must reseal memory_versions to AD v2 (#4749), got: {ver_aad}"
-                );
-            }
+            assert!(bind_json["data"].get("unreadableMemory").is_none());
+            assert!(bind_json["data"].get("keysBound").is_none());
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
                 verify_seeded_reads(&host, "main", &id1, &id2, &id3).await;
             });
 
-            // 2a. Clean keyless restore followed by binding restore (without intervening graph
-            //     mutation) must keep `contentDigest` unchanged while resealing to AD v2 (#4749).
+            // 2b. Mixed `Keyfile` + `Wrapped` PostgreSQL archive: no production path makes one
+            //     now, so stage the embedded archive's records as pending rows with the testkit
+            //     import, write a native PG record beside them, and back up from PG (producing
+            //     both `keyfile` and `wrapped` descriptors in `memory-keys.jsonl`).
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
-            let (clean_nk_out, clean_nk_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &["call", "store-restore", "path=backups/from-emb"],
-            );
-            assert_no_secrets_leaked(&clean_nk_out, &all_secrets);
-            assert!(
-                clean_nk_out.status.success() && clean_nk_json["success"] == json!(true),
-                "clean keyless restore failed: {clean_nk_json}"
-            );
-            assert!(
-                clean_nk_json["data"]["contentDigest"].is_null(),
-                "keyless restore with unreadable memory omits contentDigest: {clean_nk_json}"
-            );
-            let (clean_bind_out, clean_bind_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/from-emb",
-                    "--keys",
-                    &keyfile_arg,
-                ],
-            );
-            assert_no_secrets_leaked(&clean_bind_out, &all_secrets);
-            assert!(
-                clean_bind_out.status.success() && clean_bind_json["success"] == json!(true),
-                "clean pending bind failed: {clean_bind_json}"
-            );
-            let clean_bind_digest = clean_bind_json["data"]["contentDigest"]
-                .as_str()
-                .expect("post-bind contentDigest")
-                .to_owned();
-            assert!(clean_bind_digest.starts_with("sha256:"));
-            let (chk_out, chk_json) =
-                run_umbel_json(ws_pg_cli.path(), &["call", "store-check", "space=main"]);
-            assert_no_secrets_leaked(&chk_out, &all_secrets);
-            assert!(
-                chk_out.status.success() && chk_json["success"] == json!(true),
-                "store-check after AD v2 pending bind failed: {chk_json}"
-            );
-
-            // 2b. Mixed `Keyfile` (pending embedded) + `Wrapped` (native PG) archive round trip:
-            //     restore embedded archive without `--keys`, write a native PG record alongside
-            //     the pending rows, back up from PG (producing both `keyfile` and `wrapped`
-            //     descriptors in `memory-keys.jsonl`), and restore into an empty PG space!
-            wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
-            let (mk_nk_out, mk_nk_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &["call", "store-restore", "path=backups/from-emb"],
-            );
-            assert!(mk_nk_out.status.success() && mk_nk_json["success"] == json!(true));
+            {
+                let schema = space_schema_name(&keyring, "main");
+                let ctx = umbel_store_postgres::space::PgSpaceContext::new(
+                    runtime_pool(&content),
+                    Arc::clone(&keyring),
+                    "pg",
+                    "main",
+                    schema,
+                    24,
+                );
+                let mut items = read_archive_items(&pg_from_emb).into_iter().map(Ok);
+                umbel_store_postgres::PgSpaceAdmin::new(ctx)
+                    .import_allowing_pending(&mut items)
+                    .expect("stage the embedded archive as pending rows (testkit)");
+            }
             let id_mixed_pg = rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
                 let m = call(
@@ -441,7 +348,7 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 "mixed backup must hold both keyfile and wrapped descriptors: {mixed_keys_text}"
             );
             // Mixed `Keyfile` + `Wrapped` PostgreSQL archive cannot restore directly into embedded:
-            // must be refused clearly naming `memory-keys.jsonl`.
+            // one keys= cannot supply both, so it is refused clearly naming `memory-keys.jsonl`.
             {
                 let ws_mixed_emb = support::workspace(EMBEDDED_CLI_TOML);
                 copy_dir_recursive(
@@ -474,18 +381,37 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                     "{me_json}"
                 );
             }
+            // Into PostgreSQL, the target keyring holds the wrapped record's epoch; without
+            // `--keys` the keyfile records have no key, so the restore is refused whole.
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
-            let (mixed_res_out, mixed_res_json) = run_umbel_json(
+            let (mixed_nk_out, mixed_nk_json) = run_umbel_json(
                 ws_pg_cli.path(),
                 &["call", "store-restore", "path=backups/mixed-pg"],
             );
             assert!(
-                mixed_res_out.status.success() && mixed_res_json["success"] == json!(true),
-                "mixed Keyfile+Wrapped PG restore must succeed: {mixed_res_json}"
+                !mixed_nk_out.status.success()
+                    && mixed_nk_json["error"]["code"] == json!("MEMORY_KEYS_MISSING"),
+                "mixed restore without its keyfile keys must be refused: {mixed_nk_json}"
             );
-            assert_eq!(mixed_res_json["data"]["unreadableMemory"], json!(2));
+            // With `--keys <memory.keys>` (keyfile records) and the target keyring (wrapped
+            // record), it restores in one pass.
+            let (mixed_res_out, mixed_res_json) = run_umbel_json(
+                ws_pg_cli.path(),
+                &[
+                    "call",
+                    "store-restore",
+                    "path=backups/mixed-pg",
+                    "--keys",
+                    &keyfile_arg,
+                ],
+            );
+            assert!(
+                mixed_res_out.status.success() && mixed_res_json["success"] == json!(true),
+                "mixed Keyfile+Wrapped PG restore with --keys must succeed: {mixed_res_json}"
+            );
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
+                verify_seeded_reads(&host, "main", &id1, &id2, &id3).await;
                 let r = call(
                     &host,
                     human("ada"),
@@ -537,7 +463,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                     pm_out.status.success() && pm_json["success"] == json!(true),
                     "mixed PG restore with poisoned embedded keyfile failed: {pm_json}"
                 );
-                assert_eq!(pm_json["data"]["unreadableMemory"], json!(0));
                 rt.block_on(async {
                     let host = seal_combined(ws_pg_probe.path(), None);
                     let r = call(
@@ -561,8 +486,7 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             // 2c. D83 destroyed-key markers on Embedded -> PG restore:
             //     Write a 4th record in `ws_emb`, back up BEFORE forgetting it, then forget it so
             //     `memory.keys` holds a destroyed-key marker; restoring that pre-forget archive
-            //     into PG with the post-forget keyfile must erase the forgotten record (0 pending
-            //     rows, never bindable!).
+            //     into PG with the post-forget keyfile must erase the forgotten record.
             let ws_d83 = support::workspace(&combined_embedded_toml());
             let (d83_keep, d83_forget) = rt.block_on(async {
                 let host = seal_combined(ws_d83.path(), None);
@@ -575,13 +499,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 &["call", "store-backup", "path=backups/pre-forget"],
             );
             assert!(d83_bak_out.status.success() && d83_bak_json["success"] == json!(true));
-            let d83_pre_forget_keys = ws_d83.path().join("pre-forget-memory.keys");
-            std::fs::copy(
-                ws_d83.path().join("state/spaces/main/store/memory.keys"),
-                &d83_pre_forget_keys,
-            )
-            .unwrap();
-            let d83_pre_forget_keys_arg = d83_pre_forget_keys.display().to_string();
             with_embedded_toml(ws_d83.path(), &combined_embedded_toml());
             rt.block_on(async {
                 let host = seal_combined(ws_d83.path(), None);
@@ -618,9 +535,8 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 d83_res_out.status.success() && d83_res_json["success"] == json!(true),
                 "D83 pre-forget Embedded->PG restore failed: {d83_res_json}"
             );
-            assert_eq!(d83_res_json["data"]["unreadableMemory"], json!(0));
             assert_eq!(d83_res_json["data"]["memoryKeys"], json!("rewrapped"));
-            // Re-running store-restore with keys must be refused (0 pending rows left to bind).
+            // Re-running store-restore with keys is refused: a non-empty target always is.
             let (d83_rebind_out, d83_rebind_json) = run_umbel_json(
                 ws_pg_cli.path(),
                 &[
@@ -634,117 +550,11 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert!(
                 !d83_rebind_out.status.success()
                     && d83_rebind_json["error"]["code"] == json!("STORE_RESTORE_INVALID"),
-                "D83 forgotten record must be erased (not left pending/bindable): {d83_rebind_json}"
+                "a restore into the restored (non-empty) space must be refused: {d83_rebind_json}"
             );
 
-            // 2d. Pending-bind archive-digest guard + post-forget D83 erasure during pending bind
-            //     (including a marker-only keyfile with 0 live keys):
-            wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
-            let (p_nk_out, p_nk_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &["call", "store-restore", "path=backups/pre-forget"],
-            );
-            assert!(p_nk_out.status.success() && p_nk_json["success"] == json!(true));
-            assert_eq!(p_nk_json["data"]["unreadableMemory"], json!(2));
-
-            // Wrong archive sharing identical heads (documents=2, memory=4) must be refused by
-            // the `_pendingArchiveDigest` guard specifically!
-            let (wrong_arch_out, wrong_arch_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/from-emb",
-                    "--keys",
-                    &keyfile_arg,
-                ],
-            );
-            assert!(
-                !wrong_arch_out.status.success()
-                    && wrong_arch_json["error"]["code"] == json!("STORE_RESTORE_INVALID")
-                    && wrong_arch_json["error"]["message"]
-                        .as_str()
-                        .is_some_and(|m| m.contains("do not match this archive's digest")),
-                "pending-bind against a different archive with matching heads must be refused by _pendingArchiveDigest: {wrong_arch_json}"
-            );
-
-            // An ordinary `mem-remember` write advancing `memory_rev` past `manifest.heads.memory`
-            // must NOT lock out pending-row binding for the existing pending rows!
-            let id_intervening = rt.block_on(async {
-                let host = seal_combined(ws_pg_probe.path(), None);
-                let m = call(
-                    &host,
-                    human("ada"),
-                    "mem-remember",
-                    json!({
-                        "space": "main",
-                        "args": {
-                            "n": 77,
-                            "subject": "intervening-write",
-                            "text": "Written after keyless import before pending bind.",
-                            "tags": ["intervening"]
-                        }
-                    }),
-                )
-                .await;
-                assert!(m.success, "intervening mem-remember failed: {m:?}");
-                m.data.unwrap()["ids"][0].as_str().unwrap().to_owned()
-            });
-
-            // Bind with post-forget keyfile: `d83_keep` is bound and `d83_forget` is erased!
-            let (pb_d83_out, pb_d83_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/pre-forget",
-                    "--keys",
-                    &d83_keyfile_arg,
-                ],
-            );
-            assert!(
-                pb_d83_out.status.success() && pb_d83_json["success"] == json!(true),
-                "post-forget pending bind failed: {pb_d83_json}"
-            );
-            assert_eq!(pb_d83_json["data"]["keysBound"], json!(1));
-            assert_eq!(pb_d83_json["data"]["keysErased"], json!(1));
-            assert_eq!(pb_d83_json["data"]["unreadableMemory"], json!(0));
-            // Verify the intervening record written before the bind stays readable (#76).
-            rt.block_on(async {
-                let host = seal_combined(ws_pg_probe.path(), None);
-                let iv = call(
-                    &host,
-                    human("ada"),
-                    "mem-read",
-                    json!({ "space": "main", "args": { "op": "show", "id": id_intervening } }),
-                )
-                .await;
-                assert!(
-                    iv.success,
-                    "intervening record must stay readable after bind: {iv:?}"
-                );
-                assert_eq!(
-                    iv.data.unwrap()["result"]["text"],
-                    json!("Written after keyless import before pending bind.")
-                );
-            });
-            // Pre-forget keyfile afterwards cannot revive `d83_forget`.
-            let (revive_out, revive_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/pre-forget",
-                    "--keys",
-                    &d83_pre_forget_keys_arg,
-                ],
-            );
-            assert!(
-                !revive_out.status.success()
-                    && revive_json["error"]["code"] == json!("STORE_RESTORE_INVALID"),
-                "pre-forget keyfile must not revive a D83-erased pending record: {revive_json}"
-            );
-
+            // 2d. A marker-only keyfile (0 live keys, 2 forget markers) restores the pre-forget
+            //     archive in one pass: both records are erased, none is left pending.
             // Marker-only keyfile (0 live keys, 2 forget markers): forget `d83_keep` too and bind.
             let ws_d83_all = support::workspace(&combined_embedded_toml());
             let all_forgotten_keys = ws_d83_all.path().join("all-forgotten.keys");
@@ -768,11 +578,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             }
             let all_forgotten_keys_arg = all_forgotten_keys.display().to_string();
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
-            let (mo_nk_out, mo_nk_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &["call", "store-restore", "path=backups/pre-forget"],
-            );
-            assert!(mo_nk_out.status.success() && mo_nk_json["success"] == json!(true));
             let (mo_bind_out, mo_bind_json) = run_umbel_json(
                 ws_pg_cli.path(),
                 &[
@@ -785,11 +590,24 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             );
             assert!(
                 mo_bind_out.status.success() && mo_bind_json["success"] == json!(true),
-                "marker-only keyfile pending bind must succeed: {mo_bind_json}"
+                "marker-only keyfile restore must succeed: {mo_bind_json}"
             );
-            assert_eq!(mo_bind_json["data"]["keysBound"], json!(0));
-            assert_eq!(mo_bind_json["data"]["keysErased"], json!(2));
-            assert_eq!(mo_bind_json["data"]["unreadableMemory"], json!(0));
+            rt.block_on(async {
+                let host = seal_combined(ws_pg_probe.path(), None);
+                for id in [&d83_keep, &d83_forget] {
+                    let gone = call(
+                        &host,
+                        human("ada"),
+                        "mem-read",
+                        json!({ "space": "main", "args": { "op": "show", "id": id } }),
+                    )
+                    .await;
+                    assert!(
+                        !gone.success || gone.data.as_ref().is_some_and(|d| d["result"].is_null()),
+                        "a record whose key the marker-only keyfile destroyed stays erased: {gone:?}"
+                    );
+                }
+            });
 
             // Re-restore `backups/pre-forget` with `d83_keyfile_arg` for the read assertions below.
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
@@ -851,17 +669,12 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert_eq!(e2p_json["data"]["sourceKind"], json!("embedded"));
             assert_eq!(e2p_json["data"]["targetKind"], json!("postgres"));
             assert_eq!(e2p_json["data"]["memoryKeys"], json!("rewrapped"));
-            assert_eq!(e2p_json["data"]["unreadableMemory"], json!(0));
             assert_eq!(e2p_json["data"]["healthy"], json!(true));
             let e2p_digest = e2p_json["data"]["contentDigest"]
                 .as_str()
                 .unwrap()
                 .to_owned();
             assert!(e2p_digest.starts_with("sha256:"));
-            assert_eq!(
-                clean_bind_digest, e2p_digest,
-                "pending-key bind reseal to AD v2 must preserve contentDigest (#4749)"
-            );
 
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
@@ -1094,7 +907,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 "PG -> PG rewrap restore failed: {p2p_rewrap_json}"
             );
             assert_eq!(p2p_rewrap_json["data"]["memoryKeys"], json!("rewrapped"));
-            assert_eq!(p2p_rewrap_json["data"]["unreadableMemory"], json!(0));
             // Rewrapped PG->PG restore must report the actual post-restore archiveDigest, not the
             // source manifest's digest (#64/#73).
             let (rw_bak_out, rw_bak_json) = run_umbel_json(
@@ -1140,7 +952,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                 p2p_json["data"]["archiveDigest"], pg_manifest["digest"],
                 "PG->PG restore on same keyring after re-init must preserve archiveDigest verbatim"
             );
-            assert_eq!(p2p_json["data"]["unreadableMemory"], json!(0));
             assert_eq!(p2p_json["data"]["healthy"], json!(true));
             let pg_content_digest = p2p_json["data"]["contentDigest"]
                 .as_str()
@@ -1172,7 +983,7 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             copy_dir_recursive(&pg_archive, &ws_emb_from_pg.path().join("backups/from-pg"));
 
             // Omitting `--keys` when no `[keyring]` is configured must refuse with
-            // `STORE_RESTORE_INVALID` rather than creating an permanently unreadable store.
+            // `MEMORY_KEYS_MISSING` (D251) rather than creating a permanently unreadable store.
             let (no_kr_out, no_kr_json) = run_umbel_json(
                 ws_emb_from_pg.path(),
                 &["call", "store-restore", "path=backups/from-pg"],
@@ -1181,7 +992,7 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert!(!no_kr_out.status.success());
             assert_eq!(
                 no_kr_json["error"]["code"],
-                json!("STORE_RESTORE_INVALID"),
+                json!("MEMORY_KEYS_MISSING"),
                 "PG->Embedded without keyring or --keys must fail: {no_kr_json}"
             );
             assert!(
@@ -1211,7 +1022,6 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
             assert_eq!(p2e_json["data"]["sourceKind"], json!("postgres"));
             assert_eq!(p2e_json["data"]["targetKind"], json!("embedded"));
             assert_eq!(p2e_json["data"]["memoryKeys"], json!("rewrapped"));
-            assert_eq!(p2e_json["data"]["unreadableMemory"], json!(0));
             assert_eq!(p2e_json["data"]["healthy"], json!(true));
             // Cross-backend `contentDigest` MUST match PostgreSQL's `contentDigest`!
             assert_eq!(
@@ -1290,8 +1100,7 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
 
             // 8. Destroyed epoch (`KEYRING_EPOCH_MISSING`):
             //    Re-init empty PG space, advance to epoch 2, destroy epoch 1 via `KeyAdmin`, and
-            //    restore `backups/from-pg` -> succeeds with warning `KEYRING_EPOCH_MISSING`,
-            //    `missingEpochs: [1]`, epoch 2 record readable, epoch 1 records unreadable!
+            //    restore `backups/from-pg` -> refused with `KEYRING_EPOCH_MISSING` (D251).
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
             {
                 use umbel_store::KeyAdmin;
@@ -1310,110 +1119,66 @@ fn cross_backend_space_archives_all_four_directions_tamper_epochs_and_secret_hyg
                     .expect("destroy epoch 1 via KeyAdmin");
             }
 
-            let (de_out, de_json) = run_umbel_json(
-                ws_pg_cli.path(),
-                &["call", "store-restore", "path=backups/from-pg"],
-            );
-            assert_no_secrets_leaked(&de_out, &all_secrets);
-            assert!(
-                de_out.status.success() && de_json["success"] == json!(true),
-                "restore with destroyed epoch 1 must succeed with warning: {de_json}"
-            );
-            assert_eq!(de_json["data"]["missingEpochs"], json!([1]));
-            assert_eq!(de_json["data"]["unreadableMemory"], json!(3));
-            assert!(
-                de_json["warnings"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|w| w["code"] == json!("KEYRING_EPOCH_MISSING")),
-                "expected KEYRING_EPOCH_MISSING warning: {de_json}"
-            );
-
-            // Epoch 2 record reads cleanly; epoch 1 records remain unreadable!
-            rt.block_on(async {
-                let host = seal_combined(ws_pg_probe.path(), None);
-                let ok_e2 = call(
-                    &host,
-                    human("ada"),
-                    "mem-read",
-                    json!({ "space": "main", "args": { "op": "show", "id": id_pg_e2 } }),
-                )
-                .await;
+            // Fail closed (D251): every epoch 1 record's key is gone, so the restore is refused
+            // whole with `KEYRING_EPOCH_MISSING` naming the epoch, and writes nothing: running it
+            // again meets the same refusal, not the non-empty target's.
+            for attempt in ["first", "second"] {
+                let (de_out, de_json) = run_umbel_json(
+                    ws_pg_cli.path(),
+                    &["call", "store-restore", "path=backups/from-pg"],
+                );
+                assert_no_secrets_leaked(&de_out, &all_secrets);
                 assert!(
-                    ok_e2.success,
-                    "epoch 2 record must remain readable: {ok_e2:?}"
+                    !de_out.status.success()
+                        && de_json["error"]["code"] == json!("KEYRING_EPOCH_MISSING"),
+                    "{attempt} restore with destroyed epoch 1 must be refused: {de_json}"
                 );
                 assert_eq!(
-                    ok_e2.data.unwrap()["result"]["text"],
-                    json!("Native PG AD v2 record sealed under epoch 2.")
+                    de_json["error"]["details"]["epochs"],
+                    json!([1]),
+                    "{de_json}"
                 );
-
-                let unreadable_e1 = call(
-                    &host,
-                    human("ada"),
-                    "mem-read",
-                    json!({ "space": "main", "args": { "op": "show", "id": id_pg_e1 } }),
-                )
-                .await;
                 assert!(
-                    !unreadable_e1.success
-                        || unreadable_e1
-                            .data
-                            .as_ref()
-                            .is_some_and(|d| d["result"].is_null()),
-                    "destroyed epoch 1 record must be unreadable: {unreadable_e1:?}"
+                    de_json["error"]["suggestion"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("keys=")),
+                    "{de_json}"
                 );
-            });
+            }
 
-            // Destroyed epoch on PG -> Embedded also succeeds with KEYRING_EPOCH_MISSING and
-            // preserves the live epoch 2 record.
+            // The same refusal on PG -> Embedded, writing nothing there either.
             let ws_emb_partial = support::workspace(EMBEDDED_CLI_TOML);
             copy_dir_recursive(&pg_archive, &ws_emb_partial.path().join("backups/from-pg"));
-            let (dep_out, dep_json) = run_umbel_json(
-                ws_emb_partial.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/from-pg",
-                    "--keys",
-                    &pg_ws_arg,
-                ],
-            );
-            assert_no_secrets_leaked(&dep_out, &all_secrets);
-            assert!(
-                dep_out.status.success() && dep_json["success"] == json!(true),
-                "PG->Embedded restore with destroyed epoch 1 must succeed with warning: {dep_json}"
-            );
-            assert_eq!(dep_json["data"]["missingEpochs"], json!([1]));
-            assert_eq!(dep_json["data"]["unreadableMemory"], json!(3));
-            assert!(
-                dep_json["warnings"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|w| w["code"] == json!("KEYRING_EPOCH_MISSING")),
-                "expected KEYRING_EPOCH_MISSING warning: {dep_json}"
-            );
-            with_embedded_toml(ws_emb_partial.path(), &combined_embedded_toml());
-            rt.block_on(async {
-                let host = seal_combined(ws_emb_partial.path(), None);
-                let ok_e2 = call(
-                    &host,
-                    human("ada"),
-                    "mem-read",
-                    json!({ "space": "main", "args": { "op": "show", "id": id_pg_e2 } }),
-                )
-                .await;
+            for attempt in ["first", "second"] {
+                let (dep_out, dep_json) = run_umbel_json(
+                    ws_emb_partial.path(),
+                    &[
+                        "call",
+                        "store-restore",
+                        "path=backups/from-pg",
+                        "--keys",
+                        &pg_ws_arg,
+                    ],
+                );
+                assert_no_secrets_leaked(&dep_out, &all_secrets);
                 assert!(
-                    ok_e2.success,
-                    "PG->Embedded epoch 2 record must remain readable: {ok_e2:?}"
+                    !dep_out.status.success()
+                        && dep_json["error"]["code"] == json!("KEYRING_EPOCH_MISSING"),
+                    "{attempt} PG->Embedded restore with destroyed epoch 1 must be refused: {dep_json}"
                 );
                 assert_eq!(
-                    ok_e2.data.unwrap()["result"]["text"],
-                    json!("Native PG AD v2 record sealed under epoch 2.")
+                    dep_json["error"]["details"]["epochs"],
+                    json!([1]),
+                    "{dep_json}"
                 );
-            });
+            }
+            assert!(
+                !ws_emb_partial
+                    .path()
+                    .join("state/spaces/main/store/memory.sqlite3")
+                    .exists(),
+                "a refused restore leaves no memory database"
+            );
         },
     );
 }

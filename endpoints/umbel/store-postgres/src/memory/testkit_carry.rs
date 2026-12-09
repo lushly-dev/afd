@@ -5,8 +5,10 @@
 //! harness (`tests/it/conformance.rs`), each temporary space directory gets a distinct random
 //! schema name to isolate parallel cases in one shared PostgreSQL cluster; `carry_keys` copies the
 //! source schema's epoch keys into the target schema, rewraps the target's non-memory-unit rows
-//! from its fresh epoch key to the copied epoch key, and binds the pending imported memory rows
-//! preserving exact wrapped keys and sealed blobs.
+//! from its fresh epoch key to the copied epoch key, and binds any pending memory rows preserving
+//! exact wrapped keys and sealed blobs. The hook now runs before `import()` on an empty target
+//! (#4539 row 26, D251: an import without its keys is refused), so it finds pending rows only in
+//! tests that seed them through `PgSpaceAdmin::import_allowing_pending`.
 
 use std::collections::HashMap;
 

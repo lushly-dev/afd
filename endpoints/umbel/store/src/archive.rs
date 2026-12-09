@@ -9,6 +9,7 @@
 //!   content hash computed inside the store, `memory-key` entries omitted), equal across backends
 //!   whatever their seals.
 
+mod coverage;
 mod validate;
 
 use std::collections::BTreeMap;
@@ -24,6 +25,8 @@ use crate::envelope::{
     Assurance, DECLARED_ASSURANCE_ENVELOPE_VERSION, Envelope, LATEST_ENVELOPE_VERSION,
 };
 use crate::error::{Result, StoreError};
+
+pub use coverage::{CoveredMemoryKeys, KeyDescriptor, KeySupply, MemoryKeyCoverage};
 
 /// The space archive format version (`schemas/space-archive.v1.json`).
 pub const ARCHIVE_VERSION: u32 = 1;

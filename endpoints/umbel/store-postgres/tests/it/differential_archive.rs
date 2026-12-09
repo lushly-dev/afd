@@ -25,7 +25,9 @@ use umbel_store::{
     StoreError,
 };
 use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
-use umbel_store_postgres::{PgDocumentStore, PgGraphStore, PgMemoryStore, PgSpaceAdmin};
+use umbel_store_postgres::{
+    PgDocumentStore, PgGraphStore, PgMemoryStore, PgSpaceAdmin, carry_memory_keys_between_schemas,
+};
 
 use crate::pair::PgTestEnv;
 
@@ -43,12 +45,22 @@ pub(crate) struct Known {
     issue: u32,
 }
 
-const KNOWN: &[Known] = &[];
+const KNOWN: &[Known] = &[
+    // Surfaced by settling row 26 (D251), not in the review's table: with each import now given
+    // its keys, PostgreSQL authenticates a live record's sealed bytes as it binds the key and
+    // refuses damage (`SealInvalid`), while embedded copies the sealed bytes as given and finds
+    // the damage only on read. Before, PostgreSQL staged the record unbound and accepted it too.
+    Known {
+        fault: "memory-sealed-damaged",
+        row: 26,
+        issue: 4735,
+    },
+];
 
 /// The faults of the section 4 rows #4539 settled, and of #4700, by refusing the archive on both
 /// backends, each with words both backends' refusal holds, so an earlier check refusing it does
 /// not pass for the row's. `items-reversed` puts row 22's tombstone before the live versions.
-const SETTLED_REFUSED: [(&str, &[&str], &str); 9] = [
+const SETTLED_REFUSED: [(&str, &[&str], &str); 10] = [
     ("row 18", &["graph-label-too-long"], "a node label"),
     (
         "row 19",
@@ -90,6 +102,8 @@ const SETTLED_REFUSED: [(&str, &[&str], &str); 9] = [
         &["memory-created-rev-negative"],
         "`createdRev` is negative",
     ),
+    // Row 26(a), D251: a live record whose key descriptor is gone.
+    ("row 26", &["memory-key-dropped"], "has no descriptor"),
 ];
 
 /// The corpus both backends hold: documents, plugin records, their graph and memory records.
@@ -677,7 +691,7 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
         &PgGraphStore::new(ctx.clone()),
         &PgMemoryStore::new(ctx.clone()),
     );
-    let postgres_items = export(&PgSpaceAdmin::new(ctx));
+    let postgres_items = export(&PgSpaceAdmin::new(ctx.clone()));
 
     let kinds = |items: &[ArchiveItem]| {
         let mut counts = BTreeMap::new();
@@ -695,21 +709,25 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
     // A fresh `main` space for each import: the sample items name it.
     let targets = tempfile::tempdir().unwrap();
     let mut n = 0;
+    // Each import gets its memory keys first (#4539 row 26, D251: an import without them is
+    // refused): the source's `memory.keys` on embedded, its epochs on PostgreSQL.
+    let source_keys = dir.path().join("main/store/memory.keys");
     let mut import_embedded = |items: Vec<ArchiveItem>| {
         n += 1;
-        let space = EmbeddedBackend::new(
-            targets.path().join(format!("e{n}")),
-            StoreOptions::default(),
-        )
-        .open_space("main")
-        .expect("fresh embedded space");
+        let root = targets.path().join(format!("e{n}"));
+        let space = EmbeddedBackend::new(&root, StoreOptions::default())
+            .open_space("main")
+            .expect("fresh embedded space");
+        std::fs::copy(&source_keys, root.join("main/store/memory.keys"))
+            .expect("carry memory.keys");
         space.admin.import(&mut items.into_iter().map(Ok))
     };
     let mut m = 0;
     let mut import_postgres = |items: Vec<ArchiveItem>| {
         m += 1;
-        let ctx = pg.provision_space_as("main", &format!("st-target-{m}"), cache.path());
-        PgSpaceAdmin::new(ctx).import(&mut items.into_iter().map(Ok))
+        let target = pg.provision_space_as("main", &format!("st-target-{m}"), cache.path());
+        carry_memory_keys_between_schemas(&ctx, &target).expect("carry memory keys");
+        PgSpaceAdmin::new(target).import(&mut items.into_iter().map(Ok))
     };
     let (differences, stale, tried) = run(
         &archives,
@@ -735,8 +753,8 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
         "only {tried} archives applied to both exports"
     );
     assert!(stale.is_empty(), "{}", stale.join("\n"));
-    // Rows 18 to 22 (#4539) and #4700, settled by refusing: each fault alone is refused as invalid
-    // by both importers, not only answered alike.
+    // Rows 18 to 22, 26(a) (#4539), and #4700, settled by refusing: each fault alone is refused as
+    // invalid by both importers, not only answered alike.
     for (settled, faults, words) in SETTLED_REFUSED {
         let archive = Seeded {
             faults: faults.iter().map(|f| (*f, 0)).collect(),
@@ -782,16 +800,21 @@ fn the_archive_differential_catches_a_drifted_importer() {
     let archives = seeded(SEED, 0);
     let targets = tempfile::tempdir().unwrap();
     let mut n = 0;
+    // A fresh space holding the source's `memory.keys`, as a restore needs (D251).
+    let source_keys = dir.path().join("source/main/store/memory.keys");
+    let fresh = |root: &std::path::Path| {
+        let space = EmbeddedBackend::new(root, StoreOptions::default())
+            .open_space("main")
+            .expect("fresh space");
+        std::fs::copy(&source_keys, root.join("main/store/memory.keys"))
+            .expect("carry memory.keys");
+        space
+    };
     let mut import = |items: Vec<ArchiveItem>| {
         n += 1;
-        EmbeddedBackend::new(
-            targets.path().join(format!("t{n}")),
-            StoreOptions::default(),
-        )
-        .open_space("main")
-        .expect("fresh space")
-        .admin
-        .import(&mut items.into_iter().map(Ok))
+        fresh(&targets.path().join(format!("t{n}")))
+            .admin
+            .import(&mut items.into_iter().map(Ok))
     };
     let mut accept_all = |_: Vec<ArchiveItem>| Ok(());
     let agreeing = [Known {
@@ -835,20 +858,13 @@ fn the_archive_differential_catches_a_drifted_importer() {
 
     let mut import_again = |items: Vec<ArchiveItem>| {
         n += 1;
-        EmbeddedBackend::new(
-            targets.path().join(format!("t{n}")),
-            StoreOptions::default(),
-        )
-        .open_space("main")
-        .expect("fresh space")
-        .admin
-        .import(&mut items.into_iter().map(Ok))
+        fresh(&targets.path().join(format!("t{n}")))
+            .admin
+            .import(&mut items.into_iter().map(Ok))
     };
     let mut import_other = |items: Vec<ArchiveItem>| {
         let other = tempfile::tempdir().unwrap();
-        EmbeddedBackend::new(other.path(), StoreOptions::default())
-            .open_space("main")
-            .expect("fresh space")
+        fresh(other.path())
             .admin
             .import(&mut items.into_iter().map(Ok))
     };

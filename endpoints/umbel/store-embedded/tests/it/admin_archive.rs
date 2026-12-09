@@ -328,25 +328,30 @@ fn export_import_round_trip_preserves_digests_and_snapshot_isolates_writes() {
         "snapshot must isolate post-snapshot writes"
     );
 
-    // Import into empty destination space (archive contains no key material).
+    // The archive holds no key material: without memory.keys beside the target, the import
+    // refuses its live memory and writes nothing, documents included (#4539 row 26, D251).
     let dst = dst_backend.provision_space("main").unwrap();
-    let mut iter = exported.into_iter().map(Ok);
-    dst.admin.import(&mut iter).unwrap();
-
-    // Without memory.keys placed beside memory.sqlite3, memory reads fail with KeysMissing.
+    let mut keyless = exported.clone().into_iter().map(Ok);
     assert_eq!(
-        dst.memory
-            .get(&mem_id, AsOf::at(t0), ReadFlags::at(t0), &reader)
-            .unwrap_err(),
+        dst.admin.import(&mut keyless).unwrap_err(),
         StoreError::KeysMissing
     );
+    assert!(
+        dst.documents
+            .get_document(&doc_id, &reader)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(dst.admin.snapshot().unwrap().heads().documents, 0);
 
-    // Place memory.keys beside the imported database, triggering FTS rebuild and unlocking plaintext.
+    // Place memory.keys first; the import adopts it and unlocks plaintext.
     std::fs::copy(
         src_backend.space_dir("main").join("store/memory.keys"),
         dst_backend.space_dir("main").join("store/memory.keys"),
     )
     .unwrap();
+    let mut iter = exported.into_iter().map(Ok);
+    dst.admin.import(&mut iter).unwrap();
 
     // Digests (both archive and content) must match!
     let dst_digests = dst.admin.digest().unwrap();
@@ -649,16 +654,13 @@ fn generate_postgres_embedded_v1_fixture() {
     println!("TEST_EMBEDDED_V1_ARCHIVE_JSON = {json}");
 }
 
-/// #3701: embedded schema v3 persists unresolved PostgreSQL `Wrapped` descriptors and AD v2
-/// mirrors (`aad`, `recordMirror`, `versionMirror`), re-exports them verbatim with stable
-/// `archive_digest`, copies them in `MemoryStore::backup`, cleans them up on `forget`, and
-/// rejects malformed wrapped/mirror invariants atomically.
+/// #3701, as #4539 row 26 (D251) amends it: an embedded import refuses an unresolved PostgreSQL
+/// `Wrapped` descriptor (this store has no keyring) and writes nothing; one whose key a forget
+/// destroyed restores erased; and malformed wrapped/mirror invariants are refused atomically.
 #[test]
-fn embedded_v3_preserves_unresolved_pg_wrapped_keys_and_ad_v2_mirrors() {
+fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
     use umbel_store::StoreAdmin as _;
-    use umbel_store::archive::{
-        ArchiveDigestHasher, ArchiveMemoryKey, MemoryArchiveState, base64url_encode,
-    };
+    use umbel_store::archive::{ArchiveMemoryKey, MemoryArchiveState, base64url_encode};
     use umbel_store::memory::{Invalidate, InvalidationReason};
 
     let dir = tempdir().unwrap();
@@ -802,12 +804,6 @@ fn embedded_v3_preserves_unresolved_pg_wrapped_keys_and_ad_v2_mirrors() {
         })
         .collect();
 
-    let mut expected_hasher = ArchiveDigestHasher::new();
-    for item in &mixed_items {
-        expected_hasher.push(item).unwrap();
-    }
-    let expected_digest = expected_hasher.finish();
-
     // Extract keyfile containing ONLY `id1` (matching a partial PG->Embedded restore where `id2`
     // and `id3` had missing epochs).
     let src_keys_path = src_backend
@@ -824,93 +820,103 @@ fn embedded_v3_preserves_unresolved_pg_wrapped_keys_and_ad_v2_mirrors() {
 
     let dst_backend = EmbeddedBackend::new(dir.path().join("dst"), opts());
     let dst = dst_backend.open_space_concrete("main").unwrap();
+    // Fail closed (#4539 row 26, D251): this store has no keyring, so `id2` and `id3` stay
+    // unresolved, and the import refuses with the first one's epoch and writes nothing.
+    let mut stream = mixed_items.clone().into_iter().map(Ok);
+    assert_eq!(
+        dst.admin
+            .import_with_memory_keys(&mut stream, Some(&partial_keys))
+            .unwrap_err(),
+        StoreError::EpochMissing { epoch: 7 }
+    );
+    assert!(
+        umbel_store_embedded::is_space_empty_readonly(&dst_backend.space_dir("main"), opts())
+            .unwrap(),
+        "a refused import leaves the target empty"
+    );
+
+    // A forget recorded on embedded destroys their keys (D83), which covers them.
+    for id in [&id2, &id3] {
+        partial_keys.entries.insert(
+            id.clone(),
+            umbel_store_embedded::ExportedKeyEntry::Destroyed {
+                kind: umbel_store_embedded::DestroyedKeyKind::Forget,
+                at: t0 + 50,
+                settled: true,
+            },
+        );
+    }
     let mut stream = mixed_items.clone().into_iter().map(Ok);
     dst.admin
         .import_with_memory_keys(&mut stream, Some(&partial_keys))
-        .expect("import mixed Keyfile + Wrapped AD v2 items into embedded v3");
+        .expect("import mixed Keyfile + Wrapped AD v2 items whose wrapped keys are destroyed");
 
-    // Snapshot re-export must reproduce every descriptor, aad, and mirror verbatim, with identical
-    // archive_digest.
-    let snap = dst.admin.snapshot().unwrap();
-    assert_eq!(snap.archive_digest().unwrap(), expected_digest);
+    // The destroyed keys erase both records on import (D83): each restores as a
+    // `forget-recovered` tombstone with an `erased` change, no `wrapped` descriptor or pending
+    // wrapped row survives, and the keyfile record re-exports verbatim.
     let mut reexported = Vec::new();
-    snap.export(&mut |item| {
-        reexported.push(item);
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(reexported, mixed_items);
-
-    // Readable local record opens normally; unresolved wrapped record is absent/unreadable.
-    let got1 = dst
-        .handle
-        .memory
-        .get(
-            &id1,
-            AsOf {
-                valid: t0,
-                recorded: t0 + 100,
-            },
-            ReadFlags::at(t0 + 100),
-            &reader,
-        )
+    dst.admin
+        .snapshot()
         .unwrap()
-        .expect("id1 must remain readable");
-    assert_eq!(got1.text, "Readable local record.");
-
-    // `MemoryStore::backup` copies `pending_wrapped_records` and `pending_wrapped_versions` too.
-    let copy_dir = dir.path().join("mem-copy");
-    dst.handle.memory.backup(&copy_dir).unwrap();
-    let copy_conn = rusqlite::Connection::open(copy_dir.join("memory.sqlite3")).unwrap();
-    let wrapped_rec_count: i64 = copy_conn
-        .query_row("SELECT COUNT(*) FROM pending_wrapped_records", [], |r| {
-            r.get(0)
+        .export(&mut |item| {
+            reexported.push(item);
+            Ok(())
         })
         .unwrap();
-    let wrapped_ver_count: i64 = copy_conn
-        .query_row("SELECT COUNT(*) FROM pending_wrapped_versions", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(wrapped_rec_count, 2);
-    assert_eq!(wrapped_ver_count, 3);
-
-    // Forgetting an unresolved wrapped record removes its `pending_wrapped_*` rows cleanly.
-    dst.handle
-        .memory
-        .forget(Forget {
-            owner: "human:ada".into(),
-            equivalents: Vec::new(),
-            selector: ForgetSelector::Ids(vec![id2.clone()]),
-            at: t0 + 100,
-            trace_id: Some("tr-forget-wrapped".into()),
-        })
-        .unwrap();
+    for id in [&id2, &id3] {
+        assert!(reexported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::Memory { id: m, state: MemoryArchiveState::Tombstone, metadata, .. }
+                if m == id && metadata["tombstoneKind"] == "forget-recovered"
+        )));
+        assert!(reexported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::MemoryChange { id: m, change, .. } if m == id && change == "erased"
+        )));
+    }
+    assert!(!reexported.iter().any(|item| matches!(
+        item,
+        ArchiveItem::MemoryKey {
+            key: ArchiveMemoryKey::Wrapped { .. },
+            ..
+        }
+    )));
+    for item in mixed_items.iter().filter(|item| {
+        matches!(item, ArchiveItem::Memory { id, .. } | ArchiveItem::MemoryKey { id, .. } if *id == id1)
+    }) {
+        assert!(reexported.contains(item), "{item:?} re-exports verbatim");
+    }
     let live_conn =
         rusqlite::Connection::open(dst_backend.space_dir("main").join("store/memory.sqlite3"))
             .unwrap();
-    let left_rec: i64 = live_conn
-        .query_row(
-            "SELECT COUNT(*) FROM pending_wrapped_records WHERE id = ?1",
-            [&id2],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let left_ver: i64 = live_conn
-        .query_row(
-            "SELECT COUNT(*) FROM pending_wrapped_versions WHERE id = ?1",
-            [&id2],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        left_rec, 0,
-        "forget must remove pending_wrapped_records row"
-    );
-    assert_eq!(
-        left_ver, 0,
-        "forget must remove pending_wrapped_versions rows"
-    );
+    for table in ["pending_wrapped_records", "pending_wrapped_versions"] {
+        let left: i64 = live_conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "{table}");
+    }
+
+    // The keyfile record opens normally; the erased ones read as nothing.
+    let at = AsOf {
+        valid: t0,
+        recorded: t0 + 100,
+    };
+    let got1 = dst
+        .handle
+        .memory
+        .get(&id1, at, ReadFlags::at(t0 + 100), &reader)
+        .unwrap()
+        .expect("id1 must remain readable");
+    assert_eq!(got1.text, "Readable local record.");
+    for id in [&id2, &id3] {
+        assert!(
+            dst.handle
+                .memory
+                .get(id, at, ReadFlags::at(t0 + 100), &reader)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     // Negative validation cases must reject with `StoreError::Invalid` naming the specific cause
     // and leave target empty.
@@ -1001,7 +1007,7 @@ fn embedded_v3_preserves_unresolved_pg_wrapped_keys_and_ad_v2_mirrors() {
     });
     check_rejected(
         "orphan-wrapped-key",
-        "wrapped memory key references non-live record",
+        "memory-keys.jsonl names non-live memory record `mem_orphan_wrapped`",
         bad_orphan,
     );
 

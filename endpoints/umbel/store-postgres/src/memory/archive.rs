@@ -6,7 +6,7 @@ use tokio_postgres::Transaction;
 use umbel_store::StoreError;
 use umbel_store::archive::base64url_decode;
 
-use crate::error::map_pg_error;
+use crate::error::{map_pg_error, map_pool_error};
 use crate::mirrors::{MemoryKeyMirror, MemoryRecordMirror, MemoryVersionMirror};
 use crate::seal::{
     AAD_VERSION_V1, AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey, MemoryAad,
@@ -14,7 +14,7 @@ use crate::seal::{
     lookup_value, open_memory_part, open_mirror, partition_id_lookup, partition_lookup_value,
     seal_mirror, unwrap_data_key, wrap_data_key,
 };
-use crate::space::EpochKeyMap;
+use crate::space::{EpochKeyMap, PgSpaceContext};
 
 use super::codec::{
     KEY_SELECT, MemoryVersionExtra, PendingKeyMirror, RECORD_SELECT_ALIASED,
@@ -502,11 +502,7 @@ pub(crate) async fn bind_one_staged_memory_record_in_tx(
                 AAD_VERSION_V2,
                 &arch_sm,
             )?;
-            super::archive_import::verify_archived_record_mirror(
-                &rec_mirror.record_id,
-                &opened_m,
-                &rec_mirror,
-            )?;
+            verify_archived_record_mirror(&rec_mirror.record_id, &opened_m, &rec_mirror)?;
             let plain = zeroize::Zeroizing::new(
                 open_memory_part(
                     rk,
@@ -698,11 +694,7 @@ pub(crate) async fn bind_one_staged_memory_record_in_tx(
                 AAD_VERSION_V2,
                 &arch_vsm,
             )?;
-            super::archive_import::verify_archived_version_mirror(
-                &rec_mirror.record_id,
-                &opened_vm,
-                &ver_mirror,
-            )?;
+            verify_archived_version_mirror(&rec_mirror.record_id, &opened_vm, &ver_mirror)?;
             (opened_vm, Some(arch_vsm), Some(sha))
         } else {
             (ver_mirror, None, None)
@@ -1235,3 +1227,91 @@ pub(crate) async fn reseal_pending_record_unit(
 }
 
 pub(crate) use super::check::check_memory_in_tx;
+
+/// Check an archived record's opened mirror against the one its metadata implies.
+pub(crate) fn verify_archived_record_mirror(
+    id: &str,
+    opened: &MemoryRecordMirror,
+    expected: &MemoryRecordMirror,
+) -> Result<(), StoreError> {
+    let opened_stored_bytes = opened
+        .meta
+        .as_ref()
+        .and_then(|v| v.get("_archivedStoredBytes"))
+        .and_then(Value::as_i64)
+        .unwrap_or(opened.stored_bytes);
+    let matches = opened.record_id == expected.record_id
+        && opened.class == expected.class
+        && opened.owner == expected.owner
+        && opened.project == expected.project
+        && opened.agent_id == expected.agent_id
+        && opened.agent == expected.agent
+        && opened.session == expected.session
+        && opened.capture_key == expected.capture_key
+        && opened.flags == expected.flags
+        && opened.flagged == expected.flagged
+        && opened.expires_at == expected.expires_at
+        && opened.created_rev == expected.created_rev
+        && opened_stored_bytes == expected.stored_bytes
+        && opened.sensitivity == expected.sensitivity
+        && opened.aad_version == expected.aad_version
+        && opened.access == expected.access;
+    if !matches {
+        return Err(StoreError::SealInvalid { id: id.to_owned() });
+    }
+    Ok(())
+}
+
+/// Check an archived version's opened mirror against the one its metadata implies.
+pub(crate) fn verify_archived_version_mirror(
+    id: &str,
+    opened: &MemoryVersionMirror,
+    expected: &MemoryVersionMirror,
+) -> Result<(), StoreError> {
+    let matches = opened.record_id == expected.record_id
+        && opened.record_version == expected.record_version
+        && opened.valid_from == expected.valid_from
+        && opened.valid_until == expected.valid_until
+        && opened.recorded_at == expected.recorded_at
+        && opened.recorded_until == expected.recorded_until
+        && opened.authority == expected.authority
+        && opened.inv_at == expected.inv_at
+        && opened.subject_tokens == expected.subject_tokens
+        && opened.tags_tokens == expected.tags_tokens
+        && opened.text_tokens == expected.text_tokens
+        && opened.aad_version == expected.aad_version
+        && opened.access == expected.access;
+    if !matches {
+        return Err(StoreError::SealInvalid { id: id.to_owned() });
+    }
+    Ok(())
+}
+
+/// Count pending (unbound) memory records in `ctx` whose `sealed_mirror` uses the pending seal.
+pub(crate) fn count_pending_memory_records(ctx: &PgSpaceContext) -> Result<u64, StoreError> {
+    umbel_store::blocking::check()?;
+    let pool = ctx.pool.inner().clone();
+    let schema = ctx.schema.clone();
+    let ctx_c = ctx.clone();
+    ctx.pool.runtime().block_on(async move {
+        let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+        let tx = crate::tx::begin_read_tx(&mut client, &crate::tx::TxAccess::Admin, false).await?;
+        let _head = ctx_c.check_readable_head_auth(&tx).await?;
+        let s = schema.as_str();
+        let rows = tx
+            .query(
+                &format!("SELECT sealed_mirror FROM {s}.memory_records"),
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let mut count = 0u64;
+        for row in rows {
+            let sm: Vec<u8> = row.get(0);
+            if is_pending_mirror(&sm) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    })
+}

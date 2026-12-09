@@ -20,7 +20,8 @@ use super::backup_files::{
 };
 use super::store_backup::{SpaceCopy, copy_space, destination};
 use super::store_restore::{
-    has_store_files, memory_keys, occupied, plan_space, read_manifest, restore_warnings,
+    has_store_files, memory_keys, occupied, plan_space, read_manifest, refuse_memory_without_keys,
+    restore_warnings,
 };
 use super::{Builtin, blocking, returns_object};
 use crate::doctor::CheckStatus;
@@ -799,6 +800,7 @@ fn restore(
         marker_only_ids.push(id);
     }
     let mut ids = Vec::new();
+    let mut with_memory = Vec::new();
     for space in &spaces {
         if !workspace.has_space(space) {
             return Err(refusal(
@@ -823,8 +825,16 @@ fn restore(
             continue;
         }
         let plan = plan_space(&manifest, &backup, &dir, &format!("spaces/{space}/"))?;
+        if plan.memory {
+            with_memory.push((dir, space));
+        }
         planned.extend(plan.files);
         ids.push((id, plan.index_retired));
+    }
+    // Once the whole manifest is checked, memory without its key file is refused before any file
+    // is placed (#4539 row 26, D251), and again under the locks below.
+    for (dir, space) in &with_memory {
+        refuse_memory_without_keys(true, dir, space)?;
     }
     let state = layout.state_dir();
     // Hold the workspace journal lock and projection locks (in sorted SpaceId order, matching
@@ -859,6 +869,10 @@ fn restore(
                 "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
             ));
         }
+    }
+    // A key file removed since the pre-flight check would leave memory unreadable.
+    for (dir, space) in &with_memory {
+        refuse_memory_without_keys(true, dir, space)?;
     }
     if let Some(present) = log
         .closed_segments()

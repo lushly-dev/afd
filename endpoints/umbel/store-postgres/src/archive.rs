@@ -568,6 +568,7 @@ pub(crate) fn import_items(
         None,
         None,
         false,
+        false,
     )?;
     Ok(())
 }
@@ -587,6 +588,7 @@ pub(crate) fn import_items_with_keys(
     expected_archive_digest: Option<&ContentHash>,
     expected_content_digest: Option<&ContentHash>,
     compute_archive_digest: bool,
+    allow_pending: bool,
 ) -> Result<PgImportReport, StoreError> {
     umbel_store::blocking::check()?;
 
@@ -620,6 +622,7 @@ pub(crate) fn import_items_with_keys(
                 expected_arch_c,
                 expected_cont_c,
                 compute_archive_digest,
+                allow_pending,
                 ready_tx,
                 msg_rx,
             )
@@ -678,8 +681,9 @@ pub(crate) fn import_items_with_keys(
             } = &item
                 && probed_epochs.insert(*epoch)
             {
-                // Tolerate only `EpochMissing` (destroyed/absent epoch -> pending per §6.2);
-                // transport/HSM errors abort the import immediately.
+                // Tolerate only `EpochMissing` here: a record whose key was supplied or destroyed
+                // needs no epoch, and one that does is refused at `finish()` (D251). Transport
+                // and HSM errors abort the import immediately.
                 match ctx.ensure_epochs_loaded(&mut keys, &[*epoch]) {
                     Ok(()) => {
                         if let Some(pair) = keys.get(epoch) {
@@ -743,6 +747,7 @@ async fn run_streaming_import_tx(
     expected_archive_digest: Option<ContentHash>,
     expected_content_digest: Option<ContentHash>,
     compute_archive_digest: bool,
+    allow_pending: bool,
     ready_tx: mpsc::SyncSender<TxReady>,
     mut msg_rx: crate::runtime::SyncToAsyncReceiver<ImportMessage>,
 ) -> Result<PgImportReport, StoreError> {
@@ -835,6 +840,7 @@ async fn run_streaming_import_tx(
         &provided_keys,
         &destroyed_keys,
         source_archive_digest.as_deref(),
+        allow_pending,
     );
 
     let mut finished_cleanly = false;

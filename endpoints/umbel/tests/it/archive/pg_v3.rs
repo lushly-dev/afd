@@ -1,13 +1,15 @@
-//! Cross-backend PostgreSQL + SoftHSM integration tests for embedded memory schema v3 (#3701):
+//! Cross-backend PostgreSQL + SoftHSM integration tests for embedded memory schema v3 (#3701),
+//! amended by #4539 row 26 (D251: a restore whose memory keys are not all supplied is refused
+//! whole and writes nothing):
 //!
-//! 1. `PG -> Embedded (missing epoch 1) -> store-backup -> Embedded -> PG (epoch 1 restored)`
-//!    recovers AD v2 and live-epoch records with matching `contentDigest` and readable text.
-//! 2. `Embedded (wrapped-only) -> Embedded` with `--keys <keyring>` (both partial unwrap with
-//!    epoch 1 shelved and full unwrap with all epochs restored), plus `Embedded (wrapped-only) ->
-//!    PG` with `--keys <memory.keys>`.
-//! 3. D83 forget on an unresolved wrapped record held on embedded: restoring the pre-forget
-//!    embedded archive into PostgreSQL with the post-forget `memory.keys` keeps the forgotten
-//!    record erased rather than resurrecting it when its epoch is live.
+//! 1. `PG -> Embedded` with epoch 1 shelved is refused with `KEYRING_EPOCH_MISSING`; once the
+//!    epoch is back the same restore succeeds, and `store-backup -> Embedded -> Embedded` and
+//!    `Embedded -> PG` recover the space with matching `archiveDigest`, `contentDigest` and text.
+//! 2. A hand-built wrapped-only embedded archive (`Wrapped` descriptors, AD v2 items) restored into
+//!    embedded with `--keys <keyring>` is refused while any epoch is shelved and unlocks every
+//!    record once all are back; into PG it unwraps through PG's keyring.
+//! 3. D83 forget beats a live epoch: a mixed embedded archive restored into PostgreSQL with the
+//!    post-forget `memory.keys` keeps the forgotten wrapped record erased.
 
 use super::*;
 use crate::backends_pg::{
@@ -168,10 +170,65 @@ fn restore_epochs(kr_cluster: &PgCluster, keyring: &Keyring, schema: &str, epoch
     let _ = keyring.force_refresh();
 }
 
+/// Assert a `store-restore` refused with `KEYRING_EPOCH_MISSING` naming exactly `epochs`
+/// (#4539 row 26, D251), with a suggestion that says how to supply the keys.
+fn assert_epoch_refusal(out: &std::process::Output, json: &Value, epochs: &[u64], what: &str) {
+    assert!(
+        !out.status.success() && json["error"]["code"] == json!("KEYRING_EPOCH_MISSING"),
+        "{what} must be refused with KEYRING_EPOCH_MISSING: {json}"
+    );
+    assert_eq!(
+        json["error"]["details"]["epochs"],
+        json!(epochs),
+        "{what}: {json}"
+    );
+    assert!(
+        json["error"]["suggestion"]
+            .as_str()
+            .is_some_and(|s| s.contains("keys=")),
+        "{what}: the refusal says how to supply the keys: {json}"
+    );
+}
+
+/// Replace the memory items and key descriptors of `ids` in the embedded `archive` with the
+/// PostgreSQL archive's (AD v2 items, `Wrapped` descriptors), then recompute the digests. This
+/// builds by hand the embedded archive holding unresolved PostgreSQL descriptors that a restore
+/// no longer produces (D251).
+fn splice_pg_memory(archive: &Path, pg_archive: &Path, ids: &[&str]) {
+    for file in ["memory.jsonl", "memory-keys.jsonl"] {
+        let read = |dir: &Path| -> Vec<String> {
+            std::fs::read_to_string(dir.join(file))
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let names = |line: &str| {
+            let v: Value = serde_json::from_str(line).unwrap();
+            ids.iter().any(|id| v["id"] == json!(id))
+        };
+        let mut lines: Vec<String> = read(archive).into_iter().filter(|l| !names(l)).collect();
+        let spliced: Vec<String> = read(pg_archive).into_iter().filter(|l| names(l)).collect();
+        assert!(
+            !spliced.is_empty(),
+            "the PG archive holds {ids:?} in {file}"
+        );
+        lines.extend(spliced);
+        lines.sort_by_key(|l| {
+            umbel_store::archive::ArchiveItem::from_json(l)
+                .unwrap()
+                .sort_key()
+        });
+        std::fs::write(archive.join(file), format!("{}\n", lines.join("\n"))).unwrap();
+    }
+    recompute_manifest_digests(archive);
+}
+
 #[test]
-fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d83_forget() {
+fn embedded_v3_refuses_unresolved_pg_wrapped_records_until_their_epochs_are_back() {
     run_with_isolated_softhsm(
-        "archive::pg_v3::embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d83_forget",
+        "archive::pg_v3::embedded_v3_refuses_unresolved_pg_wrapped_records_until_their_epochs_are_back",
         |hsm| {
             let content = PgCluster::start().expect("start content PG cluster");
             let keyring_cluster = PgCluster::start().expect("start keyring PG cluster");
@@ -311,62 +368,73 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
             validate_archive_schemas(&pg_archive);
             let pg_ws_arg = ws_pg_cli.path().display().to_string();
 
-            // 1. PG -> Embedded (epoch 1 temporarily shelved) -> store-backup -> Embedded -> PG (epoch 1 restored).
+            // 1. Fail closed (#4539 row 26, D251): PG -> Embedded with epoch 1 shelved is refused
+            //    whole with `KEYRING_EPOCH_MISSING` naming epoch 1, and writes nothing, so the same
+            //    restore succeeds into the same workspace once the epoch is back.
             shelve_epochs(&keyring_cluster, &keyring, &schema_str, &[1]);
-
-            let ws_emb_hold = support::workspace(EMBEDDED_CLI_TOML);
-            copy_dir_recursive(&pg_archive, &ws_emb_hold.path().join("backups/from-pg"));
-            let (hold_out, hold_json) = run_umbel_json(
-                ws_emb_hold.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/from-pg",
-                    "--keys",
-                    &pg_ws_arg,
-                ],
-            );
+            let ws_emb = support::workspace(EMBEDDED_CLI_TOML);
+            copy_dir_recursive(&pg_archive, &ws_emb.path().join("backups/from-pg"));
+            let restore_from_pg = [
+                "call",
+                "store-restore",
+                "path=backups/from-pg",
+                "--keys",
+                pg_ws_arg.as_str(),
+            ];
+            let (hold_out, hold_json) = run_umbel_json(ws_emb.path(), &restore_from_pg);
             assert_no_secrets_leaked(&hold_out, &base_secrets);
-            assert!(
-                hold_out.status.success() && hold_json["success"] == json!(true),
-                "PG->Embedded with shelved epoch 1 failed: {hold_json}"
+            assert_epoch_refusal(
+                &hold_out,
+                &hold_json,
+                &[1],
+                "PG->Embedded with shelved epoch 1",
             );
-            assert_eq!(hold_json["data"]["memoryKeys"], json!("partial"));
-            assert_eq!(hold_json["data"]["missingEpochs"], json!([1]));
-            assert_eq!(hold_json["data"]["unreadableMemory"], json!(1));
+            assert!(
+                !ws_emb
+                    .path()
+                    .join("state/spaces/main/store/memory.sqlite3")
+                    .exists(),
+                "a refused restore writes no memory"
+            );
 
-            let (hold_bak_out, hold_bak_json) = run_umbel_json(
-                ws_emb_hold.path(),
-                &["call", "store-backup", "path=backups/from-emb-hold"],
-            );
-            assert_no_secrets_leaked(&hold_bak_out, &base_secrets);
+            restore_epochs(&keyring_cluster, &keyring, &schema_str, &[1]);
+            let (emb_out, emb_json) = run_umbel_json(ws_emb.path(), &restore_from_pg);
+            assert_no_secrets_leaked(&emb_out, &base_secrets);
             assert!(
-                hold_bak_out.status.success() && hold_bak_json["success"] == json!(true),
-                "Embedded backup with pending wrapped record failed: {hold_bak_json}"
+                emb_out.status.success() && emb_json["success"] == json!(true),
+                "PG->Embedded with every epoch live failed: {emb_json}"
             );
-            let emb_hold_archive = ws_emb_hold.path().join("backups/from-emb-hold");
-            validate_archive_schemas(&emb_hold_archive);
-            let emb_hold_digest = hold_bak_json["data"]["digest"].as_str().unwrap().to_owned();
-            let emb_hold_keys_arg = ws_emb_hold
+            assert_eq!(emb_json["data"]["memoryKeys"], json!("rewrapped"));
+
+            let (emb_bak_out, emb_bak_json) = run_umbel_json(
+                ws_emb.path(),
+                &["call", "store-backup", "path=backups/from-emb"],
+            );
+            assert_no_secrets_leaked(&emb_bak_out, &base_secrets);
+            assert!(
+                emb_bak_out.status.success() && emb_bak_json["success"] == json!(true),
+                "Embedded backup failed: {emb_bak_json}"
+            );
+            let emb_archive = ws_emb.path().join("backups/from-emb");
+            validate_archive_schemas(&emb_archive);
+            let emb_digest = emb_bak_json["data"]["digest"].as_str().unwrap().to_owned();
+            let emb_keys_arg = ws_emb
                 .path()
                 .join("state/spaces/main/store/memory.keys")
                 .display()
                 .to_string();
 
-            // Embedded -> Embedded round trip preserves archiveDigest and pending wrapped descriptor.
+            // Embedded -> Embedded round trip preserves archiveDigest.
             let ws_emb_rt = support::workspace(EMBEDDED_CLI_TOML);
-            copy_dir_recursive(
-                &emb_hold_archive,
-                &ws_emb_rt.path().join("backups/from-emb-hold"),
-            );
+            copy_dir_recursive(&emb_archive, &ws_emb_rt.path().join("backups/from-emb"));
             let (rt_out, rt_json) = run_umbel_json(
                 ws_emb_rt.path(),
                 &[
                     "call",
                     "store-restore",
-                    "path=backups/from-emb-hold",
+                    "path=backups/from-emb",
                     "--keys",
-                    &emb_hold_keys_arg,
+                    &emb_keys_arg,
                 ],
             );
             assert_no_secrets_leaked(&rt_out, &base_secrets);
@@ -374,25 +442,19 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
                 rt_out.status.success() && rt_json["success"] == json!(true),
                 "Embedded->Embedded round trip failed: {rt_json}"
             );
-            assert_eq!(rt_json["data"]["missingEpochs"], json!([1]));
-            assert_eq!(rt_json["data"]["unreadableMemory"], json!(1));
-            assert_eq!(rt_json["data"]["archiveDigest"], json!(emb_hold_digest));
+            assert_eq!(rt_json["data"]["archiveDigest"], json!(emb_digest));
 
-            // Restore epoch 1 and recover the full space on PG with exact `contentDigest`.
-            restore_epochs(&keyring_cluster, &keyring, &schema_str, &[1]);
+            // Recover the full space on PG from the embedded backup with exact `contentDigest`.
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
-            copy_dir_recursive(
-                &emb_hold_archive,
-                &ws_pg_cli.path().join("backups/from-emb-hold"),
-            );
+            copy_dir_recursive(&emb_archive, &ws_pg_cli.path().join("backups/from-emb"));
             let (recov_out, recov_json) = run_umbel_json(
                 ws_pg_cli.path(),
                 &[
                     "call",
                     "store-restore",
-                    "path=backups/from-emb-hold",
+                    "path=backups/from-emb",
                     "--keys",
-                    &emb_hold_keys_arg,
+                    &emb_keys_arg,
                 ],
             );
             assert_no_secrets_leaked(&recov_out, &base_secrets);
@@ -400,8 +462,6 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
                 recov_out.status.success() && recov_json["success"] == json!(true),
                 "PG recovery from embedded backup failed: {recov_json}"
             );
-            assert_eq!(recov_json["data"]["missingEpochs"], json!([]));
-            assert_eq!(recov_json["data"]["unreadableMemory"], json!(0));
             assert_eq!(recov_json["data"]["healthy"], json!(true));
             assert_eq!(
                 recov_json["data"]["contentDigest"],
@@ -425,102 +485,61 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
                 }
             });
 
-            // 2. Wrapped-only embedded archive -> Embedded with `--keys <keyring>` (partial + full)
-            //    AND Wrapped-only embedded archive -> PG with `--keys <memory.keys>`.
-            shelve_epochs(&keyring_cluster, &keyring, &schema_str, &[1, 2]);
-            let ws_emb_wo = support::workspace(EMBEDDED_CLI_TOML);
-            copy_dir_recursive(&pg_archive, &ws_emb_wo.path().join("backups/from-pg"));
-            let (wo_in_out, wo_in_json) = run_umbel_json(
-                ws_emb_wo.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/from-pg",
-                    "--keys",
-                    &pg_ws_arg,
-                ],
-            );
-            assert_no_secrets_leaked(&wo_in_out, &base_secrets);
-            assert!(
-                wo_in_out.status.success() && wo_in_json["success"] == json!(true),
-                "wrapped-only PG->Embedded failed: {wo_in_json}"
-            );
-            assert_eq!(wo_in_json["data"]["memoryKeys"], json!("missing"));
-            assert_eq!(wo_in_json["data"]["missingEpochs"], json!([1, 2]));
-            assert_eq!(wo_in_json["data"]["unreadableMemory"], json!(2));
-
-            let (wo_bak_out, wo_bak_json) = run_umbel_json(
-                ws_emb_wo.path(),
-                &["call", "store-backup", "path=backups/wrapped-only"],
-            );
-            assert!(wo_bak_out.status.success() && wo_bak_json["success"] == json!(true));
-            let wrapped_only_archive = ws_emb_wo.path().join("backups/wrapped-only");
+            // 2. A wrapped-only embedded archive (both records keep their PostgreSQL `Wrapped`
+            //    descriptors and AD v2 items) can no longer come from a restore, so build it by hand
+            //    from the embedded backup and the PostgreSQL archive. Embedded -> Embedded with
+            //    `--keys <pg workspace>` is refused while any epoch is shelved and succeeds once
+            //    every epoch is back, in the same workspace each time.
+            let wrapped_only_archive = ws_emb.path().join("backups/wrapped-only");
+            copy_dir_recursive(&emb_archive, &wrapped_only_archive);
+            splice_pg_memory(&wrapped_only_archive, &pg_archive, &[&id_e1, &id_e2]);
             validate_archive_schemas(&wrapped_only_archive);
-            let wo_keys_arg = ws_emb_wo
-                .path()
-                .join("state/spaces/main/store/memory.keys")
-                .display()
-                .to_string();
 
-            // 2a. Restore epoch 2 only -> Embedded->Embedded with `--keys <pg workspace>` partially unlocks.
+            shelve_epochs(&keyring_cluster, &keyring, &schema_str, &[1, 2]);
+            let ws_emb_unlock = support::workspace(EMBEDDED_CLI_TOML);
+            copy_dir_recursive(
+                &wrapped_only_archive,
+                &ws_emb_unlock.path().join("backups/wrapped-only"),
+            );
+            let restore_wrapped_only = [
+                "call",
+                "store-restore",
+                "path=backups/wrapped-only",
+                "--keys",
+                pg_ws_arg.as_str(),
+            ];
+            let (wo_out, wo_json) = run_umbel_json(ws_emb_unlock.path(), &restore_wrapped_only);
+            assert_no_secrets_leaked(&wo_out, &base_secrets);
+            assert_epoch_refusal(
+                &wo_out,
+                &wo_json,
+                &[1, 2],
+                "wrapped-only, both epochs shelved",
+            );
+
+            // 2a. Epoch 2 back, epoch 1 still shelved: still refused, naming epoch 1.
             restore_epochs(&keyring_cluster, &keyring, &schema_str, &[2]);
-            let ws_emb_unlock_part = support::workspace(EMBEDDED_CLI_TOML);
-            copy_dir_recursive(
-                &wrapped_only_archive,
-                &ws_emb_unlock_part.path().join("backups/wrapped-only"),
-            );
-            let (up_out, up_json) = run_umbel_json(
-                ws_emb_unlock_part.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/wrapped-only",
-                    "--keys",
-                    &pg_ws_arg,
-                ],
-            );
+            let (up_out, up_json) = run_umbel_json(ws_emb_unlock.path(), &restore_wrapped_only);
             assert_no_secrets_leaked(&up_out, &base_secrets);
-            assert!(
-                up_out.status.success() && up_json["success"] == json!(true),
-                "partial Embedded->Embedded keys=<keyring> failed: {up_json}"
-            );
-            assert_eq!(up_json["data"]["memoryKeys"], json!("partial"));
-            assert_eq!(up_json["data"]["missingEpochs"], json!([1]));
-            assert_eq!(up_json["data"]["unreadableMemory"], json!(1));
+            assert_epoch_refusal(&up_out, &up_json, &[1], "wrapped-only, epoch 1 shelved");
 
-            // 2b. Restore epoch 1 too -> Embedded->Embedded with `--keys <pg workspace>` unlocks all.
+            // 2b. Every epoch back: the restore unwraps both records into a fresh keyfile.
             restore_epochs(&keyring_cluster, &keyring, &schema_str, &[1]);
-            let ws_emb_unlock_full = support::workspace(EMBEDDED_CLI_TOML);
-            copy_dir_recursive(
-                &wrapped_only_archive,
-                &ws_emb_unlock_full.path().join("backups/wrapped-only"),
-            );
-            let (uf_out, uf_json) = run_umbel_json(
-                ws_emb_unlock_full.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/wrapped-only",
-                    "--keys",
-                    &pg_ws_arg,
-                ],
-            );
+            let (uf_out, uf_json) = run_umbel_json(ws_emb_unlock.path(), &restore_wrapped_only);
             assert_no_secrets_leaked(&uf_out, &base_secrets);
             assert!(
                 uf_out.status.success() && uf_json["success"] == json!(true),
                 "full Embedded->Embedded keys=<keyring> failed: {uf_json}"
             );
             assert_eq!(uf_json["data"]["memoryKeys"], json!("rewrapped"));
-            assert_eq!(uf_json["data"]["missingEpochs"], json!([]));
-            assert_eq!(uf_json["data"]["unreadableMemory"], json!(0));
             assert_eq!(uf_json["data"]["contentDigest"], json!(pg_content_digest));
             std::fs::write(
-                ws_emb_unlock_full.path().join("umbel.toml"),
+                ws_emb_unlock.path().join("umbel.toml"),
                 combined_embedded_toml(),
             )
             .unwrap();
             rt.block_on(async {
-                let host = seal_combined(ws_emb_unlock_full.path(), None);
+                let host = seal_combined(ws_emb_unlock.path(), None);
                 for (id, expected) in [
                     (&id_e1, "Native PG AD v2 record sealed under epoch 1."),
                     (&id_e2, "Native PG AD v2 record sealed under epoch 2."),
@@ -540,8 +559,8 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
                 }
             });
 
-            // 2c. Wrapped-only Embedded archive -> PG with `--keys <memory.keys>` validates keyfile
-            //     and unwraps all wrapped records via PG's keyring.
+            // 2c. Wrapped-only Embedded archive -> PG unwraps every record through PG's keyring;
+            //     it holds no `Keyfile` descriptor, so it needs no `--keys`.
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
             copy_dir_recursive(
                 &wrapped_only_archive,
@@ -549,34 +568,28 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
             );
             let (wo_pg_out, wo_pg_json) = run_umbel_json(
                 ws_pg_cli.path(),
-                &[
-                    "call",
-                    "store-restore",
-                    "path=backups/wrapped-only",
-                    "--keys",
-                    &wo_keys_arg,
-                ],
+                &["call", "store-restore", "path=backups/wrapped-only"],
             );
             assert_no_secrets_leaked(&wo_pg_out, &base_secrets);
             assert!(
                 wo_pg_out.status.success() && wo_pg_json["success"] == json!(true),
-                "wrapped-only Embedded->PG with --keys <memory.keys> failed: {wo_pg_json}"
+                "wrapped-only Embedded->PG failed: {wo_pg_json}"
             );
-            assert_eq!(wo_pg_json["data"]["unreadableMemory"], json!(0));
-            assert_eq!(wo_pg_json["data"]["missingEpochs"], json!([]));
             assert_eq!(
                 wo_pg_json["data"]["contentDigest"],
                 json!(pg_content_digest)
             );
 
-            // 3. D83 forget on an unresolved wrapped record on embedded must NOT resurrect on PG.
-            std::fs::write(
-                ws_emb_hold.path().join("umbel.toml"),
-                combined_embedded_toml(),
-            )
-            .unwrap();
+            // 3. D83 forget beats a live epoch: a mixed embedded archive (`id_e1` keeps its epoch 1
+            //    `Wrapped` descriptor, `id_e2` is in the keyfile) restored into PG with the keyfile
+            //    taken after `id_e1` was forgotten keeps `id_e1` erased rather than resurrecting it.
+            let mixed_archive = ws_emb.path().join("backups/mixed");
+            copy_dir_recursive(&emb_archive, &mixed_archive);
+            splice_pg_memory(&mixed_archive, &pg_archive, &[&id_e1]);
+            validate_archive_schemas(&mixed_archive);
+            std::fs::write(ws_emb.path().join("umbel.toml"), combined_embedded_toml()).unwrap();
             rt.block_on(async {
-                let host = seal_combined(ws_emb_hold.path(), None);
+                let host = seal_combined(ws_emb.path(), None);
                 let fg = call(
                     &host,
                     human("ada"),
@@ -584,20 +597,18 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
                     json!({ "space": "main", "args": { "op": "forget", "ids": [id_e1] } }),
                 )
                 .await;
-                assert!(
-                    fg.success,
-                    "forget unresolved wrapped record failed: {fg:?}"
-                );
+                assert!(fg.success, "forget on the embedded space failed: {fg:?}");
             });
             wipe_and_reinit_pg_space(&content, &keyring, ws_pg_cli.path(), &base_secrets, "main");
+            copy_dir_recursive(&mixed_archive, &ws_pg_cli.path().join("backups/mixed"));
             let (d83_pg_out, d83_pg_json) = run_umbel_json(
                 ws_pg_cli.path(),
                 &[
                     "call",
                     "store-restore",
-                    "path=backups/from-emb-hold",
+                    "path=backups/mixed",
                     "--keys",
-                    &emb_hold_keys_arg,
+                    &emb_keys_arg,
                 ],
             );
             assert_no_secrets_leaked(&d83_pg_out, &base_secrets);
@@ -605,8 +616,6 @@ fn embedded_v3_preserves_pg_wrapped_records_across_recovery_keyring_unlock_and_d
                 d83_pg_out.status.success() && d83_pg_json["success"] == json!(true),
                 "D83 pre-forget Embedded->PG restore failed: {d83_pg_json}"
             );
-            assert_eq!(d83_pg_json["data"]["missingEpochs"], json!([]));
-            assert_eq!(d83_pg_json["data"]["unreadableMemory"], json!(0));
             rt.block_on(async {
                 let host = seal_combined(ws_pg_probe.path(), None);
                 let ok_e2 = call(

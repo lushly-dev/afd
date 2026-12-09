@@ -9,7 +9,8 @@
 //!    `unmark_document_own_by`, and `hold_document` move modified units onto `current_epoch`;
 //! 6. deleting a logical `records` row cascades all derived lane tables while overwrites/rotations
 //!    preserve `rec_uid` and the lane;
-//! 7. `carry_memory_keys_after_import` rewraps `doc_standing` and all lane tables alongside memory.
+//! 7. keys carried by `carry_memory_keys_after_import` before the import (D251) let `doc_standing`,
+//!    every lane table and memory import readable and check clean together.
 
 use std::sync::Arc;
 
@@ -1112,14 +1113,13 @@ fn lane_archive_carry_keys_rewraps_standing_and_memory_together() {
     .expect("export");
     drop(snap);
 
-    let (dst_ctx, _dst_docs, _dst_mem, dst_admin) =
+    // The keys are carried before the import (#4539 row 26, D251: an import without them is
+    // refused), then the target is reopened with a fresh Keyring cache (as conformance does).
+    let (dst_ctx, _dst_docs, _dst_mem, _dst_admin) =
         h.open_second_space("reg-carry-dst", "reg-carry");
-    let mut iter = items.into_iter().map(Ok);
-    dst_admin.import(&mut iter).expect("import dst");
     carry_memory_keys_after_import(&h.pg_kr, &h.ctx, &dst_ctx)
         .expect("carry_memory_keys_after_import");
 
-    // Reopen target handles with a fresh Keyring cache (matching `store-restore` / conformance).
     let fresh_kr = Arc::new(Keyring::new(Arc::clone(&h.pg_kr) as Arc<dyn KeyringBackend>));
     let dst_ctx = PgSpaceContext::new(
         h.content_pool.clone(),
@@ -1132,6 +1132,8 @@ fn lane_archive_carry_keys_rewraps_standing_and_memory_together() {
     let dst_docs = PgDocumentStore::new(dst_ctx.clone());
     let dst_mem = PgMemoryStore::new(dst_ctx.clone());
     let dst_admin = PgSpaceAdmin::new(dst_ctx);
+    let mut iter = items.into_iter().map(Ok);
+    dst_admin.import(&mut iter).expect("import dst");
 
     assert!(
         check_no_fail(&dst_admin),

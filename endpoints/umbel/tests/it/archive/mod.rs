@@ -11,9 +11,10 @@
 //! - CLI-only, operator-only exposure (`COMMAND_NOT_EXPOSED` for non-operators).
 //! - All four cross-backend directions (`embedded->embedded`, `embedded->postgres`,
 //!   `postgres->postgres`, `postgres->embedded`) with SoftHSM + PostgreSQL, in-process memory key
-//!   rewrapping, AD v2 -> AD v1 re-sealing, cross-kind `content_digest` equality, production
-//!   `PgSpaceAdmin::bind_pending_memory_keys` (deferred by step 4e), `KEYRING_EPOCH_MISSING`
-//!   destroyed-epoch restore, and zero secrets/passwords/key material printed or written to archives.
+//!   rewrapping, AD v2 -> AD v1 re-sealing, cross-kind `content_digest` equality, the fail-closed
+//!   refusals of a restore whose memory keys are not supplied (`MEMORY_KEYS_MISSING`,
+//!   `KEYRING_EPOCH_MISSING`; #4539 row 26, D251), and zero secrets/passwords/key material printed
+//!   or written to archives.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use umbel::plugins::sdk;
 use umbel::{Host, HostBuilder};
-use umbel_store::archive::{ARCHIVE_FILES, base64url_encode};
+use umbel_store::archive::{ARCHIVE_FILES, ArchiveDigestHasher, ArchiveItem, base64url_encode};
 
 use crate::support::memory::{MemoryProbe, NOW as MEM_NOW};
 use crate::support::store::{ALLOW_ALL, StoreProbe, config as store_config};
@@ -35,6 +36,36 @@ const T0: i64 = MEM_NOW;
 
 fn human(id: &str) -> Actor {
     Actor::new(ActorKind::Human).with_id(id)
+}
+
+/// Recompute every file's SHA-256 + item count and the manifest's canonical `archive_digest`
+/// after mutating archive JSONL files in a test copy, so only cross-item invariant checks fire.
+fn recompute_manifest_digests(archive_dir: &Path) {
+    let manifest_path = archive_dir.join("manifest.json");
+    let mut man: Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    let mut all_items = Vec::new();
+    for entry in man["files"].as_array_mut().unwrap() {
+        let name = entry["name"].as_str().unwrap().to_owned();
+        let bytes = std::fs::read(archive_dir.join(&name)).unwrap();
+        entry["sha256"] = json!(hex_lower(&Sha256::digest(&bytes)));
+        let text = String::from_utf8(bytes).unwrap();
+        let mut count = 0u64;
+        for line in text.lines() {
+            if !line.trim().is_empty() {
+                all_items.push(ArchiveItem::from_json(line).unwrap());
+                count += 1;
+            }
+        }
+        entry["items"] = json!(count);
+    }
+    all_items.sort_by_key(ArchiveItem::sort_key);
+    let mut hasher = ArchiveDigestHasher::new();
+    for item in &all_items {
+        hasher.push(item).unwrap();
+    }
+    man["digest"] = json!(hasher.finish().as_str());
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&man).unwrap()).unwrap();
 }
 
 fn combined_embedded_toml() -> String {
@@ -630,7 +661,10 @@ async fn embedded_archive_round_trip_with_external_keys_tamper_and_index_rebuild
     assert_eq!(rdata["sourceKind"], json!("embedded"));
     assert_eq!(rdata["targetKind"], json!("embedded"));
     assert_eq!(rdata["memoryKeys"], json!("present"));
-    assert_eq!(rdata["unreadableMemory"], json!(0));
+    assert!(
+        rdata.get("unreadableMemory").is_none(),
+        "a restore never leaves memory unreadable (D251)"
+    );
     assert_eq!(rdata["indexRebuilt"], json!(true));
     assert_eq!(rdata["healthy"], json!(true));
     assert!(

@@ -41,10 +41,11 @@ pub(super) const MEMORY_GROUPS: &[Group] = &[
     ("memory_exactness", memory_exactness::CASES),
 ];
 
-/// Gives the store under `target` the memory keys of the store under `source`, after
-/// [`crate::StoreAdmin::import`] wrote an export of `source` into `target`: section 6.2's key
-/// step, which an archive leaves out. A backend whose keys are shared by its spaces (a keyring)
-/// does nothing. Every handle on both is dropped first.
+/// Gives the empty store under `target` the memory keys of the store under `source`, before
+/// [`crate::StoreAdmin::import`] writes an export of `source` into `target`: section 6.2's key
+/// step, which an archive leaves out and an import of live memory requires (D251). A backend
+/// whose keys are shared by its spaces (a keyring) does nothing. Every handle on both is dropped
+/// first, and the target is reopened after.
 pub type CarryKeys = fn(source: &Path, target: &Path, space: &str) -> Result<(), StoreError>;
 
 /// A fault [`crate::StoreAdmin::check`] must find (section 3.3, `admin`), seeded by the backend in

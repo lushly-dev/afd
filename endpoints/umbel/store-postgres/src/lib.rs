@@ -78,9 +78,8 @@ pub use admin::PgSpaceAdmin;
 pub use admin::{ShowBeforeBareCountHook, set_show_before_bare_count_hook};
 pub use archive::PgSpaceSnapshot;
 pub use archive_keys::{
-    DestroyedMemoryKey, OpenedArchivedMemory, PendingMemoryBindReport, PgImportReport,
-    UnwrappedArchiveKeys, open_archived_memory_v2, unwrap_archive_memory_keys,
-    unwrap_archive_memory_keys_multi,
+    DestroyedMemoryKey, OpenedArchivedMemory, PgImportReport, UnwrappedArchiveKeys,
+    open_archived_memory_v2, unwrap_archive_memory_keys, unwrap_archive_memory_keys_multi,
 };
 #[cfg(feature = "testkit")]
 pub use clock::TestClock;

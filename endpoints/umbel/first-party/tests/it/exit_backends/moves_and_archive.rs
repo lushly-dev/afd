@@ -1114,7 +1114,6 @@ fn point4_backup_and_restore_cross_backend_and_tamper() {
                 rs1.status.success() && rs1_json["success"] == json!(true),
                 "store-restore PG->embedded failed: {rs1_json}"
             );
-            assert_eq!(rs1_json["data"]["unreadableMemory"], json!(0), "{rs1_json}");
             let emb_archive_digest = rs1_json["data"]["archiveDigest"]
                 .as_str()
                 .expect("PG->embedded archiveDigest")
@@ -1217,7 +1216,6 @@ fn point4_backup_and_restore_cross_backend_and_tamper() {
                 rs2.status.success() && rs2_json["success"] == json!(true),
                 "store-restore embedded->PG failed: {rs2_json}"
             );
-            assert_eq!(rs2_json["data"]["unreadableMemory"], json!(0), "{rs2_json}");
             assert_eq!(
                 rs2_json["data"]["contentDigest"].as_str(),
                 Some(source_pg_content_digest.as_str()),

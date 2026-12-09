@@ -102,7 +102,6 @@ fn round_trip(env: &Env<'_>) -> CaseResult {
     let digests = source_admin.digest().ctx("the source's digest")?;
     let items = export(&source.stores)?;
     let target = env.fresh()?;
-    import(&target.stores, items).ctx("import")?;
     let source_dir = source.dir.path().to_owned();
     let target_dir = target.dir.path().to_owned();
     let Fresh {
@@ -115,7 +114,11 @@ fn round_trip(env: &Env<'_>) -> CaseResult {
         stores,
     } = source;
     drop((stores, source_admin));
+    // The keys go first: an import refuses live memory whose keys it cannot find (6.2, D251).
     carry_keys(&source_dir, &target_dir, SPACE).map_err(|e| format!("carrying keys: {e}"))?;
+    let keyed = env.reopen(&target_dir)?;
+    import(&keyed, items).ctx("import")?;
+    drop(keyed);
     let imported = env.reopen(&target_dir)?;
     let admin = imported
         .admin
@@ -320,6 +323,12 @@ fn failed_stream(env: &Env<'_>) -> CaseResult {
     corpus::write(&source.stores)?;
     let items = export(&source.stores)?;
     ensure(items.len() > 4, "the corpus exports items")?;
+    let carry_keys = source.stores.hooks.carry_keys;
+    let Fresh {
+        dir: source_guard,
+        stores,
+    } = source;
+    drop(stores);
     for cut in [1, items.len() / 2, items.len() - 1] {
         let target = env.fresh()?;
         let admin = target.stores.admin.clone().ok_or("no admin")?;
@@ -340,8 +349,16 @@ fn failed_stream(env: &Env<'_>) -> CaseResult {
             empty(&target.stores)?,
             &format!("a stream failing after {cut} items left something written"),
         )?;
-        // Nothing was written, so the whole archive imports after.
-        import(&target.stores, items.clone()).ctx("the import after")?;
+        // Nothing was written, so the whole archive imports after, once the keys its live
+        // memory needs are in place (D251).
+        let Fresh { dir, stores } = target;
+        drop(stores);
+        if let Some(carry) = carry_keys {
+            carry(source_guard.path(), dir.path(), SPACE)
+                .map_err(|e| format!("carrying keys: {e}"))?;
+        }
+        let keyed = env.reopen(dir.path())?;
+        import(&keyed, items.clone()).ctx("the import after")?;
     }
     pass()
 }

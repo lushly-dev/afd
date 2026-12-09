@@ -15,6 +15,7 @@ mod admin_seams;
 mod conformance;
 mod connection_limit;
 mod import_assurance;
+mod import_keys;
 mod import_memory_confirmation;
 mod import_rollback;
 mod index;

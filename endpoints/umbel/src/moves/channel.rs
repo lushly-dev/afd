@@ -433,7 +433,7 @@ fn collect_pg_frozen_keys_and_digest(
                     }
                     ArchiveMemoryKey::Keyfile { .. } => {
                         return Err(StoreError::Corrupt(format!(
-                            "source PostgreSQL space has unbound keyfile memory `{id}`; bind pending keys before moving"
+                            "source PostgreSQL space has unbound keyfile memory `{id}`; its key was never supplied, so it cannot be moved (forget the record, or restore the space from a backup with its keys)"
                         )));
                     }
                 }

@@ -9,7 +9,8 @@ use std::time::Duration;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use umbel_store::archive::{
-    ArchiveItem, ArchiveMemoryKey, ArchiveSortKey, MemoryArchiveState, base64url_decode,
+    ArchiveItem, ArchiveMemoryKey, ArchiveSortKey, MemoryArchiveState, MemoryKeyCoverage,
+    base64url_decode,
 };
 use umbel_store::{
     AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
@@ -17,8 +18,8 @@ use umbel_store::{
 };
 
 use super::checks::{
-    check_key_file, cleanup_interrupted_import_locked, clear_import_mark, clear_memory,
-    clear_store, remove_keys_files, remove_memory_files,
+    check_key_file, check_key_material, cleanup_interrupted_import_locked, clear_import_mark,
+    clear_memory, clear_store, remove_keys_files, remove_memory_files,
 };
 use super::import_memory::{
     check_memory_change_log, insert_memory_change_item, insert_memory_item,
@@ -249,6 +250,7 @@ pub(crate) fn import_archive_verified(
         let mut max_change_rev: Rev = 0;
         let mut max_graph_rev: Rev = 0;
         let mut pending_mem: Option<PendingMemTx> = None;
+        let mut coverage = MemoryKeyCoverage::new();
 
         for next in items {
             let item = next?;
@@ -393,29 +395,32 @@ pub(crate) fn import_archive_verified(
                         )?;
                     }
                 }
-                ArchiveItem::MemoryKey { id, key } => match key {
-                    ArchiveMemoryKey::Keyfile { store_id: sid } => {
-                        if let Some(prev) = &mem_store_id
-                            && prev != &sid
-                        {
-                            return Err(StoreError::invalid(
-                                "archive memory-key entries disagree on storeId",
-                            )
-                            .into());
+                ArchiveItem::MemoryKey { id, key } => {
+                    coverage.note_key(&id, &key)?;
+                    match key {
+                        ArchiveMemoryKey::Keyfile { store_id: sid } => {
+                            if let Some(prev) = &mem_store_id
+                                && prev != &sid
+                            {
+                                return Err(StoreError::invalid(
+                                    "archive memory-key entries disagree on storeId",
+                                )
+                                .into());
+                            }
+                            mem_store_id = Some(sid);
                         }
-                        mem_store_id = Some(sid);
+                        ArchiveMemoryKey::Wrapped { epoch, wrapped } => {
+                            let mem = ensure_pending_mem(
+                                &mut pending_mem,
+                                &store_dir,
+                                &mem_path,
+                                exclude_machine_backup,
+                                timeout,
+                            )?;
+                            wrapped::record_wrapped_key(mem.conn()?, &id, epoch, &wrapped)?;
+                        }
                     }
-                    ArchiveMemoryKey::Wrapped { epoch, wrapped } => {
-                        let mem = ensure_pending_mem(
-                            &mut pending_mem,
-                            &store_dir,
-                            &mem_path,
-                            exclude_machine_backup,
-                            timeout,
-                        )?;
-                        wrapped::record_wrapped_key(mem.conn()?, &id, epoch, &wrapped)?;
-                    }
-                },
+                }
                 ArchiveItem::Memory {
                     id,
                     version,
@@ -433,6 +438,7 @@ pub(crate) fn import_archive_verified(
                             .into());
                         }
                         live_memory.insert(id.clone());
+                        coverage.note_live(&id);
                     } else {
                         if live_memory.contains(&id) {
                             return Err(StoreError::invalid(
@@ -554,6 +560,9 @@ pub(crate) fn import_archive_verified(
             }
         }
 
+        // Every live memory record has exactly one key descriptor (#4539 row 26, case a).
+        let covered = coverage.finish()?;
+
         // Validate change-log density (1..=max_change_rev), two-way agreement (revision, content
         // hash, and canonical access set) between the change log and current documents/records,
         // delete-change access/hash agreement, and graph revision bounds (matching PostgreSQL).
@@ -585,6 +594,15 @@ pub(crate) fn import_archive_verified(
             if provided_keys.is_none() {
                 check_key_file(&keys_path, mem_store_id.as_deref(), timeout)?;
             }
+            // A supplied bundle must be the archive's own key file, as `check_key_file` requires
+            // of the on-disk one.
+            if let (Some(bundle), Some(expected)) = (provided_keys, mem_store_id.as_deref())
+                && bundle.store_id != expected
+            {
+                return Err(StoreError::KeysMismatch.into());
+            }
+            // Fail closed: every live record's key is supplied or destroyed (row 26, case b).
+            check_key_material(&keys_path, provided_keys, &covered, timeout)?;
             write_meta_import_in_progress(
                 &tx,
                 &ImportInProgress {

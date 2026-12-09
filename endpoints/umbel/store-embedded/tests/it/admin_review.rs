@@ -174,9 +174,8 @@ fn an_archive_carries_lane_standing_holds_erasures_and_receipts() {
     let dst = EmbeddedBackend::new(dst_dir.path(), opts())
         .provision_space("main")
         .unwrap();
-    let mut iter = items.clone().into_iter().map(Ok);
-    dst.admin.import(&mut iter).unwrap();
-    // The deployer places the key file beside the restored store (D82, section 6.2).
+    // The deployer places the key file beside the target first: an import refuses live memory
+    // without its keys (D82, section 6.2, D251).
     let backend = |dir: &std::path::Path| EmbeddedBackend::new(dir, opts());
     std::fs::copy(
         backend(src_dir.path())
@@ -187,6 +186,8 @@ fn an_archive_carries_lane_standing_holds_erasures_and_receipts() {
             .join("store/memory.keys"),
     )
     .unwrap();
+    let mut iter = items.clone().into_iter().map(Ok);
+    dst.admin.import(&mut iter).unwrap();
     assert_eq!(standing_of(&dst), Standing::Affirmed);
     assert_eq!(
         export_all(&dst),
@@ -222,6 +223,13 @@ fn an_archive_that_names_one_thing_twice_or_lacks_recorded_access_writes_nothing
         let dst = EmbeddedBackend::new(dst_dir.path(), opts())
             .provision_space("main")
             .unwrap();
+        // The keys are in place, so each refusal is the damaged archive's alone.
+        crate::support::carry_keys(
+            &EmbeddedBackend::new(src_dir.path(), opts()).space_dir("main"),
+            &EmbeddedBackend::new(dst_dir.path(), opts()).space_dir("main"),
+            "main",
+        )
+        .unwrap();
         let mut iter = bad.into_iter().map(Ok);
         assert!(matches!(
             dst.admin.import(&mut iter).unwrap_err(),

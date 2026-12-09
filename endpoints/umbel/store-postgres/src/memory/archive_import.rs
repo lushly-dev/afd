@@ -5,14 +5,17 @@
 //! directly into an open write transaction without buffering `Vec<ArchiveItem>` payloads in
 //! memory: records whose key is already available (`provided_keys` or an earlier `MemoryKey`)
 //! are verified and indexed immediately, while records arriving before their `MemoryKey` in
-//! canonical archive order are staged directly into PostgreSQL as pending rows and bound in
-//! place as soon as their `MemoryKey` arrives.
+//! canonical archive order are staged as pending rows and bound in place as soon as their
+//! `MemoryKey` arrives. A record still pending at `finish()` (no supplied key, a missing epoch)
+//! refuses the whole import before commit (#4539 row 26, D251).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 use tokio_postgres::Transaction;
-use umbel_store::archive::{ArchiveMemoryKey, MemoryArchiveState, base64url_decode};
+use umbel_store::archive::{
+    ArchiveMemoryKey, KeySupply, MemoryArchiveState, MemoryKeyCoverage, base64url_decode,
+};
 use umbel_store::memory::MemoryFlag;
 use umbel_store::{AccessSet, Actor, Rev, StoreError};
 
@@ -31,6 +34,7 @@ use super::archive::{
     attach_keyfile_store_id_in_tx, bind_one_staged_memory_record_in_tx,
     insert_pending_key_row_in_tx, insert_pending_memory_record_in_tx,
     insert_pending_memory_version_in_tx, load_live_record_key_and_cols_in_tx,
+    verify_archived_record_mirror, verify_archived_version_mirror,
 };
 use super::codec::{
     MARKER_CAPTURE_ERASURE, MARKER_IDEMPOTENCY, MARKER_TOMBSTONE_ERASE, MARKER_TOMBSTONE_FORGET,
@@ -49,63 +53,6 @@ use super::write::{
 
 /// Expected wrapped DataKey length: 1-byte version (`0x01`) + 24-byte nonce + 32-byte key + 16-byte tag.
 const WRAPPED_KEY_LEN: usize = 1 + 24 + 32 + 16;
-
-pub(crate) fn verify_archived_record_mirror(
-    id: &str,
-    opened: &MemoryRecordMirror,
-    expected: &MemoryRecordMirror,
-) -> Result<(), StoreError> {
-    let opened_stored_bytes = opened
-        .meta
-        .as_ref()
-        .and_then(|v| v.get("_archivedStoredBytes"))
-        .and_then(Value::as_i64)
-        .unwrap_or(opened.stored_bytes);
-    let matches = opened.record_id == expected.record_id
-        && opened.class == expected.class
-        && opened.owner == expected.owner
-        && opened.project == expected.project
-        && opened.agent_id == expected.agent_id
-        && opened.agent == expected.agent
-        && opened.session == expected.session
-        && opened.capture_key == expected.capture_key
-        && opened.flags == expected.flags
-        && opened.flagged == expected.flagged
-        && opened.expires_at == expected.expires_at
-        && opened.created_rev == expected.created_rev
-        && opened_stored_bytes == expected.stored_bytes
-        && opened.sensitivity == expected.sensitivity
-        && opened.aad_version == expected.aad_version
-        && opened.access == expected.access;
-    if !matches {
-        return Err(StoreError::SealInvalid { id: id.to_owned() });
-    }
-    Ok(())
-}
-
-pub(crate) fn verify_archived_version_mirror(
-    id: &str,
-    opened: &MemoryVersionMirror,
-    expected: &MemoryVersionMirror,
-) -> Result<(), StoreError> {
-    let matches = opened.record_id == expected.record_id
-        && opened.record_version == expected.record_version
-        && opened.valid_from == expected.valid_from
-        && opened.valid_until == expected.valid_until
-        && opened.recorded_at == expected.recorded_at
-        && opened.recorded_until == expected.recorded_until
-        && opened.authority == expected.authority
-        && opened.inv_at == expected.inv_at
-        && opened.subject_tokens == expected.subject_tokens
-        && opened.tags_tokens == expected.tags_tokens
-        && opened.text_tokens == expected.text_tokens
-        && opened.aad_version == expected.aad_version
-        && opened.access == expected.access;
-    if !matches {
-        return Err(StoreError::SealInvalid { id: id.to_owned() });
-    }
-    Ok(())
-}
 
 struct InsertedRecordState {
     row_ep: u64,
@@ -193,6 +140,11 @@ pub(crate) struct StreamingMemoryImporter<'a> {
     /// importer refuses it (#4539 row 22).
     live_ids: HashSet<String>,
     erased_ids: HashSet<String>,
+    /// Live records and their key descriptors, checked one to one at `finish()` (row 26).
+    coverage: MemoryKeyCoverage,
+    /// Stage records without key material as pending rows instead of refusing them (testkit's
+    /// `import_allowing_pending` only).
+    allow_pending: bool,
 }
 
 impl<'a> StreamingMemoryImporter<'a> {
@@ -203,6 +155,7 @@ impl<'a> StreamingMemoryImporter<'a> {
         provided_keys: &'a HashMap<String, DataKey>,
         destroyed_keys: &'a HashMap<String, DestroyedMemoryKey>,
         source_archive_digest: Option<&'a str>,
+        allow_pending: bool,
     ) -> Self {
         Self {
             s,
@@ -230,6 +183,8 @@ impl<'a> StreamingMemoryImporter<'a> {
             deferred_mem_changes: Vec::new(),
             live_ids: HashSet::new(),
             erased_ids: HashSet::new(),
+            coverage: MemoryKeyCoverage::new(),
+            allow_pending,
         }
     }
 
@@ -261,6 +216,9 @@ impl<'a> StreamingMemoryImporter<'a> {
         }
         if !seen.contains(&id) {
             seen.insert(id.clone());
+        }
+        if state == MemoryArchiveState::Live {
+            self.coverage.note_live(&id);
         }
         if aad != 1 && aad != 2 {
             return Err(StoreError::invalid(format!(
@@ -1009,6 +967,7 @@ impl<'a> StreamingMemoryImporter<'a> {
         key: ArchiveMemoryKey,
     ) -> Result<(), StoreError> {
         self.saw_any_memory_item = true;
+        self.coverage.note_key(&id, &key)?;
         let cur_ep = self.head.current_epoch;
 
         match key {
@@ -1378,6 +1337,20 @@ impl<'a> StreamingMemoryImporter<'a> {
             if self.matched_epochs.contains(epoch) {
                 return Err(StoreError::SealInvalid { id: rec_id.clone() });
             }
+        }
+        // Fail closed (#4539 row 26, D251): every live record has one descriptor, and its key
+        // was supplied or destroyed, so no record is left pending and unreadable.
+        let covered = std::mem::take(&mut self.coverage).finish()?;
+        if !self.allow_pending {
+            covered.require_key_material(|id, _| {
+                Ok(if self.dropped_by_key.contains_key(id) {
+                    KeySupply::Destroyed
+                } else if self.inserted_records.get(id).is_some_and(|r| r.bound) {
+                    KeySupply::Live
+                } else {
+                    KeySupply::Absent
+                })
+            })?;
         }
 
         let deferred = std::mem::take(&mut self.deferred_mem_changes);

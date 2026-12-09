@@ -323,6 +323,16 @@ pub(crate) fn identity_of(path: &Path, timeout: Duration) -> Result<String, Fail
     identity(&connect(path, timeout)?)
 }
 
+/// Whether each entry of the key file at `path` is destroyed (`true`) or live (`false`), read
+/// without loading any key bytes: an import's key-material check (#4539 row 26, case b).
+pub(crate) fn entry_states(path: &Path, timeout: Duration) -> Result<HashMap<String, bool>, Fail> {
+    let conn = connect(path, timeout)?;
+    identity(&conn)?;
+    let mut stmt = conn.prepare("SELECT id, key IS NULL FROM record_keys")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Create `memory.keys` for `store_id` (section 5.4 step 3): remove any leftover temporary file,
 /// write the schema and the store id, with no keys, to `.memory-keys-<random>.tmp` (mode `0600`,
 /// excluded from machine backups before it is renamed when `exclude`), commit, rename it into

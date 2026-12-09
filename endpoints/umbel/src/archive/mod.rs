@@ -9,9 +9,9 @@
 //!   AD v2 → AD v1 re-sealing and expected `content_digest` computation across all four
 //!   backend-kind directions without ever writing plaintext keys to temporary files.
 //! - [`restore`]: `store-restore` manifest verification, streaming integrity/digest validation
-//!   before writing anything, transactional streaming import, production pending-row key binding,
-//!   post-import `archive_digest` and `content_digest` verification, index/graph rebuild, and
-//!   post-restore `store-check`.
+//!   before writing anything, the memory key rule (every live record's key supplied or
+//!   destroyed, D251), transactional streaming import, post-import `archive_digest` and
+//!   `content_digest` verification, index/graph rebuild, and post-restore `store-check`.
 
 pub(crate) mod backup;
 pub(crate) mod keys;
@@ -70,6 +70,50 @@ pub(crate) fn restore_invalid(
         err = err.with_details(details);
     }
     err
+}
+
+/// What to pass to `store-restore` when an archive's memory needs keys the target lacks (D251).
+pub(crate) const RESTORE_KEYS_SUGGESTION: &str = "Pass keys=<path> naming the memory.keys file kept apart from this backup (embedded memory) or a keyring directory or workspace holding its epochs (PostgreSQL memory). A restore never writes memory it cannot open, so nothing was restored.";
+
+/// `MEMORY_KEYS_MISSING`: the archive holds live memory and no key source was supplied or found
+/// (#4539 review row 26, D251).
+pub(crate) fn restore_keys_missing(message: impl Into<String>) -> CommandError {
+    CommandError::new(codes::MEMORY_KEYS_MISSING, message.into())
+        .with_suggestion(RESTORE_KEYS_SUGGESTION)
+        .with_retryable(false)
+}
+
+/// `MEMORY_KEY_ABSENT`: the supplied key file has no entry for a live memory record (D251).
+pub(crate) fn restore_key_absent(id: &str) -> CommandError {
+    CommandError::new(
+        codes::MEMORY_KEY_ABSENT,
+        format!("the supplied keys hold no key for live memory record `{id}`"),
+    )
+    .with_suggestion(
+        "Pass keys=<path> naming the memory.keys file taken with or after this backup; it must hold a key or a forget marker for every live memory record. Nothing was restored.",
+    )
+    .with_retryable(false)
+}
+
+/// `KEYRING_EPOCH_MISSING`: live memory records are wrapped under epochs no supplied keyring
+/// holds (D251). `details.epochs` names them.
+pub(crate) fn restore_epoch_missing(epochs: &[u64]) -> CommandError {
+    let list = epochs
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut details = HashMap::new();
+    details.insert("epochs".to_owned(), json!(epochs));
+    CommandError::new(
+        codes::KEYRING_EPOCH_MISSING,
+        format!("live memory records are wrapped under keyring epochs no supplied keyring holds: {list}"),
+    )
+    .with_suggestion(
+        "Pass keys=<path> naming a keyring directory or workspace that still holds these epochs. Memory whose epoch was destroyed cannot be restored, so nothing was restored.",
+    )
+    .with_retryable(false)
+    .with_details(details)
 }
 
 /// Format raw SHA-256 bytes as 64 lowercase hex characters (`space-archive.v1.json` file digest).

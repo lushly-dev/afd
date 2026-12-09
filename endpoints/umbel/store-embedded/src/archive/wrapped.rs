@@ -1,12 +1,12 @@
 //! Persistence and validation of unresolved PostgreSQL wrapped memory key descriptors and AD v2
 //! mirrors in embedded memory schema v3 (#3701).
 //!
-//! When a cross-backend restore from PostgreSQL into an embedded space encounters a missing or
-//! temporarily unavailable epoch, the unresolved records remain unreadable on embedded without
-//! losing their wrapped key descriptor (`epoch`, `wrapped`), AD version (`aad`), or authenticated
-//! mirrors (`recordMirror`, `versionMirror`). Subsequent `store-backup` snapshots re-export those
-//! fields verbatim so restoring back to PostgreSQL once the epoch is available recovers every
-//! record cleanly.
+//! These tables kept unresolved records unreadable on embedded without losing their wrapped key
+//! descriptor (`epoch`, `wrapped`), AD version (`aad`), or authenticated mirrors (`recordMirror`,
+//! `versionMirror`), so a later `store-backup` re-exported them verbatim. Since #4539 row 26 (D251)
+//! the importer refuses any `Wrapped` descriptor it cannot resolve (`EpochMissing`), so no new
+//! rows are written here; reading, erasing and exporting existing rows stays until a follow-up
+//! removes the pending-row code.
 
 use std::collections::BTreeMap;
 

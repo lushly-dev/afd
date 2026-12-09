@@ -3,11 +3,13 @@
 //!
 //! Validates `manifest.json`, verifies every file's non-symlink regular-file status, SHA-256
 //! digest, item count, `archive-item.v1.json` shape, k-way canonical order, and full section 6.1
-//! `archive_digest` BEFORE opening or modifying the target space. Imports via a streaming iterator
-//! (with in-process key rewrapping via [`super::keys`]), supports production pending-row key
-//! binding on PostgreSQL when re-run with `keys=`, verifies post-import `archive_digest` (same
-//! kind / same key source) and `content_digest` (all keys available), rebuilds the lexical index
-//! and graph when `knowledge-index` is registered, and runs `store-check`.
+//! `archive_digest` BEFORE opening or modifying the target space. Refuses, before writing
+//! anything, an archive whose live memory records lack a key descriptor or key material (the
+//! shared [`MemoryKeyCoverage`] rule; #4539 review row 26, D251): memory restores only with its
+//! keys. Imports via a streaming iterator (with in-process key rewrapping via [`super::keys`]),
+//! verifies post-import `archive_digest` (same kind / same key source) and `content_digest`,
+//! rebuilds the lexical index and graph when `knowledge-index` is registered, and runs
+//! `store-check`.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,7 +20,7 @@ use afd::{CommandContext, CommandError, CommandRegistry};
 use serde_json::{Value, json};
 use umbel_store::archive::{
     ARCHIVE_VERSION, ArchiveDigestHasher, ArchiveHeads, ArchiveItem, ArchiveManifest,
-    ArchiveMemoryKey, ArchiveMemoryKeys, MemoryArchiveState,
+    ArchiveMemoryKey, ArchiveMemoryKeys, MemoryArchiveState, MemoryKeyCoverage,
 };
 use umbel_store::{BackendKind, ContentHash, StoreError};
 
@@ -26,7 +28,10 @@ use super::keys::{
     PreparedRestoreKeys, prepare_restore_keys, resolve_keys_path, transform_item_for_import,
 };
 use super::stream::{CanonicalArchiveStream, TransformingArchiveIter};
-use super::{ARCHIVE_FORMAT, restore_invalid};
+use super::{
+    ARCHIVE_FORMAT, restore_epoch_missing, restore_invalid, restore_key_absent,
+    restore_keys_missing,
+};
 use crate::commands::backup_files::refusal;
 use crate::doctor::CheckStatus;
 use crate::store::{Hub, codes, command_error};
@@ -131,6 +136,17 @@ fn verify_archive_dir(
     let mut has_memory = false;
     let mut live_memory_ids: BTreeSet<String> = BTreeSet::new();
     let mut archive_keys: Vec<(String, ArchiveMemoryKey)> = Vec::new();
+    let mut coverage = MemoryKeyCoverage::new();
+    let keys_invalid = |e: StoreError| {
+        restore_invalid(
+            match e {
+                StoreError::Invalid(reason) => reason,
+                other => other.to_string(),
+            },
+            Some("memory-keys.jsonl"),
+            "Restore from an undamaged archive written by store-backup.",
+        )
+    };
 
     while let Some((file_name, item)) = stream.next_with_file()? {
         digest_hasher.push(&item).map_err(|e| {
@@ -171,11 +187,13 @@ fn verify_archive_dir(
             ArchiveItem::Memory { id, state, .. } => {
                 has_memory = true;
                 if state == MemoryArchiveState::Live {
+                    coverage.note_live(&id);
                     live_memory_ids.insert(id);
                 }
             }
             ArchiveItem::MemoryKey { id, key } => {
                 has_memory = true;
+                coverage.note_key(&id, &key).map_err(keys_invalid)?;
                 archive_keys.push((id, key));
             }
             ArchiveItem::MemoryErasure { .. } | ArchiveItem::MemoryReceipt { .. } => {
@@ -196,19 +214,13 @@ fn verify_archive_dir(
         ));
     }
 
-    // Cross-item invariants: exact 1-to-1 `MemoryKey` coverage for every live memory record, and
-    // agreement between `memory-keys.jsonl` descriptors and `manifest.memoryKeys`.
-    let mut key_ids: BTreeSet<&str> = BTreeSet::new();
+    // Cross-item invariants: exact 1-to-1 `MemoryKey` coverage for every live memory record (the
+    // rule both stores apply, D245), and agreement between `memory-keys.jsonl` descriptors and
+    // `manifest.memoryKeys`.
+    coverage.finish().map_err(keys_invalid)?;
     let mut keyfile_store_ids: BTreeSet<&str> = BTreeSet::new();
     let mut wrapped_epochs: BTreeSet<u64> = BTreeSet::new();
-    for (id, key) in &archive_keys {
-        if !key_ids.insert(id.as_str()) {
-            return Err(restore_invalid(
-                format!("memory-keys.jsonl names record `{id}` more than once"),
-                Some("memory-keys.jsonl"),
-                "Restore from an undamaged archive written by store-backup.",
-            ));
-        }
+    for (_, key) in &archive_keys {
         match key {
             ArchiveMemoryKey::Keyfile { store_id } => {
                 keyfile_store_ids.insert(store_id.as_str());
@@ -224,24 +236,6 @@ fn verify_archive_dir(
             Some("memory-keys.jsonl"),
             "Restore from an undamaged archive written by store-backup.",
         ));
-    }
-    for live_id in &live_memory_ids {
-        if !key_ids.contains(live_id.as_str()) {
-            return Err(restore_invalid(
-                format!("live memory record `{live_id}` has no descriptor in memory-keys.jsonl"),
-                Some("memory-keys.jsonl"),
-                "Restore from an undamaged archive written by store-backup.",
-            ));
-        }
-    }
-    for key_id in &key_ids {
-        if !live_memory_ids.contains(*key_id) {
-            return Err(restore_invalid(
-                format!("memory-keys.jsonl names non-live memory record `{key_id}`"),
-                Some("memory-keys.jsonl"),
-                "Restore from an undamaged archive written by store-backup.",
-            ));
-        }
     }
     match &manifest.memory_keys {
         ArchiveMemoryKeys::Keyfile { store_id } => {
@@ -320,9 +314,8 @@ pub(crate) async fn run_archive(
             .transpose()?;
         let verified = verify_archive_dir(&backup_dir, &space_blocking, raw_manifest)?;
 
-        // 2. Check target emptiness without provisioning missing embedded databases. On
-        //    PostgreSQL, if the space already holds this archive's heads with pending memory
-        //    rows and `keys=` was supplied, bind those pending rows in place (step 4e -> step 6).
+        // 2. Check target emptiness without provisioning missing embedded databases. A
+        //    non-empty target is always refused: a restore writes all of an archive or nothing.
         let target_kind = if ws_blocking.config().backends.backend_of(&space_blocking)
             == EMBEDDED_BACKEND
         {
@@ -331,7 +324,6 @@ pub(crate) async fn run_archive(
             BackendKind::Postgres
         };
 
-        let mut bind_pending_only = false;
         let pre_opened = match target_kind {
             BackendKind::Postgres => {
                 let opened = stores_blocking
@@ -341,35 +333,14 @@ pub(crate) async fn run_archive(
                 let pre_heads = pre_snap.heads();
                 drop(pre_snap);
                 if pre_heads.documents > 0 || pre_heads.memory > 0 {
-                    // Authorize pending-row binding whenever `keys=` is supplied and pending rows
-                    // exist; `_pendingArchiveDigest` inside `bind_pending_memory_keys` is the
-                    // authoritative guard so ordinary writes or prior partial binds that advanced
-                    // `memory_rev` never lock out remaining pending rows.
-                    #[cfg(feature = "store-postgres")]
-                    let can_bind = keys_path.is_some()
-                        && opened
-                            .pg_admin
-                            .as_ref()
-                            .map(|admin| admin.pending_memory_count())
-                            .transpose()
-                            .map_err(|e| command_error(&e))?
-                            .unwrap_or(0)
-                            > 0;
-                    #[cfg(not(feature = "store-postgres"))]
-                    let can_bind = false;
-
-                    if can_bind {
-                        bind_pending_only = true;
-                    } else {
-                        return Err(restore_invalid(
-                            format!(
-                                "target space `{space_blocking}` is not empty (documents head {}, memory head {})",
-                                pre_heads.documents, pre_heads.memory
-                            ),
-                            None,
-                            "Restore only into an empty space.",
-                        ));
-                    }
+                    return Err(restore_invalid(
+                        format!(
+                            "target space `{space_blocking}` is not empty (documents head {}, memory head {})",
+                            pre_heads.documents, pre_heads.memory
+                        ),
+                        None,
+                        "Restore only into an empty space.",
+                    ));
                 }
                 Some(opened)
             }
@@ -412,7 +383,8 @@ pub(crate) async fn run_archive(
         };
 
         // 3. Prepare memory keys in process (per-descriptor resolution, streaming authentication,
-        //    and streaming expected content_digest).
+        //    and streaming expected content_digest). Refuses before the target is touched when any
+        //    live memory record's key is neither supplied nor destroyed (D251).
         let prepared = prepare_restore_keys(
             &ws_blocking,
             &stores_blocking,
@@ -424,8 +396,8 @@ pub(crate) async fn run_archive(
             keys_path.as_deref(),
         )?;
 
-        // 4. Either bind pending memory rows on PostgreSQL, or open the target space and stream
-        //    the verified archive into the transactional backend importer. For embedded targets,
+        // 4. Open the target space and stream the verified archive into the transactional backend
+        //    importer, which applies the same key rule inside its transaction. For embedded targets,
         //    use the restore-specific admission path that checks `move.json` absence and emptiness
         //    under `move.lock` without ever running move reconciliation (D240).
         let opened = match pre_opened {
@@ -451,104 +423,21 @@ pub(crate) async fn run_archive(
             },
         };
 
-        let (
-            keys_bound,
-            keys_erased,
-            memory_keys_status,
-            unreadable_memory,
-            post_heads,
-            actual_archive_digest,
-            actual_content_digest,
-        ) = if bind_pending_only {
-            #[cfg(feature = "store-postgres")]
-            {
-                let admin = opened
-                    .pg_admin
-                    .as_ref()
-                    .ok_or_else(|| command_error(&StoreError::Unavailable { retryable: false }))?;
-                if prepared.pg_keys.is_empty() && prepared.pg_destroyed_keys.is_empty() {
-                    return Err(restore_invalid(
-                        "supplied keys= provided no matching live keys or destruction markers for pending memory rows",
-                        Some("memory-keys.jsonl"),
-                        "Supply the memory.keys file that matches this archive.",
-                    ));
-                }
-                // Do not require whole-space `content_digest` equality during a later pending-key
-                // bind: non-head-advancing mutations (such as `PgGraphStore::clear`) or ordinary
-                // intervening writes can legitimately change digest-covered state after Pass 1.
-                // Each pending row is authenticated by `_pendingArchiveDigest == manifest.digest`
-                // plus ChaCha20-Poly1305 AEAD verification of its ciphertext and mirror.
-                let report = admin
-                    .bind_pending_memory_keys(
-                        &prepared.pg_keys,
-                        &prepared.pg_destroyed_keys,
-                        Some(verified.manifest.digest.as_str()),
-                        None,
-                    )
-                    .map_err(map_import_error)?;
-                if report.bound == 0 && report.erased == 0 {
-                    return Err(restore_invalid(
-                        "target space is not empty and none of its pending memory rows matched the supplied keys",
-                        Some("memory-keys.jsonl"),
-                        "Supply the memory.keys file that matches the pending records in this space.",
-                    ));
-                }
-                let status = if report.still_pending == 0 {
-                    "rewrapped"
-                } else {
-                    "partial"
-                };
-                let arch_dig = report
-                    .archive_digest
-                    .as_ref()
-                    .map_or_else(|| verified.manifest.digest.as_str().to_owned(), |d| d.as_str().to_owned());
-                let cont_dig = report
-                    .content_digest
-                    .as_ref()
-                    .map(|d| d.as_str().to_owned());
-                (
-                    Some(report.bound),
-                    (report.erased > 0).then_some(report.erased),
-                    status,
-                    report.still_pending,
-                    report.heads,
-                    arch_dig,
-                    cont_dig,
-                )
-            }
-            #[cfg(not(feature = "store-postgres"))]
-            {
-                return Err(command_error(&StoreError::Unavailable { retryable: false }));
-            }
-        } else {
-            let verified_import = import_prepared_streaming(
-                &opened,
-                space_blocking.as_str(),
-                &backup_dir,
-                &verified.manifest,
-                &prepared,
-            )?;
-            let arch_dig = verified_import
-                .archive_digest
-                .as_ref()
-                .map_or_else(
-                    || verified.manifest.digest.as_str().to_owned(),
-                    |d| d.as_str().to_owned(),
-                );
-            let cont_dig = verified_import
-                .content_digest
-                .as_ref()
-                .map(|d| d.as_str().to_owned());
-            (
-                None,
-                None,
-                prepared.memory_keys_status,
-                prepared.unreadable_memory,
-                verified_import.heads,
-                arch_dig,
-                cont_dig,
-            )
-        };
+        let verified_import = import_prepared_streaming(
+            &opened,
+            space_blocking.as_str(),
+            &backup_dir,
+            &verified.manifest,
+            &prepared,
+        )?;
+        let actual_archive_digest = verified_import.archive_digest.as_ref().map_or_else(
+            || verified.manifest.digest.as_str().to_owned(),
+            |d| d.as_str().to_owned(),
+        );
+        let actual_content_digest = verified_import
+            .content_digest
+            .as_ref()
+            .map(|d| d.as_str().to_owned());
 
         // Ensure embedded store files keep private mode `0600` on Unix.
         #[cfg(all(unix, feature = "store-embedded"))]
@@ -573,25 +462,20 @@ pub(crate) async fn run_archive(
             files: verified.manifest.files.len(),
             items: verified.total_items,
             bytes: verified.total_bytes,
-            heads: post_heads,
+            heads: verified_import.heads,
             archive_digest: actual_archive_digest,
             content_digest: actual_content_digest,
             memory: prepared.has_memory,
-            memory_keys: memory_keys_status,
-            unreadable_memory,
-            missing_epochs: prepared.missing_epochs,
-            keys_bound,
-            keys_erased,
+            memory_keys: prepared.memory_keys_status,
             path: path_blocking,
         })
     })
     .await?;
 
-    // 6. Rebuild search index and graph via `knowledge-index rebuild=true` when registered (skipped
-    //    on a keys-only pending-row bind pass). A post-commit index failure surfaces as a warning
-    //    rather than `STORE_RESTORE_INVALID`, because the store data is already committed.
-    let (index_rebuilt, index_rebuild_error) = if imported.keys_bound.is_none()
-        && imported.heads.documents > 0
+    // 6. Rebuild search index and graph via `knowledge-index rebuild=true` when registered. A
+    //    post-commit index failure surfaces as a warning rather than `STORE_RESTORE_INVALID`,
+    //    because the store data is already committed.
+    let (index_rebuilt, index_rebuild_error) = if imported.heads.documents > 0
         && let Some(reg) = registry.upgrade()
         && reg.get("knowledge-index").is_some()
     {
@@ -648,18 +532,10 @@ pub(crate) async fn run_archive(
         "contentDigest": imported.content_digest,
         "memory": imported.memory,
         "memoryKeys": imported.memory_keys,
-        "unreadableMemory": imported.unreadable_memory,
-        "missingEpochs": imported.missing_epochs,
         "indexRebuilt": index_rebuilt,
         "healthy": healthy,
         "checks": checks,
     });
-    if let Some(bound) = imported.keys_bound {
-        out["keysBound"] = json!(bound);
-    }
-    if let Some(erased) = imported.keys_erased {
-        out["keysErased"] = json!(erased);
-    }
     if let Some(err) = index_rebuild_error {
         out["indexRebuildError"] = json!(err);
     }
@@ -677,10 +553,6 @@ struct ImportedSummary {
     content_digest: Option<String>,
     memory: bool,
     memory_keys: &'static str,
-    unreadable_memory: u64,
-    missing_epochs: Vec<u64>,
-    keys_bound: Option<u64>,
-    keys_erased: Option<u64>,
     path: String,
 }
 
@@ -850,6 +722,12 @@ fn map_import_error(err: StoreError) -> CommandError {
             Some("memory-keys.jsonl"),
             "Supply the memory.keys file that matches this archive.",
         ),
+        // The store's own key rule (D251), should the host's earlier check not have caught it.
+        StoreError::KeysMissing => restore_keys_missing(
+            "the archive holds live memory records and no memory.keys file or keys= was supplied",
+        ),
+        StoreError::KeyAbsent { id } => restore_key_absent(&id),
+        StoreError::EpochMissing { epoch } => restore_epoch_missing(&[epoch]),
         other => command_error(&other),
     }
 }

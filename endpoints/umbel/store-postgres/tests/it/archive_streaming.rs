@@ -400,12 +400,14 @@ fn streaming_snapshot_export_digests_mvcc_isolation_and_import_roundtrip() {
     reordered.extend(memories);
     reordered.extend(rest);
 
+    // The source's epochs are carried first (#4539 row 26, D251: an import without its memory
+    // keys is refused).
+    umbel_store_postgres::carry_memory_keys_between_schemas(&h.src_ctx, &dst_ctx)
+        .expect("carry memory keys to target schema");
     let mut ok_iter = reordered.into_iter().map(Ok);
     dst_admin
         .import(&mut ok_iter)
         .expect("streaming non-canonical import");
-    umbel_store_postgres::carry_memory_keys_between_schemas(&h.src_ctx, &dst_ctx)
-        .expect("carry memory keys to target schema");
 
     let report = dst_admin.check().expect("check target");
     assert!(
