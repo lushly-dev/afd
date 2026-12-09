@@ -109,16 +109,61 @@ impl Process {
     }
 
     /// Wait for the process to exit and return its code (`None` when a signal ended it).
+    #[track_caller]
     pub fn wait(&mut self) -> Option<i32> {
-        let deadline = Instant::now() + WAIT;
+        let started = Instant::now();
+        let deadline = started + WAIT;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 // Let the reader threads drain the pipes.
                 let _ = self.stdout.recv_timeout(Duration::from_millis(0));
                 return status.code();
             }
-            assert!(Instant::now() < deadline, "the process did not exit");
+            if Instant::now() >= deadline {
+                self.report_slow_exit(started);
+            }
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Fail a wait that passed [`WAIT`], saying whether the process was only slow to exit or
+    /// never did (#4696): wait up to twice as long again, then panic with how long it took or
+    /// that it is still running, and the last lines it printed to stderr. The panic names the
+    /// test's line, which says which process it was.
+    #[track_caller]
+    fn report_slow_exit(&mut self, started: Instant) -> ! {
+        let grace = Instant::now() + 2 * WAIT;
+        let exited = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break Some((status, started.elapsed()));
+            }
+            if Instant::now() >= grace {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        // The reader thread may still hold the last lines of a process that just exited.
+        // Bounded, since a process still running may keep writing.
+        let mut stderr = Vec::new();
+        let drained = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < drained {
+            match self.stderr.recv_timeout(Duration::from_millis(200)) {
+                Ok(line) => stderr.push(line),
+                Err(_) => break,
+            }
+        }
+        let tail = &stderr[stderr.len().saturating_sub(40)..];
+        let pid = self.child.id();
+        match exited {
+            Some((status, after)) => panic!(
+                "the process did not exit within {WAIT:?}: pid {pid} exited ({status}) {after:?} \
+                 after the wait began; last stderr lines: {tail:#?}"
+            ),
+            None => panic!(
+                "the process did not exit: pid {pid} still running {:?} after the wait began; \
+                 last stderr lines: {tail:#?}",
+                started.elapsed()
+            ),
         }
     }
 
@@ -133,6 +178,7 @@ impl Process {
     }
 
     /// Everything the process printed, once it has exited: its code, stdout and stderr lines.
+    #[track_caller]
     pub fn finish(mut self) -> (Option<i32>, Vec<String>, Vec<String>) {
         self.close_stdin();
         let code = self.wait();

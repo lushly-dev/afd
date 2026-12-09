@@ -20,6 +20,25 @@ use crate::support::{open_runtime_and_admin, runtime_tcp_config};
 
 type HookCb = Box<dyn Fn() + Send + Sync>;
 
+/// When a test's hook finished setting up the contention, read after the call's result is checked
+/// so a call that failed before the hook reports its own error. The retry deadline starts after the
+/// hook returns (at the keyring-ahead mismatch the hook causes), so a deadline test measures from
+/// here: timing from before the call would count the hook's own peer advances, connections and
+/// lock-holder threads, which overrun under host load without the code overrunning (#4647).
+#[derive(Clone, Default)]
+struct HookDone(Arc<Mutex<Option<Instant>>>);
+
+impl HookDone {
+    fn mark(&self) {
+        *self.0.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// Time since the hook finished, or `None` if it never ran.
+    fn elapsed(&self) -> Option<Duration> {
+        self.0.lock().unwrap().map(|done| done.elapsed())
+    }
+}
+
 struct AdvanceHookKeyring {
     inner: Arc<PostgresKeyring>,
     on_advance: Mutex<Option<HookCb>>,
@@ -273,10 +292,12 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
 
     let handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
     let fired = Arc::new(AtomicBool::new(false));
+    let hook_done = HookDone::default();
     {
         let peer_ctx = ctx1.clone();
         let fired_cb = Arc::clone(&fired);
         let handles_cb = Arc::clone(&handles);
+        let hook_done_cb = hook_done.clone();
         let s_head = schema_str.clone();
         *hook.on_advance.lock().unwrap() = Some(Box::new(move || {
             if !fired_cb.swap(true, Ordering::AcqRel) {
@@ -296,7 +317,10 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
                 // Thread A: hold `{s}:deployment-instances` SHARED for 1.4s.
                 // `read_observed_seq_on_client` takes SHARED (unblocked!), while Phase 1 retry
                 // takes EXCLUSIVE (blocks 1.4s).
+                // Both holds count from the mark the elapsed time is measured from (`go`), so
+                // threads that lock early under load cannot release before the deadline.
                 let (tx_a, rx_a) = mpsc::channel();
+                let (go_a, wait_a) = mpsc::channel::<()>();
                 let pool_a = peer_ctx.pool().clone();
                 let jh_a = std::thread::spawn(move || {
                     let conn_a = pool_a.connect_dedicated().expect("conn A");
@@ -311,6 +335,7 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
                                 .await
                                 .expect("lock deployment-instances SHARED");
                             let _ = tx_a.send(());
+                            let _ = tokio::task::spawn_blocking(move || wait_a.recv()).await;
                             tokio::time::sleep(Duration::from_millis(1_400)).await;
                             let _ = client
                                 .query_one(
@@ -327,6 +352,7 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
                 // With one shared 2s deadline, Wait 1 (1.4s) + Wait 2 (remaining ~0.6s) MUST abort
                 // with `Busy` at ~2.0s instead of succeeding after 2.9s!
                 let (tx_b, rx_b) = mpsc::channel();
+                let (go_b, wait_b) = mpsc::channel::<()>();
                 let pool_b = peer_ctx.pool().clone();
                 let s_b = s_head.clone();
                 let jh_b = std::thread::spawn(move || {
@@ -342,6 +368,7 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
                             .await
                             .expect("lock head FOR UPDATE");
                             let _ = tx_b.send(());
+                            let _ = tokio::task::spawn_blocking(move || wait_b.recv()).await;
                             tokio::time::sleep(Duration::from_millis(2_900)).await;
                             let _ = tx.commit().await;
                             Ok::<_, StoreError>(())
@@ -356,15 +383,17 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
                 let mut guard = handles_cb.lock().unwrap();
                 guard.push(jh_a);
                 guard.push(jh_b);
+                hook_done_cb.mark();
+                go_a.send(()).expect("start Thread A's hold");
+                go_b.send(()).expect("start Thread B's hold");
             }
         }));
     }
 
-    let started = Instant::now();
     let res = opener_ctx
         .key_admin()
         .advance_authority_fence_on_for_test(&opener_conn);
-    let elapsed = started.elapsed();
+    let elapsed = hook_done.elapsed();
     *hook.on_advance.lock().unwrap() = None;
     for jh in handles.lock().unwrap().drain(..) {
         jh.join().expect("join lock holder");
@@ -376,7 +405,7 @@ fn phase1_retry_consecutive_lock_waits_share_one_absolute_deadline() {
         "consecutive Phase 1 lock waits exceeding 2s total must fail with Busy, got {res:?} in {elapsed:?}"
     );
     assert!(
-        elapsed < Duration::from_millis(2_600),
+        elapsed.expect("the contention hook ran") < Duration::from_millis(2_600),
         "consecutive Phase 1 waits must share one 2s deadline, not reset per lock (elapsed={elapsed:?})"
     );
 }
@@ -421,6 +450,7 @@ fn fence_retry_reread_bounds_keyring_epoch_key_checkout_to_deadline() {
     let holder: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let fired_before = Arc::new(AtomicBool::new(false));
     let fired_after = Arc::new(AtomicBool::new(false));
+    let hook_done = HookDone::default();
     {
         let peer_ctx = ctx1.clone();
         let fired_cb = Arc::clone(&fired_before);
@@ -453,15 +483,20 @@ fn fence_retry_reread_bounds_keyring_epoch_key_checkout_to_deadline() {
         let pool_hold = kr_pool_1slot.clone();
         let fired_cb = Arc::clone(&fired_after);
         let holder_slot = Arc::clone(&holder);
+        let hook_done_cb = hook_done.clone();
         *hook.on_advance_after.lock().unwrap() = Some(Box::new(move || {
             if !fired_cb.swap(true, Ordering::AcqRel) {
                 let (tx, rx) = mpsc::channel();
+                let (go_tx, go_rx) = mpsc::channel::<()>();
                 let p = pool_hold.clone();
                 let jh = std::thread::spawn(move || {
                     let inner = p.inner().clone();
                     let _ = p.runtime().block_on(async move {
                         let _held_client = inner.get().await.expect("hold sole keyring pool slot");
                         let _ = tx.send(());
+                        // The 4s hold counts from the mark the elapsed time is measured from, so
+                        // a late mark under load cannot let an unbounded checkout pass the bound.
+                        let _ = tokio::task::spawn_blocking(move || go_rx.recv()).await;
                         tokio::time::sleep(Duration::from_secs(4)).await;
                         Ok::<_, StoreError>(())
                     });
@@ -469,15 +504,16 @@ fn fence_retry_reread_bounds_keyring_epoch_key_checkout_to_deadline() {
                 rx.recv_timeout(Duration::from_secs(5))
                     .expect("wait for keyring pool slot to be held");
                 *holder_slot.lock().unwrap() = Some(jh);
+                hook_done_cb.mark();
+                go_tx.send(()).expect("start the 4s hold");
             }
         }));
     }
 
-    let started = Instant::now();
     let res = opener_ctx
         .key_admin()
         .advance_authority_fence_on_for_test(&opener_conn);
-    let elapsed = started.elapsed();
+    let elapsed = hook_done.elapsed();
     *hook.on_advance.lock().unwrap() = None;
     *hook.on_advance_after.lock().unwrap() = None;
     if let Some(jh) = holder.lock().unwrap().take() {
@@ -490,7 +526,7 @@ fn fence_retry_reread_bounds_keyring_epoch_key_checkout_to_deadline() {
         "cache-miss keyring checkout during retry re-read must fail with Busy at 2s deadline, got {res:?} in {elapsed:?}"
     );
     assert!(
-        elapsed < Duration::from_millis(3_300),
+        elapsed.expect("the contention hook ran") < Duration::from_millis(3_300),
         "retry re-read marker auth must respect 2s deadline, not 4-5s pool wait (elapsed={elapsed:?})"
     );
 }
@@ -510,10 +546,13 @@ fn move_write_conflict_when_keyring_exceeds_pin_and_pool_busy() {
         .expect("reserve state move");
     assert!(!resumed);
 
+    // `kr_tx` waits on `authority-rebind` for as long as the test takes to queue the grabber and
+    // advance the fence, which under host load can pass a second (#4647); its lock timeout only
+    // has to outlast that, so it is generous rather than the 1s that once timed the write out.
     let kr_pool_1slot = PgPool::connect_runtime(
         runtime_tcp_config(&kr_cluster)
             .with_pool_size(1)
-            .with_lock_timeout_ms(1_000),
+            .with_lock_timeout_ms(30_000),
     )
     .expect("1-slot keyring pool");
     let content_pool_move =

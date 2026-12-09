@@ -32,6 +32,7 @@ mod rotation_reconcile;
 mod rotation_rows;
 pub mod schema;
 pub mod tasks;
+mod tasks_room;
 pub mod usage;
 
 use std::sync::Arc;

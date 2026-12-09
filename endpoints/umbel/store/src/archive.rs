@@ -673,6 +673,16 @@ pub fn archived_assurance(value: &Value, what: &str) -> Result<Assurance> {
     Ok(assurance)
 }
 
+/// An archived memory version's `createdRev`, refused when negative: no store writes one, so
+/// both importers refuse it as a damaged archive rather than store it (#4700, D245).
+pub fn archived_memory_created_rev(raw: i64, id: &str) -> Result<Rev> {
+    Rev::try_from(raw).map_err(|_| {
+        StoreError::invalid(format!(
+            "archived memory `{id}` `createdRev` is negative ({raw})"
+        ))
+    })
+}
+
 /// An archived memory version's envelope, parsed and checked by
 /// [`check_archived_memory_envelope`].
 pub fn archived_memory_envelope(value: &Value, id: &str) -> Result<Envelope> {

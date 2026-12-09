@@ -45,33 +45,50 @@ pub(crate) struct Known {
 
 const KNOWN: &[Known] = &[];
 
-/// The faults of the section 4 rows #4539 settled by refusing the archive on both backends, each
-/// with words both backends' refusal holds, so an earlier check refusing it does not pass for
-/// the row's. `items-reversed` puts row 22's tombstone before the live versions.
-const SETTLED_REFUSED: [(u32, &[&str], &str); 8] = [
-    (18, &["graph-label-too-long"], "a node label"),
-    (19, &["standing-unknown-flag"], "archived standing `flags`"),
+/// The faults of the section 4 rows #4539 settled, and of #4700, by refusing the archive on both
+/// backends, each with words both backends' refusal holds, so an earlier check refusing it does
+/// not pass for the row's. `items-reversed` puts row 22's tombstone before the live versions.
+const SETTLED_REFUSED: [(&str, &[&str], &str); 9] = [
+    ("row 18", &["graph-label-too-long"], "a node label"),
     (
-        19,
+        "row 19",
+        &["standing-unknown-flag"],
+        "archived standing `flags`",
+    ),
+    (
+        "row 19",
         &["standing-units-not-numbers"],
         "archived evidence `units`",
     ),
     (
-        20,
+        "row 20",
         &["memory-change-dropped"],
         "memory change log is not dense",
     ),
     (
-        20,
+        "row 20",
         &["memory-later-version-created-past-head"],
         "exceeds memory change log head",
     ),
-    (21, &["memory-unknown-flag"], "unknown flag `no-such-flag`"),
-    (22, &["memory-live-and-tombstone"], "both live and erased"),
     (
-        22,
+        "row 21",
+        &["memory-unknown-flag"],
+        "unknown flag `no-such-flag`",
+    ),
+    (
+        "row 22",
+        &["memory-live-and-tombstone"],
+        "both live and erased",
+    ),
+    (
+        "row 22",
         &["memory-live-and-tombstone", "items-reversed"],
         "both live and erased",
+    ),
+    (
+        "#4700",
+        &["memory-created-rev-negative"],
+        "`createdRev` is negative",
     ),
 ];
 
@@ -227,6 +244,7 @@ pub(crate) const FAULTS: &[&str] = &[
     "memory-change-dropped",
     "memory-unknown-flag",
     "memory-later-version-created-past-head",
+    "memory-created-rev-negative",
     "memory-capture-erased-on-live",
     "memory-live-and-tombstone",
     "standing-unknown-flag",
@@ -404,6 +422,13 @@ pub(crate) fn apply_fault(
         }) {
             Some(ArchiveItem::Memory { metadata, .. }) => {
                 metadata["createdRev"] = json!(1_000_000);
+                true
+            }
+            _ => false,
+        },
+        "memory-created-rev-negative" => match nth(&mut items, pick, is_live_memory) {
+            Some(ArchiveItem::Memory { metadata, .. }) => {
+                metadata["createdRev"] = json!(-1);
                 true
             }
             _ => false,
@@ -710,9 +735,9 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
         "only {tried} archives applied to both exports"
     );
     assert!(stale.is_empty(), "{}", stale.join("\n"));
-    // Rows 18 to 22, settled by refusing (#4539): each fault alone is refused as invalid by both
-    // importers, not only answered alike.
-    for (row, faults, words) in SETTLED_REFUSED {
+    // Rows 18 to 22 (#4539) and #4700, settled by refusing: each fault alone is refused as invalid
+    // by both importers, not only answered alike.
+    for (settled, faults, words) in SETTLED_REFUSED {
         let archive = Seeded {
             faults: faults.iter().map(|f| (*f, 0)).collect(),
         };
@@ -730,7 +755,7 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
             assert!(
                 outcome(result) == "refused Invalid"
                     && message.as_deref().is_some_and(|m| m.contains(words)),
-                "row {row}, {faults:?}, {backend}: {message:?}"
+                "{settled}, {faults:?}, {backend}: {message:?}"
             );
         }
     }
