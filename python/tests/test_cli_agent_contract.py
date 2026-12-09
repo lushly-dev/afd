@@ -24,13 +24,16 @@ import afd.cli.main  # noqa: F401
 from afd.cli.agent_contract import (
     EXIT_CODES,
     FORMAT_ENV,
+    CliFailure,
     default_format,
     opted_in,
     requested_json,
     result_kind,
 )
-from afd.cli.batch_stream import batch_exit_code
+from afd.cli.batch_stream import batch_exit_code, failure_cause
+from afd.cli.failures import is_read_only_listed_tool, retryable_if_read_only
 from afd.cli.main import cli
+from afd.transports.base import ToolInfo, TransportError
 
 _cli_main = sys.modules["afd.cli.main"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,6 +135,153 @@ def test_batch_exit_codes_with_afd_format(monkeypatch):
 def test_batch_exit_codes_without_afd_format():
     assert batch_exit_code({"success": True, "summary": {"failureCount": 1}}) == 2
     assert batch_exit_code({"success": False, "error": {"code": "OUTCOME_UNKNOWN"}}) == 1
+
+
+@pytest.mark.parametrize(
+    ("tool", "expected"),
+    [
+        (ToolInfo(name="todo-list", description="", meta={"mutation": False}), True),
+        (ToolInfo(name="todo-list", description="", annotations={"readOnlyHint": True}), True),
+        (ToolInfo(name="todo-list", description="", meta={"mutation": True}), False),
+        (
+            ToolInfo(
+                name="todo-list",
+                description="",
+                meta={"mutation": False, "destructive": True},
+            ),
+            False,
+        ),
+        (
+            ToolInfo(
+                name="todo-list",
+                description="",
+                meta={"mutation": False},
+                annotations={"destructiveHint": True},
+            ),
+            False,
+        ),
+        (
+            ToolInfo(
+                name="todo-list",
+                description="",
+                meta={"mutation": False},
+                annotations={"readOnlyHint": False},
+            ),
+            False,
+        ),
+        (
+            ToolInfo(
+                name="todo-list",
+                description="",
+                meta={"mutation": True},
+                annotations={"readOnlyHint": True},
+            ),
+            False,
+        ),
+        (
+            ToolInfo(
+                name="todo-list",
+                description="",
+                meta={"destructive": True},
+                annotations={"readOnlyHint": True},
+            ),
+            False,
+        ),
+        (
+            ToolInfo(
+                name="todo-list",
+                description="",
+                annotations={"readOnlyHint": True, "destructiveHint": True},
+            ),
+            False,
+        ),
+        (ToolInfo(name="todo-list", description=""), False),
+    ],
+)
+def test_is_read_only_listed_tool_matches_typescript_rules(tool, expected):
+    assert is_read_only_listed_tool([tool], "todo-list") is expected
+    assert is_read_only_listed_tool([tool], "other-tool") is False
+
+
+async def test_retryable_if_read_only_reports_transport_error_for_read_only_tools():
+    read_only = [ToolInfo(name="todo-list", description="", meta={"mutation": False})]
+
+    async def list_tools():
+        return read_only
+
+    for cause in ("TIMEOUT", {"code": "TIMEOUT", "message": "timed out"}):
+        lost = CliFailure(
+            "outcome_unknown",
+            "OUTCOME_UNKNOWN",
+            "No result was received for todo-list (timed out). The server may have run it.",
+            "Check whether the call took effect before repeating it",
+            details={"cause": cause},
+        )
+        result = await retryable_if_read_only(list_tools, "todo-list", lost)
+        assert result.kind == "failure"
+        assert result.error["code"] == "TIMEOUT"
+        assert result.error["retryable"] is True
+        assert result.error["message"] == "No result was received for todo-list (timed out)."
+        assert result.error["suggestion"] == "todo-list is read-only, so repeating the call is safe"
+        assert result.error["details"] == {"cause": cause}
+
+
+async def test_retryable_if_read_only_keeps_outcome_unknown_when_unsafe_or_unlisted():
+    listed_calls = 0
+
+    async def list_write():
+        return [ToolInfo(name="todo-list", description="", meta={"mutation": True})]
+
+    async def list_read_only():
+        nonlocal listed_calls
+        listed_calls += 1
+        return [ToolInfo(name="todo-list", description="", meta={"mutation": False})]
+
+    async def list_failing():
+        raise RuntimeError("closed")
+
+    lost = CliFailure(
+        "outcome_unknown",
+        "OUTCOME_UNKNOWN",
+        "No result was received for todo-list (timed out). The server may have run it.",
+        "Check whether the call took effect",
+        details={"cause": "TIMEOUT"},
+    )
+    assert (await retryable_if_read_only(list_write, "todo-list", lost)).error[
+        "code"
+    ] == "OUTCOME_UNKNOWN"
+    assert (await retryable_if_read_only(list_failing, "todo-list", lost)).error[
+        "code"
+    ] == "OUTCOME_UNKNOWN"
+
+    # Without details.cause, the server itself answered OUTCOME_UNKNOWN: do not list tools.
+    no_cause = CliFailure(
+        "outcome_unknown",
+        "OUTCOME_UNKNOWN",
+        "Unknown",
+        "Check before repeating",
+    )
+    assert (await retryable_if_read_only(list_read_only, "todo-list", no_cause)).error[
+        "code"
+    ] == "OUTCOME_UNKNOWN"
+    assert listed_calls == 0
+
+    # Non-OUTCOME_UNKNOWN failures are returned unchanged without listing tools.
+    other = CliFailure("failure", "NOT_FOUND", "Missing", "List first")
+    assert await retryable_if_read_only(list_read_only, "todo-list", other) is other
+    assert listed_calls == 0
+
+
+def test_failure_cause_maps_sdk_synthetic_mcp_errors():
+    class MCPError(Exception):
+        def __init__(self, code: int):
+            super().__init__(f"mcp {code}")
+            self.code = code
+
+    assert failure_cause(TransportError("closed", cause=MCPError(-32000))) == {
+        "cause": "CONNECTION_ERROR"
+    }
+    assert failure_cause(TransportError("timed out", cause=MCPError(408))) == {"cause": "TIMEOUT"}
 
 
 # ── In process ────────────────────────────────────────────────────────────────
@@ -496,12 +646,40 @@ async def test_each_exit_code_against_a_real_server(tmp_path):
         assert code == 0, out + err
         assert not out.lstrip().startswith("{")
 
+        # 1: a lost result of a read-only tool is retryable once tools/list confirms it (#4561).
+        code, out, err = await afd("call", "contract-read-lost", "--server", url, home=tmp_path)
+        assert code == 1, out + err
+        error = one_failure(out)
+        assert error["code"] == "INTERNAL_ERROR"
+        assert error["retryable"] is True
+        assert "read-only" in error["suggestion"]
+        assert "The server may have run it." not in error["message"]
+
+        # 4: a lost result of a write tool stays OUTCOME_UNKNOWN even when tools/list succeeds.
+        code, out, err = await afd("call", "contract-write-lost", "--server", url, home=tmp_path)
+        assert code == 4, out + err
+        error = one_failure(out)
+        assert error["code"] == "OUTCOME_UNKNOWN"
+        assert error["retryable"] is False
+        assert error["details"]["cause"] == "INTERNAL_ERROR"
+
         # 4: the server ends mid-call, so the answer is lost.
         code, out, err = await afd("call", "contract-crash", "--server", url, home=tmp_path)
         assert code == 4, out + err
         error = one_failure(out)
         assert error["code"] == "OUTCOME_UNKNOWN"
         assert "--idempotency-key" in error["suggestion"]
+
+
+async def test_lost_read_only_call_stays_outcome_unknown_when_tools_cannot_be_listed(tmp_path):
+    async with protocol_server(
+        "individual", "streamable-http", fixture="agent_contract_server.py"
+    ) as url:
+        code, out, err = await afd("call", "contract-read-crash", "--server", url, home=tmp_path)
+        assert code == 4, out + err
+        error = one_failure(out)
+        assert error["code"] == "OUTCOME_UNKNOWN"
+        assert error["retryable"] is False
 
 
 async def test_stream_exit_codes_against_a_stream_endpoint(tmp_path):
