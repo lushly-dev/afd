@@ -26,6 +26,21 @@ fn vectors() -> Value {
     spec_vectors::load("dispatch.json")
 }
 
+/// The file as an implementation of the core alone runs it (#2904, #4414).
+fn core_vectors() -> Value {
+    spec_vectors::load_for("dispatch.json", &[])
+}
+
+/// The cases `spec/registry.json`'s `parts` gives to the contexts, approvals and confirmations
+/// profiles, which the core alone leaves out.
+const PROFILE_CASES: [&str; 5] = [
+    "out-of-context",
+    "out-of-context-before-validation",
+    "approval-required",
+    "mcp-confirmation-required",
+    "mcp-confirmation-acknowledged",
+];
+
 /// The features `gaps.rust` lists, each with its tracking issue.
 fn rust_gaps(vectors: &Value) -> &serde_json::Map<String, Value> {
     spec_vectors::rust_gap(vectors)
@@ -194,11 +209,107 @@ fn rust_gaps_are_documented() {
 
 #[tokio::test]
 async fn registry_dispatch_vectors() {
-    let vectors = vectors();
-    let gaps = rust_gaps(&vectors);
+    run_registry_cases(&vectors(), 12).await;
+}
+
+#[test]
+fn the_core_alone_leaves_out_every_contexts_and_profile_case() {
+    let full = vectors();
+    let core = core_vectors();
+    let setup = &core["setup"];
+    assert!(setup.get("contexts").is_none());
+    assert!(setup.get("contextCommands").is_none());
+    let commands = setup["commands"].as_array().unwrap();
+    assert!(commands
+        .iter()
+        .all(|command| command.get("contexts").is_none()));
+    let cases = spec_vectors::cases(&core, &["cases"]);
+    assert!(cases
+        .iter()
+        .all(|case| case["call"].get("activeContext").is_none()));
+    for case in cases {
+        assert!(!PROFILE_CASES.contains(&case["id"].as_str().unwrap()));
+    }
+    assert_eq!(
+        cases.len(),
+        full["cases"].as_array().unwrap().len() - PROFILE_CASES.len()
+    );
+    // The file on disk is not changed.
+    assert_eq!(vectors(), full);
+}
+
+#[test]
+fn registry_paths_pick_members_every_element_and_keyed_elements() {
+    use spec_vectors::{remove, select, Slot};
+
+    let mut data = json!({
+        "a": [{ "id": "x", "b": 1 }, { "id": "y", "b": 2 }, { "id": 3 }, "text"],
+        "c": { "d": 4 }
+    });
+    let member = |name: &str| Slot::Member(name.to_string());
+    assert_eq!(select(&data, "c/d"), [vec![member("c"), member("d")]]);
+    assert_eq!(select(&data, "a[*]/b").len(), 2);
+    assert_eq!(
+        select(&data, "a[id=y]"),
+        [vec![member("a"), Slot::Element(1)]]
+    );
+    assert_eq!(
+        select(&data, "a[id=3]"),
+        [vec![member("a"), Slot::Element(2)]]
+    );
+    assert!(select(&data, "missing/b").is_empty());
+    assert!(select(&data, "c[*]").is_empty());
+    assert!(select(&data, "a[id]").is_empty());
+    let slots = [select(&data, "a[*]/b"), select(&data, "c/d")].concat();
+    remove(&mut data, &slots);
+    assert_eq!(
+        data,
+        json!({ "a": [{ "id": "x" }, { "id": "y" }, { "id": 3 }, "text"], "c": {} })
+    );
+    let every = select(&data, "a[*]");
+    remove(&mut data, &every);
+    assert_eq!(data["a"], json!([]));
+
+    // removeNames takes the listed names out of each list, and a claimed profile keeps its setup.
+    let full = spec_vectors::load("tool-strategies.json");
+    assert_eq!(
+        spec_vectors::load_for("tool-strategies.json", &["contexts", "confirmations"]),
+        full
+    );
+    let core = spec_vectors::load_for("tool-strategies.json", &[]);
+    let context_tools = full["contextTools"].as_array().unwrap();
+    let ttl = |file: &Value| {
+        file["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|server| server["id"] == "ttl")
+            .unwrap()["lists"][0]["tools"]
+            .clone()
+    };
+    let kept: Vec<Value> = ttl(&full)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|tool| !context_tools.contains(tool))
+        .cloned()
+        .collect();
+    assert!(kept.len() < ttl(&full).as_array().unwrap().len());
+    assert_eq!(ttl(&core), Value::Array(kept));
+}
+
+/// Each core registry case keeps its expected result with the profiles' setup removed (#4414).
+#[tokio::test]
+async fn registry_dispatch_vectors_core_alone() {
+    run_registry_cases(&core_vectors(), 12).await;
+}
+
+/// Run the file's registry cases, at least `minimum` of them.
+async fn run_registry_cases(vectors: &Value, minimum: usize) {
+    let gaps = rust_gaps(vectors);
     let mut executed = 0;
 
-    for case in spec_vectors::cases(&vectors, &["cases"]) {
+    for case in spec_vectors::cases(vectors, &["cases"]) {
         if case["surface"].as_str() != Some("registry") {
             continue;
         }
@@ -219,7 +330,7 @@ async fn registry_dispatch_vectors() {
         }
 
         let hooks = Arc::new(Mutex::new(Vec::<String>::new()));
-        let registry = build_registry(&vectors, case, Arc::clone(&hooks));
+        let registry = build_registry(vectors, case, Arc::clone(&hooks));
         let call = &case["call"];
         let mut context = CommandContext::new();
         if let Some(iface) = call.get("interface").and_then(Value::as_str) {
@@ -276,29 +387,44 @@ async fn registry_dispatch_vectors() {
     }
 
     assert!(
-        executed >= 12,
-        "expected at least 12 registry cases to run, ran {executed}"
+        executed >= minimum,
+        "expected at least {minimum} registry cases to run, ran {executed}"
     );
 }
 
 #[cfg(feature = "server")]
 #[tokio::test]
 async fn mcp_dispatch_vectors() {
+    run_mcp_cases(&vectors(), false, 3).await;
+}
+
+/// Each core MCP case keeps its expected result without confirmations enforced (#4414).
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn mcp_dispatch_vectors_core_alone() {
+    run_mcp_cases(&core_vectors(), true, 1).await;
+}
+
+/// Run the file's MCP cases, at least `minimum` of them. Enforcing `confirmPrompt` is the
+/// confirmations profile's, so the core alone leaves it off.
+#[cfg(feature = "server")]
+async fn run_mcp_cases(vectors: &Value, core_alone: bool, minimum: usize) {
     use afd::server::{ConfirmationMode, McpServer};
     use common::call_tool;
 
-    let vectors = vectors();
     let mut executed = 0;
 
-    for case in spec_vectors::cases(&vectors, &["cases"]) {
+    for case in spec_vectors::cases(vectors, &["cases"]) {
         if case["surface"].as_str() != Some("mcp") {
             continue;
         }
         let id = case["id"].as_str().unwrap();
         let hooks = Arc::new(Mutex::new(Vec::<String>::new()));
-        let registry = build_registry(&vectors, case, Arc::clone(&hooks));
-        let server = McpServer::new(Arc::new(registry), "dispatch-vectors", "1.0.0")
-            .with_confirmations(ConfirmationMode::Enforce);
+        let registry = build_registry(vectors, case, Arc::clone(&hooks));
+        let mut server = McpServer::new(Arc::new(registry), "dispatch-vectors", "1.0.0");
+        if !core_alone {
+            server = server.with_confirmations(ConfirmationMode::Enforce);
+        }
 
         let call = &case["call"];
         let mut args = json!({
@@ -325,8 +451,8 @@ async fn mcp_dispatch_vectors() {
     }
 
     assert!(
-        executed >= 3,
-        "expected at least 3 MCP dispatch cases, ran {executed}"
+        executed >= minimum,
+        "expected at least {minimum} MCP dispatch cases, ran {executed}"
     );
 }
 
