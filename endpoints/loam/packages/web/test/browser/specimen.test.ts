@@ -174,6 +174,17 @@ const APP_CAPTURES: [string, string][] = [
 	// Phase 2's step 11: the home's Documents card, the shell's, after the apps' summaries.
 	['app-projects-section-documents', 'article "Documents"'],
 	['app-projects-section-long', 'article "دفتر"'],
+	// Mail step F9a (#4076): `loam-batch-review` in every state and both densities.
+	['batch-review-review', 'Review 40 replies'],
+	['batch-review-running', 'asking in Loam'],
+	['batch-review-waiting', 'button "Withdraw"'],
+	['batch-review-declined', 'declined'],
+	['batch-review-changed', 'This changed since you looked'],
+	['batch-review-partly-done', 'Settle the reply whose outcome is unknown first'],
+	['batch-review-done', 'All 40 sent'],
+	['batch-review-empty', 'Nothing to review'],
+	['batch-review-loading', 'Reading…'],
+	['batch-review-before-after', 'Review 12 slides'],
 ].flatMap(([id, expected]) => [
 	[id, expected] as [string, string],
 	[`${id}-compact`, expected] as [string, string],

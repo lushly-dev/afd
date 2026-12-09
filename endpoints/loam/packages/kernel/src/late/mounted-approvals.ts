@@ -20,6 +20,7 @@
  */
 
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
+import { measurePreview, PREVIEW_LIMITS_V1 } from '@lushly-dev/loam-sdk';
 import type { MountReleaseV1 } from '../apps/mounted-release.js';
 import type { AppsRuntime } from '../apps-runtime.js';
 import { kernelFailure } from '../errors.js';
@@ -32,20 +33,8 @@ import { canonicalJson } from '../trust-records.js';
 const RELEASING = Symbol.for('dev.loam/releasing');
 
 /** The largest preview the shell shows whole, as JSON, and its most values: past either, nothing is asked. */
-export const PREVIEW_MAX_BYTES = 64 * 1024;
-export const PREVIEW_VALUES_MAX = 200;
-
-/** How many values a preview's data holds, containers counted too, by a walk with no recursion, stopping past `limit`. */
-function valuesIn(value: unknown, limit: number): number {
-	let count = 0;
-	const stack: unknown[] = [value];
-	while (stack.length > 0 && count <= limit) {
-		const item = stack.pop();
-		count += 1;
-		if (typeof item === 'object' && item !== null) stack.push(...Object.values(item));
-	}
-	return count;
-}
+export const PREVIEW_MAX_BYTES = PREVIEW_LIMITS_V1.maxBytes;
+export const PREVIEW_VALUES_MAX = PREVIEW_LIMITS_V1.maxValues;
 
 export interface MountedApprovalsDeps {
 	apps(): AppsRuntime;
@@ -65,19 +54,28 @@ export async function previewDigest(value: unknown): Promise<string> {
 	return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-const unavailable = (message: string, suggestion: string): CommandResult<never> =>
-	kernelFailure('MOUNT_APPROVAL_UNAVAILABLE', message, suggestion, { retryable: false });
+const unavailable = (
+	message: string,
+	suggestion: string,
+	details?: Record<string, unknown>
+): CommandResult<never> =>
+	kernelFailure('MOUNT_APPROVAL_UNAVAILABLE', message, suggestion, {
+		retryable: false,
+		...(details !== undefined ? { details } : {}),
+	});
 
 /** Why the shell cannot release a held command, in the kernel's words, or undefined when it can (7.2). */
 function unreleasable(release: MountReleaseV1 | undefined): CommandResult<never> | undefined {
 	const blocked = release ? release.blocked() : 'entry';
 	if (!blocked) return undefined;
+	const need = "This command needs a person's approval at its server, and ";
 	return unavailable(
-		blocked === 'era'
-			? "This command needs a person's approval at its server, and this instance's lane carries none: only the desktop's lanes, `stdio` and `http`, and a hosted deployment's relay, on MCP 2026-07-28, do"
-			: blocked === 'preview'
-				? "This command needs a person's approval at its server, and its entry's preview names no read of this instance callable on its own, or reads by a key the command's input does not name"
-				: 'This command needs a person\'s approval at its server, and its entry does not say `approvals = "shell"` and give it a preview, so Loam does not present one',
+		need +
+			(blocked === 'era'
+				? "this instance's lane carries none: only the desktop's lanes, `stdio` and `http`, and a hosted deployment's relay, on MCP 2026-07-28, do"
+				: blocked === 'preview'
+					? "its entry's preview names no read of this instance callable on its own, or reads by a key the command's input does not name"
+					: 'its entry does not say `approvals = "shell"` and give it a preview, so Loam does not present one'),
 		blocked === 'era'
 			? "Run the command at the server's own terminal, or mount it on the desktop or in a hosted deployment, at a server that speaks MCP 2026-07-28."
 			: blocked === 'preview'
@@ -114,19 +112,21 @@ export function createMountedApprovals(deps: MountedApprovalsDeps) {
 		if (!read.ok) {
 			// A call its project's pin refuses (7.5): refused as the send would refuse it, its own code and suggestion.
 			if (read.result) return read.result;
+			const cmd = release.preview.command;
+			const otherTarget = ', so the person could see another target; nothing was asked';
 			return unavailable(
 				read.code === 'preview-input'
-					? release.preview.optional
-						? `The call lacks a key the preview \`${release.preview.command}\` requires, so the person could see another target; nothing was asked`
-						: `The call does not name every key the preview \`${release.preview.command}\` reads by, so the person could see another target; nothing was asked`
+					? (release.preview.optional
+							? `The call lacks a key the preview \`${cmd}\` requires`
+							: `The call does not name every key the preview \`${cmd}\` reads by`) + otherTarget
 					: read.code === 'preview-pinned'
-						? `This project's pinned space reaches the command but not its preview \`${release.preview.command}\`, so the person could see another target; nothing was asked`
+						? `This project's pinned space reaches the command but not its preview \`${cmd}\`${otherTarget}`
 						: read.code === 'preview-pinned-read'
-							? `This project's pinned space reaches the preview \`${release.preview.command}\` but not its command, so the person could see another target; nothing was asked`
+							? `This project's pinned space reaches the preview \`${cmd}\` but not its command${otherTarget}`
 							: read.code === 'server'
 								? // The server's own code is its choice, so it is never quoted in the shell's words (#2137).
-									`The preview \`${release.preview.command}\` was refused by its server, so nothing was asked`
-								: `The preview \`${release.preview.command}\` could not be read (${read.code}), so nothing was asked`,
+									`The preview \`${cmd}\` was refused by its server, so nothing was asked`
+								: `The preview \`${cmd}\` could not be read (${read.code}), so nothing was asked`,
 				read.code === 'preview-input'
 					? release.preview.optional
 						? "Give the call every key its entry's `preview.input` lists and `preview.optional` does not, or correct those lists in the deployment."
@@ -142,13 +142,12 @@ export function createMountedApprovals(deps: MountedApprovalsDeps) {
 		}
 		const { data, labels, command } = read.read;
 		// Shown whole, or not asked at all (the trust review's B6): no value of it is ever cut from the person's view.
-		if (
-			new TextEncoder().encode(canonicalJson(data ?? null)).length > PREVIEW_MAX_BYTES ||
-			valuesIn(data, PREVIEW_VALUES_MAX) > PREVIEW_VALUES_MAX
-		) {
+		const { fits, ...measure } = measurePreview(data);
+		if (!fits) {
 			return unavailable(
 				`The preview \`${command}\` is more than the shell shows whole (64 KiB, ${PREVIEW_VALUES_MAX} values), so nothing was asked`,
-				"Name a preview that shows what the command will do in less, or run it at the server's own terminal."
+				"Name a preview that shows what the command will do in less, or run it at the server's own terminal.",
+				measure
 			);
 		}
 		return { command, digest: await previewDigest(data), data, labels };

@@ -5,8 +5,11 @@ import {
 	defineApp,
 	failure,
 	KIT_ELEMENT_NAMES_V1,
+	LOAM_CODES,
 	type LoamClientV1,
+	measurePreview,
 	notificationsOver,
+	PREVIEW_LIMITS_V1,
 	projectsOver,
 	SDK_VERSION,
 	settingsOver,
@@ -43,10 +46,32 @@ describe('the SDK root', () => {
 	});
 
 	it('lists the kit named by the specification', () => {
-		expect(KIT_ELEMENT_NAMES_V1).toHaveLength(14);
+		expect(KIT_ELEMENT_NAMES_V1).toHaveLength(15);
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-list');
 		// The documents specification's 9.2: an editor embeds another document by name.
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-embed');
+		// Mail step F9: batch review kit element.
+		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-batch-review');
+	});
+
+	it('exports PREVIEW_LIMITS_V1, measurePreview and LOAM_CODES (Mail step F9, BR7)', () => {
+		expect(PREVIEW_LIMITS_V1).toEqual({ maxValues: 200, maxBytes: 64 * 1024 });
+		// 200 values fits (1 array + 199 scalars); 201 does not.
+		const fitValues = measurePreview(Array.from({ length: 199 }, (_, i) => i));
+		expect(fitValues.values).toBe(200);
+		expect(fitValues.fits).toBe(true);
+		const overValues = measurePreview(Array.from({ length: 200 }, (_, i) => i));
+		expect(overValues.values).toBe(201);
+		expect(overValues.fits).toBe(false);
+		// 65,536 bytes fits (2 quotes + 65,534 chars); 65,537 does not.
+		const fitBytes = measurePreview('a'.repeat(65_534));
+		expect(fitBytes.bytes).toBe(65_536);
+		expect(fitBytes.fits).toBe(true);
+		const overBytes = measurePreview('a'.repeat(65_535));
+		expect(overBytes.bytes).toBe(65_537);
+		expect(overBytes.fits).toBe(false);
+		expect(LOAM_CODES.has('MOUNT_APPROVAL_UNAVAILABLE')).toBe(true);
+		expect(LOAM_CODES.has('CONFIRMATION_PENDING')).toBe(true);
 	});
 });
 

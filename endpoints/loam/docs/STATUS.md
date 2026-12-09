@@ -420,6 +420,7 @@ status changes.
 | 2026-11-30 | [#3399](https://github.com/lushly-dev/afd/issues/3399)'s review (Opus) | `NotesEditor.pendingSave()` stages `notes-content-set` alone, so a note recovered via `pagehide` staging preserves text and embeds while link reconciliation (`document-link-add`/`-remove`) waits until the next save | Open |
 | 2026-12-02 | [#882](https://github.com/lushly-dev/afd/issues/882) | Cross-app document lifecycle mutations under `[[calls]].documents` and `ui.documents[].expose.apps` (D82 amended; [its session](sessions/2026-12-02-t3-loam-app-doc-calls-882.md)) | In [#3795](https://github.com/lushly-dev/afd/pull/3795) |
 | 2026-12-02 | Patterns step D2 ([#2827](https://github.com/lushly-dev/afd/issues/2827)) | Test the events `packages/chrome/specimens/custom-elements.json` declares, and measure the close button of a side part (24 px or more, and not cut off), which no Specimen gate can reach inside a shadow root | Open |
+| 2026-12-09 | Mail step F9a ([#4076](https://github.com/lushly-dev/afd/issues/4076), Q5) | Phase 5's confirmation groups ("Confirm all N", 9.5) can later adopt `loam-batch-review` with `ceiling: null` to draw a group's items (owner decision 2026-12-09, Q5) | Open |
 
 ### Follow-ups: raised to 2026-11-18, every area
 

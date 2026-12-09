@@ -5,7 +5,9 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
+import type { BatchItemV1, BatchV1 } from '@lushly-dev/loam-sdk';
 import type { SpecimenDefinition } from '@lushly-dev/specimen';
+import { defined as batchReviewDefined, type LoamBatchReview } from '../dist/apps/batch-review.js';
 import { consoleRegistry } from '../dist/apps/console.js';
 import {
 	defineAppElements,
@@ -773,4 +775,398 @@ export const [ProjectsSectionLong, ProjectsSectionLongCompact] = both(
 	'loam-projects-section',
 	section('home', SECTION_PROJECTS, undefined, SECTION_LONG),
 	{ inline: '320px', block: '900px' }
+);
+
+// ─── Batch review (Mail step F9a, L4) ──────────────────────────────────────────────
+
+const BATCH_AT = Date.UTC(2026, 11, 9, 10, 42);
+const BATCH_SHARED_TEXT =
+	'Thanks for writing in. Your spot for Thursday at 14:00 is confirmed, and we will send the agenda the evening before.';
+
+function mailBatch(
+	count: number,
+	options: {
+		differs?: readonly number[];
+		states?: Record<number, BatchItemV1['state']>;
+		copy?: number;
+		revision?: number;
+	} = {}
+): BatchV1 {
+	const differSet = new Set(options.differs ?? [2, 7, 13, 19, 27, 34]);
+	const states = options.states ?? {};
+	const items: BatchItemV1[] = Array.from({ length: count }, (_, idx) => {
+		const n = idx + 1;
+		const state = states[n] ?? 'ready';
+		const differs = differSet.has(n);
+		return {
+			id: n,
+			order: n,
+			title: {
+				key: 'to',
+				label: 'To',
+				text: `sender${n}@example.org`,
+				lines: 'one',
+				source: 'from mail',
+			},
+			state,
+			choosable: state === 'ready' || state === 'failed',
+			...(state === 'done'
+				? { why: 'Already sent' }
+				: state === 'unknown'
+					? { why: 'Settle the unknown outcome first' }
+					: {}),
+			differs,
+			compareTo: 'sharedText',
+			fields: [
+				{
+					key: 'subject',
+					label: 'Subject',
+					text: `Re: Cohort item ${n}`,
+					lines: 'one',
+					source: 'from mail',
+				},
+				{
+					key: 'sharedText',
+					label: 'Reply text',
+					text: differs
+						? `Thanks for writing in. Your spot for Friday at 15:00 is confirmed for item ${n}, and we will send the agenda the evening before.`
+						: BATCH_SHARED_TEXT,
+					lines: 'body',
+					source: differs ? 'from the agent' : 'yours',
+				},
+			],
+			writer: differs ? 'Copilot' : 'You',
+			...(n === 2 ? { warning: 'Reply-To address differs from From' } : {}),
+			facts: [
+				{
+					key: 'thread',
+					label: 'Thread',
+					text: `thr_${n}`,
+					lines: 'one',
+					source: 'from mail',
+				},
+			],
+		};
+	});
+	return {
+		batch: 'rs_40',
+		copy: options.copy ?? 1,
+		revision: options.revision ?? 1,
+		readAt: BATCH_AT,
+		verbs: { act: 'Send', done: 'Sent', item: 'reply', items: 'replies' },
+		irreversible: true,
+		shared: [
+			{
+				key: 'from',
+				label: 'From',
+				text: 'me@example.com',
+				lines: 'one',
+				source: 'from mail',
+			},
+			{
+				key: 'sharedText',
+				label: 'Your shared text',
+				text: BATCH_SHARED_TEXT,
+				lines: 'body',
+				source: 'yours',
+			},
+		],
+		items,
+		ceiling: { head: 11, perItem: 12, perDone: 1, entries: '/replyset/replies' },
+	};
+}
+
+function deckBatch(slides: number): BatchV1 {
+	return {
+		batch: 'deck_12',
+		copy: 'v1',
+		revision: 1,
+		readAt: BATCH_AT,
+		verbs: { act: 'Apply', done: 'Applied', item: 'slide', items: 'slides' },
+		irreversible: false,
+		shared: [
+			{
+				key: 'instruction',
+				label: 'Instruction',
+				text: 'Use the new title style across every slide.',
+				lines: 'body',
+				source: 'yours',
+			},
+		],
+		items: Array.from({ length: slides }, (_, idx) => {
+			const n = idx + 1;
+			return {
+				id: `slide_${n}`,
+				order: n,
+				title: {
+					key: 'title',
+					label: 'Slide',
+					text: `Slide ${n}: Milestone ${n}`,
+					lines: 'one',
+					source: 'from deck',
+				},
+				state: 'ready',
+				choosable: true,
+				differs: true,
+				before: [
+					{
+						key: 'heading',
+						label: 'Heading',
+						text: `OLD TITLE ${n}`,
+						lines: 'one',
+						source: 'from deck',
+					},
+				],
+				fields: [
+					{
+						key: 'heading',
+						label: 'Heading',
+						text: `Milestone ${n}`,
+						lines: 'one',
+						source: 'from the agent',
+					},
+				],
+				writer: 'Deck agent',
+			};
+		}),
+		ceiling: null,
+	};
+}
+
+const batchReviewFixture =
+	(setup: (el: LoamBatchReview) => void | Promise<void>) => async (wrapper: HTMLElement) => {
+		await batchReviewDefined;
+		const el = document.createElement('loam-batch-review') as LoamBatchReview;
+		el.heading = 'Review 40 replies';
+		wrapper.append(el);
+		await setup(el);
+	};
+
+const BATCH_BOX: Box = { inline: '960px', block: '720px' };
+
+export const [BatchReviewReview, BatchReviewReviewCompact] = both(
+	'batch-review-review',
+	batchReviewFixture((el) => {
+		el.batch = mailBatch(40);
+	}),
+	BATCH_BOX
+);
+
+const waitForPreviewPart = (el: HTMLElement, part: number) =>
+	new Promise<void>((resolve) => {
+		const onPreview = (event: Event) => {
+			if ((event as CustomEvent<{ part?: number }>).detail?.part === part) {
+				el.removeEventListener('batch-review-preview', onPreview);
+				resolve();
+			}
+		};
+		el.addEventListener('batch-review-preview', onPreview);
+	});
+
+export const [BatchReviewRunning, BatchReviewRunningCompact] = both(
+	'batch-review-running',
+	batchReviewFixture(async (el) => {
+		let clock = BATCH_AT;
+		el.now = () => clock;
+		el.batch = mailBatch(40, { revision: 1 });
+		await el.handlePrimary();
+		const p1Ids = Array.from({ length: 15 }, (_, i) => i + 1);
+		clock = BATCH_AT + 1_000;
+		el.previews = [
+			{
+				part: 1,
+				ids: p1Ids,
+				copy: 1,
+				revision: 1,
+				readAt: BATCH_AT + 1_000,
+				raw: { replyset: { replies: p1Ids.map((id) => ({ id })) } },
+				items: [],
+			},
+		];
+		const part2Preview = waitForPreviewPart(el, 2);
+		const states: Record<number, BatchItemV1['state']> = {};
+		for (const id of p1Ids) states[id] = 'done';
+		el.outcomes = [
+			{ part: 1, copy: 1, ids: p1Ids, revision: 1, at: BATCH_AT + 2_000, kind: 'done' },
+		];
+		el.batch = { ...mailBatch(40, { states, revision: 2 }), readAt: BATCH_AT + 2_500 };
+		await part2Preview;
+		const p2Ids = Array.from({ length: 14 }, (_, i) => i + 16);
+		clock = BATCH_AT + 3_000;
+		el.previews = [
+			{
+				part: 2,
+				ids: p2Ids,
+				copy: 1,
+				revision: 2,
+				readAt: BATCH_AT + 3_000,
+				raw: { replyset: { replies: p2Ids.map((id) => ({ id })) } },
+				items: [],
+			},
+		];
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewWaiting, BatchReviewWaitingCompact] = both(
+	'batch-review-waiting',
+	batchReviewFixture((el) => {
+		el.now = () => BATCH_AT + 10_000;
+		el.batch = mailBatch(40);
+		el.outcomes = [
+			{
+				part: 1,
+				copy: 1,
+				ids: Array.from({ length: 15 }, (_, i) => i + 1),
+				revision: 1,
+				at: BATCH_AT + 1_000,
+				kind: 'waiting',
+				notification: 'ntf_0000000000000001',
+				expiresAt: BATCH_AT + 600_000,
+			},
+		];
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewDeclined, BatchReviewDeclinedCompact] = both(
+	'batch-review-declined',
+	batchReviewFixture((el) => {
+		el.now = () => BATCH_AT + 10_000;
+		el.batch = mailBatch(40);
+		el.outcomes = [
+			{
+				part: 1,
+				copy: 1,
+				ids: Array.from({ length: 15 }, (_, i) => i + 1),
+				revision: 1,
+				at: BATCH_AT + 1_000,
+				kind: 'declined',
+				notice: {
+					text: 'Loam reported at 10:42 that this send was declined. Nothing was sent',
+					tone: 'info',
+					at: BATCH_AT + 1_000,
+				},
+			},
+		];
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewChanged, BatchReviewChangedCompact] = both(
+	'batch-review-changed',
+	batchReviewFixture((el) => {
+		el.batch = mailBatch(40);
+		el.outcomes = [
+			{
+				part: 1,
+				copy: 1,
+				ids: Array.from({ length: 15 }, (_, i) => i + 1),
+				revision: 1,
+				at: BATCH_AT + 1_000,
+				kind: 'changed',
+			},
+		];
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewPartlyDone, BatchReviewPartlyDoneCompact] = both(
+	'batch-review-partly-done',
+	batchReviewFixture(async (el) => {
+		let clock = BATCH_AT;
+		el.now = () => clock;
+		el.batch = mailBatch(40, { revision: 1 });
+		await el.handlePrimary();
+		const p1Ids = Array.from({ length: 15 }, (_, i) => i + 1);
+		clock = BATCH_AT + 1_000;
+		el.previews = [
+			{
+				part: 1,
+				ids: p1Ids,
+				copy: 1,
+				revision: 1,
+				readAt: BATCH_AT + 1_000,
+				raw: { replyset: { replies: p1Ids.map((id) => ({ id })) } },
+				items: [],
+			},
+		];
+		const part2Preview = waitForPreviewPart(el, 2);
+		const p1States: Record<number, BatchItemV1['state']> = {};
+		for (const id of p1Ids) p1States[id] = 'done';
+		el.outcomes = [
+			{ part: 1, copy: 1, ids: p1Ids, revision: 1, at: BATCH_AT + 2_000, kind: 'done' },
+		];
+		el.batch = { ...mailBatch(40, { states: p1States, revision: 2 }), readAt: BATCH_AT + 2_500 };
+		await part2Preview;
+		const p2Ids = Array.from({ length: 14 }, (_, i) => i + 16);
+		clock = BATCH_AT + 3_000;
+		el.previews = [
+			{
+				part: 2,
+				ids: p2Ids,
+				copy: 1,
+				revision: 2,
+				readAt: BATCH_AT + 3_000,
+				raw: { replyset: { replies: p2Ids.map((id) => ({ id })) } },
+				items: [],
+			},
+		];
+		el.outcomes = [
+			{
+				part: 2,
+				copy: 1,
+				ids: p2Ids,
+				revision: 2,
+				at: BATCH_AT + 4_000,
+				kind: 'partial',
+				notice: {
+					text: 'Mail reported at 10:42 that this send stopped at a reply it could not send',
+					tone: 'danger',
+					at: BATCH_AT + 4_000,
+				},
+			},
+		];
+		const states: Record<number, BatchItemV1['state']> = { ...p1States };
+		states[16] = 'unknown';
+		states[17] = 'failed';
+		el.batch = { ...mailBatch(40, { states, revision: 3 }), readAt: BATCH_AT + 5_000 };
+		el.blocked = 'Settle the reply whose outcome is unknown first';
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewDone, BatchReviewDoneCompact] = both(
+	'batch-review-done',
+	batchReviewFixture((el) => {
+		const states: Record<number, BatchItemV1['state']> = {};
+		for (let i = 1; i <= 40; i += 1) states[i] = 'done';
+		el.batch = mailBatch(40, { states, revision: 4 });
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewEmpty, BatchReviewEmptyCompact] = both(
+	'batch-review-empty',
+	batchReviewFixture((el) => {
+		el.batch = mailBatch(0);
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewLoading, BatchReviewLoadingCompact] = both(
+	'batch-review-loading',
+	batchReviewFixture((el) => {
+		el.loading = true;
+	}),
+	BATCH_BOX
+);
+
+export const [BatchReviewBeforeAfter, BatchReviewBeforeAfterCompact] = both(
+	'batch-review-before-after',
+	batchReviewFixture((el) => {
+		el.heading = 'Review 12 slides';
+		el.batch = deckBatch(12);
+	}),
+	BATCH_BOX
 );

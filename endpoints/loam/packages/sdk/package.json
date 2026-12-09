@@ -1,6 +1,6 @@
 {
 	"name": "@lushly-dev/loam-sdk",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"description": "The whole contract a Loam app codes against: defineApp, the contexts, the client, the kit, the overlays and the surface element, /view for sandboxed code and /remote for worker apps",
 	"license": "MIT",

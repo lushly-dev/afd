@@ -1057,4 +1057,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/issues/4314#issuecomment-7480641919',
 		approvedOn: '2026-12-08',
 	},
+	{
+		row: 'batchReviewMinified',
+		from: null,
+		to: 55_910,
+		measured: 54_811,
+		reason:
+			"Mail step F9a's `batch-review` lazy kit chunk (`loam-batch-review` with its planner, sizing, approval digest, outcomes and word-diff), loaded only via `kit.define(['loam-batch-review'])`, new, set at its measurement plus about 2%",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1420-amended-2026-12-09-mail-step-f9a-batch-review-chunk',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/pull/4722',
+		approvedOn: '2026-12-09',
+	},
 ]);
