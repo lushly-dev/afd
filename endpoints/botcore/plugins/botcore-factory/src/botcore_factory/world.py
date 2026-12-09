@@ -291,6 +291,12 @@ class MergeProgress:
     #: event's ``beforeCommit``; read on lushly-dev/afd#1621, whose squash carried the
     #: ``Co-authored-by:`` line its group failed for).
     removed_commit: str = ""
+    #: Same-repository issues GitHub says merging this pull request will close (body or sidebar).
+    closes: tuple[int, ...] = ()
+    #: Cross-repository closing references linked on the pull request (``owner/repo#N``).
+    foreign_closes: tuple[str, ...] = ()
+    #: True when ``closingIssuesReferences`` was paginated past the read cap; fail closed.
+    closes_truncated: bool = False
 
     @property
     def pending(self) -> bool:
@@ -459,13 +465,15 @@ class GitHub(Protocol):
         True; otherwise re-run nothing and return False. Raises WorldError on API failure."""
         ...
 
-    def merge_pr(self, pr: int, head: str) -> None:
+    def merge_pr(self, pr: int, head: str, *, allowed_closes: Sequence[int] | None = None) -> None:
         """Ask GitHub to squash-merge the PR, only if its head is still ``head``. Returning
         does not mean it merged: a base behind a merge queue queues it instead, and a failure
         may still have merged or queued it. Read ``merge_progress`` before deciding."""
         ...
 
-    def enqueue_pr(self, pr: int, head: str) -> None:
+    def enqueue_pr(
+        self, pr: int, head: str, *, allowed_closes: Sequence[int] | None = None
+    ) -> None:
         """Add the PR to its base's merge queue, only if its head is still ``head`` (GraphQL
         ``enqueuePullRequest`` with ``expectedHeadOid``). It never sets auto-merge, which the
         CLI's merge does there when a required check has not finished. GitHub then locks

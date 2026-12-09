@@ -543,24 +543,31 @@ class GhGitHub(GitHubRerunMixin):
             return "cancelled" if conclusion in ("cancelled", "stale", "skipped") else "failure"
         return self._commit_status_only(head, name)
 
-    def merge_pr(self, pr: int, head: str) -> None:
+    def merge_pr(self, pr: int, head: str, *, allowed_closes: Sequence[int] | None = None) -> None:
         """Merge or queue ``pr`` at ``head`` through gateway ``pr-merge``."""
-        self._gateway.call(
-            "pr-merge",
-            {"repo": self.repository(), "number": int(pr), "head": head},
-        )
+        payload: dict[str, Any] = {"repo": self.repository(), "number": int(pr), "head": head}
+        if allowed_closes is not None:
+            payload["allowed_closes"] = [int(n) for n in allowed_closes]
+        self._gateway.call("pr-merge", payload)
 
     def pr_state(self, pr: int) -> str:
         data = self._gateway.call("pr-status", {"repo": self.repository(), "number": int(pr)})
         return str(data.get("state", "open")).upper()
 
-    def enqueue_pr(self, pr: int, head: str) -> None:
+    def enqueue_pr(
+        self, pr: int, head: str, *, allowed_closes: Sequence[int] | None = None
+    ) -> None:
         """Add ``pr`` to its base's merge queue at ``head`` through gateway ``pr-merge``
         with ``enqueue_only=True`` (never enables auto-merge)."""
-        self._gateway.call(
-            "pr-merge",
-            {"repo": self.repository(), "number": int(pr), "head": head, "enqueue_only": True},
-        )
+        payload: dict[str, Any] = {
+            "repo": self.repository(),
+            "number": int(pr),
+            "head": head,
+            "enqueue_only": True,
+        }
+        if allowed_closes is not None:
+            payload["allowed_closes"] = [int(n) for n in allowed_closes]
+        self._gateway.call("pr-merge", payload)
 
     def finalize_merged_pr(self, pr: int, head: str) -> None:
         """Run gateway ``pr-merge``'s idempotent post-merge cleanup on an already-merged PR."""
@@ -588,6 +595,19 @@ class GhGitHub(GitHubRerunMixin):
             removed_at=str(removed.get("at") or ""),
             removal_reason=str(removed.get("reason") or ""),
             removed_commit=str(removed.get("commit") or ""),
+            closes=tuple(
+                int(n)
+                for n in (data.get("closes") or ())
+                if isinstance(n, int) and not isinstance(n, bool)
+            ),
+            foreign_closes=tuple(str(ref) for ref in (data.get("foreignCloses") or ())),
+            # Fail closed against an older gateway whose pr-status omits repository/truncation
+            # metadata (#4682).
+            closes_truncated=(
+                bool(data.get("closesTruncated"))
+                or "foreignCloses" not in data
+                or "closesTruncated" not in data
+            ),
         )
 
     def commit_message(self, commit: str) -> str:

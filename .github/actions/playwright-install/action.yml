@@ -105,6 +105,20 @@ runs:
           fi
           if [ "$attempt" -lt 3 ]; then
             switch_mirror "Downloading the system packages failed or stalled (attempt $attempt)"
+            # Switching mirrors refreshes apt's package lists, which can surface newer upgrades
+            # (e.g. dbus*) that the stale mirror did not list; refresh $missing before retrying (#4705).
+            refreshed=$(dry_run || true)
+            if grep -q 'All system dependencies are installed' <<<"$refreshed"; then exit 0; fi
+            refreshed_missing=$(sed -n 's/^  \([^ ]\+\)$/\1/p' <<<"$refreshed")
+            if grep -q '^Missing system dependencies' <<<"$refreshed" && [ -n "$refreshed_missing" ]; then
+              missing=$refreshed_missing
+            else
+              echo "::warning::Playwright could not refresh the missing packages after switching mirrors; installing them its own way"
+              bound=$((deadline - SECONDS))
+              if [ "$bound" -lt 30 ]; then bound=30; fi
+              timeout -k 10 "$bound" pnpm -F "$PACKAGE" exec playwright install-deps $BROWSERS
+              exit
+            fi
           fi
         done
         if [ "$downloaded" != true ]; then

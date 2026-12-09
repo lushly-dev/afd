@@ -1104,3 +1104,147 @@ def test_the_lane_authors_a_base_merge_as_the_branch_s_author(tmp_path, monkeypa
     assert run(["git", "-C", other, "log", "-1", "--format=%an <%ae>|%cn"]).strip() == (
         "The Owner <owner@example.org>|botcore-factory"
     )
+
+
+def test_merge_ejects_pr_with_unlisted_sidebar_closing_links(lane):
+    """#4682: a PR whose closingIssuesReferences includes an issue not listed on the queue entry
+    (e.g. linked by hand in the Development sidebar) is ejected before enqueueing."""
+    run_steps(lane, 2)
+    entry = entry_of(lane, BRANCH)
+    assert entry["state"] == "merging"
+    pr_num = str(entry["pr"])
+    listed = list(entry.get("issues", []))
+    # Simulate someone linking #999 in the Development sidebar while CI runs.
+    rewrite_pr(lane, pr_num, closes=[*listed, 999])
+    run_steps(lane, 1)
+    assert BRANCH not in queue_states(lane)
+    ejected = [e for e in events(lane, "ejected") if e.get("branch") == BRANCH]
+    assert ejected and ejected[-1]["reason"] == "body-invalid"
+    assert "#999" in ejected[-1]["detail"]
+    assert not prs(lane)[pr_num].get("queue")
+
+
+@pytest.mark.parametrize(
+    ("extra_field", "expected"),
+    [
+        ({"foreignCloses": ["other/repo#5"]}, "other/repo#5"),
+        ({"closesTruncated": True}, "more than 20 linked closing references"),
+    ],
+)
+def test_merge_ejects_pr_with_foreign_or_truncated_closing_links(lane, extra_field, expected):
+    """#4682: cross-repository closing links and truncated closingIssuesReferences fail closed."""
+    run_steps(lane, 2)
+    entry = entry_of(lane, BRANCH)
+    assert entry["state"] == "merging"
+    pr_num = str(entry["pr"])
+    rewrite_pr(lane, pr_num, **extra_field)
+    run_steps(lane, 1)
+    assert BRANCH not in queue_states(lane)
+    ejected = [e for e in events(lane, "ejected") if e.get("branch") == BRANCH]
+    assert ejected and ejected[-1]["reason"] == "body-invalid"
+    assert expected in ejected[-1]["detail"]
+    assert not prs(lane)[pr_num].get("queue")
+
+
+def test_merge_progress_reads_closing_references_and_truncation(tmp_path):
+    """#4682: RealGitHub.merge_progress surfaces closes, foreignCloses and closesTruncated."""
+    progress, _ = _gateway_progress(
+        tmp_path,
+        {
+            "number": 7,
+            "state": "open",
+            "head": "h1",
+            "closes": [10, 99],
+            "foreignCloses": ["other/repo#5"],
+            "closesTruncated": True,
+            "mergeQueue": {"required": True, "queued": False},
+        },
+    )
+    assert progress.closes == (10, 99)
+    assert progress.foreign_closes == ("other/repo#5",)
+    assert progress.closes_truncated is True
+
+
+def test_merge_progress_fails_closed_for_older_gateway_without_closing_metadata():
+    """#4682: an older gateway pr-status omitting foreignCloses/closesTruncated fails closed."""
+
+    class _OlderGateway:
+        def call(self, command, args=None):
+            assert command == "pr-status"
+            return {
+                "success": True,
+                "data": {
+                    "number": 7,
+                    "state": "open",
+                    "head": "h1",
+                    "closes": [10],
+                    "mergeQueue": {"required": True, "queued": False},
+                },
+            }
+
+    progress = GhGitHub(FakeRun(), gateway=_OlderGateway(), repository="o/r").merge_progress(7)
+    assert progress.closes == (10,)
+    assert progress.closes_truncated is True
+
+
+def test_await_queue_dequeues_and_ejects_when_sidebar_link_added_while_queued(lane):
+    """#4682: a sidebar link added after enqueueing is caught on poll, dequeued, and ejected."""
+    entry = queued(lane)
+    pr_num = str(entry["pr"])
+    listed = list(entry.get("issues", []))
+    rewrite_pr(lane, pr_num, closes=[*listed, 888])
+    run_steps(lane, 1)
+    assert BRANCH not in queue_states(lane)
+    ejected = [e for e in events(lane, "ejected") if e.get("branch") == BRANCH]
+    assert ejected and ejected[-1]["reason"] == "body-invalid"
+    assert "#888" in ejected[-1]["detail"]
+    assert not prs(lane)[pr_num].get("queue")
+    assert any(d["pr"] == entry["pr"] for d in lane.world_data().get("dequeued", []))
+
+
+def test_await_queue_dequeues_auto_merge_pr_when_sidebar_link_added(lane):
+    """#4682 re-check: a PR held by auto-merge (not yet in the merge queue) still calls
+    dequeue_pr to disable auto-merge before ejecting when an unlisted closing link appears."""
+    entry = queued(lane)
+    pr_num = str(entry["pr"])
+    listed = list(entry.get("issues", []))
+    rewrite_pr(lane, pr_num, queue=None, autoMerge=True, closes=[*listed, 777])
+    run_steps(lane, 1)
+    assert BRANCH not in queue_states(lane)
+    ejected = [e for e in events(lane, "ejected") if e.get("branch") == BRANCH]
+    assert ejected and ejected[-1]["reason"] == "body-invalid"
+    assert "#777" in ejected[-1]["detail"]
+    assert not prs(lane)[pr_num].get("autoMerge")
+    assert any(d["pr"] == entry["pr"] for d in lane.world_data().get("dequeued", []))
+
+
+def test_gateway_pr_merge_refuses_unlisted_closing_ref_on_fresh_read(tmp_path):
+    """#4682: gateway pr-merge rejects unlisted, foreign, or truncated closing refs pre-merge."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 7,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "closes": [10, 99],
+                    "mergeable": "MERGEABLE",
+                    "mergeQueue": {"required": True, "queued": False},
+                }
+            ],
+            "checkRuns": {
+                head: [{"name": "ci-ok", "status": "completed", "conclusion": "success"}]
+            },
+        },
+    )
+    github = GhGitHub(FakeRun(), gateway=gw.client("lane"), repository="o/r")
+    github.record_verification(head, True, "pnpm verify passed")
+    with pytest.raises(WorldError, match="UNLISTED_CLOSING_REF"):
+        github.enqueue_pr(7, head, allowed_closes=[10])
+    assert github.merge_progress(7).queued is False

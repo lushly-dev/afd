@@ -354,6 +354,36 @@ def test_pull_requests_take_the_fake_s_shape(github):
     assert blocked["labels"] == ["p1"]
 
 
+def test_pull_closing_references_classify_foreign_null_and_truncated(github):
+    """#4682: raw GraphQL closingIssuesReferences separates same-repo vs cross-repo refs,
+    handles nullable private-issue nodes without crashing, and flags hasNextPage truncation."""
+    app, mock, _ = github
+    mock.graphql += [
+        {
+            "data": {
+                "repository": {
+                    "pullRequest": _pull(
+                        77,
+                        closingIssuesReferences={
+                            "pageInfo": {"hasNextPage": True},
+                            "nodes": [
+                                {"number": 101, "repository": {"nameWithOwner": REPO.upper()}},
+                                {"number": 101, "repository": {"nameWithOwner": "other/repo"}},
+                                None,
+                            ],
+                        },
+                    )
+                }
+            }
+        }
+    ]
+    pr = app.pull(REPO, 77)
+    assert pr is not None
+    assert pr["closes"] == [101]
+    assert pr["foreignCloses"] == ["other/repo#101", "<unreadable>"]
+    assert pr["closesTruncated"] is True
+
+
 def test_a_fork_s_branch_matches_no_branch_and_reverts_only_the_bot_s(github):
     app, mock, _ = github
     owner = {"__typename": "User", "login": "someone"}

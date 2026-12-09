@@ -321,7 +321,7 @@ class FixtureGitHub(FixtureWriters):
         self.rerun_check(pr, name, head)
         return True
 
-    def merge_pr(self, pr: int, head: str) -> None:
+    def merge_pr(self, pr: int, head: str, *, allowed_closes: Sequence[int] | None = None) -> None:
         """``outcomes.mergePr[branch]``: ``fail: ...`` refuses; ``lands-then-fail: ...`` merges
         and still reports a failure, as a timed-out API call can.
 
@@ -344,7 +344,9 @@ class FixtureGitHub(FixtureWriters):
         if result.startswith("lands-then-fail"):
             raise WorldError(result.split(":", 1)[1].strip() if ":" in result else "timed out")
 
-    def enqueue_pr(self, pr: int, head: str) -> None:
+    def enqueue_pr(
+        self, pr: int, head: str, *, allowed_closes: Sequence[int] | None = None
+    ) -> None:
         """Into the merge queue, bound to ``head``; ``outcomes.mergePr[branch]`` scripts a
         refusal or a lost answer as for ``merge_pr``. A base without a queue refuses."""
         found = self._prs()[str(pr)]
@@ -434,6 +436,9 @@ class FixtureGitHub(FixtureWriters):
             removed_at=found.get("removedAt", ""),
             removal_reason=found.get("removalReason", ""),
             removed_commit=found.get("removedCommit", ""),
+            closes=tuple(n for n in (found.get("closes") or ()) if type(n) is int),
+            foreign_closes=tuple(str(ref) for ref in (found.get("foreignCloses") or ())),
+            closes_truncated=bool(found.get("closesTruncated")),
         )
 
     def commit_message(self, commit: str) -> str:
@@ -495,7 +500,9 @@ class FixtureGitHub(FixtureWriters):
         queue = self.store.data.setdefault("mergeQueue", {})
         rows = queue.get("entries") or []
         queue["entries"] = [row for row in rows if int(row["pr"]) != pr]
-        if len(queue["entries"]) == len(rows):
+        pr_row = self._prs().get(str(pr)) or {}
+        had_pr = (pr_row.pop("queue", None) is not None) or bool(pr_row.pop("autoMerge", None))
+        if len(queue["entries"]) == len(rows) and not had_pr:
             return False
         self.store.data.setdefault("dequeued", []).append({"pr": pr, "head": head})
         self.store.save()
@@ -1455,12 +1462,7 @@ def _worktree_run(
 
 
 def _screens_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
-    """Answer a ``screens`` run in a fixture world.
-
-    ``outcomes.screens`` may be ``"ok"`` (default: desktop and phone pairs in ``--out``),
-    ``"fail: <reason>"`` (non-zero exit), ``"error: <reason>"`` (raises WorldError),
-    ``"bad-json"`` (malformed stdout), or a custom list of pair dicts.
-    """
+    """Answer a ``screens`` run in a fixture world from ``outcomes.screens``."""
     outcome = store.data.get("outcomes", {}).get("screens", "ok")
     if isinstance(outcome, str):
         if outcome.startswith("error"):
@@ -1477,16 +1479,11 @@ def _screens_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
         pairs = [
             {
                 "story": "home",
-                "width": "desktop",
-                "before": f"{prefix}home-desktop-before.png",
-                "after": f"{prefix}home-desktop-after.png",
-            },
-            {
-                "story": "home",
-                "width": "phone",
-                "before": f"{prefix}home-phone-before.png",
-                "after": f"{prefix}home-phone-after.png",
-            },
+                "width": width,
+                "before": f"{prefix}home-{width}-before.png",
+                "after": f"{prefix}home-{width}-after.png",
+            }
+            for width in ("desktop", "phone")
         ]
     return Completed(args, 0, json.dumps({"pairs": pairs}), "")
 

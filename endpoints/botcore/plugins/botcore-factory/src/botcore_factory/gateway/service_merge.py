@@ -21,7 +21,14 @@ if TYPE_CHECKING:
 
 
 def pr_merge(
-    gw: Gateway, repo: str, number: int, head: str, cancel: bool, *, enqueue_only: bool = False
+    gw: Gateway,
+    repo: str,
+    number: int,
+    head: str,
+    cancel: bool,
+    *,
+    enqueue_only: bool = False,
+    allowed_closes: list[int] | None = None,
 ) -> CommandResult[Any]:
     from botcore_factory.gateway.service import refuse
 
@@ -60,7 +67,7 @@ def pr_merge(
             "The branch moved: validate its current head, record it, and merge that head",
             head=pull["head"],
         )
-    return _merge(gw, repo, pull, enqueue_only=enqueue_only)
+    return _merge(gw, repo, pull, enqueue_only=enqueue_only, allowed_closes=allowed_closes)
 
 
 def pr_dequeue(gw: Gateway, repo: str, number: int, head: str) -> CommandResult[Any]:
@@ -201,8 +208,43 @@ def _cancel(
     return success(data, reasoning=reasoning)
 
 
+def _check_closing_refs(pull: dict[str, Any], allowed_closes: list[int] | None) -> None:
+    """Refuse unlisted, cross-repository, or truncated closing links on the fresh pre-merge read
+    (#4682)."""
+    from botcore_factory.gateway.service import refuse
+
+    foreign = list(pull.get("foreignCloses") or [])
+    truncated = bool(pull.get("closesTruncated"))
+    extra = (
+        [n for n in (pull.get("closes") or []) if n not in set(allowed_closes)]
+        if allowed_closes is not None
+        else []
+    )
+    if not (extra or foreign or truncated):
+        return
+    parts: list[str] = []
+    if extra:
+        parts.append(", ".join(f"#{n}" for n in extra))
+    if foreign:
+        parts.append(", ".join(str(ref) for ref in foreign))
+    if truncated:
+        parts.append("more than 20 linked closing references")
+    raise refuse(
+        "UNLISTED_CLOSING_REF",
+        f"Pull request {pull['number']} links closing reference(s) not listed on the queue entry "
+        f"({'; '.join(parts)})",
+        "Unlink the unlisted closing references from the pull request before merging",
+        number=pull["number"],
+    )
+
+
 def _merge(
-    gw: Gateway, repo: str, pull: dict[str, Any], *, enqueue_only: bool = False
+    gw: Gateway,
+    repo: str,
+    pull: dict[str, Any],
+    *,
+    enqueue_only: bool = False,
+    allowed_closes: list[int] | None = None,
 ) -> CommandResult[Any]:
     from botcore_factory.gateway.service import refuse
 
@@ -214,6 +256,7 @@ def _merge(
             "Validate this head in the lane and record it with verification-record, then merge",
             head=head,
         )
+    _check_closing_refs(pull, allowed_closes)
     gw.claim_lost(repo, pull.get("closes", []), pull.get("branch"))
     if not gw.config.required_check.required_on_main:
         raise refuse(
