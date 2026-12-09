@@ -31,6 +31,7 @@ import {
 	type PageJobState,
 	packApp,
 	pollPageJob,
+	stallNote,
 	untilInstance,
 } from '../harness';
 import { restrict } from './owner-only';
@@ -158,7 +159,11 @@ export async function inApp(desktop: Desktop, call: InPageCall): Promise<Command
 					);
 				return id;
 			}, call),
-		{ label: `${call.kind}:${call.command}`, timeoutMs: 120_000 }
+		{
+			label: `${call.kind}:${call.command}`,
+			timeoutMs: 120_000,
+			onStall: () => stallNote(desktop.stderr),
+		}
 	);
 	return JSON.parse(text) as CommandResult<unknown>;
 }

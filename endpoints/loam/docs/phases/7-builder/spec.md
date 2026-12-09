@@ -1138,6 +1138,14 @@ Mail step F9a ([#4076](https://github.com/lushly-dev/afd/issues/4076), approved 
 | --- | --- | --- | --- | --- |
 | `batchReviewMinified` | (new) | **55,910** | 54,811 | The `batch-review` chunk: `loam-batch-review`, its part planner, preview sizing, approval digest, outcome table and word diff |
 
+### 14.21 Amended 2026-12-09: app events cross-tab rates and replay tombstones (#4690)
+
+[#4690](https://github.com/lushly-dev/afd/issues/4690) coordinates app event publish rates across tabs on one store (`app_event_rate` with ABA-safe CAS), drains pending async `publish()` charges in `commit()`, and moves pruned event keys to bounded tombstones (`app_event_tombstone`, cap 50,000) so replaying a pruned call writes nothing again. The owner approved raising `appEventsMinified` on 2026-12-09 ([record](https://github.com/lushly-dev/afd/pull/4768#issuecomment-7559673013)); first-paint JS is unchanged.
+
+| Row | From | To | Measured | What grew |
+| --- | --- | --- | --- | --- |
+| `appEventsMinified` | 5,090 | **7,350** | 7,188 | Cross-tab `app_event_rate` CAS, pending publish drain in `commit()`, and bounded `app_event_tombstone` pruning |
+
 ## 15. Accessibility
 
 The renderer adds no element of its own between the frame and the kit: every element a worker view draws is a kit element or a plain tag with its ARIA attributes, so phase 0's axe checks apply inside the frame. Scoped ids (4.2) keep `aria-labelledby`, `aria-describedby` and `<label for>` working. P7-A2 runs axe on the renderer frame with the full kit form of 0.5. Refused attributes are never silently replaced; an author who needs a label passes `aria-label`, which the allow-list keeps.

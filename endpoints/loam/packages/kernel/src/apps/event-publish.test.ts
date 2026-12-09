@@ -27,8 +27,10 @@ import {
 	APP_EVENT_KEY_TABLE,
 	APP_EVENT_PAYLOAD_BYTES,
 	APP_EVENT_RATE,
+	APP_EVENT_RATE_TABLE,
 	APP_EVENT_RETENTION,
 	APP_EVENT_TABLE,
+	APP_EVENT_TOMBSTONE_TABLE,
 	type AppEventAppendV1,
 	type AppEventRowV1,
 	appEventId,
@@ -36,6 +38,7 @@ import {
 	createAppEventRates,
 	createAppEvents,
 	payloadProblem,
+	type SyncAppEventRatesV1,
 } from './app-events.js';
 
 const TRIGGER = {
@@ -77,9 +80,7 @@ const context = (overrides: Partial<CommandContext> = {}): CommandContext =>
 
 const RECORD = { instance: 'probe', app: 'probe', source: 'deployment' } as const;
 
-function publisher(
-	options: { local?: boolean; rates?: ReturnType<typeof createAppEventRates>; id?: string } = {}
-) {
+function publisher(options: { local?: boolean; rates?: SyncAppEventRatesV1; id?: string } = {}) {
 	const appended: AppEventAppendV1[] = [];
 	const events = createAppEvents({
 		record: RECORD as never,
@@ -199,6 +200,207 @@ describe('P7-C2: ctx.events.publish (13.2, D230)', () => {
 				)
 				.publish('item-added', { name: 'a' }).id
 		).toMatch(/^evt_/);
+	});
+
+	it('P7-C2 (#4690): enforces the instance and person rate limits across two tabs sharing a store', async () => {
+		const store = new MemoryAdapter();
+		let now = 10_000;
+		const at = (time: number) => context({ clock: { now: () => time } } as never);
+		// Two separate apps runtimes (two tabs) with their own `rates` holders on one shared store.
+		const tabA = lazyAppEvents({
+			record: RECORD as never,
+			manifest: withEvents(PROBE_MANIFEST),
+			local: true,
+			rates: {},
+			store,
+		});
+		const tabB = lazyAppEvents({
+			record: RECORD as never,
+			manifest: withEvents(PROBE_MANIFEST),
+			local: true,
+			rates: {},
+			store,
+		});
+		// 15 in tab A + 5 in tab B = 20 in one second; the 21st from tab B is refused.
+		for (let i = 0; i < 15; i++)
+			await tabA.call(at(now), true).publish('item-added', { name: `a${i}` });
+		for (let i = 0; i < 5; i++)
+			await tabB.call(at(now), true).publish('item-added', { name: `b${i}` });
+		await expect(
+			tabB.call(at(now), true).publish('item-added', { name: 'over' })
+		).rejects.toMatchObject({ code: 'EVENT_PUBLISH_RATE', retryable: true });
+
+		// Concurrent publishes across both tabs in the next second cannot exceed 20 either.
+		now += 1_001;
+		const burst = await Promise.allSettled(
+			Array.from({ length: 24 }, (_, i) =>
+				(i % 2 === 0 ? tabA : tabB).call(at(now), true).publish('item-added', { name: `c${i}` })
+			)
+		);
+		expect(burst.filter((r) => r.status === 'fulfilled')).toHaveLength(APP_EVENT_RATE.instance);
+		const rejected = burst.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+		expect(rejected).toHaveLength(4);
+		for (const item of rejected) {
+			expect(item.reason).toMatchObject({ code: 'EVENT_PUBLISH_RATE', retryable: true });
+		}
+
+		// The person's 600/minute cap spans distinct instances, tabs, and workspaces; another person is unaffected.
+		const otherStore = new MemoryAdapter();
+		let t = 100_000;
+		const otherTabA = lazyAppEvents({
+			record: { ...RECORD, instance: 'inst-a' } as never,
+			manifest: withEvents(PROBE_MANIFEST),
+			local: true,
+			rates: {},
+			store: otherStore,
+		});
+		const otherTabB = lazyAppEvents({
+			record: { ...RECORD, instance: 'inst-b' } as never,
+			manifest: withEvents(PROBE_MANIFEST),
+			local: true,
+			rates: {},
+			store: otherStore,
+		});
+		let admitted = 0;
+		for (let second = 0; admitted < APP_EVENT_RATE.person; second++) {
+			t = 100_000 + second * 1_001;
+			for (let i = 0; i < APP_EVENT_RATE.instance && admitted < APP_EVENT_RATE.person; i++) {
+				const target = i % 2 === 0 ? otherTabA : otherTabB;
+				const ws = i % 2 === 0 ? 'personal' : 'team-alpha';
+				await target
+					.call(context({ clock: { now: () => t }, scope: { workspace: ws } } as never), true)
+					.publish('item-added', { name: 'p' });
+				admitted++;
+			}
+		}
+		t += 1_001;
+		await expect(
+			otherTabB
+				.call(
+					context({ clock: { now: () => t }, scope: { workspace: 'team-beta' } } as never),
+					true
+				)
+				.publish('item-added', { name: 'over' })
+		).rejects.toMatchObject({ code: 'EVENT_PUBLISH_RATE', retryable: true });
+		// Another person on the same store is unaffected.
+		await expect(
+			otherTabB
+				.call(
+					context({ clock: { now: () => t }, actor: { kind: 'human', id: 'bo' } } as never),
+					true
+				)
+				.publish('item-added', { name: 'ok' })
+		).resolves.toMatchObject({ id: expect.stringMatching(/^evt_/) });
+	});
+
+	it('P7-C2 (#4690): survives an ABA stale-reader race on the shared rate window without losing charges or locking', async () => {
+		const backing = new MemoryAdapter();
+		// Seed rev 1 via tab A.
+		const ratesA = createAppEventRates(backing);
+		expect(await ratesA.charge('probe', 'ada', 1_000, 'personal')).toBe(true);
+
+		// Wrap `backing` for tab B so its first `batch` pauses after reading rev 1 while tab A commits rev 2 and rev 3.
+		let releaseB!: () => void;
+		let pausedB!: () => void;
+		const bPaused = new Promise<void>((resolve) => {
+			pausedB = resolve;
+		});
+		const bGate = new Promise<void>((resolve) => {
+			releaseB = resolve;
+		});
+		let delayedOnce = false;
+		const delayedStore: typeof backing = Object.assign(Object.create(backing), {
+			get: backing.get.bind(backing),
+			list: backing.list.bind(backing),
+			create: backing.create.bind(backing),
+			update: backing.update.bind(backing),
+			remove: backing.remove.bind(backing),
+			health: backing.health.bind(backing),
+			async batch(ops: Parameters<typeof backing.batch>[0]) {
+				if (!delayedOnce) {
+					delayedOnce = true;
+					pausedB();
+					await bGate;
+				}
+				return backing.batch(ops);
+			},
+		});
+		const ratesB = createAppEventRates(delayedStore);
+		const chargeB = ratesB.charge('probe', 'ada', 1_000, 'personal');
+		await bPaused;
+		// Tab A advances the window twice (rev 1 -> 2 -> 3) while Tab B holds its stale rev 1 batch.
+		expect(await ratesA.charge('probe', 'ada', 1_000, 'personal')).toBe(true);
+		expect(await ratesA.charge('probe', 'ada', 1_000, 'personal')).toBe(true);
+		releaseB();
+		// Tab B must retry on 404 (not overwrite rev 3 with rev 2), succeed at rev 4, and leave the window usable.
+		expect(await chargeB).toBe(true);
+		expect(await ratesA.charge('probe', 'ada', 1_000, 'personal')).toBe(true);
+		const row = await backing.get<{ times: number[]; rev: number }>(
+			APP_EVENT_RATE_TABLE,
+			'i\u0000personal\u0000probe'
+		);
+		expect(row?.rev).toBe(5);
+		expect(row?.times).toHaveLength(5);
+	});
+
+	it('P7-C2 (#4690): commit waits for in-flight async publish charges before writing held events', async () => {
+		const backing = new MemoryAdapter();
+		let releaseBatch!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseBatch = resolve;
+		});
+		const slowStore: typeof backing = Object.assign(Object.create(backing), {
+			get: backing.get.bind(backing),
+			list: backing.list.bind(backing),
+			create: backing.create.bind(backing),
+			update: backing.update.bind(backing),
+			remove: backing.remove.bind(backing),
+			health: backing.health.bind(backing),
+			async batch(ops: Parameters<typeof backing.batch>[0]) {
+				if (ops.some((op) => op.path.startsWith(`/${APP_EVENT_RATE_TABLE}`))) await gate;
+				return backing.batch(ops);
+			},
+		});
+		const appended: AppEventAppendV1[] = [];
+		const events = createAppEvents({
+			record: RECORD as never,
+			manifest: withEvents(PROBE_MANIFEST),
+			local: true,
+			rates: createAppEventRates(slowStore),
+			append: async (item) => {
+				appended.push(item);
+			},
+		});
+		const call = events.call(context(), true);
+		const pub = call.publish('item-added', { name: 'Deferred' });
+		const committing = call.commit();
+		releaseBatch();
+		const [published] = await Promise.all([pub, committing]);
+		expect(appended).toHaveLength(1);
+		expect(appended[0]?.events.map((e) => e.eventId)).toEqual([published.id]);
+	});
+
+	it('P7-C2 (#4690): wraps rate contention and store errors in a retryable LoamKernelError', async () => {
+		const backing = new MemoryAdapter();
+		const alwaysConflict: typeof backing = Object.assign(Object.create(backing), {
+			get: backing.get.bind(backing),
+			list: backing.list.bind(backing),
+			create: backing.create.bind(backing),
+			update: backing.update.bind(backing),
+			remove: backing.remove.bind(backing),
+			health: backing.health.bind(backing),
+			async batch() {
+				return {
+					results: [{ status: 409, error: 'conflict' }],
+					summary: { total: 1, success: 0, failed: 1 },
+				};
+			},
+		});
+		const rates = createAppEventRates(alwaysConflict);
+		await expect(rates.charge('probe', 'ada', 1_000, 'personal')).rejects.toMatchObject({
+			code: 'APP_RUNTIME_UNAVAILABLE',
+			retryable: true,
+		});
 	});
 
 	it('P7-C2: refuses each publish on a hosted lane with EVENT_STREAM_UNAVAILABLE, naming step 16', () => {
@@ -433,10 +635,51 @@ describe('P7-C2: app-event-append (13.2)', () => {
 			[APP_EVENT_RETENTION + 1, 'next'],
 		]);
 		expect(await store.get(APP_EVENT_KEY_TABLE, firstKey)).toBeNull();
+		expect(await store.get(APP_EVENT_TOMBSTONE_TABLE, firstKey)).not.toBeNull();
 		expect(await store.get(APP_EVENT_HEAD_TABLE, head)).toMatchObject({
 			head: APP_EVENT_RETENTION + 1,
 			oldest: 2,
 		});
+	});
+
+	it('P7-C2 (#4690): replaying a call whose events were pruned writes nothing again without dropping unseen traceIds with older clocks', async () => {
+		const store = new MemoryAdapter();
+		const atEvent = (traceId: string, name: string, at: number): AppEventAppendV1 => ({
+			...append(traceId, [name]),
+			events: [{ eventId: `evt_${traceId}0`, event: 'probe.item-added', payload: { name }, at }],
+		});
+		await appendAppEvents(store, atEvent('t0', 'first', 100));
+		const head = 'personal\u0000ada';
+		await store.batch([
+			{
+				method: 'PUT',
+				path: `/${APP_EVENT_HEAD_TABLE}/${encodeURIComponent(head)}`,
+				body: {
+					id: head,
+					workspace: 'personal',
+					person: 'ada',
+					head: APP_EVENT_RETENTION,
+					oldest: 1,
+				},
+			},
+		]);
+		// Writing the 10,001st event prunes `t0` (seq 1) and records its tombstone.
+		await appendAppEvents(store, atEvent('t1', 'next', 200));
+		// Replaying `t0` after pruning must write nothing at a new seq.
+		await appendAppEvents(store, atEvent('t0', 'first', 100));
+		expect((await rows(store)).map((row) => [row.seq, row.payload.name])).toEqual([
+			[APP_EVENT_RETENTION + 1, 'next'],
+		]);
+		expect(await store.get(APP_EVENT_HEAD_TABLE, head)).toMatchObject({
+			head: APP_EVENT_RETENTION + 1,
+			oldest: 2,
+		});
+		// A brand-new unseen traceId with an older wall clock (e.g. NTP step or multi-device skew) still writes.
+		await appendAppEvents(store, atEvent('t2', 'skewed', 50));
+		expect((await rows(store)).map((row) => [row.seq, row.payload.name])).toEqual([
+			[APP_EVENT_RETENTION + 1, 'next'],
+			[APP_EVENT_RETENTION + 2, 'skewed'],
+		]);
 	});
 });
 

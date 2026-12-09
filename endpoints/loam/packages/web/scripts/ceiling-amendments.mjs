@@ -1070,4 +1070,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4722',
 		approvedOn: '2026-12-09',
 	},
+	{
+		row: 'appEventsMinified',
+		from: 5_090,
+		to: 7_350,
+		measured: 7_188,
+		reason:
+			'#4690: store-backed cross-tab `app_event_rate` windows with ABA-safe CAS, async `commit()` draining pending publishes, and bounded `app_event_tombstone` keys for pruned-call replays',
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1421-amended-2026-12-09-app-events-cross-tab-rates-and-replay-tombstones-4690',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4768#issuecomment-7559673013',
+		approvedOn: '2026-12-09',
+	},
 ]);
