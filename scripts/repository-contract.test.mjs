@@ -430,7 +430,11 @@ test('release jobs keep no credential in git config; only the tag push gives git
 		assert.match(step, /printf 'x-access-token:%s' "\$\{TAG_TOKEN:-\$GH_TOKEN\}"/);
 		assert.match(step, /\n {10}GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}\n/);
 		assert.doesNotMatch(step, /if \[ -n "\$TAG_TOKEN" \]/, 'the fallback is not skipped');
-		assert.match(step, /\n {10}export GIT_CONFIG_COUNT=1\n/);
+		// The recovery's second entry turns hooks off for every git command in the step (#4611).
+		assert.match(
+			step,
+			new RegExp(`\\n {10}export GIT_CONFIG_COUNT=${name === 'recover' ? 2 : 1}\\n`)
+		);
 		assert.match(step, /export GIT_CONFIG_KEY_0=http\.https:\/\/github\.com\/\.extraheader\n/);
 		assert.match(step, /export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic \$credential"/);
 		for (const other of steps.filter((candidate) => candidate !== step))
@@ -1682,6 +1686,20 @@ test('npm publishing jobs outlast readback, hold on cancellation, and rebuild wi
 	assert.match(prepare, /run: node scripts\/release-recover\.mjs prepare\n/);
 	assert.ok(recover.indexOf(prepare) < recover.indexOf('- name: Create release tag token'));
 	assert.doesNotMatch(prepare, /TAG_TOKEN|GIT_CONFIG|tag-token/);
+	// The git configuration is recorded in a step of its own before the frozen prepare, and the
+	// finish step compares it (#4611).
+	const record = step(recover, 'Record the git configuration');
+	assert.match(record, /id: git-configuration\n/);
+	assert.match(record, /run: node scripts\/release-recover\.mjs record\n/);
+	assert.ok(recover.indexOf(record) < recover.indexOf(prepare));
+	assert.match(
+		step(recover, 'Reconcile original artifacts and complete publication'),
+		/RECOVERY_GIT_CONFIGURATION: \$\{\{ steps\.git-configuration\.outputs\.git-configuration \}\}/
+	);
+	assert.match(
+		step(recover, 'Reconcile original artifacts and complete publication'),
+		/export GIT_CONFIG_KEY_1=core\.hooksPath\n\s+export GIT_CONFIG_VALUE_1=\/dev\/null\n/
+	);
 	assert.match(
 		step(recover, 'Reconcile original artifacts and complete publication'),
 		/node scripts\/release-recover\.mjs\n/

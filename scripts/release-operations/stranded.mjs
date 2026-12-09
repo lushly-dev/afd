@@ -9,8 +9,9 @@
  * they leave in the output directory is what `finishStranded` re-verifies and finalizes.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { loadInventory, releaseChannel } from '../release/control.mjs';
 import { releaseClaim, runAttemptUrl } from '../release-claim.mjs';
 import { assertLatestNotPrerelease, assertPublishersExist } from '../release-control.mjs';
@@ -28,7 +29,11 @@ import { STRANDED_MODE } from './recovery-approval.mjs';
 import { json, PNPM_NO_INSTALL_ENV, readRegistry, run } from './shared.mjs';
 
 const repository = 'lushly-dev/afd';
-/** What the frozen install, gate and pack never see: GitHub tokens, OIDC and git credentials. */
+/**
+ * What the frozen install, gate and pack never see: GitHub tokens, OIDC, git credentials, and the
+ * names of the runner's files that set a later step's environment, PATH, outputs and state. Hiding
+ * the names is defence in depth: the same OS user can still find those files (#4611).
+ */
 export function credentialFree(environment) {
 	return Object.fromEntries(
 		Object.entries(environment).filter(
@@ -40,6 +45,10 @@ export function credentialFree(environment) {
 					'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
 					'ACTIONS_ID_TOKEN_REQUEST_URL',
 					'GIT_CONFIG_PARAMETERS',
+					'GITHUB_ENV',
+					'GITHUB_PATH',
+					'GITHUB_OUTPUT',
+					'GITHUB_STATE',
 				].includes(name) && !/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/.test(name)
 		)
 	);
@@ -196,17 +205,61 @@ export function planStranded({
 	save('npm-plan.json', plan);
 	return plan;
 }
-/** Finalization's commands: a tag push streams its output (hooks run), the rest are captured. */
+/**
+ * A digest of every git configuration entry `directory` reads, from the system, global, local and
+ * worktree files and their includes, but not those the command line or `GIT_CONFIG_*` set: the
+ * finish step's credential is one. The frozen prepare shares the checkout's Git common directory
+ * (its `config` and `hooks/`) and the runner's home, so the workflow records this before it and the
+ * finish step refuses when it changed (#4611): an `http.proxy`, `url.<base>.insteadOf` or
+ * `core.hooksPath` left there would otherwise apply with the tag credential in reach.
+ */
+export function gitConfiguration(directory, runner = run) {
+	const fields = runner(
+		'git',
+		['config', '--list', '--show-scope', '--show-origin', '--null'],
+		directory
+	).split('\0');
+	const entries = [];
+	for (let index = 0; index + 2 < fields.length; index += 3)
+		if (fields[index] !== 'command') entries.push(fields.slice(index, index + 3));
+	return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+/**
+ * Refuse a frozen source whose git directory is not still the checkout's own worktree entry. Its
+ * `.git` file is the frozen prepare's to rewrite, and a git directory of its choosing, with a common
+ * directory of its own, would bring a configuration the checkout's digest never reads (#4611).
+ */
+export function assertFrozenWorktree(root, frozen, runner = run) {
+	const directory = (path, flag) =>
+		realpathSync(runner('git', ['rev-parse', '--path-format=absolute', flag], path).trim());
+	const common = directory(root, '--git-common-dir');
+	const own = directory(frozen, '--absolute-git-dir');
+	if (
+		directory(frozen, '--git-common-dir') !== common ||
+		(own !== common && dirname(own) !== join(common, 'worktrees'))
+	)
+		throw new Error("Frozen source's git directory is not the checkout's worktree entry");
+}
+/**
+ * Finalization's commands: a tag push streams its output, the rest are captured. The push runs no
+ * hook: the release workflow's `LEFTHOOK=0` leaves the repository's own doing nothing, and any other
+ * would be one the frozen prepare could have planted in the shared Git common directory (#4611).
+ */
 export function finalizeCommand({ exec = execFileSync, run: runner = run } = {}) {
 	return (program, args, directory) =>
 		program === 'git' && args[0] === 'push'
-			? (exec(program, args, { cwd: directory, stdio: 'inherit', encoding: 'utf8' }) ?? '')
+			? (exec(
+					program,
+					['-c', 'core.hooksPath=/dev/null', 'push', '--no-verify', ...args.slice(1)],
+					{ cwd: directory, stdio: 'inherit', encoding: 'utf8' }
+				) ?? '')
 			: runner(program, args, directory);
 }
 /**
  * Adopt the claim once every registry tarball matches the plan's repack, then adopt the existing
  * tags and releases and complete the claim. `root` is the main checkout that pushes a missing tag;
- * `claim` passes transport options to every claim write.
+ * `gitConfiguration` is its `gitConfiguration` digest from before the frozen prepare; `claim` passes
+ * transport options to every claim write.
  */
 export function finishStranded({
 	root,
@@ -214,11 +267,19 @@ export function finishStranded({
 	approval,
 	output,
 	plan,
+	gitConfiguration: recorded,
 	registry = readRegistry,
 	readback = readPublished,
 	command = finalizeCommand(),
 	claim: claimOptions = {},
 }) {
+	if (!/^[0-9a-f]{64}$/.test(recorded ?? ''))
+		throw new Error('No git configuration digest recorded before the frozen prepare');
+	assertFrozenWorktree(root, frozen);
+	if (gitConfiguration(root) !== recorded)
+		throw new Error(
+			'Git configuration changed during the frozen prepare; recover from a fresh run'
+		);
 	if (
 		approval?.mode !== STRANDED_MODE ||
 		plan?.sourceRevision !== approval.sourceRevision ||

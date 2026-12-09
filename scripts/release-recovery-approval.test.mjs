@@ -22,6 +22,7 @@ import {
 	validateRecoveryEvidence,
 } from './release-operations/recovery-approval.mjs';
 import { hash } from './release-operations/shared.mjs';
+import { gitConfiguration } from './release-operations/stranded.mjs';
 
 const approval = {
 	schemaVersion: 1,
@@ -252,6 +253,7 @@ test('manual recovery rejects malformed intent supersedes before querying GitHub
 				GITHUB_EVENT_NAME: 'workflow_dispatch',
 				GITHUB_REF: 'refs/heads/main',
 				RECOVERY_APPROVAL: hash(approvalBytes),
+				RECOVERY_GIT_CONFIGURATION: gitConfiguration(root),
 			},
 		}
 	);
@@ -577,6 +579,7 @@ console.log(JSON.stringify(answer[1]));
 					GITHUB_EVENT_NAME: 'workflow_dispatch',
 					GITHUB_REF: 'refs/heads/main',
 					RECOVERY_APPROVAL: hash(recordBytes),
+					RECOVERY_GIT_CONFIGURATION: gitConfiguration(root),
 					RUNNER_TEMP: temporary,
 					RUNNER_ENVIRONMENT: 'github-hosted',
 					RUNNER_OS: 'Linux',
@@ -630,6 +633,19 @@ test('the stranded entry point refuses in order before it creates any worktree',
 	// The finish step needs the prepare step's plan, and touches no claim without it.
 	result = f.invoke([]);
 	assert.match(result.stderr, /prepare step/);
+	// Nor without the record step's git configuration digest, or with one that no longer matches,
+	// which it checks before any other git command (#4611).
+	const before = f.calls().length;
+	for (const digest of ['', 'f'.repeat(64)]) {
+		result = f.invoke([], { RECOVERY_GIT_CONFIGURATION: digest });
+		assert.match(result.stderr, /Git configuration changed since the record step/);
+	}
+	assert.equal(f.calls().length, before, 'a refused finish step calls no tool');
+	// The record step writes the digest the finish step compares as its step output.
+	const recorded = join(f.temporary, 'github-output');
+	result = f.invoke(['record'], { GITHUB_OUTPUT: recorded });
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(readFileSync(recorded, 'utf8'), `git-configuration=${gitConfiguration(f.root)}\n`);
 	assert.equal(f.calls().filter((call) => call.tool === 'pnpm').length, 0);
 	assert.equal(f.worktrees(), 1);
 	assert.equal(existsSync(join(f.temporary, 'npm-recovery-source')), false);
