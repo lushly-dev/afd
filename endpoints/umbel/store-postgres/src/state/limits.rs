@@ -1286,10 +1286,10 @@ impl PgLimitStore {
             let mut client = ctx_bg.checkout_client().await?;
             let retry_deadline = std::time::Instant::now() + MAX_ADMIT_RETRY_WINDOW;
             for attempt in 0..MAX_ADMIT_RETRIES {
-                // Bracket snapshot establishment with keyring generation and cache-stamp checks so
-                // a concurrent `state_lookup` rotation, `state_lookup_prev` retirement, or
-                // live-set reconciliation cannot leave the `REPEATABLE READ` snapshot searching
-                // with stale lookup keys.
+                // Bracket snapshot establishment with keyring generation and key-set stamp checks
+                // so a concurrent `state_lookup` rotation, `state_lookup_prev` retirement, epoch
+                // eviction or reconciliation that retires a key cannot leave the `REPEATABLE READ`
+                // snapshot searching with stale lookup keys or a stale verified window.
                 let (gen_before, stamp_before, cur_lk, prev_lk) =
                     ctx_bg.state_lookup_keys_consistent_with_stamp()?;
                 let (tx, clock_before_ms, clock_after_ms, marker) = begin_limit_read_tx(

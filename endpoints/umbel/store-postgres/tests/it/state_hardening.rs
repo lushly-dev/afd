@@ -23,10 +23,11 @@ use umbel_store::state::{
     PersonChainEntry, PersonDecisionFor, PersonStore, StateError, UsageStore,
 };
 use umbel_store_postgres::{
-    DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, KeyringKind, PgAdminConnection, PgStateContext,
-    PgStateStores, PostgresKeyring, STATE_SPACE_NAME, SchemaName, StateClockMode, TestKeyService,
-    certify_keyring_fingerprint, ensure_certify_scratch_table, list_certify_scratch,
-    migrate_keyring, migrate_meta, migrate_state, record_certify_scratch,
+    DEFAULT_GENERATION_CHECK_INTERVAL, DEFAULT_ROTATE_HOURS, Keyring, KeyringBackend, KeyringKind,
+    PgAdminConnection, PgStateContext, PgStateStores, PostgresKeyring, STATE_SPACE_NAME,
+    SchemaName, StateClockMode, TestKeyService, certify_keyring_fingerprint,
+    ensure_certify_scratch_table, list_certify_scratch, migrate_keyring, migrate_meta,
+    migrate_state, record_certify_scratch,
 };
 use umbel_testkit_pg::PgCluster;
 
@@ -34,6 +35,22 @@ use crate::state_hardening_expiry::expiry_overlap_never_admits;
 use crate::support::open_runtime_and_admin;
 
 pub(crate) fn setup_hardening_env() -> (
+    PgCluster,
+    PgCluster,
+    PgAdminConnection,
+    PgAdminConnection,
+    Arc<PostgresKeyring>,
+    PgStateContext,
+    PgStateStores,
+) {
+    setup_hardening_env_with_reload(DEFAULT_GENERATION_CHECK_INTERVAL)
+}
+
+/// [`setup_hardening_env`] with an explicit keyring cache `reload_interval`, for tests that
+/// check what happens at the periodic live-set reconciliation.
+pub(crate) fn setup_hardening_env_with_reload(
+    reload_interval: Duration,
+) -> (
     PgCluster,
     PgCluster,
     PgAdminConnection,
@@ -57,7 +74,10 @@ pub(crate) fn setup_hardening_env() -> (
     pg_kr
         .bootstrap_root_and_core_keys()
         .expect("bootstrap core keyring keys");
-    let keyring = Arc::new(Keyring::new(Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>));
+    let keyring = Arc::new(Keyring::with_reload_interval(
+        Arc::clone(&pg_kr) as Arc<dyn KeyringBackend>,
+        reload_interval,
+    ));
     let naming_key = keyring
         .long_lived_key(umbel_store_postgres::NAMING_KEY)
         .expect("naming key");

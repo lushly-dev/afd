@@ -22,7 +22,7 @@ use umbel_store_postgres::{
     begin_read_tx, encode_hex, lookup_value, migrate_state,
 };
 
-use crate::state_hardening::setup_hardening_env;
+use crate::state_hardening::{setup_hardening_env, setup_hardening_env_with_reload};
 
 fn walk_plan_nodes<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
     out.push(node);
@@ -1228,5 +1228,147 @@ fn limit_window_pinned_reader_does_not_undercount_after_peer_and_local_cross_key
     assert!(
         matches!(adm, Admission::Refused { .. }),
         "pinned reader at generation G must see both A1+A2 (120 >= 100) and refuse, got {adm:?}"
+    );
+}
+
+/// The window cache survives the keyring cache's periodic reconciliation when no key was
+/// retired, and still honours the erasure bound when one was (#4422): after a window's epoch key
+/// is deleted out of band without a generation bump, the first admission after `reload_interval`
+/// re-fetches the window and fails closed, as it did before the key-set stamp.
+#[test]
+fn limit_window_survives_unchanged_keyring_reload_and_fails_after_epoch_key_deleted() {
+    use std::time::{Duration, Instant};
+
+    let reload = Duration::from_secs(2);
+    let (_content, keyring_cluster, _admin, _kr_admin, _pg_kr, ctx, _stores) =
+        setup_hardening_env_with_reload(reload);
+    let store = PgLimitStore::new(ctx.clone());
+    let now = 1_750_000_000_000_i64;
+    let window_ms = 600_000_i64;
+    for i in 0..20_i64 {
+        store
+            .bytes_add("b-reload", 10, window_ms, now + i)
+            .expect("seed bytes");
+    }
+    let admit = |at: i64| store.bytes_admit("b-reload", 1_000_000, window_ms, at);
+    assert_eq!(admit(now + 50).expect("catch up"), Admission::Allowed);
+    assert_eq!(admit(now + 51).expect("warm read"), Admission::Allowed);
+
+    // Keep reading through more than one `reload_interval`, so the keyring cache runs at least
+    // one full live-set reconciliation (each read forces a generation check, which also keeps
+    // the idle reaper away). Nothing was retired, so every read stays on the fast path: no
+    // reconcile fallback and no AEAD verification of the window again.
+    let (v0, f0, r0) = store.window_cache_stats();
+    let started = Instant::now();
+    let mut reads = 0;
+    while started.elapsed() < reload + reload / 2 {
+        assert_eq!(
+            admit(now + 100).expect("read across reload"),
+            Admission::Allowed
+        );
+        reads += 1;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        store.window_cache_stats(),
+        (v0, f0 + reads, r0),
+        "a keyring reload that retires no key must not re-fetch or re-verify the window"
+    );
+
+    // Delete the window's epoch key out of band, without advancing the keyring generation.
+    keyring_cluster
+        .run_sql_socket(
+            keyring_cluster.superuser(),
+            keyring_cluster.database(),
+            &format!(
+                "DELETE FROM umbel_keyring.epoch_keys \
+                 WHERE schema_name OPERATOR(pg_catalog.=) '{}' AND epoch OPERATOR(pg_catalog.=) 1",
+                ctx.schema().as_str()
+            ),
+        )
+        .expect("delete epoch key out of band");
+    let deleted_at = Instant::now();
+
+    // Within `reload_interval` the next reconciliation drops the cached key, the stamp advances,
+    // and the following admission re-fetches the window and fails closed on the missing key.
+    // The last reconciliation ran no later than the deletion, so any admission that starts
+    // `reload_interval` after it must reconcile first and must not succeed.
+    let (_, _, r1) = store.window_cache_stats();
+    let err = loop {
+        let call_started = deleted_at.elapsed();
+        match admit(now + 200) {
+            Ok(adm) => {
+                assert_eq!(adm, Admission::Allowed);
+                assert!(
+                    call_started < reload,
+                    "an admission started {call_started:?} after the deletion was served from a \
+                     window whose epoch key was retired (reload_interval {reload:?})"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(err) => break err,
+        }
+    };
+    assert!(
+        matches!(&err, StateError::Failed { message, .. } if message.contains("epoch")),
+        "missing epoch key must fail the re-fetch closed, got {err:?}"
+    );
+    assert!(
+        store.window_cache_stats().2 > r1,
+        "the failing read must be a re-fetch, not the cached fast path"
+    );
+}
+
+/// `bytes_admit` brackets its `REPEATABLE READ` snapshot with two keyring checks. A periodic
+/// reconciliation landing between them withdraws the `state_lookup` pair (it could have found the
+/// pair's keys gone) without advancing the key-set stamp, so the admission must still retry and
+/// reload the pair rather than search with the one it loaded before (#4422).
+#[test]
+fn limit_bytes_admit_reloads_lookup_pair_when_reconciliation_lands_mid_admission() {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    let reload = Duration::from_millis(600);
+    let (_content, _kr_cluster, _admin, _kr_admin, _pg_kr, ctx, _stores) =
+        setup_hardening_env_with_reload(reload);
+    let now = 1_750_000_000_000_i64;
+    let window_ms = 600_000_i64;
+    PgLimitStore::new(ctx.clone())
+        .bytes_add("b-mid-admit", 10, window_ms, now)
+        .expect("seed bytes");
+
+    // The first attempt pauses after its first keyring check for longer than `reload_interval`.
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_hook = Arc::clone(&attempts);
+    let hooked =
+        PgLimitStore::new(ctx.clone()).with_read_tx_after_begin_hook(Arc::new(move || {
+            if attempts_hook.fetch_add(1, Ordering::SeqCst) == 0 {
+                thread::sleep(reload + Duration::from_millis(400));
+            }
+        }));
+
+    // Meanwhile another caller keeps checking the generation, as live traffic does: that keeps
+    // the idle reaper away and runs the periodic reconciliation once verification expires, which
+    // clears the published pair without retiring any key.
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let keyring = Arc::clone(ctx.keyring());
+    let refresher = thread::spawn(move || {
+        while !stop_bg.load(Ordering::SeqCst) {
+            keyring
+                .force_refresh()
+                .expect("background generation check");
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    let admitted = hooked.bytes_admit("b-mid-admit", 1_000, window_ms, now + 1);
+    stop.store(true, Ordering::SeqCst);
+    refresher.join().expect("join refresher");
+    assert_eq!(admitted.expect("admission"), Admission::Allowed);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        2,
+        "a reconciliation between the two keyring checks must make the admission reload the pair"
     );
 }
