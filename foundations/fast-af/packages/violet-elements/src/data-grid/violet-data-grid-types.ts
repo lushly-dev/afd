@@ -138,11 +138,14 @@ export interface VioletDataGridColumnWidthDetail {
 
 export interface VioletPresentedColumn<RowData = unknown> {
   id: string;
+  sanitizedId?: string;
   label: string;
   sortable: boolean;
   width?: string;
   widthStyle: string;
   align: VioletDataGridAlignment;
+  headerId?: string;
+  ariaColIndex?: string;
   headerPart?: string;
   headerPartText: string;
   cellPart?: string;
@@ -161,6 +164,16 @@ export interface VioletPresentedCell {
   text: string;
   widthStyle: string;
   cellId: string;
+  headerId: string;
+  ariaColIndex: string;
+  cellRole: string | null;
+  ariaKeyShortcuts: string | null;
+  tabIndex: string | null;
+  ariaSelected: string | null;
+  ariaDescribedBy: string | null;
+  showFillHandle: boolean;
+  hasRichBody: boolean;
+  isPlainTextCell: boolean;
   active: boolean;
   selected: boolean;
   rangeEdge: string;
@@ -192,6 +205,10 @@ export interface VioletPresentedRow<RowData = unknown> {
 export interface VioletRenderedRow {
   item: VirtualItem;
   row: VioletPresentedRow;
+  cells: VioletPresentedCell[];
+  interactionRevision?: number;
+  colStart?: number;
+  colEnd?: number;
 }
 
 export interface VioletFocusedSelectionControl {
@@ -212,6 +229,12 @@ export interface VioletInteractionSnapshot {
   selectionBounds: VioletDataGridBounds | null;
   fillPreviewBounds: VioletDataGridBounds | null;
   fillSourceBounds: VioletDataGridBounds | null;
+  hasCellSelection: boolean;
+  activeCell: VioletDataGridCellLocation | null;
+  editingCell: VioletDataGridCellLocation | null;
+  rovingDataTarget: VioletDataGridCellLocation | null;
+  fillHandleLocation: VioletDataGridCellLocation | null;
+  activeCellDescribedBy: string | null;
 }
 
 export interface VioletDataGridEditingSession {

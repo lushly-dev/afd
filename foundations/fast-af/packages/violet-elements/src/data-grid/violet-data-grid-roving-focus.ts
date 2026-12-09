@@ -17,6 +17,7 @@ export interface SelectionCellKeydownHost {
   toggleRowSelectionFromKeyboard(rowId: string): void;
   selectionHeaderFocusTarget(): HTMLElement | null;
   columnHeaderFocusTargetFor(columnId: string): HTMLElement | null;
+  focusColumnHeader?(columnId: string): boolean;
   setFocusedSelectionRow(rowId: string): void;
   setActiveCell(location: VioletDataGridCellLocation): void;
   focusActiveCell(options?: { preventScroll?: boolean }): boolean;
@@ -78,10 +79,16 @@ export function handleSelectionCellKeydownEvent(
       }
       event.preventDefault();
       if (rowIndex === 0) {
-        const header =
-          host.selectionHeaderFocusTarget() ??
-          (firstColumnId ? host.columnHeaderFocusTargetFor(firstColumnId) : null);
-        header?.focus();
+        const selectionHeader = host.selectionHeaderFocusTarget();
+        if (selectionHeader) {
+          selectionHeader.focus();
+        } else if (firstColumnId) {
+          if (host.focusColumnHeader) {
+            host.focusColumnHeader(firstColumnId);
+          } else {
+            host.columnHeaderFocusTargetFor(firstColumnId)?.focus();
+          }
+        }
         return false;
       }
       const prevRowId = host.presentedRows[rowIndex - 1]?.id;
@@ -354,34 +361,37 @@ export function syncCustomCellWidgetTabIndexesInShadow(
   shadowRoot: ShadowRoot | null,
   focusMode: VioletDataGridFocusMode,
   managed: WeakMap<HTMLElement, string | null>,
+  hasCustomCellTemplates = true,
 ): void {
-  const cells = shadowRoot?.querySelectorAll<HTMLTableCellElement>(
-    "tbody td[data-row-id][data-column-id]",
-  );
-  if (!cells) {
+  if (!hasCustomCellTemplates && focusMode === "cell") {
     return;
   }
-  for (const cell of cells) {
-    const widgets = cell.querySelectorAll<HTMLElement>(customCellWidgetSelector);
-    for (const widget of widgets) {
-      if (widget.classList.contains("cell-editor") || widget.classList.contains("cell-checkbox")) {
-        continue;
+  const tbody = shadowRoot?.querySelector("tbody");
+  if (!tbody) {
+    return;
+  }
+  const widgets = tbody.querySelectorAll<HTMLElement>(customCellWidgetSelector);
+  for (const widget of widgets) {
+    if (widget.classList.contains("cell-editor") || widget.classList.contains("cell-checkbox")) {
+      continue;
+    }
+    if (!widget.closest("td[data-row-id][data-column-id]")) {
+      continue;
+    }
+    if (focusMode === "cell") {
+      if (!managed.has(widget)) {
+        managed.set(widget, widget.getAttribute("tabindex"));
       }
-      if (focusMode === "cell") {
-        if (!managed.has(widget)) {
-          managed.set(widget, widget.getAttribute("tabindex"));
-        }
-        if (widget.getAttribute("tabindex") !== "-1") {
-          widget.setAttribute("tabindex", "-1");
-        }
-      } else if (managed.has(widget)) {
-        const original = managed.get(widget);
-        managed.delete(widget);
-        if (original === null || original === undefined) {
-          widget.removeAttribute("tabindex");
-        } else {
-          widget.setAttribute("tabindex", original);
-        }
+      if (widget.getAttribute("tabindex") !== "-1") {
+        widget.setAttribute("tabindex", "-1");
+      }
+    } else if (managed.has(widget)) {
+      const original = managed.get(widget);
+      managed.delete(widget);
+      if (original === null || original === undefined) {
+        widget.removeAttribute("tabindex");
+      } else {
+        widget.setAttribute("tabindex", original);
       }
     }
   }
@@ -471,6 +481,7 @@ export function resolveRowModeBodyTargetState(options: {
   rowModeFocusColumnId: string | null;
   rowModeMountedRowId: string | null;
   virtualize: boolean;
+  mountedColumnIds?: ReadonlySet<string> | null;
 }): { rowId: string; columnId: string | null } | null {
   const firstRow = options.presentedRows[0];
   const firstColumn = options.columns[0];
@@ -487,8 +498,23 @@ export function resolveRowModeBodyTargetState(options: {
     options.rowIndexById.has(options.rowModeMountedRowId)
       ? options.rowModeMountedRowId
       : preferredRowId;
-  const columnId = options.columns.includes(options.rowModeFocusColumnId)
+  let columnId = options.columns.includes(options.rowModeFocusColumnId)
     ? options.rowModeFocusColumnId
     : firstColumn;
+  if (
+    options.virtualize &&
+    columnId !== null &&
+    options.mountedColumnIds &&
+    options.mountedColumnIds.size > 0 &&
+    !options.mountedColumnIds.has(columnId)
+  ) {
+    const mounted = options.mountedColumnIds;
+    const fallback = options.columns.find(
+      (candidate) => candidate === null || mounted.has(candidate),
+    );
+    if (fallback !== undefined) {
+      columnId = fallback;
+    }
+  }
   return { rowId, columnId };
 }

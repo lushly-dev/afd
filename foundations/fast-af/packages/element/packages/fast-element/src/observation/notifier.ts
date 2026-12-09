@@ -57,13 +57,13 @@ export interface Notifier {
  * @remarks
  * This set is optimized for the most common scenario of 1 or 2 subscribers.
  * With this in mind, it can store a subscriber in an internal field, allowing it to avoid Array#push operations.
- * If the set ever exceeds two subscribers, it upgrades to an array automatically.
+ * If the set ever exceeds two subscribers, it upgrades to a Set automatically.
  * @public
  */
 export class SubscriberSet implements Notifier {
     private sub1: Subscriber | undefined = void 0;
     private sub2: Subscriber | undefined = void 0;
-    private spillover: Subscriber[] | undefined = void 0;
+    private spillover: Set<Subscriber> | undefined = void 0;
 
     /**
      * The object that subscribers will receive notifications for.
@@ -87,7 +87,7 @@ export class SubscriberSet implements Notifier {
     public has(subscriber: Subscriber): boolean {
         return this.spillover === void 0
             ? this.sub1 === subscriber || this.sub2 === subscriber
-            : this.spillover.indexOf(subscriber) !== -1;
+            : this.spillover.has(subscriber);
     }
 
     /**
@@ -112,14 +112,11 @@ export class SubscriberSet implements Notifier {
                 return;
             }
 
-            this.spillover = [this.sub1, this.sub2, subscriber];
+            this.spillover = new Set([this.sub1, this.sub2, subscriber]);
             this.sub1 = void 0;
             this.sub2 = void 0;
         } else {
-            const index = spillover.indexOf(subscriber);
-            if (index === -1) {
-                spillover.push(subscriber);
-            }
+            spillover.add(subscriber);
         }
     }
 
@@ -137,10 +134,7 @@ export class SubscriberSet implements Notifier {
                 this.sub2 = void 0;
             }
         } else {
-            const index = spillover.indexOf(subscriber);
-            if (index !== -1) {
-                spillover.splice(index, 1);
-            }
+            spillover.delete(subscriber);
         }
     }
 
@@ -160,12 +154,16 @@ export class SubscriberSet implements Notifier {
                 sub1.handleChange(subject, args);
             }
 
-            if (sub2 !== void 0) {
+            if (sub2 !== void 0 && this.has(sub2)) {
                 sub2.handleChange(subject, args);
             }
         } else {
-            for (let i = 0, ii = spillover.length; i < ii; ++i) {
-                spillover[i].handleChange(subject, args);
+            const snapshot = Array.from(spillover);
+            for (let i = 0, ii = snapshot.length; i < ii; ++i) {
+                const sub = snapshot[i];
+                if (spillover.has(sub)) {
+                    sub.handleChange(subject, args);
+                }
             }
         }
     }

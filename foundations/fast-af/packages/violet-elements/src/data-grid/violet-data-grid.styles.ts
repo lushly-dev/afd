@@ -286,9 +286,22 @@ export const styles = css`
         padding-inline-end: var(--_column-resizer-target-size);
     }
 
-    th:not(:last-child),
-    td:not(:last-child) {
+    th:not(:last-child):not(.virtual-col-spacer),
+    td:not(:last-child):not(.virtual-col-spacer) {
         border-inline-end: 1px solid var(--_border-subtle);
+    }
+
+    th:not(.virtual-col-spacer):has(+ th.virtual-col-spacer[hidden]),
+    td:not(.virtual-col-spacer):has(+ td.virtual-col-spacer[hidden]) {
+        border-inline-end: none;
+    }
+
+    th.virtual-col-spacer,
+    td.virtual-col-spacer {
+        padding: 0;
+        border: 0;
+        background: transparent;
+        pointer-events: none;
     }
 
     .header-button {
@@ -394,6 +407,10 @@ export const styles = css`
         -webkit-user-select: text;
     }
 
+    td:not(.selection-cell):not(.virtual-col-spacer) {
+        max-inline-size: 0;
+    }
+
     :host([focus-mode="cell"]) td {
         user-select: none;
         -webkit-user-select: none;
@@ -457,6 +474,8 @@ export const styles = css`
 
     .cell-content {
         display: block;
+        inline-size: 0;
+        min-inline-size: 100%;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;

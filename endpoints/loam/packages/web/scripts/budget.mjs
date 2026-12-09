@@ -68,7 +68,7 @@ export const CEILINGS = Object.freeze({
 	desktopMoveMinified: 7_000, // D115: phase 6 step 11e's new row (10.5), the move from IndexedDB, measured 6,614 with its review's exclusive, verified drop and synchronous SHA-256.
 	mountMinified: 238_268,
 	switcherMinified: 12_100,
-	switcherColdMinified: 45_163,
+	switcherColdMinified: 45_900, // After D115 (D161): FAST-AF #4815 / #4825 `fast-element` Set notifier and two-pass repeat recycling, 45,163 → 45,900, measured 45,408 (owner, D236; phase 7 specification, 14.23).
 	tooltipMinified: 3_490,
 	sectionsMinified: 52_100,
 	editorMinified: 42_620, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941; #3157's editors held for their person, 40,652; #3399's `pagehide` editor staging and `pageshow`/live-save clearing (41,000 → 42,500, measured 41,911). After D115 (D161): phase 7 step 15's kit editors' way in (coordinator), 42,500 → 42,620, measured 42,540 (spec 14.15).
@@ -85,7 +85,7 @@ export const CEILINGS = Object.freeze({
 	builderStageMinified: 8_135, // After D115 (D161): phase 7 step 11's Offer to the team, 7,780 → 8,135, measured 8,035 (spec 14.11); #4592's Export tab and the preview's console and view, chunks the stage loads, new, measured 7,622 (spec 14.10).
 	builderTeamMinified: 9_200, // After D115 (D161): phase 7 step 13's Revoke, with its reason and the confirmation naming what stops, 8,025 → 9,200, measured 9,095 (spec 14.16); phase 7 step 12's Install, 7,860 → 8,025, measured 7,924 (spec 14.14); phase 7 step 11's Team view and approval view (10.5), new, approved at 7,760, measured 7,780 after its review's fixes (spec 14.11).
 	kitContentMinified: 8_540, // After D115 (D161): phase 7 step 15's `document-content-get` and `-set`, new, measured 8,370 (spec 14.15).
-	kitEditorsMinified: 232_560, // After D115 (D161): phase 7 step 15's text and table editors with `violet-data-grid`, new, measured 228,383 (spec 14.15).
+	kitEditorsMinified: 252_750, // After D115 (D161): FAST-AF #4815 / #4825 `violet-data-grid` 2D column virtualization, stateless cell directive, and lazy row presentation, 232,560 → 252,750, measured 250,237 (owner, D236; phase 7 specification, 14.23); phase 7 step 15's text and table editors with `violet-data-grid`, new, measured 228,383 (spec 14.15).
 	appEventsMinified: 7_350, // After D115 (D161): #4690 cross-tab `app_event_rate` CAS and bounded `app_event_tombstone` replay keys, measured 7,188 (spec 14.21).
 	automationsMinified: 32_700, // After D115 (D161): phase 7 step 16's automations' commands, wiring and executor, new, measured 32,618 (spec 14.18).
 	automationsSectionMinified: 4_415, // After D115 (D161): phase 7 step 16's Automations settings entry, new, measured 4,326 (spec 14.18).

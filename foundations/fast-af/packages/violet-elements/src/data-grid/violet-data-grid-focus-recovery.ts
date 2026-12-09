@@ -187,3 +187,70 @@ export function recoverGridCellFocusAfterRender(options: {
     parkFocusOnScrollContainer();
   }
 }
+
+export function restoreSelectionControlFocusInShadow(options: {
+  grid: HTMLElement;
+  ownerDocument: Document;
+  shadowRoot: ShadowRoot | null;
+  scrollContainer: HTMLElement | null;
+  focused: VioletFocusedSelectionControl;
+  focusGeneration: number;
+  virtualize: boolean;
+  focusMode: "row" | "cell";
+  rowModeMountedRowId: string | null;
+}): void {
+  const {
+    grid,
+    ownerDocument,
+    shadowRoot,
+    scrollContainer,
+    focused,
+    focusGeneration,
+    virtualize,
+    focusMode,
+    rowModeMountedRowId,
+  } = options;
+  const shadowActive = shadowRoot?.activeElement;
+  if (shadowActive && shadowActive !== focused.element) return;
+  const documentActive = ownerDocument.activeElement;
+  if (
+    !shadowActive &&
+    documentActive &&
+    documentActive !== ownerDocument.body &&
+    documentActive !== grid
+  ) {
+    return;
+  }
+  if (
+    shadowActive === focused.element &&
+    selectionControlRowIdFromElement(shadowActive) === focused.rowId
+  ) {
+    return;
+  }
+  if (focusGeneration !== focused.focusGeneration) return;
+  if (virtualize && focusMode === "row" && rowModeMountedRowId !== focused.rowId) return;
+  const replacement = Array.from(
+    shadowRoot?.querySelectorAll<HTMLElement>(focused.selector) ?? [],
+  ).find((control) => selectionControlRowIdFromElement(control) === focused.rowId);
+  focusControlWithoutScroll(replacement, scrollContainer);
+}
+
+export function reapplyActiveCellFocusAfterUpdate(options: {
+  grid: HTMLElement;
+  ownerDocument: Document;
+  shadowRoot: ShadowRoot | null;
+  current: HTMLTableCellElement | null;
+  preventScroll: boolean;
+}): void {
+  const { grid, ownerDocument, shadowRoot, current, preventScroll } = options;
+  const shadowActive = shadowRoot?.activeElement;
+  if (
+    shadowActive?.isConnected &&
+    (!isGridCellElementNode(shadowActive) || shadowActive === current)
+  ) {
+    return;
+  }
+  if (current && shadowActive !== current && isDocumentFocusAvailableForGrid(grid, ownerDocument)) {
+    current.focus({ preventScroll });
+  }
+}

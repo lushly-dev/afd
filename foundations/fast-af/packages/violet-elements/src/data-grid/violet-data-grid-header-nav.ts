@@ -79,6 +79,7 @@ export interface HeaderKeyboardHost {
   readonly presentedRows: VioletPresentedRow[];
   selectionHeaderFocusTarget(): HTMLElement | null;
   columnHeaderFocusTargetFor(columnId: string): HTMLElement | null;
+  focusColumnHeader?(columnId: string): boolean;
   focusColumnResizer(columnId: string, returnTarget: HTMLElement | null): boolean;
   temporarilySuspendRovingCellTabStop(): void;
   focusActiveCell(options?: { preventScroll?: boolean }): boolean;
@@ -128,7 +129,11 @@ export function handleSelectionHeaderKeydownEvent(
       event.preventDefault();
       const firstColumnId = host.presentedColumns[0]?.id;
       if (firstColumnId) {
-        host.columnHeaderFocusTargetFor(firstColumnId)?.focus();
+        if (host.focusColumnHeader) {
+          host.focusColumnHeader(firstColumnId);
+        } else {
+          host.columnHeaderFocusTargetFor(firstColumnId)?.focus();
+        }
       }
       return false;
     }
@@ -140,7 +145,11 @@ export function handleSelectionHeaderKeydownEvent(
       event.preventDefault();
       const lastColumnId = host.presentedColumns.at(-1)?.id;
       if (lastColumnId) {
-        host.columnHeaderFocusTargetFor(lastColumnId)?.focus();
+        if (host.focusColumnHeader) {
+          host.focusColumnHeader(lastColumnId);
+        } else {
+          host.columnHeaderFocusTargetFor(lastColumnId)?.focus();
+        }
       }
       return false;
     }
@@ -244,7 +253,11 @@ export function handleColumnHeaderKeydownEvent(
 
   event.preventDefault();
   if (nextColumnId) {
-    host.columnHeaderFocusTargetFor(nextColumnId)?.focus();
+    if (host.focusColumnHeader) {
+      host.focusColumnHeader(nextColumnId);
+    } else {
+      host.columnHeaderFocusTargetFor(nextColumnId)?.focus();
+    }
   }
   return false;
 }

@@ -1,25 +1,22 @@
 import type { PartialFASTElementDefinition } from "@lushly-dev/fast-element";
-import { attr, FASTElement, observable, Updates } from "@lushly-dev/fast-element";
+import { attr, FASTElement, lengthOf, observable, Updates } from "@lushly-dev/fast-element";
 import {
   elementScroll,
   observeElementOffset,
   observeElementRect,
+  type VirtualItem,
   Virtualizer,
 } from "@tanstack/virtual-core";
 
+import { isRtl } from "../foundations/violet-direction";
 import { styles } from "./violet-data-grid.styles";
 import { template } from "./violet-data-grid.template";
 import {
   handleGridClickEvent,
+  handleGridDoubleClickEvent,
   handleGridFocusInEvent,
   handleGridKeydownEvent,
 } from "./violet-data-grid-cell-keyboard";
-import {
-  resolveCellPartText as composeCellPartText,
-  isCellSelected as computeIsCellSelected,
-  isFillPreviewCell as computeIsFillPreviewCell,
-  rangeEdgeForCell as computeRangeEdgeForCell,
-} from "./violet-data-grid-cell-state";
 import {
   copyTextForSelection,
   normalizePastedText as normalizeGridPastedText,
@@ -27,18 +24,30 @@ import {
   sampleAutosizeRows,
 } from "./violet-data-grid-clipboard";
 import {
+  computeLogicalBoundsRect,
+  computeRenderedColumnWindow,
+  DEFAULT_COLUMN_OVERSCAN,
+  type FixedColumnWidthMetrics,
+  parseCssFixedLengthPx,
+  updateColumnMetricWidth,
+} from "./violet-data-grid-column-virtualization";
+import {
   cellValueFor as resolveCellValue,
   editorOptionsForColumn as resolveEditorOptionsForColumn,
+  type SortEntryCache,
   serializeCellValue as serializeGridCellValue,
   sortRows as sortGridRows,
-  stringifyCellValue,
 } from "./violet-data-grid-data";
 import {
   beginEditingState,
   cancelEditingState as clearEditingState,
   editorStringValue,
   focusEditorAtEnd,
+  isEditorStillFocusedOrOpen,
+  isTargetOwnedByActiveEditor,
+  positionEditingOverlayInViewport,
   seedEditorValue,
+  syncObservedTargets,
 } from "./violet-data-grid-editing";
 import {
   cellElementFromEvent,
@@ -50,15 +59,18 @@ import {
   buildPasteChanges,
   clampFillBoundsToEditableTargets as clampEditableFillBounds,
   hasEditableCellsInBounds,
+  resolveFillStepIndices,
+  resolveFillTargetLocationForPoint,
 } from "./violet-data-grid-fill";
 import {
   findFocusedSelectionControl,
-  focusControlWithoutScroll,
   isDocumentFocusAvailableForGrid,
   isGridCellElementNode,
   mergePendingCellFocusRecovery,
   type PendingCellFocusRecovery,
+  reapplyActiveCellFocusAfterUpdate,
   recoverGridCellFocusAfterRender,
+  restoreSelectionControlFocusInShadow,
   scrollCellIntoScrollContainer,
   selectionControlRowIdFromElement,
   suspendRovingCellTabStops,
@@ -76,6 +88,12 @@ import {
   handleSelectionHeaderKeydownEvent,
 } from "./violet-data-grid-header-nav";
 import {
+  buildInteractionSnapshot,
+  decorateRowCellsForInteraction,
+  patchArraySlidingWindow,
+  rowNeedsInteractionDecoration,
+} from "./violet-data-grid-interaction";
+import {
   createCellSelection as createNavigationCellSelection,
   firstCellLocation as resolveNavigationFirstCellLocation,
   nextCellLocationForKey as resolveNextCellLocationForKey,
@@ -87,14 +105,19 @@ import {
   isPointerSelectionEventForSession,
   markPointerSelectionMoved,
   pointerSelectionSuppressesNextClick,
+  releasePointerCaptureSafe,
+  setPointerCaptureSafe,
   beginFillDrag as startFillDragSession,
   beginPointerSelection as startPointerSelectionSession,
   type VioletDataGridFillSession,
   type VioletDataGridPointerSelectionSession,
 } from "./violet-data-grid-pointer";
 import {
+  buildCachedPresentedRows,
+  buildIdIndexMap,
   createPresentedColumn as buildPresentedColumn,
-  createPresentedRow as buildPresentedRow,
+  LazyPresentedRow,
+  type LazyPresentedRowContext,
   syncEditingState,
   syncActiveCell as syncPresentedActiveCell,
   syncCellSelection as syncPresentedCellSelection,
@@ -102,6 +125,7 @@ import {
 } from "./violet-data-grid-presentation";
 import {
   clearedColumnResizeSession,
+  columnResizeKeyShortcut,
   resizedColumnWidth as computeResizedColumnWidth,
   isColumnResizeEventForSession,
   beginColumnResize as startColumnResizeSession,
@@ -140,6 +164,7 @@ import type {
   VioletCellEditorLike,
   VioletCheckboxLike,
   VioletDataGridAlignment,
+  VioletDataGridBounds,
   VioletDataGridCellEditorTemplate,
   VioletDataGridCellLocation,
   VioletDataGridCellRange,
@@ -182,9 +207,22 @@ import {
   buildVirtualizerUpdateOptions,
   buildRenderedRows as computeRenderedRows,
 } from "./violet-data-grid-virtualization";
+import {
+  applyLiveColumnWidthStylesInShadow,
+  buildRenderedRowsWindow,
+  evaluateWindowEviction,
+  findFocusedGridCellInShadow,
+  focusPendingColumnTarget,
+  isRowIndexInWindow,
+  measureRenderedRowsInShadow,
+  resolveHeaderTabStopColumnId,
+  restoreFocusAfterRecycleFrame,
+  syncColumnVirtualizerState,
+} from "./violet-data-grid-window";
 
 export type {
   VioletDataGridAlignment,
+  VioletDataGridBounds,
   VioletDataGridCellEditorTemplate,
   VioletDataGridCellLocation,
   VioletDataGridCellRange,
@@ -348,6 +386,9 @@ export class VioletDataGrid extends FASTElement {
   public declare selectedRowIds: string[];
 
   public declare presentedColumns: VioletPresentedColumn[];
+  public declare renderedColumns: VioletPresentedColumn[];
+  public declare horizontalPaddingStart: number;
+  public declare horizontalPaddingEnd: number;
 
   public declare presentedRows: VioletPresentedRow[];
 
@@ -441,7 +482,10 @@ export class VioletDataGrid extends FASTElement {
 
     private readonly instanceId = ++violetDataGridInstanceCount;
     readonly #rowVirtualizer: Virtualizer<HTMLDivElement, HTMLTableRowElement>;
+    readonly #columnVirtualizer: Virtualizer<HTMLDivElement, HTMLTableCellElement>;
     #virtualizerCleanup: (() => void) | null = null;
+    #columnVirtualizerCleanup: (() => void) | null = null;
+    #columnMetrics: FixedColumnWidthMetrics | null = null;
     #virtualizerFrame: number | null = null;
   #rowMeasurementFrame: number | null = null;
     #pointerSelectionSession: VioletDataGridPointerSelectionSession<VioletDataGridCellLocation> =
@@ -460,23 +504,46 @@ export class VioletDataGrid extends FASTElement {
   #columnIndexById = new Map<string, number>();
   #selectedRowIdSet = new Set<string>();
   #columnRevision = 0;
-  #rowPresentationCache = new Map<
-    string,
-    { source: VioletDataGridRow; columnRevision: number; row: VioletPresentedRow }
+  #rowModelCache = new WeakMap<
+    VioletDataGridRow,
+    {
+      columnRevision: number;
+      row: LazyPresentedRow<unknown, VioletDataGridEditorOption, VioletPresentedCell>;
+    }
   >();
-  #baseCellsByPresentedRow = new WeakMap<VioletPresentedRow, () => VioletPresentedCell[]>();
-  #sortKeyCache = new Map<
-    string,
-    { source: VioletDataGridRow; column: VioletDataGridColumn; key: string }
+  #sortEntryCache: SortEntryCache = new WeakMap();
+  #decoratedRowCache = new WeakMap<
+    VioletPresentedRow,
+    { interactionRevision: number; row: VioletPresentedRow }
   >();
-  #decoratedRowCache = new Map<
-    string,
-    { source: VioletPresentedRow; interactionRevision: number; row: VioletPresentedRow }
-  >();
+  #cachedInteractionSnapshot: {
+    presentationRevision: number;
+    interactionRevision: number;
+    snapshot: VioletInteractionSnapshot;
+  } | null = null;
+  #cachedSortedRows: {
+    rows: VioletDataGridRow[];
+    sortColumnId: string | null;
+    sortDirection: VioletDataGridSortDirection | null;
+    sortMode: VioletDataGridSortMode;
+    sortColumnSource: VioletDataGridColumn | undefined;
+    result: VioletDataGridRow[];
+  } | null = null;
+  #selectionColumnWidthPx = 52;
+  #rootFontSizePx = 16;
+  #hasCustomCellTemplates = false;
+  #pendingColumnFocus: {
+    kind: "header" | "resizer";
+    columnId: string;
+    focusGeneration: number;
+  } | null = null;
+  #pendingColumnFocusRevision = 0;
+  #pendingMeasureRowIndices = new Set<number>();
+  #forceResetRowMeasurement = false;
+  #syncingRenderedRows = false;
   #presentationRevision = 0;
   #interactionRevision = 0;
   #renderedPresentationRevision = -1;
-  #renderedInteractionRevision = -1;
   #automaticEstimatedRowHeight = true;
   #settingAutomaticEstimatedRowHeight = false;
   #editorRecycleInProgress = false;
@@ -525,6 +592,9 @@ export class VioletDataGrid extends FASTElement {
         this.filterState = {};
         this.selectedRowIds = [];
         this.presentedColumns = [];
+        this.renderedColumns = [];
+        this.horizontalPaddingStart = 0;
+        this.horizontalPaddingEnd = 0;
         this.presentedRows = [];
         this.renderedRows = [];
         this.activeCell = null;
@@ -562,7 +632,39 @@ export class VioletDataGrid extends FASTElement {
             getItemKey: (index: number) => this.presentedRows[index]?.id ?? index,
             enabled: false,
             onChange: () => {
-                this.syncRenderedRows();
+                if (!this.#syncingRenderedRows) {
+                    this.syncRenderedRows();
+                }
+            },
+        });
+        this.#columnVirtualizer = new Virtualizer<HTMLDivElement, HTMLTableCellElement>({
+            horizontal: true,
+            isRtl: false,
+            count: 0,
+            getScrollElement: () => this.getScrollContainer(),
+            estimateSize: (index: number) => this.#columnMetrics?.widths[index] ?? 192,
+            scrollToFn: elementScroll,
+            observeElementRect,
+            observeElementOffset: (instance, cb) =>
+                observeElementOffset(instance, (offset, isScrolling) => {
+                    const rtl = isRtl(this);
+                    if (instance.options.isRtl !== rtl) {
+                        instance.options.isRtl = rtl;
+                        const el = instance.scrollElement;
+                        if (el) {
+                            cb(el.scrollLeft * (rtl ? -1 : 1), isScrolling);
+                            return;
+                        }
+                    }
+                    cb(offset, isScrolling);
+                }),
+            overscan: DEFAULT_COLUMN_OVERSCAN,
+            getItemKey: (index: number) => this.presentedColumns[index]?.id ?? index,
+            enabled: false,
+            onChange: () => {
+                if (!this.#syncingRenderedRows) {
+                    this.syncRenderedRows();
+                }
             },
         });
     }
@@ -592,6 +694,7 @@ export class VioletDataGrid extends FASTElement {
     this.ownerDocument.addEventListener("pointercancel", this.#handleEditorPointerEnd, true);
     window.addEventListener("resize", this.#handleViewportResize);
         this.#virtualizerCleanup ??= this.#rowVirtualizer._didMount();
+        this.#columnVirtualizerCleanup ??= this.#columnVirtualizer._didMount();
         this.hasToolbarSlotContent = this.querySelector('[slot="toolbar"]') !== null;
         this.syncHostStates();
         this.scheduleVirtualizerUpdate();
@@ -612,30 +715,27 @@ export class VioletDataGrid extends FASTElement {
     this.ownerDocument.removeEventListener("pointercancel", this.#handleEditorPointerEnd, true);
     this.#editorPointerId = null;
     window.removeEventListener("resize", this.#handleViewportResize);
-        if (this.#virtualizerFrame !== null) {
-            cancelAnimationFrame(this.#virtualizerFrame);
-            this.#virtualizerFrame = null;
-        }
-    if (this.#editorRecycleFocusFrame !== null) {
-      cancelAnimationFrame(this.#editorRecycleFocusFrame);
-      this.#editorRecycleFocusFrame = null;
+    for (const id of [this.#virtualizerFrame, this.#editorRecycleFocusFrame, this.#editorRestoreFrame, this.#rowMeasurementFrame]) {
+      if (id !== null) cancelAnimationFrame(id);
     }
+    this.#virtualizerFrame = null;
+    this.#editorRecycleFocusFrame = null;
+    this.#editorRestoreFrame = null;
+    this.#rowMeasurementFrame = null;
     this.#selectionControlFocusRevision += 1;
     this.#cellFocusRecoveryRevision += 1;
     this.#pendingCellFocusRevision += 1;
+    this.#pendingColumnFocusRevision += 1;
+    this.#pendingColumnFocus = null;
     this.#pendingGridFocus = false;
     this.#pendingCellFocusRecovery = null;
-    if (this.#editorRestoreFrame !== null) {
-      cancelAnimationFrame(this.#editorRestoreFrame);
-      this.#editorRestoreFrame = null;
-    }
-    if (this.#rowMeasurementFrame !== null) {
-      cancelAnimationFrame(this.#rowMeasurementFrame);
-      this.#rowMeasurementFrame = null;
-    }
+    this.#pendingMeasureRowIndices.clear();
+    this.#forceResetRowMeasurement = false;
     this.#rowVirtualizer.measureElement(null);
         this.#virtualizerCleanup?.();
         this.#virtualizerCleanup = null;
+        this.#columnVirtualizerCleanup?.();
+        this.#columnVirtualizerCleanup = null;
         super.disconnectedCallback();
     }
 
@@ -644,19 +744,18 @@ export class VioletDataGrid extends FASTElement {
             this.focusedSelectionRowId = null;
             this.headerFocusSelection = false;
             this.selectedRowIds = [];
-            return;
+        } else {
+            if (this.selectionMode !== "multiple") {
+                this.headerFocusSelection = false;
+            }
+
+            if (this.selectionMode === "single" && this.selectedRowIds.length > 1) {
+                this.selectedRowIds = this.selectedRowIds.slice(0, 1);
+            }
         }
 
-        if (this.selectionMode !== "multiple") {
-            this.headerFocusSelection = false;
-        }
-
-        if (this.selectionMode === "single" && this.selectedRowIds.length > 1) {
-            this.selectedRowIds = this.selectedRowIds.slice(0, 1);
-        }
-
-    this.updateInteractionState();
-    this.scheduleVirtualizerUpdate();
+        this.#columnRevision += 1;
+        this.schedulePresentationRefresh();
     }
 
     public stickyHeaderChanged(): void {
@@ -676,11 +775,13 @@ export class VioletDataGrid extends FASTElement {
     public focusModeChanged(): void {
         this.#pendingRowModeFocus = null;
         if (this.focusMode !== "cell") {
-      this.cancelActiveEdit();
+            this.cancelActiveEdit();
             this.focusedSelectionRowId = null;
             this.activeCell = null;
             this.cellSelection = null;
             this.fillPreview = null;
+            this.#columnRevision += 1;
+            this.schedulePresentationRefresh();
             Updates.enqueue(() => this.syncCustomCellWidgetTabIndexes());
             return;
         }
@@ -689,6 +790,8 @@ export class VioletDataGrid extends FASTElement {
         if (!this.activeCell && this.presentedRows.length > 0 && this.presentedColumns.length > 0) {
             this.activeCell = this.firstCellLocation();
         }
+        this.#columnRevision += 1;
+        this.schedulePresentationRefresh();
         Updates.enqueue(() => this.syncCustomCellWidgetTabIndexes());
     }
 
@@ -701,7 +804,9 @@ export class VioletDataGrid extends FASTElement {
     this.cancelEditIfSourceTargetInvalidated();
     this.#presentationRetainingSessionId = this.#editingSession?.id ?? null;
     this.#columnRevision += 1;
-    this.#sortKeyCache.clear();
+    this.#rowModelCache = new WeakMap();
+    this.#sortEntryCache = new WeakMap();
+    this.#cachedSortedRows = null;
     this.schedulePresentationRefresh();
     }
 
@@ -717,8 +822,9 @@ export class VioletDataGrid extends FASTElement {
     this.captureActiveEditorSelection();
     this.cancelEditIfSourceTargetInvalidated();
     this.#presentationRetainingSessionId = this.#editingSession?.id ?? null;
-    this.#rowPresentationCache.clear();
-    this.#sortKeyCache.clear();
+    this.#rowModelCache = new WeakMap();
+    this.#sortEntryCache = new WeakMap();
+    this.#cachedSortedRows = null;
     this.schedulePresentationRefresh();
     }
 
@@ -834,7 +940,12 @@ export class VioletDataGrid extends FASTElement {
     }
 
     public get columnSpan(): number {
-        return this.logicalColumnCount;
+        return (
+            (this.selectionMode === "none" ? 0 : 1) +
+            (this.virtualize && this.horizontalPaddingStart > 0 ? 1 : 0) +
+            lengthOf(this.renderedColumns) +
+            (this.virtualize && this.horizontalPaddingEnd > 0 ? 1 : 0)
+        );
   }
 
   public get logicalRowCount(): number {
@@ -1045,6 +1156,12 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private resolveRowModeBodyTarget(): { rowId: string; columnId: string | null } | null {
+        void this.horizontalPaddingStart;
+        void this.horizontalPaddingEnd;
+        const mountedColumnIds =
+            this.virtualize && this.#columnMetrics
+                ? new Set(this.renderedColumns.map((column) => column.id))
+                : null;
         return resolveRowModeBodyTargetState({
             focusMode: this.focusMode,
             presentedRows: this.presentedRows,
@@ -1054,6 +1171,7 @@ export class VioletDataGrid extends FASTElement {
             rowModeFocusColumnId: this.rowModeFocusColumnId,
             rowModeMountedRowId: this.rowModeMountedRowId,
             virtualize: this.virtualize,
+            mountedColumnIds,
         });
     }
 
@@ -1147,7 +1265,8 @@ export class VioletDataGrid extends FASTElement {
     }
 
     public isRowSelected(rowId: string): boolean {
-    return this.#selectedRowIdSet.has(rowId);
+        void this.selectedRowIds;
+        return this.#selectedRowIdSet.has(rowId);
     }
 
     public selectionLabelFor(rowId: string, rowLabel?: string): string {
@@ -1191,70 +1310,47 @@ export class VioletDataGrid extends FASTElement {
         event.stopPropagation();
     }
 
+    private applyCheckboxToggleVisual(checkbox: VioletCheckboxLike | null, checked: boolean): void {
+        if (!checkbox) return;
+        checkbox.checked = checked;
+        if ("indeterminate" in checkbox) checkbox.indeterminate = false;
+    }
+
     public handleToggleAllCheckboxClick(event: Event): void {
         event.stopPropagation();
-        const checkbox = event.currentTarget as VioletCheckboxLike | null;
         const nextChecked = !this.allRowsSelected;
-
-        if (checkbox) {
-            checkbox.checked = nextChecked;
-            if ("indeterminate" in checkbox) {
-                checkbox.indeterminate = false;
-            }
-        }
-
-    this.updateSelection(nextChecked ? this.presentedRows.map((row) => row.id) : []);
+        this.applyCheckboxToggleVisual(event.currentTarget as VioletCheckboxLike | null, nextChecked);
+        this.updateSelection(nextChecked ? this.presentedRows.map((row) => row.id) : []);
     }
 
     public handleRowCheckboxClick(rowId: string, event: Event): void {
         event.stopPropagation();
         const checkbox = event.currentTarget as VioletCheckboxLike | null;
         const nextChecked = !(checkbox?.checked ?? false);
-
-        if (checkbox) {
-            checkbox.checked = nextChecked;
-            if ("indeterminate" in checkbox) {
-                checkbox.indeterminate = false;
-            }
-        }
-
+        this.applyCheckboxToggleVisual(checkbox, nextChecked);
         const current = new Set(this.selectedRowIds);
-        if (nextChecked) {
-            current.add(rowId);
-        } else {
-            current.delete(rowId);
-        }
-
+        if (nextChecked) current.add(rowId);
+        else current.delete(rowId);
         this.updateSelection([...current]);
     }
 
     public handleCellCheckboxClick(rowId: string, columnId: string, event: Event): void {
         event.stopPropagation();
-
         const location = { rowId, columnId };
-    if (
-      this.editingCell &&
-      !this.sameEditingLocation(this.editingCell, location) &&
-      !this.commitActiveEdit()
-    ) {
-      this.refocusActiveEditor();
-      return;
-    }
+        if (
+            this.editingCell &&
+            !this.sameEditingLocation(this.editingCell, location) &&
+            !this.commitActiveEdit()
+        ) {
+            this.refocusActiveEditor();
+            return;
+        }
         const cell = this.presentedCellAt(location);
         if (!cell?.editable || cell.editor !== "checkbox") {
             return;
         }
-
-        const checkbox = event.currentTarget as VioletCheckboxLike | null;
         const nextChecked = !this.booleanCellValue(cell.rawValue);
-
-        if (checkbox) {
-            checkbox.checked = nextChecked;
-            if ("indeterminate" in checkbox) {
-                checkbox.indeterminate = false;
-            }
-        }
-
+        this.applyCheckboxToggleVisual(event.currentTarget as VioletCheckboxLike | null, nextChecked);
         this.commitCheckboxCellToggle(location, nextChecked);
     }
 
@@ -1369,6 +1465,7 @@ export class VioletDataGrid extends FASTElement {
                 customCellWidgetsInCell: (cell) => this.customCellWidgetsInCell(cell),
                 startEditingCell: (location) => this.startEditingCell(location),
                 columnHeaderFocusTargetFor: (columnId) => this.columnHeaderFocusTargetFor(columnId),
+                focusColumnHeader: (columnId) => this.focusColumnHeader(columnId),
                 columnIndexForId: (columnId) => this.#columnIndexById.get(columnId) ?? -1,
                 setFocusedSelectionRow: (rowId) => this.setFocusedSelectionRow(rowId),
                 nextCellLocationForKey: (e, key) => this.nextCellLocationForKey(e, key),
@@ -1413,48 +1510,25 @@ export class VioletDataGrid extends FASTElement {
     }
 
     public handleGridDoubleClick(event: MouseEvent): boolean {
-        if (this.focusMode !== "cell") {
-            return true;
-        }
-
-        const target = event.target as HTMLElement | null;
-        if (
-            (!target && !this.locationFromEvent(event)) ||
-            this.isEditorEvent(event) ||
-            this.isEditorElement(target) ||
-      this.isInteractiveCellWidgetEvent(event) ||
-      this.isInteractiveCellWidgetTarget(target) ||
-            this.isFillHandleEvent(event) ||
-            this.isFillHandleTarget(target)
-        ) {
-            return true;
-        }
-
-        const location =
-            this.locationFromMouseEvent(event) ??
-            this.locationFromEvent(event) ??
-            this.locationFromTarget(target);
-        if (!location) {
-            if (this.activeCell) {
-                const activeCell = this.presentedCellAt(this.activeCell);
-                if (activeCell?.editable && activeCell.editor !== "checkbox") {
-                    event.preventDefault();
-                    this.startEditingCell(this.activeCell);
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        const cell = this.presentedCellAt(location);
-        if (cell?.editor === "checkbox") {
-            return true;
-        }
-
-        event.preventDefault();
-        this.handleCellPointerActivate(location.rowId, location.columnId, false);
-        this.startEditingCell(location);
-        return false;
+        return handleGridDoubleClickEvent(
+            {
+                focusMode: this.focusMode,
+                activeCell: this.activeCell,
+                isEditorEvent: (e) => this.isEditorEvent(e),
+                isEditorElement: (t) => this.isEditorElement(t),
+                isInteractiveCellWidgetEvent: (e) => this.isInteractiveCellWidgetEvent(e),
+                isInteractiveCellWidgetTarget: (t) => this.isInteractiveCellWidgetTarget(t),
+                isFillHandleEvent: (e) => this.isFillHandleEvent(e),
+                isFillHandleTarget: (t) => this.isFillHandleTarget(t),
+                locationFromMouseEvent: (e) => this.locationFromMouseEvent(e),
+                locationFromEvent: (e) => this.locationFromEvent(e),
+                locationFromTarget: (t) => this.locationFromTarget(t),
+                presentedCellAt: (loc) => this.presentedCellAt(loc),
+                handleCellPointerActivate: (r, c, ext) => this.handleCellPointerActivate(r, c, ext),
+                startEditingCell: (loc) => this.startEditingCell(loc),
+            },
+            event,
+        );
     }
 
     public handleGridPointerDown(event: PointerEvent): boolean {
@@ -1489,16 +1563,10 @@ export class VioletDataGrid extends FASTElement {
         const location = this.locationFromEvent(event) ?? this.locationFromTarget(event.target);
         if (!location) return true;
 
-        const scrollContainer = this.getScrollContainer();
-
         this.#pointerSelectionSession = startPointerSelectionSession(event.pointerId, location);
         this.setActiveCell(location);
         this.focusActiveCell({ preventScroll: true });
-        try {
-            scrollContainer?.setPointerCapture(event.pointerId);
-        } catch {
-            // Synthetic Storybook pointer events do not always create a capturable pointer.
-        }
+        setPointerCaptureSafe(this.getScrollContainer(), event.pointerId);
         event.preventDefault();
         return false;
     }
@@ -1661,25 +1729,19 @@ export class VioletDataGrid extends FASTElement {
         return;
       }
 
-            if (this.#editorPointerId !== null || currentEditor?.matches?.(":focus-within") || (currentEditor as { open?: boolean } | null)?.open) {
+            if (
+                isEditorStillFocusedOrOpen(
+                    currentEditor,
+                    this.shadowRoot,
+                    this.#editorPointerId,
+                    (el) => this.isEditorElement(el),
+                )
+            ) {
                 return;
             }
-
-      const editorShadowActiveElement = (
-        currentEditor as (HTMLElement & { shadowRoot?: ShadowRoot | null }) | null
-      )?.shadowRoot?.activeElement;
-            if (editorShadowActiveElement) {
-                return;
+            if (!this.commitActiveEdit()) {
+                this.refocusActiveEditor();
             }
-
-            const activeElement = this.shadowRoot?.activeElement as Element | null;
-            if (activeElement && this.isEditorElement(activeElement)) {
-                return;
-            }
-
-      if (!this.commitActiveEdit()) {
-        this.refocusActiveEditor();
-      }
         });
     }
 
@@ -1772,12 +1834,7 @@ export class VioletDataGrid extends FASTElement {
         const handle = event.currentTarget as HTMLElement | null;
         this.#columnResizeSession = session;
         this.#columnResizeHandle = handle;
-
-        try {
-            handle?.setPointerCapture(event.pointerId);
-        } catch {
-            // Ignore capture failures for synthetic Storybook pointer events.
-        }
+        setPointerCaptureSafe(handle, event.pointerId);
     }
 
     public handleColumnResizePointerMove(event: PointerEvent): void {
@@ -1826,7 +1883,10 @@ export class VioletDataGrid extends FASTElement {
         event.preventDefault();
         event.stopPropagation();
 
-        this.applyLiveColumnWidth(session.columnId, this.resolvedColumnWidth(session.columnId));
+        const fallbackWidth =
+            this.resolvedColumnWidth(session.columnId) ??
+            this.presentedColumns[this.#columnIndexById.get(session.columnId) ?? -1]?.width;
+        this.applyLiveColumnWidth(session.columnId, fallbackWidth);
         this.endColumnResize();
     }
 
@@ -1853,18 +1913,17 @@ export class VioletDataGrid extends FASTElement {
      * grid itself is the Tab stop.
      */
     public columnHeaderTabIndexFor(columnId: string): string {
-        if (this.focusMode === "cell") {
+        if (this.focusMode === "cell" || (this.headerFocusSelection && this.hasSelectAllHeaderControl)) {
             return "-1";
         }
-
-        if (this.headerFocusSelection && this.hasSelectAllHeaderControl) {
-            return "-1";
-        }
-
-        const columns = this.presentedColumns;
-        const tabStopColumnId = columns.some((column) => column.id === this.headerFocusColumnId)
-            ? this.headerFocusColumnId
-            : columns[0]?.id;
+        void this.horizontalPaddingStart;
+        void this.horizontalPaddingEnd;
+        const tabStopColumnId = resolveHeaderTabStopColumnId({
+            presentedColumns: this.presentedColumns,
+            renderedColumns: this.renderedColumns,
+            headerFocusColumnId: this.headerFocusColumnId,
+            virtualize: this.virtualize,
+        });
         return columnId === tabStopColumnId ? "0" : "-1";
     }
 
@@ -1883,6 +1942,7 @@ export class VioletDataGrid extends FASTElement {
             presentedRows: this.presentedRows,
             selectionHeaderFocusTarget: () => this.selectionHeaderFocusTarget(),
             columnHeaderFocusTargetFor: (columnId) => this.columnHeaderFocusTargetFor(columnId),
+            focusColumnHeader: (columnId) => this.focusColumnHeader(columnId),
             focusColumnResizer: (columnId, returnTarget) =>
                 this.focusColumnResizer(columnId, returnTarget),
             temporarilySuspendRovingCellTabStop: () => this.temporarilySuspendRovingCellTabStop(),
@@ -1975,14 +2035,34 @@ export class VioletDataGrid extends FASTElement {
         return false;
     }
 
+    private focusColumnHeader(columnId: string): boolean {
+        return this.focusOrScrollToColumnTarget("header", columnId, this.columnHeaderFocusTargetFor(columnId));
+    }
+
     private focusColumnResizer(columnId: string, returnTarget: HTMLElement | null): boolean {
-        const resizer = this.columnResizerFor(columnId);
-        if (!resizer) {
+        this.#columnResizeReturnTarget = returnTarget;
+        return this.focusOrScrollToColumnTarget("resizer", columnId, this.columnResizerFor(columnId));
+    }
+
+    private focusOrScrollToColumnTarget(
+        kind: "header" | "resizer",
+        columnId: string,
+        mounted: HTMLElement | null,
+    ): boolean {
+        if (mounted) {
+            this.#pendingColumnFocus = null;
+            mounted.focus();
+            return true;
+        }
+        const colIndex = this.#columnIndexById.get(columnId);
+        if (!this.virtualize || !this.#columnMetrics || colIndex === undefined) {
             return false;
         }
-
-        this.#columnResizeReturnTarget = returnTarget;
-        resizer.focus();
+        this.#pendingColumnFocus = { kind, columnId, focusGeneration: this.#focusGeneration };
+        this.syncColumnVirtualizerDirection();
+        this.#columnVirtualizer.scrollToIndex(colIndex, { align: "auto" });
+        this.syncRenderedRows();
+        this.recheckPendingColumnFocusAfterRender();
         return true;
     }
 
@@ -2066,18 +2146,7 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private endColumnResize(): void {
-        if (
-            this.#columnResizeHandle &&
-            this.#columnResizeSession.pointerId !== null &&
-            this.#columnResizeHandle.hasPointerCapture?.(this.#columnResizeSession.pointerId)
-        ) {
-            try {
-                this.#columnResizeHandle.releasePointerCapture(this.#columnResizeSession.pointerId);
-            } catch {
-                // Ignore release failures for synthetic Storybook pointer events.
-            }
-        }
-
+        releasePointerCaptureSafe(this.#columnResizeHandle, this.#columnResizeSession.pointerId);
         this.#columnResizeSession = clearedColumnResizeSession();
         this.#columnResizeHandle = null;
     }
@@ -2090,37 +2159,77 @@ export class VioletDataGrid extends FASTElement {
   }
 
     private refreshPresentation(): void {
-    this.#presentationRevision += 1;
+        this.#presentationRevision += 1;
+        this.#cachedInteractionSnapshot = null;
         const sourceColumns = this.columns ?? [];
         const sourceRows = this.rows ?? [];
         const sourceSelectedRowIds = this.selectedRowIds ?? [];
-    const presentedColumns = sourceColumns.map((column) => this.createPresentedColumn(column));
+        const presentedColumns = sourceColumns.map((column, index) =>
+            this.createPresentedColumn(column, index),
+        );
+        this.#hasCustomCellTemplates = presentedColumns.some((column) =>
+            Boolean(column.source.cellTemplate || column.source.editorTemplate),
+        );
+        this.#columnIndexById = buildIdIndexMap(presentedColumns);
         const sortedRows = this.sortRows(sourceRows, presentedColumns);
-    const validSelectedIds = new Set(sortedRows.map((row) => row.id));
-    const sourceRowsById = new Map(sourceRows.map((row) => [row.id, row]));
-    const prunedSelection = sourceSelectedRowIds.filter((id) => validSelectedIds.has(id));
+        const rowIndexById = buildIdIndexMap(sortedRows);
+        this.#rowIndexById = rowIndexById;
 
+        const prunedSelection =
+            sourceSelectedRowIds.length === 0
+                ? sourceSelectedRowIds
+                : sourceSelectedRowIds.filter((id) => rowIndexById.has(id));
         if (prunedSelection.length !== sourceSelectedRowIds.length) {
             this.selectedRowIds = prunedSelection;
             this.$emit("selection-change", { selectedRowIds: prunedSelection });
         }
 
         this.presentedColumns = presentedColumns;
-    this.#columnIndexById = new Map(presentedColumns.map((column, index) => [column.id, index]));
-    this.#rowIndexById = new Map(sortedRows.map((row, index) => [row.id, index]));
-    this.#selectedRowIdSet = new Set(prunedSelection);
-    this.presentedRows = sortedRows.map((row) => this.createPresentedRow(row, presentedColumns));
-
-    for (const [rowId, cached] of this.#rowPresentationCache) {
-      if (!validSelectedIds.has(rowId) || sourceRowsById.get(rowId) !== cached.source) {
-        this.#rowPresentationCache.delete(rowId);
-      }
-    }
-    for (const [rowId, cached] of this.#sortKeyCache) {
-      if (!validSelectedIds.has(rowId) || sourceRowsById.get(rowId) !== cached.source) {
-        this.#sortKeyCache.delete(rowId);
-      }
-    }
+        this.#selectedRowIdSet = new Set(prunedSelection);
+        const isCellMode = this.focusMode === "cell";
+        const rowContext: LazyPresentedRowContext<
+            unknown,
+            VioletDataGridEditorOption,
+            VioletPresentedCell
+        > = {
+            columns: presentedColumns,
+            createCellOptions: (row) => ({
+                cellValueFor: (rowValue, column) => this.cellValueFor(rowValue, column),
+                serializeCellValue: (column, rowData, rawValue) =>
+                    this.serializeCellValue(column, rowData, rawValue),
+                cellIdFor: (rowId, columnId) => this.cellIdFor(rowId, columnId),
+                cellIdPrefixForRow: `${this.localName}-cell-${this.instanceId}-${this.sanitizeForId(row.id)}`,
+                editingErrorIdFor: (rowId, columnId) => this.cellEditorErrorIdFor(rowId, columnId),
+                editorOptionsForColumn: (column, rowData) =>
+                    this.editorOptionsForColumn(column, rowData),
+                cellRole: isCellMode ? "gridcell" : null,
+                ariaKeyShortcuts: isCellMode ? columnResizeKeyShortcut : null,
+                defaultTabIndex: isCellMode ? "-1" : null,
+            }),
+            decorateRowCells: (presentedRow, baseCells) => {
+                if (this.focusMode !== "cell") {
+                    return baseCells;
+                }
+                const rowIndex = this.#rowIndexById.get(presentedRow.id);
+                if (rowIndex === undefined) {
+                    return baseCells;
+                }
+                const decorated = this.withInteractionState(
+                    presentedRow as unknown as VioletPresentedRow,
+                    rowIndex,
+                    this.interactionSnapshot(),
+                );
+                return decorated === (presentedRow as unknown as VioletPresentedRow)
+                    ? baseCells
+                    : decorated.cells;
+            },
+        };
+        this.presentedRows = buildCachedPresentedRows(
+            sortedRows,
+            this.#columnRevision,
+            this.#rowModelCache,
+            rowContext,
+        );
 
         this.syncActiveCell();
         if (
@@ -2134,149 +2243,63 @@ export class VioletDataGrid extends FASTElement {
         this.syncCellSelection();
         this.syncEditingCell();
         this.syncFillPreview();
-        this.updateInteractionState();
+        this.#interactionRevision += 1;
+        this.#cachedInteractionSnapshot = null;
+        this.syncColumnVirtualizerOptions();
         this.syncRenderedRows();
         this.scheduleVirtualizerUpdate();
         this.syncHostStates();
     }
 
     private createPresentedColumn<RowData>(
-    column: VioletDataGridColumn<RowData>,
+        column: VioletDataGridColumn<RowData>,
+        columnIndex = 0,
     ): VioletPresentedColumn<RowData> {
+        const sanitizedId = this.sanitizeForId(column.id);
         return buildPresentedColumn(column, {
             resolvedWidth: this.columnWidths?.[column.id] ?? column.width,
+            sanitizedId,
+            headerId: `${this.localName}-header-${this.instanceId}-${sanitizedId}`,
+            ariaColIndex: String(columnIndex + (this.selectionMode === "none" ? 1 : 2)),
             mergePartNames: (base, extra) => this.mergePartNames(base, extra),
         }) as VioletPresentedColumn<RowData>;
     }
 
-    private createPresentedRow<RowData>(
-        row: VioletDataGridRow<RowData>,
-    columns: VioletPresentedColumn<RowData>[],
-    ): VioletPresentedRow<RowData> {
-    const cached = this.#rowPresentationCache.get(row.id);
-    if (cached?.source === row && cached.columnRevision === this.#columnRevision) {
-      return cached.row as VioletPresentedRow<RowData>;
-    }
-
-    const rowLabel = row.label?.trim() || row.id;
-    let materializedCells: VioletPresentedCell[] | null = null;
-    const presentedRow = {
-      id: row.id,
-      label: rowLabel,
-      data: row.data,
-    } as VioletPresentedRow<RowData>;
-    const baseCells = (): VioletPresentedCell[] => {
-      if (!materializedCells) {
-        materializedCells = (
-          buildPresentedRow(row, columns, {
-            cellValueFor: (rowValue, column) => this.cellValueFor(rowValue, column),
-            serializeCellValue: (column, rowData, rawValue) =>
-              this.serializeCellValue(column, rowData, rawValue),
-            cellIdFor: (rowId, columnId) => this.cellIdFor(rowId, columnId),
-            editingErrorIdFor: (rowId, columnId) => this.cellEditorErrorIdFor(rowId, columnId),
-            editorOptionsForColumn: (column, rowData) =>
-              this.editorOptionsForColumn(column, rowData),
-          }) as VioletPresentedRow<RowData>
-        ).cells;
-      }
-
-      return materializedCells;
-    };
-
-    this.#baseCellsByPresentedRow.set(presentedRow as VioletPresentedRow, baseCells);
-
-    Object.defineProperty(presentedRow, "cells", {
-      configurable: false,
-      enumerable: true,
-      get: () => {
-        const cells = baseCells();
-        if (this.focusMode !== "cell") {
-          return cells;
-        }
-
-        const rowIndex = this.#rowIndexById.get(row.id);
-        if (rowIndex === undefined) {
-          return cells;
-        }
-
-        return this.withInteractionState(presentedRow, rowIndex, this.interactionSnapshot()).cells;
-      },
-    });
-
-    this.#rowPresentationCache.set(row.id, {
-      source: row as VioletDataGridRow,
-      columnRevision: this.#columnRevision,
-      row: presentedRow as VioletPresentedRow,
-    });
-    return presentedRow;
-    }
-
     private updateInteractionState(): void {
-    this.#interactionRevision += 1;
+        this.#interactionRevision += 1;
+        this.#cachedInteractionSnapshot = null;
         this.syncRenderedRows();
     }
 
-  private withInteractionState<RowData>(
-    row: VioletPresentedRow<RowData>,
-    rowIndex: number,
-    snapshot: VioletInteractionSnapshot,
-  ): VioletPresentedRow<RowData> {
-    if (this.focusMode !== "cell") {
-      return row;
-    }
+    private withInteractionState<RowData>(
+        row: VioletPresentedRow<RowData>,
+        rowIndex: number,
+        snapshot: VioletInteractionSnapshot,
+    ): VioletPresentedRow<RowData> {
+        if (this.focusMode !== "cell" || !rowNeedsInteractionDecoration(row.id, rowIndex, snapshot)) {
+            return row;
+        }
 
-    const cached = this.#decoratedRowCache.get(row.id);
-    if (cached?.source === row && cached.interactionRevision === this.#interactionRevision) {
-      return cached.row as VioletPresentedRow<RowData>;
-    }
+        const cached = this.#decoratedRowCache.get(row as VioletPresentedRow);
+        if (cached && cached.interactionRevision === this.#interactionRevision) {
+            return cached.row as VioletPresentedRow<RowData>;
+        }
 
-    const baseCells = this.#baseCellsByPresentedRow.get(row)?.() ?? row.cells;
-    const decoratedRow = {
-      id: row.id,
-      label: row.label,
-      data: row.data,
-      cells: baseCells.map((cell, columnIndex) => {
-        const indices = { rowIndex, columnIndex };
-        const selected = computeIsCellSelected(snapshot.selectionBounds, indices);
-        const rangeEdge = computeRangeEdgeForCell(snapshot.selectionBounds, indices);
-        const fillPreview = computeIsFillPreviewCell(
-          snapshot.fillPreviewBounds,
-          snapshot.fillSourceBounds,
-          indices,
-        );
-        const active = this.isActiveCell(cell.rowId, cell.columnId);
-        const editing = this.isEditingCell(cell.rowId, cell.columnId);
-        const editingHint = editing && !this.editingError
-          ? this.columnAccessoryText(cell.columnId, cell.rowData, "editorHint")
-          : "";
-
-        return {
-          ...cell,
-          active,
-          selected,
-          fillPreview,
-          rangeEdge,
-          editing,
-          editValue: editing ? this.editingValue : "",
-          editingError: editing ? this.editingError : "",
-          editingHint,
-          editingHintId: editingHint ? this.cellEditorHintIdFor(cell.rowId, cell.columnId) : "",
-          resolvedCellPartText: composeCellPartText(cell.cellPartText, {
-            selected,
-            rangeEdge,
-            fillPreview,
-            active,
-            editing,
-          }),
-        };
-      }),
-    };
-    this.#decoratedRowCache.set(row.id, {
-      source: row as VioletPresentedRow,
-      interactionRevision: this.#interactionRevision,
-      row: decoratedRow as VioletPresentedRow,
-    });
-    return decoratedRow;
+        const baseCells =
+            row instanceof LazyPresentedRow
+                ? (row.baseCellsAll() as VioletPresentedCell[])
+                : row.cells;
+        const decoratedRow = decorateRowCellsForInteraction(row, baseCells, rowIndex, snapshot, {
+            editingValue: this.editingValue,
+            editingError: this.editingError,
+            editingHintFor: (cell) => this.columnAccessoryText(cell.columnId, cell.rowData, "editorHint"),
+            editingHintIdFor: (rowId, columnId) => this.cellEditorHintIdFor(rowId, columnId),
+        });
+        this.#decoratedRowCache.set(row as VioletPresentedRow, {
+            interactionRevision: this.#interactionRevision,
+            row: decoratedRow as VioletPresentedRow,
+        });
+        return decoratedRow;
     }
 
     private resolvedColumnWidth(columnId: string): string | undefined {
@@ -2297,16 +2320,24 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private applyLiveColumnWidth(columnId: string, width: string | undefined): void {
-        const value = width ?? "";
-        const rowId = CSS.escape(columnId);
-
-    this.shadowRoot?.querySelectorAll(`[data-column-id="${rowId}"]`).forEach((element) => {
-                const style = (element as HTMLElement).style;
-                style.width = value;
-                style.inlineSize = value;
-                style.minInlineSize = value;
-                style.maxInlineSize = value;
-            });
+        applyLiveColumnWidthStylesInShadow(this.shadowRoot, columnId, width);
+        if (!this.#columnMetrics) {
+            return;
+        }
+        const colIndex = this.#columnIndexById.get(columnId);
+        if (colIndex === undefined) {
+            return;
+        }
+        const parsedPx = width ? parseCssFixedLengthPx(width, this.#rootFontSizePx) : null;
+        if (parsedPx !== null) {
+            if (updateColumnMetricWidth(this.#columnMetrics, colIndex, parsedPx)) {
+                this.#columnVirtualizer.measure();
+                this.syncRenderedRows();
+            }
+        } else {
+            this.syncColumnVirtualizerOptions();
+            this.syncRenderedRows();
+        }
     }
 
     private headerCellElement(columnId: string): HTMLTableCellElement | null {
@@ -2369,34 +2400,44 @@ export class VioletDataGrid extends FASTElement {
 
     private sortRows<RowData>(
         rows: VioletDataGridRow<RowData>[] | undefined,
-    columns: VioletPresentedColumn<RowData>[],
+        columns: VioletPresentedColumn<RowData>[],
     ): VioletDataGridRow<RowData>[] {
-        return sortGridRows({
-            rows,
-      columns: columns.map((column) => column.source),
+        const sourceRows = rows ?? [];
+        const sortColumnId = this.sort?.columnId ?? null;
+        const sortDirection = this.sort?.direction ?? null;
+        const sortColumnSource = sortColumnId
+            ? columns[this.#columnIndexById.get(sortColumnId) ?? -1]?.source
+            : undefined;
+        const cached = this.#cachedSortedRows;
+        if (
+            cached &&
+            cached.rows === (sourceRows as VioletDataGridRow[]) &&
+            cached.sortColumnId === sortColumnId &&
+            cached.sortDirection === sortDirection &&
+            cached.sortMode === this.sortMode &&
+            cached.sortColumnSource === (sortColumnSource as VioletDataGridColumn | undefined)
+        ) {
+            return cached.result as VioletDataGridRow<RowData>[];
+        }
+
+        const result = sortGridRows({
+            rows: sourceRows,
+            columns: columns.map((column) => column.source),
             sort: this.sort,
             sortMode: this.sortMode,
-      getSortKey: (row, column) => this.sortKeyFor(row, column as VioletDataGridColumn<RowData>),
-        });
-    }
+            sortCache: this.#sortEntryCache,
+        }) as VioletDataGridRow<RowData>[];
 
-  private sortKeyFor<RowData>(
-    row: VioletDataGridRow<RowData>,
-    column: VioletDataGridColumn<RowData>,
-  ): string {
-    const cached = this.#sortKeyCache.get(row.id);
-    if (cached?.source === row && cached.column === column) {
-      return cached.key;
+        this.#cachedSortedRows = {
+            rows: sourceRows as VioletDataGridRow[],
+            sortColumnId,
+            sortDirection,
+            sortMode: this.sortMode,
+            sortColumnSource: sortColumnSource as VioletDataGridColumn | undefined,
+            result: result as VioletDataGridRow[],
+        };
+        return result;
     }
-
-    const key = stringifyCellValue(resolveCellValue(row, column));
-    this.#sortKeyCache.set(row.id, {
-      source: row as VioletDataGridRow,
-      column: column as VioletDataGridColumn,
-      key,
-    });
-    return key;
-  }
 
     private syncActiveCell(): void {
         this.activeCell = syncPresentedActiveCell({
@@ -2533,6 +2574,7 @@ export class VioletDataGrid extends FASTElement {
                 toggleRowSelectionFromKeyboard: (rowId) => this.toggleRowSelectionFromKeyboard(rowId),
                 selectionHeaderFocusTarget: () => this.selectionHeaderFocusTarget(),
                 columnHeaderFocusTargetFor: (columnId) => this.columnHeaderFocusTargetFor(columnId),
+                focusColumnHeader: (columnId) => this.focusColumnHeader(columnId),
                 setFocusedSelectionRow: (rowId) => this.setFocusedSelectionRow(rowId),
                 setActiveCell: (location) => this.setActiveCell(location),
                 focusActiveCell: (options) => this.focusActiveCell(options),
@@ -2562,6 +2604,13 @@ export class VioletDataGrid extends FASTElement {
                             focusGeneration,
                         };
                         this.#rowVirtualizer.scrollToIndex(nextRowIndex, { align: "auto" });
+                        if (nextColumnId !== null && this.#columnMetrics) {
+                            const colIndex = this.#columnIndexById.get(nextColumnId);
+                            if (colIndex !== undefined) {
+                                this.syncColumnVirtualizerDirection();
+                                this.#columnVirtualizer.scrollToIndex(colIndex, { align: "auto" });
+                            }
+                        }
                         if (this.focusRowModeBodyControl(nextRowId, nextColumnId, { preventScroll: false })) {
                             this.#pendingRowModeFocus = null;
                         }
@@ -2619,6 +2668,7 @@ export class VioletDataGrid extends FASTElement {
             this.shadowRoot,
             this.focusMode,
             this.#managedCustomWidgetTabIndexes,
+            this.#hasCustomCellTemplates,
         );
     }
 
@@ -2782,20 +2832,13 @@ export class VioletDataGrid extends FASTElement {
             return null;
         }
 
-        const lastRow = this.presentedRows.length - 1;
-        const lastColumn = this.presentedColumns.length - 1;
-        const rowIndex =
-            direction === "down"
-                ? Math.min(lastRow, sourceBounds.rowEnd + steps)
-                : direction === "up"
-                  ? Math.max(0, sourceBounds.rowStart - steps)
-                  : sourceBounds.rowEnd;
-        const columnIndex =
-            direction === "right"
-                ? Math.min(lastColumn, sourceBounds.columnEnd + steps)
-                : direction === "left"
-                  ? Math.max(0, sourceBounds.columnStart - steps)
-                  : sourceBounds.columnEnd;
+        const { rowIndex, columnIndex } = resolveFillStepIndices(
+            sourceBounds,
+            direction,
+            steps,
+            this.presentedRows.length - 1,
+            this.presentedColumns.length - 1,
+        );
         const location = this.locationForIndices(rowIndex, columnIndex);
         const target = location ? this.fillPreviewRangeForLocation(location, source) : null;
         if (!target) {
@@ -2898,19 +2941,7 @@ export class VioletDataGrid extends FASTElement {
         this.scheduleOverlayPosition();
       }
     });
-    const next = new Set(targets);
-    for (const existing of this.#observedOverlayTargets) {
-      if (!next.has(existing)) {
-        this.#overlayResizeObserver.unobserve(existing);
-        this.#observedOverlayTargets.delete(existing);
-      }
-    }
-    for (const target of next) {
-      if (!this.#observedOverlayTargets.has(target)) {
-        this.#overlayResizeObserver.observe(target);
-        this.#observedOverlayTargets.add(target);
-      }
-    }
+    syncObservedTargets(this.#overlayResizeObserver, this.#observedOverlayTargets, targets);
   }
 
   /**
@@ -2926,36 +2957,8 @@ export class VioletDataGrid extends FASTElement {
       this.disconnectOverlayResizeObserver();
       return;
     }
-
     this.observeOverlayGeometry([scrollContainer, cell, overlay]);
-
-    const scrollerRect = scrollContainer.getBoundingClientRect();
-    const viewportTop = scrollerRect.top + scrollContainer.clientTop;
-    const viewportBottom = viewportTop + scrollContainer.clientHeight;
-    const cellRect = cell.getBoundingClientRect();
-    const overlayRect = overlay.getBoundingClientRect();
-    const borderBlock = overlay.offsetHeight - overlay.clientHeight;
-    const naturalHeight = Math.max(overlayRect.height, overlay.scrollHeight + borderBlock);
-    const overlap =
-      overlay.dataset.placement === "above"
-        ? Math.max(0, overlayRect.bottom - cellRect.top)
-        : Math.max(0, cellRect.bottom - overlayRect.top);
-    const roomBelow = viewportBottom - cellRect.bottom + overlap;
-    const roomAbove = cellRect.top + overlap - viewportTop;
-    const placeAbove = roomBelow < naturalHeight && roomAbove > roomBelow;
-    const available = placeAbove ? roomAbove : roomBelow;
-
-    if (placeAbove) {
-      overlay.dataset.placement = "above";
-    } else {
-      delete overlay.dataset.placement;
-    }
-
-    if (naturalHeight > available && available > 0) {
-      overlay.style.maxBlockSize = `${Math.floor(available)}px`;
-    } else {
-      overlay.style.maxBlockSize = "";
-    }
+    positionEditingOverlayInViewport(scrollContainer, cell, overlay);
   }
 
   private scheduleEditorRestore(sessionId: number | null, forceFocus = false, attempt = 0): void {
@@ -3050,26 +3053,8 @@ export class VioletDataGrid extends FASTElement {
   }
 
   private isTargetWithinEditingOwnership(target: EventTarget | null): boolean {
-    const editor = this.getActiveEditorElement();
-    if (!editor || !(target instanceof Node)) {
-      return false;
-    }
-    if (editor.contains(target) || editor.shadowRoot?.contains(target)) {
-      return true;
-    }
-    const element = target instanceof HTMLElement ? target : target.parentElement;
-    const widget = element?.closest<HTMLElement>("[data-cell-widget]") ?? null;
-    if (!widget) {
-      return false;
-    }
-    const cell = widget.closest<HTMLTableCellElement>("td[data-row-id][data-column-id]");
-    return Boolean(
-      cell &&
-        this.editingCell &&
-        cell.dataset.rowId === this.editingCell.rowId &&
-        cell.dataset.columnId === this.editingCell.columnId,
-    );
-    }
+    return isTargetOwnedByActiveEditor(this.getActiveEditorElement(), this.editingCell, target);
+  }
 
     private ensureActiveCellVisible(): void {
         if (!this.activeCell) {
@@ -3083,30 +3068,19 @@ export class VioletDataGrid extends FASTElement {
 
         if (this.virtualize) {
             this.#rowVirtualizer.scrollToIndex(rowIndex, { align: "auto" });
+            const colIndex = this.#columnIndexById.get(this.activeCell.columnId);
+            if (this.#columnMetrics && colIndex !== undefined) {
+                this.syncColumnVirtualizerDirection();
+                this.#columnVirtualizer.scrollToIndex(colIndex, { align: "auto" });
+            }
         }
 
         requestAnimationFrame(() => {
-            const activeCell = this.getActiveCellElement();
-      const scrollContainer = this.getScrollContainer();
-      if (!activeCell || !scrollContainer) {
-        return;
-      }
-
-      const cellRect = activeCell.getBoundingClientRect();
-      const scrollRect = scrollContainer.getBoundingClientRect();
-      if (cellRect.left < scrollRect.left) {
-        scrollContainer.scrollLeft += cellRect.left - scrollRect.left;
-      } else if (cellRect.right > scrollRect.right) {
-        scrollContainer.scrollLeft += cellRect.right - scrollRect.right;
-      }
-
-      if (!this.virtualize) {
-        if (cellRect.top < scrollRect.top) {
-          scrollContainer.scrollTop += cellRect.top - scrollRect.top;
-        } else if (cellRect.bottom > scrollRect.bottom) {
-          scrollContainer.scrollTop += cellRect.bottom - scrollRect.bottom;
-        }
-      }
+            scrollCellIntoScrollContainer(
+                this.getActiveCellElement(),
+                this.getScrollContainer(),
+                this.virtualize,
+            );
         });
     }
 
@@ -3131,25 +3105,15 @@ export class VioletDataGrid extends FASTElement {
     );
     }
 
-  private normalizedCellSelection(): {
-              rowStart: number;
-              rowEnd: number;
-              columnStart: number;
-              columnEnd: number;
-  } | null {
+  private normalizedCellSelection(): VioletDataGridBounds | null {
     return this.boundsForRange(this.cellSelection);
-    }
+  }
 
-  private visualSelectionBounds(): {
-              rowStart: number;
-              rowEnd: number;
-              columnStart: number;
-              columnEnd: number;
-  } | null {
+  private visualSelectionBounds(): VioletDataGridBounds | null {
     return this.fillPreview
       ? this.boundsForRange(this.fillPreview)
       : this.normalizedCellSelection();
-    }
+  }
 
     private selectedCellLocations(): VioletDataGridCellLocation[] {
         return selectedLocations(
@@ -3281,26 +3245,15 @@ export class VioletDataGrid extends FASTElement {
     return this.hasEditableCellsInRange(range);
   }
 
-  private currentFillSourceBounds(): {
-              rowStart: number;
-              rowEnd: number;
-              columnStart: number;
-              columnEnd: number;
-  } | null {
-    return this.currentFillSourceRange()
-      ? this.boundsForRange(this.currentFillSourceRange())
-      : null;
-    }
+  private currentFillSourceBounds(): VioletDataGridBounds | null {
+    const range = this.currentFillSourceRange();
+    return range ? this.boundsForRange(range) : null;
+  }
 
-  private boundsForRange(range: VioletDataGridCellRange | null): {
-              rowStart: number;
-              rowEnd: number;
-              columnStart: number;
-              columnEnd: number;
-  } | null {
+  private boundsForRange(range: VioletDataGridCellRange | null): VioletDataGridBounds | null {
     if (!range) {
       return null;
-          }
+    }
 
     const anchor = this.cellIndicesFor(range.anchor);
     const focus = this.cellIndicesFor(range.focus);
@@ -3314,14 +3267,9 @@ export class VioletDataGrid extends FASTElement {
       columnStart: Math.min(anchor.columnIndex, focus.columnIndex),
       columnEnd: Math.max(anchor.columnIndex, focus.columnIndex),
     };
-    }
+  }
 
-    private rangeFromBounds(bounds: {
-        rowStart: number;
-        rowEnd: number;
-        columnStart: number;
-        columnEnd: number;
-    }): VioletDataGridCellRange | null {
+  private rangeFromBounds(bounds: VioletDataGridBounds): VioletDataGridCellRange | null {
     return selectionRangeFromBounds(
       this.presentedRows,
       this.presentedColumns,
@@ -3352,15 +3300,10 @@ export class VioletDataGrid extends FASTElement {
             return;
         }
 
-        const scrollContainer = this.getScrollContainer();
         this.#fillSession = session;
         this.fillPreview = null;
         this.focusActiveCell({ preventScroll: true });
-        try {
-            scrollContainer?.setPointerCapture(event.pointerId);
-        } catch {
-            // Synthetic Storybook pointer events do not always create a capturable pointer.
-        }
+        setPointerCaptureSafe(this.getScrollContainer(), event.pointerId);
         event.preventDefault();
     }
 
@@ -3393,20 +3336,7 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private endFillDrag(suppressNextClick: boolean): void {
-        const scrollContainer = this.getScrollContainer();
-
-        if (
-            scrollContainer &&
-            this.#fillSession.pointerId !== null &&
-            scrollContainer.hasPointerCapture?.(this.#fillSession.pointerId)
-        ) {
-            try {
-                scrollContainer.releasePointerCapture(this.#fillSession.pointerId);
-            } catch {
-                // Ignore release failures for synthetic pointer events.
-            }
-        }
-
+        releasePointerCaptureSafe(this.getScrollContainer(), this.#fillSession.pointerId);
         this.#suppressNextGridClick = suppressNextClick;
         this.#fillSession = clearedFillSession();
         this.fillPreview = null;
@@ -3443,103 +3373,66 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private clampFillBoundsToEditableTargets(
-        expandedBounds: {
-            rowStart: number;
-            rowEnd: number;
-            columnStart: number;
-            columnEnd: number;
-        },
-        sourceBounds: {
-            rowStart: number;
-            rowEnd: number;
-            columnStart: number;
-            columnEnd: number;
-    },
-    ): {
-        rowStart: number;
-        rowEnd: number;
-        columnStart: number;
-        columnEnd: number;
-    } {
+        expandedBounds: VioletDataGridBounds,
+        sourceBounds: VioletDataGridBounds,
+    ): VioletDataGridBounds {
         return clampEditableFillBounds(this.presentedRows, expandedBounds, sourceBounds);
     }
 
     private fillTargetLocationForPoint(
         clientX: number,
         clientY: number,
-    sourceBounds: {
-                  rowStart: number;
-                  rowEnd: number;
-                  columnStart: number;
-                  columnEnd: number;
-    } | null,
+        sourceBounds: VioletDataGridBounds | null,
     ): VioletDataGridCellLocation | null {
-        const direct = this.locationFromPointerEventLike(clientX, clientY);
-        if (direct && (!sourceBounds || !this.locationWithinBounds(direct, sourceBounds))) {
-            return direct;
-        }
-
-    const preferredAxis = sourceBounds
-      ? this.fillPreferredAxisForPoint(clientX, clientY, sourceBounds)
-      : null;
-
-        if (preferredAxis) {
-      const axisAlignedLocation = this.nearestLocationForPoint(clientX, clientY, (location) => {
-                if (sourceBounds && this.locationWithinBounds(location, sourceBounds)) {
-                    return false;
-                }
-
-                const indices = this.cellIndicesFor(location);
-                if (!indices || !sourceBounds) {
-                    return true;
-                }
-
-                if (preferredAxis === "horizontal") {
-                    return (
-                        indices.rowIndex >= sourceBounds.rowStart && indices.rowIndex <= sourceBounds.rowEnd
-                    );
-                }
-
-                return (
-                    indices.columnIndex >= sourceBounds.columnStart &&
-                    indices.columnIndex <= sourceBounds.columnEnd
-                );
-            });
-
-            if (axisAlignedLocation) {
-                return axisAlignedLocation;
-            }
-        }
-
-    return this.nearestLocationForPoint(clientX, clientY, (location) =>
-      sourceBounds ? !this.locationWithinBounds(location, sourceBounds) : true,
-        );
+        return resolveFillTargetLocationForPoint({
+            clientX,
+            clientY,
+            sourceBounds,
+            locationFromPoint: (x, y) => this.locationFromPointerEventLike(x, y),
+            locationWithinBounds: (loc, bounds) => this.locationWithinBounds(loc, bounds),
+            preferredAxisForPoint: (x, y, bounds) => this.fillPreferredAxisForPoint(x, y, bounds),
+            nearestLocationForPoint: (x, y, pred) => this.nearestLocationForPoint(x, y, pred),
+            cellIndicesFor: (loc) => this.cellIndicesFor(loc),
+        });
     }
 
     private fillPreferredAxisForPoint(
         clientX: number,
         clientY: number,
-        sourceBounds: {
-            rowStart: number;
-            rowEnd: number;
-            columnStart: number;
-            columnEnd: number;
-    },
+        sourceBounds: VioletDataGridBounds,
     ): "horizontal" | "vertical" | null {
         return preferredAxisForPoint(clientX, clientY, this.rectForBounds(sourceBounds));
     }
 
-    private rectForBounds(bounds: {
-        rowStart: number;
-        rowEnd: number;
-        columnStart: number;
-        columnEnd: number;
-    }): DOMRect | null {
+    private rectForBounds(bounds: VioletDataGridBounds): DOMRect | null {
         const start = this.locationForIndices(bounds.rowStart, bounds.columnStart);
         const end = this.locationForIndices(bounds.rowEnd, bounds.columnEnd);
         const startCell = this.cellElementForLocation(start);
         const endCell = this.cellElementForLocation(end);
-        return rectFromCellPair(startCell, endCell);
+        const pairRect = rectFromCellPair(startCell, endCell);
+        if (pairRect) {
+            return pairRect;
+        }
+        const scrollContainer = this.getScrollContainer();
+        const headerHeightPx =
+            this.shadowRoot?.querySelector<HTMLElement>("thead")?.getBoundingClientRect().height ?? 0;
+        const estimated = this.estimatedRowHeight;
+        return computeLogicalBoundsRect({
+            bounds,
+            startCellRect: startCell?.getBoundingClientRect() ?? null,
+            endCellRect: endCell?.getBoundingClientRect() ?? null,
+            startHeaderRect: start ? (this.headerCellElement(start.columnId)?.getBoundingClientRect() ?? null) : null,
+            endHeaderRect: end ? (this.headerCellElement(end.columnId)?.getBoundingClientRect() ?? null) : null,
+            scrollContainer,
+            columnMetrics: this.#columnMetrics,
+            selectionColumnWidthPx: this.selectionMode === "none" ? 0 : this.#selectionColumnWidthPx,
+            headerHeightPx,
+            estimatedRowHeight: estimated,
+            rowStartOffset: (idx) => this.#rowVirtualizer.measurementsCache[idx]?.start ?? idx * estimated,
+            rowEndOffset: (idx) =>
+                this.#rowVirtualizer.measurementsCache[idx]?.end ?? (idx + 1) * estimated,
+            rtl: isRtl(this),
+        });
     }
 
     private fillDetailForPreview(): VioletDataGridFillDetail | null {
@@ -3588,13 +3481,20 @@ export class VioletDataGrid extends FASTElement {
             return null;
         }
 
-    const rowIndex = this.#rowIndexById.get(location.rowId);
-    const columnIndex = this.#columnIndexById.get(location.columnId);
-    if (rowIndex === undefined || columnIndex === undefined) {
-      return null;
-    }
+        const rowIndex = this.#rowIndexById.get(location.rowId);
+        const columnIndex = this.#columnIndexById.get(location.columnId);
+        if (rowIndex === undefined || columnIndex === undefined) {
+            return null;
+        }
 
-    return this.presentedRows[rowIndex]?.cells[columnIndex] ?? null;
+        const row = this.presentedRows[rowIndex];
+        if (!row) {
+            return null;
+        }
+        if (row instanceof LazyPresentedRow) {
+            return (row.baseCellAt(columnIndex) as VioletPresentedCell | undefined) ?? null;
+        }
+        return row.cells[columnIndex] ?? null;
     }
 
     private editStringForCell(cell: VioletPresentedCell): string {
@@ -3627,10 +3527,6 @@ export class VioletDataGrid extends FASTElement {
     const rowIndex = this.#rowIndexById.get(location.rowId);
     const columnIndex = this.#columnIndexById.get(location.columnId);
     return rowIndex === undefined || columnIndex === undefined ? null : { rowIndex, columnIndex };
-    }
-
-    private isEditingCell(rowId: string, columnId: string): boolean {
-        return this.editingCell?.rowId === rowId && this.editingCell?.columnId === columnId;
     }
 
     private isEditorElement(target: EventTarget | null): target is VioletCellEditorLike {
@@ -3749,12 +3645,7 @@ export class VioletDataGrid extends FASTElement {
 
     private locationWithinBounds(
         location: VioletDataGridCellLocation,
-        bounds: {
-            rowStart: number;
-            rowEnd: number;
-            columnStart: number;
-            columnEnd: number;
-    },
+        bounds: VioletDataGridBounds,
     ): boolean {
     const rowIndex = this.#rowIndexById.get(location.rowId);
     const columnIndex = this.#columnIndexById.get(location.columnId);
@@ -3787,22 +3678,11 @@ export class VioletDataGrid extends FASTElement {
     }
 
     private endPointerSelection(suppressNextClick: boolean): void {
-        const scrollContainer = this.getScrollContainer();
-        const session = this.#pointerSelectionSession;
-
-        if (
-            scrollContainer &&
-            session.pointerId !== null &&
-            scrollContainer.hasPointerCapture?.(session.pointerId)
-        ) {
-            try {
-                scrollContainer.releasePointerCapture(session.pointerId);
-            } catch {
-                // Ignore release failures for synthetic pointer events.
-            }
-        }
-
-        this.#suppressNextGridClick = pointerSelectionSuppressesNextClick(session, suppressNextClick);
+        releasePointerCaptureSafe(this.getScrollContainer(), this.#pointerSelectionSession.pointerId);
+        this.#suppressNextGridClick = pointerSelectionSuppressesNextClick(
+            this.#pointerSelectionSession,
+            suppressNextClick,
+        );
         this.#pointerSelectionSession = clearedPointerSelectionSession();
     }
 
@@ -3896,24 +3776,13 @@ export class VioletDataGrid extends FASTElement {
                 ) {
                     return;
                 }
-                const current = this.getActiveGridCellElement();
-                const shadowActive = this.shadowRoot?.activeElement;
-                if (
-                    shadowActive?.isConnected &&
-                    (!this.isGridCellElement(shadowActive) || shadowActive === current)
-                ) {
-                    return;
-                }
-                if (current && shadowActive !== current) {
-                    const documentActive = this.ownerDocument.activeElement;
-                    if (
-                        !documentActive ||
-                        documentActive === this ||
-                        documentActive === this.ownerDocument.body
-                    ) {
-                        current.focus({ preventScroll });
-                    }
-                }
+                reapplyActiveCellFocusAfterUpdate({
+                    grid: this,
+                    ownerDocument: this.ownerDocument,
+                    shadowRoot: this.shadowRoot,
+                    current: this.getActiveGridCellElement(),
+                    preventScroll,
+                });
             });
             return true;
         }
@@ -3972,9 +3841,7 @@ export class VioletDataGrid extends FASTElement {
      * injective and a "-" delimiter between encoded parts is unambiguous.
      */
     private sanitizeForId(value: string): string {
-        return Array.from(value, (character) =>
-            /[a-zA-Z0-9]/.test(character) ? character : `_${character.codePointAt(0)?.toString(16)}_`,
-        ).join("");
+        return value.replace(/[^a-zA-Z0-9]/gu, (character) => `_${character.codePointAt(0)?.toString(16)}_`);
     }
 
     private syncHostStates(): void {
@@ -3985,95 +3852,164 @@ export class VioletDataGrid extends FASTElement {
         this.#internals.ariaBusy = this.busy ? "true" : "false";
     }
 
-  private syncRenderedRows(): void {
-    if (!Array.isArray(this.presentedRows) || !Array.isArray(this.presentedColumns)) {
-      return;
-    }
-
-    const focusedSelectionControl = this.focusedSelectionControl();
-    const hadGridCellFocus = this.isGridCellElement(this.shadowRoot?.activeElement);
-    const focusGenerationBeforeRender = this.#focusGeneration;
-        const virtualItems = this.virtualize ? this.#rowVirtualizer.getVirtualItems() : [];
-        const totalSize = this.virtualize ? this.#rowVirtualizer.getTotalSize() : 0;
-        const nextState = computeRenderedRows({
-            virtualize: this.virtualize,
-            rows: this.presentedRows,
-            estimatedRowHeight: this.estimatedRowHeight,
-            virtualItems,
-            totalSize,
-        });
-
-    const nextRowIndices = new Set(nextState.renderedRows.map((rendered) => rendered.item.index));
-    const presentationRevisionBeforeRecycle = this.#presentationRevision;
-    this.recycleFocusedRowIfNeeded(nextRowIndices);
-    if (this.#presentationRevision !== presentationRevisionBeforeRecycle) {
-      // Committing the recycled editor emits `cell-change`; a handler that replaced
-      // `rows` re-entered here, so `nextState` is stale. Recompute from the new rows.
-      this.syncRenderedRows();
-      return;
-    }
-
-    const snapshot = this.interactionSnapshot();
-
-    this.virtualTotalSize = totalSize;
-    const canReuseRenderedRows =
-      this.#renderedPresentationRevision === this.#presentationRevision &&
-      this.#renderedInteractionRevision === this.#interactionRevision;
-    const previousRowsByIndex = canReuseRenderedRows
-      ? new Map(this.renderedRows.map((rendered) => [rendered.item.index, rendered]))
-      : new Map<number, VioletRenderedRow>();
-    const nextRenderedRows = nextState.renderedRows.map((rendered) => {
-      const row = this.withInteractionState(
-        rendered.row as VioletPresentedRow,
-        rendered.item.index,
-        snapshot,
-      );
-      const previous = previousRowsByIndex.get(rendered.item.index);
-      if (previous?.row === row) {
-        previous.item = rendered.item;
-        return previous;
-      }
-
-      return {
-        item: rendered.item,
-        row,
-      } satisfies VioletRenderedRow;
-    });
-    const didSpliceRenderedRows =
-      nextRenderedRows.length !== this.renderedRows.length ||
-      nextRenderedRows.some((rendered, index) => rendered !== this.renderedRows[index]);
-    if (didSpliceRenderedRows) {
-      this.renderedRows.splice(0, this.renderedRows.length, ...nextRenderedRows);
-    }
-    this.#renderedPresentationRevision = this.#presentationRevision;
-    this.#renderedInteractionRevision = this.#interactionRevision;
-    if (this.focusMode === "cell") {
-      const renderedRowIds = new Set(nextState.renderedRows.map((rendered) => rendered.row.id));
-      for (const rowId of this.#decoratedRowCache.keys()) {
-        if (!renderedRowIds.has(rowId)) {
-          this.#decoratedRowCache.delete(rowId);
+    private syncRenderedRows(): void {
+        if (!Array.isArray(this.presentedRows) || !Array.isArray(this.presentedColumns)) {
+            return;
         }
-      }
-    } else {
-      this.#decoratedRowCache.clear();
+        if (this.#syncingRenderedRows) {
+            return;
+        }
+        this.#syncingRenderedRows = true;
+        try {
+            const focusedSelectionControl = this.focusedSelectionControl();
+            const focusedCell = findFocusedGridCellInShadow(this.shadowRoot, (el) =>
+                this.isGridCellElement(el),
+            );
+            const hadGridCellFocus = focusedCell !== null;
+            const focusGenerationBeforeRender = this.#focusGeneration;
+            const virtualItems = this.virtualize ? this.#rowVirtualizer.getVirtualItems() : [];
+            const totalSize = this.virtualize ? this.#rowVirtualizer.getTotalSize() : 0;
+            const nextState = computeRenderedRows({
+                virtualize: this.virtualize,
+                rows: this.presentedRows,
+                estimatedRowHeight: this.estimatedRowHeight,
+                virtualItems,
+                totalSize,
+            });
+            const colWindow = computeRenderedColumnWindow({
+                virtualize: this.virtualize,
+                columns: this.presentedColumns,
+                metrics: this.#columnMetrics,
+                virtualItems:
+                    this.virtualize && this.#columnMetrics
+                        ? this.#columnVirtualizer.getVirtualItems()
+                        : [],
+            });
+
+            const presentationRevisionBeforeRecycle = this.#presentationRevision;
+            this.recycleFocusedRowIfNeeded(
+                nextState.renderedRows,
+                colWindow.startIndex,
+                colWindow.endIndex,
+                focusedCell,
+            );
+            if (this.#presentationRevision !== presentationRevisionBeforeRecycle) {
+                // Committing the recycled editor emits `cell-change`; a handler that replaced
+                // `rows` re-entered here, so `nextState` is stale. Recompute from the new rows.
+                this.#syncingRenderedRows = false;
+                this.syncRenderedRows();
+                return;
+            }
+
+            const snapshot = this.interactionSnapshot();
+            patchArraySlidingWindow(this.renderedColumns, colWindow.renderedColumns);
+            if (this.horizontalPaddingStart !== colWindow.horizontalPaddingStart) {
+                this.horizontalPaddingStart = colWindow.horizontalPaddingStart;
+            }
+            if (this.horizontalPaddingEnd !== colWindow.horizontalPaddingEnd) {
+                this.horizontalPaddingEnd = colWindow.horizontalPaddingEnd;
+            }
+            if (this.virtualTotalSize !== totalSize) {
+                this.virtualTotalSize = totalSize;
+            }
+
+            const canReuseRowWrappers =
+                this.#renderedPresentationRevision === this.#presentationRevision;
+            const windowResult = buildRenderedRowsWindow({
+                currentRenderedRows: this.renderedRows,
+                nextBaseRows: nextState.renderedRows,
+                colStart: colWindow.startIndex,
+                colEnd: colWindow.endIndex,
+                focusMode: this.focusMode,
+                snapshot,
+                canReuseRowWrappers,
+                interactionRevision: this.#interactionRevision,
+                editingValue: this.editingValue,
+                editingError: this.editingError,
+                editingHintFor: (cell) =>
+                    this.columnAccessoryText(cell.columnId, cell.rowData, "editorHint"),
+                editingHintIdFor: (rowId, columnId) => this.cellEditorHintIdFor(rowId, columnId),
+            });
+
+            const didSpliceRenderedRows = patchArraySlidingWindow(
+                this.renderedRows,
+                windowResult.nextRenderedRows,
+            );
+            this.#renderedPresentationRevision = this.#presentationRevision;
+            if (this.virtualPaddingStart !== nextState.virtualPaddingStart) {
+                this.virtualPaddingStart = nextState.virtualPaddingStart;
+            }
+            if (this.virtualPaddingEnd !== nextState.virtualPaddingEnd) {
+                this.virtualPaddingEnd = nextState.virtualPaddingEnd;
+            }
+
+            const rovingTarget = this.rovingCellTarget();
+            const rovingColIdx =
+                rovingTarget?.kind === "data"
+                    ? this.#columnIndexById.get(rovingTarget.columnId)
+                    : undefined;
+            const rovingColMounted =
+                rovingTarget?.kind !== "data" ||
+                (rovingColIdx !== undefined &&
+                    rovingColIdx >= colWindow.startIndex &&
+                    rovingColIdx < colWindow.endIndex);
+            const rovingRowIdx = rovingTarget ? this.#rowIndexById.get(rovingTarget.rowId) : undefined;
+            const nextRovingMounted = Boolean(
+                rovingTarget &&
+                    rovingColMounted &&
+                    rovingRowIdx !== undefined &&
+                    isRowIndexInWindow(windowResult.nextRenderedRows, rovingRowIdx),
+            );
+            if (this.rovingCellMounted !== nextRovingMounted) {
+                this.rovingCellMounted = nextRovingMounted;
+            }
+            if (this.focusMode === "row") {
+                this.syncRowModeMountedRowId(windowResult.nextRenderedRows);
+            }
+            if (!canReuseRowWrappers) {
+                this.scheduleRenderedRowMeasurement(true);
+            } else if (windowResult.newlyCreatedIndices.length > 0) {
+                this.scheduleRenderedRowMeasurement(false, windowResult.newlyCreatedIndices);
+            }
+            this.restoreSelectionControlFocus(focusedSelectionControl);
+            this.recheckCellFocusAfterRender(
+                hadGridCellFocus,
+                focusGenerationBeforeRender,
+                didSpliceRenderedRows || windowResult.anyRowCellsPatched,
+            );
+            this.recheckPendingColumnFocusAfterRender();
+            this.recheckRowModeFocusAfterRender();
+            if (this.#hasCustomCellTemplates) {
+                Updates.enqueue(() => this.syncCustomCellWidgetTabIndexes());
+            }
+        } finally {
+            this.#syncingRenderedRows = false;
+        }
     }
-        this.virtualPaddingStart = nextState.virtualPaddingStart;
-        this.virtualPaddingEnd = nextState.virtualPaddingEnd;
-    const rovingTarget = this.rovingCellTarget();
-    this.rovingCellMounted = Boolean(
-      rovingTarget && nextRenderedRows.some((rendered) => rendered.row.id === rovingTarget.rowId),
-    );
-    this.syncRowModeMountedRowId(nextRenderedRows);
-    this.scheduleRenderedRowMeasurement();
-    this.restoreSelectionControlFocus(focusedSelectionControl);
-    this.recheckCellFocusAfterRender(
-      hadGridCellFocus,
-      focusGenerationBeforeRender,
-      didSpliceRenderedRows,
-    );
-    this.recheckRowModeFocusAfterRender();
-    Updates.enqueue(() => this.syncCustomCellWidgetTabIndexes());
-  }
+
+    private recheckPendingColumnFocusAfterRender(): void {
+        if (!this.#pendingColumnFocus) {
+            return;
+        }
+        const revision = ++this.#pendingColumnFocusRevision;
+        Updates.enqueue(() => {
+            if (revision !== this.#pendingColumnFocusRevision || !this.$fastController.isConnected || !this.#pendingColumnFocus) {
+                return;
+            }
+            const outcome = focusPendingColumnTarget({
+                grid: this,
+                ownerDocument: this.ownerDocument,
+                shadowRoot: this.shadowRoot,
+                pending: this.#pendingColumnFocus,
+                focusGeneration: this.#focusGeneration,
+                getHeaderTarget: (id) => this.columnHeaderFocusTargetFor(id),
+                getResizerTarget: (id) => this.columnResizerFor(id),
+            });
+            if (outcome !== "waiting") {
+                this.#pendingColumnFocus = null;
+            }
+        });
+    }
 
   private recheckRowModeFocusAfterRender(): void {
     const pending = this.#pendingRowModeFocus;
@@ -4174,29 +4110,20 @@ export class VioletDataGrid extends FASTElement {
     if (!focused) return;
     const revision = ++this.#selectionControlFocusRevision;
     Updates.enqueue(() => {
-      if (revision !== this.#selectionControlFocusRevision) return;
-      if (!this.$fastController.isConnected) return;
-      const shadowActive = this.shadowRoot?.activeElement;
-      if (shadowActive && shadowActive !== focused.element) return;
-      const documentActive = this.ownerDocument.activeElement;
-      if (
-        !shadowActive &&
-        documentActive &&
-        documentActive !== this.ownerDocument.body &&
-        documentActive !== this
-      )
+      if (revision !== this.#selectionControlFocusRevision || !this.$fastController.isConnected) {
         return;
-      if (
-        shadowActive === focused.element &&
-        this.selectionControlRowId(shadowActive) === focused.rowId
-      )
-        return;
-      if (this.#focusGeneration !== focused.focusGeneration) return;
-      if (this.virtualize && this.focusMode === "row" && this.rowModeMountedRowId !== focused.rowId) return;
-      const replacement = Array.from(
-        this.shadowRoot?.querySelectorAll<HTMLElement>(focused.selector) ?? [],
-      ).find((control) => this.selectionControlRowId(control) === focused.rowId);
-      focusControlWithoutScroll(replacement, this.getScrollContainer());
+      }
+      restoreSelectionControlFocusInShadow({
+        grid: this,
+        ownerDocument: this.ownerDocument,
+        shadowRoot: this.shadowRoot,
+        scrollContainer: this.getScrollContainer(),
+        focused,
+        focusGeneration: this.#focusGeneration,
+        virtualize: this.virtualize,
+        focusMode: this.focusMode,
+        rowModeMountedRowId: this.rowModeMountedRowId,
+      });
     });
   }
 
@@ -4207,59 +4134,108 @@ export class VioletDataGrid extends FASTElement {
   };
 
   private interactionSnapshot(): VioletInteractionSnapshot {
-    return {
-      selectionBounds: this.visualSelectionBounds(),
+    const cached = this.#cachedInteractionSnapshot;
+    if (
+      cached &&
+      cached.presentationRevision === this.#presentationRevision &&
+      cached.interactionRevision === this.#interactionRevision
+    ) {
+      return cached.snapshot;
+    }
+    const isCellMode = this.focusMode === "cell";
+    const selectionBounds = this.visualSelectionBounds();
+    const roving = this.rovingCellTarget();
+    const range = isCellMode ? this.currentFillSourceRange() : null;
+    const rangeBounds = range ? this.boundsForRange(range) : null;
+    const fillBounds = range ? (selectionBounds ?? rangeBounds) : null;
+    const snapshot = buildInteractionSnapshot({
+      isCellMode,
+      selectionBounds,
       fillPreviewBounds: this.fillPreview ? this.boundsForRange(this.fillPreview) : null,
       fillSourceBounds: this.#fillSession.sourceRange
         ? this.boundsForRange(this.#fillSession.sourceRange)
         : this.currentFillSourceBounds(),
+      hasCellSelection: this.cellSelection !== null,
+      activeCell: this.focusedSelectionRowId ? null : this.activeCell,
+      editingCell: this.editingCell,
+      rovingDataTarget: roving?.kind === "data" ? { rowId: roving.rowId, columnId: roving.columnId } : null,
+      rangeBounds,
+      fillCandidate: fillBounds ? this.locationForIndices(fillBounds.rowEnd, fillBounds.columnEnd) : null,
+      presentedColumns: this.presentedColumns,
+      hasRows: this.presentedRows.length > 0,
+      activeCellDescribedBy: this.activeCellDescribeText ? this.activeCellDescribeId : null,
+    });
+    this.#cachedInteractionSnapshot = {
+      presentationRevision: this.#presentationRevision,
+      interactionRevision: this.#interactionRevision,
+      snapshot,
     };
+    return snapshot;
   }
 
-  private scheduleRenderedRowMeasurement(): void {
+  private scheduleRenderedRowMeasurement(forceReset = false, rowIndices?: readonly number[]): void {
     if (!this.virtualize || !this.$fastController.isConnected) {
       return;
     }
+    if (forceReset) {
+      this.#forceResetRowMeasurement = true;
+      this.#pendingMeasureRowIndices.clear();
+    } else if (!this.#forceResetRowMeasurement && rowIndices) {
+      for (let i = 0; i < rowIndices.length; i += 1) {
+        this.#pendingMeasureRowIndices.add(rowIndices[i]);
+      }
+    }
 
     if (this.#rowMeasurementFrame !== null) {
-      cancelAnimationFrame(this.#rowMeasurementFrame);
+      return;
     }
 
     this.#rowMeasurementFrame = requestAnimationFrame(() => {
       this.#rowMeasurementFrame = null;
+      const shouldForceReset = this.#forceResetRowMeasurement;
+      const indicesToMeasure = shouldForceReset ? null : Array.from(this.#pendingMeasureRowIndices);
+      this.#forceResetRowMeasurement = false;
+      this.#pendingMeasureRowIndices.clear();
       if (!this.$fastController.isConnected) {
         return;
       }
-
-      this.#rowVirtualizer.measureElement(null);
-      const rows = this.shadowRoot?.querySelectorAll<HTMLTableRowElement>("tbody tr[data-index]");
-      rows?.forEach((row) => {
-        this.#rowVirtualizer.measureElement(row);
-      });
+      measureRenderedRowsInShadow(
+        this.shadowRoot,
+        (el) => this.#rowVirtualizer.measureElement(el),
+        shouldForceReset,
+        indicesToMeasure,
+      );
     });
   }
 
-  private recycleFocusedRowIfNeeded(nextRowIndices: Set<number>): void {
+  private recycleFocusedRowIfNeeded(
+    nextRows: Set<number> | readonly { item: VirtualItem }[],
+    colStart = 0,
+    colEnd = this.presentedColumns.length,
+    focusedCell: HTMLTableCellElement | null = null,
+  ): void {
+    const isEmpty = nextRows instanceof Set ? nextRows.size === 0 : nextRows.length === 0;
     if (
       !this.virtualize ||
       this.#editorRecycleInProgress ||
-      (nextRowIndices.size === 0 && this.presentedRows.length > 0)
+      (isEmpty && this.presentedRows.length > 0)
     ) {
       return;
     }
+    const { focusedEvicted, editingRowEvicted, editingColEvicted } = evaluateWindowEviction({
+      nextRows,
+      colStart,
+      colEnd,
+      hasColumnVirtualization: this.#columnMetrics !== null,
+      editingRowIndex: this.editingCell ? this.#rowIndexById.get(this.editingCell.rowId) : undefined,
+      editingColIndex: this.editingCell ? this.#columnIndexById.get(this.editingCell.columnId) : undefined,
+      focusedCell,
+      shadowActiveElement: this.shadowRoot?.activeElement as HTMLElement | null,
+      columnIndexById: this.#columnIndexById,
+    });
+    let shouldRestoreGridFocus = focusedEvicted;
 
-    const editingRowIndex = this.editingCell
-      ? this.#rowIndexById.get(this.editingCell.rowId)
-      : undefined;
-    const activeElement = this.shadowRoot?.activeElement as HTMLElement | null;
-    const focusedRow = activeElement?.closest?.("tr[data-row-index]") as HTMLTableRowElement | null;
-    const focusedRowIndex = focusedRow
-      ? Number.parseInt(focusedRow.dataset.rowIndex ?? "", 10)
-      : Number.NaN;
-    let shouldRestoreGridFocus =
-      Number.isFinite(focusedRowIndex) && !nextRowIndices.has(focusedRowIndex);
-
-    if (editingRowIndex !== undefined && !nextRowIndices.has(editingRowIndex)) {
+    if (editingRowEvicted || editingColEvicted) {
       this.#editorRecycleInProgress = true;
       const editingLocation = this.editingCell;
       const editingCell = editingLocation ? this.presentedCellAt(editingLocation) : null;
@@ -4267,7 +4243,8 @@ export class VioletDataGrid extends FASTElement {
       const committed = this.commitEditingCell();
       if (!committed && editingSessionId && this.#editingSession?.id === editingSessionId) {
         const columnLabel = editingCell?.columnLabel ?? editingLocation?.columnId ?? "cell";
-        this.editAnnouncement = `Unsaved invalid edit in ${columnLabel} was cancelled because its row left the visible grid.`;
+        const axis = editingRowEvicted ? "row" : "column";
+        this.editAnnouncement = `Unsaved invalid edit in ${columnLabel} was cancelled because its ${axis} left the visible grid.`;
         this.cancelActiveEdit();
       }
       this.#editorRecycleInProgress = false;
@@ -4284,29 +4261,42 @@ export class VioletDataGrid extends FASTElement {
     const focusGeneration = this.#focusGeneration;
     this.#editorRecycleFocusFrame = requestAnimationFrame(() => {
       this.#editorRecycleFocusFrame = null;
-      if (
-        !this.$fastController.isConnected ||
-        this.editingCell ||
-        this.#focusGeneration !== focusGeneration
-      ) {
-        return;
-      }
-      const documentActive = this.ownerDocument.activeElement;
-      if (
-        documentActive &&
-        documentActive !== this &&
-        documentActive !== this.ownerDocument.body
-      ) {
-        return;
-      }
-      const activeCell = this.getActiveGridCellElement();
-      if (activeCell) {
-        activeCell.focus({ preventScroll: true });
-      } else {
-        this.parkFocusOnScrollContainer();
-      }
+      restoreFocusAfterRecycleFrame({
+        grid: this,
+        ownerDocument: this.ownerDocument,
+        isConnected: this.$fastController.isConnected,
+        hasEditingCell: Boolean(this.editingCell),
+        focusGeneration: this.#focusGeneration,
+        capturedFocusGeneration: focusGeneration,
+        getActiveGridCellElement: () => this.getActiveGridCellElement(),
+        parkFocusOnScrollContainer: () => this.parkFocusOnScrollContainer(),
+      });
     });
+  }
+
+  private syncColumnVirtualizerDirection(): void {
+    const rtl = isRtl(this);
+    if (this.#columnVirtualizer.options.isRtl !== rtl) {
+      this.#columnVirtualizer.setOptions({
+        ...this.#columnVirtualizer.options,
+        isRtl: rtl,
+      });
     }
+  }
+
+  private syncColumnVirtualizerOptions(): void {
+    const state = syncColumnVirtualizerState({
+      host: this,
+      virtualizer: this.#columnVirtualizer,
+      presentedColumns: this.presentedColumns,
+      virtualize: this.virtualize,
+      selectionMode: this.selectionMode,
+      rtl: isRtl(this),
+    });
+    this.#columnMetrics = state.metrics;
+    this.#rootFontSizePx = state.rootFontSizePx;
+    this.#selectionColumnWidthPx = state.selectionColumnWidthPx;
+  }
 
     private scheduleVirtualizerUpdate(): void {
         if (!this.$fastController.isConnected) {
@@ -4330,6 +4320,7 @@ export class VioletDataGrid extends FASTElement {
             });
             this.#rowVirtualizer._willUpdate();
             this.#rowVirtualizer.measure();
+            this.syncColumnVirtualizerOptions();
             this.syncRenderedRows();
         });
     }
@@ -4381,6 +4372,9 @@ observable(VioletDataGrid.prototype, "sort");
 observable(VioletDataGrid.prototype, "filterState");
 observable(VioletDataGrid.prototype, "selectedRowIds");
 observable(VioletDataGrid.prototype, "presentedColumns");
+observable(VioletDataGrid.prototype, "renderedColumns");
+observable(VioletDataGrid.prototype, "horizontalPaddingStart");
+observable(VioletDataGrid.prototype, "horizontalPaddingEnd");
 observable(VioletDataGrid.prototype, "presentedRows");
 observable(VioletDataGrid.prototype, "renderedRows");
 observable(VioletDataGrid.prototype, "activeCell");

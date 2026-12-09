@@ -267,3 +267,88 @@ export function buildFillChanges<CellLike extends VioletDataGridMatrixCellLike>(
 
   return changes;
 }
+
+export function resolveFillStepIndices(
+  sourceBounds: VioletDataGridBoundsLike,
+  direction: "up" | "down" | "left" | "right",
+  steps: number,
+  lastRow: number,
+  lastColumn: number,
+): { rowIndex: number; columnIndex: number } {
+  const rowIndex =
+    direction === "down"
+      ? Math.min(lastRow, sourceBounds.rowEnd + steps)
+      : direction === "up"
+        ? Math.max(0, sourceBounds.rowStart - steps)
+        : sourceBounds.rowEnd;
+  const columnIndex =
+    direction === "right"
+      ? Math.min(lastColumn, sourceBounds.columnEnd + steps)
+      : direction === "left"
+        ? Math.max(0, sourceBounds.columnStart - steps)
+        : sourceBounds.columnEnd;
+  return { rowIndex, columnIndex };
+}
+
+export function resolveFillTargetLocationForPoint<Location>(options: {
+  clientX: number;
+  clientY: number;
+  sourceBounds: VioletDataGridBoundsLike | null;
+  locationFromPoint: (clientX: number, clientY: number) => Location | null;
+  locationWithinBounds: (location: Location, bounds: VioletDataGridBoundsLike) => boolean;
+  preferredAxisForPoint: (
+    clientX: number,
+    clientY: number,
+    bounds: VioletDataGridBoundsLike,
+  ) => "horizontal" | "vertical" | null;
+  nearestLocationForPoint: (
+    clientX: number,
+    clientY: number,
+    predicate?: (location: Location) => boolean,
+  ) => Location | null;
+  cellIndicesFor: (location: Location) => { rowIndex: number; columnIndex: number } | null;
+}): Location | null {
+  const {
+    clientX,
+    clientY,
+    sourceBounds,
+    locationFromPoint,
+    locationWithinBounds,
+    preferredAxisForPoint,
+    nearestLocationForPoint,
+    cellIndicesFor,
+  } = options;
+  const direct = locationFromPoint(clientX, clientY);
+  if (direct && (!sourceBounds || !locationWithinBounds(direct, sourceBounds))) {
+    return direct;
+  }
+
+  const preferredAxis = sourceBounds ? preferredAxisForPoint(clientX, clientY, sourceBounds) : null;
+
+  if (preferredAxis) {
+    const axisAlignedLocation = nearestLocationForPoint(clientX, clientY, (location) => {
+      if (sourceBounds && locationWithinBounds(location, sourceBounds)) {
+        return false;
+      }
+      const indices = cellIndicesFor(location);
+      if (!indices || !sourceBounds) {
+        return true;
+      }
+      if (preferredAxis === "horizontal") {
+        return indices.rowIndex >= sourceBounds.rowStart && indices.rowIndex <= sourceBounds.rowEnd;
+      }
+      return (
+        indices.columnIndex >= sourceBounds.columnStart &&
+        indices.columnIndex <= sourceBounds.columnEnd
+      );
+    });
+
+    if (axisAlignedLocation) {
+      return axisAlignedLocation;
+    }
+  }
+
+  return nearestLocationForPoint(clientX, clientY, (location) =>
+    sourceBounds ? !locationWithinBounds(location, sourceBounds) : true,
+  );
+}

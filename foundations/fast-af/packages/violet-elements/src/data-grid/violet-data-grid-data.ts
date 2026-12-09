@@ -29,12 +29,14 @@ export function cellValueFor<RowData>(
   );
 }
 
+const EMPTY_EDITOR_OPTIONS: readonly unknown[] = Object.freeze([]);
+
 export function editorOptionsForColumn<RowData, Option>(
   column: VioletDataGridDataColumnLike<RowData>,
   rowData: RowData,
 ): Option[] {
   if (!column.editorOptions) {
-    return [];
+    return EMPTY_EDITOR_OPTIONS as Option[];
   }
 
   return typeof column.editorOptions === "function"
@@ -121,11 +123,52 @@ export function serializeCellValue<RowData>(options: {
   return stringifyCellValue(options.rawValue);
 }
 
+const DEFAULT_SORT_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+export interface CachedSortEntry {
+  key: string;
+  number: SortNumber | null;
+}
+
+export type SortEntryCache = WeakMap<object, WeakMap<object, CachedSortEntry>>;
+
+function getCachedSortEntry<RowData>(
+  row: VioletDataGridDataRowLike<RowData>,
+  column: VioletDataGridDataColumnLike<RowData>,
+  cache?: SortEntryCache,
+  getSortKey?: (
+    row: VioletDataGridDataRowLike<RowData>,
+    column: VioletDataGridDataColumnLike<RowData>,
+  ) => string,
+): CachedSortEntry {
+  if (cache && !getSortKey) {
+    let byRow = cache.get(column);
+    let cached = byRow?.get(row);
+    if (cached) {
+      return cached;
+    }
+    const key = stringifyCellValue(cellValueFor(row, column));
+    cached = { key, number: parseSortNumber(key) };
+    if (!byRow) {
+      byRow = new WeakMap();
+      cache.set(column, byRow);
+    }
+    byRow.set(row, cached);
+    return cached;
+  }
+  const key = getSortKey ? getSortKey(row, column) : stringifyCellValue(cellValueFor(row, column));
+  return { key, number: parseSortNumber(key) };
+}
+
 export function sortRows<RowData>(options: {
   rows: VioletDataGridDataRowLike<RowData>[] | undefined;
   columns: VioletDataGridDataColumnLike<RowData>[];
   sort: VioletDataGridSortLike | null;
   sortMode: "local" | "external";
+  sortCache?: SortEntryCache;
   getSortKey?: (
     row: VioletDataGridDataRowLike<RowData>,
     column: VioletDataGridDataColumnLike<RowData>,
@@ -143,30 +186,39 @@ export function sortRows<RowData>(options: {
   }
 
   const direction = options.sort.direction === "ascending" ? 1 : -1;
-  const getSortKey =
-    options.getSortKey ?? ((row, column) => stringifyCellValue(cellValueFor(row, column)));
-  const keyedRows = sourceRows.map((row) => {
-    const key = getSortKey(row, sortableColumn);
-    return { row, key, number: parseSortNumber(key) };
-  });
+  const count = sourceRows.length;
+  const keyedRows = new Array<{
+    row: VioletDataGridDataRowLike<RowData>;
+    key: string;
+    number: SortNumber | null;
+  }>(count);
+  let allNumeric = true;
+  for (let i = 0; i < count; i += 1) {
+    const row = sourceRows[i];
+    const entry = getCachedSortEntry(row, sortableColumn, options.sortCache, options.getSortKey);
+    if (entry.number === null) {
+      allNumeric = false;
+    }
+    keyedRows[i] = { row, key: entry.key, number: entry.number };
+  }
 
   // Numeric collation reads each digit run as an integer, so "3.18" would follow "3.2" and
   // "-1" would precede "-2". When every key in the column is a number or blank, compare by
   // value; blanks (and NaN) stay where the collator puts them, before every value when
   // ascending. The choice is made for the whole column so the comparison stays a total order.
-  if (keyedRows.every((entry) => entry.number !== null)) {
+  if (allNumeric) {
     keyedRows.sort(
       (left, right) =>
         compareSortNumbers(left.number as SortNumber, right.number as SortNumber) * direction,
     );
   } else {
-    const collator = new Intl.Collator(undefined, {
-      numeric: true,
-      sensitivity: "base",
-    });
-    keyedRows.sort((left, right) => collator.compare(left.key, right.key) * direction);
+    keyedRows.sort((left, right) => DEFAULT_SORT_COLLATOR.compare(left.key, right.key) * direction);
   }
-  return keyedRows.map((entry) => entry.row);
+  const result = new Array<VioletDataGridDataRowLike<RowData>>(count);
+  for (let i = 0; i < count; i += 1) {
+    result[i] = keyedRows[i].row;
+  }
+  return result;
 }
 
 /** A sort key read as a number: blank, or a value with its exact integer when a double can't hold it */

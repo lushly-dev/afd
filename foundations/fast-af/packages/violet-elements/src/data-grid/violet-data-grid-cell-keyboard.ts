@@ -57,6 +57,7 @@ export interface GridKeydownHost {
   customCellWidgetsInCell(cell: HTMLTableCellElement): HTMLElement[];
   startEditingCell(location: VioletDataGridCellLocation): void;
   columnHeaderFocusTargetFor(columnId: string): HTMLElement | null;
+  focusColumnHeader(columnId: string): boolean;
   columnIndexForId(columnId: string): number;
   setFocusedSelectionRow(rowId: string): void;
   nextCellLocationForKey(event: KeyboardEvent, key?: string): VioletDataGridCellLocation | null;
@@ -237,10 +238,8 @@ export function handleGridKeydownEvent(host: GridKeydownHost, event: KeyboardEve
     host.activeCell &&
     host.activeCell.rowId === host.presentedRows[0]?.id
   ) {
-    const header = host.columnHeaderFocusTargetFor(host.activeCell.columnId);
-    if (header) {
+    if (host.focusColumnHeader(host.activeCell.columnId)) {
       event.preventDefault();
-      header.focus();
       return false;
     }
   }
@@ -384,4 +383,66 @@ export function handleGridClickEvent(host: GridClickHost, event: Event): boolean
   host.lastCellClickLocation = location;
   host.lastCellClickTimestamp = timestamp;
   return true;
+}
+
+export interface GridDoubleClickHost {
+  readonly focusMode: VioletDataGridFocusMode;
+  readonly activeCell: VioletDataGridCellLocation | null;
+  isEditorEvent(event: Event): boolean;
+  isEditorElement(target: EventTarget | null): boolean;
+  isInteractiveCellWidgetEvent(event: Event): boolean;
+  isInteractiveCellWidgetTarget(target: EventTarget | null): boolean;
+  isFillHandleEvent(event: Event): boolean;
+  isFillHandleTarget(target: EventTarget | null): boolean;
+  locationFromMouseEvent(event: MouseEvent): VioletDataGridCellLocation | null;
+  locationFromEvent(event: Event): VioletDataGridCellLocation | null;
+  locationFromTarget(target: EventTarget | null): VioletDataGridCellLocation | null;
+  presentedCellAt(location: VioletDataGridCellLocation): VioletPresentedCell | null;
+  handleCellPointerActivate(rowId: string, columnId: string, extendRange: boolean): void;
+  startEditingCell(location: VioletDataGridCellLocation): void;
+}
+
+export function handleGridDoubleClickEvent(host: GridDoubleClickHost, event: MouseEvent): boolean {
+  if (host.focusMode !== "cell") {
+    return true;
+  }
+
+  const target = event.target as HTMLElement | null;
+  if (
+    (!target && !host.locationFromEvent(event)) ||
+    host.isEditorEvent(event) ||
+    host.isEditorElement(target) ||
+    host.isInteractiveCellWidgetEvent(event) ||
+    host.isInteractiveCellWidgetTarget(target) ||
+    host.isFillHandleEvent(event) ||
+    host.isFillHandleTarget(target)
+  ) {
+    return true;
+  }
+
+  const location =
+    host.locationFromMouseEvent(event) ??
+    host.locationFromEvent(event) ??
+    host.locationFromTarget(target);
+  if (!location) {
+    if (host.activeCell) {
+      const activeCell = host.presentedCellAt(host.activeCell);
+      if (activeCell?.editable && activeCell.editor !== "checkbox") {
+        event.preventDefault();
+        host.startEditingCell(host.activeCell);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const cell = host.presentedCellAt(location);
+  if (cell?.editor === "checkbox") {
+    return true;
+  }
+
+  event.preventDefault();
+  host.handleCellPointerActivate(location.rowId, location.columnId, false);
+  host.startEditingCell(location);
+  return false;
 }

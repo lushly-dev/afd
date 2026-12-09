@@ -251,4 +251,93 @@ test.describe(`A PropertyChangeNotifier`, () => {
             });
         }
     }
+
+    test.describe("SubscriberSet spillover mutation safety", () => {
+        test("does not loop when a subscriber unsubscribes and re-subscribes itself during notify", () => {
+            const set = new SubscriberSet({});
+            const log: string[] = [];
+            const subA = {
+                handleChange() {
+                    log.push("A");
+                    set.unsubscribe(subA);
+                    set.subscribe(subA);
+                },
+            };
+            const subB = {
+                handleChange() {
+                    log.push("B");
+                },
+            };
+            const subC = {
+                handleChange() {
+                    log.push("C");
+                },
+            };
+            set.subscribe(subA);
+            set.subscribe(subB);
+            set.subscribe(subC);
+
+            set.notify("change");
+            expect(log).toEqual(["A", "B", "C"]);
+            expect(set.has(subA)).toBe(true);
+        });
+
+        test("does not deliver an in-flight notification to a newly added subscriber and skips an unsubscribed one", () => {
+            const set = new SubscriberSet({});
+            const log: string[] = [];
+            const subD = {
+                handleChange() {
+                    log.push("D");
+                },
+            };
+            const subB = {
+                handleChange() {
+                    log.push("B");
+                },
+            };
+            const subC = {
+                handleChange() {
+                    log.push("C");
+                },
+            };
+            const subA = {
+                handleChange() {
+                    log.push("A");
+                    set.unsubscribe(subB);
+                    set.subscribe(subD);
+                },
+            };
+            set.subscribe(subA);
+            set.subscribe(subB);
+            set.subscribe(subC);
+
+            set.notify("change");
+            expect(log).toEqual(["A", "C"]);
+
+            log.length = 0;
+            set.notify("change");
+            expect(log).toEqual(["A", "C", "D"]);
+        });
+
+        test("skips an unsubscribed second subscriber in the two-subscriber inline path", () => {
+            const set = new SubscriberSet({});
+            const log: string[] = [];
+            const subB = {
+                handleChange() {
+                    log.push("B");
+                },
+            };
+            const subA = {
+                handleChange() {
+                    log.push("A");
+                    set.unsubscribe(subB);
+                },
+            };
+            set.subscribe(subA);
+            set.subscribe(subB);
+
+            set.notify("change");
+            expect(log).toEqual(["A"]);
+        });
+    });
 });

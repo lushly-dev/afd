@@ -80,3 +80,25 @@ export function clearedFillSession<Range>(): VioletDataGridFillSession<Range> {
     sourceRange: null,
   };
 }
+
+export function setPointerCaptureSafe(element: HTMLElement | null, pointerId: number): void {
+  try {
+    element?.setPointerCapture(pointerId);
+  } catch {
+    // Synthetic Storybook pointer events do not always create a capturable pointer.
+  }
+}
+
+export function releasePointerCaptureSafe(
+  element: HTMLElement | null,
+  pointerId: number | null,
+): void {
+  if (!element || pointerId === null || !element.hasPointerCapture?.(pointerId)) {
+    return;
+  }
+  try {
+    element.releasePointerCapture(pointerId);
+  } catch {
+    // Ignore release failures for synthetic pointer events.
+  }
+}
