@@ -527,6 +527,18 @@ const unquoted = (text) =>
 		.join('\n')
 		.replace(/'[^'\n]*'|"[^"\n]*"|`[^`\n]*`/g, "''");
 
+/**
+ * Output without the lines that report a check passing (#4575): TAP's `ok - …` and `ok 1 - …` and
+ * the `# Subtest: …` title node:test prints before each, and the `✓`, `✔` and `√` lines of
+ * Vitest's and node:test's spec reporters. A passing check that quotes `ERR_MODULE_NOT_FOUND` (a
+ * gate proving a module is absent) shows nothing missing.
+ */
+const unpassed = (text) =>
+	text
+		.split('\n')
+		.filter((line) => !/^\s*(?:ok(?: \d+)? - |# Subtest: |[✓✔√] )/.test(line))
+		.join('\n');
+
 /** The codes node gives a missing module or file. */
 const MISSING_CODES = new Set(['ENOENT', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND']);
 
@@ -680,7 +692,8 @@ export function commandResult(ran, reader, log, { command } = {}) {
 	// Strip the leading `$ <label>\n` header runStep prepends so tokens in the command text itself
 	// (such as ENOENT or a missing-file phrase) are not mistaken for command output.
 	const output = log.replace(/^\$ [^\n]*\n/, '');
-	if ((reader.tests ?? []).length === 0 && NOT_STARTED.test(cleanOutput(log)))
+	const clean = cleanOutput(log);
+	if ((reader.tests ?? []).length === 0 && NOT_STARTED.test(clean))
 		return {
 			result: 'failed-otherwise',
 			why: 'the command could not start: a program it runs is not installed on the reviewed state (for `uv run`, add the extra that holds it, as `--extra dev`)',
@@ -688,8 +701,13 @@ export function commandResult(ran, reader, log, { command } = {}) {
 	// Where the reader names a failing case, its own output (an assertion message, a diff) may quote
 	// a missing-file message (#4526): only one outside a quotation or a diff line stops the run, or
 	// an error's own code (TAP's YAML block quotes the message). An assertion's own message is
-	// printed unquoted, so a log held in one still reads as missing.
-	if (missingCode(output) || MISSING.test((reader.tests ?? []).length ? unquoted(output) : output))
+	// printed unquoted, so a log held in one still reads as missing. A line that reports a passing
+	// check is never read as one (#4575).
+	const unpassedOutput = unpassed(clean);
+	if (
+		missingCode(output) ||
+		MISSING.test((reader.tests ?? []).length ? unquoted(unpassedOutput) : unpassedOutput)
+	)
 		return {
 			result: 'failed-otherwise',
 			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
