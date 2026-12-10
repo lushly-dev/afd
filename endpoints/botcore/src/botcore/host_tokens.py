@@ -42,7 +42,8 @@ ACTOR_KINDS = ("human", "agent", "service")
 #: The one form ``expiresAt`` takes, so it orders as text against ``_now``.
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 #: The keys a token's scope may hold; a scope with any other is refused, not ignored.
-SCOPE_KEYS = frozenset({"repo", "branch", "kind", "issuer"})
+#: ``instance`` names the session that asked for a writer, one per worktree (#4829).
+SCOPE_KEYS = frozenset({"repo", "branch", "kind", "issuer", "instance"})
 
 
 def _digest(secret: str) -> str:

@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "365f7f13650d401c55a7005f84c4bf3dc20d497f3f0e55c6c21e3917b1f8fdfa",
+  "current_import_sha256": "66c56357d01e5b2e75b1c42481a3623b90e7a1238a133a9e0b7c27d8895545bb",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: the session lock goes on unlocked when the file system refuses flock, and a kept lapse at the earliest time is issued again; Guard fcntl lock on win32 so botcore-factory mypy passes on Windows (#4746)"
+  "import_reason": "Writer tokens wired into cells, sessions and the lane, step 1b of #4365; #4365 step 1b: the session lock goes on unlocked when the file system refuses flock, and a kept lapse at the earliest time is issued again; Guard fcntl lock on win32 so botcore-factory mypy passes on Windows (#4746); Session writer instance per worktree so two sessions on one machine cannot share a branch's writer (lushly-dev/afd#4829)"
 }

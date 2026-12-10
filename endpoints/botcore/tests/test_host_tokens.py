@@ -53,9 +53,16 @@ def test_ensure_makes_an_empty_store_and_keeps_a_full_one(tmp_path):
 
 def test_a_scoped_token_keeps_its_scope_and_expiry(tmp_path):
     store = TokenStore(tmp_path / "tokens.json")
-    scope = {"repo": "o/r", "branch": "fix/x", "kind": "cell", "issuer": "abcd1234"}
+    # A session's writer also names its instance (#4829).
+    scope = {
+        "repo": "o/r",
+        "branch": "fix/x",
+        "kind": "session",
+        "issuer": "abcd1234",
+        "instance": "a" * 24,
+    }
     record, secret = store.issue(
-        "cell", "agent", "cell:fix/x@h", scope=scope, expires_at="2999-01-01T00:00:00Z"
+        "session", "agent", "session:fix/x@h", scope=scope, expires_at="2999-01-01T00:00:00Z"
     )
     found = TokenStore(tmp_path / "tokens.json").verify(secret)
     assert found == record and found.scope == scope

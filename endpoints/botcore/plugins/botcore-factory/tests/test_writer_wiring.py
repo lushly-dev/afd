@@ -371,20 +371,38 @@ def test_an_attach_during_an_outage_keeps_the_cell_s_writer_file(tmp_path):
     assert cell_env.cell_writer_file(worktree) is not None
 
 
-def test_a_renewal_that_issues_no_writer_writes_with_the_session_s_own_token(session):
+def test_a_renewal_that_issues_no_writer_writes_with_the_session_s_own_token(session, monkeypatch):
     session.github.use_session_writer(str(session.worktree), BRANCH)
     session.github.record_review(BRANCH, HEAD, LANES)
     [first] = session.gw.call("lane", "writer-list", {"repo": REPO})["data"]["writers"]
     session.gw.call("lane", "writer-revoke", {"writer_id": first["id"]})
-    # Another caller's writer now holds the branch, so the session is issued none.
+    original = GatewayBridge.call
+
+    def unserved(self, command, arguments=None):  # A gateway rolled back to before writer-*.
+        if command == "writer-issue":
+            raise GatewayError("COMMAND_NOT_FOUND", "No writer-issue on this gateway")
+        return original(self, command, arguments)
+
+    monkeypatch.setattr(GatewayBridge, "call", unserved)
+    session.github.use_session_writer(str(session.worktree), BRANCH)
+    recorded = session.github.record_review(BRANCH, "b" * 40, LANES)
+    assert "writer" not in recorded
+
+
+def test_a_write_whose_branch_another_token_s_writer_holds_fails_with_writer_active(session):
+    session.github.use_session_writer(str(session.worktree), BRANCH)
+    session.github.record_review(BRANCH, HEAD, LANES)
+    [first] = session.gw.call("lane", "writer-list", {"repo": REPO})["data"]["writers"]
+    session.gw.call("lane", "writer-revoke", {"writer_id": first["id"]})
     foreman = session.store.issue("foreman", "agent", "foreman@desk-b")[0]
     taken = session.gw.call(
         "foreman", "writer-issue", {"repo": REPO, "branch": BRANCH}, token=foreman
     )
     assert taken["success"], taken
     session.github.use_session_writer(str(session.worktree), BRANCH)
-    recorded = session.github.record_review(BRANCH, "b" * 40, LANES)
-    assert "writer" not in recorded
+    with pytest.raises(GatewayError) as refused:
+        session.github.record_review(BRANCH, "b" * 40, LANES)
+    assert refused.value.code == "WRITER_ACTIVE"  # Reported, never written with its own token.
 
 
 def test_a_renewal_takes_the_writer_another_call_kept_instead_of_issuing(session):
@@ -595,3 +613,112 @@ def test_a_kept_lapse_at_the_earliest_time_is_issued_again(session):
     )
     again = session_writer.writer_token(session.github._gateway, session.worktree, REPO, BRANCH)
     assert again is not None and again != first
+
+
+def test_a_session_starting_two_calls_at_once_keeps_one_instance(tmp_path, monkeypatch):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    first = session_writer.instance(worktree)
+    path = worktree / ".factory" / session_writer.INSTANCE_NAME
+    looked = session_writer._kept_instance
+    calls = []
+
+    def racing(found: Path) -> str | None:  # Looks before the other call's file is linked in.
+        calls.append(found)
+        return None if len(calls) == 1 else looked(found)
+
+    monkeypatch.setattr(session_writer, "_kept_instance", racing)
+    assert session_writer.instance(worktree) == first
+    assert path.read_text(encoding="utf-8").strip() == first
+    assert len(calls) == 2  # It read the other call's instance back after the link failed.
+    assert sorted(p.name for p in path.parent.iterdir()) == [session_writer.INSTANCE_NAME]
+
+
+@pytest.mark.parametrize(
+    "kept",
+    ["no", b"\xff\xfe", None],
+    ids=["not-an-instance", "not-text", "a-directory"],
+)
+def test_an_instance_file_it_cannot_read_stops_the_write_before_any_writer_is_issued(
+    tmp_path, kept
+):
+    worktree = tmp_path / "wt"
+    path = worktree / ".factory" / session_writer.INSTANCE_NAME
+    path.parent.mkdir(parents=True)
+    if kept is None:
+        path.mkdir()
+    else:
+        path.write_bytes(kept if isinstance(kept, bytes) else kept.encode())
+    with pytest.raises(WorldError, match="remove it if no session"):
+        session_writer.instance(worktree)
+
+
+def test_an_instance_it_cannot_keep_stops_the_write(tmp_path, monkeypatch):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+
+    def no_links(*_args):
+        raise OSError("this file system has no hard links")
+
+    monkeypatch.setattr(session_writer.os, "link", no_links)
+    with pytest.raises(WorldError, match="hard links"):
+        session_writer.instance(worktree)
+    assert sorted(p.name for p in (worktree / ".factory").iterdir()) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_an_instance_reached_through_a_linked_factory_folder_is_never_read(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / session_writer.INSTANCE_NAME).write_text("a" * 24 + "\n", encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".factory").symlink_to(shared, target_is_directory=True)
+    with pytest.raises(WorldError, match="through a link"):
+        session_writer.instance(worktree)
+
+
+def test_a_second_session_on_the_machine_is_refused_the_branch_another_session_writes(
+    session, tmp_path
+):
+    other = GhGitHub(
+        FakeRun({"gh repo view": json.dumps({"nameWithOwner": REPO})}),
+        gateway=GatewayBridge(session.gw.client("session")),  # The machine's one session token.
+    )
+    elsewhere = tmp_path / "wt2"
+    elsewhere.mkdir()
+    session.github.use_session_writer(str(session.worktree), BRANCH)
+    session.github.record_review(BRANCH, HEAD, LANES)
+    other.use_session_writer(str(elsewhere), BRANCH)
+    with pytest.raises(GatewayError) as refused:
+        other.record_review(BRANCH, "b" * 40, LANES)
+    assert refused.value.code == "WRITER_ACTIVE"
+    assert "another session on this machine" in str(refused.value)
+    # The first session keeps its writer: the two never take turns replacing it (#4829).
+    again = session.github.record_review(BRANCH, "c" * 40, LANES)
+    [held] = session.gw.call("lane", "writer-list", {"repo": REPO})["data"]["writers"]
+    assert again["writer"]["id"] == held["id"] and "revokedAt" not in held
+    kept = (session.worktree / ".factory" / session_writer.INSTANCE_NAME).read_text().strip()
+    assert held["instance"] == kept == session_writer.instance(session.worktree)
+
+
+def test_a_gateway_older_than_instances_still_issues_the_session_s_writer(session, monkeypatch):
+    original = GatewayBridge.call
+    asked = []
+
+    def older(self, command, arguments=None):
+        if command == "writer-issue":
+            asked.append("instance" in (arguments or {}))
+        if command == "writer-issue" and "instance" in (arguments or {}):
+            raise GatewayError(
+                "VALIDATION_ERROR",
+                "writer-issue does not take instance",
+                details={"unexpectedFields": ["instance"]},
+            )
+        return original(self, command, arguments)
+
+    monkeypatch.setattr(GatewayBridge, "call", older)
+    session.github.use_session_writer(str(session.worktree), BRANCH)
+    recorded = session.github.record_review(BRANCH, HEAD, LANES)
+    assert recorded["writer"]["kind"] == "session"
+    assert asked == [True, False]  # Refused with the instance, then issued without it.

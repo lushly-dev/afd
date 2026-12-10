@@ -1754,13 +1754,39 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `review-record.mjs` shares the instance file. The amendment's exit gains the case
     ([the proposal](factory-gateway.proposal.md#g2-review-as-a-record)). An independent review
     (Opus 5.5) found the kept-instance and fallback holes in the first draft; both are in the plan.
-  - **Open:** the build, on #4829.
+  - **Open:** the build, on #4829. Built on 2026-12-10 (the entry below).
 
 - 2026-12-09: the gateway on ghostwheel runs `339db7173`, live since 2026-12-09 22:19:54Z, with
   the amendment's steps 1a and 1b ([#4688](https://github.com/lushly-dev/afd/pull/4688),
   [#4725](https://github.com/lushly-dev/afd/pull/4725)) and `writers.required` off, as the Factory
   Manager reported. Its rollback is `9a2207de3`. It was brought forward from the lane report
   because the lane was ejecting every entry over #4771's missing `pr-status` fields.
+
+- 2026-12-10: the #4829 build, on `lush/gateway-writer-instance`, in [#4866](https://github.com/lushly-dev/afd/pull/4866).
+  - **The gateway.** `writer-issue` takes `instance` (8 to 64 of `A-Z a-z 0-9 _ -`), kept in the
+    writer's scope (`host_tokens.SCOPE_KEYS` gains it) and shown by `writer-list`. An issuer's
+    own writer is replaced only for the same instance. A session writer with no instance is
+    replaced by its issuer only while `writers.required` is off. Any other pair is refused
+    `WRITER_ACTIVE`, whose details name the writer and its instance. With `writers.required`, a
+    session token that is no writer is refused `WRITER_REQUIRED` on a queue `branch-push` and an
+    inbox `ref-publish`.
+  - **A change from the plan.** The plan had a missing instance match only a missing one. The
+    review (Opus 5.5) found that this locks a worktree out of the branch it holds, for up to the
+    168-hour lease, when its writer was issued before instances. Until `writers.required` is on,
+    an instance now replaces its issuer's writer that has none. This leaves no new opening: a
+    client with no instance already replaces another one, as before #4829. Turning
+    `writers.required` on needs those writers revoked first.
+  - **The client.** `factory-cell`'s session writer keeps the worktree's instance in
+    `.factory/session-instance`. The file is written whole beside its place and linked in, so
+    two calls starting together keep one instance, and nothing removes it. It is read only as
+    a regular file, never through a link. An instance that cannot be kept stops the write before
+    anything is issued. It raises `WRITER_ACTIVE` instead of writing with the machine's token. On a 0.24.0 gateway, which
+    refuses the field, it issues again without the instance, as before.
+  - **Verified (2026-12-10).** The plugin's tests passed, including the gateway scenarios. The
+    second session on one machine is refused and the first keeps its writer and instance file
+    (`test_a_second_session_on_the_machine_is_refused_the_branch_another_session_writes`).
+  - **Open:** the pull request, a Botcore release and the gateway update, and Lushly's
+    `scripts/review-record.mjs` sending the same instance.
 
 ## Follow-ups not yet issues
 

@@ -657,8 +657,10 @@ must pass, the process it changes and its exit.
         read and create the same file: `factory-cell`'s session writer and Lushly's
         `scripts/review-record.mjs`.
       - **The rule.** The gateway replaces an active writer only for the same issuer and the same
-        instance. A missing instance matches only a missing instance, which is today's replacement
-        and holds only while `writers.required` is off. Any other pair is refused `WRITER_ACTIVE`,
+        instance. A session writer with no instance (today's) is replaced by its issuer only while
+        `writers.required` is off, whatever the caller passes, so a worktree whose writer predates
+        instances is not locked out during the rollout (changed in the build's review, 2026-12-10);
+        those are revoked before it is turned on. Any other pair is refused `WRITER_ACTIVE`,
         whose details name the active writer's id and instance, as `writer-list` rows do. A lapsed
         or revoked writer is no obstacle.
       - **No fallback.** On `WRITER_ACTIVE` the client raises it rather than writing with the
