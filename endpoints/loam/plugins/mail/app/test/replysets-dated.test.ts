@@ -104,14 +104,14 @@ describe('V9: every delivery fact carries its read’s date (F7k re-check 40, th
 			expect(undatedClaims(view), state).toEqual([]);
 			for (const reply of view.replies) {
 				const fact = reply.facts[0] ?? '';
-				if (fact !== 'Sent') expect(fact, state).toContain(`· as of ${clockAt(readAt)}`);
+				if (fact !== 'Sent') expect(fact, state).toContain(`· read started at ${clockAt(readAt)}`);
 			}
-			expect(view.about[0], state).toContain(`sent · as of ${clockAt(readAt)}`);
-			expect(view.outcome, state).toContain(`· as of ${clockAt(readAt)}`);
+			expect(view.about[0], state).toContain(`sent · read started at ${clockAt(readAt)}`);
+			expect(view.outcome, state).toContain(`· read started at ${clockAt(readAt)}`);
 			const listedAt = clock.now;
 			await view.openList();
 			expect(undatedClaims(view), state).toEqual([]);
-			expect(view.rows[0]?.about, state).toContain(`sent · as of ${clockAt(listedAt)}`);
+			expect(view.rows[0]?.about, state).toContain(`sent · read started at ${clockAt(listedAt)}`);
 		}
 	});
 
@@ -119,8 +119,8 @@ describe('V9: every delivery fact carries its read’s date (F7k re-check 40, th
 		const { view, clock } = viewOf();
 		await view.openSet(1);
 		clock.now += 24 * 60 * 60_000;
-		expect(view.replies[0]?.facts[0]).toMatch(/^Not sent · as of .*2026, /);
-		expect(view.about[0]).toMatch(/sent · as of .*2026, /);
+		expect(view.replies[0]?.facts[0]).toMatch(/^Not sent · read started at .*2026, /);
+		expect(view.about[0]).toMatch(/sent · read started at .*2026, /);
 	});
 
 	it('a send event, a failed read, then recovery: the old fact stays true to its date, and Check again is offered', async () => {
@@ -153,7 +153,7 @@ describe('V9: every delivery fact carries its read’s date (F7k re-check 40, th
 		]);
 		await updates.eventsChanged();
 		await settle();
-		expect(view.replies[0]?.facts[0]).toBe(`Not sent · as of ${clockAt(readAt)}`);
+		expect(view.replies[0]?.facts[0]).toBe(`Not sent · read started at ${clockAt(readAt)}`);
 		expect(view.outcome).toContain(`Couldn’t refresh at ${clockAt(failedAt)}`);
 		expect(undatedClaims(view)).toEqual([]);
 		expect(view.canRecheck).toBe(true);
@@ -164,7 +164,7 @@ describe('V9: every delivery fact carries its read’s date (F7k re-check 40, th
 		await updates.wake();
 		await settle();
 		expect(view.replies[0]?.facts[0]).toBe('Sent');
-		expect(view.replies[1]?.facts[0]).toBe(`Not sent · as of ${clockAt(recoveredAt)}`);
+		expect(view.replies[1]?.facts[0]).toBe(`Not sent · read started at ${clockAt(recoveredAt)}`);
 		expect(view.outcome).not.toMatch(/Couldn’t refresh/);
 		expect(undatedClaims(view)).toEqual([]);
 		expect(view.canRecheck).toBe(true);

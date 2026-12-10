@@ -7,6 +7,14 @@ export type Answer =
 	| CommandResult<unknown>
 	| ((input: Record<string, unknown>) => CommandResult<unknown>);
 
+/**
+ * What Loam answers when a test scripts nothing else: `confirmation-list` lists no question waiting (#4358), as for an
+ * app that raised none.
+ */
+const DEFAULTS: Record<string, Answer[]> = {
+	'confirmation-list': [{ success: true, data: { confirmations: [] } }],
+};
+
 /** A client that answers each command from a queue (its last answer repeats), or a function, and records calls. */
 export function scripted(answers: Record<string, Answer[]>) {
 	const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
@@ -14,7 +22,7 @@ export function scripted(answers: Record<string, Answer[]>) {
 		async call<T>(name: string, input?: unknown) {
 			const given = (input ?? {}) as Record<string, unknown>;
 			calls.push({ name, input: given });
-			const queue = answers[name];
+			const queue = answers[name] ?? DEFAULTS[name];
 			const next = queue && queue.length > 1 ? queue.shift() : queue?.[0];
 			if (!next) throw new Error(`no answer scripted for ${name}`);
 			return (typeof next === 'function' ? next(given) : next) as CommandResult<T>;

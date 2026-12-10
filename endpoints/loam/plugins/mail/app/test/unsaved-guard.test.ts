@@ -3029,7 +3029,7 @@ describe('review pass 12 (#4338)', () => {
 			});
 			await until(() => field(replyThree)?.value === 'Yes.', 'set 1');
 			expect(element.replysetOutcome).toContain(
-				`Nothing sent yet · as of ${clockOf(Date.now(), Date.now())}`
+				`Nothing sent yet · read started at ${clockOf(Date.now(), Date.now())}`
 			);
 			element.chooseReply(1, true);
 			element.reviewReplies();
@@ -3046,7 +3046,7 @@ describe('review pass 12 (#4338)', () => {
 			await until(() => named('mail-replyset-show').length === before + 1, 'the read on return');
 			await until(() => element.replysetOutcome.includes('Every reply was sent'), 'the set sent');
 			expect(element.replysetOutcome).toContain(
-				`Every reply was sent · as of ${clockOf(back, back)}`
+				`Every reply was sent · read started at ${clockOf(back, back)}`
 			);
 		} finally {
 			vi.useRealTimers();

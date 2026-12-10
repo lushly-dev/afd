@@ -750,6 +750,7 @@ So no confirmation is raised for invalid input, and a project the caller may not
   - if it passes, **the shell runs the call itself, as approved, once**: the same actor, command, input and scope, journaled with the confirmation's id.
   - The outcome is stored on the confirmation.
 - **The caller reads its state and outcome** with `confirmation-get`: `{ state: 'pending' | 'confirmed' | 'declined' | 'expired' | 'withdrawn'; result?: CommandResult; expiresAt }`. A caller may read only confirmations it raised.
+- **The caller lists the ones still waiting** with `confirmation-list {}` (D237, 2026-12-06): `{ confirmations: Array<{ notification; command; input?; expiresAt }> }`, those it raised that are pending and not running, oldest first, by the same rule, so an app that lost the ids, as a reload loses them, finds its questions again.
 - **A re-call on the same key until `expiresAt` (F5)** never raises a second confirmation. It returns the stored state: `CONFIRMATION_PENDING` while pending; the stored outcome once `confirmed` (the result of the one run); `CONFIRMATION_DECLINED` once declined. After `expiresAt`, a re-call raises a new one.
 - **`confirmation-withdraw { notification }`** by the caller ends it as `withdrawn`. So do:
   - an unload of the app (R14);
@@ -914,6 +915,7 @@ export interface NotificationV1 {
 | `notification-act` | mutation, human | `{ notification; answer?: 'confirm' \| 'decline' }` | The action's result with `state: 'done'`, or `{ state }` |
 | `confirmation-get` | query | `{ notification }` | `{ state; reason?; result?; expiresAt }`, for the caller that raised it |
 | `confirmation-withdraw` | mutation | `{ notification }` | `{ state: 'withdrawn' }`, for the caller that raised it |
+| `confirmation-list` | query | `{}` | `{ confirmations }`, the caller's own still pending, with their input (D237) |
 
 - **Rates:** 10 pushes a minute per source, and **5 for an agent**. Sticky toasts count. A push past the rate gives `RATE_LIMITED`, `details: { limit, retryAfterMs }`, and the suggestion says the rate is fixed.
 - **The shell pushes** notices for:
@@ -924,7 +926,7 @@ export interface NotificationV1 {
   - a deferred unload;
   - an orphan autonomy row, to the owners who may enter its project;
   - an app refused by a limit, to owners, once a window (11).
-- **`confirmation-get` and `confirmation-withdraw`** are callable by the agent interface and by the raising app's port. `confirmation` joins the shell's domains.
+- **`confirmation-get` and `confirmation-withdraw`** are callable by the agent interface and by the raising app's port. `confirmation` joins the shell's domains. `confirmation-list` (D237) is callable by an app's port alone at first.
 
 ### 10.3 The section
 
@@ -1037,6 +1039,15 @@ These are estimates, under D115.
 | `inbox` (new) | 10,000. **Measured (step 6):** 11,340 with confirmations, 11,941 after its trust review, the row raised under D115 and accepted by the coordinator |
 | `overlays` (new) | 11,000 |
 | `apps` | Measured by step 2 |
+
+### Amendment for #4358: the confirmation list
+
+Approved by the owner on 2026-12-09 as D238: each row this change takes over its ceiling rises by the change's growth over `main`, rounded up to the next hundred. `confirmation-list` (7.2, D237), the read an app uses to find the confirmations it raised after a reload, adds its name to the shell's command lists in the kernel's `late` chunk and to the app port's callable list in the `apps` chunks, and its definition and handler to the `late-settings` chunk. Measured with `pnpm -F @lushly-dev/loam-web budget` on `main` at `fd1131927`, with the change's kernel and SDK sources reverted and then restored, on 2026-12-09. The `late-settings` chunk (151,356 of 153,180), the kernel alone (180,042 of 182,590) and the `account` chunk (53,583 of 54,590) stay under the ceilings phase 7's 14.12 set:
+
+| Row | Ceiling before | Measured without #4358 | Measured with #4358 | Growth, rounded up | Ceiling |
+| --- | --- | --- | --- | --- | --- |
+| `lateMinified`, the kernel's `late` chunk and its imports | 205,100 | 205,008 | 205,121 | 200 | 205,300 |
+| `appsMinified`, the kernel's `apps` chunks and imports, with classic Zod | 529,640 | 529,604 | 529,677 | 100 | 529,740 |
 
 ## 15. Accessibility
 

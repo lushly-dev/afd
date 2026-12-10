@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import type { MailClient } from '../src/reply.js';
 import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
-import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const AT = new Date(2026, 11, 6, 10, 0).getTime();
@@ -68,14 +68,16 @@ function viewOf(answers: Record<string, Answer[]> = {}) {
 	};
 	const rendered: string[] = [];
 	const shell: { view?: ReplySetsView } = {};
+	// The follow-up reads V9 schedules, kept to run when the test says (#4466, finding 324).
+	const timers: Array<() => void> = [];
 	const view = new ReplySetsView(
 		client,
 		() => rendered.push(shell.view?.notice?.text ?? ''),
 		() => AT,
-		() => {}
+		(_ms, run) => timers.push(run)
 	);
 	shell.view = view;
-	return { ...script, view, shown, holdNext, release, rendered };
+	return { ...script, view, shown, holdNext, release, rendered, timers };
 }
 
 /** What set 2's editor shows: its status and progress, notice, drafts, choice and preview. */
@@ -156,6 +158,84 @@ describe('V9: a Save’s outcome and the element (F7k re-check 51)', () => {
 		expect(view.notice?.text ?? '').not.toMatch(/not known/);
 		release('mail-replyset-show', ok(savedOne));
 		expect(await saved).toBe(true);
+	});
+});
+
+describe('V9: a lost Cancel and the element (#4466, finding 323)', () => {
+	it('recheck 323: tells the element once before its read again', async () => {
+		const { view, holdNext, release, rendered } = viewOf({
+			'mail-replyset-update': [failed('MOUNT_TIMEOUT')],
+		});
+		await view.openSet(1);
+		view.choose(1, true);
+		view.choose(2, true);
+		await view.review();
+		await view.send();
+		holdNext('mail-replyset-show', 1);
+		const from = rendered.length;
+		const cancelling = view.cancelSend();
+		await settle();
+		const lost = view.notice?.text ?? '';
+		expect(lost).toMatch(/usable answer/);
+		// "Cancelling the send", then the lost Cancel once: never the same notice told twice in a row.
+		expect(rendered.slice(from).filter((text) => text === lost)).toHaveLength(1);
+		release('mail-replyset-show', ok(four));
+		await cancelling;
+	});
+});
+
+describe('V9: set 2’s own commands while set 1’s Save waits (#4466, finding 322)', () => {
+	it('recheck 322: set 2 previews and sends its own replies, and set 1’s late answer leaves them as they are', async () => {
+		const { view, holdNext, release, named } = viewOf({
+			'mail-replyset-part-preview': [
+				(input) => ok(partPreview(input.replyset as number, 4, written(2))),
+			],
+		});
+		await view.openSet(1);
+		view.typeReply(1, 'One.');
+		holdNext('mail-replyset-update');
+		const saving = view.saveReply(1);
+		await settle();
+		await view.openSet(2);
+		expect(view.acting).toBe(false);
+		view.choose(1, true);
+		view.choose(2, true);
+		await view.review();
+		expect(view.canSend).toBe(true);
+		await view.send();
+		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
+			{ replyset: 2, revision: 4, createdAt: MADE, replies: [1, 2] },
+		]);
+		const before = editorOf(view);
+		expect(view.waiting).toBe(true);
+		release('mail-replyset-update', ok(savedOne));
+		await saving;
+		await settle();
+		expect(editorOf(view)).toEqual(before);
+		expect(view.waiting).toBe(true);
+	});
+});
+
+describe('V9: the writing a Save keeps while two sets’ actions run (#4466, merge review)', () => {
+	it('lets set 2’s writing go when its Save throws while set 1’s Save waits', async () => {
+		const lost = (input: Record<string, unknown>) => {
+			if (input.replyset === 2) throw new Error('the call was lost');
+			return ok(savedOne);
+		};
+		const { view, holdNext, release } = viewOf({ 'mail-replyset-update': [lost] });
+		await view.openSet(1);
+		view.typeReply(1, 'One.');
+		holdNext('mail-replyset-update', 1);
+		const saving = view.saveReply(1);
+		await settle();
+		await view.openSet(2);
+		view.typeReply(1, 'Two.');
+		await view.saveReply(1).catch(() => false);
+		await settle();
+		// Set 1's Save still runs, but nothing writes to set 2, which the drafts are on: an open erasing them need not wait.
+		expect(view.working).toBe(null);
+		release('mail-replyset-update', ok(savedOne));
+		await saving;
 	});
 });
 
@@ -300,7 +380,7 @@ describe('V9: every command whose answer lands after another set opened (F7k re-
 			for (const [index, answer] of command.answers.entries())
 				for (const phase of rereads.includes(command.held) ? ['call', 'read again'] : ['call']) {
 					const again = phase === 'read again';
-					const { view, holdNext, release } = viewOf({
+					const { view, holdNext, release, timers, named } = viewOf({
 						// The list's first page has more, so Next page has a page to read.
 						'mail-replyset-list': [ok({ replysets: [], nextCursor: 'c' })],
 						// Read again held: the command's own call is answered at once.
@@ -314,12 +394,23 @@ describe('V9: every command whose answer lands after another set opened (F7k re-
 					await settle();
 					await view.openSet(2);
 					const before = editorOf(view);
+					// Set 2's editor is its own while set 1's command waits (#4466, finding 322).
+					if (view.acting || view.replies[0]?.editable !== true)
+						touched.push(`${command.name} #${index} ${phase}: set 2 read-only while it waits`);
 					const given = again
 						? release('mail-replyset-show', ok(four))
 						: release(command.held, answer);
 					if (!given) touched.push(`${command.name} #${index} ${phase}: never asked`);
 					await running;
 					await settle();
+					// The reads set 1's command scheduled run now that set 2 is open: none reads set 2 (finding 324).
+					const readsOf2 = () =>
+						named('mail-replyset-show').filter((call) => call.input.replyset === 2).length;
+					const reads = readsOf2();
+					for (const run of timers.splice(0)) run();
+					await settle();
+					if (readsOf2() !== reads)
+						touched.push(`${command.name} #${index} ${phase}: a scheduled read read set 2`);
 					const after = editorOf(view);
 					if (JSON.stringify(after) !== JSON.stringify(before))
 						touched.push(
@@ -327,5 +418,5 @@ describe('V9: every command whose answer lands after another set opened (F7k re-
 						);
 				}
 		expect(touched).toEqual([]);
-	});
+	}, 30_000); // About 70 walks, each settling on timers.
 });

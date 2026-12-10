@@ -649,6 +649,8 @@ export const APP_CALLABLE_SHELL_COMMANDS = [
 	'notification-push',
 	'confirmation-get',
 	'confirmation-withdraw',
+	// Listed while they wait, so an app finds its own again after a reload (#4358).
+	'confirmation-list',
 	'experiment-check',
 ] as const;
 

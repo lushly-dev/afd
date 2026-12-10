@@ -192,6 +192,7 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'palette-run': { command: 'project-get' },
 	'confirmation-get': { notification: 'ntf_0000000000000000' },
 	'confirmation-withdraw': { notification: 'ntf_0000000000000000' },
+	'confirmation-list': {},
 	// Phase 5's step 11a (9.5, T40): a human-only confirmation group action, with a nonexistent group.
 	'confirmation-group-act': {
 		group: 'cps_0000000000000000/1',

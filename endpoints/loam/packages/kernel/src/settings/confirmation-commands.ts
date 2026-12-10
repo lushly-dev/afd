@@ -1,11 +1,12 @@
 /**
  * @fileoverview Confirmation caller commands (`confirmation-get`, `confirmation-withdraw`, phase 4 spec 7.2;
- * phase 5 step 16, 10.1.8): caller-isolated read and withdrawal of pending confirmations.
+ * phase 5 step 16, 10.1.8; `confirmation-list`, #4358): caller-isolated reads and withdrawal of pending confirmations.
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type {
+	ConfirmationListedV1,
 	ConfirmationPreviewV1,
 	ConfirmationStateV1,
 	ConfirmationV1,
@@ -58,11 +59,11 @@ export interface ConfirmationCommandHelpers {
 	): CommandResult<never>;
 }
 
-/** Build `confirmation-get` and `confirmation-withdraw` (7.2). */
+/** Build `confirmation-get`, `confirmation-withdraw` (7.2) and `confirmation-list` (#4358). */
 export function createConfirmationReadCommands(
 	deps: ConfirmationDeps,
 	helpers: ConfirmationCommandHelpers
-): [ZodCommandDefinition, ZodCommandDefinition] {
+): [ZodCommandDefinition, ZodCommandDefinition, ZodCommandDefinition] {
 	const { kit } = deps;
 	const { z } = kit;
 	const oneInput = z.strictObject({
@@ -173,7 +174,70 @@ export function createConfirmationReadCommands(
 		},
 	});
 
-	return [get as unknown as ZodCommandDefinition, withdrawOne as unknown as ZodCommandDefinition];
+	const noInput = z.strictObject({});
+	const noJson: JsonSchema = { type: 'object', properties: {}, additionalProperties: false };
+
+	/**
+	 * The caller's own outstanding confirmations (#4358, the owner's decision of 2026-12-06): by the same ownership rule
+	 * and for the same person as `confirmation-get`, each still waiting for the person and not yet running, with the
+	 * input it was asked with, so an app that lost the ids, as a reload loses them, finds the questions it raised.
+	 */
+	const list = kit.define<typeof noInput, { confirmations: ConfirmationListedV1[] }>({
+		name: 'confirmation-list',
+		title: 'List my waiting confirmations',
+		description:
+			'List the confirmations this caller raised that still wait for the person, each with its id, command, input and expiry; read one with confirmation-get',
+		category: 'confirmation',
+		mutation: false,
+		executionTime: 'instant',
+		// An app's port alone at first (D237): never the agent interface, whose bucket every agent of the person shares.
+		// The port runs it on the palette's registry through its own list (`apps/port-callable.ts`), so the handler refuses
+		// every caller but an app, the person's own palette included.
+		expose: { agent: false },
+		input: noInput,
+		jsonSchema: noJson,
+		async handler(_input, context) {
+			const caller = bucketOf(deps.openerOf(context));
+			if (caller === undefined || !caller.startsWith('app:')) {
+				return helpers.fail(
+					'CALL_NOT_GRANTED',
+					'Only an app lists the confirmations it raised',
+					'Read one confirmation by the id CONFIRMATION_PENDING gave, with confirmation-get'
+				);
+			}
+			const person = helpers.personOf(context);
+			if (person === undefined) return kit.success({ confirmations: [] });
+			helpers.readOrder(context);
+			const session = sessionOfCall(context);
+			const now = kit.callNow(context);
+			const confirmations = (await helpers.rowsOf(person))
+				.filter(
+					(each) =>
+						ownedBy(each, caller, session) &&
+						each.claim === undefined &&
+						stateNow(each.confirmation, now) === 'pending' &&
+						deps.allows(context.actor as AccessActorV1, each.scope)
+				)
+				.sort((a, b) => a.createdAt - b.createdAt)
+				.map(
+					(each): ConfirmationListedV1 => ({
+						notification: each.id,
+						command: each.confirmation.command,
+						...(each.confirmation.input !== undefined
+							? { input: structuredClone(each.confirmation.input) }
+							: {}),
+						expiresAt: each.confirmation.expiresAt,
+					})
+				);
+			return kit.success({ confirmations });
+		},
+	});
+
+	return [
+		get as unknown as ZodCommandDefinition,
+		withdrawOne as unknown as ZodCommandDefinition,
+		list as unknown as ZodCommandDefinition,
+	];
 }
 
 export interface PromptSettleHelpers {

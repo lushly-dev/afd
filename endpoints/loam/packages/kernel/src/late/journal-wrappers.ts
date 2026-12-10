@@ -404,6 +404,9 @@ export function redactWrapped(
 					changed(changed(notice, 'action', within), 'confirmation', within)
 				),
 			};
+		// Each listed confirmation's input as its own command's entry would keep it (#4358).
+		if (command === 'confirmation-list')
+			return { ...data, confirmations: each(data.confirmations, within) };
 		if (command === 'overlay-list')
 			return {
 				...data,

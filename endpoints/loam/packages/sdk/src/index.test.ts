@@ -184,6 +184,20 @@ describe('confirmationsOver: the confirmations an app raised (phase 4 specificat
 		]);
 	});
 
+	it('lists the ones still waiting (#4358)', async () => {
+		const waiting = {
+			notification: 'ntf_0000000000000001',
+			command: 'a-b',
+			input: {},
+			expiresAt: 5,
+		};
+		const { client, call } = clientOf({
+			'confirmation-list': success({ confirmations: [waiting] }),
+		});
+		expect(await confirmationsOver(client).list()).toEqual([waiting]);
+		expect(call.mock.calls).toEqual([['confirmation-list', {}]]);
+	});
+
 	it("rejects with the refusal's code and suggestion, or in its own words", async () => {
 		const refused = failure({
 			code: 'NOTIFICATION_NOT_FOUND',

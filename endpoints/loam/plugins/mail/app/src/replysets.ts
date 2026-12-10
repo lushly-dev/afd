@@ -54,12 +54,12 @@ import {
 } from './replyset-outcome.js';
 import { datingBy, laterBy, makeSet, readSet } from './replyset-reads.js';
 import { type AskedOn, holds, type Ticket, ticketOf } from './replyset-result.js';
+import { Recovery, RunningActions } from './replyset-running.js';
 import { CopySaid } from './replyset-said.js';
 import { type Begun, type Question, questionIn, ReplySetSending } from './replyset-sending.js';
 import type { Field } from './replyset-unknown.js';
 import {
 	aboutSet,
-	asOf,
 	chosenWords,
 	clockOf,
 	isUnsent,
@@ -70,6 +70,7 @@ import {
 	questionRowOf,
 	type ReplyRow,
 	type ReplySetRow,
+	readStarted,
 	replyFacts,
 	replyRowOf,
 	replySetRowOf,
@@ -91,13 +92,12 @@ export class ReplySetsView {
 	readonly #changed: () => void;
 	/** Counts what V9 shows: opening the list or a set starts anew, and an older read is dropped. */
 	#epoch = 0;
-	/** The action running, so only it releases `acting`. */
+	/** The latest action begun, so only it lets its progress words go. */
 	#action = 0;
-	/**
-	 * The set that action writes to, captured as its write begins, or null once it only reads, which neither changes nor
-	 * keeps the writing: a preview's read (#4338, findings 25 and 33), or the reads after a write (findings 32, 42, 88).
-	 */
-	#writes: number | null = null;
+	/** Each action running, by the set it began on and the set it writes to (#4466, findings 322 and 33). */
+	readonly #running = new RunningActions();
+	/** Whether Loam has told this V9 which of its inbox questions still wait (#4358). */
+	readonly #recovery: Recovery;
 	/** The set V9 opened last, so a read the checks accepted is shown in its place (finding 49). */
 	#shownId: number | null = null;
 	#open = false;
@@ -129,7 +129,6 @@ export class ReplySetsView {
 
 	mode: ReplySetsMode = 'list';
 	loading = false;
-	acting = false;
 	notice: Explained | null = null;
 	/** The set shown, as the engine last returned it. */
 	set: ReplySetData | null = null;
@@ -153,6 +152,7 @@ export class ReplySetsView {
 		this.#later = later;
 		this.#sending = new ReplySetSending(now);
 		this.#list = new ReplySetList(client, this.#sending, this.#dating);
+		this.#recovery = new Recovery(client, this.#sending, this.#changed);
 	}
 
 	/** Why Loam could not show the chosen send to confirm it (5.3, Q4 (b)), or the preview's refusal. */
@@ -167,7 +167,7 @@ export class ReplySetsView {
 
 	/** When a read began, as V9 dates what it shows (the contract, 1). */
 	#when(time: number | null): string {
-		return time === null ? 'as of an earlier read' : asOf(time, this.#now());
+		return time === null ? 'from an earlier read' : readStarted(time, this.#now());
 	}
 
 	/** Whether the list is empty as a successful read showed it, never because a read failed (finding 271). */
@@ -361,7 +361,7 @@ export class ReplySetsView {
 
 	/** The set a Save, Send or Cancel writes to while the drafts are on it: an open erasing them waits (#4338, 88). */
 	get working(): number | null {
-		return this.acting && this.#writes === this.#drafts.replyset ? this.#writes : null;
+		return this.#running.writing(this.#drafts.replyset);
 	}
 
 	/** Whether Mail may already have saved the writing: a lost Save's field still as submitted (#4338, finding 31). */
@@ -410,9 +410,9 @@ export class ReplySetsView {
 		return this.#saving;
 	}
 
-	/** Said beside Save while a question V9 raised waits, naming its replies (`saveNoteFor`). */
+	/** Said beside Save (`saveNoteFor`): a set open or partial in the newest accepted read may hold a send (#4358). */
 	get saveNote(): string {
-		return saveNoteFor(this.#waitingHere);
+		return saveNoteFor(this.#waitingHere, this.#recovery.mayWait(this.set && this.state));
 	}
 
 	/** Cancel's own words, naming every reply the questions it fences name (`cancelTextFor`). */
@@ -699,6 +699,7 @@ export class ReplySetsView {
 		// The copy Mail's newest read or refusal showed, even if this read fails: another's state goes now (finding 32).
 		else this.#toCopy({ id: replyset, createdAt: copy });
 		this.#changed();
+		void this.#recovery.ask();
 		try {
 			await this.#read(epoch, replyset);
 			// A conflict a Save met, or its lost answer, while the person was elsewhere is shown on reopening (147, 156).
@@ -723,6 +724,7 @@ export class ReplySetsView {
 	 */
 	async refresh(): Promise<void> {
 		if (!this.#open || this.acting) return;
+		if (this.mode === 'set') void this.#recovery.ask(); // Until Loam answers usably (#4358).
 		const epoch = this.#epoch;
 		// The set being opened is read too: a read begun later than its opening's is newer (finding 49).
 		const shown = this.set?.id ?? this.#shownId;
@@ -1064,7 +1066,7 @@ export class ReplySetsView {
 				{ ...madeOn(set, createdAt, revision), replies } // Mail refuses it on any other copy (#4453).
 			);
 			// The write is done: only reads follow, which hold no open of another set (#4338, finding 49).
-			if (action === this.#action) this.#writes = null;
+			this.#running.readsOnly(action);
 			// Read again on the follow-up schedule, whatever it says, while what is shown stays open (the contract, 3).
 			this.#followUp(epoch);
 			const made = this.#sending.copyIn(replyset, result, createdAt, begun);
@@ -1190,7 +1192,7 @@ export class ReplySetsView {
 				input
 			);
 			// The write is done: only reads follow, which hold no open of another set (findings 32 and 42).
-			if (action === this.#action) this.#writes = null;
+			this.#running.readsOnly(action);
 			const at = this.#now(); // When it answered, not the read after (289).
 			// Its set checked before either success branch: a success with none V9 can use is said as lost (211, 218, 219).
 			const asked = { ...input, replyset, revision };
@@ -1273,11 +1275,10 @@ export class ReplySetsView {
 			// A lost Cancel is said only as such, dated, before the read again that may settle it (the contract, 6), and only
 			// while the copy of the set it was asked on is shown at that revision (findings 211, 218, 298, 303 and 307). A
 			// lost Save leaves its draft as typed, said by the drafts' own notice (the draft rule, findings 156 and 311).
-			if (cancel && lost) {
-				if (unknown && this.#holds(ticket, true))
-					this.#pending(replyset, [], unknown, { revision, createdAt: ticket.createdAt });
-			} else if (!lostSave) this.notice = this.#dating.said(updated, said, at);
-			this.#changed();
+			const told = cancel && lost && unknown && this.#holds(ticket, true); // Once (#4466, finding 323).
+			if (told) this.#pending(replyset, [], unknown, { revision, createdAt: ticket.createdAt });
+			else if (!(cancel && lost) && !lostSave) this.notice = this.#dating.said(updated, said, at);
+			if (!told) this.#changed(); // `#pending` told it.
 			// A change refused for the set's state, a cancel as a confirmation that won the race sent it, or a save as a send
 			// of unknown outcome began: the set is read again, so V9 shows what Mail did (findings 83 and 87).
 			await this.#reread(epoch, replyset, '');
@@ -1468,13 +1469,17 @@ export class ReplySetsView {
 		this.#changed();
 	}
 
+	/** Whether an action begun on the set shown runs: only its editor is read-only, not the list (#4466, 322). */
+	get acting(): boolean {
+		return this.mode === 'set' && this.#shownId !== null && this.#running.on(this.#shownId);
+	}
+
 	/** Begins an action, writing to `writes` or (null) only reading, set before the guard hears of it (33, 88). */
 	#begin(note: string, writes: number | null): number {
 		const action = ++this.#action;
+		this.#running.start(action, this.#shownId ?? -1, writes);
 		this.#list.claim(); // A list read in flight no longer owns the rows.
-		this.#writes = writes;
 		this.loading = false;
-		this.acting = true;
 		this.notice = null;
 		this.#note = this.#doing = note;
 		this.#changed();
@@ -1483,10 +1488,8 @@ export class ReplySetsView {
 
 	/** Ends `action`: its own progress words go, if still shown, so one dropped as moot leaves none (finding 320). */
 	#end(action: number): void {
-		if (action === this.#action) {
-			this.acting = false;
-			if (this.#note === this.#doing) this.#note = '';
-		}
+		this.#running.end(action);
+		if (action === this.#action && this.#note === this.#doing) this.#note = '';
 		this.#changed();
 	}
 

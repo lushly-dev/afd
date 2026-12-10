@@ -13,13 +13,13 @@ export type {
 } from './replyset-data.js';
 export { lostText, UNKNOWN_TEXT, WAITING_TEXT } from './replyset-outcome.js';
 export {
-	asOf,
 	clockOf,
 	isUnsent,
 	type PreviewRow,
 	type QuestionRow,
 	type ReplyRow,
 	type ReplySetRow,
+	readStarted,
 	replySetRowOf,
 	replyStateWords,
 	type Saving,

@@ -1122,4 +1122,29 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D236',
 		approvedOn: '2026-12-09',
 	},
+	{
+		row: 'lateMinified',
+		from: 205_100,
+		to: 205_300,
+		measured: 205_121,
+		reason:
+			"#4358: `confirmation-list`, the read an app uses to find its waiting confirmations after a reload, in the shell's command lists (+113 over main)",
+		amendment:
+			'endpoints/loam/docs/phases/4-settings/spec.md#amendment-for-4358-the-confirmation-list',
+		approvedBy: 'owner',
+		approval: 'D238',
+		approvedOn: '2026-12-09',
+	},
+	{
+		row: 'appsMinified',
+		from: 529_640,
+		to: 529_740,
+		measured: 529_677,
+		reason: "#4358: `confirmation-list` in the app port's callable list (+73 over main)",
+		amendment:
+			'endpoints/loam/docs/phases/4-settings/spec.md#amendment-for-4358-the-confirmation-list',
+		approvedBy: 'owner',
+		approval: 'D238',
+		approvedOn: '2026-12-09',
+	},
 ]);

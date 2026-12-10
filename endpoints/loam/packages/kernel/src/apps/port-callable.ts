@@ -27,9 +27,10 @@ export function appCallable(
 		// And step 4's dialog and prompt (6.1), on the same terms.
 		'dialog-open',
 		'prompt-open',
-		// Step 6's confirmations (7.2, 12): the ones this app raised, read and withdrawn.
+		// Step 6's confirmations (7.2, 12): the ones this app raised, read and withdrawn, and listed while they wait (#4358).
 		'confirmation-get',
 		'confirmation-withdraw',
+		'confirmation-list',
 		// Step 9's experiments (5.4, 12): whether one of the app's own is on for the person, `EXPERIMENT_NOT_OWNED` past them.
 		'experiment-check',
 		// Phase 5's step 10 (9.2): whatever the grants, so an app without `events` hears `GRANT_REQUIRED` from its handler.

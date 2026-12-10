@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
-import { MADE, replysetData, written } from './replyset-fixtures.js';
+import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -142,4 +142,49 @@ describe('V9: a lost Save is never said saved (F7k re-check 14, rewritten in 15)
 		expect(undated(view.outcome)).not.toBe('Reply 1 saved');
 		expect(view.unsent.map((row) => row.text)).toEqual(['New.']);
 	});
+});
+
+describe('V9: an off-screen send is not read again for another set (#4353, F7k re-check 14)', () => {
+	// Fixed by F7k's re-check 40, which removed the reconciliation that re-read such a send; this pins it.
+	for (const [what, answer] of [
+		['of unknown outcome', failed('SEND_OUTCOME_UNKNOWN', 'lost')],
+		[
+			'waiting in the inbox',
+			failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } }),
+		],
+	] as const)
+		it(`recheck 102: a send ${what}, its follow-ups run, is not read while set 2 opens and refreshes four times`, async () => {
+			const script = scripted({
+				'mail-replyset-show': [
+					(input) => (input.replyset === 1 ? ok(three) : ok(replysetData(2, 4, written(3)))),
+				],
+				'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1)))],
+				'mail-replyset-part-send': [answer],
+			});
+			const timers: Array<() => void> = [];
+			const view = new ReplySetsView(
+				script.client,
+				() => {},
+				() => 1_000_000,
+				(_ms, run) => timers.push(run)
+			);
+			await view.openSet(1);
+			view.choose(1, true);
+			await view.review();
+			await view.send();
+			// Its follow-up reads, at 2, 10 and 30 s, run while set 1 is shown: each reads it.
+			expect(timers).toHaveLength(3);
+			for (const run of timers.splice(0)) run();
+			await settle();
+			const readsOf = (replyset: number) =>
+				script.named('mail-replyset-show').filter((call) => call.input.replyset === replyset)
+					.length;
+			const ofOne = readsOf(1);
+			await view.openSet(2);
+			for (let i = 0; i < 4; i++) await view.refresh();
+			for (const run of timers.splice(0)) run();
+			await settle();
+			expect(readsOf(2)).toBe(5);
+			expect(readsOf(1)).toBe(ofOne);
+		});
 });
