@@ -7,7 +7,6 @@
 import { written } from './replyset-checks.js';
 import type {
 	ListedReplySet,
-	PartPreview,
 	QuestionData,
 	ReplyData,
 	ReplySetData,
@@ -82,12 +81,6 @@ export const isUnsent = (reply: Pick<ReplyData, 'state'>): boolean =>
 
 /** Whether `text` is written as Mail counts it, never by JavaScript's `trim` (finding 274). */
 export const isWritten = (text: string | null | undefined): boolean => written(text);
-
-/** How many replies are chosen, against `most`, the most one send may name. */
-export const chosenWords = (chosen: number, most: number): string =>
-	chosen === 0
-		? `Choose the replies to send now. Loam shows at most ${most} in one confirmation, so a larger set goes in several`
-		: `${chosen} chosen, of at most ${most} at once`;
 
 /** A listed set's row: its state and sent count dated `when`, by the read they came from (the contract, 1). */
 export function replySetRowOf(set: ListedReplySet, when: string): ReplySetRow {
@@ -277,15 +270,6 @@ export function replyRowOf(reply: ReplyData, shown: ReplyShown): ReplyRow {
 	};
 }
 
-/** One reply of the preview read for Send, as Loam will show it. */
-export interface PreviewRow {
-	reply: number;
-	to: string;
-	subject: string;
-	text: string;
-	facts: string[];
-}
-
 /** The set's facts in the app's words: its counts, `counted` its sent count, the account, its origin and its maker. */
 export function aboutSet(set: ReplySetData, counted: string, differs: boolean): string[] {
 	const differ = differs ? ` · ${set.differsCount ?? 0} differ from your shared answer` : '';
@@ -299,19 +283,4 @@ export function aboutSet(set: ReplySetData, counted: string, differs: boolean): 
 			: 'From chosen messages',
 		`Made by ${writerWords(set.creator)}, at revision ${set.revision}`,
 	];
-}
-
-/** The preview's replies, as Loam will show them. */
-export function previewRowsOf(preview: PartPreview | null): PreviewRow[] {
-	return (preview?.replyset.replies ?? []).map((reply) => ({
-		reply: reply.reply,
-		to: who({ name: reply.content.toName, address: reply.content.to }),
-		subject: oneLine(reply.content.subject ?? '') || 'No subject',
-		text: bodyText(reply.content.text ?? ''),
-		facts: [
-			`Reply ${reply.reply}`,
-			reply.differs ? 'Differs from your shared text' : 'The same as your shared text',
-			...(reply.replyToDiffers ? ['Its message asks for replies elsewhere'] : []),
-		],
-	}));
 }

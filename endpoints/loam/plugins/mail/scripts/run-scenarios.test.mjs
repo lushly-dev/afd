@@ -9,7 +9,14 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, selectScenarios, tagsOf } from './run-scenarios.mjs';
+import {
+	DEFAULT_SEED,
+	jobOf,
+	parseArgs,
+	seedFor,
+	selectScenarios,
+	tagsOf,
+} from './run-scenarios.mjs';
 
 const folder = mkdtempSync(join(tmpdir(), 'mail-run-scenarios-'));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -88,6 +95,20 @@ test("the mail app's scenario files all read, and `slice` names jobs 7, 10 and 1
 			'what-needs-me.scenario.yaml',
 		]
 	);
-	for (const tag of ['f7c', 'f7e', 'f7g', 'f7i', 'f7k', 'f7m'])
+	for (const tag of ['f7c', 'f7e', 'f7g', 'f7i', 'f7k', 'f7m', 'f9'])
 		assert.ok(selectScenarios([app], [tag]).length > 0, tag);
+});
+
+test('jobOf and seedFor map F9 batch-review jobs to their seeds and default to mail-f-base', () => {
+	assert.equal(
+		jobOf('name: X\njob: review-a-batch-in-sends\ntags: [f9]\n'),
+		'review-a-batch-in-sends'
+	);
+	assert.equal(jobOf("job: 'send-the-rest-after-a-break' # B3\n"), 'send-the-rest-after-a-break');
+	assert.equal(jobOf('name: NoJob\nsteps: []\n'), null);
+	const app = fileURLToPath(new URL('../docs/scenarios/app/', import.meta.url));
+	assert.equal(seedFor(join(app, 'review-a-batch-in-sends.scenario.yaml')), 'mail-f9-forty');
+	assert.equal(seedFor(join(app, 'send-the-rest-after-a-break.scenario.yaml')), 'mail-f9-partial');
+	assert.equal(seedFor(join(app, 'agent-proposes-a-batch.scenario.yaml')), DEFAULT_SEED);
+	assert.equal(seedFor(join(app, 'review-reply-set.scenario.yaml')), DEFAULT_SEED);
 });

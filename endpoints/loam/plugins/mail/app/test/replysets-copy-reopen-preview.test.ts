@@ -8,22 +8,22 @@
 import { describe, expect, it } from 'vitest';
 import { DAY, row, viewOf } from './replyset-copies.js';
 import { MADE } from './replyset-fixtures.js';
+import { lastPreview, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: reopening on another copy lets the earlier copy’s preview go, read or not (#4453)', () => {
-	it('review 32: no preview, refusal or choice of the earlier copy is kept when the read fails', async () => {
+	it('review 32: no preview or outcome of the earlier copy is kept when the read fails', async () => {
 		const { view, mail } = viewOf();
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		expect(view.preview).not.toBeNull();
+		await previewIds(view, [1]);
+		expect(lastPreview(view)).not.toBeNull();
 		mail.list = ok({ replysets: [row(MADE + DAY)], nextCursor: null });
 		await view.openList();
 		mail.now = failed('STORE_FAILED', 'busy');
 		await view.openSet(1);
 		expect(view.set).toBeNull();
-		expect(view.preview).toBeNull();
-		expect(view.previewRows).toEqual([]);
-		expect(view.ceiling).toBeNull();
+		expect(view.batch).toBeNull();
+		expect(view.batchPreviews).toEqual([]);
+		expect(view.batchOutcomes).toEqual([]);
 	});
 });

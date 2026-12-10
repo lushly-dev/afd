@@ -998,8 +998,7 @@ describe('review pass 3 (#4338)', () => {
 			'mail-replyset-part-preview': [preview.answer],
 		});
 		await until(() => shown.field(replyThree)?.value === 'Yes.', 'reply 3');
-		shown.element.chooseReply(3, true);
-		shown.element.reviewReplies();
+		previewPartOn(shown.element, [3]);
 		await until(() => shown.named('mail-replyset-part-preview').length === 1, 'the preview');
 		shown.element.go('replyset/2');
 		await until(() => shown.element.replysetTitle === 'Reply set 2', 'set 2, unasked');
@@ -1008,6 +1007,26 @@ describe('review pass 3 (#4338)', () => {
 });
 
 // Review pass 4 (Astra): each finding, failing on the fourth pass's sources (`14a6454f5`).
+
+/** Dispatches `batch-review-preview` to `element` on the real kit path. */
+function previewPartOn(element: MailReply, ids: number[], part = 1): void {
+	const batch = element.replysetBatch;
+	element.onBatchReviewPreview(
+		new CustomEvent('batch-review-preview', {
+			detail: { copy: batch?.copy ?? 0, revision: batch?.revision ?? 0, part, ids },
+		})
+	);
+}
+
+/** Dispatches `batch-review-act` to `element` on the real kit path. */
+function actPartOn(element: MailReply, ids: number[], part = 1): void {
+	const batch = element.replysetBatch;
+	element.onBatchReviewAct(
+		new CustomEvent('batch-review-act', {
+			detail: { copy: batch?.copy ?? 0, revision: batch?.revision ?? 0, part, ids },
+		})
+	);
+}
 
 /** A proposed story as Mail opens it, and the calls that open it. */
 const story = {
@@ -1302,10 +1321,9 @@ describe('review pass 4 (#4338)', () => {
 		const { element, field, named } = await onKeptApart('Mine.', {
 			'mail-replyset-part-preview': [preview.answer],
 		});
-		element.chooseReply(3, true);
 		element.go('replyset/2');
 		await until(() => field('.discard-writing'), 'the question, with Discard');
-		element.reviewReplies();
+		previewPartOn(element, [3]);
 		await until(() => named('mail-replyset-part-preview').length === 1, 'the preview');
 		await settle();
 		expect(field('.discard-writing')).not.toBeNull();
@@ -1832,7 +1850,7 @@ describe('review pass 6 (#4338)', () => {
 				(input) => {
 					if (input.replyset === 2) return ok(replysetData(2, 4, written(3)));
 					reads++;
-					return reads <= 2 ? ok(replysetData(1, 4, written(3))) : after.answer();
+					return reads <= 1 ? ok(replysetData(1, 4, written(3))) : after.answer();
 				},
 			],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1)))],
@@ -1840,15 +1858,15 @@ describe('review pass 6 (#4338)', () => {
 			'mail-status': [quiet],
 		});
 		await until(() => field(replyThree)?.value === 'Yes.', 'set 1');
-		element.chooseReply(1, true);
-		element.reviewReplies();
+		previewPartOn(element, [1]);
 		await until(
 			() =>
-				named('mail-replyset-part-preview').length === 1 && reads === 2 && !element.replysetBusy,
+				named('mail-replyset-part-preview').length === 1 &&
+				element.replysetBatchPreviews.length === 1,
 			'the preview'
 		);
-		element.sendReplies();
-		await until(() => reads === 3, 'the read after the send');
+		actPartOn(element, [1]);
+		await until(() => reads === 2, 'the read after the send');
 		element.go('replyset/2');
 		await until(() => element.replysetTitle === 'Reply set 2', 'set 2, not waiting');
 		expect(question()).toBeNull();
@@ -2086,8 +2104,7 @@ describe('review pass 7 (#4338)', () => {
 		element.saveReplysetReply(3);
 		await settle();
 		expect(named('mail-replyset-update')).toHaveLength(1);
-		element.chooseReply(1, true);
-		element.reviewReplies();
+		previewPartOn(element, [1]);
 		await until(() => named('mail-replyset-part-preview').length === 1, 'the send’s review');
 	});
 
@@ -2772,15 +2789,16 @@ describe('review pass 10 (#4338)', () => {
 			'mail-status': [quiet],
 		});
 		await until(() => field(replyThree)?.value === 'Yes.', 'set 1');
-		element.chooseReply(1, true);
-		element.reviewReplies();
+		previewPartOn(element, [1]);
 		await until(
-			() => named('mail-replyset-part-preview').length === 1 && !element.replysetBusy,
+			() =>
+				named('mail-replyset-part-preview').length === 1 &&
+				element.replysetBatchPreviews.length === 1,
 			'the preview'
 		);
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		try {
-			element.sendReplies();
+			actPartOn(element, [1]);
 			await vi.advanceTimersByTimeAsync(100);
 			expect(named('mail-replyset-part-send')).toHaveLength(1);
 			typeInto(field(replyThree) as Field, 'Draft three.');
@@ -2858,7 +2876,7 @@ describe('review pass 11 (#4338)', () => {
 				(input) => {
 					if (input.replyset !== 1) return ok(replysetData(Number(input.replyset), 4, written(3)));
 					ones++;
-					return ones === 3 ? reload.answer() : ok(replysetData(1, 4, written(3)));
+					return ones === 2 ? reload.answer() : ok(replysetData(1, 4, written(3)));
 				},
 			],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1)))],
@@ -2867,18 +2885,19 @@ describe('review pass 11 (#4338)', () => {
 			'mail-status': [quiet],
 		});
 		await until(() => field(replyThree)?.value === 'Yes.', 'set 1');
-		element.chooseReply(1, true);
-		element.reviewReplies();
+		previewPartOn(element, [1]);
 		await until(
-			() => named('mail-replyset-part-preview').length === 1 && !element.replysetBusy,
+			() =>
+				named('mail-replyset-part-preview').length === 1 &&
+				element.replysetBatchPreviews.length === 1,
 			'the preview'
 		);
-		element.sendReplies();
+		actPartOn(element, [1]);
 		await until(() => named('mail-replyset-part-send').length === 1, 'the send asked');
 		element.go('replysets');
 		await until(() => !element.replysetLoading && !field(replyThree), 'the list');
 		element.go('replyset/1');
-		await until(() => ones === 3, 'set 1 again, its read pending');
+		await until(() => ones === 2, 'set 1 again, its read pending');
 		element.go('replyset/2');
 		await until(question, 'the question');
 		expect(field('#unsaved-text')?.textContent).toBe(
@@ -2926,12 +2945,11 @@ describe('review pass 11 (#4338)', () => {
 			'mail-status': [quiet],
 		});
 		await until(() => field(replyThree)?.value === 'Yes.', 'set 1');
-		element.chooseReply(1, true);
-		element.reviewReplies();
+		previewPartOn(element, [1]);
 		await until(() => named('mail-replyset-part-preview').length === 1, 'the preview asked');
 		const before = named('mail-replyset-show').length;
 		element.remove();
-		previewed.give(ok(partPreview(1, 4, written(1))));
+		previewed.give(failed('PREVIEW_CHANGED', 'changed'));
 		await settle();
 		expect(named('mail-replyset-show')).toHaveLength(before);
 		// Back in the page, the read after the preview goes, once.
@@ -3031,12 +3049,11 @@ describe('review pass 12 (#4338)', () => {
 			expect(element.replysetOutcome).toContain(
 				`Nothing sent yet · read started at ${clockOf(Date.now(), Date.now())}`
 			);
-			element.chooseReply(1, true);
-			element.reviewReplies();
+			previewPartOn(element, [1]);
 			await until(() => named('mail-replyset-part-preview').length === 1, 'the preview asked');
 			const before = named('mail-replyset-show').length;
 			element.remove();
-			previewed.give(ok(partPreview(1, 4, written(1))));
+			previewed.give(failed('PREVIEW_CHANGED', 'changed'));
 			await settle();
 			// Asked at 10:00 and held; every reply is delivered, and Mail is back at 11:00.
 			delivered = true;

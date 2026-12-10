@@ -11,6 +11,7 @@ import type { MailClient } from '../src/reply.js';
 import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -163,15 +164,13 @@ describe('V9: a success it cannot use (F7k re-check 48)', () => {
 		]) {
 			const checked = viewOf({ 'mail-replyset-part-preview': [preview] });
 			await checked.view.openSet(1);
-			checked.view.choose(1, true);
-			checked.view.choose(2, true);
 			checked.clock.after = LATER;
-			await checked.view.review();
+			await previewIds(checked.view, [1, 2]);
 			expect(checked.clock.now).toBe(LATER);
-			expect(checked.view.ceiling?.text).toBe(
+			expect(refusedPreviewText(checked.view)).toBe(
 				`Loam didn’t get a usable answer from Mail at ${clockOf(AT, LATER)}. Try checking again`
 			);
-			expect(checked.view.ceiling?.text).not.toContain(clockOf(LATER, LATER));
+			expect(refusedPreviewText(checked.view)).not.toContain(clockOf(LATER, LATER));
 		}
 	});
 });

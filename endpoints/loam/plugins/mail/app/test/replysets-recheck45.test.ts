@@ -18,6 +18,7 @@ import {
 	RUNTIME_GIVEN,
 } from './replyset-code-sources.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -77,10 +78,8 @@ async function cancelWith(cancelled: CommandResult<unknown>) {
 		'mail-replyset-update': [cancelled],
 	});
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	await view.retry();
 	expect(view.canCancel).toBe(true);
 	shown.now = failed('MOUNT_UNREACHABLE');

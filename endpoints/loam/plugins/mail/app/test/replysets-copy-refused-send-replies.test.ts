@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
+import { actIds, lastOutcome, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const replaced = () =>
@@ -17,25 +18,24 @@ describe('V9: a send refused for another copy is never settled by that copy’s 
 	const refusedOn = async (first: { reply: number; state: string; text: string }) => {
 		const made = viewOf({ 'mail-replyset-part-send': [replaced()] });
 		await made.view.openSet(1);
-		made.view.choose(1, true);
-		await made.view.review();
+		await previewIds(made.view, [1]);
 		made.mail.now = ok(anew(1, 4, [first, ...written(2, 2)]));
-		await made.view.send();
+		await actIds(made.view, [1]);
 		return made;
 	};
 
 	it('review 34: the other copy showing a reply of that number sent leaves the refusal said', async () => {
 		const { view } = await refusedOn({ reply: 1, state: 'sent', text: 'Yes.' });
 		expect(view.set?.createdAt).toBe(MADE + DAY);
-		expect(view.notice?.text).toMatch(/This send did not run/);
+		expect(outcomeNoticeText(view)).toMatch(/This send did not run/);
 	});
 
 	it('review 34: the other copy sending a reply of that number neither holds nor later lets the refusal go', async () => {
 		const { view, mail } = await refusedOn({ reply: 1, state: 'sending', text: 'Yes.' });
-		const said = view.notice;
-		expect(said?.text).toMatch(/This send did not run/);
+		const said = lastOutcome(view);
+		expect(said?.notice?.text).toMatch(/This send did not run/);
 		mail.now = ok(anew(1, 5, [{ reply: 1, state: 'sent', text: 'Yes.' }, ...written(2, 2)]));
 		await view.recheck();
-		expect(view.notice).toBe(said);
+		expect(lastOutcome(view)).toBe(said);
 	});
 });

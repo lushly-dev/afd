@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -68,11 +69,10 @@ async function opened(answers: Record<string, Answer[]> = {}, told: () => void =
 	return { ...script, view, mail, clock };
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 const facts = (view: ReplySetsView) => view.replies.map((row) => undated(row.facts[0]));
@@ -147,7 +147,7 @@ describe('V9: a terminal result for an earlier question (F7k re-check 22)', () =
 		});
 		await sendThese(view, [1]);
 		await sendThese(view, [2]);
-		expect(undated(view.notice?.text)).toBe(
+		expect(undated(outcomeNoticeText(view))).toBe(
 			'Loam reported that this send was declined. Nothing was sent'
 		);
 		expect(undated(view.outcome)).toMatch(/waiting for your answer/);
@@ -178,10 +178,9 @@ describe('V9: a preview that finds the set changed (F7k re-check 22)', () => {
 		await sendThese(view, [1]);
 		await view.refresh();
 		expect(undated(view.replies[0]?.facts[0])).toBe('Not sent');
-		view.choose(2, true);
 		shown.mail.now = reading.answer;
 		seen.length = 0;
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [2]);
 		await settle();
 		reading.give(lost);
 		await reviewing;

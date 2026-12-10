@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -71,9 +72,8 @@ describe('V9: no read removes a draft (F7k re-check 15)', () => {
 			'mail-replyset-update': [lost],
 		});
 		// Reply 2 is sent and its answer lost, so a refresh's checks read the set for it.
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [2]);
+		await actIds(view, [2]);
 		view.typeReply(1, 'One.');
 		mail.now = lost;
 		expect(await view.saveReply(1)).toBe(false);

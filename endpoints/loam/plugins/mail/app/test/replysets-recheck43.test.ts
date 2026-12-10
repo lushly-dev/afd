@@ -8,6 +8,7 @@ import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { loamSources, mailSources } from './replyset-code-sources.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -37,11 +38,10 @@ function viewOf(answers: Record<string, Answer[]> = {}) {
 	return { ...script, view, mail, clock };
 }
 
-/** Reply 1 chosen, checked and sent. */
+/** Reply 1 previewed and sent through the kit path. */
 async function sendOne(view: ReplySetsView): Promise<void> {
-	view.choose(1, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1]);
+	await actIds(view, [1]);
 }
 
 /** A view whose send waits in Loam's inbox, so Cancel is offered; Cancel's change answers `cancelled`. */
@@ -115,14 +115,13 @@ describe('V9: a refusal Loam gives, on every path (F7k re-check 43)', () => {
 
 		const preview = viewOf({ 'mail-replyset-part-preview': [refused] });
 		await preview.view.openSet(1);
-		preview.view.choose(1, true);
-		await preview.view.review();
-		said.preview = preview.view.ceiling?.text ?? '';
+		await previewIds(preview.view, [1]);
+		said.preview = refusedPreviewText(preview.view) ?? '';
 
 		const send = viewOf({ 'mail-replyset-part-send': [refused] });
 		await send.view.openSet(1);
 		await sendOne(send.view);
-		said.send = send.view.notice?.text ?? '';
+		said.send = outcomeNoticeText(send.view) ?? '';
 
 		const cancel = await waiting(refused);
 		await cancel.view.cancelSend();
@@ -142,7 +141,7 @@ describe('V9: a code in a family Loam uses, that Loam does not give (F7k re-chec
 		const send = viewOf({ 'mail-replyset-part-send': [failed(code, 'Something else')] });
 		await send.view.openSet(1);
 		await sendOne(send.view);
-		expect(send.view.notice?.text).toBe(
+		expect(outcomeNoticeText(send.view)).toBe(
 			`The send returned ${code} at ${clockOf(AT, AT)}: Something else`
 		);
 		const detail = viewOf();
@@ -168,7 +167,7 @@ describe('V9: codes Mail and Loam both give (F7k re-check 43)', () => {
 			const send = viewOf({ 'mail-replyset-part-send': [failed(code, 'Not now')] });
 			await send.view.openSet(1);
 			await sendOne(send.view);
-			expect(send.view.notice?.text).toBe(
+			expect(outcomeNoticeText(send.view)).toBe(
 				`The send returned ${code} at ${clockOf(AT, AT)}: Not now`
 			);
 			// Neither proves nothing was written: said as of unknown outcome, read while the read after it fails (298).

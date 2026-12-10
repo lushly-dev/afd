@@ -30,6 +30,11 @@ export class RunningActions {
 		this.#running.delete(action);
 	}
 
+	/** Whether `action` is still tracked as running. */
+	has(action: number): boolean {
+		return this.#running.has(action);
+	}
+
 	/** Whether an action begun on `replyset` still runs. */
 	on(replyset: number): boolean {
 		for (const { on } of this.#running.values()) if (on === replyset) return true;

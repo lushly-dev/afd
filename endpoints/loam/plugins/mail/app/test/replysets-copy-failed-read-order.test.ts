@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, lastOutcome, previewIds } from './replyset-kit.js';
 import { failed, ok, settle } from './scripted.js';
 
 const replaced = () =>
@@ -18,19 +19,18 @@ describe('V9: a read older than a refusal naming another copy says nothing when 
 		const held = holdingNext();
 		const { view } = viewOf({ 'mail-replyset-part-send': [replaced()] }, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const early = view.refresh(); // Begun before the send.
 		held.hold('mail-replyset-show'); // The send's read again.
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await settle();
-		const said = view.notice;
-		expect(said?.text).toMatch(/This send did not run/);
+		const said = lastOutcome(view);
+		expect(said?.notice?.text).toMatch(/This send did not run/);
 		await held.answer('mail-replyset-show', failed('STORE_FAILED', 'busy'));
 		await early;
 		expect(view.outcome).not.toMatch(/Couldn’t refresh/);
-		expect(view.notice).toBe(said);
+		expect(lastOutcome(view)).toBe(said);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await sending;
 	});
@@ -39,11 +39,10 @@ describe('V9: a read older than a refusal naming another copy says nothing when 
 		const held = holdingNext();
 		const { view } = viewOf({ 'mail-replyset-part-preview': [replaced()] }, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-show');
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [1]);
 		await settle();
 		await held.answer('mail-replyset-show', failed('STORE_FAILED', 'busy'));
 		await early;
@@ -51,6 +50,7 @@ describe('V9: a read older than a refusal naming another copy says nothing when 
 		expect(view.outcome).not.toMatch(/Couldn’t refresh/);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await reviewing;
-		expect(view.ceiling?.code).toBe('PREVIEW_CHANGED');
+		expect(lastOutcome(view)?.kind).toBe('refused');
+		expect(lastOutcome(view)?.notice?.text).toMatch(/PREVIEW_CHANGED/);
 	});
 });

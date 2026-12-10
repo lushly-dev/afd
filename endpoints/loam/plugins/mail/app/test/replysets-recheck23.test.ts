@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -79,11 +80,10 @@ async function opened(answers: Record<string, Answer[]> = {}, told: () => void =
 	return { ...script, view, mail, clock };
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 const facts = (view: ReplySetsView) => view.replies.map((row) => undated(row.facts[0]));
@@ -198,8 +198,7 @@ describe('V9: a waiting send a read showed delivered (F7k re-check 23)', () => {
 		await view.refresh();
 		expect(undated(view.outcome)).toBe('Partly sent: the rest can be sent later');
 		expect(view.waiting).toBe(false);
-		view.choose(2, true);
-		await view.review();
+		await previewIds(view, [2]);
 		expect(undated(view.outcome)).not.toMatch(/waiting for your answer/);
 		expect(view.waiting).toBe(false);
 		// The preview fences the set; the read after it (F7k re-check 29) shows it as Mail has it.
@@ -216,12 +215,11 @@ describe('V9: a send being dispatched (F7k re-check 23)', () => {
 			if (view) seen.push(facts(view).map(String));
 		});
 		view = shown.view;
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		await view.refresh();
 		expect(undated(view.replies[0]?.facts[0])).toBe('Not sent');
 		seen.length = 0;
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		answer.give(inbox);
 		await sending;
 	});

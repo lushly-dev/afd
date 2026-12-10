@@ -9,6 +9,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { type ReplySetFields, resetReplysets, syncReplysets } from '../src/replysets-element.js';
 import { loamSources, mailSources, RUNTIME_GIVEN } from './replyset-code-sources.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -88,15 +89,13 @@ describe('V9: Mail’s own refusal, and the read after it (F7k re-check 44)', ()
 			await save.view.saveReply(1);
 			const preview = viewOf({ 'mail-replyset-part-preview': [refused] });
 			await preview.view.openSet(1);
-			preview.view.choose(1, true);
-			preview.view.choose(2, true);
-			await preview.view.review();
+			await previewIds(preview.view, [1, 2]);
 			const said = {
 				list: list.view.notice?.text,
 				detail: detail.view.notice?.text,
 				create: made && 'failure' in made ? made.failure.text : undefined,
 				save: save.view.notice?.text,
-				preview: preview.view.ceiling?.text,
+				preview: refusedPreviewText(preview.view) ?? undefined,
 			};
 			// A Save of unknown outcome is said after the field it was for (finding 311); a refusal before writing is not.
 			for (const [path, text] of Object.entries(said))
@@ -131,22 +130,24 @@ describe('V9: a refusal from before midnight (F7k re-check 44)', () => {
 		// The send's own result too.
 		const send = viewOf({ 'mail-replyset-part-send': [failed('STORE_FAILED', 'disk')] }, late);
 		await send.view.openSet(1);
-		send.view.choose(1, true);
-		await send.view.review();
-		await send.view.send();
+		await previewIds(send.view, [1]);
+		await actIds(send.view, [1]);
 		send.clock.now = new Date(2026, 11, 7, 0, 1).getTime();
-		expect(send.view.notice?.text).toContain(` at ${clockOf(late, send.clock.now)}: `);
+		expect(outcomeNoticeText(send.view)).toContain(` at ${clockOf(late, send.clock.now)}: `);
 		// Said on screen before midnight, and the status tick after it: the element takes the date then.
 		const preview = viewOf({ 'mail-replyset-part-preview': [failed('PREVIEW_CHANGED')] }, late);
 		await preview.view.openSet(1);
-		preview.view.choose(1, true);
-		await preview.view.review();
+		await previewIds(preview.view, [1]);
 		const host = {} as ReplySetFields;
 		resetReplysets(host);
 		let shape = syncReplysets(host, preview.view, '');
-		expect(host.replysetCeiling).toContain(` at ${clockOf(late, late)}: `);
+		const previewRefused = () => {
+			const last = host.replysetBatchPreviews.at(-1);
+			return last && 'refused' in last ? last.refused.text : '';
+		};
+		expect(previewRefused()).toContain(` at ${clockOf(late, late)}: `);
 		preview.clock.now = new Date(2026, 11, 7, 0, 1).getTime();
 		shape = syncReplysets(host, preview.view, shape);
-		expect(host.replysetCeiling).toContain(` at ${clockOf(late, preview.clock.now)}: `);
+		expect(previewRefused()).toContain(` at ${clockOf(late, preview.clock.now)}: `);
 	});
 });

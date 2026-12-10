@@ -423,13 +423,30 @@ export class ReplySetSending {
 		return { ...listed, ...made, revision, state, readyReplies, totalReplies, sentReplies };
 	}
 
+	/** Cached merged `shownData` per reply set so `batchOf` keeps object-identity memoization. */
+	#shownCache = new Map<
+		number,
+		{ latest: ReplySetData; listed: ListedReplySet; data: ReplySetData }
+	>();
+
 	/** The set's facts as the store's newest data has them: its own read, with the list's state and counts when newer. */
 	shownData(replyset: number): ReplySetData | undefined {
 		const latest = this.#latest.get(replyset)?.data;
 		const listed = this.#listed.get(replyset)?.data;
 		if (!latest || !listed || !this.listNewer(replyset)) return latest;
+		const cached = this.#shownCache.get(replyset);
+		if (cached && cached.latest === latest && cached.listed === listed) return cached.data;
 		const { revision, state, readyReplies, totalReplies, sentReplies } = listed;
-		return { ...latest, revision, state, readyReplies, totalReplies, sentReplies };
+		const data: ReplySetData = {
+			...latest,
+			revision,
+			state,
+			readyReplies,
+			totalReplies,
+			sentReplies,
+		};
+		this.#shownCache.set(replyset, { latest, listed, data });
+		return data;
 	}
 
 	/** A reply's state in Mail's newest accepted read of the set: every reply sent when the list's newer read says so. */

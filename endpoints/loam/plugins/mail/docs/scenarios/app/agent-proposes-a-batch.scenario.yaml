@@ -1,6 +1,6 @@
-# Draft JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B2). Checked, not run:
-# it runs from step F9b against `loam-mail serve` on the scripted IMAP server, seeded as
-# `mail-f-base`, with an ordinary agent's token, as the agent that proposes. The data is invented:
+# JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B2). Runs from step F9b
+# against `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with an ordinary
+# agent's token, as the agent that proposes. The data is invented:
 # messages 7 and 8 are two people asking the same thing, as in `review-reply-set`.
 # What a scenario cannot show: the copilot opening the review for the person with `shell-open`
 # (phase 5's 9.3), and the review naming the agent as each reply's writer, which the kit draws from

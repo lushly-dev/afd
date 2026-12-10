@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE } from './replyset-fixtures.js';
+import { previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: the note of a command on one copy is not said on another (#4453)', () => {
@@ -15,10 +16,9 @@ describe('V9: the note of a command on one copy is not said on another (#4453)',
 			'mail-replyset-part-preview': [failed('PREVIEW_CHANGED', 'moved')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
 		const sent = [1, 2, 3].map((reply) => ({ reply, state: 'sent', text: 'Yes.' }));
 		mail.now = ok(anew(1, 6, sent));
-		await view.review();
+		await previewIds(view, [1]);
 		expect(view.set?.createdAt).toBe(MADE + DAY);
 		expect(view.outcome).not.toMatch(/check it and send again/);
 		expect(view.outcome).toMatch(/^Every reply was sent/);

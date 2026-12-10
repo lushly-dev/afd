@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /**
  * V9's copy rule (#4453; the app's amendment, 5): what belongs to one copy of a set (notes, notices, a command's own
- * result, questions, chosen replies, the preview and its refusal, lost Saves, conflicts and drafts) is let go in one
+ * result, questions, the preview and its refusal, lost Saves, conflicts and drafts) is let go in one
  * place, `#toCopy`, when another copy is shown or reopened, and a command's own refusal that names the copy now shown
  * stays, said once. This walks the main orders in which a read, a list's read, a refusal naming another copy and a
  * command's answer can land, and the orders the fourth review of #4453 found (findings 34 to 44).
@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { anew, DAY, row, viewOf } from './replyset-copies.js';
 import { MADE, replysetData, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, lastOutcome, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok, settle } from './scripted.js';
 
 const pending = () => failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } });
@@ -25,24 +26,23 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const early = view.refresh(); // Begun before the send.
 		mail.now = failed('STORE_FAILED', 'busy');
-		await view.send();
-		const said = view.notice;
-		expect(said?.text).toMatch(/This send did not run/);
+		await actIds(view, [1]);
+		const said = lastOutcome(view);
+		expect(said?.notice?.text).toMatch(/This send did not run/);
 		// The earlier copy's read, begun before Mail named another, is older: it settles nothing.
 		await held.answer('mail-replyset-show', ok(replysetData(1, 4, written(3))));
 		await early;
-		expect(view.notice).toBe(said);
+		expect(lastOutcome(view)).toBe(said);
 		mail.now = ok(anew(1, 4, written(3)));
 		await view.recheck();
 		expect(view.set?.createdAt).toBe(MADE + DAY);
-		expect(view.notice?.text).toMatch(/This send did not run/);
-		expect(view.chosen).toEqual([]);
-		expect(view.preview).toBeNull();
+		expect(outcomeNoticeText(view)).toMatch(/This send did not run/);
+		expect(view.batch?.copy).toBe(MADE + DAY);
+		expect(view.batchPreviews).toEqual([]);
 	});
 
 	it('a preview refused for another copy and read again: its refusal is said on that copy', async () => {
@@ -50,13 +50,12 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 			'mail-replyset-part-preview': [replaced('PREVIEW_CHANGED')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
 		mail.now = ok(anew(1, 4, written(3)));
-		await view.review();
+		await previewIds(view, [1]);
 		expect(view.set?.createdAt).toBe(MADE + DAY);
-		expect(view.ceiling).not.toBeNull();
-		expect(view.chosen).toEqual([]);
-		expect(view.canSend).toBe(false);
+		expect(lastOutcome(view)?.kind).toBe('refused');
+		expect(lastOutcome(view)?.copy).toBe(MADE + DAY);
+		expect(view.batchPreviews).toEqual([]);
 	});
 
 	it('a Save that succeeds on the earlier copy, read again showing another: nothing of it is said there', async () => {
@@ -97,9 +96,8 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 	it('a question waiting on the earlier copy, then the list shows another: reopened, nothing of it waits', async () => {
 		const { view, mail, named } = viewOf({ 'mail-replyset-part-send': [pending()] });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		expect(view.waiting).toBe(true);
 		mail.list = ok({ replysets: [row(MADE + DAY)], nextCursor: null });
 		await view.openList();
@@ -119,18 +117,17 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await early;
 		mail.now = ok(anew(1, 4, written(3)));
 		await held.answer('mail-replyset-part-send', replaced('PREVIEW_CHANGED'));
 		await sending;
-		expect(view.notice?.text).toMatch(/another set now has this one's place.*did not run/);
+		expect(outcomeNoticeText(view)).toMatch(/another set now has this one's place.*did not run/);
 	});
 
 	it('a send refused for another copy, an older read failing, then the read again: nothing stale is said', async () => {
@@ -140,14 +137,13 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-show');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await settle();
-		const said = view.notice;
+		const said = lastOutcome(view);
 		await held.answer('mail-replyset-show', failed('STORE_FAILED', 'busy'));
 		await early;
 		expect(view.outcome).not.toMatch(/Couldn’t refresh/);
@@ -156,7 +152,7 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 		await held.answer('mail-replyset-show', ok(anew(1, 4, sent)));
 		await sending;
 		expect(view.set?.createdAt).toBe(MADE + DAY);
-		expect(view.notice).toBe(said);
+		expect(lastOutcome(view)).toBe(said);
 	});
 
 	it('a read moves the copy shown, then a Save refused for another copy, not read again: said', async () => {
@@ -184,12 +180,11 @@ describe('V9: one copy’s state across the orders reads and answers land in (#4
 			'mail-replyset-part-preview': [failed('PREVIEW_CHANGED', 'moved')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
 		mail.now = ok(anew(1, 6, written(3)));
-		await view.review();
+		await previewIds(view, [1]);
 		expect(view.set?.createdAt).toBe(MADE + DAY);
 		expect(view.outcome).not.toMatch(/check it and send again/);
-		expect(view.ceiling).toBeNull();
+		expect(view.batchPreviews).toEqual([]);
 	});
 
 	it('writing kept apart as sent with a lost Save, then another copy: neither said sent nor its Save', async () => {

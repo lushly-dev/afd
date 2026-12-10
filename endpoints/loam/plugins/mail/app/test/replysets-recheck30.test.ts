@@ -18,6 +18,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastOutcome, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -159,11 +160,10 @@ async function loop(shown: ReturnType<typeof viewOf>) {
 	};
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 describe('V9: a reconnect of the events (F7k re-check 30)', () => {
@@ -213,10 +213,9 @@ describe('V9: the success the desktop test waits for (F7k re-check 30)', () => {
 		});
 		const { view, mail } = shown;
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = oneSent;
-		await view.send();
+		await actIds(view, [1]);
 		// The desktop test waits for the first fact of the chosen reply's row (`.facts .fact`) to read "Sent".
 		expect(undated(view.replies[0]?.facts[0])).toBe('Sent');
 		expect(undated(view.replies[1]?.facts[0])).toBe('Not sent');
@@ -312,11 +311,10 @@ describe('V9: a send notice once its replies are settled (F7k re-check 30)', () 
 		});
 		const { view, mail } = shown;
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = lost;
-		await view.send();
-		expect(view.notice).not.toBeNull();
+		await actIds(view, [1]);
+		expect(lastOutcome(view)?.kind).toBe('done');
 		// Reply 1 sent; reply 2, sent from elsewhere, is being sent.
 		mail.now = ok(
 			replysetData(

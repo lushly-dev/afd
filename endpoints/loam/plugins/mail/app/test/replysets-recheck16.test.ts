@@ -13,6 +13,7 @@ import { defineMailElements, type MailReply } from '../src/elements.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -177,16 +178,14 @@ describe('V9: a failed reply is tried again by choosing it (F7k re-check 16)', (
 			{ state: 'partial' }
 		);
 		const script = scripted({
-			'mail-replyset-show': [ok(three), ok(three), ok(halfSent)],
+			'mail-replyset-show': [ok(three), ok(halfSent)],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(2)))],
 			'mail-replyset-part-send': [lost],
 		});
 		const view = new ReplySetsView(script.client);
 		await view.openSet(1);
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2]);
+		await actIds(view, [1, 2]);
 		await view.refresh();
 		// The set's words come from Mail's read alone (F7k re-check 29); the send itself is not summed up.
 		expect(undated(view.outcome)).toBe('Partly sent: the rest can be sent later');

@@ -31,6 +31,33 @@ const DEFAULT_SCENARIO = join(
 );
 const AFD_CLI = join(ROOT, 'packages/cli/dist/bin.js');
 
+/** Default seed for scenarios not listed in {@link JOB_SEEDS}. */
+export const DEFAULT_SEED = 'mail-f-base';
+
+/**
+ * Job-to-seed map (Mail step F9b, batch-review/spec.md section 10): scenario files carry no seed
+ * field, so jobs that need a seed other than `mail-f-base` are mapped by their top-level `job:`.
+ */
+export const JOB_SEEDS = Object.freeze({
+	'review-a-batch-in-sends': 'mail-f9-forty',
+	'send-the-rest-after-a-break': 'mail-f9-partial',
+});
+
+/** Reads a scenario file's top-level `job:` name, or null when absent. */
+export function jobOf(text) {
+	for (const line of text.split(/\r?\n/)) {
+		const match = /^job:\s*(.+?)\s*(#.*)?$/.exec(line);
+		if (match) return unquote(match[1] ?? '');
+	}
+	return null;
+}
+
+/** Returns the `loam-mail test-world --seed` name for `scenarioPath`. */
+export function seedFor(scenarioPath) {
+	const job = jobOf(readFileSync(scenarioPath, 'utf8'));
+	return (job && JOB_SEEDS[job]) || DEFAULT_SEED;
+}
+
 export function parseArgs(argv) {
 	let bin = DEFAULT_BIN;
 	const scenarios = [];
@@ -242,14 +269,11 @@ async function runOneScenario(bin, scenarioPath) {
 	let serveProc = null;
 
 	try {
-		worldProc = spawn(
-			bin,
-			['test-world', '--seed', 'mail-f-base', '--home', homeDir, '--out', outDir],
-			{
-				cwd: ROOT,
-				stdio: ['ignore', 'pipe', 'pipe'],
-			}
-		);
+		const seed = seedFor(scenarioPath);
+		worldProc = spawn(bin, ['test-world', '--seed', seed, '--home', homeDir, '--out', outDir], {
+			cwd: ROOT,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
 		worldProc.stderr.on('data', (chunk) => process.stderr.write(chunk));
 
 		const worldOutputs = await waitForLine(

@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -61,11 +62,10 @@ async function opened(answers: Record<string, Answer[]> = {}, changed: () => voi
 	return { ...script, view, mail, clock };
 }
 
-/** Reply 1 chosen, checked and sent. */
+/** Reply 1 previewed and sent. */
 async function sendOne(view: ReplySetsView): Promise<void> {
-	view.choose(1, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1]);
+	await actIds(view, [1]);
 }
 
 /** Refreshes `times` times, a minute apart, as M45 does while `outstanding`. */
@@ -96,10 +96,9 @@ describe('V9: the list follows the newest data (F7k re-check 19)', () => {
 			give = resolve;
 		}) as unknown as CommandResult<unknown>;
 		const { view, mail } = await opened({ 'mail-replyset-part-send': [() => answer] });
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = lost;
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await settle();
 		await view.openList();
 		give(lost);
@@ -186,18 +185,16 @@ describe('V9: a second send declined (F7k re-check 19)', () => {
 		const { view, mail } = await opened({
 			'mail-replyset-part-send': [lost, failed('CONFIRMATION_DECLINED')],
 		});
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = lost;
-		await view.send();
-		// A fresh read shows it open; it is chosen and sent again, and the person declines.
+		await actIds(view, [1]);
+		// A fresh read shows it open; it is sent again, and the person declines.
 		mail.now = ok(three);
 		await view.refresh();
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = lost;
-		await view.send();
-		expect(undated(view.notice?.text)).toMatch(
+		await actIds(view, [1]);
+		expect(undated(outcomeNoticeText(view))).toMatch(
 			/^Loam reported that this send was declined\. Nothing was sent$/
 		);
 		expect(undated(view.outcome)).not.toMatch(/Not sent: reply 1/);

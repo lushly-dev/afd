@@ -21,6 +21,13 @@ import {
 	UNKNOWN_FACT,
 	written,
 } from './replyset-fixtures.js';
+import {
+	actIds,
+	choosableIds,
+	lastOutcome,
+	outcomeNoticeText,
+	previewIds,
+} from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -53,10 +60,8 @@ async function sent(answers: Record<string, Answer[]>) {
 		() => clock.now
 	);
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	return { ...script, view, clock };
 }
 
@@ -65,11 +70,10 @@ describe('V9: outcomes worked out from the set as read (F7k re-check)', () => {
 		// The answer was lost; the read after it shows nothing moved, and the set read next shows reply 1 sent and reply 2
 		// of unknown outcome: each said from Mail's own read (re-check 29).
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(mixed)],
+			'mail-replyset-show': [ok(three), ok(three), ok(mixed)],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
-		// The lost answer's "Awaiting refresh" goes with the read after it (finding 188).
-		expect(view.notice).toBeNull();
+		expect(lastOutcome(view)?.kind).toBe('lost');
 		await view.refresh();
 		expect(view.set?.revision).toBe(5);
 		expect(undated(view.outcome)).not.toMatch(/did not go/);
@@ -117,7 +121,7 @@ describe('V9: outcomes worked out from the set as read (F7k re-check)', () => {
 	it('recheck 12: a send answered in the slot that went part-way is counted reply by reply from the set read after it', async () => {
 		// A handover of unknown outcome by this send names its reply and the count (finding 79).
 		const unknown = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(mixed)],
+			'mail-replyset-show': [ok(three), ok(mixed)],
 			'mail-replyset-part-send': [
 				failed('SEND_OUTCOME_UNKNOWN', 'unknown', { details: { reply: 2, sent: 1 } }),
 			],
@@ -137,7 +141,7 @@ describe('V9: outcomes worked out from the set as read (F7k re-check)', () => {
 			{ state: 'partial' }
 		);
 		const provider = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(halfSent)],
+			'mail-replyset-show': [ok(three), ok(halfSent)],
 			'mail-replyset-part-send': [
 				failed('SEND_FAILED', 'refused', {
 					details: { revision: 5, state: 'partial', failedReply: 2, sent: 1, remaining: 1 },
@@ -145,7 +149,7 @@ describe('V9: outcomes worked out from the set as read (F7k re-check)', () => {
 			],
 		});
 		expect(facts(provider.view)).toEqual(['Sent', FAILED_FACT, 'Not sent']);
-		expect(undated(provider.view.notice?.text)).not.toMatch(/\d sent/);
+		expect(undated(outcomeNoticeText(provider.view))).not.toMatch(/\d sent/);
 		for (const each of [unknown, provider])
 			expect(each.named('mail-replyset-part-send')).toHaveLength(1);
 	});
@@ -175,7 +179,7 @@ describe('V9: one record of what is known of each named reply (F7k re-check 2)',
 			{ state: 'sending' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(handing)],
+			'mail-replyset-show': [ok(three), ok(handing)],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
 		expect(undated(view.outcome)).not.toMatch(/not sent/i);
@@ -188,7 +192,7 @@ describe('V9: one record of what is known of each named reply (F7k re-check 2)',
 
 	it('recheck 15: delivery a check verified stays said while an unsaved edit keeps the set from being read again', async () => {
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(both)],
+			'mail-replyset-show': [ok(three), ok(three), ok(both)],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
 		// Reply 3 was not chosen: the person may type in it while the send's outcome is learnt.
@@ -215,7 +219,7 @@ describe('V9: one record of what is known of each named reply (F7k re-check 2)',
 			{ state: 'partial' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE'), ok(halfSent)],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE'), ok(halfSent)],
 			'mail-replyset-part-send': [
 				failed('SEND_FAILED', 'refused', {
 					details: {
@@ -233,8 +237,8 @@ describe('V9: one record of what is known of each named reply (F7k re-check 2)',
 		expect(view.set?.revision).toBe(4);
 		await view.refresh();
 		expect(facts(view)).toEqual(['Sent', FAILED_FACT, 'Not sent']);
-		// Its reason stays, its "Awaiting refresh" goes (finding 188).
-		expect(undated(view.notice?.text)).toBe('The send returned SEND_FAILED: refused');
+		// Its reason stays on the outcome (finding 188).
+		expect(undated(outcomeNoticeText(view))).toBe('The send returned SEND_FAILED: refused');
 	});
 
 	it('recheck 18: pasting the saved raw value, or saving with nothing changed, takes the rows again from what is shown', async () => {
@@ -289,7 +293,7 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 
 	it('recheck 19: replies a check verified sent show as sent, and cannot be chosen or edited, while an edit elsewhere is kept', async () => {
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(both)],
+			'mail-replyset-show': [ok(three), ok(three), ok(both)],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
 		view.typeReply(3, 'Mine');
@@ -305,13 +309,12 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 		expect(view.replies[2]?.text).toBe('Mine');
 		expect(view.replies[2]?.changed).toBe(true);
 		expect(undated(view.about[0])).toMatch(/· 2 sent ·/);
-		view.choose(1, true);
-		expect(view.chosen).toEqual([]);
+		expect(choosableIds(view)).toEqual([3]);
 	});
 
 	it('recheck 20: an error with no word of each reply, after one may have gone, is checked against Mail and never said to have sent nothing', async () => {
 		const broken = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE')],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE')],
 			'mail-replyset-part-send': [failed('STORE_FAILED', 'the store failed')],
 		});
 		expect(undated(broken.view.outcome)).not.toBe('Nothing sent yet');
@@ -332,7 +335,7 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 			{ state: 'partial' }
 		);
 		const read = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(partly)],
+			'mail-replyset-show': [ok(three), ok(partly)],
 			'mail-replyset-part-send': [failed('STORE_FAILED', 'the store failed')],
 		});
 		expect(facts(read.view)).toEqual(['Sent', 'Not sent', 'Not sent']);
@@ -364,8 +367,8 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 		);
 		const clock = { now: 1_000_000 };
 		const { client, named } = scripted({
-			// Opened, after the preview, after the send, then one read for each refresh (re-check 29).
-			'mail-replyset-show': [ok(four), ok(four), batch(1), batch(2), batch(3), done],
+			// Opened, after the send, then one read for each refresh (re-check 29 / F9b).
+			'mail-replyset-show': [ok(four), batch(1), batch(2), batch(3), done],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(4)))],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
@@ -375,9 +378,8 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 			() => clock.now
 		);
 		await view.openSet(1);
-		for (const reply of [1, 2, 3, 4]) view.choose(reply, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2, 3, 4]);
+		await actIds(view, [1, 2, 3, 4]);
 		expect(facts(view)).toEqual(['Sent', 'Being sent', 'Not sent', 'Not sent']);
 		for (let read = 0; read < 2; read++) {
 			clock.now += 60_000;
@@ -416,7 +418,7 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 			{ state: 'partial' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(halfSent), ok(later)],
+			'mail-replyset-show': [ok(three), ok(halfSent), ok(later)],
 			'mail-replyset-part-send': [
 				failed('SEND_FAILED', 'refused', {
 					details: { replyset: 1, revision: 5, state: 'partial', failedReply: 2, sent: 1 },
@@ -449,13 +451,7 @@ describe('V9: a reply shown by its strongest, newest evidence (F7k re-check 3)',
 
 	it('recheck 24: an inbox question confirmed with no result kept is checked against Mail, not waited on for ever', async () => {
 		const { view, named, clock } = await sent({
-			'mail-replyset-show': [
-				ok(three),
-				ok(three),
-				ok(three),
-				failed('MOUNT_UNREACHABLE'),
-				ok(three),
-			],
+			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE'), ok(three)],
 			'mail-replyset-part-send': [
 				failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } }),
 			],
@@ -499,8 +495,7 @@ describe('V9: Mail is the source of truth, and the newest read wins (F7k re-chec
 		expect(first?.unsent).toBe(false);
 		expect(first?.locked).toBe(true);
 		expect(first?.editable).toBe(false);
-		view.choose(1, true);
-		expect(view.chosen).not.toContain(1);
+		expect(choosableIds(view)).not.toContain(1);
 	});
 
 	it('recheck 27: a failed reply a newer read shows being sent again is shown in progress', async () => {
@@ -526,7 +521,7 @@ describe('V9: Mail is the source of truth, and the newest read wins (F7k re-chec
 			{ state: 'sending' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(halfSent), ok(retrying)],
+			'mail-replyset-show': [ok(three), ok(halfSent), ok(retrying)],
 			'mail-replyset-part-send': [
 				failed('SEND_FAILED', 'refused', {
 					details: { replyset: 1, revision: 5, state: 'partial', failedReply: 2, sent: 1 },
@@ -566,7 +561,7 @@ describe('V9: Mail is the source of truth, and the newest read wins (F7k re-chec
 		// Each refresh's check reads the set once, and shows one more delivered (F7k re-check 8, finding 63: the refresh
 		// does not read it again).
 		const { client, named } = scripted({
-			'mail-replyset-show': [ok(five), ok(five), batch(0), batch(1), batch(2), batch(3), done],
+			'mail-replyset-show': [ok(five), batch(0), batch(1), batch(2), batch(3), done],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(5)))],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
@@ -576,9 +571,8 @@ describe('V9: Mail is the source of truth, and the newest read wins (F7k re-chec
 			() => clock.now
 		);
 		await view.openSet(1);
-		for (const reply of [1, 2, 3, 4, 5]) view.choose(reply, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2, 3, 4, 5]);
+		await actIds(view, [1, 2, 3, 4, 5]);
 		for (let read = 0; read < 3; read++) {
 			clock.now += 60_000;
 			await view.refresh();
@@ -602,7 +596,7 @@ describe('V9: Mail is the source of truth, and the newest read wins (F7k re-chec
 			{ state: 'partial' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE'), ok(partly)],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE'), ok(partly)],
 			'mail-replyset-part-send': [failed('PROVIDER_UNAVAILABLE', 'no sender')],
 		});
 		expect(undated(view.outcome)).not.toBe('Nothing sent yet');
@@ -633,16 +627,11 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 		await settle();
 		waiting('mail-replyset-show')[0]?.answer(ok(three));
 		await opened;
-		view.choose(1, true);
-		view.choose(2, true);
-		const reviewed = view.review();
+		const reviewed = previewIds(view, [1, 2]);
 		await settle();
 		waiting('mail-replyset-part-preview')[0]?.answer(ok(partPreview(1, 4, written(2))));
-		// Its answer is a signal: the set is read again (re-check 29).
-		await settle();
-		waiting('mail-replyset-show')[0]?.answer(ok(three));
 		await reviewed;
-		const sending = view.send();
+		const sending = actIds(view, [1, 2]);
 		await settle();
 		waiting('mail-replyset-part-send')[0]?.answer(failed('MOUNT_UNREACHABLE'));
 		await settle();
@@ -671,7 +660,7 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 
 	it('recheck 32: a send answered as sent whose set cannot be read again says what Mail reported, and is read a bounded number of times', async () => {
 		const { view, named } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE')],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE')],
 			'mail-replyset-part-send': [
 				ok({ replyset: 1, revision: 5, state: 'partial', sent: 2, sentCopies: 2 }),
 			],
@@ -699,7 +688,6 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 			// The read after the send and then the refresh's own both fail at first.
 			'mail-replyset-show': [
 				ok(three),
-				ok(three),
 				failed('MOUNT_UNREACHABLE'),
 				failed('MOUNT_UNREACHABLE'),
 				ok(later),
@@ -708,7 +696,7 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 		});
 		await view.refresh();
 		expect(undated(view.outcome)).not.toMatch(/not sent/i);
-		expect(undated(view.notice?.text)).toBe(LOST);
+		expect(undated(outcomeNoticeText(view))).toBe(LOST);
 		clock.now += 60_000;
 		await view.refresh();
 		expect(facts(view)).toEqual(['Sent', UNKNOWN_FACT, 'Not sent']);
@@ -751,7 +739,7 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 			state: 'partial',
 		});
 		const { view } = await sent({
-			'mail-replyset-show': [ok(earlier), ok(earlier), failed('MOUNT_UNREACHABLE')],
+			'mail-replyset-show': [ok(earlier), failed('MOUNT_UNREACHABLE')],
 			'mail-replyset-part-send': [
 				failed('SEND_FAILED', 'refused', {
 					details: { replyset: 1, revision: 5, state: 'partial', failedReply: 2, sent: 2 },
@@ -759,11 +747,11 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 			],
 		});
 		// Its own result is said with its reason, and no count, until Mail is read (re-check 29).
-		expect(undated(view.notice?.text)).not.toMatch(/\d sent/);
+		expect(undated(outcomeNoticeText(view))).not.toMatch(/\d sent/);
 		expect(undated(view.outcome)).not.toMatch(/not known/);
 	});
 
-	it('recheck 36: a send’s failure notice is let go once a read shows every named reply sent', async () => {
+	it('recheck 36: a send’s failure outcome gives way to Mail’s read showing every named reply sent', async () => {
 		// Every reply sent: a set is sent only then, as Mail settles it (re-check 36, finding 240).
 		const all = replysetData(
 			1,
@@ -772,16 +760,16 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 			{ state: 'sent' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE'), ok(all)],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE'), ok(all)],
 			'mail-replyset-part-send': [
 				failed('SEND_FAILED', 'unreachable', {
 					details: { replyset: 1, revision: 5, state: 'partial', failedReply: 2, sent: 1 },
 				}),
 			],
 		});
-		expect(view.notice).not.toBeNull();
+		expect(lastOutcome(view)?.kind).toBe('partial');
 		await view.refresh();
 		expect(undated(view.outcome)).toBe('Every reply was sent');
-		expect(view.notice).toBeNull();
+		expect(view.batch?.items.every((item) => item.state === 'done')).toBe(true);
 	});
 });

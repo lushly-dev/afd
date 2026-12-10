@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -76,23 +77,21 @@ async function opened(answers: Record<string, Answer[]> = {}, told: () => void =
 	return { ...script, view, mail, clock };
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
-/** `replies` chosen and checked, then Mail unreadable, then sent. */
+/** `replies` previewed, then Mail unreadable, then sent. */
 async function sendUnread(
 	view: ReplySetsView,
 	mail: { now: CommandResult<unknown> },
 	replies: number[]
 ): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
+	await previewIds(view, replies);
 	mail.now = lost;
-	await view.send();
+	await actIds(view, replies);
 }
 
 describe('V9: a refusal of the last send (F7k re-check 28)', () => {
@@ -101,13 +100,13 @@ describe('V9: a refusal of the last send (F7k re-check 28)', () => {
 			'mail-replyset-part-send': [failed('PROVIDER_UNAVAILABLE', 'down')],
 		});
 		await sendUnread(view, mail, [1]);
-		expect(undated(view.notice?.text)).toMatch(/provider can.t be reached/);
+		expect(undated(outcomeNoticeText(view))).toMatch(/provider can.t be reached/);
 		for (let turn = 0; turn < 6; turn++) {
 			clock.now += 60_000;
 			await view.refresh();
 		}
 		expect(view.canRecheck).toBe(true);
-		expect(undated(view.notice?.text)).toMatch(/provider can.t be reached/);
+		expect(undated(outcomeNoticeText(view))).toMatch(/provider can.t be reached/);
 	});
 });
 

@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { viewOf } from './replyset-copies.js';
 import { type ReplyShape, replysetData } from './replyset-fixtures.js';
+import { actIds, lastOutcome, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 /** Each set as it stands before its send: two written replies, unsent. */
@@ -45,18 +46,16 @@ describe('V9: what was said of one set goes when another opens (#4453)', () => {
 		});
 		mail.now = at(4);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = at(5);
-		await view.send();
-		expect(view.notice?.text).toMatch(/settle reply 2 on the Inbox page/);
+		await actIds(view, [1]);
+		expect(outcomeNoticeText(view)).toMatch(/settle reply 2 on the Inbox page/);
 		mail.now = at(4);
 		await view.openSet(2);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = at(5);
-		await view.send();
+		await actIds(view, [1]);
 		expect(view.set?.id).toBe(2);
-		expect(view.notice?.code).toBe('SEND_OUTCOME_UNKNOWN');
+		expect(lastOutcome(view)?.kind).toBe('unknown');
 	});
 });

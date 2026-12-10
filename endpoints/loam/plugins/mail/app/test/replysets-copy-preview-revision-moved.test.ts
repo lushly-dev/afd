@@ -9,18 +9,18 @@ import { describe, expect, it } from 'vitest';
 import { viewOf } from './replyset-copies.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
-/** Set 1 open with reply 1 chosen, a read of revision 5 landed while the preview of revision 4 is held. */
+/** Set 1 open, a read of revision 5 landed while the preview of revision 4 is held. */
 async function movedWhileHeld() {
 	const held = holdingNext();
 	const { view, mail } = viewOf({}, { wrap: held.wrap });
 	await view.openSet(1);
-	view.choose(1, true);
 	held.hold('mail-replyset-show');
 	const early = view.refresh();
 	held.hold('mail-replyset-part-preview');
-	const reviewing = view.review();
+	const reviewing = previewIds(view, [1]);
 	mail.now = ok(replysetData(1, 5, written(3)));
 	await held.answer('mail-replyset-show', ok(replysetData(1, 5, written(3))));
 	await early;
@@ -29,11 +29,11 @@ async function movedWhileHeld() {
 }
 
 describe('V9: a preview of an older revision of the copy shown is moot (#4453)', () => {
-	it('review 45: its refusal leaves no ceiling or note on the newer revision', async () => {
+	it('review 45: its refusal leaves no preview or note on the newer revision', async () => {
 		const { held, view, reviewing } = await movedWhileHeld();
 		await held.answer('mail-replyset-part-preview', failed('PREVIEW_CHANGED', 'moved'));
 		await reviewing;
-		expect(view.ceiling).toBeNull();
+		expect(view.batchPreviews).toEqual([]);
 		expect(view.outcome).not.toMatch(/This changed since you looked/);
 	});
 
@@ -42,7 +42,7 @@ describe('V9: a preview of an older revision of the copy shown is moot (#4453)',
 		mail.now = failed('STORE_FAILED', 'busy');
 		await held.answer('mail-replyset-part-preview', ok(partPreview(1, 4, written(1))));
 		await reviewing;
-		expect(view.preview).toBeNull();
-		expect(view.canSend).toBe(false);
+		expect(view.batchPreviews).toEqual([]);
+		expect(view.batch?.revision).toBe(5);
 	});
 });

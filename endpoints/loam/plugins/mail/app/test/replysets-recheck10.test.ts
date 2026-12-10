@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -41,9 +42,8 @@ async function sent(replies: number[], answers: Record<string, Answer[]>) {
 		'mail-replyset-part-preview': [ok(partPreview(1, 4, written(replies.length)))],
 		...answers,
 	});
-	for (const reply of replies) shown.view.choose(reply, true);
-	await shown.view.review();
-	await shown.view.send();
+	await previewIds(shown.view, replies);
+	await actIds(shown.view, replies);
 	return shown;
 }
 
@@ -121,16 +121,15 @@ describe('V9: every question Loam still asks is kept (F7k re-check 10)', () => {
 			'mail-replyset-part-send': [inbox, failed('CONFIRMATION_DECLINED')],
 			'mail-replyset-update': [ok(replysetData(1, 5, written(3)))],
 		});
-		view.choose(3, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [3]);
+		await actIds(view, [3]);
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [1, 2] },
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [3] },
 		]);
 		// The decline is said as Mail's refusal of this send alone (F7k re-check 29, the contract, 4); the first question
 		// can still send replies 1 and 2 at revision 4, so it still waits.
-		expect(undated(view.notice?.text)).toMatch(
+		expect(undated(outcomeNoticeText(view))).toMatch(
 			/^Loam reported that this send was declined\. Nothing was sent$/
 		);
 		expect(undated(view.outcome)).toContain(WAITING_TEXT);
@@ -187,7 +186,7 @@ describe('V9: a sent row shows Mail’s newest read (F7k re-check 10)', () => {
 		const { view } = await sent([1], {
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1)))],
 			'mail-replyset-part-send': [inbox],
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(delivered)],
+			'mail-replyset-show': [ok(three), ok(three), ok(delivered)],
 		});
 		view.typeReply(2, 'A draft of two.');
 		const before = view.rowsKey;

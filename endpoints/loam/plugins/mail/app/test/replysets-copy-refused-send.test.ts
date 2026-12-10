@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { DAY, viewOf } from './replyset-copies.js';
 import { MADE, partPreview, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const pending = failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } });
@@ -23,13 +24,11 @@ describe('V9: a send refused as of another copy lets the earlier copy’s questi
 			'mail-replyset-part-send': [pending],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		expect(view.waiting).toBe(true);
 		mail.now = failed('STORE_FAILED', 'busy');
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		expect(view.waiting).toBe(false);
 	});
 
@@ -39,14 +38,12 @@ describe('V9: a send refused as of another copy lets the earlier copy’s questi
 			'mail-replyset-part-send': [pending, replaced],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		expect(view.waiting).toBe(true);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = failed('STORE_FAILED', 'busy');
-		await view.send();
+		await actIds(view, [1]);
 		expect(view.waiting).toBe(false);
 	});
 });

@@ -186,6 +186,8 @@ waits for Gmail has a line of its own.
 
 - F9a: Loam's `loam-batch-review` lazy kit element (`@lushly-dev/loam-chrome`), shared SDK `PREVIEW_LIMITS_V1`, `measurePreview`, `LOAM_CODES` and `KIT_ELEMENT_NAMES_V1` (`@lushly-dev/loam-sdk` 0.2.0), kernel `mounted-approvals.ts` measure integration, specimens, design record and Chromium browser suite (part of [#4076](https://github.com/lushly-dev/afd/issues/4076)). Merged in [#4791](https://github.com/lushly-dev/afd/pull/4791).
 
+- F9b: V9 (`ReplySetsView` and `views-replysets.ts`) adopts `<loam-batch-review>` with `toBatchV1`, `previewPart` and `actPart` (deleting the legacy F7k preview/send path and porting its tests to the kit path), delegates `ceiling.ts` and `LOAM_CODES` to `@lushly-dev/loam-sdk`, adds the `mail-f9-forty` and `mail-f9-partial` engine seeds, moves the three `--tag f9` scenarios into `docs/scenarios/app/` for `loam-plugins.yml`, and adds desktop acceptance test A-T16 in `endpoints/loam/packages/desktop/test/mail.test.ts` (part of [#4076](https://github.com/lushly-dev/afd/issues/4076)). In review on `t3/mail-batch-review-f9b`.
+
 - G: Composition with a connected Umbel. Not started.
 
 ## Verification

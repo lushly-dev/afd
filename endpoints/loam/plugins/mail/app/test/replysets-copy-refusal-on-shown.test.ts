@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, lastOutcome, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const replaced = () =>
@@ -19,19 +20,18 @@ describe('V9: a refusal naming the copy now shown is said on it (#4453)', () => 
 		const held = holdingNext();
 		const { view, mail } = viewOf({ 'mail-replyset-part-send': [replaced()] }, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await early;
 		expect(view.set?.createdAt).toBe(MADE + DAY);
 		mail.now = ok(anew(1, 4, written(3)));
 		await held.answer('mail-replyset-part-send', replaced());
 		await sending;
-		expect(view.notice?.text).toMatch(/This send did not run/);
+		expect(outcomeNoticeText(view)).toMatch(/This send did not run/);
 	});
 
 	it('review 39: a preview’s refusal is said once the other copy is already shown', async () => {
@@ -41,18 +41,17 @@ describe('V9: a refusal naming the copy now shown is said on it (#4453)', () => 
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-part-preview');
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await early;
 		expect(view.set?.createdAt).toBe(MADE + DAY);
 		mail.now = ok(anew(1, 4, written(3)));
 		await held.answer('mail-replyset-part-preview', replaced());
 		await reviewing;
-		expect(view.ceiling?.code).toBe('PREVIEW_CHANGED');
-		expect(view.canSend).toBe(false);
+		expect(lastOutcome(view)?.kind).toBe('refused');
+		expect(outcomeNoticeText(view)).toMatch(/PREVIEW_CHANGED/);
 	});
 });

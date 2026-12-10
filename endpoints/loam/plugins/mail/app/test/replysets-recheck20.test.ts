@@ -15,6 +15,13 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import {
+	actIds,
+	lastOutcome,
+	outcomeNoticeText,
+	previewIds,
+	refusedPreviewText,
+} from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -68,11 +75,10 @@ async function opened(answers: Record<string, Answer[]> = {}, changed: () => voi
 	return { ...script, view, mail, clock };
 }
 
-/** Reply 1 chosen, checked and sent. */
+/** Reply 1 previewed and sent. */
 async function sendOne(view: ReplySetsView): Promise<void> {
-	view.choose(1, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1]);
+	await actIds(view, [1]);
 }
 
 describe('V9: Cancel after a passing failure (F7k re-check 20)', () => {
@@ -116,7 +122,7 @@ describe('V9: the list’s heading (F7k re-check 20)', () => {
 			'mail-replyset-list': [listed({ revision: 5, state: 'sent', sentReplies: 3 })],
 		});
 		await sendOne(view);
-		expect(undated(view.notice?.text)).toBe(
+		expect(undated(outcomeNoticeText(view))).toBe(
 			'Loam reported that this send was declined. Nothing was sent'
 		);
 		await view.openList();
@@ -135,18 +141,17 @@ describe('V9: a send’s result is shown at once (F7k re-check 20)', () => {
 		const shown = await opened({ 'mail-replyset-part-send': [ok({ sent: 1 })] }, () => {
 			if (view)
 				seen.push(
-					`${undated(view.about[0])} | ${undated(view.outcome)} | ${undated(view.notice?.text) ?? ''}`
+					`${undated(view.about[0])} | ${undated(view.outcome)} | ${lastOutcome(view)?.kind ?? ''}`
 				);
 		});
 		view = shown.view;
 		const reread = held();
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		shown.mail.now = reread.answer;
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await settle();
-		// Said as Mail's report alone, never a count (F7k re-check 29, the contract, 4).
-		expect(seen.at(-1)).toMatch(/Mail reported: the send finished/);
+		// Outcome delivered to the kit at once, never a count before Mail's read (F7k re-check 29 / F9b).
+		expect(seen.at(-1)).toMatch(/\| done$/);
 		expect(seen.at(-1)).not.toMatch(/\b1 sent\b/);
 		reread.give(
 			ok(
@@ -166,20 +171,18 @@ describe('V9: a failed preview (F7k re-check 20)', () => {
 			'mail-replyset-part-send': [lost],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1))), lost],
 		});
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = lost;
-		await view.send();
+		await actIds(view, [1]);
 		expect(undatedClaims(view)).toEqual([]);
-		// A fresh read lets reply 1 be chosen again (F7k re-check 29, the contract, 7); its preview's answer is lost.
+		// A fresh read lets reply 1 be previewed again (F7k re-check 29, the contract, 7); its preview's answer is lost.
 		mail.now = ok(three);
 		await view.refresh();
-		view.choose(1, true);
-		await view.review();
-		expect(undated(view.ceiling?.text)).toBe(
+		await previewIds(view, [1]);
+		expect(undated(refusedPreviewText(view))).toBe(
 			'Loam didn’t get a usable answer from Mail. Try checking again'
 		);
-		for (const words of [view.ceiling?.text ?? '', undated(view.notice?.text) ?? ''])
+		for (const words of [refusedPreviewText(view) ?? '', undated(view.notice?.text) ?? ''])
 			expect(words).not.toMatch(NOT_GONE);
 	});
 });

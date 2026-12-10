@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
+import { actIds, lastOutcome, lastPreview, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: a send refused for another copy says why on that copy (#4453)', () => {
@@ -18,15 +19,17 @@ describe('V9: a send refused for another copy says why on that copy (#4453)', ()
 			],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		expect(view.canSend).toBe(true);
+		await previewIds(view, [1]);
+		const preview = lastPreview(view);
+		expect(preview && 'raw' in preview).toBe(true);
 		mail.now = ok(anew(1, 4, written(3)));
-		await view.send();
+		await actIds(view, [1]);
 		expect(named('mail-replyset-part-send')).toHaveLength(1);
 		expect(view.set?.createdAt).toBe(MADE + DAY);
-		expect(view.notice?.text).toMatch(/Mail refused at .*PREVIEW_CHANGED.*This send did not run/);
-		expect(view.chosen).toEqual([]);
+		expect(outcomeNoticeText(view)).toMatch(
+			/Mail refused at .*PREVIEW_CHANGED.*This send did not run/
+		);
+		expect(lastOutcome(view)?.copy).toBe(MADE + DAY);
 		expect(view.waiting).toBe(false);
 	});
 });

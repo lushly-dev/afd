@@ -18,6 +18,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -188,9 +189,8 @@ describe('V9: a question Loam reports expired (F7k re-check 29)', () => {
 		const shown = viewOf({ 'mail-replyset-part-send': [inbox] });
 		const { view, mail, named } = shown;
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		const m45 = await loop(shown);
 		// The person confirms before the deadline: Loam's answer event comes, and Loam's own state reads `expired` while
 		// the claimed send is dispatched. Mail's set still reads unchanged.
@@ -224,9 +224,8 @@ describe('V9: a lost Cancel, then Mail shows the reply being sent (F7k re-check 
 			'mail-replyset-update': [lost],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		await view.retry();
 		expect(view.canCancel).toBe(true);
 		mail.now = sending;
@@ -264,11 +263,9 @@ describe('V9: a result’s notice once Mail settles its replies (F7k re-check 29
 			],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
+		await previewIds(view, [1, 2]);
 		mail.now = lost;
-		await view.send();
+		await actIds(view, [1, 2]);
 		mail.now = partly;
 		await view.refresh();
 		expect(undated(view.replies[0]?.facts[0])).toBe('Sent');
@@ -276,6 +273,6 @@ describe('V9: a result’s notice once Mail settles its replies (F7k re-check 29
 			'Not sent: its last try failed. Select this reply to try again'
 		);
 		// The provider's reason stays.
-		expect(undated(view.notice?.text)).toMatch(/\(PROVIDER_REFUSED\)$/);
+		expect(undated(outcomeNoticeText(view))).toMatch(/\(PROVIDER_REFUSED\)$/);
 	});
 });

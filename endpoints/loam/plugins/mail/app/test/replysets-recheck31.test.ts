@@ -17,6 +17,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, choosableIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, listReads, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -164,11 +165,10 @@ function loop(shown: ReturnType<typeof viewOf>) {
 	};
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent through the kit path. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 const VIEWS = readFileSync(new URL('../src/views-replysets.ts', import.meta.url), 'utf8');
@@ -258,12 +258,10 @@ describe('V9: the reply checkbox (F7k re-check 31)', () => {
 		await view.refresh();
 		expect(view.notice).toBeNull();
 		expect(view.replies[0]?.choosable).toBe(false);
-		view.choose(1, true);
-		expect(view.chosen).toEqual([]);
-		const box = VIEWS.slice(VIEWS.indexOf('class="choose-reply"'));
-		expect(box.slice(0, box.indexOf('</violet-checkbox'))).toContain(
-			'?disabled="${(r, c) => c.parent.replysetBusy || !r.choosable}"'
-		);
+		expect(choosableIds(view)).toEqual([2, 3]);
+		expect(view.batch?.items[0]?.choosable).toBe(false);
+		expect(VIEWS).toContain('<loam-batch-review');
+		expect(VIEWS).toContain(':batch="${(x) => x.replysetBatch}"');
 	});
 });
 

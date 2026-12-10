@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -55,10 +56,8 @@ async function sent(answers: Record<string, Answer[]>) {
 		...answers,
 	});
 	await shown.view.openSet(1);
-	shown.view.choose(1, true);
-	shown.view.choose(2, true);
-	await shown.view.review();
-	await shown.view.send();
+	await previewIds(shown.view, [1, 2]);
+	await actIds(shown.view, [1, 2]);
 	return shown;
 }
 
@@ -70,15 +69,11 @@ async function held(result: CommandResult<unknown>, after: CommandResult<unknown
 	await settle();
 	script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 	await opened;
-	view.choose(1, true);
-	view.choose(2, true);
-	const reviewed = view.review();
+	const reviewed = previewIds(view, [1, 2]);
 	await settle();
 	script.waiting('mail-replyset-part-preview')[0]?.answer(ok(partPreview(1, 4, written(2))));
-	await settle();
-	script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 	await reviewed;
-	const sending = view.send();
+	const sending = actIds(view, [1, 2]);
 	await settle();
 	script.waiting('mail-replyset-part-send')[0]?.answer(result);
 	await settle();
@@ -121,7 +116,7 @@ describe('V9: drafts keep the revision they were typed on (F7k re-check 9)', () 
 			}
 		);
 		const { view, named } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(unknown), ok(settled)],
+			'mail-replyset-show': [ok(three), ok(three), ok(unknown), ok(settled)],
 			'mail-replyset-part-send': [inbox],
 			'mail-replyset-update': [failed('REPLYSET_CHANGED')],
 		});
@@ -144,7 +139,7 @@ describe('V9: drafts keep the revision they were typed on (F7k re-check 9)', () 
 
 	it('recheck 65: a draft on a reply Mail shows sent goes before the read is weighed, so the read is shown', async () => {
 		const { view, named } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(threeSent)],
+			'mail-replyset-show': [ok(three), ok(three), ok(threeSent)],
 			'mail-replyset-part-send': [inbox],
 		});
 		view.typeReply(3, 'Draft.');
@@ -154,10 +149,9 @@ describe('V9: drafts keep the revision they were typed on (F7k re-check 9)', () 
 		expect(view.set?.revision).toBe(5);
 		expect(view.replies[2]?.text).toBe('Yes.');
 		expect(view.replies[2]?.editable).toBe(false);
-		// Another reply can be checked: nothing asks to be saved first.
-		view.choose(1, true);
-		await view.review();
-		expect(undated(view.notice?.text) ?? '').not.toMatch(/Save what you changed/);
+		// Another reply can be checked: nothing blocks batch review.
+		expect(view.batchBlocked).toBeNull();
+		await previewIds(view, [1]);
 		expect(named('mail-replyset-part-preview')).toHaveLength(2);
 	});
 
@@ -234,8 +228,8 @@ describe('V9: a question Loam still asks holds nothing (F7k re-check 9)', () => 
 		// `tests/f7j_part_send_races.rs` pins that two confirmations at one revision cannot both send).
 		let reads = 0;
 		const script = scripted({
-			// Each view reads the set as it opens, after its preview and after its send: the second's send moves it.
-			'mail-replyset-show': [() => ok(reads++ < 5 ? three : threeSent)],
+			// Each view reads the set as it opens and after its send: the second's send moves it.
+			'mail-replyset-show': [() => ok(reads++ < 3 ? three : threeSent)],
 			'mail-replyset-part-preview': [
 				ok(partPreview(1, 4, written(2))),
 				ok(partPreview(1, 4, written(1, 3))),
@@ -247,19 +241,17 @@ describe('V9: a question Loam still asks holds nothing (F7k re-check 9)', () => 
 		});
 		const first = new ReplySetsView(script.client);
 		await first.openSet(1);
-		first.choose(1, true);
-		first.choose(2, true);
-		await first.review();
-		await first.send();
+		await previewIds(first, [1, 2]);
+		await actIds(first, [1, 2]);
 		expect(first.waiting).toBe(true);
 		// A reload: a fresh view of the same set.
 		const fresh = new ReplySetsView(script.client);
 		await fresh.openSet(1);
 		expect(fresh.replies[0]?.editable).toBe(true);
-		fresh.choose(3, true);
-		await fresh.review();
-		expect(fresh.canSend).toBe(true);
-		await fresh.send();
+		await previewIds(fresh, [3]);
+		const preview = lastPreview(fresh);
+		expect(preview && 'raw' in preview).toBe(true);
+		await actIds(fresh, [3]);
 		expect(script.named('mail-replyset-part-send').map((call) => call.input)).toEqual([
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [1, 2] },
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [3] },
@@ -293,10 +285,8 @@ describe('V9: a question Loam still asks holds nothing (F7k re-check 9)', () => 
 		}
 		for (const row of view.replies) expect(row.editable).toBe(true);
 		// The same replies can be asked again, and Save saves.
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2]);
+		await actIds(view, [1, 2]);
 		expect(named('mail-replyset-part-send')).toHaveLength(2);
 		view.typeShared('Ours.');
 		expect(await view.saveSet()).toBe(true);

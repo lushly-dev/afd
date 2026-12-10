@@ -22,6 +22,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { LOST_AT, LOST_SAVE_AT, undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds } from './replyset-kit.js';
 import { type Answer, failed, listReads, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -296,11 +297,10 @@ async function ticksOut(
 	return after - before;
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent through the kit path. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 describe('V9: a read answered with no set it can use (F7k re-check 33)', () => {
@@ -480,14 +480,16 @@ describe('V9: every answer it cannot use is a failed read, never thrown (F7k re-
 		for (const [what, bad] of BAD_PREVIEWS) {
 			const previewing = viewOf({ 'mail-replyset-part-preview': [bad] });
 			await previewing.view.openSet(1);
-			previewing.view.choose(1, true);
 			const reads = previewing.named('mail-replyset-show').length;
-			await previewing.view.review();
-			expect(previewing.view.preview, `preview: ${what}`).toBeNull();
-			expect(previewing.view.canSend, `preview: ${what}`).toBe(false);
+			await previewIds(previewing.view, [1]);
+			const preview = lastPreview(previewing.view);
+			expect(preview && 'refused' in preview, `preview: ${what}`).toBe(true);
+			expect(preview && 'refused' in preview ? preview.kind : null, `preview: ${what}`).toBe(
+				'changed'
+			);
 			expect(previewing.named('mail-replyset-show'), `preview: ${what}`).toHaveLength(reads + 1);
 			await previewing.view.refresh();
-			expect(() => previewing.view.previewRows, `preview: ${what}`).not.toThrow();
+			expect(() => previewing.view.batchPreviews, `preview: ${what}`).not.toThrow();
 		}
 	});
 });

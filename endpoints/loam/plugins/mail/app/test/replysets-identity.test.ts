@@ -17,6 +17,7 @@ import type { ReplySetsView } from '../src/replysets.js';
 import { type ReplySetFields, resetReplysets, syncReplysets } from '../src/replysets-element.js';
 import { anew, DAY, question, row, viewOf } from './replyset-copies.js';
 import { MADE, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const mounted: HTMLElement[] = [];
@@ -83,9 +84,8 @@ describe('V9: a Save names the copy it was typed on (#4453)', () => {
 		// A part send waits in Loam at revision 5; then Mail's database is replaced: set 1 is another set at revision 5.
 		mail.now = ok(replysetData(1, 5, written(3), { sharedText: 'Thursday works.' }));
 		await view.refresh();
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		// The preview and the held send name the copy shown, which Mail checks with the revision (#4453).
 		const sent = { replyset: 1, revision: 5, createdAt: MADE, replies: [1] };
 		expect(named('mail-replyset-part-preview')[0]?.input).toEqual(sent);

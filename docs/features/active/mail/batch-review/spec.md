@@ -175,9 +175,9 @@ is never run by F9.
 
 | | Job | Who | File | Tags |
 | --- | --- | --- | --- | --- |
-| B1 | Review many replies once and send them in parts Loam can show | The person | [`review-a-batch-in-sends`](scenarios/review-a-batch-in-sends.scenario.yaml) | `f9` |
-| B2 | An agent proposes a batch that only I can send | An agent, then the person | [`agent-proposes-a-batch`](scenarios/agent-proposes-a-batch.scenario.yaml) | `f9` |
-| B3 | Send the rest of a batch after a break | The person | [`send-the-rest-after-a-break`](scenarios/send-the-rest-after-a-break.scenario.yaml) | `f9` |
+| B1 | Review many replies once and send them in parts Loam can show | The person | [`review-a-batch-in-sends`](../../../../../endpoints/loam/plugins/mail/docs/scenarios/app/review-a-batch-in-sends.scenario.yaml) | `f9` |
+| B2 | An agent proposes a batch that only I can send | An agent, then the person | [`agent-proposes-a-batch`](../../../../../endpoints/loam/plugins/mail/docs/scenarios/app/agent-proposes-a-batch.scenario.yaml) | `f9` |
+| B3 | Send the rest of a batch after a break | The person | [`send-the-rest-after-a-break`](../../../../../endpoints/loam/plugins/mail/docs/scenarios/app/send-the-rest-after-a-break.scenario.yaml) | `f9` |
 | B4 | Review an agent's changes to many slides at once | The person | [`review-slide-changes`](scenarios/review-slide-changes.scenario.yaml) | `f9-second-user`, `draft` |
 
 The jobs the kit must refuse are in these files too: a reply named twice or already sent (B1, B3),

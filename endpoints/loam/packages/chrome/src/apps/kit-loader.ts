@@ -29,7 +29,13 @@ const LOADERS: Readonly<Record<KitElementNameV1, Loader>> = {
 	// A chunk of its own, loaded by the first editor that embeds (documents specification, 9.2).
 	'loam-embed': () => import('../editor/embed.js').then((module) => module.defined),
 	// A chunk of its own, loaded by apps that review a batch (Mail step F9, BR1).
-	'loam-batch-review': () => import('./batch-review.js').then((module) => module.defined),
+	// Also ensures the inner `violet-listbox` and `violet-option` elements are defined globally.
+	'loam-batch-review': () =>
+		Promise.all([
+			import('@lushly-dev/violet-elements/listbox/define'),
+			import('@lushly-dev/violet-elements/option/define'),
+			import('./batch-review.js').then((module) => module.defined),
+		]),
 };
 
 /** Define one kit element in `registry`, which is idempotent per registry. */

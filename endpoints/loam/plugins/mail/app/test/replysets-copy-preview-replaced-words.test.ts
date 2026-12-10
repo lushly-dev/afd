@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
+import { outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: a preview refused for another set under the id says so (#4453)', () => {
@@ -17,11 +18,10 @@ describe('V9: a preview refused for another set under the id says so (#4453)', (
 		});
 		const { view, mail } = viewOf({ 'mail-replyset-part-preview': [replaced] });
 		await view.openSet(1);
-		view.choose(1, true);
 		mail.now = ok(anew(1, 4, written(3)));
-		await view.review();
+		await previewIds(view, [1]);
 		expect(view.set?.createdAt).toBe(MADE + DAY);
-		expect(view.ceiling?.text).toMatch(/Another set now has this one's place/);
-		expect(view.ceiling?.text).not.toMatch(/This changed since you looked/);
+		expect(outcomeNoticeText(view)).toMatch(/Another set now has this one's place/);
+		expect(outcomeNoticeText(view)).not.toMatch(/This changed since you looked/);
 	});
 });

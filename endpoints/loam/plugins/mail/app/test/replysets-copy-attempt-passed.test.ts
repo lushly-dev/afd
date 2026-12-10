@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { viewOf } from './replyset-copies.js';
 import { replysetData } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const earlier = failed('SEND_OUTCOME_UNKNOWN', 'an earlier send ended unknown', {
@@ -25,18 +26,17 @@ describe('V9: an earlier attempt a newer read shows settled is not said unsettle
 		const held = holdingNext();
 		const { view, mail } = viewOf({}, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const refreshing = view.refresh();
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(settled));
 		await refreshing;
 		mail.now = failed('STORE_FAILED', 'busy');
 		await held.answer('mail-replyset-part-send', earlier);
 		await sending;
 		expect(view.set?.revision).toBe(5);
-		expect(view.notice?.text ?? '').not.toMatch(/settle reply 2 on the Inbox page/);
+		expect(outcomeNoticeText(view) ?? '').not.toMatch(/settle reply 2 on the Inbox page/);
 	});
 });

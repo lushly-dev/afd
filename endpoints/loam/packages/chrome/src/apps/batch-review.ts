@@ -86,7 +86,7 @@ const template = html<LoamBatchReview>`
 						<input
 							type="checkbox"
 							data-ref="diffFilter"
-							.checked="${(x) => x.onlyDiffers}"
+							:checked="${(x) => x.onlyDiffers}"
 							@change="${(x, c) => x.handleFilterChange((c.event.target as HTMLInputElement).checked)}"
 						/>
 						<span>Show only those that differ</span>

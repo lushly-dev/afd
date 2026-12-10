@@ -17,6 +17,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -136,11 +137,10 @@ async function loop(view: ReplySetsView, shown: Awaited<ReturnType<typeof opened
 	};
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 const DECLINED = /you declined/i;
@@ -229,7 +229,7 @@ describe('V9: a decline worded from Loam’s reason (F7k re-check 26)', () => {
 			],
 			'mail-replyset-part-send': [withdrawn, access, failed('CONFIRMATION_DECLINED')],
 		});
-		const notice = () => undated(view.notice?.text) ?? '';
+		const notice = () => undated(outcomeNoticeText(view)) ?? '';
 		await sendThese(view, [1]);
 		expect(notice()).not.toMatch(DECLINED);
 		expect(notice()).toMatch(

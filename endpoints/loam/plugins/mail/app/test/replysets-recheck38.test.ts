@@ -16,6 +16,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -157,11 +158,10 @@ describe('V9: a preview’s sender and recipients already sent (F7k re-check 38)
 		it(`recheck 250: a preview ${what} leaves Send off`, async () => {
 			const { view, named } = viewOf({ 'mail-replyset-part-preview': [preview] });
 			await view.openSet(1);
-			view.choose(1, true);
-			await view.review();
-			expect(view.canSend).toBe(false);
-			expect(view.preview).toBeNull();
-			await view.send();
+			await previewIds(view, [1]);
+			const got = lastPreview(view);
+			expect(got && 'refused' in got).toBe(true);
+			expect(got && 'refused' in got ? got.kind : null).toBe('changed');
 			expect(named('mail-replyset-part-send')).toHaveLength(0);
 		});
 });
@@ -189,10 +189,9 @@ describe('V9: a preview’s whole list of recipients already sent (#4451, F7k re
 			});
 			mail.now = ok(partly);
 			await view.openSet(1);
-			view.choose(3, true);
-			await view.review();
-			expect(view.canSend).toBe(agrees);
-			expect(view.preview === null).toBe(!agrees);
+			await previewIds(view, [3]);
+			const preview = lastPreview(view);
+			expect(preview !== null && !('refused' in preview)).toBe(agrees);
 		});
 });
 
@@ -228,9 +227,8 @@ describe('V9: a failed read with nothing else to read it again (F7k re-check 38)
 		await view.openSet(1);
 		const m45 = loop(shown);
 		await m45.start();
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		await m45.tick();
 		expect(view.canCancel).toBe(true);
 		view.close();
@@ -267,9 +265,8 @@ describe('V9: a page of events that fails once (F7k re-check 38)', () => {
 		await view.openSet(1);
 		const m45 = loop(shown, events);
 		await m45.start();
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		await m45.tick();
 		expect(view.waiting).toBe(true);
 		// Loam's wakeup for the decline: its page fails.
