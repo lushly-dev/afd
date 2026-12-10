@@ -7,6 +7,7 @@ export default defineApp({
 	handlers: {},
 	async activate(context) {
 		await context.kit.define([
+			'loam-batch-review',
 			'violet-button',
 			'violet-checkbox',
 			'violet-empty-state',

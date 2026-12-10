@@ -4,8 +4,8 @@
  * calls these; the template (`views-replysets.ts`) reads them.
  */
 
+import type { BatchOutcomeV1, BatchPreviewV1, BatchV1 } from '@lushly-dev/loam-sdk';
 import type {
-	PreviewRow,
 	QuestionRow,
 	ReplyRow,
 	ReplySetRow,
@@ -34,19 +34,19 @@ export interface ReplySetFields {
 	replysetCanUseEarlier: boolean;
 	/** Whether a successful read showed the list empty (finding 271). */
 	replysetEmpty: boolean;
-	replysetChosenLine: string;
-	replysetMost: number;
-	replysetPreview: PreviewRow[];
-	replysetPreviewSent: string[];
-	replysetCeiling: string;
 	replysetOutcome: string;
-	replysetCanSend: boolean;
 	replysetCanRecheck: boolean;
 	replysetCanCancel: boolean;
 	replysetCancelText: string;
 	replysetSaving: Saving;
 	replysetLoading: boolean;
 	replysetBusy: boolean;
+	replysetBatch: BatchV1 | null;
+	replysetBatchHeading: string;
+	replysetStaleAt: number | null;
+	replysetBatchBlocked: string | null;
+	replysetBatchPreviews: readonly BatchPreviewV1[];
+	replysetBatchOutcomes: readonly BatchOutcomeV1[];
 }
 
 /** V9's fields by name, each made observable on the element. */
@@ -65,19 +65,19 @@ export const REPLYSET_FIELDS: ReadonlyArray<keyof ReplySetFields> = [
 	'replysetEarlier',
 	'replysetCanUseEarlier',
 	'replysetEmpty',
-	'replysetChosenLine',
-	'replysetMost',
-	'replysetPreview',
-	'replysetPreviewSent',
-	'replysetCeiling',
 	'replysetOutcome',
-	'replysetCanSend',
 	'replysetCanRecheck',
 	'replysetCanCancel',
 	'replysetCancelText',
 	'replysetSaving',
 	'replysetLoading',
 	'replysetBusy',
+	'replysetBatch',
+	'replysetBatchHeading',
+	'replysetStaleAt',
+	'replysetBatchBlocked',
+	'replysetBatchPreviews',
+	'replysetBatchOutcomes',
 ];
 
 /** V9's first values, before any set is read. */
@@ -96,19 +96,19 @@ export function resetReplysets(host: ReplySetFields): void {
 	host.replysetEarlier = false;
 	host.replysetCanUseEarlier = false;
 	host.replysetEmpty = false;
-	host.replysetChosenLine = '';
-	host.replysetMost = 0;
-	host.replysetPreview = [];
-	host.replysetPreviewSent = [];
-	host.replysetCeiling = '';
 	host.replysetOutcome = '';
-	host.replysetCanSend = false;
 	host.replysetCanRecheck = false;
 	host.replysetCanCancel = false;
 	host.replysetCancelText = 'Cancel this send';
 	host.replysetSaving = { answers: false, replies: [], note: '' };
 	host.replysetLoading = false;
 	host.replysetBusy = false;
+	host.replysetBatch = null;
+	host.replysetBatchHeading = 'Review replies';
+	host.replysetStaleAt = null;
+	host.replysetBatchBlocked = null;
+	host.replysetBatchPreviews = [];
+	host.replysetBatchOutcomes = [];
 }
 
 /**
@@ -138,18 +138,18 @@ export function syncReplysets(host: ReplySetFields, view: ReplySetsView, shape: 
 	host.replysetEarlier = view.earlier;
 	host.replysetCanUseEarlier = view.canUseEarlier;
 	host.replysetEmpty = view.empty;
-	host.replysetMost = view.most;
-	host.replysetChosenLine = view.chosenLine;
-	host.replysetPreview = view.previewRows;
-	host.replysetPreviewSent = view.previewSent;
-	host.replysetCeiling = view.ceiling?.text ?? '';
 	host.replysetOutcome = view.outcome;
-	host.replysetCanSend = view.canSend;
 	host.replysetCanRecheck = view.canRecheck;
 	host.replysetCanCancel = view.canCancel;
 	host.replysetCancelText = view.cancelText;
 	host.replysetSaving = view.saving;
 	host.replysetLoading = view.loading;
 	host.replysetBusy = view.acting || view.creating;
+	host.replysetBatch = view.batch;
+	host.replysetBatchHeading = view.batchHeading;
+	host.replysetStaleAt = view.staleAt;
+	host.replysetBatchBlocked = view.batchBlocked;
+	host.replysetBatchPreviews = view.batchPreviews;
+	host.replysetBatchOutcomes = view.batchOutcomes;
 	return taken;
 }

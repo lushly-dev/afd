@@ -11,7 +11,13 @@
  */
 
 import { FASTElement, observable } from '@lushly-dev/fast-element';
-import type { AppContextV1, LoamSurfaceElementV1 } from '@lushly-dev/loam-sdk';
+import type {
+	AppContextV1,
+	BatchOutcomeV1,
+	BatchPreviewV1,
+	BatchV1,
+	LoamSurfaceElementV1,
+} from '@lushly-dev/loam-sdk';
 import {
 	accountOf,
 	type ChangeKind,
@@ -45,7 +51,6 @@ import { type MessageView, Reading } from './reading.js';
 import { type Notice, type Phase, Reply, type ThreadMessage, threadOfRoute } from './reply.js';
 import { setSource } from './replyset-start.js';
 import {
-	type PreviewRow,
 	type QuestionRow,
 	type ReplyRow,
 	type ReplySetRow,
@@ -214,13 +219,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare replysetEarlier: boolean;
 	declare replysetCanUseEarlier: boolean;
 	declare replysetEmpty: boolean;
-	declare replysetChosenLine: string;
-	declare replysetMost: number;
-	declare replysetPreview: PreviewRow[];
-	declare replysetPreviewSent: string[];
-	declare replysetCeiling: string;
 	declare replysetOutcome: string;
-	declare replysetCanSend: boolean;
 	declare replysetCanRecheck: boolean;
 	declare replysetCanCancel: boolean;
 	/** Cancel's words, naming every reply its questions name when several wait (F7k re-check 13). */
@@ -229,6 +228,12 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare replysetSaving: Saving;
 	declare replysetLoading: boolean;
 	declare replysetBusy: boolean;
+	declare replysetBatch: BatchV1 | null;
+	declare replysetBatchHeading: string;
+	declare replysetStaleAt: number | null;
+	declare replysetBatchBlocked: string | null;
+	declare replysetBatchPreviews: readonly BatchPreviewV1[];
+	declare replysetBatchOutcomes: readonly BatchOutcomeV1[];
 	/** The guard's question before another item opens over writing not saved, while it is asked (#4338). */
 	declare unsaved: Question | null;
 
@@ -1292,24 +1297,41 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		void this.#replysets?.saveReply(reply);
 	}
 
-	chooseReply(reply: number, on: boolean): void {
-		this.#replysets?.choose(reply, on);
+	/** Handles `batch-review-preview` from `<loam-batch-review>` (Mail step F9b). */
+	onBatchReviewPreview(
+		event: CustomEvent<{
+			copy: string | number;
+			revision: number;
+			part: number;
+			ids: readonly (number | string)[];
+		}>
+	): void {
+		if (!event.detail) return;
+		void this.#replysets?.previewPart(event.detail);
 	}
 
-	chooseNextReplies(): void {
-		this.#replysets?.chooseNext();
+	/** Handles `batch-review-act` from `<loam-batch-review>` (Mail step F9b). */
+	onBatchReviewAct(
+		event: CustomEvent<{
+			copy: string | number;
+			revision: number;
+			part: number;
+			ids: readonly (number | string)[];
+		}>
+	): void {
+		if (!event.detail) return;
+		void this.#replysets?.actPart(event.detail);
 	}
 
-	clearReplies(): void {
-		this.#replysets?.clearChosen();
-	}
-
-	reviewReplies(): void {
-		void this.#replysets?.review();
-	}
-
-	sendReplies(): void {
-		void this.#replysets?.send();
+	/** Handles `batch-review-edit` from `<loam-batch-review>`: focuses the reply's editor in Mail. */
+	onBatchReviewEdit(event: CustomEvent<{ copy: string | number; id: number | string }>): void {
+		const id = event.detail?.id;
+		if (id === undefined) return;
+		const field = this.shadowRoot?.querySelector(
+			`.reply-text[label="Reply ${id}, as written"]`
+		) as HTMLElement | null;
+		field?.scrollIntoView?.({ block: 'nearest' });
+		field?.focus?.();
 	}
 
 	/** Discards the draft kept on a reply being sent or of unknown outcome, that draft alone (F7k finding 111). */

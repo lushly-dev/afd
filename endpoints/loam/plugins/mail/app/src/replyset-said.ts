@@ -21,28 +21,18 @@ export interface Attempt {
 	createdAt?: number;
 }
 
-/** A copy's said state: its command's result, the attempt a refusal named, and the preview's ceiling. */
+/** A copy's said state: its command's result and the attempt a refusal named. */
 export class CopySaid {
 	/** A command's own result, said once (the contract, 4; `replyset-result.ts`). */
 	result: CommandSaid | null = null;
 	/** The earlier attempt of unknown outcome a refusal named, until a read shows it settled (finding 114). */
 	attempt: Attempt | null = null;
-	/** Why Loam could not show the chosen send to confirm it (5.3, Q4 (b)), or the preview's refusal. */
-	ceiling: Explained | null = null;
-	/** The copy `ceiling` is of, recorded as it is said: null with none (#4453). */
-	#ceilingOf: number | undefined | null = null;
-	/** The copy of the set last shown, which what is chosen, previewed and said of it belongs to (#4453). */
+	/** The copy of the set last shown, which what is said of it belongs to (#4453). */
 	#shown: { id: number; createdAt?: number } | null = null;
 
-	/** Says `ceiling`, of the copy at `of`, beside Send; null says none. */
-	setCeiling(ceiling: Explained | null, of?: number): void {
-		this.ceiling = ceiling;
-		this.#ceilingOf = ceiling && of;
-	}
-
-	/** Whether `notice` is a command's own result or the ceiling, which `toCopy` keeps when they are of the copy shown. */
+	/** Whether `notice` is a command's own result, which `toCopy` keeps when it is of the copy shown. */
 	says(notice: Explained | null): boolean {
-		return notice !== null && (notice === this.result?.notice || notice === this.ceiling);
+		return notice !== null && notice === this.result?.notice;
 	}
 
 	/** Another set opens: no copy of it was shown, and nothing said of the set before is of it (finding 62). */
@@ -50,18 +40,16 @@ export class CopySaid {
 		this.#shown = null;
 		this.result = null;
 		this.attempt = null;
-		this.setCeiling(null);
 	}
 
 	/**
-	 * Shows `to`. On every showing, the result, attempt and ceiling go but those recorded, as they were said, of `to`,
+	 * Shows `to`. On every showing, the result and attempt go but those recorded, as they were said, of `to`,
 	 * which stay, said once (finding 61). True when `to` was made at another time than the copy last shown under its id:
 	 * the view then lets go the rest.
 	 */
 	toCopy(to: { id: number; createdAt?: number }): boolean {
 		const before = this.#shown;
 		this.#shown = { id: to.id, createdAt: to.createdAt };
-		if (this.#ceilingOf !== to.createdAt) this.setCeiling(null);
 		const { attempt, result } = this;
 		if (attempt && (attempt.replyset !== to.id || attempt.createdAt !== to.createdAt))
 			this.attempt = null;
@@ -80,7 +68,6 @@ export class CopySaid {
 		known.reply ??= attemptReply(set, known.attempt);
 		if (!attemptSettled(set, known.attempt, known.reply)) return notice;
 		this.attempt = null;
-		if (this.ceiling?.code === 'SEND_OUTCOME_UNKNOWN') this.setCeiling(null);
 		if (notice?.code !== 'SEND_OUTCOME_UNKNOWN' || notice.offer !== 'outbound') return notice;
 		if (notice === this.result?.notice) this.result = null;
 		return null;

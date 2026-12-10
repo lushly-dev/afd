@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { row, viewOf } from './replyset-copies.js';
 import { MADE, replysetData, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const pending = failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } });
@@ -18,12 +19,11 @@ describe('V9: a question asked at a revision a newer read has passed is not held
 		const held = holdingNext();
 		const { view, mail } = viewOf({}, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const refreshing = view.refresh();
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(replysetData(1, 5, written(3))));
 		await refreshing;
 		mail.now = failed('STORE_FAILED', 'busy');
@@ -38,10 +38,9 @@ describe('V9: a question asked at a revision a newer read has passed is not held
 		const held = holdingNext();
 		const { view, mail } = viewOf({}, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		mail.list = ok({ replysets: [row(MADE, { revision: 5 })], nextCursor: null });
 		await view.openList();
 		await held.answer('mail-replyset-part-send', pending);

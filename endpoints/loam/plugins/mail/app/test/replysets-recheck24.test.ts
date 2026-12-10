@@ -15,6 +15,7 @@ import { defineMailElements, type MailReply } from '../src/elements.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -71,11 +72,10 @@ async function opened(answers: Record<string, Answer[]> = {}, told: () => void =
 	return { ...script, view, mail, clock };
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 const facts = (view: ReplySetsView) => view.replies.map((row) => undated(row.facts[0]));
@@ -119,21 +119,20 @@ describe('V9: a Save’s lost answer (F7k re-check 24)', () => {
 });
 
 describe('V9: a send answered after the editor was opened again (F7k re-check 24)', () => {
-	it('recheck 157: retires the preview and choice it submitted, so Send is not offered again', async () => {
+	it('recheck 157: clears the preview on reopen while keeping the waiting question', async () => {
 		const answer = held();
 		const { view } = await opened({ 'mail-replyset-part-send': [() => answer.answer] });
-		view.choose(1, true);
-		await view.review();
-		const sending = view.send();
+		await previewIds(view, [1]);
+		const sending = actIds(view, [1]);
 		await settle();
 		await view.openList();
 		await view.openSet(1);
 		answer.give(inbox);
 		await sending;
 		expect(view.waiting).toBe(true);
-		expect(view.canSend).toBe(false);
-		expect(view.preview).toBeNull();
-		expect(view.chosen).toEqual([]);
+		expect(view.batchPreviews).toEqual([]);
+		expect(view.batchOutcomes).toEqual([]);
+		expect(view.canCancel).toBe(true);
 	});
 });
 

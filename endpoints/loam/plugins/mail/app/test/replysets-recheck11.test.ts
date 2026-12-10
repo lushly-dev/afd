@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -37,9 +38,8 @@ async function sent(replies: number[], answers: Record<string, Answer[]>) {
 		'mail-replyset-part-preview': [ok(partPreview(1, 4, written(replies.length)))],
 		...answers,
 	});
-	for (const reply of replies) shown.view.choose(reply, true);
-	await shown.view.review();
-	await shown.view.send();
+	await previewIds(shown.view, replies);
+	await actIds(shown.view, replies);
 	return shown;
 }
 
@@ -82,10 +82,9 @@ describe('V9: an earlier question keeps its own status (F7k re-check 11)', () =>
 		view.answered(['n1']);
 		await view.refresh();
 		expect(view.waiting).toBe(false);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
-		expect(undated(view.notice?.text)).toMatch(
+		await previewIds(view, [2]);
+		await actIds(view, [2]);
+		expect(undated(outcomeNoticeText(view))).toMatch(
 			/^Loam reported that this send was declined\. Nothing was sent$/
 		);
 		expect(undated(view.outcome)).not.toContain(WAITING_TEXT);
@@ -107,7 +106,7 @@ describe('V9: a refusal for an earlier attempt names that attempt (F7k re-check 
 			{ state: 'unknown' }
 		);
 		const { view } = await sent([1], {
-			'mail-replyset-show': [ok(three), ok(three), ok(earlier)],
+			'mail-replyset-show': [ok(three), ok(earlier)],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1)))],
 			'mail-replyset-part-send': [
 				failed('SEND_OUTCOME_UNKNOWN', 'a previous send ended with an unknown outcome', {
@@ -116,10 +115,10 @@ describe('V9: a refusal for an earlier attempt names that attempt (F7k re-check 
 			],
 		});
 		// Said as Mail's refusal (F7k re-check 29, the contract, 4), naming the earlier attempt's reply, never reply 1.
-		expect(undated(view.notice?.text)).toContain(
+		expect(undated(outcomeNoticeText(view))).toContain(
 			'whether an earlier send of reply 2 (attempt 7) went is not known. Check your sent mail for it, then settle reply 2 on the Inbox page'
 		);
-		expect(undated(view.notice?.text)).not.toMatch(/reply 1/);
+		expect(undated(outcomeNoticeText(view))).not.toMatch(/reply 1/);
 		expect(undated(view.replies[0]?.facts[0])).not.toBe('Sent');
 		expect(view.replies[1]?.locked).toBe(true);
 	});
@@ -138,14 +137,11 @@ describe('V9: the newest read gives the set’s state (F7k re-check 11)', () => 
 		await settle();
 		script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 		await opening;
-		view.choose(1, true);
-		const reviewed = view.review();
+		const reviewed = previewIds(view, [1]);
 		await settle();
 		script.waiting('mail-replyset-part-preview')[0]?.answer(ok(partPreview(1, 4, written(1))));
-		await settle();
-		script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 		await reviewed;
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await settle();
 		script.waiting('mail-replyset-part-send')[0]?.answer(inbox);
 		await settle();
@@ -217,7 +213,7 @@ describe('V9: a refused Cancel and a sent set (F7k re-check 11)', () => {
 			{ state: 'sent' }
 		);
 		const { view, named } = await sent([1, 2], {
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(three), ok(allSent)],
+			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(allSent)],
 			'mail-replyset-part-send': [inbox],
 			'mail-replyset-update': [
 				failed('INVALID_INPUT', 'reply set 1 has already been sent', {

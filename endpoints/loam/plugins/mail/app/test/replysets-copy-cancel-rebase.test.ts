@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { anew, viewOf } from './replyset-copies.js';
 import { replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: a Cancel on another copy moves no draft of this one (#4453)', () => {
@@ -22,9 +23,8 @@ describe('V9: a Cancel on another copy moves no draft of this one (#4453)', () =
 		view.typeReply(1, 'Mine on A.');
 		mail.now = ok(anew(1, 4, written(3)));
 		await view.recheck();
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		await view.cancelSend();
 		mail.now = ok(replysetData(1, 5, [{ reply: 1, text: 'Other writer on A.' }, ...written(2, 2)]));
 		await view.recheck();

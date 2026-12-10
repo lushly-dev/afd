@@ -1,9 +1,10 @@
 /**
- * V9's Send (the app's amendment, 5.3, E2, Q4 (b); A-T7 and A-T11; step F7k): only the replies chosen are previewed and
- * sent; the part preview is read before Send and its refusal said before it; a preview past what Loam shows whole is
- * refused in the view (15 short replies fit with none sent, 16 do not); Send passes the previewed `replyset`,
- * `revision` and `replies`; a target changed after the read is shown again with nothing sent; `MOUNT_UNREACHABLE`
- * offers no Retry and is never sent again; and every send names `replies`, never `mail-replyset-send`.
+ * V9's Send (the app's amendment, 5.3, E2, Q4 (b); A-T7 and A-T11; step F7k / F9b): only the replies chosen are
+ * previewed and sent through `loam-batch-review`; the part preview is read before Send and its refusal said before it;
+ * a preview past what Loam shows whole is measured against the ceiling (15 short replies fit with none sent, 16 do
+ * not); Send passes the previewed `replyset`, `revision` and `replies`; a target changed after the read is shown again
+ * with nothing sent; `MOUNT_UNREACHABLE` offers no Retry and is never sent again; and every send names `replies`,
+ * never `mail-replyset-send`.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -17,6 +18,15 @@ import {
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { LOST, undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import {
+	actIds,
+	choosableIds,
+	lastOutcome,
+	lastPreview,
+	outcomeNoticeText,
+	previewIds,
+	refusedPreviewText,
+} from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 /** V9 showing set 1 at revision 4, with the engine answering each command from its queue. */
@@ -39,9 +49,8 @@ const three = replysetData(1, 4, written(3));
 describe('Send: only the replies chosen (E2)', () => {
 	it('previews and sends the chosen replies alone, with the revision and replies the preview read', async () => {
 		const { view, named, calls } = await shown({
-			// Opened, read again after the preview, then after the send (F7k re-check 29).
+			// Opened, then read again after the send (F7k re-check 29 / F9b).
 			'mail-replyset-show': [
-				ok(three),
 				ok(three),
 				ok(
 					replysetData(
@@ -55,15 +64,15 @@ describe('Send: only the replies chosen (E2)', () => {
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1, 2)))],
 			'mail-replyset-part-send': [ok({ replyset: 1, revision: 5, state: 'partial', sent: 1 })],
 		});
-		view.choose(2, true);
-		expect(view.canSend).toBe(false);
-		await view.review();
+		expect(view.batchPreviews).toEqual([]);
+		await previewIds(view, [2]);
 		expect(named('mail-replyset-part-preview').map((call) => call.input)).toEqual([
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [2] },
 		]);
-		expect(view.previewRows.map((row) => row.reply)).toEqual([2]);
-		expect(view.canSend).toBe(true);
-		await view.send();
+		const preview = lastPreview(view);
+		expect(preview && 'raw' in preview ? preview.ids : []).toEqual([2]);
+		expect(preview && 'raw' in preview).toBe(true);
+		await actIds(view, [2]);
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [2] },
 		]);
@@ -71,28 +80,29 @@ describe('Send: only the replies chosen (E2)', () => {
 		expect(view.set?.state).toBe('partial');
 		expect(undated(view.outcome)).toBe('Partly sent: the rest can be sent later');
 		expect(undated(view.replies[1]?.facts[0])).toBe('Sent');
-		expect(view.notice).toBeNull();
+		expect(lastOutcome(view)?.kind).toBe('done');
 		expect(view.replies.filter((row) => row.unsent).map((row) => row.reply)).toEqual([1, 3]);
-		expect(view.chosen).toEqual([]);
+		expect(choosableIds(view)).toEqual([1, 3]);
 		namesReplies(calls);
 	});
 
-	it('a choice changed after the preview needs a new one before Send, which makes no call until then', async () => {
+	it('a choice changed after the preview carries only the previewed ids and needs a new preview for another set', async () => {
 		const { view, named } = await shown({
 			'mail-replyset-show': [ok(three)],
-			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1)))],
+			'mail-replyset-part-preview': [
+				ok(partPreview(1, 4, written(1))),
+				ok(partPreview(1, 4, [...written(1), ...written(1, 3)])),
+			],
 			'mail-replyset-part-send': [failed('CONFIRMATION_DECLINED')],
 		});
-		view.choose(1, true);
-		await view.review();
-		view.choose(3, true);
-		expect(view.preview).toBeNull();
-		expect(view.canSend).toBe(false);
-		await view.send();
+		await previewIds(view, [1], { part: 1 });
+		const first = lastPreview(view);
+		expect(first && 'raw' in first ? first.ids : []).toEqual([1]);
+		expect(first && 'raw' in first ? first.revision : -1).toBe(4);
+		await previewIds(view, [1, 3], { part: 2 });
+		expect(named('mail-replyset-part-preview')).toHaveLength(2);
 		expect(named('mail-replyset-part-send')).toEqual([]);
-		expect(undated(view.notice?.text)).toBe(
-			'Check the replies you chose first, so you see what Loam will ask you to confirm'
-		);
+		expect(lastPreview(view)?.ids).toEqual([1, 3]);
 	});
 
 	it('a reply already sent cannot be chosen', async () => {
@@ -105,9 +115,7 @@ describe('Send: only the replies chosen (E2)', () => {
 				),
 			],
 		});
-		view.choose(1, true);
-		view.choose(2, true);
-		expect(view.chosen).toEqual([2]);
+		expect(choosableIds(view)).toEqual([2]);
 	});
 });
 
@@ -124,21 +132,19 @@ describe('Send: a refusal is said before Send (A-T11)', () => {
 		['INVALID_INPUT', /^Mail said: refused \(INVALID_INPUT\)$/],
 	])('%s: said from the preview, Send refused with no call', async (code, words) => {
 		const { view, named } = await shown({
-			'mail-replyset-show': [ok(three)],
+			'mail-replyset-show': [ok(three), ok(three)],
 			'mail-replyset-part-preview': [
 				failed(code, 'refused', { suggestion: 'Run mail-replyset-show.' }),
 			],
 		});
 		// Two chosen: one reply too large alone is told to be shortened instead (replysets-review, finding 7).
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		expect(undated(view.ceiling?.text)).toMatch(words);
-		expect(view.ceiling?.text).not.toContain('mail-replyset-show');
-		expect(view.canSend).toBe(false);
-		await view.send();
+		await previewIds(view, [1, 2]);
+		const preview = lastPreview(view);
+		expect(undated(refusedPreviewText(view))).toMatch(words);
+		expect(refusedPreviewText(view)).not.toContain('mail-replyset-show');
+		expect(preview && 'refused' in preview).toBe(true);
 		expect(named('mail-replyset-part-send')).toEqual([]);
-		expect(undated(view.notice?.text)).toMatch(words);
+		expect(preview && 'refused' in preview && preview.kind).toBe('refused');
 	});
 
 	it('PREVIEW_CHANGED: the set is read again and shown, and its new revision previewed next', async () => {
@@ -146,32 +152,28 @@ describe('Send: a refusal is said before Send (A-T11)', () => {
 			'mail-replyset-show': [ok(three), ok(replysetData(1, 6, written(3)))],
 			'mail-replyset-part-preview': [failed('PREVIEW_CHANGED'), ok(partPreview(1, 6, written(1)))],
 		});
-		view.choose(1, true);
-		await view.review();
-		expect(undated(view.ceiling?.text)).toBe(
+		await previewIds(view, [1]);
+		expect(undated(refusedPreviewText(view))).toBe(
 			'Mail said: This changed since you looked (PREVIEW_CHANGED)'
 		);
 		expect(view.set?.revision).toBe(6);
-		expect(view.chosen).toEqual([1]);
-		await view.review();
+		expect(choosableIds(view)).toContain(1);
+		await previewIds(view, [1]);
 		expect(named('mail-replyset-part-preview')[1]?.input).toEqual({
 			replyset: 1,
 			revision: 6,
 			createdAt: MADE,
 			replies: [1],
 		});
-		expect(view.canSend).toBe(true);
+		const second = lastPreview(view);
+		expect(second && 'raw' in second).toBe(true);
 	});
 
-	it('typing not saved is refused before the preview, so what goes is what the person sees', async () => {
+	it('typing not saved blocks batch review, so what goes is what the person sees', async () => {
 		const { view, named } = await shown({ 'mail-replyset-show': [ok(three)] });
-		view.choose(1, true);
 		view.typeReply(1, 'Changed');
-		await view.review();
 		expect(named('mail-replyset-part-preview')).toEqual([]);
-		expect(undated(view.notice?.text)).toBe(
-			'Save what you changed first, so the send has what you see'
-		);
+		expect(view.batchBlocked).toBe('Save or discard your changes first');
 	});
 });
 
@@ -192,36 +194,39 @@ describe('Send: the ceiling (5.3, Q4 (b); A-T11)', () => {
 		const { view, named, calls } = await shown({
 			'mail-replyset-show': [
 				ok(replysetData(1, 4, written(20))),
-				ok(replysetData(1, 4, written(20))),
 				ok(replysetData(1, 5, written(20))),
 			],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(15)))],
 			'mail-replyset-part-send': [ok({ replyset: 1, revision: 5, sent: 15, state: 'partial' })],
 		});
-		view.chooseNext();
-		expect(view.chosen).toEqual(written(15).map((reply) => reply.reply));
-		await view.review();
-		expect(view.ceiling).toBeNull();
-		await view.send();
+		const fifteen = choosableIds(view).slice(0, 15);
+		expect(fifteen).toEqual(written(15).map((reply) => reply.reply));
+		await previewIds(view, fifteen);
+		const preview = lastPreview(view);
+		expect(preview && 'raw' in preview ? partPastCeiling(preview.raw) : 'refused').toBeNull();
+		await actIds(view, fifteen);
 		expect(named('mail-replyset-part-send')).toHaveLength(1);
 		expect(named('mail-replyset-part-send')[0]?.input.replies).toHaveLength(15);
 		namesReplies(calls);
 	});
 
-	it('16 do not: Send is refused in the view, saying to send fewer at a time, with no send called', async () => {
+	it('16 do not: the preview measures past the ceiling, saying to send fewer at a time, with no send called', async () => {
 		const { view, named } = await shown({
 			'mail-replyset-show': [ok(replysetData(1, 4, written(20)))],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(16)))],
 		});
-		for (const reply of written(16)) view.choose(reply.reply, true);
-		await view.review();
+		const sixteen = written(16).map((reply) => reply.reply);
+		await previewIds(view, sixteen);
 		const words =
 			'Loam can show at most 15 replies of this set at once to confirm them, and you chose 16. Send fewer at a time: choose at most 15, then send the rest after';
-		expect(view.ceiling?.text).toBe(words);
-		expect(view.canSend).toBe(false);
-		await view.send();
+		const preview = lastPreview(view);
+		const past = preview && 'raw' in preview ? partPastCeiling(preview.raw) : null;
+		expect(past?.text).toBe(words);
+		expect(preview && 'raw' in preview ? valuesIn(preview.raw) : 0).toBeGreaterThan(
+			PREVIEW_VALUES_MAX
+		);
 		expect(named('mail-replyset-part-send')).toEqual([]);
-		expect(undated(view.notice?.text)).toBe(words);
+		expect(past?.offer).toBe('shorten');
 	});
 
 	it('fewer fit as more are sent, and the words say the limit alone (F7k re-check 35, finding 235)', () => {
@@ -243,23 +248,21 @@ describe('Send: the ceiling (5.3, Q4 (b); A-T11)', () => {
 describe('Send: 5.3, outcome by outcome (A-T7)', () => {
 	async function asked(sendAnswer: Answer, after: Answer[] = [ok(three)]) {
 		const script = await shown({
-			// Opened, read again after the preview, then after the send (F7k re-check 29).
-			'mail-replyset-show': [ok(three), ok(three), ...after],
+			// Opened, then read again after the send (F7k re-check 29 / F9b).
+			'mail-replyset-show': [ok(three), ...after],
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(2)))],
 			'mail-replyset-part-send': [sendAnswer],
 			'mail-status': [ok({ outbound: { sending: 0, unknown: 0 } })],
 		});
-		script.view.choose(1, true);
-		script.view.choose(2, true);
-		await script.view.review();
-		await script.view.send();
+		await previewIds(script.view, [1, 2]);
+		await actIds(script.view, [1, 2]);
 		return script;
 	}
 
 	it('declined: nothing was sent, and the view says so', async () => {
 		const { view, named } = await asked(failed('CONFIRMATION_DECLINED'));
 		// Its own result, said once: a refusal before anything ran (re-check 29).
-		expect(undated(view.notice?.text)).toMatch(
+		expect(undated(outcomeNoticeText(view))).toMatch(
 			/^Loam reported that this send was declined\. Nothing was sent$/
 		);
 		expect(undated(view.outcome)).toBe('Nothing sent yet');
@@ -270,23 +273,22 @@ describe('Send: 5.3, outcome by outcome (A-T7)', () => {
 	it('a target changed after the read is shown again, and nothing is sent', async () => {
 		for (const code of ['PREVIEW_CHANGED', 'MOUNT_PREVIEW_CHANGED']) {
 			const { view, named } = await asked(failed(code), [ok(replysetData(1, 7, written(3)))]);
-			expect(undated(view.notice?.text)).toBe(
+			expect(undated(outcomeNoticeText(view))).toBe(
 				`${code.startsWith('MOUNT_') ? 'Loam' : 'Mail'} refused: This changed since you looked (${code}). This send did not run`
 			);
 			expect(view.set?.revision).toBe(7);
-			expect(view.preview).toBeNull();
-			expect(view.canSend).toBe(false);
-			await view.send();
+			expect(lastOutcome(view)?.kind).toBe('changed');
+			expect(view.batch?.revision).toBe(7);
 			expect(named('mail-replyset-part-send')).toHaveLength(1);
 		}
 	});
 
 	it("MOUNT_APPROVAL_UNAVAILABLE: Loam couldn't show it, and the way forward is to send fewer", async () => {
 		const { view } = await asked(failed('MOUNT_APPROVAL_UNAVAILABLE'));
-		expect(undated(view.notice?.text)).toBe(
+		expect(undated(outcomeNoticeText(view))).toBe(
 			"Loam refused: Loam can't show all of this to confirm it: send fewer at a time (MOUNT_APPROVAL_UNAVAILABLE). This send did not run"
 		);
-		expect(view.notice?.offer).toBe('shorten');
+		expect(lastOutcome(view)?.kind).toBe('changed');
 	});
 
 	it('MOUNT_UNREACHABLE: whether it went is not known, no Retry is offered, and it is never sent again', async () => {
@@ -295,13 +297,13 @@ describe('Send: 5.3, outcome by outcome (A-T7)', () => {
 			failed('MOUNT_UNREACHABLE', 'gone', { retryable: true }),
 			[failed('MOUNT_UNREACHABLE'), ok(three)]
 		);
-		expect(undated(view.notice?.text)).toBe(LOST);
-		expect(view.notice?.offer ?? 'none').not.toBe('retry');
+		expect(undated(outcomeNoticeText(view))).toBe(LOST);
+		expect(lastOutcome(view)?.kind).toBe('lost');
 		// No question is known to wait, so none is said and Cancel is not offered.
 		expect(view.waiting).toBe(false);
 		expect(view.canCancel).toBe(false);
 		await view.refresh();
-		// A fresh read says how it stands, and the lost answer's "Awaiting refresh" goes (finding 188).
+		// A fresh read says how it stands.
 		expect(undated(view.outcome)).toBe('Nothing sent yet');
 		expect(view.notice).toBeNull();
 		expect(named('mail-replyset-part-send')).toHaveLength(1);
@@ -328,9 +330,8 @@ describe('Send: 5.3, outcome by outcome (A-T7)', () => {
 
 	it('waiting in the inbox: its outcome is read from Mail once Loam answers, never sent again', async () => {
 		const script = await shown({
-			// Open; read again after the preview and the send while the question waits; both sent once it is answered.
+			// Open; read again after the send while the question waits; both sent once it is answered.
 			'mail-replyset-show': [
-				ok(three),
 				ok(three),
 				ok(three),
 				ok(
@@ -352,10 +353,8 @@ describe('Send: 5.3, outcome by outcome (A-T7)', () => {
 			],
 		});
 		const { view, named } = script;
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2]);
+		await actIds(view, [1, 2]);
 		expect(undated(view.outcome)).toBe(`${WAITING_TEXT}. Nothing sent yet`);
 		expect(view.canCancel).toBe(true);
 		// Loam's answer event names the question: a signal, so how it went awaits a read (re-check 29).

@@ -15,6 +15,13 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import {
+	actIds,
+	lastOutcome,
+	outcomeNoticeText,
+	previewIds,
+	refusedPreviewText,
+} from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -57,11 +64,10 @@ async function opened(answers: Record<string, Answer[]> = {}) {
 	return { ...script, view, mail, clock };
 }
 
-/** Reply 1 chosen, checked and sent. */
+/** Reply 1 previewed and sent. */
 async function sendOne(view: ReplySetsView): Promise<void> {
-	view.choose(1, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1]);
+	await actIds(view, [1]);
 }
 
 describe('V9: a preview refused as work running (F7k re-check 18)', () => {
@@ -69,7 +75,6 @@ describe('V9: a preview refused as work running (F7k re-check 18)', () => {
 		const { view, mail, named } = await opened({
 			'mail-replyset-part-preview': [failed('WORK_RUNNING', 'This is still running')],
 		});
-		view.choose(2, true);
 		mail.now = ok(
 			replysetData(
 				1,
@@ -83,7 +88,7 @@ describe('V9: a preview refused as work running (F7k re-check 18)', () => {
 			)
 		);
 		const reads = named('mail-replyset-show').length;
-		await view.review();
+		await previewIds(view, [2]);
 		expect(named('mail-replyset-show').length).toBe(reads + 1);
 		expect(view.replies[1]?.locked).toBe(true);
 		expect(view.replies[1]?.editable).toBe(false);
@@ -111,8 +116,8 @@ describe('V9: a send refusal’s notice (F7k re-check 18)', () => {
 			)
 		);
 		await sendOne(view);
-		expect(undated(view.notice?.text) ?? '').not.toMatch(/^Not sent: ?$/);
-		expect(view.notice?.offer ?? 'none').not.toBe('outbound');
+		expect(undated(outcomeNoticeText(view)) ?? '').not.toMatch(/^Not sent: ?$/);
+		expect(lastOutcome(view)?.kind).toBe('changed');
 	});
 });
 
@@ -136,15 +141,14 @@ describe('V9: an unknown attempt replaced by a later one (F7k re-check 18)', () 
 				failed('SEND_OUTCOME_UNKNOWN', 'an earlier send', { details: { outbound: 9 } }),
 			],
 		});
-		view.choose(2, true);
 		mail.now = attempt(9, 'unknown');
-		await view.review();
-		expect(view.ceiling?.text).toMatch(/attempt 9/);
+		await previewIds(view, [2]);
+		expect(refusedPreviewText(view)).toMatch(/attempt 9/);
 		// Reply 1, settled and sent again, now shows attempt 10.
 		mail.now = attempt(10, 'sent');
 		await view.refresh();
 		expect(undated(view.replies[0]?.facts[0])).toBe('Sent');
-		expect(view.ceiling).toBeNull();
+		expect(refusedPreviewText(view)).toBeNull();
 	});
 });
 

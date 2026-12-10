@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const sent = () =>
@@ -29,11 +30,10 @@ describe('V9: a preview refused for the copy shown since says no change over it 
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-part-preview');
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [1]);
 		mail.now = ok(sent());
 		await held.answer('mail-replyset-show', ok(sent()));
 		await early;

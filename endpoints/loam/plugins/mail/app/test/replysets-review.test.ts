@@ -12,6 +12,7 @@ import { partPastCeiling } from '../src/ceiling.js';
 import { ReplySetsView, UNKNOWN_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -41,17 +42,15 @@ async function sent(answers: Record<string, Answer[]>) {
 		() => clock.now
 	);
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	return { ...script, view, clock };
 }
 
 describe('V9: the outcome of a send learnt later (F7k review, findings 1 to 3)', () => {
 	it('review 1: a lost send Mail lists as unknown, or that went meanwhile, is never said not to have gone', async () => {
-		// Read on open, after the preview, then after the send (F7k re-check 29).
-		const before = [ok(three), ok(three)];
+		// Read on open, then after the send (F7k re-check 29 / F9b).
+		const before = [ok(three)];
 		// Mail's read shows reply 1 of unknown outcome: said so, reply by reply (F7k re-check 9: Mail's states only).
 		const listed = await sent({
 			'mail-replyset-show': [
@@ -111,14 +110,8 @@ describe('V9: the outcome of a send learnt later (F7k review, findings 1 to 3)',
 
 	it('review 2: an inbox send confirmed as MOUNT_UNREACHABLE is checked like a lost one, never dropped', async () => {
 		const { view, named } = await sent({
-			// Open, after the preview, after the send; then failing once Loam answers, then read.
-			'mail-replyset-show': [
-				ok(three),
-				ok(three),
-				ok(three),
-				failed('MOUNT_UNREACHABLE'),
-				ok(halfSent),
-			],
+			// Open, after the send; then failing once Loam answers, then read.
+			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE'), ok(halfSent)],
 			'mail-replyset-part-send': [
 				failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } }),
 			],
@@ -136,12 +129,12 @@ describe('V9: the outcome of a send learnt later (F7k review, findings 1 to 3)',
 
 	it('review 3: a send that delivered one reply and failed the next says how many went and how many failed', async () => {
 		const lost = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(halfSent)],
+			'mail-replyset-show': [ok(three), ok(halfSent)],
 			'mail-replyset-part-send': [failed('MOUNT_UNREACHABLE')],
 		});
 
 		const inbox = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(halfSent)],
+			'mail-replyset-show': [ok(three), ok(three), ok(halfSent)],
 			'mail-replyset-part-send': [
 				failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } }),
 			],
@@ -251,11 +244,11 @@ describe('V9: one reply past 64 KB (F7k review, finding 7)', () => {
 		});
 		const view = new ReplySetsView(client);
 		await view.openSet(1);
-		view.choose(3, true);
-		await view.review();
-		expect(undated(view.ceiling?.text)).toBe(
+		await previewIds(view, [3]);
+		expect(undated(refusedPreviewText(view))).toBe(
 			'Mail said: Reply 3 is too long for Loam to show whole to confirm it. Shorten it or your shared text, then check again (PREVIEW_TOO_LARGE)'
 		);
-		expect(view.canSend).toBe(false);
+		const preview = lastPreview(view);
+		expect(preview && 'refused' in preview).toBe(true);
 	});
 });

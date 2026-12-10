@@ -12,6 +12,7 @@ import type { MailClient } from '../src/reply.js';
 import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const AT = new Date(2026, 11, 6, 10, 0).getTime();
@@ -112,10 +113,8 @@ describe('V9: a Cancel that met a change (F7k re-check 50)', () => {
 			'mail-replyset-update': [failed('REPLYSET_CHANGED', 'changed')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2]);
+		await actIds(view, [1, 2]);
 		expect(view.canCancel).toBe(true);
 		// A refresh is in flight as the person cancels: it returns revision 5 first.
 		hold.add('mail-replyset-show');

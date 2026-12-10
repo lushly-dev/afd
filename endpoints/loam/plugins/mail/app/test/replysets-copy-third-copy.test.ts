@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, replysetData, written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, lastOutcome, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 const THIRD = MADE + 2 * DAY;
@@ -25,12 +26,11 @@ describe('V9: a refusal naming a third copy, the second shown since, is said (#4
 		const held = holdingNext();
 		const { view, mail } = viewOf({ 'mail-replyset-part-send': [refused()] }, { wrap: held.wrap });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await early;
 		expect(view.set?.createdAt).toBe(MADE + DAY);
@@ -38,7 +38,7 @@ describe('V9: a refusal naming a third copy, the second shown since, is said (#4
 		await held.answer('mail-replyset-part-send', refused());
 		await sending;
 		expect(view.set?.createdAt).toBe(THIRD);
-		expect(view.notice?.text).toMatch(/another set now has this one's place/);
+		expect(outcomeNoticeText(view)).toMatch(/another set now has this one's place/);
 	});
 
 	it('review 54: a preview’s refusal is said, and the third copy read', async () => {
@@ -48,11 +48,10 @@ describe('V9: a refusal naming a third copy, the second shown since, is said (#4
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
 		held.hold('mail-replyset-show');
 		const early = view.refresh();
 		held.hold('mail-replyset-part-preview');
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await early;
 		expect(view.set?.createdAt).toBe(MADE + DAY);
@@ -60,7 +59,7 @@ describe('V9: a refusal naming a third copy, the second shown since, is said (#4
 		await held.answer('mail-replyset-part-preview', refused());
 		await reviewing;
 		expect(view.set?.createdAt).toBe(THIRD);
-		expect(view.ceiling?.code).toBe('PREVIEW_CHANGED');
-		expect(view.canSend).toBe(false);
+		expect(lastOutcome(view)?.kind).toBe('refused');
+		expect(outcomeNoticeText(view)).toMatch(/PREVIEW_CHANGED/);
 	});
 });

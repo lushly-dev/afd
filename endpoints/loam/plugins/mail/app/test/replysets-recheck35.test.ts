@@ -19,6 +19,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { LOST_SAVE_AT, undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds } from './replyset-kit.js';
 import { type Answer, failed, listReads, ok, scripted, statusOf } from './scripted.js';
 
 const inbox = (notification: string) =>
@@ -121,9 +122,8 @@ describe('V9: a Cancel after a read without the shared text (F7k re-check 35)', 
 		const { view, mail } = shown;
 		mail.now = ok(shared);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		expect(view.canCancel).toBe(true);
 		// After a signal, Mail's read at the same revision carries no shared text.
 		mail.now = ok({
@@ -234,10 +234,10 @@ describe('V9: a preview without a recipient or a body (F7k re-check 35)', () => 
 			const shown = viewOf({ 'mail-replyset-part-preview': [answer] });
 			const { view } = shown;
 			await view.openSet(1);
-			view.choose(1, true);
-			await view.review();
-			expect(view.preview).toBeNull();
-			expect(view.canSend).toBe(false);
+			await previewIds(view, [1]);
+			const preview = lastPreview(view);
+			expect(preview && 'refused' in preview).toBe(true);
+			expect(preview && 'refused' in preview ? preview.kind : null).toBe('changed');
 		});
 });
 

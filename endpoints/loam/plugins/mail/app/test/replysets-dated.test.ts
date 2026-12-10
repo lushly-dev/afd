@@ -11,6 +11,7 @@ import { FOLLOW_UP_MS, ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -191,10 +192,9 @@ describe('V9: refreshing is bounded (F7k re-check 40, the rule)', () => {
 		const shown = viewOf({ 'mail-replyset-part-send': [ok({ sent: 1 })] });
 		const { view, mail, named, timers } = shown;
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = ok(oneSent);
-		await view.send();
+		await actIds(view, [1]);
 		expect(timers.map((timer) => timer.ms)).toEqual(FOLLOW_UP_MS);
 		const reads = named('mail-replyset-show').length;
 		for (const timer of timers) timer.run();

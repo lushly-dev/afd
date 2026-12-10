@@ -10,11 +10,12 @@
  * names and one for each recipient already sent to, so 15 named replies fit with none sent and 16 do not (E2, Q4 (b)).
  */
 
+import { measurePreview, PREVIEW_LIMITS_V1 } from '@lushly-dev/loam-sdk';
 import type { Explained } from './errors.js';
 
-/** The kernel's ceilings, as `mounted-approvals.ts` gives them. */
-export const PREVIEW_VALUES_MAX = 200;
-export const PREVIEW_MAX_BYTES = 64 * 1024;
+/** The kernel's ceilings, from `@lushly-dev/loam-sdk` (D175; Mail step F9, BR7). */
+export const PREVIEW_VALUES_MAX = PREVIEW_LIMITS_V1.maxValues;
+export const PREVIEW_MAX_BYTES = PREVIEW_LIMITS_V1.maxBytes;
 
 /** `mail-draft-show`'s values whatever its recipients, and each recipient's (its address and its basis). */
 export const DRAFT_HEAD_VALUES = 42;
@@ -24,21 +25,14 @@ export const MOST_CONFIRMED_RECIPIENTS = Math.floor(
 	(PREVIEW_VALUES_MAX - DRAFT_HEAD_VALUES) / RECIPIENT_VALUES
 );
 
-/** How many values `value` holds, containers counted, as the kernel's `valuesIn` walks it, stopping past `limit`. */
-export function valuesIn(value: unknown, limit = PREVIEW_VALUES_MAX): number {
-	let count = 0;
-	const stack: unknown[] = [value];
-	while (stack.length > 0 && count <= limit) {
-		const item = stack.pop();
-		count += 1;
-		if (typeof item === 'object' && item !== null) stack.push(...Object.values(item));
-	}
-	return count;
+/** How many values `value` holds, containers counted, using the SDK's `measurePreview` (BR7). */
+export function valuesIn(value: unknown, limit: number = PREVIEW_VALUES_MAX): number {
+	return measurePreview(value, { maxValues: limit, maxBytes: PREVIEW_MAX_BYTES }).values;
 }
 
-/** The bytes of `value`'s canonical JSON, as UTF-8: key order changes no length, so `JSON.stringify` measures it. */
+/** The bytes of `value`'s canonical JSON, as UTF-8, using the SDK's `measurePreview` (BR7). */
 export function bytesOf(value: unknown): number {
-	return new TextEncoder().encode(JSON.stringify(value ?? null) ?? 'null').length;
+	return measurePreview(value, { maxValues: 0, maxBytes: PREVIEW_MAX_BYTES }).bytes;
 }
 
 /** How many recipients a draft's preview names, from its `content`. */

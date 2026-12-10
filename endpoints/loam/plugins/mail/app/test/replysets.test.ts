@@ -145,11 +145,16 @@ describe('V9: a set shown whole (section 6, A-T2)', () => {
 			'From chosen messages',
 			'Made by Loam (token tok_loam), at revision 4',
 		]);
-		expect(view.chosenLine).toBe(
-			'Choose the replies to send now. Loam shows at most 15 in one confirmation, so a larger set goes in several'
-		);
-		view.choose(1, true);
-		expect(view.chosenLine).toBe('1 chosen, of at most 15 at once');
+		expect(view.batch?.ceiling).toEqual({
+			head: 11,
+			perItem: 12,
+			perDone: 1,
+			entries: '/replyset/replies',
+		});
+		expect(view.batch?.items.map((item) => [item.id, item.choosable])).toEqual([
+			[1, true],
+			[2, false],
+		]);
 	});
 
 	it('says when a reply was written before the answer it rests on changed', async () => {

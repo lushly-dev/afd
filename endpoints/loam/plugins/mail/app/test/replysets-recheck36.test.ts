@@ -17,6 +17,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated, undatedAll } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { lastPreview, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -201,24 +202,23 @@ describe('V9: a preview its set’s fresh read disagrees with (F7k re-check 36)'
 		});
 		const { view, named } = shown;
 		await view.openSet(1);
-		view.choose(1, true);
 		const reads = named('mail-replyset-show').length;
-		await view.review();
+		await previewIds(view, [1]);
 		// The set is read again at the preview's revision, and still shows reply 1 to its own recipient.
 		expect(named('mail-replyset-show').length).toBeGreaterThan(reads);
 		expect(view.set?.revision).toBe(4);
-		expect(view.canSend).toBe(false);
-		expect(view.preview).toBeNull();
+		const refused = lastPreview(view);
+		expect(refused && 'refused' in refused).toBe(true);
+		expect(refused && 'refused' in refused ? refused.kind : null).toBe('changed');
 		// Said as an answer that could not be used, as a preview Mail answered wrongly is.
-		expect(view.ceiling).not.toBeNull();
-		await view.send();
+		expect(refusedPreviewText(view)).not.toBeNull();
 		expect(named('mail-replyset-part-send')).toHaveLength(0);
-		// A preview the fresh read agrees with enables Send.
+		// A preview the fresh read agrees with delivers a raw preview for the kit to send.
 		const agreeing = viewOf();
 		await agreeing.view.openSet(1);
-		agreeing.view.choose(1, true);
-		await agreeing.view.review();
-		expect(agreeing.view.canSend).toBe(true);
+		await previewIds(agreeing.view, [1]);
+		const agreed = lastPreview(agreeing.view);
+		expect(agreed && 'raw' in agreed).toBe(true);
 	});
 });
 

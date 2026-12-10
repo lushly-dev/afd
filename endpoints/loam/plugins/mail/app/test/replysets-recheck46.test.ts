@@ -11,6 +11,7 @@ import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { LOST_SAVE_AT } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -62,10 +63,8 @@ async function cancelled(answer: CommandResult<unknown>) {
 		'mail-replyset-update': [answer],
 	});
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	expect(view.canCancel).toBe(true);
 	shown.now = failed('MOUNT_UNREACHABLE');
 	await view.cancelSend();
@@ -76,13 +75,12 @@ async function cancelled(answer: CommandResult<unknown>) {
 async function sent(answer: CommandResult<unknown>) {
 	const { view, shown } = viewOf({ 'mail-replyset-part-send': [answer] });
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	expect(view.canSend).toBe(true);
+	await previewIds(view, [1, 2]);
+	const got = lastPreview(view);
+	expect(got && 'raw' in got).toBe(true);
 	shown.now = failed('MOUNT_UNREACHABLE');
-	await view.send();
-	return view.notice?.text;
+	await actIds(view, [1, 2]);
+	return outcomeNoticeText(view);
 }
 
 describe('V9: an answer that arrived but could not be used (F7k re-check 46)', () => {

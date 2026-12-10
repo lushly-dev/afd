@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { DAY, viewOf } from './replyset-copies.js';
 import { MADE } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { failed } from './scripted.js';
 
 describe('V9: a Cancel refused for another copy (#4453)', () => {
@@ -20,9 +21,8 @@ describe('V9: a Cancel refused for another copy (#4453)', () => {
 			],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		expect(view.canCancel).toBe(true);
 		mail.now = failed('STORE_FAILED', 'busy');
 		await view.cancelSend();

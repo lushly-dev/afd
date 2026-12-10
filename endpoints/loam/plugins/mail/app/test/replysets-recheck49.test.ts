@@ -12,6 +12,7 @@ import type { MailClient } from '../src/reply.js';
 import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const question = { id: 9, revision: 1, replies: [1], question: 'When?', answer: 'Thursday.' };
@@ -126,10 +127,8 @@ describe('V9: a lost Cancel’s notice and the reads after it (F7k re-check 49)'
 			'mail-replyset-update': [failed('MOUNT_TIMEOUT')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2]);
+		await actIds(view, [1, 2]);
 		expect(view.canCancel).toBe(true);
 		// A refresh is in flight as the person cancels; the Cancel's answer is lost, and its read again waits.
 		hold.add('mail-replyset-show');
@@ -158,9 +157,9 @@ describe('V9: a preview’s success with nothing in it (F7k re-check 49)', () =>
 		} as unknown as CommandResult<unknown>;
 		const { view } = viewOf({ 'mail-replyset-part-preview': [empty] });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		expect(view.ceiling?.text).toBe(`${NONE} Try checking again`);
-		expect(view.ceiling?.offer).not.toBe('shorten');
+		await previewIds(view, [1]);
+		expect(refusedPreviewText(view)).toBe(`${NONE} Try checking again`);
+		const got = lastPreview(view);
+		expect(got && 'refused' in got ? got.kind : null).not.toBe('too-large');
 	});
 });

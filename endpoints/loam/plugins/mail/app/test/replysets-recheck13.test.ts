@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -41,9 +42,8 @@ async function sent(replies: number[], answers: Record<string, Answer[]>) {
 		'mail-replyset-part-preview': [ok(partPreview(1, 4, written(replies.length)))],
 		...answers,
 	});
-	for (const reply of replies) shown.view.choose(reply, true);
-	await shown.view.review();
-	await shown.view.send();
+	await previewIds(shown.view, replies);
+	await actIds(shown.view, replies);
 	return shown;
 }
 
@@ -58,7 +58,6 @@ describe('V9: a conflict says only what it proves (F7k re-check 13)', () => {
 		// Confirmed in Loam meanwhile, its answer event not yet seen: reply 1 may have gone.
 		const { view } = await sent([1, 2], {
 			'mail-replyset-show': [
-				ok(three),
 				ok(three),
 				ok(three),
 				ok(three),
@@ -151,14 +150,13 @@ describe('V9: Check again covers an earlier question (F7k re-check 13)', () => {
 				ok(partPreview(1, 4, written(1, 2))),
 			],
 			'mail-replyset-part-send': [inbox, failed('CONFIRMATION_DECLINED')],
-			// Read as it opens and after the first preview, send and second preview; then Mail cannot be read until `back`.
+			// Read as it opens and after the first send; then Mail cannot be read until `back`.
 			'mail-replyset-show': [
-				() => (reads++ < 4 ? ok(three) : back ? ok(handing) : failed('MOUNT_UNREACHABLE')),
+				() => (reads++ < 2 ? ok(three) : back ? ok(handing) : failed('MOUNT_UNREACHABLE')),
 			],
 		});
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [2]);
+		await actIds(view, [2]);
 		// As M45 does: V9 is read again on its own only while `outstanding` says so (the contract, 3).
 		expect(view.canRecheck).toBe(true);
 		// Check again reads Mail once more: reply 1 is being sent.
@@ -217,9 +215,8 @@ describe('V9: Cancel names what it cancels (F7k re-check 13)', () => {
 				failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n2' } }),
 			],
 		});
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [2]);
+		await actIds(view, [2]);
 		// Cancel is offered once a read begun after the send shows the revision open (F7k re-check 21, rule 4).
 		await view.retry();
 		expect(view.canCancel).toBe(true);

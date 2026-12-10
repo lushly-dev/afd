@@ -16,6 +16,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -164,15 +165,14 @@ describe('V9: a preview kept past a read that failed (F7k re-check 39)', () => {
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1), ['person2@example.com']))],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
 		// The read the preview brings times out.
 		mail.now = () => (++reads === 1 ? failed('MOUNT_TIMEOUT') : ok(three));
-		await view.review();
-		expect(view.canSend).toBe(false);
+		await previewIds(view, [1]);
+		const preview = lastPreview(view);
+		expect(preview && 'refused' in preview).toBe(true);
 		await view.refresh();
 		expect(undated(view.replies[1]?.facts[0])).toBe('Not sent');
-		expect(view.preview).toBeNull();
-		expect(view.previewRows).toEqual([]);
+		expect(preview && 'refused' in preview ? preview.kind : null).toBe('changed');
 	});
 });
 
@@ -197,9 +197,8 @@ describe('V9: a cursor that expired, whose head then fails once (F7k re-check 39
 		await view.openSet(1);
 		const m45 = loop(shown, events);
 		await m45.start();
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		await m45.tick();
 		expect(view.waiting).toBe(true);
 		await m45.updates.eventsChanged();

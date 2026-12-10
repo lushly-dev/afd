@@ -10,6 +10,7 @@ import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { loamSources, mailSources, REFUSED_BEFORE_WRITING } from './replyset-code-sources.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, choosableIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -56,11 +57,10 @@ function viewOf(answers: Record<string, Answer[]> = {}) {
 	return { ...script, view, mail, clock };
 }
 
-/** Reply 1 chosen, checked and sent. */
+/** Reply 1 previewed and sent through the kit path. */
 async function sendOne(view: ReplySetsView): Promise<void> {
-	view.choose(1, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1]);
+	await actIds(view, [1]);
 }
 
 /** The codes Mail's engine gives, and those Loam gives a mounted call, from their sources (findings 292 and 293). */
@@ -101,7 +101,7 @@ describe('V9: a decline Loam answers again (F7k re-check 42)', () => {
 		await sendOne(view);
 		clock.now = AT + 60_000;
 		await sendOne(view);
-		const said = view.notice?.text ?? '';
+		const said = outcomeNoticeText(view) ?? '';
 		expect(said).not.toMatch(/declined this send in Loam at/);
 		expect(said).toBe(
 			`Loam reported at ${clockOf(AT + 60_000, clock.now)} that this send was declined. Nothing was sent`
@@ -109,7 +109,7 @@ describe('V9: a decline Loam answers again (F7k re-check 42)', () => {
 		// Loam gives the answer's time: the person's decline is said at it, not at the send's.
 		clock.now = AT + 120_000;
 		await sendOne(view);
-		expect(view.notice?.text).toBe(
+		expect(outcomeNoticeText(view)).toBe(
 			`You declined this send in Loam at ${clockOf(AT - 60_000, clock.now)}. Nothing was sent`
 		);
 	});
@@ -143,7 +143,7 @@ describe('V9: who gave a code (F7k re-check 42)', () => {
 				const shown = viewOf({ 'mail-replyset-part-send': [failed(code, 'It stopped')] });
 				await shown.view.openSet(1);
 				await sendOne(shown.view);
-				const said = shown.view.notice?.text ?? '';
+				const said = outcomeNoticeText(shown.view) ?? '';
 				const want =
 					who === null
 						? new RegExp(`^The send returned ${code} at `)
@@ -215,11 +215,9 @@ describe('V9: a reply of Mail’s whitespace alone (F7k re-check 42)', () => {
 		await view.openSet(1);
 		expect(view.replies[0]?.written).toBe(false);
 		expect(view.replies[0]?.choosable).toBe(false);
-		view.choose(1, true);
-		expect(view.chosen).toEqual([]);
-		view.chooseNext();
-		expect(view.chosen).toEqual([2, 3]);
-		// One chosen whose text a newer read shows gone as Mail counts it is let go.
+		expect(view.batch?.items[0]?.choosable).toBe(false);
+		expect(choosableIds(view)).toEqual([2, 3]);
+		// One whose text a newer read shows gone as Mail counts it is no longer choosable.
 		const later = replysetData(1, 5, [
 			{ reply: 1, text: '\u0085' },
 			{ reply: 2, text: '\u0085' },
@@ -228,6 +226,6 @@ describe('V9: a reply of Mail’s whitespace alone (F7k re-check 42)', () => {
 		later.replyset.readyReplies = 1;
 		mail.now = ok(later);
 		await view.refresh();
-		expect(view.chosen).toEqual([3]);
+		expect(choosableIds(view)).toEqual([3]);
 	});
 });

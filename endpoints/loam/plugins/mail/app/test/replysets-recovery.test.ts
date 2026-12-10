@@ -9,6 +9,7 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const NOW = 1_000_000;
@@ -234,9 +235,8 @@ describe('V9 after a reload: the questions it raised, found again (#4358)', () =
 		});
 		await view.openSet(1);
 		await settle();
-		view.choose(1, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
 		await view.refresh();
 		expect(view.cancelText).toBe('Cancel the send waiting for reply 1');
 	});

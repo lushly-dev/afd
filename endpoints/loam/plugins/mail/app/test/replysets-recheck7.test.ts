@@ -19,6 +19,15 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import {
+	actIds,
+	choosableIds,
+	lastOutcome,
+	lastPreview,
+	outcomeNoticeText,
+	previewIds,
+	refusedPreviewText,
+} from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -47,10 +56,8 @@ async function sent(answers: Record<string, Answer[]>) {
 		() => clock.now
 	);
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	return { ...script, view, clock };
 }
 
@@ -73,15 +80,11 @@ async function held(result: CommandResult<unknown>, after: CommandResult<unknown
 	await settle();
 	script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 	await opened;
-	view.choose(1, true);
-	view.choose(2, true);
-	const reviewed = view.review();
+	const reviewed = previewIds(view, [1, 2]);
 	await settle();
 	script.waiting('mail-replyset-part-preview')[0]?.answer(ok(partPreview(1, 4, written(2))));
-	await settle();
-	script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 	await reviewed;
-	const sending = view.send();
+	const sending = actIds(view, [1, 2]);
 	await settle();
 	script.waiting('mail-replyset-part-send')[0]?.answer(result);
 	await settle();
@@ -119,17 +122,17 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 		await view.refresh();
 		// F7k re-check 9: the engine sends either only at revision 4, and the first that delivers anything moves it.
 		expect(view.replies[0]?.editable).toBe(true);
-		view.choose(3, true);
-		expect(view.chosen).toEqual([3]);
-		await view.review();
-		expect(view.canSend).toBe(true);
-		await view.send();
+		expect(choosableIds(view)).toContain(3);
+		await previewIds(view, [3]);
+		const preview = lastPreview(view);
+		expect(preview && 'raw' in preview).toBe(true);
+		await actIds(view, [3]);
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [1, 2] },
 			{ replyset: 1, revision: 4, createdAt: MADE, replies: [3] },
 		]);
 		// The decline is said as its own result, and the first question still waits at revision 4 (re-check 29).
-		expect(undated(view.notice?.text)).toMatch(
+		expect(undated(outcomeNoticeText(view))).toMatch(
 			/^Loam reported that this send was declined\. Nothing was sent$/
 		);
 		expect(undated(view.outcome)).toBe(`${WAITING_TEXT}. Nothing sent yet`);
@@ -205,7 +208,7 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 			{ state: 'partial' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(before), ok(before), ok(before), ok(edited)],
+			'mail-replyset-show': [ok(before), ok(before), ok(edited)],
 			// Mail's preview names the recipient reply 4 went to (#4451).
 			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(2), ['person4@example.com']))],
 			'mail-replyset-part-send': [pending],
@@ -224,7 +227,7 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 
 	it('recheck 43: a reported send is never said as not known, and rows read before it await a refresh', async () => {
 		const { view, clock } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE')],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE')],
 			'mail-replyset-part-send': [
 				ok({ replyset: 1, revision: 5, state: 'partial', sent: 2, sentCopies: 2 }),
 			],
@@ -235,7 +238,7 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 		expect(view.canRecheck).toBe(true);
 		expect(undated(view.outcome)).not.toMatch(/not known/);
 		await view.recheck();
-		expect(undated(view.notice?.text)).toBe('Mail reported: the send finished');
+		expect(lastOutcome(view)?.kind).toBe('done');
 	});
 
 	it('recheck 44: a send of unknown outcome says what Mail reported, and never a count', async () => {
@@ -243,11 +246,11 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 			details: { replyset: 1, reply: 2, outbound: 9, sent: 1, remaining: 0 },
 		});
 		const slot = await sent({
-			'mail-replyset-show': [ok(three), ok(three), failed('MOUNT_UNREACHABLE')],
+			'mail-replyset-show': [ok(three), failed('MOUNT_UNREACHABLE')],
 			'mail-replyset-part-send': [unknown],
 		});
 		// Its own result with its reason, while every reply awaits a fresh read (re-check 29).
-		expect(undated(slot.view.notice?.text)).not.toMatch(/\d sent/);
+		expect(undated(outcomeNoticeText(slot.view))).not.toMatch(/\d sent/);
 	});
 
 	it('recheck 45: a locked reply’s box is neither checked nor enabled', async () => {
@@ -263,26 +266,26 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 			{ state: 'sending' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(locked)],
+			'mail-replyset-show': [ok(three), ok(locked)],
 			'mail-replyset-part-send': [pending],
 		});
-		expect(view.chosen).toEqual([]);
+		expect(choosableIds(view)).toEqual([3]);
 		for (const row of view.replies.slice(0, 2)) {
 			expect(row.chosen).toBe(false);
 			expect(row.locked).toBe(true);
 			expect(row.choosable).toBe(false);
 		}
 		expect(view.replies[2]?.locked).toBe(false);
-		// The template binds each box to the row's own selection, and disables it whenever the view would refuse the
-		// choice, a lock among the reasons (F7k re-check 31, finding 205).
+		// F9b: choosing moved to `<loam-batch-review>`, bound to `view.batch`, where locked replies are unchoosable.
+		expect(view.batch?.items[0]?.choosable).toBe(false);
+		expect(view.batch?.items[1]?.choosable).toBe(false);
+		expect(view.batch?.items[2]?.choosable).toBe(true);
 		const template = readFileSync(
 			fileURLToPath(new URL('../src/views-replysets.ts', import.meta.url)),
 			'utf8'
 		);
-		const box = template.slice(template.indexOf('class="choose-reply"'));
-		expect(box.slice(0, box.indexOf('</violet-checkbox'))).toMatch(
-			/\?disabled="\$\{\(r, c\) => c\.parent\.replysetBusy \|\| !r\.choosable\}"[\s\S]*\?checked="\$\{\(r\) => r\.chosen\}"/
-		);
+		expect(template).toContain('<loam-batch-review');
+		expect(template).toContain(':batch="${(x) => x.replysetBatch}"');
 	});
 
 	it('recheck 46: Save while a question waits saves, after saying it cancels that send', async () => {
@@ -371,15 +374,11 @@ describe('V9: the held send, checked whatever is typed, and shown from the newes
 		await settle();
 		waiting('mail-replyset-show')[0]?.answer(ok(three));
 		await opened;
-		view.choose(1, true);
-		view.choose(2, true);
-		const reviewed = view.review();
+		const reviewed = previewIds(view, [1, 2]);
 		await settle();
 		waiting('mail-replyset-part-preview')[0]?.answer(ok(partPreview(1, 4, written(2))));
-		await settle();
-		waiting('mail-replyset-show')[0]?.answer(ok(three));
 		await reviewed;
-		const sending = view.send();
+		const sending = actIds(view, [1, 2]);
 		await settle();
 		waiting('mail-replyset-part-send')[0]?.answer(failed('MOUNT_UNREACHABLE'));
 		await settle();
@@ -442,16 +441,17 @@ describe('V9: the held send, checked whatever is typed, and shown from the newes
 		});
 		const view = new ReplySetsView(client);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		expect(undated(view.ceiling?.text)).toBe(
+		await previewIds(view, [1]);
+		expect(undated(refusedPreviewText(view))).toBe(
 			'Loam didn’t get a usable answer from Mail. Try checking again'
 		);
-		expect(view.ceiling?.text).not.toMatch(/went|not known/);
-		await view.review();
-		expect(undated(view.ceiling?.text)).toMatch(/^Mail said: No new send of this set can start/);
-		expect(view.ceiling?.text).toMatch(/an earlier send \(attempt 9\)/);
-		expect(view.ceiling?.text).toMatch(/Inbox page/);
+		expect(refusedPreviewText(view)).not.toMatch(/went|not known/);
+		await previewIds(view, [1]);
+		expect(undated(refusedPreviewText(view))).toMatch(
+			/^Mail said: No new send of this set can start/
+		);
+		expect(refusedPreviewText(view)).toMatch(/an earlier send \(attempt 9\)/);
+		expect(refusedPreviewText(view)).toMatch(/Inbox page/);
 		expect(named('mail-replyset-part-send')).toHaveLength(0);
 	});
 });

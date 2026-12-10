@@ -13,6 +13,7 @@ import { defineMailElements, type MailReply } from '../src/elements.js';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -38,9 +39,8 @@ async function sent(replies: number[], answers: Record<string, Answer[]>) {
 		'mail-replyset-part-preview': [ok(partPreview(1, 4, written(replies.length)))],
 		...answers,
 	});
-	for (const reply of replies) shown.view.choose(reply, true);
-	await shown.view.review();
-	await shown.view.send();
+	await previewIds(shown.view, replies);
+	await actIds(shown.view, replies);
 	return shown;
 }
 
@@ -64,19 +64,18 @@ describe('V9: a refusal for an earlier attempt reads the set (F7k re-check 17)',
 				failed('SEND_OUTCOME_UNKNOWN', 'an earlier send', { details: { outbound: 9 } }),
 			],
 		});
-		view.choose(2, true);
 		mail.now = at(5, 'unknown');
 		const reads = named('mail-replyset-show').length;
-		await view.review();
+		await previewIds(view, [2]);
 		expect(named('mail-replyset-show').length).toBe(reads + 1);
 		expect(view.replies[1]?.locked).toBe(true);
-		expect(view.ceiling?.text).toMatch(/attempt 9/);
+		expect(refusedPreviewText(view)).toMatch(/attempt 9/);
 		// Still unknown: the words stay. Settled as sent: they retire.
 		await view.refresh();
-		expect(view.ceiling?.text).toMatch(/attempt 9/);
+		expect(refusedPreviewText(view)).toMatch(/attempt 9/);
 		mail.now = at(6, 'sent');
 		await view.refresh();
-		expect(view.ceiling).toBeNull();
+		expect(refusedPreviewText(view)).toBeNull();
 		expect(undated(view.replies[1]?.facts[0])).toBe('Sent');
 	});
 });

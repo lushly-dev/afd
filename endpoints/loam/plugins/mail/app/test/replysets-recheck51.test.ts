@@ -11,6 +11,7 @@ import type { MailClient } from '../src/reply.js';
 import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const AT = new Date(2026, 11, 6, 10, 0).getTime();
@@ -91,9 +92,8 @@ function editorOf(view: ReplySetsView) {
 		shared: view.shared,
 		questions: view.questions.map((question) => question.answer),
 		unsaved: view.unsaved,
-		chosen: view.chosen,
-		ceiling: view.ceiling?.text ?? null,
-		preview: view.preview !== null,
+		batchPreviews: view.batchPreviews,
+		batchOutcomes: view.batchOutcomes,
 	};
 }
 
@@ -119,19 +119,18 @@ describe('V9: a preview dropped as moot (F7k re-check 51)', () => {
 	it('recheck 320: leaves no "Checking what Loam will ask you to confirm"', async () => {
 		const { view, holdNext, release } = viewOf();
 		await view.openSet(1);
-		view.choose(1, true);
-		view.choose(2, true);
 		// A refresh in flight returns revision 5 before the preview of revision 4 answers.
 		holdNext('mail-replyset-show', 1);
 		const refreshing = view.refresh();
 		holdNext('mail-replyset-part-preview');
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [1, 2]);
 		release('mail-replyset-show', ok(replysetData(1, 5, written(3))));
 		await settle();
 		release('mail-replyset-part-preview', ok(partPreview(1, 4, written(2))));
 		await Promise.all([refreshing, reviewing]);
 		expect(view.acting).toBe(false);
 		expect(view.outcome).not.toMatch(/Checking what Loam will ask you to confirm/);
+		expect(view.batchPreviews).toEqual([]);
 	});
 });
 
@@ -167,10 +166,8 @@ describe('V9: a lost Cancel and the element (#4466, finding 323)', () => {
 			'mail-replyset-update': [failed('MOUNT_TIMEOUT')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		await view.send();
+		await previewIds(view, [1, 2]);
+		await actIds(view, [1, 2]);
 		holdNext('mail-replyset-show', 1);
 		const from = rendered.length;
 		const cancelling = view.cancelSend();
@@ -198,11 +195,10 @@ describe('V9: set 2’s own commands while set 1’s Save waits (#4466, finding 
 		await settle();
 		await view.openSet(2);
 		expect(view.acting).toBe(false);
-		view.choose(1, true);
-		view.choose(2, true);
-		await view.review();
-		expect(view.canSend).toBe(true);
-		await view.send();
+		await previewIds(view, [1, 2]);
+		const preview = view.batchPreviews.at(-1);
+		expect(preview !== undefined && !('refused' in preview)).toBe(true);
+		await actIds(view, [1, 2]);
 		expect(named('mail-replyset-part-send').map((call) => call.input)).toEqual([
 			{ replyset: 2, revision: 4, createdAt: MADE, replies: [1, 2] },
 		]);
@@ -251,10 +247,6 @@ interface Command {
 }
 
 const reads = [ok(replysetData(1, 5, written(3))), failed('MOUNT_TIMEOUT'), ok({})];
-const choose = async (view: ReplySetsView) => {
-	view.choose(1, true);
-	view.choose(2, true);
-};
 const COMMANDS: Command[] = [
 	{
 		name: 'Save',
@@ -283,9 +275,8 @@ const COMMANDS: Command[] = [
 		name: 'Cancel',
 		held: 'mail-replyset-update',
 		prepare: async (view) => {
-			await choose(view);
-			await view.review();
-			await view.send();
+			await previewIds(view, [1, 2]);
+			await actIds(view, [1, 2]);
 		},
 		start: (view) => view.cancelSend(),
 		answers: [
@@ -297,18 +288,14 @@ const COMMANDS: Command[] = [
 	{
 		name: 'Preview',
 		held: 'mail-replyset-part-preview',
-		prepare: choose,
-		start: (view) => view.review(),
+		start: (view) => previewIds(view, [1, 2]),
 		answers: [ok(partPreview(1, 4, written(2))), failed('MOUNT_TIMEOUT'), ok({})],
 	},
 	{
 		name: 'Part send',
 		held: 'mail-replyset-part-send',
-		prepare: async (view) => {
-			await choose(view);
-			await view.review();
-		},
-		start: (view) => view.send(),
+		prepare: (view) => previewIds(view, [1, 2]),
+		start: (view) => actIds(view, [1, 2]),
 		answers: [
 			inbox,
 			failed('STORE_FAILED'),
@@ -377,8 +364,12 @@ describe('V9: every command whose answer lands after another set opened (F7k re-
 			'mail-replyset-part-send',
 		];
 		for (const command of COMMANDS)
-			for (const [index, answer] of command.answers.entries())
-				for (const phase of rereads.includes(command.held) ? ['call', 'read again'] : ['call']) {
+			for (const [index, answer] of command.answers.entries()) {
+				// A usable preview does not reread Mail; failed or unusable previews, updates, and part sends do.
+				const hasReread =
+					rereads.includes(command.held) &&
+					!(command.held === 'mail-replyset-part-preview' && index === 0);
+				for (const phase of hasReread ? ['call', 'read again'] : ['call']) {
 					const again = phase === 'read again';
 					const { view, holdNext, release, timers, named } = viewOf({
 						// The list's first page has more, so Next page has a page to read.
@@ -417,6 +408,7 @@ describe('V9: every command whose answer lands after another set opened (F7k re-
 							`${command.name} #${index} ${phase}: ${JSON.stringify(before)} → ${JSON.stringify(after)}`
 						);
 				}
+			}
 		expect(touched).toEqual([]);
 	}, 30_000); // About 70 walks, each settling on timers.
 });

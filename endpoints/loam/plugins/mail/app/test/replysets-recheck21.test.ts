@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated, undatedClaims } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -71,11 +72,10 @@ async function opened(answers: Record<string, Answer[]> = {}) {
 	return { ...script, view, mail, clock };
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 describe('V9: no count from a read before a refused Save (F7k re-check 21)', () => {
@@ -113,10 +113,9 @@ describe('V9: a refused send fences every question (F7k re-check 21)', () => {
 		await sendThese(view, [1]);
 		await view.retry();
 		expect(view.canCancel).toBe(true);
-		view.choose(2, true);
-		await view.review();
+		await previewIds(view, [2]);
 		mail.now = lost;
-		await view.send();
+		await actIds(view, [2]);
 		// Cancel follows the newest read, which still shows the question's revision; the engine is the guard (re-check 40).
 		expect(undatedClaims(view)).toEqual([]);
 	});

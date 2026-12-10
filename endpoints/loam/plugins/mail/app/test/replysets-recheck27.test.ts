@@ -18,6 +18,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { LOST, undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -122,11 +123,10 @@ async function loop(view: ReplySetsView, shown: Awaited<ReturnType<typeof opened
 	};
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 /** Two sends, of reply 1 then reply 2, each asked in Loam's inbox: n1 then n2. */

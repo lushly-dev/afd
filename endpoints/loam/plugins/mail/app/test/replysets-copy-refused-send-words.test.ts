@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { anew, DAY, viewOf } from './replyset-copies.js';
 import { MADE, written } from './replyset-fixtures.js';
+import { actIds, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: a send refused for another copy says another set has the id (#4453)', () => {
@@ -17,11 +18,10 @@ describe('V9: a send refused for another copy says another set has the id (#4453
 			],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		mail.now = ok(anew(1, 4, written(3)));
-		await view.send();
-		expect(view.notice?.text).toMatch(
+		await actIds(view, [1]);
+		expect(outcomeNoticeText(view)).toMatch(
 			/^Mail refused at .*: another set now has this one's place, as after Mail's data was restored \(PREVIEW_CHANGED\)\. This send did not run$/
 		);
 	});
@@ -31,10 +31,9 @@ describe('V9: a send refused for another copy says another set has the id (#4453
 			'mail-replyset-part-send': [failed('PREVIEW_CHANGED', 'moved')],
 		});
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		await view.send();
-		expect(view.notice?.text).toMatch(/This changed since you looked/);
-		expect(view.notice?.text).not.toMatch(/another set/);
+		await previewIds(view, [1]);
+		await actIds(view, [1]);
+		expect(outcomeNoticeText(view)).toMatch(/This changed since you looked/);
+		expect(outcomeNoticeText(view)).not.toMatch(/another set/);
 	});
 });

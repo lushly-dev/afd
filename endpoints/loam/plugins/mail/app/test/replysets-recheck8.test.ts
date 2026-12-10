@@ -16,6 +16,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView, WAITING_TEXT } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastPreview, previewIds, refusedPreviewText } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -50,10 +51,8 @@ async function sent(answers: Record<string, Answer[]>) {
 		() => clock.now
 	);
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	return { ...script, view, clock };
 }
 
@@ -81,15 +80,11 @@ async function held(result: CommandResult<unknown>, after: CommandResult<unknown
 	await settle();
 	script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 	await opened;
-	view.choose(1, true);
-	view.choose(2, true);
-	const reviewed = view.review();
+	const reviewed = previewIds(view, [1, 2]);
 	await settle();
 	script.waiting('mail-replyset-part-preview')[0]?.answer(ok(partPreview(1, 4, written(2))));
-	await settle();
-	script.waiting('mail-replyset-show')[0]?.answer(ok(three));
 	await reviewed;
-	const sending = view.send();
+	const sending = actIds(view, [1, 2]);
 	await settle();
 	script.waiting('mail-replyset-part-send')[0]?.answer(result);
 	await settle();
@@ -116,7 +111,7 @@ describe('V9: typing kept, sends released only by Mail or Loam, and reads in ord
 		let reads = 0;
 		const { view, named } = await sent({
 			// The set changes elsewhere meanwhile: the typing stays on the revision it was typed on.
-			'mail-replyset-show': [() => ok(reads++ < 3 ? three : replysetData(1, 5, written(3)))],
+			'mail-replyset-show': [() => ok(reads++ < 2 ? three : replysetData(1, 5, written(3)))],
 			'mail-replyset-part-send': [pending],
 			'mail-replyset-update': [failed('REPLYSET_CHANGED')],
 		});
@@ -248,7 +243,7 @@ describe('V9: typing kept, sends released only by Mail or Loam, and reads in ord
 			{ state: 'open' }
 		);
 		const { view } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(handing), ok(failedThree)],
+			'mail-replyset-show': [ok(three), ok(three), ok(handing), ok(failedThree)],
 			'mail-replyset-part-send': [pending],
 		});
 		view.typeReply(3, 'Draft.');
@@ -292,7 +287,7 @@ describe('V9: typing kept, sends released only by Mail or Loam, and reads in ord
 
 	it('recheck 60: a question the set moved past is let go, and Mail’s states are read whatever is typed', async () => {
 		const { view, named } = await sent({
-			'mail-replyset-show': [ok(three), ok(three), ok(three), ok(oneSent)],
+			'mail-replyset-show': [ok(three), ok(three), ok(oneSent)],
 			'mail-replyset-part-send': [pending],
 		});
 		view.typeShared('Our answer.');
@@ -340,14 +335,17 @@ describe('V9: typing kept, sends released only by Mail or Loam, and reads in ord
 		});
 		const view = new ReplySetsView(client);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
-		expect(view.previewRows).toHaveLength(1);
-		await view.review();
-		expect(view.preview).toBeNull();
-		expect(view.previewRows).toEqual([]);
-		expect(undated(view.ceiling?.text)).toMatch(/^Mail said: No new send of this set can start/);
-		expect(view.canSend).toBe(false);
+		await previewIds(view, [1], { part: 1 });
+		const first = lastPreview(view);
+		expect(first && 'raw' in first ? first.items : []).toHaveLength(1);
+		await previewIds(view, [1], { part: 1 });
+		const second = lastPreview(view);
+		expect(second && 'raw' in second).toBe(false);
+		expect(view.batchPreviews).toHaveLength(1);
+		expect(undated(refusedPreviewText(view))).toMatch(
+			/^Mail said: No new send of this set can start/
+		);
+		expect(second && 'refused' in second && second.kind).toBe('refused');
 	});
 
 	it('recheck 63: a refresh whose check read the set does not read it again', async () => {

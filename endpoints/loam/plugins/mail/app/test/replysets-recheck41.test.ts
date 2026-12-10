@@ -13,6 +13,13 @@ import { type ReplySetFields, resetReplysets, syncReplysets } from '../src/reply
 import { Updates } from '../src/updates.js';
 import { LOST, undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import {
+	actIds,
+	choosableIds,
+	lastOutcome,
+	outcomeNoticeText,
+	previewIds,
+} from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const DAY = 24 * 60 * 60_000;
@@ -80,11 +87,10 @@ function viewOf(
 	return { ...script, view, mail, clock };
 }
 
-/** Reply 1 chosen, checked and sent. */
+/** Reply 1 previewed and sent through the kit path. */
 async function sendOne(view: ReplySetsView): Promise<void> {
-	view.choose(1, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1]);
+	await actIds(view, [1]);
 }
 
 describe('V9: drafts on a set made anew under its id (F7k re-check 41)', () => {
@@ -249,7 +255,7 @@ describe('V9: who said a send went nowhere (F7k re-check 41)', () => {
 		});
 		await declined.view.openSet(1);
 		await sendOne(declined.view);
-		const said = declined.view.notice?.text ?? '';
+		const said = outcomeNoticeText(declined.view) ?? '';
 		expect(said).not.toMatch(/^Mail (refused|reported)/);
 		expect(said).toMatch(/^Loam reported at .+ that this send was declined\. Nothing was sent$/);
 
@@ -260,14 +266,13 @@ describe('V9: who said a send went nowhere (F7k re-check 41)', () => {
 			{ wrap: reads.wrap }
 		);
 		await timedOut.view.openSet(1);
-		timedOut.view.choose(1, true);
-		await timedOut.view.review();
+		await previewIds(timedOut.view, [1]);
 		reads.state.hold = 'mail-replyset-show';
-		const sending = timedOut.view.send();
+		const sending = actIds(timedOut.view, [1]);
 		await settle();
-		expect(timedOut.view.notice?.text).not.toMatch(/^(Mail|Loam) (refused|reported)/);
-		expect(undated(timedOut.view.notice?.text ?? '')).toBe(LOST);
-		expect(timedOut.view.notice?.tone).toBe('info');
+		expect(outcomeNoticeText(timedOut.view)).not.toMatch(/^(Mail|Loam) (refused|reported)/);
+		expect(undated(outcomeNoticeText(timedOut.view) ?? '')).toBe(LOST);
+		expect(lastOutcome(timedOut.view)?.notice?.tone).toBe('info');
 		reads.state.hold = null;
 		for (const each of reads.held) each(ok(three));
 		await sending;
@@ -275,7 +280,7 @@ describe('V9: who said a send went nowhere (F7k re-check 41)', () => {
 		const gate = viewOf({ 'mail-replyset-part-send': [failed('HUMAN_REQUIRED', 'no person')] });
 		await gate.view.openSet(1);
 		await sendOne(gate.view);
-		expect(gate.view.notice?.text).toMatch(/^Loam refused at /);
+		expect(outcomeNoticeText(gate.view)).toMatch(/^Loam refused at /);
 	});
 });
 
@@ -300,8 +305,7 @@ describe('V9: a reply Mail counts written (F7k re-check 41)', () => {
 		expect(view.notice).toBeNull();
 		expect(view.replies[0]?.facts).not.toContain('No text yet');
 		expect(view.replies[0]?.written).toBe(true);
-		view.chooseNext();
-		expect(view.chosen).toContain(1);
+		expect(choosableIds(view)).toContain(1);
 		view.typeReply(2, '﻿');
 		expect(await view.saveReply(2)).toBe(true);
 		expect(named('mail-replyset-update')).toHaveLength(1);

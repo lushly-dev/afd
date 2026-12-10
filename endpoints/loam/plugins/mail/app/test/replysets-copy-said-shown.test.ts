@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { DAY, viewOf } from './replyset-copies.js';
 import { MADE } from './replyset-fixtures.js';
+import { previewIds } from './replyset-kit.js';
 import { failed } from './scripted.js';
 
 const REPLACED = /Another set now has this one's place/;
@@ -19,10 +20,9 @@ describe('V9: what was said of another copy goes once the copy shown is read aga
 	it('review 61: a preview’s refusal naming another copy', async () => {
 		const { view } = viewOf({ 'mail-replyset-part-preview': [replaced] });
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		expect(view.set?.createdAt).toBe(MADE);
-		expect(view.ceiling).toBeNull();
+		expect(view.batchOutcomes).toEqual([]);
 		expect(view.notice?.text ?? '').not.toMatch(REPLACED);
 	});
 });

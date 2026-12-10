@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { ReplySetsView } from '../src/replysets.js';
 import { undated } from './replyset-dates.js';
 import { MADE, partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, deferred, failed, ok, scripted, settle } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -169,9 +170,8 @@ describe('V9: an off-screen send is not read again for another set (#4353, F7k r
 				(_ms, run) => timers.push(run)
 			);
 			await view.openSet(1);
-			view.choose(1, true);
-			await view.review();
-			await view.send();
+			await previewIds(view, [1]);
+			await actIds(view, [1]);
 			// Its follow-up reads, at 2, 10 and 30 s, run while set 1 is shown: each reads it.
 			expect(timers).toHaveLength(3);
 			for (const run of timers.splice(0)) run();

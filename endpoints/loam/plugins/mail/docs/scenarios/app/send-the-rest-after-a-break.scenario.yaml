@@ -1,6 +1,6 @@
-# Draft JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B3). Checked, not run:
-# it runs from step F9b against `loam-mail serve`, seeded as `mail-f9-partial`, which F9b adds, with
-# an ordinary agent's token. The data is invented. mail-f9-partial is mail-f9-forty after its first
+# JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B3). Runs from step F9b
+# against `loam-mail serve`, seeded as `mail-f9-partial`, with an ordinary agent's token. The data
+# is invented. mail-f9-partial is mail-f9-forty after its first
 # part went: reply set 1 is `partial`, replies 1 to 15 are sent, replies 16 to 40 are written and
 # unsent. It is what V9 finds after a reload, a decline or a lost answer: the kit holds nothing
 # across a reload, so the plan is made again from Mail's read.

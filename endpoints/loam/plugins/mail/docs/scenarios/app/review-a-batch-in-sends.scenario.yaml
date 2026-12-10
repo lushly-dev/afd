@@ -1,8 +1,7 @@
-# Draft JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B1). Checked, not run:
-# it runs from step F9b against `loam-mail serve` on the scripted IMAP server, seeded as
-# `mail-f9-forty`, which F9b adds, with `afd scenario run <dir> --server <url>` and an ordinary
-# agent's token, making the calls V9 makes through `loam-batch-review`, in its order. The data is
-# invented. mail-f9-forty holds reply set 1 from account 1: replies 1 to 40, each written, none sent,
+# JTBD scenario for Mail's step F9 (batch-review/spec.md, section 3, job B1). Runs from step F9b
+# against `loam-mail serve` on the scripted IMAP server, seeded as `mail-f9-forty`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V9 makes
+# through `loam-batch-review`, in its order. The data is invented. mail-f9-forty holds reply set 1 from account 1: replies 1 to 40, each written, none sent,
 # one shared text, and six replies (3, 9, 14, 22, 31 and 38) whose text differs from it.
 # What a scenario cannot show: the review drawn once with what differs per reply (F9a's browser
 # suite); Loam's kernel refusing to ask about sixteen replies, past its 200 values

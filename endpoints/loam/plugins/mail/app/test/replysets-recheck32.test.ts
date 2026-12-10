@@ -15,6 +15,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { LOST, undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, lastOutcome, lastPreview, outcomeNoticeText, previewIds } from './replyset-kit.js';
 import { type Answer, failed, listReads, ok, scripted, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -105,11 +106,10 @@ function loop(shown: ReturnType<typeof viewOf>) {
 	};
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent through the kit path. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 describe('V9: a list row showing a send under way (F7k re-check 32)', () => {
@@ -164,18 +164,19 @@ describe('V9: a lost send whose reply reads as of unknown outcome (F7k re-check 
 		const shown = viewOf({ 'mail-replyset-part-send': [lost] });
 		const { view, mail } = shown;
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		// Mail's answer is lost, and the read after it shows reply 1 of unknown outcome.
 		mail.now = unknown;
-		await view.send();
+		await actIds(view, [1]);
 		expect(undated(view.replies[0]?.facts[0])).toMatch(/not known/);
-		expect(undated(view.notice?.text)).toBe(LOST);
+		expect(lastOutcome(view)?.kind).toBe('lost');
+		expect(undated(outcomeNoticeText(view))).toBe(LOST);
 		await view.refresh();
-		expect(undated(view.notice?.text)).toBe(LOST);
+		expect(undated(outcomeNoticeText(view))).toBe(LOST);
 		mail.now = oneSent;
 		await view.refresh();
 		expect(view.notice).toBeNull();
+		expect(view.batch?.items[0]?.state).toBe('done');
 	});
 });
 
@@ -194,16 +195,22 @@ describe('V9: the preview of a set awaiting a fresh read (F7k re-check 32)', () 
 		const { view, mail } = shown;
 		mail.now = partial;
 		await view.openSet(1);
-		view.choose(2, true);
-		await view.review();
-		expect(view.previewSent).toEqual(['person1@example.com']);
+		await previewIds(view, [2]);
+		const previewSentOf = () => {
+			const current = lastPreview(view);
+			if (!current || !('raw' in current)) return null;
+			return (current.raw as { replyset: { content: { alreadySent: string[] } } }).replyset.content
+				.alreadySent;
+		};
+		expect(previewSentOf()).toEqual(['person1@example.com']);
 		// A failed read leaves the newest read, at the preview's revision, standing (re-check 40).
 		mail.now = lost;
 		await view.refresh();
-		expect(view.previewSent).toEqual(['person1@example.com']);
+		expect(previewSentOf()).toEqual(['person1@example.com']);
 		// A fresh read at the preview's revision shows it again.
 		mail.now = partial;
 		await view.refresh();
-		expect(view.previewSent).toEqual(['person1@example.com']);
+		await previewIds(view, [2]);
+		expect(previewSentOf()).toEqual(['person1@example.com']);
 	});
 });

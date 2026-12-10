@@ -9,8 +9,8 @@
 
 import { html, repeat, when } from '@lushly-dev/fast-element';
 import type { MailReply } from './elements.js';
-import type { PreviewRow, QuestionRow, ReplyRow, ReplySetRow, UnsentRow } from './replysets.js';
-import { checkedOf, textLine, typedValue } from './views-parts.js';
+import type { QuestionRow, ReplyRow, ReplySetRow, UnsentRow } from './replysets.js';
+import { textLine, typedValue } from './views-parts.js';
 
 const replySetRowTemplate = html<ReplySetRow, MailReply>`
 	<li class="item">
@@ -43,18 +43,7 @@ const questionTemplate = html<QuestionRow, MailReply>`
 `;
 
 const replyTemplate = html<ReplyRow, MailReply>`
-	<li class="item reply-row" data-chosen="${(r) => String(r.chosen)}">
-		${when(
-			(r) => r.unsent,
-			html<ReplyRow, MailReply>`<violet-checkbox
-				class="choose-reply"
-				aria-label="${(r) => `Send reply ${r.reply} now`}"
-				?disabled="${(r, c) => c.parent.replysetBusy || !r.choosable}"
-				?checked="${(r) => r.chosen}"
-				@change="${(r, c) => c.parent.chooseReply(r.reply, checkedOf(c.event))}"
-				>Send now</violet-checkbox
-			>`
-		)}
+	<li class="item reply-row">
 		<p class="label">Who it goes to and its subject, from mail</p>
 		<p class="sender" dir="ltr">${(r) => r.recipient}</p>
 		<p class="message-subject" dir="auto">${(r) => r.subject}</p>
@@ -107,17 +96,6 @@ const replyTemplate = html<ReplyRow, MailReply>`
 	</li>
 `;
 
-const previewTemplate = html<PreviewRow>`
-	<li class="item preview-row">
-		<p class="sender" dir="ltr">${(p) => p.to}</p>
-		<p class="message-subject" dir="auto">${(p) => p.subject}</p>
-		<ul class="plain facts">
-			${repeat((p) => p.facts, html<string>`<li class="fact">${(f) => f}</li>`)}
-		</ul>
-		<p class="message-body" dir="auto">${(p) => p.text}</p>
-	</li>
-`;
-
 /** V9: the reply sets. */
 const replySetListTemplate = html<MailReply>`
 	<h2 id="replysets-title">Reply sets</h2>
@@ -154,90 +132,50 @@ const replySetListTemplate = html<MailReply>`
 	)}
 `;
 
-/** V9: what goes now, the preview Loam will show for it, and Send. */
+/** V9: batch review and sending through Loam's `loam-batch-review` kit element (Mail step F9b). */
 const sendingTemplate = html<MailReply>`
 	<section class="replyset-send" aria-labelledby="replyset-send-title">
-		<h3 id="replyset-send-title">Send replies</h3>
-		<p class="meta">${(x) => x.replysetChosenLine}</p>
-		<div class="row" role="group" aria-label="Choose replies to send">
-			<violet-button
-				class="choose-next"
-				appearance="secondary"
-				?disabled="${(x) => x.replysetBusy}"
-				@click="${(x) => x.chooseNextReplies()}"
-				>${(x) => `Choose the next ${x.replysetMost} written`}</violet-button
-			>
-			<violet-button
-				class="clear-replies"
-				appearance="quiet"
-				?disabled="${(x) => x.replysetBusy}"
-				@click="${(x) => x.clearReplies()}"
-				>Clear</violet-button
-			>
-			<violet-button
-				class="review-replies"
-				appearance="secondary"
-				?disabled="${(x) => x.replysetBusy}"
-				@click="${(x) => x.reviewReplies()}"
-				>Check what Loam will show</violet-button
-			>
-		</div>
+		<h3 id="replyset-send-title">Review and send</h3>
+		<loam-batch-review
+			class="replyset-batch-review"
+			heading="${(x) => x.replysetBatchHeading}"
+			:batch="${(x) => x.replysetBatch}"
+			:loading="${(x) => x.replysetLoading}"
+			:staleAt="${(x) => x.replysetStaleAt}"
+			:blocked="${(x) => x.replysetBatchBlocked}"
+			:previews="${(x) => x.replysetBatchPreviews}"
+			:outcomes="${(x) => x.replysetBatchOutcomes}"
+			@batch-review-preview="${(x, c) => x.onBatchReviewPreview(c.event as CustomEvent)}"
+			@batch-review-act="${(x, c) => x.onBatchReviewAct(c.event as CustomEvent)}"
+			@batch-review-recheck="${(x) => x.replysetAct('recheck')}"
+			@batch-review-withdraw="${(x) => x.replysetAct('cancelSend')}"
+			@batch-review-edit="${(x, c) => x.onBatchReviewEdit(c.event as CustomEvent)}"
+			@batch-review-settle="${(x) => x.go('inbox')}"
+		></loam-batch-review>
 		${when(
-			(x) => !!x.replysetCeiling,
-			html<MailReply>`<p class="warning" role="status">${(x) => x.replysetCeiling}</p>`
-		)}
-		${when(
-			(x) => x.replysetPreview.length > 0,
-			html<MailReply>`<p class="label">
-					What Loam will ask you to confirm: each reply's recipient, subject and text, from mail and its writers
-				</p>
-				<ol class="items preview">
-					${repeat((x) => x.replysetPreview, previewTemplate)}
-				</ol>
+			(x) => x.replysetCanCancel || x.replysetState === 'unknown',
+			html<MailReply>`<div class="row" role="group" aria-label="Reply set actions">
 				${when(
-					(x) => x.replysetPreviewSent.length > 0,
-					html<MailReply>`<p class="label">Already sent, and not sent again, to</p>
-						<ul class="lines meta">
-							${repeat((x) => x.replysetPreviewSent, textLine)}
-						</ul>`
-				)}`
+					(x) => x.replysetCanCancel,
+					html<MailReply>`<violet-button
+						class="cancel-send"
+						appearance="secondary"
+						?disabled="${(x) => x.replysetBusy}"
+						@click="${(x) => x.replysetAct('cancelSend')}"
+						>${(x) => x.replysetCancelText}</violet-button
+					>`
+				)}
+				${when(
+					(x) => x.replysetState === 'unknown',
+					html<MailReply>`<violet-button
+						class="open-inbox"
+						appearance="secondary"
+						@click="${(x) => x.go('inbox')}"
+						>Settle it on the Inbox page</violet-button
+					>`
+				)}
+			</div>`
 		)}
-		${when((x) => !!x.replysetOutcome, html<MailReply>`<p class="meta" role="status">${(x) => x.replysetOutcome}</p>`)}
-		<div class="row" role="group" aria-label="Send the replies chosen">
-			<violet-button
-				class="send-replies"
-				appearance="primary"
-				?disabled="${(x) => !x.replysetCanSend}"
-				@click="${(x) => x.sendReplies()}"
-				>Send</violet-button
-			>
-			${when(
-				(x) => x.replysetCanRecheck,
-				html<MailReply>`<violet-button
-					class="recheck-replies"
-					appearance="secondary"
-					?disabled="${(x) => x.replysetBusy}"
-					@click="${(x) => x.replysetAct('recheck')}"
-					>Check again</violet-button
-				>`
-			)}
-			${when(
-				(x) => x.replysetCanCancel,
-				html<MailReply>`<violet-button
-					class="cancel-send"
-					appearance="secondary"
-					?disabled="${(x) => x.replysetBusy}"
-					@click="${(x) => x.replysetAct('cancelSend')}"
-					>${(x) => x.replysetCancelText}</violet-button
-				>`
-			)}
-			${when(
-				(x) => x.replysetState === 'unknown',
-				html<MailReply>`<violet-button class="open-inbox" appearance="secondary" @click="${(x) => x.go('inbox')}"
-					>Settle it on the Inbox page</violet-button
-				>`
-			)}
-		</div>
 	</section>
 `;
 
@@ -277,6 +215,7 @@ const replySetTemplate = html<MailReply>`
 		>All reply sets</violet-button
 	>
 	<h2 id="replysets-title">${(x) => x.replysetTitle}</h2>
+	${when((x) => !!x.replysetOutcome, html<MailReply>`<p class="meta" role="status">${(x) => x.replysetOutcome}</p>`)}
 	${when(
 		(x) => !!x.replysetTitle && x.replysetTitle !== 'Reply set',
 		html<MailReply>`<ul class="lines meta">

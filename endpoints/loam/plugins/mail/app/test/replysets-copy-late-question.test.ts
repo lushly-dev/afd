@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { anew, viewOf } from './replyset-copies.js';
 import { written } from './replyset-fixtures.js';
 import { holdingNext } from './replyset-holding.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { failed, ok } from './scripted.js';
 
 describe('V9: a question asked on an earlier copy is not held on the copy read since (#4453)', () => {
@@ -24,12 +25,11 @@ describe('V9: a question asked on an earlier copy is not held on the copy read s
 			{ wrap: held.wrap }
 		);
 		await view.openSet(1);
-		view.choose(1, true);
-		await view.review();
+		await previewIds(view, [1]);
 		held.hold('mail-replyset-show');
 		const refreshing = view.refresh();
 		held.hold('mail-replyset-part-send');
-		const sending = view.send();
+		const sending = actIds(view, [1]);
 		await held.answer('mail-replyset-show', ok(anew(1, 4, written(3))));
 		await refreshing;
 		await held.answer(

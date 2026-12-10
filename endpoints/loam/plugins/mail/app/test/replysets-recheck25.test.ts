@@ -19,6 +19,7 @@ import { ReplySetsView } from '../src/replysets.js';
 import { Updates } from '../src/updates.js';
 import { undated } from './replyset-dates.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import { actIds, previewIds } from './replyset-kit.js';
 import { type Answer, failed, ok, scripted, settle, statusOf } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -124,11 +125,10 @@ async function loop(view: ReplySetsView, shown: Awaited<ReturnType<typeof opened
 	};
 }
 
-/** `replies` chosen, checked and sent. */
+/** `replies` previewed and sent. */
 async function sendThese(view: ReplySetsView, replies: number[]): Promise<void> {
-	for (const reply of replies) view.choose(reply, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, replies);
+	await actIds(view, replies);
 }
 
 const facts = (view: ReplySetsView) => view.replies.map((row) => undated(row.facts[0]));
@@ -201,9 +201,8 @@ describe('V9: a send’s late answer naming a question already answered (F7k re-
 		});
 		await sendThese(view, [1]);
 		// A second send of reply 1, its answer held; then Loam's answer event names the question, and Mail cannot be read.
-		view.choose(1, true);
-		await view.review();
-		const sending = view.send();
+		await previewIds(view, [1]);
+		const sending = actIds(view, [1]);
 		await settle();
 		view.answered(['n1']);
 		mail.now = lost;
@@ -237,9 +236,8 @@ describe('V9: a preview fences first (F7k re-check 25)', () => {
 		await sendThese(view, [1]);
 		await view.retry();
 		expect(undated(view.replies[0]?.facts[0])).toBe('Not sent');
-		view.choose(2, true);
 		seen.length = 0;
-		const reviewing = view.review();
+		const reviewing = previewIds(view, [2]);
 		preview.give(ok(partPreview(1, 4, written(1, 2))));
 		await reviewing;
 	});

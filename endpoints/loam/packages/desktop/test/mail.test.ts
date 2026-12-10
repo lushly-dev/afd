@@ -339,7 +339,12 @@ type MailAction =
 	| 'enabled'
 	| 'editable'
 	| 'text'
-	| 'state';
+	| 'state'
+	| 'batch-select'
+	| 'batch-primary'
+	| 'batch-summary'
+	| 'batch-outcomes'
+	| 'batch-act-raw';
 
 /**
  * Acts in the page on the mail app's main surface, `mail-reply`, found through every shadow root: whether it is there,
@@ -387,6 +392,9 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 					const outcomes = [...(reply?.shadowRoot?.querySelectorAll('.outcomes li') ?? [])].map(
 						(item) => (item.textContent ?? '').replace(/\s+/g, ' ').trim()
 					);
+					const review = reply?.shadowRoot?.querySelector('loam-batch-review') as
+						| (HTMLElement & { shadowRoot: ShadowRoot | null })
+						| null;
 					return JSON.stringify({
 						element: reply ? reply.localName : null,
 						upgraded: reply ? reply.matches(':defined') : null,
@@ -397,6 +405,16 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 						screeningBusy: reply?.screeningBusy ?? null,
 						storiesBusy: reply?.storiesBusy ?? null,
 						replysetBusy: reply?.replysetBusy ?? null,
+						hasReview: Boolean(review),
+						reviewUpgraded: review ? review.matches(':defined') : null,
+						hasReviewShadow: Boolean(review?.shadowRoot),
+						hasListbox: Boolean(review?.shadowRoot?.querySelector('[data-ref="listbox"]')),
+						listboxDefined: Boolean(customElements.get('violet-listbox')),
+						reviewShadowLen: review?.shadowRoot?.innerHTML?.length ?? -1,
+						reviewShadowHead: (review?.shadowRoot?.innerHTML ?? '').slice(0, 160),
+						reviewStage:
+							(review as unknown as { $fastController?: { stage?: unknown } } | null)
+								?.$fastController?.stage ?? null,
 						waiting,
 						outcomes,
 					});
@@ -407,6 +425,67 @@ function inMailApp<T>(action: MailAction, selector = '', value = ''): Promise<T 
 				if (action === 'found') return reply.shadowRoot?.querySelector('.thread-id') ? true : null;
 				if (action === 'ready') return reply.phase === 'ready' ? (reply.to ?? '') : null;
 				if (action === 'sent') return reply.phase === 'sent' ? (reply.noticeText ?? '') : null;
+				if (
+					action === 'batch-select' ||
+					action === 'batch-primary' ||
+					action === 'batch-summary' ||
+					action === 'batch-outcomes' ||
+					action === 'batch-act-raw'
+				) {
+					const review = reply.shadowRoot?.querySelector('loam-batch-review') as
+						| (HTMLElement & {
+								shadowRoot: ShadowRoot | null;
+								outcomes?: Array<{ kind?: string; part?: number }>;
+								chosenIds?: Array<number | string>;
+						  })
+						| null;
+					if (!review?.shadowRoot) return null;
+					const idle =
+						!reply.changing &&
+						!reply.waitingBusy &&
+						!reply.screeningBusy &&
+						!reply.storiesBusy &&
+						!reply.replysetBusy;
+					if (action === 'batch-summary') {
+						return (
+							review.shadowRoot.querySelector('[data-ref="summary"]')?.textContent ?? ''
+						).trim();
+					}
+					if (action === 'batch-outcomes') {
+						return JSON.stringify(review.outcomes ?? []);
+					}
+					if (action === 'batch-act-raw') {
+						if (!idle) return null;
+						const detail = JSON.parse(value);
+						review.dispatchEvent(
+							new CustomEvent('batch-review-act', { detail, bubbles: true, composed: true })
+						);
+						return true;
+					}
+					if (action === 'batch-select') {
+						if (!idle) return null;
+						const listbox = review.shadowRoot.querySelector('[data-ref="listbox"]') as
+							| (HTMLElement & { selectedValues?: string[] })
+							| null;
+						if (!listbox) return null;
+						const selectedValues = value ? value.split(',') : [];
+						listbox.selectedValues = selectedValues;
+						listbox.dispatchEvent(
+							new CustomEvent('change', {
+								detail: { selectedValues },
+								bubbles: true,
+								composed: true,
+							})
+						);
+						return true;
+					}
+					const primary = review.shadowRoot.querySelector('[data-ref="primary"]') as
+						| (HTMLButtonElement & { disabled?: boolean })
+						| null;
+					if (!primary || !idle || primary.getAttribute('aria-disabled') === 'true') return null;
+					primary.click();
+					return true;
+				}
 				const target = reply.shadowRoot?.querySelector(selector) as
 					| (HTMLElement & { value?: string; disabled?: boolean })
 					| null;
@@ -1237,33 +1316,20 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 			);
 		}
 
-		// Only Ada's is chosen to go now; the app reads what Loam will show for it, and the person presses Send.
-		const chooseAda = `.choose-reply[aria-label="Send reply ${ada} now"]`;
+		// Only Ada's is chosen to go now in `<loam-batch-review>`; one press previews it and asks Loam.
 		await until(
-			() => inMailApp<boolean>('enabled', chooseAda),
-			"Ada's reply to be choosable",
-			30_000,
-			state
-		);
-		await check(chooseAda);
-		await until(
-			async () =>
-				((await inMailApp<string>('text', '.replyset-send p.meta')) ?? '').startsWith('1 ')
-					? true
-					: undefined,
-			"Ada's reply alone to be chosen",
-			30_000,
-			state
-		);
-		await press('.review-replies');
-		await until(
-			() => inMailApp<boolean>('enabled', '.send-replies'),
-			'Send to be offered',
+			() => inMailApp<boolean>('batch-select', '', String(ada)),
+			"Ada's reply alone to be selected in loam-batch-review",
 			30_000,
 			state
 		);
 		expect(await prompts()).toEqual([]);
-		await press('.send-replies');
+		await until(
+			() => inMailApp<boolean>('batch-primary'),
+			'Send to be pressed in loam-batch-review',
+			30_000,
+			state
+		);
 
 		const prompt = await until(
 			async () => (await prompts())[0],
@@ -1304,6 +1370,206 @@ describe('P5-A9: mail on the desktop, against the real engine', () => {
 		expect(after).toMatchObject({ state: 'partial', sentReplies: 1 });
 		expect(after.replies.find((each) => each.reply === ada)?.state).toBe('sent');
 		expect(after.replies.find((each) => each.reply === bea)?.state).toBe('open');
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+	});
+
+	it('A-T16: 40 written replies go with one press and three slot confirmations (15, 14, 11), and the kernel refuses 16 past the ceiling', async () => {
+		const sentBefore = (await engine.received()).length;
+		const salt = randomBytes(4).toString('hex');
+		const sharedText = `Thank you for writing (${salt}). The meeting moves to Thursday.`;
+		const differs = new Set([3, 9, 14, 22, 31, 38]);
+
+		// Seed a 40-reply set directly on the real `loam-mail` engine through its MCP endpoint.
+		let rpcId = 1;
+		const engineTool = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
+			const res = await fetch(engine.url, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					accept: 'application/json, text/event-stream',
+					authorization: `Bearer ${bearer}`,
+				},
+				body: JSON.stringify({
+					jsonrpc: '2.0',
+					id: rpcId++,
+					method: 'tools/call',
+					params: { name, arguments: args },
+				}),
+			});
+			expect(res.ok, `${name} HTTP ${res.status}`).toBe(true);
+			const body = (await res.json()) as {
+				result?: { content?: Array<{ text?: string }> };
+			};
+			const parsed = JSON.parse(body.result?.content?.[0]?.text ?? '{}') as CommandResultLike;
+			return dataOf<T>(parsed);
+		};
+
+		const created = await engineTool<{
+			replyset: {
+				id: number;
+				revision: number;
+				createdAt: number;
+				replies: Array<{ reply: number }>;
+			};
+		}>('mail-replyset-create', {
+			messages: Array.from({ length: 40 }, (_, i) => i + 1),
+			sharedText,
+		});
+		const setId = created.replyset.id;
+		const createdAt = created.replyset.createdAt;
+		const replyIds = created.replyset.replies.map((r) => r.reply);
+		expect(replyIds).toHaveLength(40);
+		let revision = created.replyset.revision;
+		for (let idx = 0; idx < replyIds.length; idx += 1) {
+			const reply = replyIds[idx] as number;
+			const updated = await engineTool<{ replyset: { revision: number } }>('mail-replyset-update', {
+				replyset: setId,
+				revision,
+				createdAt,
+				reply,
+				text: differs.has(idx + 1) ? `${sharedText} Note for reply ${idx + 1}.` : sharedText,
+			});
+			revision = updated.replyset.revision;
+		}
+
+		// Open the 40-reply set in `mailapp` through the Reply sets view (`app-open` takes `instance` alone).
+		dataOf(await call('app-open', { instance: 'mailapp' }));
+		const state = () => inMailApp<string>('state');
+		await until(() => inMailApp<boolean>('found'), 'the mail app', 30_000, state);
+		await press('.nav-replysets');
+		await until(
+			() => inMailApp<boolean>('enabled', '.open-replyset'),
+			'the 40-reply set in the reply sets list',
+			30_000,
+			state
+		);
+		await press('.open-replyset');
+		await until(
+			async () =>
+				((await inMailApp<string>('batch-summary')) ?? '').includes('40 of 40 ready')
+					? true
+					: undefined,
+			'loam-batch-review to show 40 of 40 ready',
+			30_000,
+			state
+		);
+
+		// Kernel ceiling guard (Q7(a), BR7): a 16-reply part (203 values > 200) is refused by Loam's
+		// kernel with MOUNT_APPROVAL_UNAVAILABLE before asking anything, reaching the kit as `too-large`.
+		await until(
+			() =>
+				inMailApp<boolean>(
+					'batch-act-raw',
+					'',
+					JSON.stringify({
+						copy: createdAt,
+						revision,
+						part: 99,
+						ids: replyIds.slice(0, 16),
+					})
+				),
+			'dispatching a 16-reply part act to test kernel ceiling refusal',
+			15_000,
+			state
+		);
+		await until(
+			async () => {
+				const raw = await inMailApp<string>('batch-outcomes');
+				if (!raw) return undefined;
+				const outcomes = JSON.parse(raw) as Array<{ part?: number; kind?: string }>;
+				return outcomes.find((o) => o.part === 99 && o.kind === 'too-large') ? true : undefined;
+			},
+			'kernel ceiling refusal to reach loam-batch-review as too-large',
+			30_000,
+			state
+		);
+		expect(await prompts()).toEqual([]);
+		expect(await pending()).toEqual([]);
+		expect(await engine.received()).toHaveLength(sentBefore);
+
+		// Reopen the 40-reply set cleanly through the Reply sets list (clears the synthetic part 99 outcome)
+		// and send all 40 with ONE press and THREE slot confirmations (15, 14, 11).
+		await press('.nav-replysets');
+		await until(
+			() => inMailApp<boolean>('enabled', '.open-replyset'),
+			'the 40-reply set in the reply sets list before reopen',
+			30_000,
+			state
+		);
+		await press('.open-replyset');
+		await until(
+			async () =>
+				((await inMailApp<string>('batch-summary')) ?? '').includes('40 of 40 ready')
+					? true
+					: undefined,
+			'loam-batch-review ready for 40-reply batch send',
+			30_000,
+			state
+		);
+		await until(
+			() => inMailApp<boolean>('batch-primary'),
+			'pressing Send 40 replies once in loam-batch-review',
+			30_000,
+			state
+		);
+
+		const expectedParts = [
+			{ size: 15, alreadySent: 0 },
+			{ size: 14, alreadySent: 15 },
+			{ size: 11, alreadySent: 29 },
+		];
+		const confirmedReplyIds: number[] = [];
+		for (const part of expectedParts) {
+			const prompt = await until(
+				async () => (await prompts())[0],
+				`slot prompt for part of ${part.size} replies`,
+				30_000,
+				state
+			);
+			expect(prompt.for).toMatchObject({
+				command: 'mail-replyset-part-send',
+				preview: { command: 'mail-replyset-part-preview' },
+			});
+			const previewData = (prompt.for?.preview?.data ?? {}) as {
+				replyset?: {
+					id?: number;
+					replies?: Array<{ reply: number }>;
+					content?: { alreadySent?: string[] };
+				};
+			};
+			expect(previewData.replyset?.id).toBe(setId);
+			expect(previewData.replyset?.replies).toHaveLength(part.size);
+			expect(previewData.replyset?.content?.alreadySent ?? []).toHaveLength(part.alreadySent);
+			for (const each of previewData.replyset?.replies ?? []) confirmedReplyIds.push(each.reply);
+
+			dataOf(await call('overlay-dismiss', { overlayId: prompt.overlayId, result: 'confirm' }));
+			await until(
+				async () =>
+					(await prompts()).every((p) => p.overlayId !== prompt.overlayId) ? true : undefined,
+				`slot prompt ${prompt.overlayId} to close`,
+				30_000,
+				state
+			);
+		}
+
+		// All 40 replies were sent once each across the 3 parts, with no duplicates.
+		expect(confirmedReplyIds).toHaveLength(40);
+		expect(new Set(confirmedReplyIds).size).toBe(40);
+		await until(
+			async () => {
+				const shown = dataOf<{ replyset: { state: string; sentReplies: number } }>(
+					await call('mail-replyset-show', { replyset: setId })
+				);
+				return shown.replyset.state === 'sent' && shown.replyset.sentReplies === 40
+					? true
+					: undefined;
+			},
+			'all 40 replies to be sent',
+			30_000,
+			state
+		);
+		expect((await engine.received()).length - sentBefore).toBe(40);
 		expect(await prompts()).toEqual([]);
 		expect(await pending()).toEqual([]);
 	});

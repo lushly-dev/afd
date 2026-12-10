@@ -13,6 +13,13 @@ import { describe, expect, it } from 'vitest';
 import { clockOf } from '../src/replyset-words.js';
 import { ReplySetsView } from '../src/replysets.js';
 import { partPreview, replysetData, written } from './replyset-fixtures.js';
+import {
+	actIds,
+	lastPreview,
+	outcomeNoticeText,
+	previewIds,
+	refusedPreviewText,
+} from './replyset-kit.js';
 import { type Answer, failed, ok, scripted } from './scripted.js';
 
 const three = replysetData(1, 4, written(3));
@@ -66,10 +73,8 @@ async function cancelled(answer: CommandResult<unknown>) {
 		'mail-replyset-update': [answer],
 	});
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	await view.send();
+	await previewIds(view, [1, 2]);
+	await actIds(view, [1, 2]);
 	expect(view.canCancel).toBe(true);
 	shown.now = failed('MOUNT_UNREACHABLE');
 	await view.cancelSend();
@@ -80,13 +85,12 @@ async function cancelled(answer: CommandResult<unknown>) {
 async function sent(answer: CommandResult<unknown>) {
 	const { view, shown } = viewOf({ 'mail-replyset-part-send': [answer] });
 	await view.openSet(1);
-	view.choose(1, true);
-	view.choose(2, true);
-	await view.review();
-	expect(view.canSend).toBe(true);
+	await previewIds(view, [1, 2]);
+	const got = lastPreview(view);
+	expect(got && 'raw' in got).toBe(true);
 	shown.now = failed('MOUNT_UNREACHABLE');
-	await view.send();
-	return view.notice?.text;
+	await actIds(view, [1, 2]);
+	return outcomeNoticeText(view);
 }
 
 /** V9's sources, their comments left out: what it can say. */
@@ -124,10 +128,8 @@ describe('V9: a change Loam got no usable answer to (F7k re-check 47)', () => {
 		// The preview, and a read of the set, alike.
 		const previewed = viewOf({ 'mail-replyset-part-preview': [failed('MOUNT_UNREACHABLE')] });
 		await previewed.view.openSet(1);
-		previewed.view.choose(1, true);
-		previewed.view.choose(2, true);
-		await previewed.view.review();
-		expect(previewed.view.ceiling?.text).toBe(`${NONE} Try checking again`);
+		await previewIds(previewed.view, [1, 2]);
+		expect(refusedPreviewText(previewed.view)).toBe(`${NONE} Try checking again`);
 		const read = viewOf();
 		read.shown.now = failed('MOUNT_RESULT_INVALID');
 		await read.view.openSet(1);
