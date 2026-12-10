@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "621318823145a10626adbccce0b395c04fea3e891f9111422b7717561ad813c6",
+  "current_import_sha256": "dea5bd09c13cb6f8b956aaee65204f045a66c7abfd094334c582ab117973740a",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Carry a main-moved rerun's unreached suites from the attempt's last full pass, bound by --prior at the push (lushly-dev/afd#4789); Discard machine host drops read beside runner jobs or above the limit plus overhead, and budget from the latest 10 usable drops (lushly-dev/afd#4804)"
+  "import_reason": "Carry a main-moved rerun's unreached suites from the attempt's last full pass, bound by --prior at the push (lushly-dev/afd#4789); Discard machine host drops read beside runner jobs or above the limit plus overhead, and budget from the latest 10 usable drops (lushly-dev/afd#4804); Pass BOTCORE_CARRY_BASE on carry revalidation anchors so Loam OS machines can compare architecture.json lanes (#4880)"
 }

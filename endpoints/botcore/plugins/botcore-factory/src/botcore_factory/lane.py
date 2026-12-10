@@ -751,7 +751,10 @@ class Step(Merging, Coverage):
             )
         carry = self.carry(entry, head)
         args = carry["args"] if carry else list(self.config.validate_command or [])
-        raw_steps.append({"label": "validate", "args": args})
+        validate_step: dict[str, Any] = {"label": "validate", "args": args}
+        if carry and carry.get("env"):
+            validate_step["env"] = carry["env"]
+        raw_steps.append(validate_step)
         machine_id = lane_machine.ensure_machine(
             self,
             entry,

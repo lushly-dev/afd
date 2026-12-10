@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { carriedSteps, parseArgs } from './affected.mjs';
+import * as affected from './affected.mjs';
 import { blocks, carryBlocker, carryRefusal, reachingFile, splitPlan } from './verify-carry.mjs';
 import {
 	acceptRecord,
@@ -17,6 +25,7 @@ import {
 } from './verify-record.mjs';
 import { checkExternalRecord, REFUSED } from './verify-record-check.mjs';
 
+const { carriedSteps, parseArgs } = affected;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PRIOR = 'e'.repeat(40);
 const HEAD = 'a'.repeat(40);
@@ -26,9 +35,41 @@ const identity = { head: HEAD, tree: 'c'.repeat(40), base: 'd'.repeat(40), clean
 const push = (sha = HEAD) => `refs/heads/feat/x ${sha} refs/heads/feat/x ${OTHER}\n`;
 const LOAM = { paths: ['endpoints/loam/**', '.github/workflows/loam.yml'], gates: new Map() };
 const RUST = { paths: ['packages/rust/**', '.github/actions/setup-rust/**'], gates: new Map() };
-const triggers = { 'loam.yml': LOAM, 'rust.yml': RUST, 'every.yml': { paths: null } };
+const UMBEL = {
+	paths: ['endpoints/umbel/**', 'architecture.json', '.github/workflows/umbel.yml'],
+	gates: new Map(),
+};
+const ALFRED = {
+	paths: ['alfred/**', 'architecture.json', 'botcore.toml', '.github/workflows/alfred.yml'],
+	gates: new Map(),
+};
+const triggers = {
+	'loam.yml': LOAM,
+	'rust.yml': RUST,
+	'umbel.yml': UMBEL,
+	'alfred.yml': ALFRED,
+	'every.yml': { paths: null },
+};
 const read = (workflow) => triggers[workflow] ?? null;
 const entry = (workflow, run) => ({ suite: { workflow, steps: [] }, step: { run }, reason: '' });
+const archPair = (prior, current) => (side, file) =>
+	file !== 'architecture.json' ? null : side === 'prior' ? prior : current;
+const BASE_ARCH = {
+	schemaVersion: 1,
+	discoveryRoots: ['packages', 'endpoints'],
+	lanes: [
+		{
+			name: 'loam-hosted',
+			state: 'frozen',
+			reason: 'initial prose',
+			packages: ['@lushly-dev/loam-host'],
+			paths: ['endpoints/loam/packages/host/'],
+			inputs: ['endpoints/loam/packages/web/tsconfig.json'],
+		},
+	],
+	oneWay: [{ path: 'endpoints/loam/plugins/', reason: 'D109' }],
+	units: [{ manifest: 'endpoints/umbel/Cargo.toml', publicSurfaces: ['event-4'] }],
+};
 
 describe('what blocks carrying', () => {
 	it('lets ordinary files, workflows, actions and the generated suites through', () => {
@@ -84,6 +125,85 @@ describe('what blocks carrying', () => {
 			if (file !== 'scripts/affected/suites.generated.mjs')
 				assert.notEqual(blocks(file), null, `${file} is read by verify and must block carrying`);
 	});
+
+	it('allows architecture.json when lanes are unchanged, and blocks when lanes change or cannot be read', () => {
+		const prior = JSON.stringify(BASE_ARCH);
+		const nonLane = JSON.stringify({
+			units: [{ manifest: 'endpoints/umbel/Cargo.toml', publicSurfaces: ['event-5'] }],
+			oneWay: [{ path: 'endpoints/loam/plugins/', reason: 'updated' }],
+			discoveryRoots: ['packages', 'endpoints', 'foundations'],
+			lanes: [
+				{
+					inputs: ['endpoints/loam/packages/web/tsconfig.json'],
+					paths: ['endpoints/loam/packages/host/'],
+					packages: ['@lushly-dev/loam-host'],
+					reason: 'updated prose only',
+					state: 'frozen',
+					name: 'loam-hosted',
+				},
+			],
+			schemaVersion: 1,
+		});
+		assert.equal(blocks('architecture.json', { readFile: archPair(prior, nonLane) }), null);
+		assert.equal(
+			blocks('architecture.json', {
+				readFile: archPair(JSON.stringify({ units: [] }), JSON.stringify({ units: [1] })),
+			}),
+			null
+		);
+		assert.match(
+			carryBlocker(['architecture.json', 'pnpm-lock.yaml'], { readFile: archPair(prior, nonLane) }),
+			/pnpm-lock\.yaml/
+		);
+
+		const laneChanges = [
+			['inputs changed', { ...BASE_ARCH.lanes[0], inputs: ['a.ts'] }],
+			['packages changed', { ...BASE_ARCH.lanes[0], packages: ['@lushly-dev/other'] }],
+			['paths changed', { ...BASE_ARCH.lanes[0], paths: ['endpoints/loam/other/'] }],
+			['name changed', { ...BASE_ARCH.lanes[0], name: 'renamed' }],
+			['state changed', { ...BASE_ARCH.lanes[0], state: 'active' }],
+			['unknown lane field added', { ...BASE_ARCH.lanes[0], exclude: ['foo/'] }],
+		];
+		for (const [label, lane] of laneChanges) {
+			const changed = JSON.stringify({ ...BASE_ARCH, lanes: [lane] });
+			assert.match(
+				blocks('architecture.json', { readFile: archPair(prior, changed) }) ?? '',
+				/architecture\.json lanes changed/,
+				label
+			);
+		}
+		const protoLane = `{"lanes":[${JSON.stringify(BASE_ARCH.lanes[0]).slice(0, -1)},"__proto__":{"x":1}}]}`;
+		assert.match(
+			blocks('architecture.json', { readFile: archPair(prior, protoLane) }) ?? '',
+			/architecture\.json lanes changed/,
+			'literal __proto__ lane key'
+		);
+		assert.match(
+			blocks('architecture.json', {
+				readFile: archPair(prior, JSON.stringify({ ...BASE_ARCH, lanes: [] })),
+			}) ?? '',
+			/architecture\.json lanes changed/
+		);
+
+		const unreadable = [
+			['missing prior', archPair(null, prior)],
+			['missing current', archPair(prior, null)],
+			[
+				'reader throws',
+				() => {
+					throw new Error('git failed');
+				},
+			],
+			['invalid JSON', archPair('{bad', prior)],
+			['non-object root', archPair('[]', prior)],
+			['non-array lanes', archPair(prior, JSON.stringify({ lanes: {} }))],
+			['null lanes', archPair(prior, JSON.stringify({ lanes: null }))],
+			['non-object lane item', archPair(prior, JSON.stringify({ lanes: ['x'] }))],
+		];
+		for (const [label, readFile] of unreadable) {
+			assert.notEqual(blocks('architecture.json', { readFile }), null, label);
+		}
+	});
 });
 
 describe('splitPlan', () => {
@@ -123,6 +243,35 @@ describe('splitPlan', () => {
 		assert.deepEqual(split.carried, []);
 		assert.match(split.blocker, /pnpm-lock/);
 	});
+
+	it('carries unreached workflows on non-lane architecture.json edits and fails closed without a reader', () => {
+		const plan = [
+			entry('rust.yml', 'cargo test'),
+			entry('umbel.yml', 'cargo test'),
+			entry('alfred.yml', 'pytest'),
+		];
+		const prior = JSON.stringify(BASE_ARCH);
+		const nonLane = JSON.stringify({
+			...BASE_ARCH,
+			units: [{ manifest: 'endpoints/umbel/Cargo.toml', publicSurfaces: ['event-5'] }],
+		});
+		const kept = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+			readFile: archPair(prior, nonLane),
+		});
+		assert.equal(kept.blocker, null);
+		assert.deepEqual(
+			kept.plan.map((e) => e.suite.workflow),
+			['umbel.yml', 'alfred.yml']
+		);
+		assert.deepEqual(
+			kept.carried.map((c) => c.workflow),
+			['rust.yml']
+		);
+
+		const withoutReader = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow));
+		assert.equal(withoutReader.carried.length, 0);
+		assert.match(withoutReader.blocker ?? '', /architecture\.json moved/);
+	});
 });
 
 describe('carryRefusal', () => {
@@ -144,6 +293,22 @@ describe('carryRefusal', () => {
 		assert.match(
 			carryRefusal([{ name: 'rust.yml: cargo test', workflow: 'loam.yml' }], ['a.ts'], read),
 			/not a step of loam\.yml/
+		);
+	});
+
+	it('passes readFile options through carryRefusal and fails closed without a reader', () => {
+		const prior = JSON.stringify(BASE_ARCH);
+		const nonLane = JSON.stringify({
+			...BASE_ARCH,
+			units: [{ manifest: 'endpoints/umbel/Cargo.toml', publicSurfaces: ['event-5'] }],
+		});
+		assert.equal(
+			carryRefusal(carried, ['architecture.json'], read, { readFile: archPair(prior, nonLane) }),
+			null
+		);
+		assert.match(
+			carryRefusal(carried, ['architecture.json'], read) ?? '',
+			/nothing may be carried: architecture\.json moved/
 		);
 	});
 });
@@ -372,5 +537,313 @@ describe('verify-record-check --prior', () => {
 		const without = check('record.json', null);
 		assert.equal(without.code, REFUSED);
 		assert.match(without.reason, /none was given/);
+	});
+
+	it('compares architecture.json lanes between priorHead and HEAD in real git checkouts', (t) => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-verify-carry-arch-')));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const out = realpathSync(mkdtempSync(join(tmpdir(), 'afd-verify-carry-arch-out-')));
+		t.after(() => rmSync(out, { recursive: true, force: true }));
+		const git = (args) =>
+			execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
+				cwd: dir,
+				encoding: 'utf8',
+			});
+		const write = (file, text) => {
+			mkdirSync(dirname(join(dir, file)), { recursive: true });
+			writeFileSync(join(dir, file), text);
+		};
+		git(['init', '-q', '-b', 'main']);
+		write(
+			'.github/workflows/rust.yml',
+			"on:\n  pull_request:\n    paths:\n      - 'packages/rust/**'\n      - '.github/workflows/rust.yml'\njobs: {}\n"
+		);
+		write(
+			'.github/workflows/umbel.yml',
+			"on:\n  pull_request:\n    paths:\n      - 'endpoints/umbel/**'\n      - 'architecture.json'\n      - '.github/workflows/umbel.yml'\njobs: {}\n"
+		);
+		write('architecture.json', `${JSON.stringify(BASE_ARCH, null, '\t')}\n`);
+		git(['add', '.']);
+		git(['commit', '-q', '-m', 'base']);
+		git(['branch', 'origin/main']);
+		const prior = git(['rev-parse', 'HEAD']).trim();
+		const priorPath = join(out, 'prior.json');
+		writeRecord(
+			priorPath,
+			priorRecord({
+				head: prior,
+				results: [
+					{ name: CHECK, ok: true },
+					{ name: 'rust.yml: cargo test', ok: true },
+					{ name: 'umbel.yml: cargo test', ok: true },
+				],
+			})
+		);
+
+		const checkCurrent = (file, carried, results) => {
+			const head = git(['rev-parse', 'HEAD']).trim();
+			const tree = git(['rev-parse', 'HEAD^{tree}']).trim();
+			const base = git(['merge-base', 'origin/main', 'HEAD']).trim();
+			const here = { head, tree, base, clean: true };
+			const recordPath = join(out, file);
+			writeRecord(
+				recordPath,
+				buildRecord({
+					before: here,
+					after: here,
+					results,
+					scope: 'affected',
+					defaultBase: true,
+					carry: { priorHead: prior, moved: ['architecture.json'], carried },
+					now: NOW - 1000,
+				}).record
+			);
+			return checkExternalRecord({
+				recordPath,
+				priorPath,
+				priorHead: prior,
+				worktree: dir,
+				updates: push(head),
+				now: NOW,
+			});
+		};
+
+		// Non-lane architecture.json edit: carry unreached rust.yml, refuse reached umbel.yml.
+		write(
+			'architecture.json',
+			`${JSON.stringify(
+				{
+					...BASE_ARCH,
+					lanes: [{ ...BASE_ARCH.lanes[0], reason: 'updated prose' }],
+					units: [{ manifest: 'endpoints/umbel/Cargo.toml', publicSurfaces: ['event-5'] }],
+				},
+				null,
+				'\t'
+			)}\n`
+		);
+		git(['commit', '-q', '-am', 'update umbel surfaces']);
+
+		const nonLaneOk = checkCurrent('non-lane.json', carriedRust, [
+			{ name: CHECK, ok: true },
+			{ name: 'umbel.yml: cargo test', ok: true },
+		]);
+		assert.equal(nonLaneOk.code, 0, nonLaneOk.reason);
+
+		const reachedUmbel = checkCurrent(
+			'reached-umbel.json',
+			[{ name: 'umbel.yml: cargo test', workflow: 'umbel.yml' }],
+			[
+				{ name: CHECK, ok: true },
+				{ name: 'rust.yml: cargo test', ok: true },
+			]
+		);
+		assert.equal(reachedUmbel.code, REFUSED);
+		assert.match(reachedUmbel.reason, /reaches umbel\.yml/);
+
+		// carryFileReader in affected.mjs agrees on the same checkout.
+		assert.equal(typeof affected.carryFileReader, 'function');
+		const reader = affected.carryFileReader(git, dir, prior);
+		const plan = [entry('rust.yml', 'cargo test'), entry('umbel.yml', 'cargo test')];
+		const splitOk = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+			readFile: reader,
+		});
+		assert.equal(splitOk.blocker, null);
+		assert.deepEqual(
+			splitOk.carried.map((c) => c.workflow),
+			['rust.yml']
+		);
+
+		// Lane change in architecture.json: both verify-record-check and splitPlan refuse carry.
+		write(
+			'architecture.json',
+			`${JSON.stringify(
+				{
+					...BASE_ARCH,
+					lanes: [
+						{
+							...BASE_ARCH.lanes[0],
+							inputs: [...BASE_ARCH.lanes[0].inputs, 'endpoints/loam/packages/web/new.ts'],
+						},
+					],
+				},
+				null,
+				'\t'
+			)}\n`
+		);
+		git(['commit', '-q', '-am', 'change lane inputs']);
+
+		const laneBlocked = checkCurrent('lane-blocked.json', carriedRust, [
+			{ name: CHECK, ok: true },
+			{ name: 'umbel.yml: cargo test', ok: true },
+		]);
+		assert.equal(laneBlocked.code, REFUSED);
+		assert.match(laneBlocked.reason, /architecture\.json lanes changed/);
+
+		const splitBlocked = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+			readFile: reader,
+		});
+		assert.equal(splitBlocked.carried.length, 0);
+		assert.match(splitBlocked.blocker ?? '', /architecture\.json lanes changed/);
+
+		// Symlink on disk fails closed in carryFileReader (skip only when Windows denies file symlinks).
+		const target = join(out, 'real-arch.json');
+		writeFileSync(target, `${JSON.stringify(BASE_ARCH)}\n`);
+		rmSync(join(dir, 'architecture.json'));
+		let symlinked = false;
+		try {
+			symlinkSync(target, join(dir, 'architecture.json'));
+			symlinked = true;
+		} catch (error) {
+			if (process.platform !== 'win32' || error?.code !== 'EPERM') throw error;
+		}
+		if (symlinked) assert.equal(reader('current', 'architecture.json'), null);
+	});
+
+	it('falls back to BOTCORE_CARRY_BASE when priorHead is absent from a Loam OS machine checkout', (t) => {
+		const hostDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-carry-host-')));
+		const vmDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-carry-vm-')));
+		const out = realpathSync(mkdtempSync(join(tmpdir(), 'afd-carry-vm-out-')));
+		t.after(() => {
+			rmSync(hostDir, { recursive: true, force: true });
+			rmSync(vmDir, { recursive: true, force: true });
+			rmSync(out, { recursive: true, force: true });
+		});
+		const gitIn = (cwd) => (args) =>
+			execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
+				cwd,
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'ignore'],
+			});
+		const hostGit = gitIn(hostDir);
+		const vmGit = gitIn(vmDir);
+		const write = (cwd, file, text) => {
+			mkdirSync(dirname(join(cwd, file)), { recursive: true });
+			writeFileSync(join(cwd, file), text);
+		};
+		const setupVm = (headSha, baseSha) => {
+			rmSync(vmDir, { recursive: true, force: true });
+			mkdirSync(vmDir, { recursive: true });
+			vmGit(['init', '-q', '-b', 'main']);
+			// Mimics Loam OS checkout: only head and base (with base's ancestry) are fetched; priorHead is absent.
+			vmGit(['fetch', '--quiet', '--no-tags', hostDir, headSha, baseSha]);
+			vmGit(['checkout', '--quiet', '--detach', headSha]);
+			vmGit(['update-ref', 'refs/heads/main', baseSha]);
+			vmGit(['update-ref', 'refs/remotes/origin/main', baseSha]);
+		};
+
+		// Base 1 + folded branch commit priorHead on Base 1.
+		hostGit(['init', '-q', '-b', 'main']);
+		write(
+			hostDir,
+			'.github/workflows/rust.yml',
+			"on:\n  pull_request:\n    paths:\n      - 'packages/rust/**'\njobs: {}\n"
+		);
+		write(
+			hostDir,
+			'.github/workflows/umbel.yml',
+			"on:\n  pull_request:\n    paths:\n      - 'endpoints/umbel/**'\n      - 'architecture.json'\njobs: {}\n"
+		);
+		write(hostDir, 'architecture.json', `${JSON.stringify(BASE_ARCH, null, '\t')}\n`);
+		hostGit(['add', '.']);
+		hostGit(['commit', '-q', '-m', 'base 1']);
+		const base1 = hostGit(['rev-parse', 'HEAD']).trim();
+
+		hostGit(['checkout', '-q', '-b', 'feat-prior', base1]);
+		write(hostDir, 'packages/core/a.ts', 'branch\n');
+		hostGit(['add', '.']);
+		hostGit(['commit', '-q', '-m', 'folded on base 1']);
+		const priorHead = hostGit(['rev-parse', 'HEAD']).trim();
+
+		// Main advances to Base 2 with a non-lane architecture.json edit; branch re-folds onto Base 2.
+		hostGit(['checkout', '-q', 'main']);
+		write(
+			hostDir,
+			'architecture.json',
+			`${JSON.stringify(
+				{
+					...BASE_ARCH,
+					units: [{ manifest: 'endpoints/umbel/Cargo.toml', publicSurfaces: ['event-5'] }],
+				},
+				null,
+				'\t'
+			)}\n`
+		);
+		hostGit(['commit', '-q', '-am', 'base 2 non-lane']);
+		const base2 = hostGit(['rev-parse', 'HEAD']).trim();
+
+		hostGit(['checkout', '-q', '-b', 'feat-rerun', base2]);
+		write(hostDir, 'packages/core/a.ts', 'branch\n');
+		hostGit(['add', '.']);
+		hostGit(['commit', '-q', '-m', 'folded on base 2']);
+		const rerunHead = hostGit(['rev-parse', 'HEAD']).trim();
+
+		// Simulate the Loam OS VM checkout: priorHead is NOT present in vmDir's git.
+		setupVm(rerunHead, base2);
+		const plan = [entry('rust.yml', 'cargo test'), entry('umbel.yml', 'cargo test')];
+
+		// Without BOTCORE_CARRY_BASE, missing priorHead fails closed.
+		const noEnv = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+			readFile: affected.carryFileReader(vmGit, vmDir, priorHead, { env: {} }),
+		});
+		assert.equal(noEnv.carried.length, 0);
+		assert.match(noEnv.blocker ?? '', /could not read both versions/);
+
+		// With BOTCORE_CARRY_BASE pointing to base1 (strict ancestor of base2), unreached rust.yml carries.
+		const withBase = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+			readFile: affected.carryFileReader(vmGit, vmDir, priorHead, {
+				env: { BOTCORE_CARRY_BASE: base1 },
+			}),
+		});
+		assert.equal(withBase.blocker, null);
+		assert.deepEqual(
+			withBase.carried.map((c) => c.workflow),
+			['rust.yml']
+		);
+		assert.deepEqual(
+			withBase.plan.map((e) => e.suite.workflow),
+			['umbel.yml']
+		);
+
+		// Equal base (base2 === currentBase) or bogus SHA fails closed.
+		for (const badBase of [base2, 'not-a-sha', 'f'.repeat(40)]) {
+			const bad = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+				readFile: affected.carryFileReader(vmGit, vmDir, priorHead, {
+					env: { BOTCORE_CARRY_BASE: badBase },
+				}),
+			});
+			assert.equal(bad.carried.length, 0, badBase);
+			assert.match(bad.blocker ?? '', /could not read both versions/, badBase);
+		}
+
+		// Main advances to Base 3 with a lane change; VM blocks carry even with BOTCORE_CARRY_BASE=base1.
+		hostGit(['checkout', '-q', 'main']);
+		write(
+			hostDir,
+			'architecture.json',
+			`${JSON.stringify(
+				{
+					...BASE_ARCH,
+					lanes: [{ ...BASE_ARCH.lanes[0], inputs: ['endpoints/loam/packages/web/changed.ts'] }],
+				},
+				null,
+				'\t'
+			)}\n`
+		);
+		hostGit(['commit', '-q', '-am', 'base 3 lane change']);
+		const base3 = hostGit(['rev-parse', 'HEAD']).trim();
+		hostGit(['checkout', '-q', '-b', 'feat-rerun-3', base3]);
+		write(hostDir, 'packages/core/a.ts', 'branch\n');
+		hostGit(['add', '.']);
+		hostGit(['commit', '-q', '-m', 'folded on base 3']);
+		const rerunHead3 = hostGit(['rev-parse', 'HEAD']).trim();
+
+		setupVm(rerunHead3, base3);
+		const laneBlocked = splitPlan(plan, ['architecture.json'], (suite) => read(suite.workflow), {
+			readFile: affected.carryFileReader(vmGit, vmDir, priorHead, {
+				env: { BOTCORE_CARRY_BASE: base1 },
+			}),
+		});
+		assert.equal(laneBlocked.carried.length, 0);
+		assert.match(laneBlocked.blocker ?? '', /architecture\.json lanes changed/);
 	});
 });

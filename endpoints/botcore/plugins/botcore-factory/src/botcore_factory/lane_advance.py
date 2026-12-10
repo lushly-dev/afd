@@ -116,10 +116,12 @@ class Advancing(StepBase):
             host = self.world.loam_os
             if host is None or not loam_os.full_record(host, str(run), str(head)):
                 return
+        anchor_base = entry.get("validatedBase") or entry.get("base")
         entry["anchor"] = {
             "attempt": entry["attempt"],
             "queuedHead": entry.get("head"),
             "head": head,
+            **({"base": str(anchor_base)} if anchor_base else {}),
             "run": str(run),
             "at": self.at,
         }
@@ -157,7 +159,15 @@ class Advancing(StepBase):
             len(arg) > loam_os.MAX_STEP_ARG_CHARS for arg in args
         ):
             return None  # More than a Loam OS step takes: the full validation instead.
-        return {"args": args, "head": anchor["head"], "run": anchor["run"], "moved": len(moved)}
+        anchor_base = anchor.get("base")
+        env = {"BOTCORE_CARRY_BASE": str(anchor_base)} if anchor_base else None
+        return {
+            "args": args,
+            "head": anchor["head"],
+            "run": anchor["run"],
+            "moved": len(moved),
+            **({"env": env} if env else {}),
+        }
 
     def check_stands_in(self, entry: dict[str, Any], old: str, new: str) -> bool:
         """Whether the PR's required check stands in for validating again on ``new``: the attempt

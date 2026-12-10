@@ -29,6 +29,24 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Verify carry keeps unreached suites when architecture.json changes outside lanes, 2026-12-10
+
+Issue [#4880](https://github.com/lushly-dev/afd/issues/4880): a move on `main` that edited
+`architecture.json` outside its `lanes` (such as Umbel's `units[].publicSurfaces` in `#4869`)
+voided the entire `pnpm verify --carry-from` carry because `architecture.json` was listed as an
+unconditional blocker. `scripts/verify-carry.mjs` now compares the normalized `lanes` entries of
+`architecture.json` (omitting only prose `reason`) between the prior pass and the current checkout,
+and fails closed when `lanes` changed or either version cannot be read or parsed. When `lanes` are
+unchanged, `pnpm check` still runs `check:boundaries` and workflows whose `pull_request.paths` name
+`architecture.json` (`alfred.yml`, `loam.yml`, `umbel.yml`) still rerun, while unreached suites are
+carried. Because a Loam OS machine bundles only `head` and `base` (with `base`'s ancestry, not an
+earlier folded `priorHead`), `botcore-factory` now keeps the anchor's base commit (`anchor.base`)
+and passes `BOTCORE_CARRY_BASE` in the `validate` step's `env`; `scripts/affected.mjs` falls back to
+comparing `BOTCORE_CARRY_BASE` against the resolved base (verified as a strict ancestor) when
+`priorHead` is absent in git, while `main`'s `scripts/verify-record-check.mjs` still reads
+`priorHead` and `HEAD` directly from the slot's git. `botcore.toml` was already non-blocking for
+carry (not read by `scripts/affected/scope.mjs`).
+
 #### A rerun after main moved runs again only what main's changes reach, 2026-12-09
 
 Issue [#4789](https://github.com/lushly-dev/afd/issues/4789): fleet/4414 passed its machine
