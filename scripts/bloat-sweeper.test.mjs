@@ -1,5 +1,9 @@
 /** The bloat-sweeper skill's script, which Botcore ships to every repository that seeds the skill. */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
 	areaResolver,
@@ -19,8 +23,21 @@ import {
 	recordedBy,
 	requireKnownArea,
 	seededSkillPrefixes,
+	main as sweepMain,
 	worseningMeasures,
 } from '../endpoints/botcore/src/botcore/skills/bloat-sweeper/scripts/sweep.mjs';
+import {
+	analyzeTestFile,
+	countAssertions,
+	countMockDeclarations,
+	extractTestCases,
+	findDuplicatedCases,
+	formatTestSweep,
+	hasCoverageWord,
+	isTestFile,
+	maskCode,
+	rankTestFiles,
+} from '../endpoints/botcore/src/botcore/skills/bloat-sweeper/scripts/test-sweep.mjs';
 
 test('settings come from botcore.toml, or from pyproject.toml under tool.botcore', () => {
 	const settings = readSettings(
@@ -366,4 +383,274 @@ test('trend keeps only numeric recordings by the gh user, labelled by the curren
 	assert.deepEqual(recordedBy(comments, 'owner'), ['a', 'c']);
 	assert.deepEqual(recordedBy(comments, ''), []);
 	assert.match(formatTrend([], 7, { author: 'owner' }), /No measurements recorded on #7 by owner/u);
+});
+
+test('tests mode selects test files and skips fixtures, helpers, stories, declarations and excluded paths', () => {
+	const settings = readSettings(
+		'[sweep]\nextensions = [".ts", ".tsx", ".mjs", ".py", ".rs", ".cpp"]\nexclude = ["vendor-ext/"]\n'
+	);
+	for (const path of [
+		'src/a.test.ts',
+		'src/b.spec.tsx',
+		'scripts/c.test.mjs',
+		'tests/test_alpha.py',
+		'pkg/alpha_test.py',
+		'crates/x/tests/integration.rs',
+		'crates/x/src/foo_test.rs',
+		'cpp/tests/smoke.cpp',
+		'src/__tests__/widget.ts',
+	]) {
+		assert.equal(isTestFile(path, settings), true, path);
+	}
+	for (const path of [
+		'src/a.ts',
+		'src/a.stories.ts',
+		'src/a.d.ts',
+		'tests/conftest.py',
+		'tests/__init__.py',
+		'tests/fixtures/sample.test.ts',
+		'src/__tests__/setup.ts',
+		'src/__tests__/helpers.ts',
+		'dist/a.test.ts',
+		'node_modules/pkg/a.test.ts',
+		'vendor-ext/a.test.ts',
+	]) {
+		assert.equal(isTestFile(path, settings), false, path);
+	}
+});
+
+test('tests mode counts assertions and mock declarations across JS/TS, Python, Rust and C++ while ignoring comments and strings', () => {
+	const js = [
+		'// vi.mock("commented") expect(x).toHaveBeenCalled()',
+		'vi.mock("./dep.js");',
+		'const spy = vi.spyOn(obj, "run");',
+		'const fn = vi.fn();',
+		'it("checks \\"toHaveBeenCalled\\" literal", () => {',
+		"  const re = /foo'bar/;",
+		'  expect(fn).toHaveBeenCalledWith("ok");',
+		'  expect(fn).toHaveBeenCalledOnce();',
+		'  expect(fn).toHaveBeenCalledExactlyOnceWith("ok");',
+		'  expect(fn).toHaveBeenLastCalledWith("ok");',
+		'  expect(fn).toHaveBeenNthCalledWith(1, "ok");',
+		'  expect(fn).toHaveLastReturnedWith(1);',
+		'  expect(fn).toHaveNthReturnedWith(1, 1);',
+		'  expect(fn).toHaveResolvedWith(1);',
+		'  expect(spy).not.toHaveBeenCalled();',
+		'  expect(fn.mock.calls.length).toBe(1);',
+		'  expect(result.value).toBe(42);',
+		'  assert.equal(result.ok, true);',
+		'});',
+	].join('\n');
+	const jsMasked = maskCode(js, 'js');
+	assert.deepEqual(countAssertions(jsMasked, 'js'), { totalAssertions: 12, mockAssertions: 10 });
+	assert.equal(countMockDeclarations(jsMasked, 'js'), 3);
+
+	// JSX closing/self-closing tags (`</Button>`, `<Icon />`) and apostrophes must not mask cases or assertions.
+	const tsx = [
+		'it("renders button with apostrophe", () => {',
+		'  const fn = vi.fn();',
+		'  render(<Icon onClick={fn} />); // trailing comment',
+		"  render(<Button onClick={fn}>Don't click</Button>);",
+		'  expect(fn).toHaveBeenCalledTimes(1);',
+		'});',
+	].join('\n');
+	const tsxAnalyzed = analyzeTestFile({ path: 'src/button.test.tsx', contents: tsx });
+	assert.equal(tsxAnalyzed.caseCount, 1);
+	assert.equal(tsxAnalyzed.totalAssertions, 1);
+	assert.equal(tsxAnalyzed.mockAssertions, 1);
+	// Trailing backslash before newline never collapses newlines in regex lookahead.
+	const slashNewline = 'const a = x / \\\n/ y;\n';
+	assert.equal(countLines(maskCode(slashNewline, 'js')), countLines(slashNewline));
+
+	const py = [
+		'"""Docstring mentioning patch("x") and assert foo.called"""',
+		'from unittest.mock import AsyncMock, MagicMock, patch',
+		'def test_behavior(monkeypatch):',
+		'    monkeypatch.setattr(mod, "X", 1)',
+		'    m = MagicMock()',
+		'    with patch("pkg.call", new=AsyncMock()):',
+		'        m.assert_called_once_with("a")',
+		'        assert m.call_count == 1',
+		'        assert result == 2',
+		'        assert_success(result)',
+	].join('\n');
+	const pyMasked = maskCode(py, 'python');
+	assert.deepEqual(countAssertions(pyMasked, 'python'), { totalAssertions: 4, mockAssertions: 2 });
+	assert.equal(countMockDeclarations(pyMasked, 'python'), 4);
+
+	const rs = [
+		"fn helper<'a>(x: &'a str) -> &'a str { x }",
+		'#[test]',
+		'fn checks_mock() {',
+		'    let m = MockStore::new();',
+		'    assert_eq!(m.call_count, 1);',
+		'    assert!(helper("ok") == "ok");',
+		'}',
+	].join('\n');
+	const rsMasked = maskCode(rs, 'rust');
+	assert.deepEqual(countAssertions(rsMasked, 'rust'), { totalAssertions: 2, mockAssertions: 1 });
+	assert.equal(countMockDeclarations(rsMasked, 'rust'), 1);
+
+	const cpp = [
+		'class MockBus { MOCK_METHOD(void, send, (int)); };',
+		'TEST(BusSuite, SendsOnce) {',
+		'    EXPECT_CALL(bus, send(1));',
+		'    CHECK_EQ(actual, 1);',
+		'}',
+	].join('\n');
+	const cppMasked = maskCode(cpp, 'cpp');
+	assert.deepEqual(countAssertions(cppMasked, 'cpp'), { totalAssertions: 2, mockAssertions: 1 });
+	assert.equal(countMockDeclarations(cppMasked, 'cpp'), 1);
+});
+
+test('tests mode finds cross-file duplicated cases without colliding on generic titles or same-file repeats', () => {
+	const sharedBody = [
+		'const input = buildInput();',
+		'const output = runCommand(input);',
+		'expect(output.ok).toBe(false);',
+		'expect(output.code).toBe("NOT_FOUND");',
+	].join('\n');
+	const fileA = analyzeTestFile({
+		path: 'packages/a/src/a.test.ts',
+		contents: [
+			`it("returns not found for missing item", () => {\n${sharedBody}\n});`,
+			'it("handles empty", () => { expect(runA("")).toEqual([]); });',
+			'it("rejects negative", () => { expect(parseNum(-1)).toBeNull(); });',
+			'it("rejects negative again", () => { expect(parseNum(-1)).toBeNull(); });',
+		].join('\n'),
+	});
+	const fileB = analyzeTestFile({
+		path: 'packages/a/src/branch-coverage.test.ts',
+		contents: [
+			`it("coverage: missing item", () => {\n${sharedBody}\n});`,
+			'it("handles empty", () => { expect(runB("")).toEqual([]); });',
+			'it("rejects negative", () => { expect(parseNum(-1)).toBeNull(); });',
+		].join('\n'),
+	});
+	const { groups, perFileCounts } = findDuplicatedCases([fileA, fileB]);
+	assert.equal(groups.length, 2);
+	assert.equal(perFileCounts.get('packages/a/src/a.test.ts'), 2);
+	assert.equal(perFileCounts.get('packages/a/src/branch-coverage.test.ts'), 2);
+	// Escaped quote inside JS test title still extracts the case body accurately.
+	const escaped = extractTestCases(
+		'it("handles \\"quoted\\" input", () => {\n  const x = 1;\n  expect(x).toBe(1);\n});',
+		'js'
+	);
+	assert.equal(escaped.cases.length, 1);
+	assert.equal(escaped.cases[0].name, 'handles "quoted" input');
+
+	// Multi-line typed Python defs and column-0 closing triple quotes keep their full body.
+	const pyTyped = [
+		'def test_multiline_typed(',
+		'    tmp_path: Path,',
+		'    label: str,',
+		') -> None:',
+		'    text = """',
+		'line one',
+		'"""',
+		'    assert label == "ok"',
+		'    assert tmp_path is not None',
+	].join('\n');
+	const pyExtracted = extractTestCases(pyTyped, 'python');
+	assert.equal(pyExtracted.cases.length, 1);
+	assert.match(pyExtracted.cases[0].body, /assert label == "ok"/u);
+	assert.match(pyExtracted.cases[0].body, /assert tmp_path is not None/u);
+
+	// sampleName is deterministic regardless of input file order.
+	const reversed = findDuplicatedCases([fileB, fileA]);
+	assert.deepEqual(
+		reversed.groups.map((g) => g.sampleName),
+		groups.map((g) => g.sampleName)
+	);
+});
+
+test('tests mode detects coverage-citing names and titles and ranks multi-signal candidates via CLI', (t) => {
+	assert.equal(hasCoverageWord('branch-coverage'), true);
+	assert.equal(hasCoverageWord('test_remaining_coverage'), true);
+	assert.equal(hasCoverageWord('testBranchCoverage'), true);
+	assert.equal(hasCoverageWord('discovery'), false);
+
+	const dir = mkdtempSync(join(tmpdir(), 'afd-test-sweep-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))
+	);
+	const git = (args) => execFileSync('git', args, { cwd: dir, env, stdio: 'pipe' });
+	const write = (rel, content) => {
+		const full = join(dir, rel);
+		mkdirSync(dirname(full), { recursive: true });
+		writeFileSync(full, content, 'utf8');
+	};
+	git(['init', '-b', 'main']);
+	git(['config', 'user.email', 'test@example.com']);
+	git(['config', 'user.name', 'Test User']);
+
+	write('package.json', '{"name":"demo"}\n');
+	write('botcore.toml', 'file_size_warn = 500\n');
+	// Legitimate coverage module + its unit test: must NOT be flagged as coverage filler.
+	write('packages/core/package.json', '{"name":"core"}\n');
+	write('packages/core/src/coverage.ts', 'export const checkCoverage = () => true;\n');
+	write(
+		'packages/core/src/coverage.test.ts',
+		'it("computes coverage ratio", () => { expect(checkCoverage()).toBe(true); });\n'
+	);
+	// Coverage-filler test file with heavy mocks and no matching source module.
+	write(
+		'packages/core/src/branch-coverage.test.ts',
+		[
+			'vi.mock("./dep.js");',
+			'const fn = vi.fn();',
+			'describe("branch coverage gaps", () => {',
+			'  it("hits branch 1", () => {',
+			'    const a = 1;',
+			'    const b = 2;',
+			'    expect(fn).toHaveBeenCalled();',
+			'    expect(fn).toHaveBeenCalledTimes(1);',
+			'    expect(fn).toHaveBeenCalledWith(a + b);',
+			'  });',
+			'});',
+		].join('\n')
+	);
+	// Clean behavioral test file.
+	write(
+		'packages/core/src/clean.test.ts',
+		['it("adds numbers", () => {', '  expect(1 + 2).toBe(3);', '});'].join('\n')
+	);
+	git(['add', '.']);
+	git(['commit', '-m', 'init']);
+
+	const jsonOut = sweepMain(['tests', '--area', 'packages/core', '--json'], dir);
+	const report = JSON.parse(jsonOut);
+	assert.equal(report.area, 'packages/core');
+	assert.equal(report.metrics.testFiles, 3);
+	assert.equal(report.metrics.coverageCitedFiles, 1);
+	assert.equal(report.metrics.highMockFiles, 1);
+	assert.equal(report.files[0].path, 'packages/core/src/branch-coverage.test.ts');
+	assert.equal(report.files[0].coverageFileName, true);
+	assert.equal(report.files[0].coverageTitles, 1);
+	assert.equal(report.files[0].mockAssertionShare, 1);
+	const covModuleTest = report.files.find((f) => f.path === 'packages/core/src/coverage.test.ts');
+	assert.equal(covModuleTest.coverageFileName, false);
+	assert.equal(covModuleTest.coverageTitles, 0);
+
+	const formatted = formatTestSweep(report, readSettings(''), 10);
+	assert.match(formatted, /Test sweep report @/u);
+	assert.match(formatted, /branch-coverage\.test\.ts/u);
+	assert.match(formatted, /name\+1t/u);
+
+	assert.throws(
+		() => sweepMain(['tests', '--area', 'missing'], dir),
+		/No measured test files in area "missing"/u
+	);
+	assert.throws(() => sweepMain(['tests', '--top', '0'], dir), /positive whole number/u);
+
+	// Pure ranking order puts high-score candidates ahead of clean files.
+	const ranked = rankTestFiles([
+		analyzeTestFile({ path: 'b.test.ts', contents: 'it("a", () => { expect(1).toBe(1); });' }),
+		analyzeTestFile({
+			path: 'branch-coverage.test.ts',
+			contents: 'vi.mock("./x"); it("coverage", () => { expect(f).toHaveBeenCalled(); });',
+		}),
+	]);
+	assert.equal(ranked[0].path, 'branch-coverage.test.ts');
 });

@@ -7,6 +7,9 @@
  *   bloat [--area <a>] [--top <n>] [--record]
  *                             rank oversized files and copied code, name the area to work on;
  *                             --record comments the measurement on the trend issue first
+ *   tests [--area <a>] [--top <n>] [--json] [--measures-out <file>] [--target <id>]
+ *                             rank test files by size, mock assertions, mock declarations,
+ *                             duplicated cases and coverage-citing names or titles; read-only
  *   trend                     the measurements the `gh` user recorded, and whether deferral
  *                             is keeping up
  *
@@ -23,6 +26,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { formatTestSweep, measureTests, testAreas, toTestMeasuresDocument } from './test-sweep.mjs';
 
 export const MEASURES_SCHEMA_VERSION = '1.0';
 const MEASURE_IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
@@ -67,7 +71,7 @@ const SKIPPED_NAME =
 	/\.(?:test|spec|stories)\.[^.]+$|\.d\.[cm]?ts$|(?:^|\/)test_[^/]*\.py$|_test\.(?:py|rs)$/u;
 const MANIFESTS = ['package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod'];
 const USAGE =
-	'Usage: sweep.mjs area | bloat [--area <name>] [--top <n>] [--record] [--measures-out <file>] [--target <id>] | trend';
+	'Usage: sweep.mjs area | bloat [--area <name>] [--top <n>] [--record] [--measures-out <file>] [--target <id>] | tests [--area <name>] [--top <n>] [--json] [--measures-out <file>] [--target <id>] | trend';
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 
@@ -307,7 +311,7 @@ const LISTED_AREAS = 12;
  * Refuses an `--area` that holds no measured source, with the likeliest areas meant
  * (those ending in it, then those containing it) and where to find the rest.
  */
-export function requireKnownArea(area, areas) {
+export function requireKnownArea(area, areas, kind = 'measured source') {
 	if (area === undefined || areas.includes(area)) return;
 	const endsWith = areas.filter((known) => area && known.endsWith(`/${area}`));
 	const contains = areas.filter(
@@ -316,7 +320,7 @@ export function requireKnownArea(area, areas) {
 	const near = [...endsWith, ...contains].slice(0, 3);
 	throw new Error(
 		[
-			`No measured source in area "${area}".`,
+			`No ${kind} in area "${area}".`,
 			near.length ? `Did you mean ${near.join(' or ')}?` : '',
 			areas.length <= LISTED_AREAS
 				? `Areas: ${areas.join(', ')}.`
@@ -906,12 +910,41 @@ export function main(
 		}
 		return formatTrend(history, issue, { labels, author }) + note;
 	}
-	if (command !== 'area' && command !== 'bloat') throw new Error(USAGE);
+	if (command !== 'area' && command !== 'bloat' && command !== 'tests') throw new Error(USAGE);
 	const paths = trackedFiles(root);
 	const settings = withSeededSkillsExcluded(root, paths, configured);
 	if (command === 'area') {
 		if (rest.length > 0) throw new Error(USAGE);
 		return formatArea(measuredAreas(paths, settings), new Date());
+	}
+	if (command === 'tests') {
+		const { values } = parseArgs({
+			args: rest,
+			options: {
+				area: { type: 'string' },
+				top: { type: 'string' },
+				json: { type: 'boolean' },
+				'measures-out': { type: 'string' },
+				target: { type: 'string' },
+			},
+		});
+		const top = values.top === undefined ? 10 : Number(values.top);
+		if (!Number.isInteger(top) || top < 1)
+			throw new Error(`--top takes a positive whole number.\n${USAGE}`);
+		requireKnownArea(values.area, testAreas(paths, settings), 'measured test files');
+		const head = run(root, 'git', ['rev-parse', '--short', 'HEAD']).trim();
+		const report = measureTests(root, settings, values.area, paths, { head });
+		if (values['measures-out'] !== undefined) {
+			if (!values['measures-out'].trim()) {
+				throw new Error(`--measures-out takes a non-empty file path.\n${USAGE}`);
+			}
+			const outPath = resolve(values['measures-out']);
+			const doc = toTestMeasuresDocument(report, { target: values.target });
+			mkdirSync(dirname(outPath), { recursive: true });
+			writeFileSync(outPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+		}
+		if (values.json) return JSON.stringify(report, null, 2);
+		return formatTestSweep(report, settings, top);
 	}
 	const { values } = parseArgs({
 		args: rest,

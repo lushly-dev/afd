@@ -113,6 +113,7 @@ def audit(artifacts: Path) -> list[dict]:
                 # A skill's helper ships with it: seeding copies the whole directory.
                 for script in (
                     "sweep.mjs",
+                    "test-sweep.mjs",
                     "cognitive-complexity.mjs",
                     "defect-sweep.mjs",
                     "command-line.mjs",

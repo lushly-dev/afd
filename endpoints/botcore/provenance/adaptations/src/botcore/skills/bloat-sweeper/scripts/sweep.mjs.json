@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "e30d625880aada5ff8ca43f5d5131692680c3d5b5000f4f2f085a4a87b3f3c02",
+  "current_import_sha256": "c650812f046e06de0d702bca6619d97fa3529326e16d38c1c5ffe8df5a12086c",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
+  "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); bloat-sweeper: add tests mode that ranks test files (#4803)"
 }

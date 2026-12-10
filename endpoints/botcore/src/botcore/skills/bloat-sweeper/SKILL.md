@@ -1,13 +1,13 @@
 ---
 name: bloat-sweeper
 description: >
-  Ranks oversized, copied or high-churn code to split bloat or sweep for defects
-  (filing only with a failing test). Use for bloat or defect sweeps; `check` only
-  reports.
-argument-hint: "[check | defects] [area:<name>] [budget:<n>]"
+  Ranks oversized, copied or high-churn code to split bloat, sweep defects
+  (filing only with a failing test), or rank test files (`tests`). Use for
+  bloat, defect or test sweeps; `check` only reports.
+argument-hint: "[check] [defects | tests] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.3.3
+  version: 1.4.0
   portable: true
 ---
 
@@ -23,8 +23,9 @@ recorded measurement, so it fixes instead of filing.
 | Argument | What runs |
 |---|---|
 | _(none)_ | Measure, record, fix the top items in one PR, report. |
-| `check` | Measure and report candidates. Records and fixes nothing. |
+| `check` | Measure and report candidates (works with `bloat` and `tests`). Records and changes nothing. |
 | `defects` | Inspect ranked hotspots for defects; file only with a verified failing test. |
+| `tests` | Rank test files by size, mock assertions, mock declarations, duplicated cases, and coverage-citing names/titles; fold candidates or propose removal for owner approval. |
 | `area:<name>` | Work in that area instead of the one the report names. |
 | `budget:<n>` | Act on at most `n` items (default 3). |
 
@@ -207,4 +208,50 @@ This is a sweep mode, not a commit gate requiring a failing test before every fi
 - Hotspots inspected: <files>
 - Filed (verified failing test): <#n — title (test name)> | none
 - Unproven suspicions (not filed): <note> | none
+```
+
+## Test mode (`tests`)
+
+`bloat` skips test files so source measurements stay separate; `tests` measures the
+tracked test files it skips.
+
+1. **Rank test files:**
+
+   ```bash
+   node <this skill>/scripts/sweep.mjs tests [--area <a>] [--top <n>]
+   node <this skill>/scripts/sweep.mjs tests --json
+   node <this skill>/scripts/sweep.mjs tests --measures-out <file>
+   ```
+
+   `tests` ranks test files by five signals that need no judgment: line count, share of
+   assertions on mock calls, mock declarations per file, test cases duplicated across
+   files, and file names or test titles that cite coverage (leaving out tests of a
+   source module whose own name contains `coverage`). Open pull requests are marked so
+   candidates under active review are skipped.
+
+2. **`check` only reports:** when run with `check` (`tests check`), print the ranked
+   candidates and duplicated-case groups and stop. Edit, fold, delete, and record
+   nothing.
+
+3. **Judge before acting:** signals flag a test file; they do not convict it. A large
+   conformance suite, a file mapping every store method, or an integration suite with
+   distinct behavioral assertions earns its place. Skip files touched by an open pull
+   request.
+
+4. **Act by folding (up to `budget`):** acting on a candidate means folding its
+   worthwhile cases into an existing test file or parameterized table (such as
+   `it.each` or `@pytest.mark.parametrize`), keeping every distinct behavioral assertion
+   intact and passing the repository's test-change report.
+
+5. **Retiring a test requires owner approval:** the sweep proposes removal; it never
+   deletes a test on its own. Removing a test follows the owner's decision on retiring
+   a test: get the owner's approval each time, backed by proof that another check also
+   failed every recorded catch of the test or that the test cannot fail.
+
+```markdown
+## Test sweep: <area> (<date>)
+
+- Folded: <candidate -> target file or table> (PR #n) | none
+- Kept after reading: <file, why it earns its place> | none
+- Proposed for removal (awaiting owner approval): <file or case, proof> | none
 ```

@@ -19,6 +19,7 @@ import {
 	measureCognitiveComplexity,
 } from '../endpoints/botcore/src/botcore/skills/bloat-sweeper/scripts/cognitive-complexity.mjs';
 import { toMeasuresDocument as sweepToMeasures } from '../endpoints/botcore/src/botcore/skills/bloat-sweeper/scripts/sweep.mjs';
+import { toTestMeasuresDocument } from '../endpoints/botcore/src/botcore/skills/bloat-sweeper/scripts/test-sweep.mjs';
 import {
 	toMeasuresDocument as coverageToMeasures,
 	parseCoverageFile,
@@ -182,6 +183,61 @@ test('sweep toMeasuresDocument namespaces custom keys, checks bounds and measure
 
 	// Empty --measures-out must fail loudly rather than skipping silently.
 	const emptyOut = spawnSync(process.execPath, [SWEEP_SCRIPT, 'bloat', '--measures-out', ''], {
+		cwd: dir,
+		env,
+		encoding: 'utf8',
+	});
+	assert.equal(emptyOut.status, 1);
+});
+
+test('sweep tests --measures-out writes a valid Health 1.0 measures document', (t) => {
+	const doc = toTestMeasuresDocument(
+		{
+			metrics: {
+				testFiles: 12,
+				testLines: 3400,
+				overThreshold: 2,
+				largestLines: 900,
+				highMockFiles: 1,
+				duplicatedCases: 4,
+				coverageCitedFiles: 3,
+			},
+		},
+		{ target: 'afd-repo' }
+	);
+	assertHealthMeasuresContract(doc);
+	assert.equal(doc.source, 'sweep-tests');
+	assert.equal(doc.target, 'afd-repo');
+	const byKey = Object.fromEntries(doc.measures.map((m) => [m.key, m]));
+	assert.equal(byKey.test_files.value, 12);
+	assert.equal(byKey.test_lines.value, 3400);
+	assert.equal(byKey.high_mock_test_files.value, 1);
+	assert.equal(byKey.duplicated_test_cases.value, 4);
+	assert.equal(byKey.coverage_cited_test_files.value, 3);
+	assert.throws(() => toTestMeasuresDocument({ metrics: {} }, { target: 'bad target!' }));
+
+	const { dir, env } = makeTempRepo(t, {
+		'botcore.toml': 'file_size_warn = 500\n',
+		'package.json': '{"name":"sample"}\n',
+		'src/branch-coverage.test.ts':
+			'vi.mock("./x");\nit("hits branch", () => { expect(fn).toHaveBeenCalled(); expect(fn).toHaveBeenCalledTimes(1); expect(fn).toHaveBeenCalledWith(1); });\n',
+	});
+	const outPath = join(dir, 'out/sweep-tests.measures.json');
+	const run = spawnSync(
+		process.execPath,
+		[SWEEP_SCRIPT, 'tests', '--measures-out', outPath, '--target', 'sample'],
+		{ cwd: dir, env, encoding: 'utf8' }
+	);
+	assert.equal(run.status, 0, run.stderr);
+	const written = JSON.parse(readFileSync(outPath, 'utf8'));
+	assertHealthMeasuresContract(written);
+	assert.equal(written.source, 'sweep-tests');
+	assert.equal(written.target, 'sample');
+	assert.equal(written.measures.find((m) => m.key === 'test_files').value, 1);
+	assert.equal(written.measures.find((m) => m.key === 'high_mock_test_files').value, 1);
+	assert.equal(written.measures.find((m) => m.key === 'coverage_cited_test_files').value, 1);
+
+	const emptyOut = spawnSync(process.execPath, [SWEEP_SCRIPT, 'tests', '--measures-out', ''], {
 		cwd: dir,
 		env,
 		encoding: 'utf8',
@@ -603,7 +659,7 @@ test('report-coverage-measures parses Istanbul, coverage.py, LCOV DA-only, resol
 	assert.match(failRun.stderr, /No coverage artifacts found/);
 });
 
-test('all six producers (including nonempty coverage, custom sweep and Alfred) share one target with zero collisions', (t) => {
+test('all seven producers (including sweep-tests, nonempty coverage, custom sweep and Alfred) share one target with zero collisions', (t) => {
 	const { dir } = makeTempRepo(t, {
 		'src/app.ts': 'export function ok(x: number) { return x > 0 ? x : 0; }\n',
 		'src/app.test.ts': "it('ok', () => { expect(1).toBe(1); });\n",
@@ -726,6 +782,20 @@ test('all six producers (including nonempty coverage, custom sweep and Alfred) s
 			{ target }
 		),
 		complexityToMeasures(measureCognitiveComplexity({ root: dir }), { target }),
+		toTestMeasuresDocument(
+			{
+				metrics: {
+					testFiles: 1,
+					testLines: 20,
+					overThreshold: 0,
+					largestLines: 20,
+					highMockFiles: 0,
+					duplicatedCases: 0,
+					coverageCitedFiles: 0,
+				},
+			},
+			{ target }
+		),
 		testCountsToMeasures(reportTestCounts({ root: dir }), { target }),
 		testChangesToMeasures(reportTestChanges({ root: dir, base: 'main' }), { target }),
 		coverageToMeasures(reportCoverageMeasures({ root: dir, scan: true }), { target }),
@@ -741,5 +811,5 @@ test('all six producers (including nonempty coverage, custom sweep and Alfred) s
 			seen.add(identity);
 		}
 	}
-	assert.equal(seen.size, 56);
+	assert.equal(seen.size, 63);
 });
