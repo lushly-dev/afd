@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { runHostCli } from './cli.js';
 import { acquireDataLock, LOCK_FILE } from './lock.js';
@@ -132,5 +133,96 @@ describe('placement (section 2)', () => {
 		};
 		for (const unit of ['web', 'chrome', 'kernel']) walk(join(packages, unit, 'src'));
 		expect(found).toEqual([]);
+	});
+});
+
+describe('bundled host distribution invariants', () => {
+	const hostRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+	const distDir = join(hostRoot, 'dist');
+	const ensureBuilt = () => {
+		if (!existsSync(join(distDir, 'cli.js'))) {
+			execFileSync(process.execPath, [join(hostRoot, 'scripts/bundle-host.mjs')], {
+				cwd: hostRoot,
+				stdio: 'pipe',
+			});
+		}
+	};
+
+	it('emits source maps and imports only declared production dependencies across dist/*.js', async () => {
+		const { assertExternalImportsDeclared } = (await import(
+			pathToFileURL(join(hostRoot, 'scripts/bundle-host.mjs')).href
+		)) as {
+			assertExternalImportsDeclared: (
+				outputs: {
+					type: string;
+					fileName: string;
+					imports?: string[];
+					dynamicImports?: string[];
+				}[],
+				declaredDependencies: string[]
+			) => void;
+		};
+		expect(() =>
+			assertExternalImportsDeclared(
+				[{ type: 'chunk', fileName: '_chunk-test.js', imports: ['ajv/dist/runtime/equal.js'] }],
+				['hono']
+			)
+		).toThrow(/ajv/);
+
+		ensureBuilt();
+		expect(existsSync(join(distDir, 'dev.js.map'))).toBe(true);
+		const devMap = JSON.parse(readFileSync(join(distDir, 'dev.js.map'), 'utf8')) as {
+			sources?: string[];
+		};
+		expect(devMap.sources?.some((source) => source.endsWith('src/dev.ts'))).toBe(true);
+		const manifest = JSON.parse(readFileSync(join(hostRoot, 'package.json'), 'utf8')) as {
+			dependencies?: Record<string, string>;
+		};
+		const declared = Object.keys(manifest.dependencies ?? {});
+		const jsFiles = readdirSync(distDir).filter((file) => file.endsWith('.js'));
+		const outputs = jsFiles.map((fileName) => {
+			const code = readFileSync(join(distDir, fileName), 'utf8');
+			const imports = [
+				...code.matchAll(/^(?:import|export)\s[^\n]*?\bfrom\s*["']([^"']+)["']/gm),
+				...code.matchAll(/^import\s*["']([^"']+)["']/gm),
+				...code.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
+			].map((match) => match[1] as string);
+			return { type: 'chunk', fileName, imports };
+		});
+		expect(() => assertExternalImportsDeclared(outputs, declared)).not.toThrow();
+	});
+
+	it('loads zero non-English Zod locales when importing dist/cli.js or dist/dev.js', () => {
+		ensureBuilt();
+		const probe = [
+			"const { registerHooks } = await import('node:module');",
+			'const seen = [];',
+			'registerHooks({ load(url, ctx, next) { seen.push(url); return next(url, ctx); } });',
+			'await import(process.argv[1]);',
+			"const locales = seen.filter((u) => u.includes('/zod/') && u.includes('/locales/') && !u.endsWith('/en.js'));",
+			'process.stdout.write(JSON.stringify(locales));',
+		].join(' ');
+		for (const entry of ['cli.js', 'dev.js']) {
+			const entryUrl = pathToFileURL(join(distDir, entry)).href;
+			const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe, entryUrl], {
+				encoding: 'utf8',
+			});
+			expect(JSON.parse(out), entry).toEqual([]);
+		}
+		const inlinedLocales: string[] = [];
+		for (const file of readdirSync(distDir).filter((name) => name.endsWith('.js.map'))) {
+			const map = JSON.parse(readFileSync(join(distDir, file), 'utf8')) as { sources?: string[] };
+			for (const source of map.sources ?? []) {
+				const normalized = source.replaceAll('\\', '/');
+				if (
+					normalized.includes('/zod/') &&
+					normalized.includes('/locales/') &&
+					!normalized.endsWith('/en.js')
+				) {
+					inlinedLocales.push(`${file}: ${normalized}`);
+				}
+			}
+		}
+		expect(inlinedLocales).toEqual([]);
 	});
 });

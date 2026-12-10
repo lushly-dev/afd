@@ -1143,13 +1143,20 @@ async function buildStatic(
 	const nativeHelper = /^(?:test|evidence)\.[cm]?[jt]s$/;
 	// Module ids are Vite's, `/`-separated on every system; the runtime's path is the system's.
 	const runtimeId = normalizePath(runtime);
+	const runtimeDirectory = dirname(runtimeId);
+	const packageSource = dirname(runtimeDirectory);
+	const packageSourcePrefix = `${packageSource}/`;
+	const insidePackageSource = (id: string) =>
+		process.platform === 'win32'
+			? id.toLowerCase().startsWith(packageSourcePrefix.toLowerCase())
+			: id.startsWith(packageSourcePrefix);
 	const helperCode = new Set<string>();
 	const isHelper = (id: string) => HELPERS.test(id) || helperCode.has(id);
 	const helperAccounting: Plugin = {
 		name: 'afd-specimen-helper-accounting',
 		buildEnd() {
 			const pending = [...this.getModuleIds()].filter(
-				(id) => dirname(id) === dirname(dirname(runtimeId)) && nativeHelper.test(basename(id))
+				(id) => dirname(id) === packageSource && nativeHelper.test(basename(id))
 			);
 			for (let id = pending.pop(); id; id = pending.pop()) {
 				if (helperCode.has(id)) continue;
@@ -1158,11 +1165,32 @@ async function buildStatic(
 			}
 		},
 	};
+	const sourceSideEffects: Plugin = {
+		name: 'afd-specimen-source-side-effects',
+		enforce: 'pre',
+		// Match the native host's `source_side_effects()`: Vite's resolver sets `moduleSideEffects: false`
+		// on source imports when a package scopes `"sideEffects"` to `dist/` (#4824), which outranks
+		// `treeshake.moduleSideEffects`. Run before `vite:resolve` and clear that false only for
+		// consumer source files, leaving dependencies and Specimen's own runtime to their rules.
+		async resolveId(source, importer, options) {
+			const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+			if (
+				!resolved ||
+				resolved.external ||
+				resolved.moduleSideEffects !== false ||
+				resolved.id.startsWith('\0')
+			)
+				return resolved;
+			const clean = normalizePath(resolved.id.split(/[?#]/, 1)[0] ?? resolved.id);
+			if (clean.includes('/node_modules/') || insidePackageSource(clean)) return resolved;
+			return { ...resolved, moduleSideEffects: true };
+		},
+	};
 	if ((await readdir(directory)).length) throw new Error('Build output directory must be empty');
 	const result = await build({
 		configFile: false,
 		root,
-		plugins: [plugin, helperAccounting],
+		plugins: [sourceSideEffects, plugin, helperAccounting],
 		logLevel: 'silent',
 		mode: 'development',
 		build: {
@@ -1170,6 +1198,7 @@ async function buildStatic(
 			emptyOutDir: false,
 			minify: true,
 			manifest: true,
+			modulePreload: { polyfill: false },
 			rolldownOptions: {
 				input: { index: join(root, 'index.html'), specimen: join(root, 'specimen.html') },
 				// Their own chunks, so each is measured exactly and not as a share of a consumer's.
@@ -1191,7 +1220,6 @@ async function buildStatic(
 	// The proposal's categories: the shell lists and mounts a plain fixture; retained stories'
 	// runtime is interaction support and axe is the accessibility engine, each loaded only by
 	// the cases that need them and each counted against its own budget, never left out.
-	const runtimeDirectory = dirname(runtimeId);
 	const lazyRuntime = [
 		'story-runtime',
 		'csf',
@@ -1203,7 +1231,6 @@ async function buildStatic(
 		'job-runtime',
 		'region',
 	].map((name) => `${runtimeDirectory}/${name}`);
-	const packageSource = dirname(runtimeDirectory);
 	// What a consumer's preview imports is a line of the consumer's own preview, wherever it lands.
 	const isBenchCode = (id: string) =>
 		id.startsWith(packageSource) && !/^preview\.[cm]?[jt]s$/.test(basename(id));

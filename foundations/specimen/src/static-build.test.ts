@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -436,4 +436,71 @@ describe('the build accounting', () => {
 			expect((await response.text()).length).toBeGreaterThan(0);
 		});
 	});
+
+	it('keeps side-effect-only source imports even when package.json scopes sideEffects to dist (#4824)', async () => {
+		const pkgRoot = join(scratch, 'side-effect-source');
+		await mkdir(join(pkgRoot, 'src'), { recursive: true });
+		await writeFile(
+			join(pkgRoot, 'package.json'),
+			JSON.stringify({
+				name: 'side-effect-source-fixture',
+				type: 'module',
+				sideEffects: ['./dist/**/*.define.js'],
+			})
+		);
+		await writeFile(
+			join(pkgRoot, 'src/widget.define.ts'),
+			[
+				'class SideEffectWidget extends HTMLElement {',
+				'	connectedCallback() {',
+				"		this.textContent = 'registered';",
+				'	}',
+				'}',
+				"if (!customElements.get('side-effect-widget')) {",
+				"	customElements.define('side-effect-widget', SideEffectWidget);",
+				'}',
+			].join('\n')
+		);
+		await writeFile(
+			join(pkgRoot, 'src/widget.stories.ts'),
+			[
+				"import './widget.define.ts';",
+				"export default { title: 'Fixtures/Widget' };",
+				"export const Overview = { render: () => '<side-effect-widget></side-effect-widget>' };",
+			].join('\n')
+		);
+		await writeFile(
+			join(pkgRoot, 'specimen.config.json'),
+			JSON.stringify({ stories: ['src/**/*.stories.ts'] })
+		);
+
+		const outDir = join(scratch, 'side-effect-source-out');
+		const bench = await createSpecimenBench({ root: pkgRoot });
+		try {
+			await bench.build(outDir);
+		} finally {
+			await bench.close();
+		}
+
+		const staticServer = await serveStatic(outDir);
+		try {
+			const browser = await chromium.launch({ headless: true });
+			try {
+				const page = await browser.newPage();
+				await page.goto(`${staticServer.url}/specimen.html?id=fixtures-widget--overview&frame=1`);
+				await page.waitForSelector('html[data-specimen-preview], #specimen-page-error', {
+					state: 'attached',
+				});
+				const state = await page.evaluate(() => ({
+					defined: Boolean(customElements.get('side-effect-widget')),
+					text: document.querySelector('side-effect-widget')?.textContent ?? null,
+				}));
+				expect(state).toEqual({ defined: true, text: 'registered' });
+			} finally {
+				await browser.close();
+			}
+		} finally {
+			await staticServer.close();
+		}
+	}, 120_000);
 });

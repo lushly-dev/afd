@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const manifestPath = resolve(process.cwd(), "custom-elements.json");
+const specimenEventsManifestPath = resolve(process.cwd(), "specimen/custom-elements-events.json");
 
 function sortByName(items = []) {
   return [...items].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
@@ -51,3 +52,30 @@ const normalized = {
 };
 
 await writeFile(manifestPath, `${JSON.stringify(normalized, null, 2)}\n`);
+
+// Specimen's story runtime only reads `modules[].declarations[].{ tagName, events: [{ name }] }`
+// (last declaration per tagName wins). Project that slice so every story frame does not parse
+// the full 1.5 MB custom-elements.json.
+const eventsByTag = new Map();
+for (const moduleEntry of normalized.modules) {
+  for (const declaration of moduleEntry.declarations ?? []) {
+    if (typeof declaration.tagName !== "string" || !declaration.tagName) continue;
+    const events = (declaration.events ?? [])
+      .filter((event) => typeof event?.name === "string" && event.name)
+      .map((event) => ({ name: event.name }));
+    eventsByTag.set(declaration.tagName, events);
+  }
+}
+
+const specimenEventsManifest = {
+  modules: [
+    {
+      declarations: [...eventsByTag.entries()]
+        .filter(([, events]) => events.length > 0)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([tagName, events]) => ({ tagName, events })),
+    },
+  ],
+};
+
+await writeFile(specimenEventsManifestPath, `${JSON.stringify(specimenEventsManifest, null, 2)}\n`);
