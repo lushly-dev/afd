@@ -81,8 +81,8 @@
 			},
 			{
 				"basis": "declared",
-				"default": "0",
-				"description": "The corner radius of the bar and its buttons.",
+				"default": "8px",
+				"description": "The corner radius of the buttons. The bar's is 4px more.",
 				"name": "--bar-radius"
 			}
 		],

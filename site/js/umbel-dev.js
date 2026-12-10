@@ -33,6 +33,8 @@ const shownFirst = response('tools/list').result.tools;
 // Some of the tools shown first are AFD's own ways to find and run the others, not commands.
 const commandNames = new Set(result('help').data.commands.map((command) => command.name));
 const listedCommands = shownFirst.filter((tool) => commandNames.has(tool.name)).length;
+// Umbel marks the commands it keeps off MCP in their descriptions: they run on the command line only.
+const cliOnly = result('help').data.commands.filter((command) => /\(CLI-only\b/.test(command.description)).length;
 for (const node of $$('[data-command-count]')) node.textContent = String(total);
 for (const node of $$('[data-first-count]')) node.textContent = String(shownFirst.length);
 
@@ -116,7 +118,7 @@ const ENTRIES = [
 		line: 'tools/list, over MCP',
 		exit: 'umbel serve --stdio',
 		html: jsonHtml({ request: request('tools/list'), response: response('tools/list') }),
-		reading: `${shownFirst.length} tools are listed first: ${shownFirst.map((tool) => tool.name).join(', ')}. The other ${total - listedCommands} commands are found with afd-discover and run with afd-call.`,
+		reading: `${shownFirst.length} tools are listed first: ${shownFirst.map((tool) => tool.name).join(', ')}. The other ${total - listedCommands - cliOnly} commands are found with afd-discover and run with afd-call${cliOnly ? `; the ${cliOnly} marked CLI-only run on the command line only` : ''}.`,
 	},
 	{
 		id: 'mcp-call',
