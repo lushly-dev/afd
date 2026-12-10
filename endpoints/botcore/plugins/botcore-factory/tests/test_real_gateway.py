@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 from dataclasses import replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Any
 
 import pytest
 from botcore.context import ExecutionContext
+from conftest import NO_OP
 from gateway_test_helper import FakeGatewayHarness
 
 from botcore_factory.adapter import FactoryConfig
@@ -88,7 +90,7 @@ def _write_adapter_target(root: Path) -> Path:
     (target / ".github").mkdir(parents=True, exist_ok=True)
     (target / "botcore.toml").write_text(
         '[plugins.factory]\nlabels = ".github/labels.json"\n'
-        'validate_command = ["true"]\nreview_evidence = ["true"]\n',
+        f"validate_command = {json.dumps(NO_OP)}\nreview_evidence = {json.dumps(NO_OP)}\n",
         encoding="utf-8",
     )
     (target / ".github" / "labels.json").write_text(
@@ -895,8 +897,9 @@ def test_check_status_on_merged_pr_reads_check_runs_instead_of_returning_missing
 def test_lane_enqueue_and_handoff_preserve_gateway_unavailable(tmp_path, monkeypatch):
     """Astra B5: lane-enqueue and lane-handoff propagate GatewayUnavailable as GATEWAY_UNAVAILABLE
     (retryable=True) instead of converting it to WRITE_FAILED."""
-    for key in ("FACTORY_GATEWAY_URL", "FACTORY_GATEWAY_ROUTE", "FACTORY_GATEWAY_TOKEN_FILE"):
-        monkeypatch.delenv(key, raising=False)
+    for key in list(os.environ):  # This host's own gateway setup, whatever it sets (#4780).
+        if key.startswith("FACTORY_GATEWAY"):
+            monkeypatch.delenv(key)
     origin, repo, base = _init_repo_with_origin(tmp_path)
     run_git = make_runner(str(repo))
     run_git(["git", "checkout", "-q", "-b", "fix/enq"])

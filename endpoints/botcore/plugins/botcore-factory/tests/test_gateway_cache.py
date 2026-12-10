@@ -1,6 +1,7 @@
 """The gateway's read costs (#2385): callers share one repository scan for
-``cache.graphqlSeconds``, a write through the gateway drops it, and each read makes only the
-GitHub calls its answer needs. The fake GitHub counts them, so a regression fails here."""
+``cache.graphqlSeconds``, a write through the gateway re-reads what it changed or drops the scan
+(#4844), and each read makes only the GitHub calls its answer needs. The fake GitHub counts
+them, so a regression fails here."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import pytest
 from conftest import REPO_ROOT
 
 from botcore_factory.gateway import GatewayConfig
-from botcore_factory.gateway.cache import WRITES, CachedGitHub
+from botcore_factory.gateway.cache import NUMBERED, WRITES, CachedGitHub
 from botcore_factory.gateway.github import FakeGitHub, GitHub
 from botcore_factory.gateway.github_app import GitHubApp
 from botcore_factory.gateway.harness import apply_fixture
@@ -94,29 +95,119 @@ def test_a_claim_through_the_gateway_shows_at_once(world):
     assert claimed.success, claimed.error
     after = {row["number"] for row in gateway.claim_list(REPO, None).data["claims"]}
     assert after == before | {103}
-    assert scans(github) == ["issues", "issues"]
+    # The claim's writes re-read issue 103 alone, not the whole repository (#4844).
+    assert scans(github) == ["issues"]
+    assert github.calls[-1] == "issue"
 
 
-def test_every_write_drops_its_repository_s_scans_even_when_it_fails():
-    class Port:
-        def __init__(self) -> None:
-            self.reads = 0
+def test_a_burst_of_claims_makes_no_new_scan(world):
+    gateway, github, _ = world
+    gateway.claim_list(REPO, None)
+    for number in (103, 104):
+        released = HOLDER | {"branch": f"fix/{number}"}
+        assert gateway.issue_claim(REPO, [number], released, None).success
+    github.calls.clear()
+    rows = {row["number"]: row for row in gateway.claim_list(REPO, None).data["claims"]}
+    assert {103, 104} <= set(rows) and rows[103]["labelMatches"]
+    assert sorted(github.calls) == ["issue", "issue"]
+    github.calls.clear()
+    gateway.claim_list(REPO, None)
+    assert github.calls == []  # The re-read rows are kept in the shared scan.
 
-        def issues(self, repo):
-            self.reads += 1
-            return [{"number": self.reads}]
 
-        def add_comment(self, repo, number, body):
-            raise RuntimeError("GitHub refused it")
+class Numbered:
+    """A port whose scans count up, so a test can tell a re-read row from a new scan."""
 
-    inner = Port()
+    def __init__(self) -> None:
+        self.scans = 0
+        self.reads: list[tuple[str, int]] = []
+        self.labels: dict[int, list[str]] = {}
+
+    def issues(self, repo):
+        self.scans += 1
+        return [{"number": 1, "scan": self.scans}, {"number": 2, "scan": self.scans}]
+
+    def pulls(self, repo):
+        self.scans += 1
+        return [{"number": 7, "scan": self.scans}]
+
+    def issue(self, repo, number):
+        self.reads.append(("issue", number))
+        if number == 7:
+            return None  # A pull request is not an issue.
+        return {"number": number, "labels": self.labels.get(number, []), "closedBy": []}
+
+    def pull(self, repo, number):
+        self.reads.append(("pull", number))
+        return {"number": 7, "labels": self.labels.get(7, [])} if number == 7 else None
+
+    def add_labels(self, repo, number, labels):
+        self.labels[number] = labels
+
+    def add_comment(self, repo, number, body):
+        raise RuntimeError("GitHub refused it")
+
+    def create_issue(self, repo, title, body, labels, type=None):
+        return 3
+
+    def update_ref(self, repo, ref, head, expected=None):
+        return None
+
+
+def test_a_numbered_write_re_reads_its_number_alone_even_when_it_fails():
+    inner = Numbered()
     port = CachedGitHub(inner, 15, Clock())
-    assert port.cached_issues(REPO) == [{"number": 1}]
-    assert port.cached_issues("other/repo") == [{"number": 2}]
+    port.cached_issues(REPO)
+    port.cached_issues("other/repo")
     with pytest.raises(RuntimeError):
-        port.add_comment(REPO, 1, "body")
-    assert port.cached_issues(REPO) == [{"number": 3}]
-    assert port.cached_issues("other/repo") == [{"number": 2}]
+        port.add_comment(REPO, 2, "body")
+    assert port.cached_issues(REPO) == [
+        {"number": 1, "scan": 1},
+        {"number": 2, "labels": []},  # The one-issue read's own keys are left out.
+    ]
+    assert inner.reads == [("issue", 2)] and inner.scans == 2
+    port.cached_issues(REPO)
+    assert port.cached_issues("other/repo") == [{"number": 1, "scan": 2}, {"number": 2, "scan": 2}]
+    assert inner.reads == [("issue", 2)] and inner.scans == 2
+
+
+def test_a_label_write_re_reads_the_issue_and_the_pull_request_scans():
+    inner = Numbered()
+    port = CachedGitHub(inner, 15, Clock())
+    port.cached_issues(REPO)
+    port.cached_pulls(REPO)
+    port.add_labels(REPO, 7, ["ready"])
+    assert port.cached_pulls(REPO) == [{"number": 7, "labels": ["ready"]}]
+    assert port.cached_issues(REPO) == [{"number": 1, "scan": 1}, {"number": 2, "scan": 1}]
+    assert inner.reads == [("pull", 7), ("issue", 7)] and inner.scans == 2
+
+
+def test_a_created_issue_joins_the_scan_and_other_writes_drop_it():
+    inner = Numbered()
+    port = CachedGitHub(inner, 15, Clock())
+    port.cached_issues(REPO)
+    assert port.create_issue(REPO, "t", "b", []) == 3
+    assert [row["number"] for row in port.cached_issues(REPO)] == [1, 2, 3]
+    assert inner.scans == 1
+    port.update_ref(REPO, "refs/heads/x", "abc")  # Names no issue: the scans are dropped.
+    assert port.cached_issues(REPO) == [{"number": 1, "scan": 2}, {"number": 2, "scan": 2}]
+
+
+def test_a_write_during_a_scan_is_re_read_after_it():
+    inner = Numbered()
+    port = CachedGitHub(inner, 15, Clock())
+    port.cached_issues(REPO)
+    scan = inner.issues
+
+    def issues(repo):
+        port.add_labels(REPO, 1, ["claimed"])  # Lands while GitHub answers the scan.
+        return scan(repo)
+
+    inner.issues = issues  # type: ignore[method-assign]
+    assert port.issues(REPO)[0] == {"number": 1, "scan": 2}  # The plain scan predates it.
+    inner.issues = scan  # type: ignore[method-assign]
+    assert port.cached_issues(REPO)[0] == {"number": 1, "labels": ["claimed"]}
+    assert inner.scans == 2
 
 
 def test_the_write_list_names_every_write_the_ports_have():
@@ -131,6 +222,25 @@ def test_the_write_list_names_every_write_the_ports_have():
     for port in (GitHub, GitHubApp, FakeGitHub):
         methods = {name for name in vars(port) if not name.startswith("_")}
         assert methods - reads - local == WRITES, port.__name__
+    assert set(NUMBERED) <= WRITES  # A misspelt name there would only ever drop the scan.
+
+
+def test_a_failed_write_that_names_no_number_still_drops_the_scan():
+    class Port:
+        reads = 0
+
+        def issues(self, repo):
+            Port.reads += 1
+            return [{"number": Port.reads}]
+
+        def update_ref(self, repo, ref, head, expected=None):
+            raise RuntimeError("GitHub refused it")
+
+    port = CachedGitHub(Port(), 15, Clock())
+    port.cached_issues(REPO)
+    with pytest.raises(RuntimeError):
+        port.update_ref(REPO, "refs/heads/x", "abc")
+    assert port.cached_issues(REPO) == [{"number": 2}]
 
 
 def test_a_scan_that_a_write_overtook_is_not_kept():
@@ -184,6 +294,153 @@ def test_callers_that_arrive_during_a_scan_wait_for_it():
     for thread in threads:
         thread.join(5)
     assert Port.reads == 1 and results == [[{"number": 1}], [{"number": 1}]]
+
+
+def test_a_refresh_between_the_hit_and_its_patch_still_answers_the_scan():
+    """A gateway-wait refresh that drops the scan after a caller took it must not leave that
+    caller with nothing: claim-list would report no claims at all."""
+
+    class Racing(CachedGitHub):
+        armed = False
+
+        def _patched(self, *args):
+            if self.armed:
+                self.armed = False
+                self.refresh(REPO)  # Lands after the hit, before its marks are read again.
+            return super()._patched(*args)
+
+    inner = Numbered()
+    port = Racing(inner, 15, Clock())
+    port.cached_issues(REPO)
+    port.add_labels(REPO, 1, ["claimed"])
+    port.armed = True
+    rows = port.cached_issues(REPO)
+    assert [row["number"] for row in rows] == [1, 2] and rows[0]["labels"] == ["claimed"]
+
+
+def test_a_plain_scan_stored_between_the_hit_and_its_patch_leaves_the_write_shown():
+    """A plain scan that started before a write but is stored after a caller took the scan
+    clears the write's mark; the caller still re-reads what it took the mark for."""
+
+    class Racing(CachedGitHub):
+        armed = False
+
+        def _patched(self, *args):
+            if self.armed:
+                self.armed = False
+                self.issues(REPO)  # Stored now; Numbered's scan has no labels.
+            return super()._patched(*args)
+
+    inner = Numbered()
+    port = Racing(inner, 15, Clock())
+    port.cached_issues(REPO)
+    port.add_labels(REPO, 1, ["claimed"])
+    port.armed = True
+    assert port.cached_issues(REPO)[0]["labels"] == ["claimed"]
+
+
+def test_of_two_scans_that_start_together_the_older_is_not_kept():
+    """With the clock unchanged, a scan that began before a write and ends after a newer plain
+    scan, which holds the write, must not replace it and hide the write."""
+
+    class Port(Numbered):
+        def issues(self, repo):
+            self.scans += 1
+            return [{"number": n, "labels": list(self.labels.get(n, []))} for n in (1, 2)]
+
+    inner = Port()
+    clock = Clock()
+    port = CachedGitHub(inner, 15, clock)
+    port.cached_issues(REPO)
+    clock.at += 15  # Expired: the next cached read scans GitHub, at the same clock reading.
+    scan = inner.issues
+
+    def issues(repo):
+        inner.issues = scan  # type: ignore[method-assign]
+        old = scan(repo)  # GitHub answers this scan before the write ...
+        port.add_labels(REPO, 1, ["claimed"])
+        port.issues(REPO)  # ... and a plain scan that holds the write is stored first.
+        return old
+
+    inner.issues = issues  # type: ignore[method-assign]
+    port.cached_issues(REPO)
+    assert port.cached_issues(REPO)[0]["labels"] == ["claimed"]
+
+
+def test_a_plain_scan_older_than_a_re_read_does_not_restore_the_old_row():
+    inner = Numbered()
+    port = CachedGitHub(inner, 15, Clock())
+    port.cached_issues(REPO)
+    scan = inner.issues
+
+    def issues(repo):
+        old = scan(repo)  # GitHub answers before the write lands ...
+        port.add_labels(REPO, 1, ["claimed"])
+        assert port.cached_issues(REPO)[0]["labels"] == ["claimed"]  # ... which shows at once,
+        return old  # ... and then the plain scan returns its older read.
+
+    inner.issues = issues  # type: ignore[method-assign]
+    port.issues(REPO)
+    inner.issues = scan  # type: ignore[method-assign]
+    assert port.cached_issues(REPO)[0]["labels"] == ["claimed"]
+    reads = len(inner.reads)
+    port.cached_issues(REPO)
+    assert len(inner.reads) == reads  # Once read again into the stored scan, it is kept.
+
+
+def test_a_dequeue_drops_the_pull_scan_since_it_moves_the_rest_of_the_queue():
+    class Port(Numbered):
+        def dequeue_pull(self, repo, number):
+            return None
+
+    inner = Port()
+    port = CachedGitHub(inner, 15, Clock())
+    port.cached_pulls(REPO)
+    port.dequeue_pull(REPO, 7)
+    assert port.cached_pulls(REPO) == [{"number": 7, "scan": 2}] and inner.reads == []
+
+
+def test_callers_queued_behind_a_slow_scan_take_it_and_do_not_scan_in_turn():
+    """#4844: a scan of a few hundred issues can outlast cache.graphqlSeconds. Each caller
+    queued behind it once scanned again in turn, so the last waited for every scan."""
+    started, release = threading.Event(), threading.Event()
+    clock = Clock()
+
+    class Port:
+        reads = 0
+
+        def issues(self, repo):
+            Port.reads += 1
+            started.set()
+            release.wait(5)
+            clock.at += 18.5  # Longer than the window: stale as soon as it returns.
+            return [{"number": Port.reads}]
+
+    port = CachedGitHub(Port(), 15, clock)
+    results: list = []
+    arrivals = threading.Semaphore(0)
+
+    def call():
+        arrivals.release()
+        results.append(port.cached_issues(REPO))
+
+    first = threading.Thread(target=call)
+    first.start()
+    assert started.wait(5)
+    queued = [threading.Thread(target=call) for _ in range(3)]
+    for thread in queued:
+        thread.start()
+    for _ in range(4):
+        assert arrivals.acquire(timeout=5)
+    # Let the queued callers reach the cache while the scan runs: one that came late would find
+    # the slow scan stale and scan again, so a loaded host gets more time than the others need.
+    time.sleep(0.5)
+    release.set()
+    for thread in [first, *queued]:
+        thread.join(5)
+    assert Port.reads == 1 and results == [[{"number": 1}]] * 4
+    port.cached_issues(REPO)  # A caller that arrives later finds it expired and scans.
+    assert Port.reads == 2
 
 
 def test_a_plain_scan_reads_github_and_refreshes_the_cache():

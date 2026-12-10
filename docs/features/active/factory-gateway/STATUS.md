@@ -199,6 +199,15 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   Conditional REST requests (`ETag`) are not built: REST is the looser budget. Deployed on
   the gateway host on 2026-11-23 by the runbook's code update to `main` at `36aed322`, configuration
   kept: `claim-list` for AFD took 9.6 s, and again within the window 0.2 s.
+- **Writes re-read what they change ([#4844](https://github.com/lushly-dev/afd/issues/4844)):
+  in progress on 2026-12-09, not merged or deployed.** Supersedes the read cache's "dropped by any
+  write" above. A write that names one issue or pull request (a label, an assignee, a comment, a
+  claim, a pull request's update or enqueueing) no longer drops the scan: the next cached read
+  re-reads only the numbers written, through `issue` or `pull`, so a burst of claims or label
+  writes no longer queues every `claim-list` behind fresh full scans (18.5 s each for Lushly's
+  300 open issues). Other writes still drop it. Callers queued behind a scan that succeeded take
+  its result even when the scan outlasted the window, rather than each scanning again in turn.
+  Verified by `test_gateway_cache.py` on 2026-12-09; the new tests fail on the old cache.
 - **Squash credit, settled 2026-11-20: an App's squash takes the credit.** `pr-merge` squashed
   lushly#2707 as `72adbcc5`, whose author is `lushly-factory-gateway[bot]` and committer GitHub,
   with no line for the owner, who wrote its only commit (`bc996e25`): the gateway's explicit

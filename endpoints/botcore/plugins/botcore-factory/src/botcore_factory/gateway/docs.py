@@ -54,7 +54,9 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
 Reads on every route but heartbeat: gateway-status (heartbeat too), issue-get, comment-list,
 claim-list, pr-status, review-get. claim-list (and gateway-audit and gateway-wait) answer
 from a scan of the repository that callers share for cache.graphqlSeconds (15): a write
-through the gateway shows at once, and one made elsewhere shows within that time.
+through the gateway shows at once (one naming an issue or pull request is re-read alone, others
+drop the scan), and one made elsewhere shows in the first scan that starts after it: one
+begins for the first caller past that time, and callers queued behind a scan take its result.
 
 ## Evidence
 
