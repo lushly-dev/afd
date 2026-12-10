@@ -6,9 +6,9 @@
 //! - Approval nonce spent on one machine is refused on the other.
 //! - Third machine refuses to start with leftover local state, with another configuration digest,
 //!   or behind a real PostgreSQL v3 transaction-pooling proxy.
-//! - Journal head row throughput with 64 concurrent callers over the two instances recorded and
-//!   checked against the `>= 200` journaled commands per second CI floor; under the `>= 300` target
-//!   (section 5.3) it prints a CI warning instead (D243, #4390).
+//! - Journal head row throughput with 64 concurrent callers over the two instances recorded and,
+//!   on Linux, checked against the `>= 200` journaled commands per second CI floor; under the
+//!   `>= 300` target (section 5.3) it prints a CI warning instead (D243, #4390, #4476).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -1117,15 +1117,22 @@ fn point5_shared_machines_hosted_flows_nonces_refusals_and_throughput() {
                 // `println!`: the isolated-SoftHSM parent re-prints the child's stdout but keeps
                 // only `UMBEL_EXIT_BACKENDS_THROUGHPUT:` lines from stderr. The leading newline
                 // puts `::warning` at the start of a line for GitHub Actions.
-                if best < 300.0 {
-                    println!(
-                        "\n::warning title=Umbel exit throughput (#4390)::section 5.3 journal head-row throughput below 300 cmd/s: best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
+                // Linux only, as the owner decided on 2026-12-10 (#4476): the floor holds on the
+                // Linux runners, where every figure recorded cleared 200, but the shared macOS
+                // runners' best bursts measure about 140 to 195 cmd/s on the same code, usually
+                // under 200, which says nothing about the journal. Other platforms still run the
+                // bursts and their checks above, and print their figures, but judge no throughput.
+                if cfg!(target_os = "linux") {
+                    if best < 300.0 {
+                        println!(
+                            "\n::warning title=Umbel exit throughput (#4390)::section 5.3 journal head-row throughput below 300 cmd/s: best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
+                        );
+                    }
+                    assert!(
+                        best >= 200.0,
+                        "section 5.3 journal head-row throughput below the 200 cmd/s CI floor (target 300): best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
                     );
                 }
-                assert!(
-                    best >= 200.0,
-                    "section 5.3 journal head-row throughput below the 200 cmd/s CI floor (target 300): best of {BURSTS} bursts {best:.1} cmd/s ([{figures}], {timed_calls} calls each on {pg_version}, profile={profile})"
-                );
 
                 // ── F. Phase 5 point 6: tasks across instances + TASK_LOST when runner dies ──
                 // Start a long `hold-wait` task on instance 0, poll on instance 1, kill instance 0,
