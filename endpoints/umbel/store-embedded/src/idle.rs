@@ -636,6 +636,19 @@ mod tests {
         }
     }
 
+    /// A set that lapses only when the test says so, whatever the host's load (#4838).
+    fn lapsing_on_call(space_dir: &Path) -> Idle<u32> {
+        let mut idle = Idle::<u32>::with_lease(space_dir, 2, Duration::from_secs(4), true);
+        Arc::get_mut(&mut idle.inner).unwrap().idle_for = Duration::from_secs(3600);
+        idle
+    }
+
+    /// Lapse `idle` now, as the background thread does once it has been idle long enough.
+    fn lapse_now<T: Send + 'static>(idle: &Idle<T>) {
+        let later = Instant::now() + idle.inner.idle_for;
+        assert!(idle.inner.lapse(later).is_none(), "the set lapses");
+    }
+
     fn leased<T: Send + 'static>(idle: &Idle<T>) -> bool {
         idle.inner.lock().lease.is_some()
     }
@@ -647,13 +660,13 @@ mod tests {
     #[test]
     fn a_leased_set_holds_handle_lock_shared_until_it_lapses() {
         let dir = tempfile::tempdir().unwrap();
-        let idle = Idle::<u32>::with_lease(dir.path(), 2, Duration::from_secs(4), true);
+        let idle = lapsing_on_call(dir.path());
         idle.put(1);
         assert!(leased(&idle));
         assert!(exclusive_elsewhere(dir.path(), Duration::from_millis(20)).is_none());
-        // Idle for 500 ms, the set is closed by the thread, and a step that waits for the lock
-        // within its 4 s gets it.
-        let lock = exclusive_elsewhere(dir.path(), Duration::from_secs(4)).unwrap();
+        // Once idle long enough, the set is closed, and a step that waits for the lock gets it.
+        lapse_now(&idle);
+        let lock = exclusive_elsewhere(dir.path(), Duration::ZERO).unwrap();
         assert_eq!(kept(&idle), 0);
         assert!(!leased(&idle));
         // Under that lock, an item put back is closed, not kept.

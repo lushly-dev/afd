@@ -805,14 +805,17 @@ allow = ["main"]
                     .join("cache")
                     .join("index")
                     .join("pg");
+                // An instance is `inst-*` on Unix, `winst-*` beside its `winst-*.lock` on Windows
+                // (#4828), so count its directories.
+                let instance = |e: &std::fs::DirEntry| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with("inst-") || n.starts_with("winst-"))
+                };
                 let live_inst_dirs: Vec<_> = std::fs::read_dir(&pg_cache_base)
                     .expect("read pg index cache dir")
                     .flatten()
-                    .filter(|e| {
-                        e.file_name()
-                            .to_str()
-                            .is_some_and(|n| n.starts_with("inst-"))
-                    })
+                    .filter(|e| instance(e) && e.path().is_dir())
                     .collect();
                 assert_eq!(
                     live_inst_dirs.len(),
@@ -824,11 +827,7 @@ allow = ["main"]
                 let remaining_inst_dirs: Vec<_> = std::fs::read_dir(&pg_cache_base)
                     .expect("read pg index cache dir after drop")
                     .flatten()
-                    .filter(|e| {
-                        e.file_name()
-                            .to_str()
-                            .is_some_and(|n| n.starts_with("inst-"))
-                    })
+                    .filter(instance)
                     .collect();
                 assert!(
                     remaining_inst_dirs.is_empty(),

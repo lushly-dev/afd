@@ -714,7 +714,7 @@ default_space = "main"
 
 [journal]
 reads = "off"
-lock_timeout_ms = 2000
+lock_timeout_ms = 60000
 "#,
     );
     let policies = JournalPolicies::new().with("note-remember", JournalPolicy::Buffered);
@@ -753,19 +753,26 @@ lock_timeout_ms = 2000
     });
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    let started = std::time::Instant::now();
-    let res = call(
-        &host,
-        agent("writer-second"),
-        "note-remember",
-        json!({ "space": "second", "text": "fast-with-policies" }),
+    // `main` waits on its lock for up to 60 s and nothing releases it until `second` is done. Had
+    // `second` queued behind `main`'s projection, it would finish only once `main` gave up, so it
+    // has 30 s, far more than load needs and far less than `main` waits. Elapsed time is not
+    // otherwise the measure: host load can slow `second` on its own (#4838).
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        call(
+            &host,
+            agent("writer-second"),
+            "note-remember",
+            json!({ "space": "second", "text": "fast-with-policies" }),
+        ),
     )
-    .await;
-    let elapsed = started.elapsed();
+    .await
+    .expect("PolicySink must not hold queue mutex across main's projection");
     assert!(res.success, "{res:?}");
     assert!(
-        elapsed.as_millis() < 1000,
-        "PolicySink must not hold queue mutex across main's projection; second took {elapsed:?}"
+        !main_task.is_finished(),
+        "PolicySink must not hold queue mutex across main's projection: second finished only \
+         after main gave up on its lock"
     );
     drop(held_lock);
     assert!(main_task.await.unwrap().success);

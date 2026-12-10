@@ -359,6 +359,12 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast -p umbel-store-postgres --lib keyring:: -- --color never 2>&1 | tee "$RUNNER_TEMP/keyring.log"
           grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/keyring.log" || { echo "::error::no keyring test ran"; exit 1; }
+      # Each instance's private index cache, whose owner lock Windows keeps beside its directory
+      # because it will not rename a directory with a file open inside it (#4828).
+      - name: Test (the PostgreSQL store's instance index cache)
+        run: |
+          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib index::instance_cache:: -- --color never 2>&1 | tee "$RUNNER_TEMP/instance-cache.log"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/instance-cache.log" || { echo "::error::no instance index cache test ran"; exit 1; }
       - name: Test (the host's moves)
         run: |
           cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib moves:: -- --skip moves::guard_tests --color never 2>&1 | tee "$RUNNER_TEMP/moves.log"

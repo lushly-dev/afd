@@ -731,12 +731,28 @@ pub(crate) fn write_store_id(conn: &Connection, store_id: &str) -> Result<(), Fa
 
 /// Held advisory lock on `<space_dir>/move.lock`; releasing drops the lock.
 pub(crate) struct SpaceMoveLock {
-    _file: File,
+    file: File,
 }
 
 /// Held advisory lock on `<space_dir>/handle.lock`; releasing drops the lock.
 pub(crate) struct SpaceHandleLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for SpaceMoveLock {
+    /// Unlock before the file closes so a child forked from another thread cannot hold the flock
+    /// until it execs, as the state guards do (#4767, #4826).
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+impl Drop for SpaceHandleLock {
+    /// Unlock before the file closes so a child forked from another thread cannot hold the flock
+    /// until it execs, as the state guards do (#4767, #4826).
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Shared `move.lock` guard held across a D214 physical `workspace-backup` cut of an embedded
@@ -851,7 +867,7 @@ pub(crate) fn lock_space_exclusive(
     timeout: Duration,
 ) -> Result<SpaceMoveLock, StoreError> {
     Ok(SpaceMoveLock {
-        _file: lock_file_within(space_dir, MOVE_LOCK_FILE, timeout, true)?,
+        file: lock_file_within(space_dir, MOVE_LOCK_FILE, timeout, true)?,
     })
 }
 
@@ -861,7 +877,7 @@ pub(crate) fn lock_space_shared(
     timeout: Duration,
 ) -> Result<SpaceMoveLock, StoreError> {
     Ok(SpaceMoveLock {
-        _file: lock_file_within(space_dir, MOVE_LOCK_FILE, timeout, false)?,
+        file: lock_file_within(space_dir, MOVE_LOCK_FILE, timeout, false)?,
     })
 }
 
@@ -871,7 +887,7 @@ pub(crate) fn lock_handle_shared(
     timeout: Duration,
 ) -> Result<SpaceHandleLock, StoreError> {
     Ok(SpaceHandleLock {
-        _file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, false)?,
+        file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, false)?,
     })
 }
 
@@ -882,7 +898,7 @@ pub(crate) fn try_lock_handle_shared(
 ) -> Result<Option<SpaceHandleLock>, StoreError> {
     let file = open_lock_file(space_dir, HANDLE_LOCK_FILE)?;
     match file.try_lock_shared() {
-        Ok(()) => Ok(Some(SpaceHandleLock { _file: file })),
+        Ok(()) => Ok(Some(SpaceHandleLock { file })),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) => {
             Err(StoreError::Io(format!("{HANDLE_LOCK_FILE}: {error}")))
@@ -900,7 +916,7 @@ pub(crate) fn lock_handle_exclusive(
 ) -> Result<SpaceHandleLock, StoreError> {
     crate::idle::close_space(space_dir);
     Ok(SpaceHandleLock {
-        _file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, true)?,
+        file: lock_file_within(space_dir, HANDLE_LOCK_FILE, timeout, true)?,
     })
 }
 
@@ -918,7 +934,7 @@ pub(crate) fn lock_existing_move_lock_shared(
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match file.try_lock_shared() {
-            Ok(()) => return Ok(Some(SpaceMoveLock { _file: file })),
+            Ok(()) => return Ok(Some(SpaceMoveLock { file })),
             Err(fs::TryLockError::WouldBlock) => {
                 if std::time::Instant::now() >= deadline {
                     return Err(StoreError::Busy);
@@ -1217,3 +1233,7 @@ pub(crate) fn close_space_handles(space_dir: &Path) {
         handle.close_handles();
     }
 }
+
+#[cfg(test)]
+#[path = "move_state_lock_tests.rs"]
+mod lock_tests;
