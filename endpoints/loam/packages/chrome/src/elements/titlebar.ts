@@ -67,6 +67,23 @@ const template = html<LoamTitlebar>`
 		<kbd>${(x) => x.shortcut}</kbd>
 	</button>
 	<span class="spacer"></span>
+	${when(
+		(x) => x.runningTasks > 0 || x.tasksOpen,
+		html<LoamTitlebar>`
+			<button
+				class="quiet tasks"
+				type="button"
+				aria-expanded="${(x) => String(x.tasksOpen)}"
+				aria-label="${(x) =>
+					x.runningTasks > 0 ? `Tasks ${countOf(x.runningTasks)} running` : 'Background tasks'}"
+				@click="${(x) => dispatchAction(x, { action: 'task-panel' })}"
+			>
+				Tasks <span class="count" ?hidden="${(x) => !(x.runningTasks > 0)}"
+					>${(x) => countOf(x.runningTasks)}</span
+				>
+			</button>
+		`
+	)}
 	<button
 		class="quiet inbox"
 		type="button"
@@ -208,6 +225,10 @@ export class LoamTitlebar extends FASTElement {
 	declare provider: boolean;
 	/** The person's unread notices, which the inbox's button shows and names (phase 4 specification, 10.3, 15). */
 	declare unread: number;
+	/** The person's running background tasks, shown as a top-bar count (Mail step F8e, §9.1). */
+	declare runningTasks: number;
+	/** Whether the background tasks panel is open, for `aria-expanded` on the indicator button. */
+	declare tasksOpen: boolean;
 
 	constructor() {
 		super();
@@ -218,6 +239,8 @@ export class LoamTitlebar extends FASTElement {
 		this.ariaShortcut = 'Control+K';
 		this.shownParts = '';
 		this.unread = 0;
+		this.runningTasks = 0;
+		this.tasksOpen = false;
 	}
 
 	override connectedCallback(): void {
@@ -231,6 +254,14 @@ export class LoamTitlebar extends FASTElement {
 		this.shadowRoot?.querySelector<HTMLElement>(`[data-toggle="${part}"]`)?.focus();
 	}
 
+	/** Move focus to the background tasks indicator when visible. */
+	focusTasks(): boolean {
+		const button = this.shadowRoot?.querySelector<HTMLElement>('button.tasks');
+		if (!button || button.hidden) return false;
+		button.focus();
+		return true;
+	}
+
 	shown(part: string): boolean {
 		return this.shownParts.split(' ').includes(part);
 	}
@@ -242,5 +273,10 @@ attr({ attribute: 'key-shortcut' })(LoamTitlebar.prototype, 'ariaShortcut');
 attr({ attribute: 'shown-parts' })(LoamTitlebar.prototype, 'shownParts');
 attr({ mode: 'boolean' })(LoamTitlebar.prototype, 'provider');
 attr({ converter: nullableNumberConverter })(LoamTitlebar.prototype, 'unread');
+attr({ attribute: 'running-tasks', converter: nullableNumberConverter })(
+	LoamTitlebar.prototype,
+	'runningTasks'
+);
+attr({ attribute: 'task-panel-open', mode: 'boolean' })(LoamTitlebar.prototype, 'tasksOpen');
 
 export const titlebarDefinition = { name: 'loam-titlebar', template, styles } as const;

@@ -175,6 +175,11 @@ export interface ConfirmationDeps {
 	): Promise<CommandResult | ReshowV1>;
 	/** Phase 5's suggestion records (its 6.1), which `palette-run`'s "Run it" opens and runs once. */
 	suggestions?: import('./palette-run.js').SuggestionReader;
+	/** Preflight task eligibility (tasks/spec.md §6.3 steps 1–4) before opening a `palette-run { asTask: true }` form. */
+	taskPreflight?(
+		command: string,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
 	/** Phase 5's agent pack palette prompt commands (9.6): human-confirmed prompt sent via `copilot-message-send`. */
 	packCommand?(
 		qualifiedId: string,

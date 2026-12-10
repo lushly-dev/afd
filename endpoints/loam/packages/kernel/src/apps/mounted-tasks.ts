@@ -95,7 +95,7 @@ function createDeadline(ms: number): { signal: AbortSignal; clear(): void } {
 }
 
 /** Whether the entry declares any `preview` on `commandName` (spec §6.3 step 4). */
-function hasDeclaredPreview(entry: ProjectionAppV1, commandName: string): boolean {
+export function hasDeclaredPreview(entry: ProjectionAppV1, commandName: string): boolean {
 	if (previewSpecOf(entry, commandName) !== undefined) return true;
 	const named =
 		entry.commands && Object.hasOwn(entry.commands, commandName)
@@ -105,7 +105,7 @@ function hasDeclaredPreview(entry: ProjectionAppV1, commandName: string): boolea
 }
 
 /** Whether `transport` implements all three MCP Tasks methods of `MountTransportV4` (spec §5.1). */
-function hasTaskMethods(
+export function hasTaskMethods(
 	transport: MountTransport | undefined
 ): transport is MountTransport &
 	Required<Pick<MountTransport, 'callToolAsTask' | 'getTask' | 'cancelTask'>> {

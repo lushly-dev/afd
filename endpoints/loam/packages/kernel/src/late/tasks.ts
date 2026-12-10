@@ -96,6 +96,11 @@ export interface TasksRuntime {
 		input: unknown,
 		context: CommandContext
 	): Promise<TaskPreflightSuccess | { ok: false; result: CommandResult<never> }>;
+	/** Refusal-only preflight for `palette-run { command, asTask: true }` before opening the form. */
+	preflightCommand(
+		command: string,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
 	/** Resource/ownership preflight for `task-cancel` so unowned/unknown/unreadable tasks never ask (phase 5 §6.1). */
 	cancelPreflight(
 		input: unknown,
@@ -1097,6 +1102,10 @@ export function createTasks({ deps, definitionOf }: CreateTasksDeps): TasksRunti
 		commands: [taskStart, taskGet, taskList, taskCancel] as unknown as ZodCommandDefinition[],
 		settleCommand: settleCommand as unknown as ZodCommandDefinition,
 		preflight,
+		async preflightCommand(command, context) {
+			const pre = await preflight({ command, input: {} }, context);
+			return pre.ok ? undefined : pre.result;
+		},
 		cancelPreflight,
 		reconcile: reconcileAll,
 	};

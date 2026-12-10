@@ -19,7 +19,9 @@ export type ChromeAction =
 	/** A `provider` deployment's account button: the account menu (phase 3 specification, 5.1). */
 	| { action: 'account-menu' }
 	/** The title bar's inbox button: the inbox section (phase 4 specification, 10.3). */
-	| { action: 'inbox' };
+	| { action: 'inbox' }
+	/** The title bar's running tasks indicator: the background tasks panel (Mail step F8e, §9.1). */
+	| { action: 'task-panel' };
 
 export const ACTION_EVENT = 'loam-action';
 

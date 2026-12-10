@@ -52,11 +52,14 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 		prompt: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
 		input: z.optional(z.unknown()),
 		suggestion: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+		asTask: z.optional(z.boolean()),
 	});
 	/** The input prompts opened for a suggestion (phase 5's 6.1), by overlay: their fill runs the record, once. */
 	const suggested = new Map<string, Awaited<ReturnType<SuggestionReader['suggestion']>> & {}>();
 	/** Rendered pack command confirmations awaiting explicit human approval before `copilot-message-send` (9.6). */
 	const packConfirm = new Map<string, { text: string; scope: ScopeV1 }>();
+	/** Input prompts opened with "Run as a task" (Mail step F8e, §9.1): their fill dispatches `task-start`. */
+	const taskPrompts = new Set<string>();
 	/** The prompts of suggestions spent or expired (the re-checks' B1, I2): no later fill of one runs anything. */
 	const dead = new Set<string>();
 
@@ -102,6 +105,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 				prompt: { type: 'string', minLength: 1, maxLength: 64 },
 				input: {},
 				suggestion: { type: 'string', minLength: 1, maxLength: 64 },
+				asTask: { type: 'boolean' },
 			},
 			required: ['command'],
 			additionalProperties: false,
@@ -140,6 +144,20 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					'VALIDATION_ERROR',
 					'suggestion opens a prompt; its fill names only the prompt',
 					'Fill the prompt with palette-run { command, prompt }'
+				);
+			}
+			if (input.asTask && (input.command.startsWith('pack:') || input.suggestion !== undefined)) {
+				return fail(
+					'VALIDATION_ERROR',
+					'asTask applies only to a command run from the palette',
+					'Omit asTask for pack commands and suggestions'
+				);
+			}
+			if (input.asTask && input.prompt !== undefined) {
+				return fail(
+					'VALIDATION_ERROR',
+					'asTask opens a task prompt; its fill names only the prompt and input',
+					'Omit asTask when filling an open prompt, or open a new prompt with palette-run { command, asTask: true }'
 				);
 			}
 			// Phase 5's agent pack palette prompt commands (9.6, T42): parameter entry (if any) -> rendered-text confirmation -> `copilot-message-send`.
@@ -368,6 +386,11 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 						'Search the palette with palette-search'
 					);
 				}
+				// Preflight task eligibility (tasks/spec.md §6.3 steps 1–4) BEFORE opening the input form.
+				if (input.asTask && deps.taskPreflight) {
+					const refused = await deps.taskPreflight(input.command, context);
+					if (refused) return refused;
+				}
 				if (overlays.modalOpen()) {
 					return fail(
 						'OVERLAY_MODAL_BUSY',
@@ -427,11 +450,15 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 						title: (definition.title ?? definition.name).slice(0, 80),
 						body: definition.description.slice(0, 1000),
 						...(schema ? { schema } : {}),
-						confirmLabel: 'Run',
+						confirmLabel: input.asTask ? 'Run as a task' : 'Run',
 					} as PromptInputV1,
 					// The scope it opened in, which its fill runs in whatever is active then (blocker 10).
 					{ for: { command: definition.name, kind: 'input', scope: scopeOf(context) } }
 				);
+				if (input.asTask) {
+					taskPrompts.add(prompt.overlayId);
+					for (const id of [...taskPrompts]) if (!overlays.get(id)) taskPrompts.delete(id);
+				}
 				return kit.success({ prompt });
 			}
 			const held = overlays.get(input.prompt);
@@ -473,10 +500,9 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			// fill ends, so a prompt a refusal left open can be filled again.
 			const promptId = input.prompt;
 			consumed.add(promptId);
-			const dispatchName = from?.asTask ? 'task-start' : input.command;
-			const dispatchInput = from?.asTask
-				? { command: input.command, input: runs ?? {} }
-				: (runs ?? {});
+			const asTask = from?.asTask === true || taskPrompts.has(promptId);
+			const dispatchName = asTask ? 'task-start' : input.command;
+			const dispatchInput = asTask ? { command: input.command, input: runs ?? {} } : (runs ?? {});
 			// A target the journal does not record leaves no entry to replay: this call's own outcome is replayed instead,
 			// answered from its record (blocker 11).
 			if (
@@ -521,6 +547,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 				result = await deps.runNow('palette', dispatchName, dispatchInput, fields);
 			} finally {
 				consumed.delete(promptId);
+				if (!overlays.get(promptId)) taskPrompts.delete(promptId);
 			}
 			// The run's own journal sequence is its entry's, never this call's: a replay answers without it.
 			const { 'dev.loam/seq': _seq, ...metadata } = (result.metadata ?? {}) as Record<

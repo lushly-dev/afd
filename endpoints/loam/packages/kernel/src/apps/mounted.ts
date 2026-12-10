@@ -49,7 +49,13 @@ import {
 	takeToken,
 	withoutTokens,
 } from './mounted-release.js';
-import { createMountedTaskHost, validTaskStateOf } from './mounted-tasks.js';
+import {
+	createMountedTaskHost,
+	hasDeclaredPreview,
+	hasTaskMethods,
+	MODERN_MCP_VERSION,
+	validTaskStateOf,
+} from './mounted-tasks.js';
 import type { AppRecord } from './operations.js';
 import {
 	discoverMountedViews,
@@ -1058,7 +1064,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	}
 
 	/** Conflicts, then the registries (7.3, step 8). What conflicts becomes a warning, and is unregistered. */
-	function install(catalog: InstanceCatalogV1): InstanceCatalogV1 {
+	function install(catalog: InstanceCatalogV1, liveTransport?: MountTransport): InstanceCatalogV1 {
 		plainMcp = catalog.plainMcp === true;
 		for (const name of record.commands) owners.delete(name);
 		const previous = new Set(record.commands);
@@ -1116,11 +1122,23 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			});
 		}
 		catalogCommands = admitted;
+		const mountAllowsTasks =
+			(entry as { tasks?: unknown }).tasks === true &&
+			catalog.protocolVersion === MODERN_MCP_VERSION &&
+			!plainMcp &&
+			(liveTransport === undefined || hasTaskMethods(liveTransport));
 		for (const command of admitted) {
 			const owner = owners.get(command.name);
 			if (!owner) continue;
 			const taskState = validTaskStateOf(entry, command, admitted);
-			if (command.task !== undefined) owner.task = command.task;
+			if (
+				mountAllowsTasks &&
+				command.task !== undefined &&
+				!hasDeclaredPreview(entry, command.name) &&
+				command.approval !== 'required'
+			) {
+				owner.task = command.task;
+			}
 			if (taskState !== undefined) owner.taskState = taskState;
 		}
 		warnings.push(
@@ -1201,7 +1219,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				await next.close().catch(() => {});
 				return supersededAnswer();
 			}
-			const catalog = install(found);
+			const catalog = install(found, next);
 			const before = transport;
 			transport = next;
 			await before?.close().catch(() => {});
