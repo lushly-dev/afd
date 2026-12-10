@@ -14,11 +14,17 @@
  *
  * Nothing is carried when a moved file is one that the planning itself, or every suite, reads:
  * the scope's global inputs, the lockfile and toolchain pins, `.gitattributes`, the lanes in
- * architecture.json,
- * any `.github/` file outside a workflow or action, and the scripts verify runs from
- * (`carryBlocker`). `scripts/affected/suites.generated.mjs` is the exception. It is generated
- * from the workflows (`pnpm check:ci` keeps it in step, in `check`), so a suite whose definition
- * changed is one whose workflow file moved, and that suite runs again.
+ * architecture.json when their scope-affecting definition changed between the prior pass and the
+ * current checkout, any `.github/` file outside a workflow or action, and the scripts verify runs
+ * from (`carryBlocker`). Non-lane edits to `architecture.json` (units, public surfaces, boundary
+ * rules, prose reasons) do not change `scripts/affected/scope.mjs` or `laneGate`: `check (ci.yml)`
+ * always reruns `check:boundaries`, and workflows whose `pull_request.paths` name
+ * `architecture.json` (`alfred.yml`, `loam.yml`, `umbel.yml`) still rerun via `reachingFile`
+ * (lushly-dev/afd#4880). Likewise, `botcore.toml` is not read by `scope.mjs`, so only workflows
+ * whose paths name it (`alfred.yml`, `botcore-factory.yml`) rerun. `scripts/affected/suites.generated.mjs`
+ * is the exception among scripts: it is generated from the workflows (`pnpm check:ci` keeps it in
+ * step, in `check`), so a suite whose definition changed is one whose workflow file moved, and
+ * that suite runs again.
  *
  * The record of such a run is schema 2 (scripts/verify-record.mjs). Only the lane's
  * verify-record check accepts it, together with the record of the pass it carries from.
@@ -32,7 +38,6 @@ import { matchesFilters } from './affected/suites.mjs';
 const BLOCKING_FILES = new Set([
 	'pnpm-lock.yaml',
 	'Cargo.lock',
-	'architecture.json',
 	'scripts/cargo-target.mjs',
 	'scripts/rust-sweep.mjs',
 	'scripts/sync-ci.mjs',
@@ -47,9 +52,78 @@ const TOOLCHAIN = /(^|\/)(rust-toolchain(\.toml)?|\.cargo\/.*)$/;
 /** Rewrites the checked-out bytes of files no diff names (line endings, `-text`). */
 const ATTRIBUTES = /(^|\/)\.gitattributes$/;
 
-/** Why `file` moving leaves nothing to carry, or null when suites may still be carried. */
-export function blocks(file) {
+const isPlainObject = (value) =>
+	value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function canonicalValue(value) {
+	if (Array.isArray(value)) return value.map(canonicalValue);
+	if (isPlainObject(value)) {
+		const out = Object.create(null);
+		for (const key of Object.keys(value).sort()) {
+			if (value[key] !== undefined) out[key] = canonicalValue(value[key]);
+		}
+		return out;
+	}
+	return value;
+}
+
+/**
+ * Normalizes the scope-relevant `lanes` entries of `architecture.json`, or returns null when the
+ * text cannot be parsed as a valid architecture object with an optional array of lane objects.
+ * Only `reason` (documentation prose) is omitted, so any new functional field fails closed.
+ */
+function parseArchitectureLanes(text) {
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return null;
+	}
+	if (!isPlainObject(parsed)) return null;
+	const lanes = parsed.lanes === undefined ? [] : parsed.lanes;
+	if (!Array.isArray(lanes)) return null;
+	const normalized = [];
+	for (const lane of lanes) {
+		if (!isPlainObject(lane)) return null;
+		const { reason: _reason, ...rest } = lane;
+		normalized.push(canonicalValue(rest));
+	}
+	return normalized;
+}
+
+/**
+ * Why an `architecture.json` move leaves nothing to carry, or null when its `lanes` definition is
+ * unchanged between `prior` and `current`. Fails closed whenever either side cannot be read or
+ * parsed, or when no file reader was supplied.
+ */
+function architectureBlocker(readFile) {
+	if (typeof readFile !== 'function') return 'architecture.json moved';
+	let priorText;
+	let currentText;
+	try {
+		priorText = readFile('prior', 'architecture.json');
+		currentText = readFile('current', 'architecture.json');
+	} catch {
+		return 'architecture.json moved (could not read both versions)';
+	}
+	if (typeof priorText !== 'string' || typeof currentText !== 'string')
+		return 'architecture.json moved (could not read both versions)';
+	const priorLanes = parseArchitectureLanes(priorText);
+	const currentLanes = parseArchitectureLanes(currentText);
+	if (priorLanes === null || currentLanes === null)
+		return 'architecture.json moved (could not parse lanes)';
+	if (JSON.stringify(priorLanes) !== JSON.stringify(currentLanes))
+		return 'architecture.json lanes changed';
+	return null;
+}
+
+/**
+ * Why `file` moving leaves nothing to carry, or null when suites may still be carried.
+ * @param {{ readFile?: (side: 'prior' | 'current', path: string) => string | null }} [options]
+ */
+export function blocks(file, options = {}) {
 	if (file === GENERATED) return null;
+	if (file === 'architecture.json') return architectureBlocker(options.readFile);
 	if (GLOBAL_FILES.has(file) || BLOCKING_FILES.has(file)) return `${file} moved`;
 	if (BLOCKING_PREFIXES.some((prefix) => file.startsWith(prefix))) return `${file} moved`;
 	if (TOOLCHAIN.test(file)) return `${file} pins a toolchain`;
@@ -64,9 +138,9 @@ export function blocks(file) {
 }
 
 /** The first moved file that leaves nothing to carry, as a reason, or null. */
-export function carryBlocker(moved) {
+export function carryBlocker(moved, options = {}) {
 	for (const file of moved) {
-		const reason = blocks(file);
+		const reason = blocks(file, options);
 		if (reason) return reason;
 	}
 	return null;
@@ -90,8 +164,8 @@ export function reachingFile(workflow, trigger, moved) {
  * workflow's pull-request trigger, as `planSuites` reads it. With a blocker, nothing is carried.
  * @returns {{ plan: object[], carried: { workflow: string, steps: object[] }[], blocker: string | null }}
  */
-export function splitPlan(plan, moved, read) {
-	const blocker = carryBlocker(moved);
+export function splitPlan(plan, moved, read, options = {}) {
+	const blocker = carryBlocker(moved, options);
 	if (blocker) return { plan, carried: [], blocker };
 	const kept = [];
 	const carried = new Map();
@@ -111,8 +185,8 @@ export function splitPlan(plan, moved, read) {
  * `read(workflow)` gives a workflow's pull-request trigger in the checkout being pushed, or null.
  * @param {{ name: string, workflow: string }[]} carried
  */
-export function carryRefusal(carried, moved, read) {
-	const blocker = carryBlocker(moved);
+export function carryRefusal(carried, moved, read, options = {}) {
+	const blocker = carryBlocker(moved, options);
 	if (blocker) return `nothing may be carried: ${blocker}`;
 	for (const { name, workflow } of carried) {
 		if (typeof workflow !== 'string' || !/^[\w.-]+\.ya?ml$/.test(workflow))

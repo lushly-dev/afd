@@ -16,7 +16,8 @@
  * pass on, which the record must name. The check reads what changed since that head in the slot
  * checkout (`git diff --name-only --no-renames -z <prior head> HEAD`), and this checkout's own
  * `carryRefusal` decides whether each carried suite was carried rightly, reading the workflow's
- * paths in the slot checkout.
+ * paths in the slot checkout and comparing `architecture.json` at `priorHead` and `HEAD` when it
+ * moved.
  *
  * Prints JSON `{ accepted, reason }` to stdout; exits 0 when accepted, 3 when refused, and
  * 1 when the inputs cannot be read.
@@ -57,6 +58,15 @@ export function parseArgs(argv) {
 export function workflowTrigger(worktree, workflow, readText = readFileSync) {
 	try {
 		return readTrigger(readText(join(worktree, '.github/workflows', workflow), 'utf8'));
+	} catch {
+		return null;
+	}
+}
+
+/** Reads `file` at `ref` from git, or null when missing or unreadable so carry checks fail closed. */
+function readGitFile(runner, ref, file) {
+	try {
+		return runner(['show', `${ref}:${file}`]);
 	} catch {
 		return null;
 	}
@@ -114,13 +124,22 @@ export function checkExternalRecord({
 			} catch {}
 	}
 	const identity = currentIdentity(runner);
+	const validPriorHead = typeof priorHead === 'string' && /^[0-9a-f]{40}$/.test(priorHead);
+	const readFile = validPriorHead
+		? (side, file) =>
+				side === 'prior'
+					? readGitFile(runner, priorHead, file)
+					: side === 'current'
+						? readGitFile(runner, 'HEAD', file)
+						: null
+		: undefined;
 	const decision = acceptRecord({
 		record,
 		identity,
 		updates: updates ?? '',
 		prior,
 		changedSincePrior,
-		carryRefusal: (carried, moved) => carryRefusal(carried, moved, readTriggerOf),
+		carryRefusal: (carried, moved) => carryRefusal(carried, moved, readTriggerOf, { readFile }),
 		now,
 	});
 	return { code: decision.accepted ? 0 : REFUSED, ...decision };

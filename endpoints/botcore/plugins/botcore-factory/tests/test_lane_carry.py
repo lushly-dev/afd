@@ -58,9 +58,13 @@ def _entry(run) -> dict[str, Any]:
     return next(e for e in run.state()["queue"] if e["branch"] == BRANCH)
 
 
-def _validate_args(host: FakeLoamOsHost) -> list[list[str]]:
+def _validate_steps(host: FakeLoamOsHost) -> list[dict[str, Any]]:
     starts = [call for name, call in host.calls if name == "run-start"]
-    return [next(s["args"] for s in start["steps"] if s["label"] == "validate") for start in starts]
+    return [next(s for s in start["steps"] if s["label"] == "validate") for start in starts]
+
+
+def _validate_args(host: FakeLoamOsHost) -> list[list[str]]:
+    return [step["args"] for step in _validate_steps(host)]
 
 
 def _mark_partial(host: FakeLoamOsHost, run_id: str) -> None:
@@ -93,12 +97,18 @@ def test_a_main_moved_rerun_carries_from_the_full_pass_and_binds_it_at_the_push(
     checks: list[list[str]] = []
     _moved_twice(run, host, checks, moved=["endpoints/loam/a.ts", "shared.ts"])
     entry = _entry(run)
-    assert entry["anchor"]["head"] == FIRST and entry["anchor"]["run"] == "run-1"
+    assert (
+        entry["anchor"]["head"] == FIRST
+        and entry["anchor"]["base"] == "main-0"
+        and entry["anchor"]["run"] == "run-1"
+    )
     assert entry["carryFrom"] == FIRST and entry["carryRun"] == "run-1"
     assert _validate_args(host) == [
         ["pnpm", "verify"],
         ["pnpm", "verify", "--carry-from", FIRST, "--moved", "endpoints/loam/a.ts", "shared.ts"],
     ]
+    assert _validate_steps(host)[0].get("env") is None
+    assert _validate_steps(host)[1].get("env") == {"BOTCORE_CARRY_BASE": "main-0"}
     started = [r for r in run.store.read_records() if r["kind"] == "validation-started"][-1]
     assert started["carryFrom"] == FIRST and started["moved"] == 2
 
@@ -132,6 +142,38 @@ def test_a_second_move_after_a_partial_pass_still_carries_from_the_full_one(
     assert _validate_args(host)[-1][-3:] == ["--moved", "a.ts", "b.ts"]
 
 
+def test_anchor_keeps_validated_base_after_disjoint_base_advance(make_run, tmp_path: Path):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    checks: list[list[str]] = []
+    adapter = {"units": ["units"], "shared_paths": ["shared.ts"]}
+    _step(run, host, checks, **adapter)
+    # First move is disjoint while validating: advances to main-1 (validatedBase stays main-0)
+    # and opens the PR with a pending check.
+    run.change_world(
+        main={"head": "main-1", "changes": {"main-1": ["packages/b/y.ts"]}},
+        units={"packages/b/": ["package:b"]},
+        outcomes={"checks": {BRANCH: "pending"}},
+    )
+    _step(run, host, checks, advance=15, **adapter)
+    entry = _entry(run)
+    assert entry["state"] == "merging"
+    assert entry["validatedBase"] == "main-0" and entry["base"] == "main-1"
+
+    # Second move touches a shared input before merge: anchor keeps main-0, not main-1.
+    run.change_world(
+        main={
+            "head": "main-2",
+            "changes": {"main-2": ["shared.ts"], "b2c3d4e+main-2": ["shared.ts"]},
+        },
+        outcomes={"baseChanged": ["shared.ts"], "checks": {BRANCH: "success"}},
+    )
+    _step(run, host, checks, advance=15, **adapter)
+    entry = _entry(run)
+    assert entry["anchor"]["base"] == "main-0"
+    assert _validate_steps(host)[-1].get("env") == {"BOTCORE_CARRY_BASE": "main-0"}
+
+
 def test_a_rerun_that_carried_nothing_is_the_next_anchor(make_run, tmp_path: Path):
     # Its verify record is schema 1 (a moved lockfile ran everything), so later moves carry
     # from it rather than from the older pass the lockfile came after.
@@ -145,8 +187,13 @@ def test_a_rerun_that_carried_nothing_is_the_next_anchor(make_run, tmp_path: Pat
     )
     _step(run, host, checks, advance=15)
     entry = _entry(run)
-    assert entry["anchor"]["run"] == "run-2" and entry["anchor"]["head"] == SECOND
+    assert (
+        entry["anchor"]["run"] == "run-2"
+        and entry["anchor"]["head"] == SECOND
+        and entry["anchor"]["base"] == "main-1"
+    )
     assert _validate_args(host)[-1][-4:] == ["--carry-from", SECOND, "--moved", "a.ts"]
+    assert _validate_steps(host)[-1].get("env") == {"BOTCORE_CARRY_BASE": "main-1"}
 
 
 def test_without_revalidate_a_rerun_is_the_full_validation(make_run, tmp_path: Path):

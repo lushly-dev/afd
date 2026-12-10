@@ -48,6 +48,7 @@ import {
 	accessSync,
 	appendFileSync,
 	constants,
+	lstatSync,
 	readFileSync,
 	realpathSync,
 	statSync,
@@ -87,6 +88,8 @@ import { summaryLines } from './verify-steps.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = process.platform === 'win32';
 const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+const gitQuiet = (args) =>
+	execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 
 /** AFD_WORKSPACE_CONCURRENCY as a positive integer, or undefined when unset. */
 function concurrencyOf(value) {
@@ -609,10 +612,113 @@ export function preflightRustVerify(
 	return messages;
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
+function readGitFile(runGit, ref, file) {
+	try {
+		return runGit(['show', `${ref}:${file}`]);
+	} catch {
+		return null;
+	}
+}
+
+function hasCommit(runGit, commit) {
+	try {
+		runGit(['cat-file', '-e', `${commit}^{commit}`]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function resolveCommit(runGit, refs) {
+	for (const ref of refs) {
+		if (/^0+$/.test(ref)) continue;
+		try {
+			const sha = runGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).trim();
+			if (COMMIT_SHA.test(sha)) return sha;
+		} catch {}
+	}
+	return null;
+}
+
+function isStrictAncestor(runGit, ancestor, descendant) {
+	if (ancestor === descendant) return false;
+	try {
+		runGit(['merge-base', '--is-ancestor', ancestor, descendant]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Reads `file` at `priorHead` (from git) and in the current working tree (regular file only —
+ * stricter than `readLanes`, refusing symlinks on purpose). When `priorHead` is absent from git
+ * (inside a Loam OS machine, which bundles `head` and `base` with `base`'s ancestry, not an
+ * earlier folded `priorHead`), falls back to comparing `BOTCORE_CARRY_BASE` against the resolved
+ * base commit once `BOTCORE_CARRY_BASE` is verified to be a strict ancestor of it; `main`'s
+ * `verify-record-check.mjs` still reads `priorHead` and `HEAD` directly from the slot's git.
+ * Returns null on any failure so carry checks fail closed.
+ */
+export function carryFileReader(
+	runGit,
+	dir,
+	priorHead,
+	{ env = process.env, bases = DEFAULT_BASES } = {}
+) {
+	let mode = null;
+	let priorBase = null;
+	let currentBase = null;
+	const resolveMode = () => {
+		if (mode !== null) return mode;
+		if (hasCommit(runGit, priorHead)) {
+			mode = 'head';
+			return mode;
+		}
+		const candidate = env?.BOTCORE_CARRY_BASE;
+		if (typeof candidate === 'string' && COMMIT_SHA.test(candidate)) {
+			const base = resolveCommit(runGit, bases);
+			if (base && isStrictAncestor(runGit, candidate, base)) {
+				priorBase = candidate;
+				currentBase = base;
+				mode = 'base';
+				return mode;
+			}
+		}
+		mode = 'none';
+		return mode;
+	};
+	return (side, file) => {
+		const active = resolveMode();
+		if (active === 'head') {
+			if (side === 'prior') return readGitFile(runGit, priorHead, file);
+			if (side === 'current') {
+				try {
+					const target = join(dir, file);
+					if (!lstatSync(target).isFile()) return null;
+					return readFileSync(target, 'utf8');
+				} catch {
+					return null;
+				}
+			}
+			return null;
+		}
+		if (active === 'base') {
+			if (side === 'prior') return readGitFile(runGit, priorBase, file);
+			if (side === 'current') return readGitFile(runGit, currentBase, file);
+			return null;
+		}
+		return null;
+	};
+}
+
 async function verify(scope, options) {
 	const planned = planSuites(scope, { root });
 	const { plan, carried, blocker } = options.carryFrom
-		? splitPlan(planned, options.moved, (suite) => readSuiteTrigger(root, suite))
+		? splitPlan(planned, options.moved, (suite) => readSuiteTrigger(root, suite), {
+				readFile: carryFileReader(gitQuiet, root, options.carryFrom, { bases: options.bases }),
+			})
 		: { plan: planned, carried: [], blocker: null };
 	console.error(`[verify] check (ci.yml): ${describeRun(scope, scope.affected)}`);
 	let workflow = null;
