@@ -541,15 +541,20 @@ nothing between them could keep a task to its person.
 
 Phase 6's 8.1 step 6 changes for an entry with `tasks = true`:
 
-1. **Accepted.** `tasks/get` and `tasks/cancel`, each with an `id` (a string or a safe integer) and
-   `params.taskId` a string of 1 to 128 characters; anything else is `400 REQUEST_INVALID`.
-   `tasks/update` stays `400 MOUNT_METHOD_REFUSED`, as every `tasks/*` method does for any other
-   entry.
+1. **Accepted.** `tasks/get` and `tasks/cancel`, each on MCP `2026-07-28` with the Tasks extension
+   declared, an `id` (a string or a safe integer), and `params.taskId` of 1 to 128 printable
+   non-whitespace ASCII characters (`/^[\x21-\x7e]{1,128}$/`, safe for the `Mcp-Name` header);
+   anything else is `400 REQUEST_INVALID`. `tasks/update` stays `400 MOUNT_METHOD_REFUSED`, as every
+   `tasks/*` method does for any other entry.
 2. **Declared, only where it may be.** A page's `tools/call` that declares the extension is forwarded
    with it only when the entry says `tasks = true`, the decision is a command's (step 9's effective
    command, not discovery or a session message), the command's entry has no `preview`, its catalog
    says `task` `optional` or `required` and no `approval: 'required'`, and the message carries no
-   approval handle. Anything else that declares it is `400 REQUEST_INVALID`, and nothing is
+   approval handle. Because AFD's `StreamableHttpTransport` with `tasks: true` declares capabilities
+   per connection (5.2), its `server/discover` probe also carries the Tasks extension; the relay
+   accepts the extension on `server/discover` for `tasks = true` entries on MCP `2026-07-28` and
+   strips it to `clientCapabilities: {}` when rebuilding the probe so no capability declaration is
+   forwarded on discovery. Anything else that declares it is `400 REQUEST_INVALID`, and nothing is
    forwarded. The rebuilt request's `clientCapabilities` is then
    `{ extensions: { "io.modelcontextprotocol/tasks": {} } }`, and nothing else: never an
    elicitation capability.

@@ -6,6 +6,7 @@
 
 import {
 	APPROVAL_META_KEY,
+	APPROVER_PROTOCOL,
 	holdsApprovalKey,
 	SCOPE_V1,
 	type ScopeV1,
@@ -34,10 +35,20 @@ export const VIEW_METHODS = Object.freeze([
 	'resources/templates/list',
 ] as const);
 
-export type AcceptedMethod = (typeof ACCEPTED_METHODS)[number] | (typeof VIEW_METHODS)[number];
+/** The two more it accepts for an instance whose entry says `tasks = true` (Mail tasks/spec.md §7.3, R-T1). */
+export const TASK_METHODS = Object.freeze(['tasks/get', 'tasks/cancel'] as const);
+
+/** MCP Tasks extension identifier in `io.modelcontextprotocol/clientCapabilities.extensions` (SEP-2663). */
+export const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
+
+export type AcceptedMethod =
+	| (typeof ACCEPTED_METHODS)[number]
+	| (typeof VIEW_METHODS)[number]
+	| (typeof TASK_METHODS)[number];
 
 const ACCEPTED: ReadonlySet<string> = new Set(ACCEPTED_METHODS);
 const VIEWS: ReadonlySet<string> = new Set(VIEW_METHODS);
+const TASKS: ReadonlySet<string> = new Set(TASK_METHODS);
 
 /** A JSON-RPC id the relay takes: a string, or a safe integer. */
 export type RpcId = string | number;
@@ -52,6 +63,14 @@ export const SCOPE_KEY = 'dev.loam/scope';
 export const CALLER_KEY = 'dev.loam/caller';
 
 const CALLER_ID = /^[a-z][a-z0-9]{0,31}$/;
+
+/** Wire MCP task id: 1 to 128 printable non-whitespace ASCII characters (safe for `Mcp-Name`, §7.3). */
+export const TASK_ID_PATTERN = /^[\x21-\x7e]{1,128}$/;
+
+/** Whether `value` is a syntactically usable upstream task id (1 to 128 printable non-whitespace ASCII chars). */
+export function isValidTaskId(value: unknown): value is string {
+	return typeof value === 'string' && TASK_ID_PATTERN.test(value);
+}
 
 /** The meta-tools whose `arguments.meta` AFD lifts, and the relay reads scope from (`meta-argument.ts:65`). */
 const META_LIFTED: ReadonlySet<string> = new Set(['afd-call', 'afd-detail']);
@@ -77,6 +96,10 @@ export interface ParsedMessage {
 	 * for #4859): decided as one this relay does not carry, and never forwarded.
 	 */
 	asset?: true;
+	/** `tasks/get` and `tasks/cancel`'s `params.taskId`, 1 to 128 characters (§7.3 step 1). */
+	taskId?: string;
+	/** True when `params._meta['io.modelcontextprotocol/clientCapabilities']` declares the Tasks extension. */
+	tasksExtension?: boolean;
 	/** The handle of a person's approval, from `tools/call`'s `params._meta` (phase 5, 7.2). */
 	approval?: string;
 	/** `initialize`'s `params.protocolVersion` and `params.clientInfo`. */
@@ -153,6 +176,8 @@ export function parseMessage(
 		workspace: string;
 		/** The instance's entry says `views = true`: the relay takes its resources' two methods too. */
 		views?: boolean;
+		/** The instance's entry says `tasks = true`: the relay takes `tasks/get`, `tasks/cancel` and the Tasks extension. */
+		tasks?: boolean;
 	}
 ): ParsedMessage | RelayRefusal {
 	let value: unknown;
@@ -171,7 +196,11 @@ export function parseMessage(
 		return refusal('MOUNT_METHOD_REFUSED', 'The relay takes no JSON-RPC response from the page');
 	const { method } = value;
 	if (typeof method !== 'string') return invalid('The method is not a string');
-	if (!ACCEPTED.has(method) && !(options.views === true && VIEWS.has(method)))
+	if (
+		!ACCEPTED.has(method) &&
+		!(options.views === true && VIEWS.has(method)) &&
+		!(options.tasks === true && TASKS.has(method))
+	)
 		return refusal('MOUNT_METHOD_REFUSED', 'The relay does not forward this method');
 	const accepted = method as AcceptedMethod;
 	const notification = accepted.startsWith('notifications/');
@@ -202,6 +231,18 @@ export function parseMessage(
 		}
 		message.modern = { protocolVersion: version, ...(clientInfo ? { clientInfo } : {}) };
 	}
+	if (meta && CLIENT_CAPABILITIES_KEY in meta) {
+		const caps = meta[CLIENT_CAPABILITIES_KEY];
+		if (
+			isRecord(caps) &&
+			isRecord(caps.extensions) &&
+			Object.hasOwn(caps.extensions, TASKS_EXTENSION_ID) &&
+			caps.extensions[TASKS_EXTENSION_ID] !== undefined &&
+			caps.extensions[TASKS_EXTENSION_ID] !== false
+		) {
+			message.tasksExtension = true;
+		}
+	}
 	switch (accepted) {
 		case 'tools/call': {
 			const { name, arguments: args } = params ?? {};
@@ -229,6 +270,16 @@ export function parseMessage(
 			if (!/^ui:/i.test(uri)) message.asset = true;
 			else if (UI_VIEW_URI.test(uri)) message.uri = uri;
 			else return invalid('`params.uri` is not a `ui://` view');
+			break;
+		}
+		case 'tasks/get':
+		case 'tasks/cancel': {
+			const taskId = params?.taskId;
+			if (!isValidTaskId(taskId))
+				return invalid(
+					'`params.taskId` must be 1 to 128 printable non-whitespace ASCII characters'
+				);
+			message.taskId = taskId;
 			break;
 		}
 		case 'initialize': {
@@ -281,5 +332,32 @@ export function parseMessage(
 		return invalid('The caller in `_meta` and in `arguments.meta` differ');
 	const caller = callerFromMeta ?? callerFromArguments;
 	if (caller) message.caller = caller;
+	// Mail F8 §7.3 step 1–2: task methods take no scope/caller, and the Tasks extension is only
+	// admitted on `tasks = true` entries on MCP 2026-07-28 for `tools/call` (without approval),
+	// `tasks/get`, `tasks/cancel`, or the SDK's `server/discover` probe (stripped on rebuild).
+	if (accepted === 'tasks/get' || accepted === 'tasks/cancel') {
+		if (message.scope !== undefined)
+			return invalid('Task methods carry no scope; the recorded task holds its scope');
+		if (message.caller !== undefined)
+			return invalid('Task methods carry no caller; the recorded task holds its caller');
+		if (message.modern?.protocolVersion !== APPROVER_PROTOCOL)
+			return invalid('Task methods require MCP 2026-07-28');
+		if (message.tasksExtension !== true)
+			return invalid('Task methods must declare the Tasks extension');
+	}
+	if (message.tasksExtension) {
+		if (options.tasks !== true) return invalid('This instance does not allow MCP Tasks');
+		if (message.modern?.protocolVersion !== APPROVER_PROTOCOL)
+			return invalid('The Tasks extension requires MCP 2026-07-28');
+		if (
+			accepted !== 'tools/call' &&
+			accepted !== 'tasks/get' &&
+			accepted !== 'tasks/cancel' &&
+			accepted !== 'server/discover'
+		)
+			return invalid('This method cannot declare the Tasks extension');
+		if (accepted === 'tools/call' && message.approval !== undefined)
+			return invalid('A task-declaring call cannot carry an approval handle');
+	}
 	return message;
 }

@@ -39,7 +39,7 @@ export interface ViewChunk {
 /** What the `mount` chunk gives this port. */
 export interface MountChunk {
 	/** `relayed`: `loam-host` serves the deployment, so the route is its relay, whose refusal mark is read (#3837). */
-	createMountTransport(url: string, relayed?: boolean): MountTransport;
+	createMountTransport(url: string, relayed?: boolean, tasks?: boolean): MountTransport;
 	/** The desktop's, over the Rust host by instance (phase 6 specification, 10.4; F8 §5.2). */
 	createDesktopMountTransport(
 		instance: string,
@@ -172,7 +172,7 @@ export function webPorts(
 			const approvals = (entry as { approvals?: unknown }).approvals === 'shell';
 			const tasks = (entry as { tasks?: unknown }).tasks === true;
 			if (!desktop) {
-				const transport = chunk.createMountTransport(url, relayed);
+				const transport = chunk.createMountTransport(url, relayed, tasks);
 				return relayed && approvals ? relayedApprovals(transport) : transport;
 			}
 			return chunk.createDesktopMountTransport(

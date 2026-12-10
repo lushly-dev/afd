@@ -13,10 +13,16 @@
  */
 
 import {
+	MODERN_PROTOCOL_VERSION,
 	StreamableHttpTransport,
 	type StreamableHttpTransportOptions,
 } from '@lushly-dev/afd-client/streamable-http';
-import type { McpToolCallResult, MountTransport } from '@lushly-dev/loam-kernel';
+import type {
+	McpTaskInfo,
+	McpTaskState,
+	McpToolCallResult,
+	MountTransport,
+} from '@lushly-dev/loam-kernel';
 import type { MountFailureCode } from '@lushly-dev/loam-kernel/mounted';
 import {
 	isJSONRPCErrorResponse,
@@ -133,12 +139,13 @@ const CUT_STREAMS = new Map<string, MountFailureCode>();
 const CUT_NONCE_MS = 60_000;
 
 /**
- * The id of a body that is one `tools/call`, whose stream must end in its response. Only a call's: the SDK reads a
- * JSON-RPC error to `server/discover` or `initialize` as the era's answer, and a connection has its own deadline.
+ * The id of a body that is one `tools/call` or `tasks/*`, whose stream must end in its response. Only those: the SDK
+ * reads a JSON-RPC error to `server/discover` or `initialize` as the era's answer, and a connection has its own deadline.
  */
 function callIdOf(body: unknown): string | number | undefined {
 	const { id, method } = requestOf(body);
-	return method === 'tools/call' && (typeof id === 'string' || typeof id === 'number')
+	return (method === 'tools/call' || method === 'tasks/get' || method === 'tasks/cancel') &&
+		(typeof id === 'string' || typeof id === 'number')
 		? id
 		: undefined;
 }
@@ -437,9 +444,13 @@ const CLIENT = {
 /** The hosted lane's client: the same, reading the relay's mark. */
 const RELAY_CLIENT = { ...CLIENT, fetch: relayFetch } as const;
 
+/** The lazy second transport's options for MCP Tasks on modern era (Mail F8 §5.2). */
+const TASKS_CLIENT = { ...CLIENT, mode: 'modern', tasks: true } as const;
+const RELAY_TASKS_CLIENT = { ...RELAY_CLIENT, mode: 'modern', tasks: true } as const;
+
 /** A refusal that says only its code. */
 class MountRefusal extends Error {
-	constructor(readonly code: MountFailureCode) {
+	constructor(readonly code: MountFailureCode | 'HOST_LOAM_TASK_NOT_SUPPORTED') {
 		super(code);
 		this.name = 'MountRefusal';
 	}
@@ -490,6 +501,8 @@ export interface MountTransportOptions {
 	 * as on a static deployment, a marked answer is read as an instance's and nothing is refreshed (#3837).
 	 */
 	relay?: (() => void) | false | undefined;
+	/** Whether the entry opts in to MCP Tasks (`tasks = true`, Mail F8 §5.2). Task methods are omitted unless `true`. */
+	tasks?: boolean;
 }
 
 type TransportClass = new (
@@ -506,6 +519,30 @@ export function createMountTransport(
 	let id = 0;
 	/** The relay ended this session (`MOUNT_SESSION_UNKNOWN`): the next request connects again before it sends (8.1, 16). */
 	let reconnect = false;
+	/** The version negotiated by the primary transport; the lazy task transport only opens on modern era (§5.2). */
+	let negotiatedVersion: string | undefined;
+	let closed = false;
+	let tasksTransport: InstanceType<TransportClass> | undefined;
+	let tasksConnect: Promise<void> | undefined;
+	let tasksAbort: AbortController | undefined;
+
+	function resetTasks(): void {
+		tasksAbort?.abort(new Error('Tasks transport reset'));
+		tasksAbort = undefined;
+		tasksTransport?.disconnect();
+		tasksTransport = undefined;
+		tasksConnect = undefined;
+	}
+
+	function awaitWithSignal(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+		if (!signal) return promise;
+		if (signal.aborted) return Promise.reject(new MountRefusal('MOUNT_UNREACHABLE'));
+		return new Promise<void>((resolve, reject) => {
+			const onAbort = () => reject(new MountRefusal('MOUNT_UNREACHABLE'));
+			signal.addEventListener('abort', onAbort, { once: true });
+			promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+		});
+	}
 
 	/** The refusal for `cause`, after what it asks of the transport: a refresh, or a closed session. */
 	function refused(cause: unknown): MountRefusal {
@@ -515,12 +552,15 @@ export function createMountTransport(
 		} else if (refusal.code === 'MOUNT_SESSION_UNKNOWN') {
 			// The SDK does not start a new session by itself, so the transport is closed and the next call reconnects.
 			transport.disconnect();
+			resetTasks();
 			reconnect = true;
 		}
 		return refusal;
 	}
 
 	async function connect(signal?: AbortSignal): Promise<{ protocolVersion: string }> {
+		closed = false;
+		resetTasks();
 		try {
 			await transport.connect(signal);
 		} catch (cause) {
@@ -531,25 +571,142 @@ export function createMountTransport(
 		// negotiated did not finish a handshake, so what answered is not an MCP server.
 		const { protocolVersion } = transport;
 		if (protocolVersion === undefined) throw new MountRefusal('MOUNT_UNREACHABLE');
+		negotiatedVersion = protocolVersion;
 		return { protocolVersion };
 	}
 
-	async function request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
-		if (reconnect) await connect(signal);
+	/** Maps a JSON-RPC error response to a `MountRefusal` (Mail F8 §5.1). */
+	function errorRefusal(
+		error: { code?: unknown; data?: unknown },
+		method: string,
+		tasksExtension: boolean
+	): MountRefusal {
+		const cut = cutCode(error);
+		if (cut !== undefined) return new MountRefusal(cut);
+		if (error.code === -32602 && (method === 'tasks/get' || method === 'tasks/cancel')) {
+			return new MountRefusal('MOUNT_TASK_UNKNOWN');
+		}
+		if (error.code === -32021 && method === 'tools/call' && !tasksExtension) {
+			return new MountRefusal('MOUNT_TASK_REQUIRED');
+		}
+		return new MountRefusal('MOUNT_RESULT_INVALID');
+	}
+
+	async function sendOn(
+		target: InstanceType<TransportClass>,
+		method: string,
+		params: unknown,
+		signal: AbortSignal | undefined,
+		tasksExtension: boolean
+	): Promise<unknown> {
 		let response: Awaited<ReturnType<StreamableHttpTransport['send']>>;
 		try {
-			response = await transport.send(
-				{ jsonrpc: '2.0', id: ++id, method, params } as never,
-				signal
-			);
+			response = await target.send({ jsonrpc: '2.0', id: ++id, method, params } as never, signal);
 		} catch (cause) {
 			throw refused(cause);
 		}
 		// A JSON-RPC error is an answer, and not a `CommandResult`. The server's text stays out of it. One that
 		// `watchStream` wrote for a stream that ended without its response carries that stream's code.
-		if (response.error) throw new MountRefusal(cutCode(response.error) ?? 'MOUNT_RESULT_INVALID');
+		if (response.error) throw errorRefusal(response.error, method, tasksExtension);
 		return response.result;
 	}
+
+	async function request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+		if (reconnect) await connect(signal);
+		return sendOn(transport, method, params, signal, false);
+	}
+
+	/** Lazily opens the second modern-only `StreamableHttpTransport` with `tasks: true` (§5.2). */
+	async function ensureTasksTransport(signal?: AbortSignal): Promise<InstanceType<TransportClass>> {
+		if (signal?.aborted) throw new MountRefusal('MOUNT_UNREACHABLE');
+		if (reconnect) await connect(signal);
+		if (negotiatedVersion !== MODERN_PROTOCOL_VERSION) {
+			throw new MountRefusal(
+				negotiatedVersion === undefined ? 'MOUNT_UNREACHABLE' : 'HOST_LOAM_TASK_NOT_SUPPORTED'
+			);
+		}
+		if (!tasksTransport) {
+			const candidate = new Transport(url, options.relay ? RELAY_TASKS_CLIENT : TASKS_CLIENT);
+			const abortController = new AbortController();
+			const opening = candidate.connect(abortController.signal).then(
+				() => {
+					if (closed || tasksTransport !== candidate) {
+						candidate.disconnect();
+						if (tasksTransport === candidate) {
+							tasksTransport = undefined;
+							tasksConnect = undefined;
+							tasksAbort = undefined;
+						}
+						throw new MountRefusal('MOUNT_UNREACHABLE');
+					}
+					if (candidate.protocolVersion !== MODERN_PROTOCOL_VERSION) {
+						candidate.disconnect();
+						if (tasksTransport === candidate) {
+							tasksTransport = undefined;
+							tasksConnect = undefined;
+							tasksAbort = undefined;
+						}
+						throw new MountRefusal('HOST_LOAM_TASK_NOT_SUPPORTED');
+					}
+				},
+				(cause) => {
+					candidate.disconnect();
+					if (tasksTransport === candidate) {
+						tasksTransport = undefined;
+						tasksConnect = undefined;
+						tasksAbort = undefined;
+					}
+					throw refused(cause);
+				}
+			);
+			// Prevent unhandled rejection when every awaiting caller aborted before `opening` settled.
+			void opening.catch(() => {});
+			tasksTransport = candidate;
+			tasksConnect = opening;
+			tasksAbort = abortController;
+		}
+		const target = tasksTransport;
+		await awaitWithSignal(tasksConnect as Promise<void>, signal);
+		return target;
+	}
+
+	async function requestTasks(
+		method: string,
+		params: unknown,
+		signal?: AbortSignal
+	): Promise<unknown> {
+		const target = await ensureTasksTransport(signal);
+		return sendOn(target, method, params, signal, true);
+	}
+
+	const taskMethods: Pick<MountTransport, 'callToolAsTask' | 'getTask' | 'cancelTask'> =
+		options.tasks === true
+			? {
+					/** `MountTransportV4` (Mail F8 §5.1–§5.2): `tools/call` declaring the Tasks extension on the lazy second transport. */
+					async callToolAsTask(name, args, signal, meta) {
+						const raw = await requestTasks(
+							'tools/call',
+							{ name, arguments: args ?? {}, ...(meta ? { _meta: meta } : {}) },
+							signal
+						);
+						if (
+							typeof raw === 'object' &&
+							raw !== null &&
+							(raw as { resultType?: unknown }).resultType === 'task'
+						) {
+							return { task: raw as McpTaskInfo };
+						}
+						return { result: raw as McpToolCallResult };
+					},
+					async getTask(taskId, signal) {
+						return (await requestTasks('tasks/get', { taskId }, signal)) as McpTaskState;
+					},
+					async cancelTask(taskId, signal) {
+						const raw = await requestTasks('tasks/cancel', { taskId }, signal);
+						return typeof raw === 'object' && raw !== null ? (raw as Partial<McpTaskState>) : {};
+					},
+				}
+			: {};
 
 	return {
 		connect,
@@ -571,6 +728,7 @@ export function createMountTransport(
 				signal
 			)) as McpToolCallResult;
 		},
+		...taskMethods,
 		/**
 		 * `MountTransportV3` (phase 5 specification, 9.3): the server's resources, for `shell-open`'s mounted view, which the
 		 * kernel bounds. The hosted relay forwards both only for an instance whose entry says `views = true` (phase 6's 8.1).
@@ -592,7 +750,10 @@ export function createMountTransport(
 		 * upstream session itself (phase 6 specification, 8.1 step 16). This resolves when no further call can go out.
 		 */
 		close() {
+			closed = true;
 			reconnect = false;
+			negotiatedVersion = undefined;
+			resetTasks();
 			transport.disconnect();
 			return Promise.resolve();
 		},
@@ -606,9 +767,15 @@ export function createMountTransport(
  */
 export function mountPorts(refresh: () => void, invoke?: DesktopInvoke | null) {
 	return {
-		createMountTransport: (url: string, relayed?: boolean) =>
-			createMountTransport(url, undefined, { relay: relayed && refresh }),
-		createDesktopMountTransport: (instance: string, options?: { era?: 'modern' }) =>
+		createMountTransport: (url: string, relayed?: boolean, tasks?: boolean) =>
+			createMountTransport(url, undefined, {
+				relay: relayed && refresh,
+				...(tasks !== undefined ? { tasks } : {}),
+			}),
+		createDesktopMountTransport: (
+			instance: string,
+			options?: { era?: 'modern'; approvals?: boolean; tasks?: boolean }
+		) =>
 			createDesktopMountTransport(
 				instance,
 				invoke === undefined ? options : { ...options, invoke }

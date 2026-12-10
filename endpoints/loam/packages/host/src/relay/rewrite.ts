@@ -73,9 +73,23 @@ const TOKEN_MIN = 16;
 /** The most tokens one answer is searched for: a held answer says one, in a place or two. */
 const TOKENS_MAX = 4;
 
+/** Extracts approval tokens from a `CallToolResult` (`structuredContent` or JSON text parts). */
+function callResultTokens(callResult: Readonly<Record<string, unknown>>): string[] {
+	const first = takeToken(bodyOf(callResult).body);
+	if (callResult.isError !== true && first === undefined) return [];
+	const parts = Array.isArray(callResult.content) ? callResult.content : [];
+	return [
+		first,
+		...parts.map((part) =>
+			isRecord(part) && typeof part.text === 'string' ? takeToken(parsed(part.text)) : undefined
+		),
+	].filter((token) => token !== undefined);
+}
+
 /**
  * The tokens a held answer says, read only where one is: the `CommandResult` of a failed result, in `structuredContent` or a
- * text part's JSON, or an error's `data`. Never from what a command returned, which may be anyone's text.
+ * text part's JSON, or an error's `data` — including a completed or failed `tasks/get` answer's nested `result` or `error`
+ * (Mail F8 §7.3 step 6, R-T7). Never from what a command returned, which may be anyone's text.
  */
 function tokensOf({ error, result }: RpcResponse): string[] {
 	if (error) {
@@ -83,15 +97,17 @@ function tokensOf({ error, result }: RpcResponse): string[] {
 		return [direct, takeToken(error.data)].filter((token) => typeof token === 'string');
 	}
 	if (!isRecord(result)) return [];
-	const first = takeToken(bodyOf(result).body);
-	if (result.isError !== true && first === undefined) return [];
-	const parts = Array.isArray(result.content) ? result.content : [];
-	return [
-		first,
-		...parts.map((part) =>
-			isRecord(part) && typeof part.text === 'string' ? takeToken(parsed(part.text)) : undefined
-		),
-	].filter((token) => token !== undefined);
+	const found = callResultTokens(result);
+	if (isRecord(result.result)) {
+		found.push(...callResultTokens(result.result));
+	}
+	if (isRecord(result.error) && isRecord(result.error.data)) {
+		const direct = result.error.data.approvalToken;
+		if (typeof direct === 'string') found.push(direct);
+		const nested = takeToken(result.error.data);
+		if (nested !== undefined) found.push(nested);
+	}
+	return found;
 }
 
 /** Whether any string or key of `value` holds one of `tokens`, read decoded, in its JSON text parts too. */
@@ -138,8 +154,20 @@ export function withoutApprovals({ hold, carried }: ApprovalsPassed = {}): Rewri
 		}
 		const { result } = response;
 		let clean = withoutTokens(result);
-		if (isRecord(clean) && clean.content !== undefined)
-			clean = { ...clean, content: textWithoutTokens(clean.content) };
+		if (isRecord(clean)) {
+			let record: Readonly<Record<string, unknown>> = clean;
+			if (record.content !== undefined) {
+				record = { ...record, content: textWithoutTokens(record.content) };
+			}
+			// A completed `tasks/get` nests its `CallToolResult` at `result.result`: scrub JSON text parts there too (R-T7).
+			if (isRecord(record.result) && record.result.content !== undefined) {
+				record = {
+					...record,
+					result: { ...record.result, content: textWithoutTokens(record.result.content) },
+				};
+			}
+			clean = record;
+		}
 		if (holdsAny(clean, tokens)) return undefined;
 		const token = isRecord(result) ? takeToken(bodyOf(result).body) : undefined;
 		if (token === undefined || !hold || !isRecord(clean)) return { ...response, result: clean };

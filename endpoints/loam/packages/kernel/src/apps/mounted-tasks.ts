@@ -262,6 +262,19 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 						}),
 					};
 				}
+				if (
+					(cause as { code?: unknown } | null | undefined)?.code === 'HOST_LOAM_TASK_NOT_SUPPORTED'
+				) {
+					return {
+						ok: false,
+						result: kernelFailure(
+							'HOST_LOAM_TASK_NOT_SUPPORTED',
+							'This command cannot run as a task here',
+							`Call ${commandName} directly`,
+							{ retryable: false }
+						),
+					};
+				}
 				const code = failureOf(cause, signal);
 				if (code === 'RATE_LIMITED') {
 					return {

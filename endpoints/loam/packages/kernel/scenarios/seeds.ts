@@ -72,6 +72,7 @@ import { AGENT_MEMBER_TABLE } from '../src/scope/tables.js';
 import { createFixedEnvironment } from '../src/testing.js';
 import type { KernelPorts, LoamKernel } from '../src/types.js';
 import { LOAM, type SeedAppV1, seedApps } from './apps.js';
+import { f8Hosted } from './f8-hosted-fixture.js';
 import { f8Base } from './f8-mail-fixture.js';
 import { P5_AUTONOMY } from './host-seed.js';
 import {
@@ -671,6 +672,7 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p7-doctype': () => p7Overlay('p7-doctype'),
 	'p7-affordance': () => p7Affordance(),
 	'f8-base': () => f8Base(P4_PERSON),
+	'f8-hosted': () => f8Hosted(),
 });
 
 /**
