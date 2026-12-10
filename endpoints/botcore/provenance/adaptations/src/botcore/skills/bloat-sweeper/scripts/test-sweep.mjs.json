@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/bloat-sweeper/scripts/test-sweep.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "414a83ddd73373920deb5c4849e8d65256ce41cc6cdfbdf38b7e6acd1088c13a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "bloat-sweeper: add tests mode that ranks test files (#4803)"
+}
