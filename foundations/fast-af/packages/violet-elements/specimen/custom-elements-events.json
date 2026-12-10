@@ -1,0 +1,637 @@
+{
+  "modules": [
+    {
+      "declarations": [
+        {
+          "tagName": "violet-accordion-item",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-alert",
+          "events": [
+            {
+              "name": "dismiss"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-approval-card",
+          "events": [
+            {
+              "name": "approve"
+            },
+            {
+              "name": "deny"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-calendar",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            },
+            {
+              "name": "pick"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-carousel",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-chat-composer",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "submit"
+            },
+            {
+              "name": "stop"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-chat-suggestions",
+          "events": [
+            {
+              "name": "select"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-checkbox",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-collection-state",
+          "events": [
+            {
+              "name": "retry"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-color-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-combobox",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-confirm-dialog",
+          "events": [
+            {
+              "name": "confirm"
+            },
+            {
+              "name": "cancel"
+            },
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid",
+          "events": [
+            {
+              "name": "sort-change"
+            },
+            {
+              "name": "selection-change"
+            },
+            {
+              "name": "filter-change"
+            },
+            {
+              "name": "active-cell-change"
+            },
+            {
+              "name": "cell-selection-change"
+            },
+            {
+              "name": "cell-copy"
+            },
+            {
+              "name": "cell-copy-error"
+            },
+            {
+              "name": "cell-paste"
+            },
+            {
+              "name": "cell-fill"
+            },
+            {
+              "name": "column-width-change"
+            },
+            {
+              "name": "edit-start"
+            },
+            {
+              "name": "edit-cancel"
+            },
+            {
+              "name": "cell-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid-attachment-cell",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            },
+            {
+              "name": "upload-request"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid-multi-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid-persona-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid-pill-select",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid-rating",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-data-grid-reference-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            },
+            {
+              "name": "query-change"
+            },
+            {
+              "name": "create-request"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-date-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            },
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-date-range-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            },
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-dialog",
+          "events": [
+            {
+              "name": "open-change"
+            },
+            {
+              "name": "request-close"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-error-notice",
+          "events": [
+            {
+              "name": "retry"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-file-explorer",
+          "events": [
+            {
+              "name": "folder-change"
+            },
+            {
+              "name": "folder-request"
+            },
+            {
+              "name": "selection-change"
+            },
+            {
+              "name": "item-activate"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-file-upload",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            },
+            {
+              "name": "remove"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-gantt",
+          "events": [
+            {
+              "name": "item-selection-change"
+            },
+            {
+              "name": "item-activate"
+            },
+            {
+              "name": "row-inspect"
+            },
+            {
+              "name": "expanded-change"
+            },
+            {
+              "name": "viewport-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-listbox",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-menu",
+          "events": [
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-menu-item",
+          "events": [
+            {
+              "name": "invoke"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-option",
+          "events": [
+            {
+              "name": "request-select"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-option-group",
+          "events": [
+            {
+              "name": "group-state-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-pagination",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-popover",
+          "events": [
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-radio",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-radio-group",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-range-slider",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-reasoning-block",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-segment",
+          "events": [
+            {
+              "name": "select-request"
+            },
+            {
+              "name": "disabled-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-segmented-control",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-select",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-slider",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-snackbar",
+          "events": [
+            {
+              "name": "dismiss"
+            },
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-switch",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-tabs",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-task-status",
+          "events": [
+            {
+              "name": "respond"
+            },
+            {
+              "name": "task-cancel"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-teaching-tip",
+          "events": [
+            {
+              "name": "open-change"
+            },
+            {
+              "name": "dismiss"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-text-area",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-text-field",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-time-picker",
+          "events": [
+            {
+              "name": "input"
+            },
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-toast",
+          "events": [
+            {
+              "name": "dismiss"
+            },
+            {
+              "name": "open-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-tool-call-card",
+          "events": [
+            {
+              "name": "approve"
+            },
+            {
+              "name": "deny"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-tool-result-card",
+          "events": [
+            {
+              "name": "change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-tree",
+          "events": [
+            {
+              "name": "change"
+            },
+            {
+              "name": "activate"
+            },
+            {
+              "name": "expanded-change"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-tree-item",
+          "events": [
+            {
+              "name": "select-request"
+            },
+            {
+              "name": "toggle-request"
+            }
+          ]
+        },
+        {
+          "tagName": "violet-undo-notice",
+          "events": [
+            {
+              "name": "undo"
+            },
+            {
+              "name": "dismiss"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

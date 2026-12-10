@@ -9,7 +9,9 @@ use rolldown::{
 };
 use rolldown_common::{InnerOptions, ModuleSideEffects, TreeshakeOptions};
 use rolldown_plugin::{
-    HookLoadArgs, HookLoadOutput, HookLoadReturn, HookUsage, Plugin, SharedLoadPluginContext,
+    HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
+    HookResolveIdReturn, HookUsage, Plugin, PluginContext, PluginContextResolveOptions,
+    SharedLoadPluginContext,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -126,6 +128,126 @@ fn vitest_browser(runtime: &str) -> String {
         .to_string()
 }
 
+/// Walk `start` and its ancestors for `node_modules/<relative>`.
+fn find_in_node_modules(start: &Path, relative: &str) -> Option<PathBuf> {
+    for ancestor in start.ancestors() {
+        let candidate = ancestor.join("node_modules").join(relative);
+        if candidate.exists() {
+            return Some(canonical(&candidate).unwrap_or(candidate));
+        }
+    }
+    None
+}
+
+fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
+    // Reject prerelease suffixes (`-alpha.1`) by splitting only on build metadata (`+`).
+    let core = version.trim().trim_start_matches('v').split('+').next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn read_package_json(package_dir: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(package_dir.join("package.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn package_version(package_dir: &Path) -> Option<(u64, u64, u64)> {
+    let manifest = read_package_json(package_dir)?;
+    parse_semver(manifest.get("version")?.as_str()?)
+}
+
+/// Conservative semver-range check for simple `^X.Y.Z`, `~X.Y.Z`, or exact `X.Y.Z` ranges on
+/// `major >= 1`. Any unrecognized range returns `false` (fail closed, no redirect).
+fn satisfies_dependency_range(version: (u64, u64, u64), range: &str) -> bool {
+    let trimmed = range.trim();
+    if version.0 == 0 {
+        return false;
+    }
+    if let Some(floor) = trimmed.strip_prefix('^') {
+        let Some(min) = parse_semver(floor) else {
+            return false;
+        };
+        return min.0 > 0 && version.0 == min.0 && version >= min;
+    }
+    if let Some(floor) = trimmed.strip_prefix('~') {
+        let Some(min) = parse_semver(floor) else {
+            return false;
+        };
+        return min.0 > 0 && version.0 == min.0 && version.1 == min.1 && version.2 >= min.2;
+    }
+    parse_semver(trimmed).is_some_and(|exact| exact.0 > 0 && version == exact)
+}
+
+/// If `resolved_id` points at `axe.js` with a sibling `axe.min.js`, return that minified path so
+/// unminified suite builds parse less than half as much JS per story while preserving whichever
+/// `axe-core` version the importer resolved.
+fn sibling_axe_min(resolved_id: &str) -> Option<String> {
+    let clean = resolved_id.split(['?', '#']).next().unwrap_or(resolved_id);
+    let path = Path::new(clean);
+    if path.file_name().and_then(|name| name.to_str()) != Some("axe.js") {
+        return None;
+    }
+    let minified = path.with_file_name("axe.min.js");
+    minified.is_file().then(|| {
+        canonical(&minified)
+            .unwrap_or(minified)
+            .display()
+            .to_string()
+    })
+}
+
+#[derive(Debug, Clone)]
+struct AriaQueryRedirect {
+    jest_dom_root: PathBuf,
+    jest_dom_aria_query: PathBuf,
+    dom_aria_query: PathBuf,
+}
+
+/// `@testing-library/dom` pins an exact `aria-query` patch while `@testing-library/jest-dom`
+/// resolves a newer patch within the same major, bundling two copies (~104 kB extra) in pnpm
+/// checkouts. Scope the deduplication strictly to imports originating inside `jest-dom` that
+/// resolve to `jest-dom`'s copy, and only when `dom`'s copy is `>= 1.0.0`, shares the same major,
+/// and satisfies `jest-dom`'s declared `aria-query` range. Consumer stories and third-party
+/// packages keep their own resolved `aria-query`.
+fn aria_query_redirect(runtime: &str, root: &Path) -> Option<AriaQueryRedirect> {
+    let runtime_dir = Path::new(runtime).parent();
+    let dom_pkg = find_in_node_modules(root, "@testing-library/dom").or_else(|| {
+        runtime_dir.and_then(|dir| find_in_node_modules(dir, "@testing-library/dom"))
+    })?;
+    let jest_dom_pkg = find_in_node_modules(root, "@testing-library/jest-dom").or_else(|| {
+        runtime_dir.and_then(|dir| find_in_node_modules(dir, "@testing-library/jest-dom"))
+    })?;
+    let dom_aria = find_in_node_modules(&dom_pkg, "aria-query")?;
+    let jest_aria = find_in_node_modules(&jest_dom_pkg, "aria-query")?;
+    if dom_aria == jest_aria {
+        return None;
+    }
+    let dom_version = package_version(&dom_aria)?;
+    let jest_version = package_version(&jest_aria)?;
+    if dom_version.0 == 0 || dom_version.0 != jest_version.0 {
+        return None;
+    }
+    let jest_manifest = read_package_json(&jest_dom_pkg)?;
+    let declared_range = jest_manifest
+        .get("dependencies")?
+        .get("aria-query")?
+        .as_str()?;
+    if !satisfies_dependency_range(dom_version, declared_range) {
+        return None;
+    }
+    Some(AriaQueryRedirect {
+        jest_dom_root: jest_dom_pkg,
+        jest_dom_aria_query: jest_aria,
+        dom_aria_query: dom_aria,
+    })
+}
+
 /// Files the load hook emits, such as `?url` imports and assets a stylesheet references,
 /// served as `assets/<name>-<hash>.<extension>`.
 type Assets = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
@@ -225,6 +347,8 @@ struct SpecimenLoad {
     extra_sources: ExtraSources,
     /// The bench root, which a `/` glob pattern starts from.
     root: PathBuf,
+    /// Scoped `aria-query` deduplication for `@testing-library/jest-dom` imports only.
+    aria_query: Option<AriaQueryRedirect>,
 }
 
 impl SpecimenLoad {
@@ -240,6 +364,77 @@ impl SpecimenLoad {
 impl Plugin for SpecimenLoad {
     fn name(&self) -> Cow<'static, str> {
         Cow::Borrowed("specimen:load")
+    }
+
+    async fn resolve_id(
+        &self,
+        ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        if args.is_entry {
+            return Ok(None);
+        }
+        if args.specifier == "axe-core" {
+            let options = PluginContextResolveOptions {
+                import_kind: args.kind,
+                is_entry: false,
+                skip_self: true,
+                ..Default::default()
+            };
+            if let Ok(resolved) = ctx
+                .resolve(args.specifier, args.importer, Some(options))
+                .await?
+                && let Some(minified) = sibling_axe_min(resolved.id.as_str())
+            {
+                return Ok(Some(HookResolveIdOutput::from_id(minified)));
+            }
+            return Ok(None);
+        }
+        if args.specifier == "aria-query"
+            && let Some(redirect) = &self.aria_query
+            && let Some(importer) = args.importer
+        {
+            let clean_importer = importer.split(['?', '#']).next().unwrap_or(importer);
+            let importer_path = canonical(Path::new(clean_importer))
+                .unwrap_or_else(|| PathBuf::from(clean_importer));
+            if importer_path.starts_with(&redirect.jest_dom_root) {
+                let first_options = PluginContextResolveOptions {
+                    import_kind: args.kind,
+                    is_entry: false,
+                    skip_self: true,
+                    ..Default::default()
+                };
+                if let Ok(resolved) = ctx
+                    .resolve(args.specifier, Some(importer), Some(first_options))
+                    .await?
+                {
+                    let clean_resolved = resolved
+                        .id
+                        .as_str()
+                        .split(['?', '#'])
+                        .next()
+                        .unwrap_or(resolved.id.as_str());
+                    let resolved_path = canonical(Path::new(clean_resolved))
+                        .unwrap_or_else(|| PathBuf::from(clean_resolved));
+                    if resolved_path.starts_with(&redirect.jest_dom_aria_query) {
+                        let target = redirect.dom_aria_query.display().to_string();
+                        let second_options = PluginContextResolveOptions {
+                            import_kind: args.kind,
+                            is_entry: false,
+                            skip_self: true,
+                            ..Default::default()
+                        };
+                        if let Ok(dom_resolved) = ctx
+                            .resolve(&target, Some(importer), Some(second_options))
+                            .await?
+                        {
+                            return Ok(Some(HookResolveIdOutput::from_resolved_id(dom_resolved)));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
@@ -316,7 +511,7 @@ impl Plugin for SpecimenLoad {
     }
 
     fn register_hook_usage(&self) -> HookUsage {
-        HookUsage::Load
+        HookUsage::ResolveId | HookUsage::Load
     }
 }
 
@@ -496,6 +691,7 @@ async fn bundle(
         assets: assets.clone(),
         extra_sources: extra_sources.clone(),
         root: source.root.clone(),
+        aria_query: aria_query_redirect(&source.runtime, &source.root),
     };
     let built = async {
         let mut bundler =
@@ -661,7 +857,9 @@ impl Generation {
 
 #[cfg(test)]
 mod tests {
-    use super::{Assets, guard_top_level_throws, stylesheet};
+    use super::{Assets, BenchSource, bundle, guard_top_level_throws, stylesheet};
+    use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn guards_only_top_level_throws() {
@@ -725,5 +923,312 @@ mod tests {
             )
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolve_id_scopes_axe_min_per_importer_and_aria_query_to_jest_dom() {
+        let base = std::env::temp_dir().join(format!("specimen-resolve-{}", uuid::Uuid::new_v4()));
+        let specimen_dir = base.join("specimen");
+        let runtime = specimen_dir.join("dist/browser/runtime.js");
+        let consumer_dir = base.join("consumer");
+        let work_dir = base.join("work");
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(consumer_dir.join("src")).unwrap();
+
+        // Specimen's own axe-core 4.14.0
+        let spec_axe = specimen_dir.join("node_modules/axe-core");
+        std::fs::create_dir_all(&spec_axe).unwrap();
+        std::fs::write(
+            spec_axe.join("package.json"),
+            r#"{"name":"axe-core","main":"axe.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            spec_axe.join("axe.js"),
+            "export default 'SPECIMEN_AXE_FULL';",
+        )
+        .unwrap();
+        std::fs::write(
+            spec_axe.join("axe.min.js"),
+            "export default 'SPECIMEN_AXE_MIN';",
+        )
+        .unwrap();
+
+        // Consumer's own axe-core 4.9.0 (plus a subpath that must not be rewritten)
+        let cons_axe = consumer_dir.join("node_modules/axe-core");
+        std::fs::create_dir_all(cons_axe.join("locales")).unwrap();
+        std::fs::write(
+            cons_axe.join("package.json"),
+            r#"{"name":"axe-core","main":"axe.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cons_axe.join("axe.js"),
+            "export default 'CONSUMER_AXE_FULL';",
+        )
+        .unwrap();
+        std::fs::write(
+            cons_axe.join("axe.min.js"),
+            "export default 'CONSUMER_AXE_MIN';",
+        )
+        .unwrap();
+        std::fs::write(
+            cons_axe.join("locales/fr.js"),
+            "export default 'CONSUMER_AXE_SUBPATH';",
+        )
+        .unwrap();
+
+        // Consumer's own aria-query 5.3.2 (with doc-pageheader)
+        let cons_aria = consumer_dir.join("node_modules/aria-query");
+        std::fs::create_dir_all(&cons_aria).unwrap();
+        std::fs::write(
+            cons_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"5.3.2","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cons_aria.join("index.js"),
+            "export const tag = 'CONSUMER_ARIA_532';",
+        )
+        .unwrap();
+
+        // Testing Library dom (5.3.0) and jest-dom (5.3.2 -> should redirect to dom's 5.3.0)
+        let dom_pkg = consumer_dir.join("node_modules/@testing-library/dom");
+        let dom_aria = dom_pkg.join("node_modules/aria-query");
+        std::fs::create_dir_all(&dom_aria).unwrap();
+        std::fs::write(
+            dom_pkg.join("package.json"),
+            r#"{"name":"@testing-library/dom","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dom_pkg.join("index.js"),
+            "import { tag } from 'aria-query'; export const domTag = tag;",
+        )
+        .unwrap();
+        std::fs::write(
+            dom_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"5.3.0","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dom_aria.join("index.js"),
+            "export const tag = 'DOM_ARIA_530';",
+        )
+        .unwrap();
+
+        let jest_pkg = consumer_dir.join("node_modules/@testing-library/jest-dom");
+        let jest_aria = jest_pkg.join("node_modules/aria-query");
+        std::fs::create_dir_all(&jest_aria).unwrap();
+        std::fs::write(
+            jest_pkg.join("package.json"),
+            r#"{"name":"@testing-library/jest-dom","main":"index.js","dependencies":{"aria-query":"^5.0.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            jest_pkg.join("index.js"),
+            "import { tag } from 'aria-query'; export const jestTag = tag;",
+        )
+        .unwrap();
+        std::fs::write(
+            jest_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"5.3.2","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            jest_aria.join("index.js"),
+            "export const tag = 'JEST_ARIA_532_DUP';",
+        )
+        .unwrap();
+
+        std::fs::write(
+            &runtime,
+            "import axe from 'axe-core';\nexport function installRuntime() { globalThis.__specAxe = axe; }\nexport async function installPage() {}\n",
+        )
+        .unwrap();
+        let story = consumer_dir.join("src/example.stories.js");
+        std::fs::write(
+            &story,
+            "import consAxe from 'axe-core';\nimport axeFr from 'axe-core/locales/fr.js';\nimport { tag as consAria } from 'aria-query';\nimport { domTag } from '@testing-library/dom';\nimport { jestTag } from '@testing-library/jest-dom';\nexport const report = [consAxe, axeFr, consAria, domTag, jestTag];\n",
+        )
+        .unwrap();
+
+        let source = BenchSource {
+            root: consumer_dir.clone(),
+            runtime: runtime.display().to_string(),
+            modules: vec![("s".into(), story.display().to_string())],
+            entries: json!([]),
+            defaults: json!({}),
+            work: work_dir.clone(),
+        };
+        let collect_js = |output: &super::Output| -> String {
+            output
+                .files
+                .iter()
+                .filter(|(name, _)| name.ends_with(".js"))
+                .map(|(_, file)| String::from_utf8_lossy(&file.body))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let all_js = collect_js(&bundle(&source, &source, &BTreeMap::new()).await.unwrap());
+        // Specimen runtime got its own axe.min.js; consumer story kept its own axe.min.js and subpath.
+        assert!(
+            all_js.contains("SPECIMEN_AXE_MIN"),
+            "missing specimen axe.min.js"
+        );
+        assert!(
+            all_js.contains("CONSUMER_AXE_MIN"),
+            "consumer axe-core was hijacked by specimen"
+        );
+        assert!(
+            all_js.contains("CONSUMER_AXE_SUBPATH"),
+            "axe-core subpath was rewritten"
+        );
+        assert!(!all_js.contains("SPECIMEN_AXE_FULL"));
+        assert!(!all_js.contains("CONSUMER_AXE_FULL"));
+        // jest-dom's duplicate aria-query was redirected to dom's 5.3.0, while consumer kept 5.3.2.
+        assert!(
+            all_js.contains("DOM_ARIA_530"),
+            "missing dom aria-query 5.3.0"
+        );
+        assert!(
+            all_js.contains("CONSUMER_ARIA_532"),
+            "consumer aria-query 5.3.2 was overridden"
+        );
+        assert!(
+            !all_js.contains("JEST_ARIA_532_DUP"),
+            "jest-dom duplicate aria-query was still bundled"
+        );
+
+        // When jest-dom requires a higher minimum (^5.3.2), do not downgrade it to dom's 5.3.0.
+        std::fs::write(
+            jest_pkg.join("package.json"),
+            r#"{"name":"@testing-library/jest-dom","main":"index.js","dependencies":{"aria-query":"^5.3.2"}}"#,
+        )
+        .unwrap();
+        let raised_js = collect_js(&bundle(&source, &source, &BTreeMap::new()).await.unwrap());
+        assert!(
+            raised_js.contains("JEST_ARIA_532_DUP"),
+            "jest-dom should keep its 5.3.2 copy when its declared minimum exceeds dom's 5.3.0"
+        );
+
+        // 0.x versions must never be deduplicated across minors/patches.
+        std::fs::write(
+            dom_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"0.5.0","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            jest_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"0.5.2","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            jest_pkg.join("package.json"),
+            r#"{"name":"@testing-library/jest-dom","main":"index.js","dependencies":{"aria-query":"^0.5.0"}}"#,
+        )
+        .unwrap();
+        let zero_js = collect_js(&bundle(&source, &source, &BTreeMap::new()).await.unwrap());
+        assert!(
+            zero_js.contains("JEST_ARIA_532_DUP"),
+            "0.x aria-query copies must not be deduplicated"
+        );
+
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn prerelease_aria_query_is_not_deduplicated() {
+        let base = std::env::temp_dir().join(format!("specimen-pre-{}", uuid::Uuid::new_v4()));
+        let specimen_dir = base.join("specimen");
+        let runtime = specimen_dir.join("dist/browser/runtime.js");
+        let consumer_dir = base.join("consumer");
+        let work_dir = base.join("work");
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(consumer_dir.join("src")).unwrap();
+
+        let dom_pkg = consumer_dir.join("node_modules/@testing-library/dom");
+        let dom_aria = dom_pkg.join("node_modules/aria-query");
+        std::fs::create_dir_all(&dom_aria).unwrap();
+        std::fs::write(
+            dom_pkg.join("package.json"),
+            r#"{"name":"@testing-library/dom","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dom_pkg.join("index.js"),
+            "import { tag } from 'aria-query'; export const domTag = tag;",
+        )
+        .unwrap();
+        std::fs::write(
+            dom_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"5.3.0-alpha.1","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dom_aria.join("index.js"),
+            "export const tag = 'DOM_PRERELEASE';",
+        )
+        .unwrap();
+
+        let jest_pkg = consumer_dir.join("node_modules/@testing-library/jest-dom");
+        let jest_aria = jest_pkg.join("node_modules/aria-query");
+        std::fs::create_dir_all(&jest_aria).unwrap();
+        std::fs::write(
+            jest_pkg.join("package.json"),
+            r#"{"name":"@testing-library/jest-dom","main":"index.js","dependencies":{"aria-query":"^5.0.0"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            jest_pkg.join("index.js"),
+            "import { tag } from 'aria-query'; export const jestTag = tag;",
+        )
+        .unwrap();
+        std::fs::write(
+            jest_aria.join("package.json"),
+            r#"{"name":"aria-query","version":"5.3.2","main":"index.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            jest_aria.join("index.js"),
+            "export const tag = 'JEST_STABLE_532';",
+        )
+        .unwrap();
+
+        std::fs::write(
+            &runtime,
+            "export function installRuntime(loaders) { globalThis.__loaders = loaders; }\nexport async function installPage() {}\n",
+        )
+        .unwrap();
+        let story = consumer_dir.join("src/example.stories.js");
+        std::fs::write(
+            &story,
+            "import { domTag } from '@testing-library/dom';\nimport { jestTag } from '@testing-library/jest-dom';\nexport const report = [domTag, jestTag];\n",
+        )
+        .unwrap();
+
+        let source = BenchSource {
+            root: consumer_dir.clone(),
+            runtime: runtime.display().to_string(),
+            modules: vec![("s".into(), story.display().to_string())],
+            entries: json!([]),
+            defaults: json!({}),
+            work: work_dir,
+        };
+        let all_js: String = bundle(&source, &source, &BTreeMap::new())
+            .await
+            .unwrap()
+            .files
+            .iter()
+            .filter(|(name, _)| name.ends_with(".js"))
+            .map(|(_, file)| String::from_utf8_lossy(&file.body))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_js.contains("JEST_STABLE_532"),
+            "prerelease dom aria-query must not replace jest-dom's stable copy"
+        );
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

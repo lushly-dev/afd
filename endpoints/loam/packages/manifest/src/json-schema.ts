@@ -10,11 +10,25 @@
  *   `propertyNames`, `minProperties` and `maxProperties` before being stripped from parsed output.
  */
 
-import { type ZodType, z } from 'zod';
+import {
+	type ZodString,
+	type ZodType,
+	any as zodAny,
+	array as zodArray,
+	fromJSONSchema as zodFromJSONSchema,
+	intersection as zodIntersection,
+	lazy as zodLazy,
+	never as zodNever,
+	object as zodObject,
+	tuple as zodTuple,
+	union as zodUnion,
+	unknown as zodUnknown,
+	xor as zodXor,
+} from 'zod';
 import { assertLinearSafePattern } from './safe-pattern.js';
 
 type Node = Record<string, unknown>;
-type JsonSchemaInput = Parameters<typeof z.fromJSONSchema>[0];
+type JsonSchemaInput = Parameters<typeof zodFromJSONSchema>[0];
 
 const isNode = (value: unknown): value is Node =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -225,21 +239,21 @@ function hasUniqueItems(items: unknown[]): boolean {
  */
 export function fromJsonSchema(schema: unknown): ZodType {
 	assertSafePatterns(schema);
-	if (!isNode(schema)) return z.fromJSONSchema(schema as JsonSchemaInput);
+	if (!isNode(schema)) return zodFromJSONSchema(schema as JsonSchemaInput);
 	if (!needsCustom(schema, schema, new Set())) {
-		return z.fromJSONSchema(schema as JsonSchemaInput);
+		return zodFromJSONSchema(schema as JsonSchemaInput);
 	}
 	const root = schema;
 	const refs = new Map<string, ZodType>();
 	const building = new Set<string>();
 
 	const convert = (node: unknown): ZodType => {
-		if (typeof node === 'boolean') return node ? z.any() : z.never();
-		if (!isNode(node)) return z.fromJSONSchema(node as JsonSchemaInput);
+		if (typeof node === 'boolean') return node ? zodAny() : zodNever();
+		if (!isNode(node)) return zodFromJSONSchema(node as JsonSchemaInput);
 
 		// Reject the same unsupported JSON Schema keywords that `z.fromJSONSchema` throws on.
 		if (node.not !== undefined) {
-			if (isNode(node.not) && Object.keys(node.not).length === 0) return z.never();
+			if (isNode(node.not) && Object.keys(node.not).length === 0) return zodNever();
 			throw new Error('not is not supported in Zod (except { not: {} } for never)');
 		}
 		if (node.unevaluatedItems !== undefined) {
@@ -268,7 +282,7 @@ export function fromJsonSchema(schema: unknown): ZodType {
 			const ref = node.$ref;
 			const cached = refs.get(ref);
 			if (cached) return cached;
-			if (building.has(ref)) return z.lazy(() => refs.get(ref) as ZodType);
+			if (building.has(ref)) return zodLazy(() => refs.get(ref) as ZodType);
 			building.add(ref);
 			const built = convert(resolveRef(root, ref));
 			building.delete(ref);
@@ -284,30 +298,30 @@ export function fromJsonSchema(schema: unknown): ZodType {
 			const options = node.anyOf.map(convert);
 			const union =
 				options.length === 0
-					? z.never()
+					? zodNever()
 					: options.length === 1
 						? (options[0] as ZodType)
-						: z.union(options as [ZodType, ZodType, ...ZodType[]]);
-			base = hasExplicitType ? z.intersection(base, union) : union;
+						: zodUnion(options as [ZodType, ZodType, ...ZodType[]]);
+			base = hasExplicitType ? zodIntersection(base, union) : union;
 		}
 		if (Array.isArray(node.oneOf)) {
 			const options = node.oneOf.map(convert);
 			const exclusive =
 				options.length === 0
-					? z.never()
+					? zodNever()
 					: options.length === 1
 						? (options[0] as ZodType)
-						: z.xor(options as [ZodType, ZodType, ...ZodType[]]);
-			base = hasExplicitType ? z.intersection(base, exclusive) : exclusive;
+						: zodXor(options as [ZodType, ZodType, ...ZodType[]]);
+			base = hasExplicitType ? zodIntersection(base, exclusive) : exclusive;
 		}
 		if (Array.isArray(node.allOf)) {
 			if (node.allOf.length === 0) {
-				base = hasExplicitType ? base : z.any();
+				base = hasExplicitType ? base : zodAny();
 			} else {
 				let acc = hasExplicitType ? base : convert(node.allOf[0]);
 				const start = hasExplicitType ? 0 : 1;
 				for (let i = start; i < node.allOf.length; i++) {
-					acc = z.intersection(acc, convert(node.allOf[i]));
+					acc = zodIntersection(acc, convert(node.allOf[i]));
 				}
 				base = acc;
 			}
@@ -319,45 +333,46 @@ export function fromJsonSchema(schema: unknown): ZodType {
 
 	const convertBase = (node: Node): ZodType => {
 		if (node.enum !== undefined || node.const !== undefined) {
-			return z.fromJSONSchema(stripComposition(node) as JsonSchemaInput);
+			return zodFromJSONSchema(stripComposition(node) as JsonSchemaInput);
 		}
 		const { type } = node;
 		if (Array.isArray(type)) {
 			const variants = type.map((t) => convertBase({ ...node, type: t }));
-			if (variants.length === 0) return z.never();
+			if (variants.length === 0) return zodNever();
 			if (variants.length === 1) return variants[0] as ZodType;
-			return z.union(variants as [ZodType, ZodType, ...ZodType[]]);
+			return zodUnion(variants as [ZodType, ZodType, ...ZodType[]]);
 		}
-		if (type === undefined) return z.any();
+		if (type === undefined) return zodAny();
 		switch (type) {
 			case 'string': {
 				const clean = stripComposition(node);
 				if (typeof clean.pattern !== 'string') {
-					return z.fromJSONSchema(clean as JsonSchemaInput);
+					return zodFromJSONSchema(clean as JsonSchemaInput);
 				}
 				const { pattern, ...rest } = clean;
-				return (z.fromJSONSchema(rest as JsonSchemaInput) as z.ZodString).regex(
+				return (zodFromJSONSchema(rest as JsonSchemaInput) as ZodString).regex(
 					new RegExp(pattern, 'u')
 				);
 			}
 			case 'integer': {
 				const clean = stripComposition(node);
-				return z
-					.fromJSONSchema({ ...clean, type: 'number' } as JsonSchemaInput)
-					.refine((value) => typeof value === 'number' && Number.isInteger(value), {
+				return zodFromJSONSchema({ ...clean, type: 'number' } as JsonSchemaInput).refine(
+					(value) => typeof value === 'number' && Number.isInteger(value),
+					{
 						message: 'Invalid input: expected int, received number',
-					});
+					}
+				);
 			}
 			case 'number':
 			case 'boolean':
 			case 'null':
-				return z.fromJSONSchema(stripComposition(node) as JsonSchemaInput);
+				return zodFromJSONSchema(stripComposition(node) as JsonSchemaInput);
 			case 'array':
 				return convertArray(node);
 			case 'object':
 				return convertObject(node);
 			default:
-				return z.fromJSONSchema(stripComposition(node) as JsonSchemaInput);
+				return zodFromJSONSchema(stripComposition(node) as JsonSchemaInput);
 		}
 	};
 
@@ -371,12 +386,12 @@ export function fromJsonSchema(schema: unknown): ZodType {
 				const converted = convert(item);
 				return index < minItems ? converted : converted.optional();
 			});
-			const tuple = z.tuple(positional as [ZodType, ...ZodType[]]);
+			const tuple = zodTuple(positional as [ZodType, ...ZodType[]]);
 			const rest =
 				items === false
 					? undefined
 					: items === true || items === undefined
-						? z.any()
+						? zodAny()
 						: convert(items);
 			arraySchema = rest ? tuple.rest(rest) : tuple;
 			if (typeof node.minItems === 'number') {
@@ -392,12 +407,12 @@ export function fromJsonSchema(schema: unknown): ZodType {
 				});
 			}
 		} else if (items !== undefined) {
-			let list = z.array(convert(items));
+			let list = zodArray(convert(items));
 			if (typeof node.minItems === 'number') list = list.min(node.minItems);
 			if (typeof node.maxItems === 'number') list = list.max(node.maxItems);
 			arraySchema = list;
 		} else {
-			arraySchema = z.array(z.any());
+			arraySchema = zodArray(zodAny());
 		}
 		// Run `uniqueItems` and `contains` on the raw array before item defaults or key stripping run.
 		if (node.uniqueItems === true || node.contains !== undefined) {
@@ -405,8 +420,7 @@ export function fromJsonSchema(schema: unknown): ZodType {
 			const containsSchema = node.contains !== undefined ? convert(node.contains) : undefined;
 			const minContains = typeof node.minContains === 'number' ? node.minContains : 1;
 			const maxContains = typeof node.maxContains === 'number' ? node.maxContains : undefined;
-			arraySchema = z
-				.unknown()
+			arraySchema = zodUnknown()
 				.superRefine((raw, ctx) => {
 					if (!Array.isArray(raw)) return;
 					if (checkUnique && !hasUniqueItems(raw)) {
@@ -455,8 +469,7 @@ export function fromJsonSchema(schema: unknown): ZodType {
 		if (patternEntries) {
 			// Apply parsed `patternProperties` outputs so defaults and `__proto__` stripping from
 			// matched subschemas are preserved instead of passing raw input values through.
-			inner = z
-				.object(shape)
+			inner = zodObject(shape)
 				.passthrough()
 				.transform((parsed) => {
 					const out: Record<string, unknown> = {};
@@ -480,11 +493,11 @@ export function fromJsonSchema(schema: unknown): ZodType {
 					return out;
 				});
 		} else if (strict) {
-			inner = z.object(shape).strict();
+			inner = zodObject(shape).strict();
 		} else if (additionalSchema) {
-			inner = z.object(shape).catchall(additionalSchema);
+			inner = zodObject(shape).catchall(additionalSchema);
 		} else {
-			inner = z.object(shape).passthrough();
+			inner = zodObject(shape).passthrough();
 		}
 
 		const hasKeyGuard = node.propertyNames !== undefined && node.propertyNames !== true;
@@ -512,8 +525,7 @@ export function fromJsonSchema(schema: unknown): ZodType {
 			minProperties !== undefined ||
 			maxProperties !== undefined
 		) {
-			return z
-				.unknown()
+			return zodUnknown()
 				.superRefine((raw, ctx) => {
 					if (!isNode(raw)) return;
 					const ownKeys = Object.keys(raw);

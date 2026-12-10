@@ -1,7 +1,7 @@
 import { setCustomElementsManifest } from "@lushly-dev/specimen/preview";
 import type { Preview } from "@lushly-dev/specimen/types";
 
-import customElementsManifest from "../custom-elements.json";
+import customElementsManifest from "./custom-elements-events.json";
 import { applyVioletThemePreset, installVioletTheme, loadVioletBuiltInTheme } from "../src/theme";
 
 type VioletThemePreset = Parameters<typeof applyVioletThemePreset>[1];

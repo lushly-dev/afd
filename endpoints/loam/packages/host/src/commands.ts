@@ -4,11 +4,17 @@
  */
 
 import { type CommandResult, defineCommand, failure, success } from '@lushly-dev/afd-server/define';
-import { z } from 'zod';
+import {
+	literal as zodLiteral,
+	object as zodObject,
+	strictObject as zodStrictObject,
+	string as zodString,
+	union as zodUnion,
+} from 'zod';
 import type { BootstrapReport } from './bootstrap.js';
 import { checkHost } from './check.js';
 import { loadServerConfig } from './config.js';
-import { type DevProfile, runDev } from './dev.js';
+import type { DevProfile } from './dev.js';
 import { HostError, type HostFinding } from './errors.js';
 import { createLoamHost, type LoamHost } from './host.js';
 import { HOST_INTERNALS } from './internal.js';
@@ -38,7 +44,7 @@ export const hostCheckCommand = defineCommand({
 	title: 'Check a hosted deployment',
 	description:
 		'Report every refusal and warning of the server configuration, the deployment and the build, without starting.',
-	input: z.object({ server: z.string(), deployment: z.string(), dist: z.string() }),
+	input: zodObject({ server: zodString(), deployment: zodString(), dist: zodString() }),
 	mutation: false,
 	expose: EXPOSE,
 	async handler({ server: file, deployment, dist }) {
@@ -63,7 +69,7 @@ export const hostDoctorCommand = defineCommand({
 	title: 'Diagnose a hosted deployment',
 	description:
 		"Run the check, then report the lock's holder and the data directory's files, opening nothing for writing and never taking the lock.",
-	input: z.object({ server: z.string(), deployment: z.string() }),
+	input: zodObject({ server: zodString(), deployment: zodString() }),
 	mutation: false,
 	expose: EXPOSE,
 	async handler({ server: file, deployment }) {
@@ -101,22 +107,22 @@ export const hostDevCommand = defineCommand({
 	title: 'Start the development profile',
 	description:
 		'Serve a hosted deployment on https://localhost with a generated certificate, secret and mail sink, keeping its ports in dev.json.',
-	input: z.object({
-		deployment: z.string(),
-		data: z.string().optional(),
-		port: z
-			.string()
+	input: zodObject({
+		deployment: zodString(),
+		data: zodString().optional(),
+		port: zodString()
 			.regex(/^\d{1,5}$/, 'a port from 0 to 65535')
 			.transform(Number)
 			.refine((port) => port <= 65_535, 'a port from 0 to 65535')
 			.optional(),
-		dist: z.string().optional(),
+		dist: zodString().optional(),
 	}),
 	mutation: true,
 	expose: EXPOSE,
 	async handler({ deployment, data, port, dist }) {
 		let profile: DevProfile;
 		try {
+			const { runDev } = await import('./dev.js');
 			profile = await runDev({
 				deployment,
 				...(data !== undefined ? { data } : {}),
@@ -145,7 +151,7 @@ export const hostStartCommand = defineCommand({
 	title: 'Start the hosted server',
 	description:
 		'Check, take the lock, write the site and serve a hosted provider deployment until stopped; refuses a local deployment and an organization never bootstrapped.',
-	input: z.object({ server: z.string(), deployment: z.string(), dist: z.string() }),
+	input: zodObject({ server: zodString(), deployment: zodString(), dist: zodString() }),
 	mutation: true,
 	expose: EXPOSE,
 	async handler({ server: file, deployment, dist }) {
@@ -192,7 +198,7 @@ export const hostHealthCommand = defineCommand({
 	title: 'Check a running hosted server',
 	description:
 		'Probe `<base>api/health` on the configured listen socket with TLS SNI and `Host` set to `origin`, exiting 0 on `200`.',
-	input: z.object({ server: z.string(), deployment: z.string().optional() }),
+	input: zodObject({ server: zodString(), deployment: zodString().optional() }),
 	mutation: false,
 	expose: EXPOSE,
 	async handler({ server: file, deployment }) {
@@ -213,10 +219,10 @@ export const hostHealthCommand = defineCommand({
 });
 
 const BOOTSTRAP_INPUT = {
-	deployment: z.string(),
-	slug: z.string(),
-	name: z.string(),
-	ownerEmail: z.string(),
+	deployment: zodString(),
+	slug: zodString(),
+	name: zodString(),
+	ownerEmail: zodString(),
 };
 
 export const hostBootstrapCommand = defineCommand({
@@ -224,10 +230,10 @@ export const hostBootstrapCommand = defineCommand({
 	title: "Bootstrap the deployment's organization",
 	description:
 		"Create the deployment's organization, pin its binding and send its first owner a join link, with no server running; again while it has no member, send a new link.",
-	input: z.union([
+	input: zodUnion([
 		// One form or the other: `--server` with `--dev` or `--data` is a usage error, never one of them silently.
-		z.strictObject({ ...BOOTSTRAP_INPUT, server: z.string() }),
-		z.strictObject({ ...BOOTSTRAP_INPUT, dev: z.literal(true), data: z.string().optional() }),
+		zodStrictObject({ ...BOOTSTRAP_INPUT, server: zodString() }),
+		zodStrictObject({ ...BOOTSTRAP_INPUT, dev: zodLiteral(true), data: zodString().optional() }),
 	]),
 	mutation: true,
 	expose: EXPOSE,
