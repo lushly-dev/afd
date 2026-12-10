@@ -260,6 +260,25 @@ export function projectEntry(
 		}
 		return out;
 	}
+	if (command === 'task-settle') {
+		const instance = str(input.instance);
+		const target = str(input.command);
+		const mut =
+			typeof input.mutation === 'boolean'
+				? input.mutation
+				: target !== undefined && isMutation(target);
+		if (instance && mut) {
+			const taskScope = input.scope ? scopeOf(input.scope, workspace) : scope;
+			out.push({
+				...base,
+				kind: 'mount-mutated',
+				instance,
+				scope: taskScope,
+				subject: { kind: 'app', instance, scope: taskScope },
+			});
+		}
+		return out;
+	}
 	if (command === 'run-settle') {
 		if (data.skipped === true) return out;
 		const run = (input.run ?? data.run) as

@@ -40,8 +40,11 @@ export interface ViewChunk {
 export interface MountChunk {
 	/** `relayed`: `loam-host` serves the deployment, so the route is its relay, whose refusal mark is read (#3837). */
 	createMountTransport(url: string, relayed?: boolean): MountTransport;
-	/** The desktop's, over the Rust host by instance (phase 6 specification, 10.4). */
-	createDesktopMountTransport(instance: string, options?: { era?: 'modern' }): MountTransport;
+	/** The desktop's, over the Rust host by instance (phase 6 specification, 10.4; F8 §5.2). */
+	createDesktopMountTransport(
+		instance: string,
+		options?: { era?: 'modern'; approvals?: boolean; tasks?: boolean }
+	): MountTransport;
 }
 
 /** The era on which AFD accepts an approver's `_meta` key (the kernel's `APPROVER_PROTOCOL`, held equal by a unit). */
@@ -170,15 +173,16 @@ export function webPorts(
 		async mountTransport(entry, url) {
 			const chunk = await loadMount();
 			const approvals = (entry as { approvals?: unknown }).approvals === 'shell';
+			const tasks = (entry as { tasks?: unknown }).tasks === true;
 			if (!desktop) {
 				const transport = chunk.createMountTransport(url, relayed);
 				return relayed && approvals ? relayedApprovals(transport) : transport;
 			}
 			return chunk.createDesktopMountTransport(
 				entry.instance,
-				// The era that carries a person's approval, for an instance that releases commands, over `stdio` or `http`: the
-				// Rust host sends the era's headers on `http` (phase 5, 7.2; #2137).
-				approvals ? { era: 'modern' } : {}
+				// Era split (F8 §5.2, T-D4): both `approvals = "shell"` and `tasks = true` open MCP 2026-07-28,
+				// while only `approvals = "shell"` claims `approvals: true`.
+				approvals || tasks ? { era: 'modern', approvals, tasks } : {}
 			);
 		},
 	};

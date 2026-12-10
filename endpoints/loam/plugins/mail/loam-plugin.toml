@@ -39,6 +39,7 @@ mode = "approver"
 audience = "person"
 labels = "per-part"
 approvals = "shell"
+tasks = true
 expose = { agent = true, palette = true }
 
 # All six person-approved commands released over MCP (plugin.spec.md sections 5.1 and 12.2). The
@@ -83,6 +84,11 @@ expose = { agent = true }
 # command, beside `apps`.
 [engine.mount.commands."mail-status"]
 expose = { agent = true, palette = true, apps = true }
+
+# Mail sync may run directly (queues/joins a pass) or as an MCP task (F8, tasks/spec.md §7.4).
+[engine.mount.commands."mail-sync"]
+expose = { agent = true, palette = true }
+task_state = "mail-status"
 
 [engine.mount.commands."mail-account-list"]
 expose = { agent = true, palette = true, apps = true }

@@ -117,7 +117,11 @@ export interface ScopeRuntime {
 	 * set by `late/` when it loads, before any app, so the list is written once, out of `apps` (2.4). Absent,
 	 * an app may call none.
 	 */
-	callable?(grants: ReadonlySet<string>, base: readonly string[]): ReadonlySet<string>;
+	callable?(
+		grants: ReadonlySet<string>,
+		base: readonly string[],
+		hasCalls?: boolean
+	): ReadonlySet<string>;
 	/**
 	 * A succeeded call's app events (phase 7 specification, 13.2): set by `late/`'s automations before any app loads, so
 	 * the store or the hosted server writes them and the executor wakes; `apps` imports none of it. Absent: the apps

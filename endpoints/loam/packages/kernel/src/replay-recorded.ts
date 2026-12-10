@@ -19,5 +19,10 @@ export const REPLAY_RECORDED_QUERIES: readonly string[] = Object.freeze([
 
 /** Whether a replay answers every call of `command` from its record, whatever its context: its place orders nothing. */
 export function recordedCommand(command: string): boolean {
-	return REPLAY_RECORDED_QUERIES.includes(command) || command.startsWith('copilot-');
+	return (
+		REPLAY_RECORDED_QUERIES.includes(command) ||
+		command.startsWith('copilot-') ||
+		command === 'task-start' ||
+		command === 'task-cancel'
+	);
 }

@@ -40,10 +40,15 @@ export interface CopilotDeps {
 	/** A mounted instance's command: its result is the server's, `content` whole unless its entry says `per-part` (5.1). */
 	isMounted(name: string): boolean;
 	/** Mounted command metadata: instance, `labels`, whether named, and deployer text (4.5, 5.1). */
-	mountOf?(
-		name: string
-	):
-		| { instance: string; labels: 'whole' | 'per-part'; named: boolean; deployerText: string }
+	mountOf?(name: string):
+		| {
+				instance: string;
+				labels: 'whole' | 'per-part';
+				named: boolean;
+				deployerText: string;
+				task?: 'optional' | 'required';
+				taskState?: string;
+		  }
 		| undefined;
 	/** A native or view app's command whose app holds the `http` grant (5.3). Absent: none does. */
 	holdsHttp?(name: string): boolean;
@@ -72,7 +77,8 @@ export interface CopilotDeps {
 		input: unknown,
 		trace: CopilotTraceV1,
 		scope: ScopeV1 | 'workspace',
-		agent?: { id: string; onBehalfOf: string }
+		agent?: { id: string; onBehalfOf: string },
+		specialistTools?: ReadonlySet<string>
 	): Promise<CommandResult>;
 	/** The kernel's own journaled work, for `copilot-turn-settle`. */
 	runBoot(name: string, input: unknown): Promise<CommandResult>;
@@ -103,6 +109,13 @@ export interface CopilotDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/** Mail F8 (spec §6.3 steps 1–4): preflight `task-start` before autonomy and confirmation. */
+	taskPreflight?(
+		input: unknown,
+		context: CommandContext
+	): Promise<
+		{ ok: true; command: string; input: unknown } | { ok: false; result: CommandResult<never> }
+	>;
 	/** Phase 7's 13.2: whether an automation's call may start (the gate's `automationAdmit`), from `late/`'s automations. */
 	automationAdmit?(
 		actor: string,

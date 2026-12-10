@@ -71,9 +71,10 @@ const DEPLOYER_KEYS = [
  * review. Each below.
  */
 function exempted(name: string, schema: unknown): unknown {
-	// The palette's input prompt names the command the person runs (phase 4 specification, 7.1), as a menu item does,
-	// checked against the palette's rows; never a mounted server's process, which only a deployment entry holds.
-	if (name === 'palette-run') {
+	// `palette-run` names the palette command the person runs (phase 4 specification, 7.1), and `task-start` /
+	// `task-list` (Mail F8, spec §6.7) name a registered mounted command to start or filter by; none takes a mounted
+	// server's process command line, which only a deployment entry holds.
+	if (name === 'palette-run' || name === 'task-start' || name === 'task-list') {
 		const copy = structuredClone(schema) as { properties?: Record<string, unknown> };
 		delete copy.properties?.command;
 		return copy;

@@ -1854,3 +1854,125 @@ describe('P7-A4: a deployment admits a worker app as a view app (phase 7, step 6
 		}
 	});
 });
+
+describe('T-D3: tasks and task_state in deployment analysis and projection (Mail F8c)', () => {
+	it('refuses tasks = true on a stdio instance (direct or inherited from app manifest)', async () => {
+		const directToml = `deployment_version = 4
+
+[apps.mail]
+app = "mail"
+package = "mail"
+prefix = "mail"
+audience = "person"
+transport = "stdio"
+command = ["${COMMAND_SECRET}"]
+tasks = true
+`;
+		const directPaths = await layout(directToml, { mail: mountedPackage('mail', 'stdio') });
+		const directAnalysis = await analyzeDeployment(directPaths.config);
+		expect(
+			directAnalysis.refusals.some(
+				(r) => r.code === 'DEPLOYMENT_TASKS_UNAVAILABLE' && r.key === 'apps.mail.tasks'
+			) ||
+				directAnalysis.instanceRefusals.some(
+					(r) => r.code === 'DEPLOYMENT_TASKS_UNAVAILABLE' && r.key === 'apps.mail.tasks'
+				)
+		).toBe(true);
+
+		const inheritedToml = `deployment_version = 4
+
+[apps.mail]
+app = "mail"
+package = "mail"
+prefix = "mail"
+audience = "person"
+command = ["${COMMAND_SECRET}"]
+tasks = true
+`;
+		const inheritedPaths = await layout(inheritedToml, { mail: mountedPackage('mail', 'stdio') });
+		const inheritedAnalysis = await analyzeDeployment(inheritedPaths.config);
+		expect(
+			[...inheritedAnalysis.refusals, ...inheritedAnalysis.instanceRefusals].some(
+				(r) => r.code === 'DEPLOYMENT_TASKS_UNAVAILABLE' && r.key === 'apps.mail.tasks'
+			)
+		).toBe(true);
+	});
+
+	it('refuses tasks = true on a team instance of a static deployment, allows it on hosted', async () => {
+		const staticTeam = `deployment_version = 4
+
+[apps.work]
+app = "umbel"
+package = "umbel"
+prefix = "work"
+audience = "team"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+tasks = true
+`;
+		const staticPaths = await layout(staticTeam, { umbel: mountedPackage('umbel') });
+		const staticAnalysis = await analyzeDeployment(staticPaths.config);
+		expect(
+			staticAnalysis.refusals.some(
+				(r) => r.code === 'DEPLOYMENT_TASKS_UNAVAILABLE' && r.key === 'apps.work.tasks'
+			)
+		).toBe(true);
+
+		const hostedTeam = `deployment_version = 4
+
+[host]
+kind = "hosted"
+
+[identity]
+mode = "provider"
+organization = "acme"
+path = "api/auth"
+methods = ["password"]
+
+[apps.work]
+app = "umbel"
+package = "umbel"
+prefix = "work"
+audience = "team"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+tasks = true
+
+[apps.work.commands."work-sync"]
+expose = { agent = true, palette = true }
+task_state = "work-status"
+`;
+		const hostedPaths = await layout(hostedTeam, { umbel: mountedPackage('umbel') });
+		const hostedAnalysis = await analyzeDeployment(hostedPaths.config);
+		expect(hostedAnalysis.refusals).toEqual([]);
+		expect(hostedAnalysis.instanceRefusals).toEqual([]);
+	});
+
+	it('projects tasks = true and task_state on an http person instance', async () => {
+		const personHttp = `deployment_version = 4
+
+[apps.mail]
+app = "mail"
+package = "mail"
+prefix = "mail"
+audience = "person"
+transport = "http"
+url = "${URL_SECRET}"
+bearer_env = "LOAM_TEST_TOKEN"
+tasks = true
+
+[apps.mail.commands."mail-sync"]
+expose = { agent = true, palette = true }
+task_state = "mail-status"
+`;
+		const paths = await layout(personHttp, { mail: mountedPackage('mail') });
+		const mountsOut = join(paths.root, 'private/mounts.json');
+		const written = await write_(paths, mountsOut);
+		expect(written.ok).toBe(true);
+		const projection = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
+		expect(projection.apps[0].tasks).toBe(true);
+		expect(projection.apps[0].commands['mail-sync'].task_state).toBe('mail-status');
+	});
+});

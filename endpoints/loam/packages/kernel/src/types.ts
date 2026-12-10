@@ -109,7 +109,7 @@ export interface PagehideSaveStoreV1 {
 }
 
 /** Current kernel interface version reported by `kernel.version` and `shell-info-get`. */
-export const KERNEL_INTERFACE_VERSION = 7;
+export const KERNEL_INTERFACE_VERSION = 8;
 
 export interface LoamKernel {
 	/** Bind the local chrome that can perform reserved keyboard actions. */
@@ -212,6 +212,10 @@ export interface CommandSummary {
 	keybinding?: string;
 	/** The owning instance. Absent for a shell command. */
 	instance?: string;
+	/** Whether this mounted command can run as an MCP task (Mail step F8, 6.7). */
+	task?: 'optional' | 'required';
+	/** The same instance's read command that reports the work's own state (Mail step F8, 7.4). */
+	taskState?: string;
 }
 
 export interface KernelEvent {
@@ -289,6 +293,26 @@ export interface McpToolCallResult {
 	isError?: boolean;
 }
 
+/** An MCP task's status (`spec/tasks.md`). */
+export type McpTaskStatus = 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
+
+/** `CreateTaskResult`'s task metadata (`spec/tasks.md`, Mail step F8, 5.1). */
+export interface McpTaskInfo {
+	taskId: string;
+	status: McpTaskStatus;
+	statusMessage?: string;
+	createdAt: string;
+	lastUpdatedAt?: string;
+	ttlMs: number;
+	pollIntervalMs?: number;
+}
+
+/** `tasks/get`'s answer (`DetailedTask`, Mail step F8, 5.1). */
+export interface McpTaskState extends McpTaskInfo {
+	result?: McpToolCallResult;
+	error?: { code: number; message: string; data?: unknown };
+}
+
 /** In the kernel: a mounted-instance transport port supplied by the host, carrying `_meta`. */
 export interface MountTransport {
 	/**
@@ -312,10 +336,27 @@ export interface MountTransport {
 		uri: string,
 		signal?: AbortSignal
 	): Promise<{ contents: Array<{ uri: string; mimeType?: string; text?: string }> }>;
+	/** Kernel interface 8's (`MountTransportV4`, Mail step F8, 5.1): `tools/call` declaring the Tasks extension. */
+	callToolAsTask?(
+		name: string,
+		args: unknown,
+		signal?: AbortSignal,
+		meta?: Record<string, unknown>
+	): Promise<{ task: McpTaskInfo } | { result: McpToolCallResult }>;
+	/** `tasks/get`, declaring the Tasks extension. */
+	getTask?(taskId: string, signal?: AbortSignal): Promise<McpTaskState>;
+	/** `tasks/cancel`, declaring the Tasks extension. */
+	cancelTask?(
+		taskId: string,
+		signal?: AbortSignal
+	): Promise<Partial<McpTaskState> | undefined> | Promise<void>;
 }
 
 /** Kernel interface 6's name for the transport with its resource reads (phase 5 specification, 9.4). */
 export type MountTransportV3 = MountTransport;
+
+/** Kernel interface 8's name for the transport with MCP Tasks methods (Mail step F8, 5.1). */
+export type MountTransportV4 = MountTransport;
 
 /**
  * A message a frame sent that the kernel refused at the boundary, before anything read it: what a
@@ -665,6 +706,18 @@ export const APP_CALLABLE_SHELL_COMMANDS_V3 = [
 	'event-ack',
 ] as const;
 
+/**
+ * Kernel interface 8's (Mail step F8, 6.7): interface 6's plus the four `task-*` commands,
+ * callable by an app whose manifest declares a `[[calls]]` table.
+ */
+export const APP_CALLABLE_SHELL_COMMANDS_V4 = [
+	...APP_CALLABLE_SHELL_COMMANDS_V3,
+	'task-start',
+	'task-get',
+	'task-list',
+	'task-cancel',
+] as const;
+
 export type AppBaseState = 'ready' | 'loading' | 'failed' | 'refused' | 'gated';
 export type AppState = AppBaseState | 'disabled';
 export type AppKind = 'native' | 'view' | 'mounted';
@@ -797,3 +850,6 @@ export interface ShellInfo {
 
 /** Kernel interface 7's `shell-info-get` shape (phase 5 specification, 9.5, Step 11a). */
 export type ShellInfoV7 = ShellInfo;
+
+/** Kernel interface 8's `shell-info-get` shape (Mail step F8c). */
+export type ShellInfoV8 = ShellInfo;

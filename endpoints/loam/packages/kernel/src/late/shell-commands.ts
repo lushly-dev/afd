@@ -620,7 +620,7 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 		jsonSchema: EMPTY_INPUT_JSON,
 		async handler() {
 			return success({
-				kernelInterface: 7 as const,
+				kernelInterface: 8 as const,
 				layoutState: 0 as const,
 				storeInterface: 1 as const,
 				tokenContract: 1 as const,

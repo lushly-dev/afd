@@ -33,9 +33,9 @@ import {
 /** Every version this reader reads. */
 type AnyDeployment = DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5;
 
-/** An instance entry of any version: version 4 adds `labels`, `approvals` and `views` (phase 5 specification, 5.1, 7.2, 9.3). */
+/** An instance entry of any version: version 4 adds `labels`, `approvals`, `views` and `tasks` (phase 5, 5.1, 7.2, 9.3; Mail F8, 7.4). */
 type Instance = DeploymentV1['apps'][string] &
-	Pick<DeploymentV4['apps'][string], 'labels' | 'approvals' | 'views'>;
+	Pick<DeploymentV4['apps'][string], 'labels' | 'approvals' | 'views' | 'tasks'>;
 
 /** What a version 1 file, or a version 2 file naming none, means (phase 2 specification, 4.2). */
 export const DEFAULT_WORKSPACE_V2: Readonly<DeploymentWorkspaceV2> = Object.freeze({
@@ -63,6 +63,7 @@ const MOUNTED_KEYS = [
 	'labels',
 	'approvals',
 	'views',
+	'tasks',
 	'expose',
 	'commands',
 ] as const satisfies readonly (keyof Instance)[];
@@ -91,7 +92,7 @@ function canonicalOrigin(value: string): boolean {
 	}
 }
 
-function instanceRefusals(id: string, entry: Instance): DeploymentRefusal[] {
+function instanceRefusals(id: string, entry: Instance, host: HostKindV1): DeploymentRefusal[] {
 	const refusals: DeploymentRefusal[] = [];
 	const refuse = (
 		code: DeploymentRefusal['code'],
@@ -183,6 +184,24 @@ function instanceRefusals(id: string, entry: Instance): DeploymentRefusal[] {
 	}
 	// A mounted command only a person may run (phase 5 specification, 7.2): what the file can show of it.
 	approvalsRefusals(entry as Parameters<typeof approvalsRefusals>[0], refuse);
+	// MCP Tasks opt-in (Mail step F8, 7.4): over http only, and for a team instance only on a hosted deployment.
+	if (entry.tasks === true) {
+		if (entry.transport === 'stdio' || entry.command !== undefined) {
+			refuse(
+				'DEPLOYMENT_TASKS_UNAVAILABLE',
+				'/tasks',
+				'A `stdio` instance cannot opt into MCP Tasks because its process stops when its mount closes.',
+				'Serve the instance over `http`, or remove `tasks = true`.'
+			);
+		} else if (entry.audience === 'team' && host !== 'hosted') {
+			refuse(
+				'DEPLOYMENT_TASKS_UNAVAILABLE',
+				'/tasks',
+				"A team instance can opt into MCP Tasks only on a hosted deployment, where the relay keeps each person's tasks apart.",
+				'Use `[host] kind = "hosted"`, set `audience = "person"`, or remove `tasks = true`.'
+			);
+		}
+	}
 	return refusals;
 }
 
@@ -658,11 +677,12 @@ export function readDeployment(json: unknown): DeploymentRead {
 	const deployment = json as AnyDeployment;
 	const named = deployment.deployment_version !== 1 ? deployment.workspace : undefined;
 	const id = named?.id ?? DEFAULT_WORKSPACE_V2.id;
+	const host = hostKindOf(deployment);
 	const refusals = [
 		...sandboxRefusals(deployment),
 		...reservedInstances(deployment),
 		...reservedTitles(deployment),
-		...Object.entries(deployment.apps).flatMap(([id, entry]) => instanceRefusals(id, entry)),
+		...Object.entries(deployment.apps).flatMap(([id, entry]) => instanceRefusals(id, entry, host)),
 		...(deployment.deployment_version === 3 ||
 		deployment.deployment_version === 4 ||
 		deployment.deployment_version === 5
@@ -672,7 +692,6 @@ export function readDeployment(json: unknown): DeploymentRead {
 	];
 	if (refusals.length > 0) return { ok: false, refusals, warnings: [] };
 	const identity = identityOf(deployment);
-	const host = hostKindOf(deployment);
 	if (deployment.deployment_version === 4 || deployment.deployment_version === 5) {
 		const copilot = copilotRefusals(deployment, host);
 		if (copilot.length > 0) return { ok: false, refusals: copilot, warnings: [] };

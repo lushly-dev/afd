@@ -56,6 +56,8 @@ export interface SuggestionV1 {
 	expiresAt: number;
 	/** When the person ran it: a suggestion runs once. */
 	ranAt?: number;
+	/** Set when the suggestion came from an agent's `task-start` so running it dispatches `task-start` (Mail F8). */
+	asTask?: true;
 }
 
 /** What the gate decided for one copilot call, which the agent port's half records on its turn (3.4). */
@@ -101,6 +103,13 @@ export interface EnforcementDeps {
 		input: unknown,
 		context: CommandContext
 	): Promise<CommandResult<never> | undefined>;
+	/** Mail F8 (spec §6.3 steps 1–4): preflight `task-start` before autonomy and confirmation. */
+	taskPreflight?(
+		input: unknown,
+		context: CommandContext
+	): Promise<
+		{ ok: true; command: string; input: unknown } | { ok: false; result: CommandResult<never> }
+	>;
 	/** Whether the journal records a call of `name`: approval health counts only what a replay sees (6.3). */
 	journaled(name: string, context?: CommandContext): boolean;
 	/**
@@ -235,11 +244,12 @@ export interface Enforcement {
 
 /** The gate's hooks from `late/` that a deployment may lack: each passed only when given. */
 export function gateHooksOf(
-	deps: Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit'>
-): Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit'> {
+	deps: Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight'>
+): Pick<EnforcementDeps, 'ceilingOf' | 'automationAdmit' | 'taskPreflight'> {
 	return {
 		...(deps.ceilingOf ? { ceilingOf: deps.ceilingOf } : {}),
 		...(deps.automationAdmit ? { automationAdmit: deps.automationAdmit } : {}),
+		...(deps.taskPreflight ? { taskPreflight: deps.taskPreflight } : {}),
 	};
 }
 
@@ -330,18 +340,30 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		delete call.taint;
 		if (call.confirmation !== undefined) return next();
 		if (deps.exempt(name, input) || !deps.journaled(name, call)) return next();
+		let targetName = name;
+		let targetInput = input;
+		let taskTarget: { command: string; input: unknown } | undefined;
+		if (name === 'task-start' && deps.taskPreflight) {
+			const pre = await deps.taskPreflight(input, call);
+			if (!pre.ok) return pre.result;
+			targetName = pre.command;
+			targetInput = pre.input;
+			taskTarget = { command: pre.command, input: pre.input };
+		}
 		const recordedTaint = (call as unknown as Record<symbol, unknown>)[RECORDED_TAINT];
 		const sources = Array.isArray(recordedTaint)
 			? (recordedTaint as string[])
 			: await deps.taintOf(trace.session);
 		if (sources.length > 0) call.taint = [...sources];
-		const tainted = sources.length > 0 && lowers(name, input, sources);
+		const tainted = sources.length > 0 && lowers(targetName, targetInput, sources);
 		// A destructive or approval-held command is at most `ask` on a copilot's behalf, nested too (6.1, the review's B6).
-		const held = deps.heldBy(name);
+		const held = deps.heldBy(targetName);
 		if (!tainted && held === undefined) return next();
 		if (!deps.enterable(call)) return deps.projectNotFound();
-		const before = await runPreflight(name, input, call);
-		if (before) return before;
+		if (!taskTarget) {
+			const before = await runPreflight(name, input, call);
+			if (before) return before;
+		}
 		const asked: ConfirmationAskedV1 = {
 			mode: 'ask',
 			reason: tainted ? 'taint' : 'policy',
@@ -359,6 +381,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				? `${trace.session}/${trace.turn}/${trace.delegation}`
 				: `${trace.session}/${trace.turn}`,
 			trace: { ...trace },
+			...(taskTarget ? { taskTarget } : {}),
 		};
 		const result = await next();
 		// The turn waits for it as for its own (3.5, the review's B8): only an id phase 4's gate issued for this very call.
@@ -452,29 +475,38 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const handedOff = await deps.handOff(name, input, context);
 		if (handedOff) return handedOff;
 		const deferred = deps.deferredToServer?.(name, input, context) === true;
-		if (!deferred) {
+		let targetName = name;
+		let targetInput = input;
+		let taskTarget: { command: string; input: unknown } | undefined;
+		if (name === 'task-start' && deps.taskPreflight) {
+			const pre = await deps.taskPreflight(input, context);
+			if (!pre.ok) return pre.result;
+			targetName = pre.command;
+			targetInput = pre.input;
+			taskTarget = { command: pre.command, input: pre.input };
+		} else if (!deferred) {
 			const before = await runPreflight(name, input, context);
 			if (before) return before;
 		}
 		// No row governs a toast or a notice, tainted or not: taint's ask is its only bound.
-		const resolved = toast ? undefined : await deps.resolve(name, context);
+		const resolved = toast ? undefined : await deps.resolve(targetName, context);
 		const unit = trace !== undefined ? deps.unitOf?.(trace) : undefined;
 		let mode: AutonomyModeV1 = unit
 			? unitMode(resolved)
 			: (resolved?.mode ??
 				// `shell-open` is navigation, no data's: `act` unless a row says otherwise (9.3).
-				(name === 'shell-open' || toast
+				(targetName === 'shell-open' || toast
 					? 'act'
 					: defaultMode(
-							deps.isMutation(name),
-							deps.isMounted(name),
-							deps.labelsOf(name) === 'per-part'
+							deps.isMutation(targetName),
+							deps.isMounted(targetName),
+							deps.labelsOf(targetName) === 'per-part'
 						)));
 		const chain: ConfirmationAskedV1['chain'] = resolved
 			? structuredClone(resolved.chain)
 			: [{ id: 'default', mode, as: 'mode' }];
 		// Destructive and approval-held commands are at most `ask` for an agent, under any row (6.1).
-		const held = deps.heldBy(name);
+		const held = deps.heldBy(targetName);
 		if (held) {
 			chain.push({ id: held, mode: 'ask', as: 'ceiling' });
 			if (mode === 'act') mode = 'ask';
@@ -499,11 +531,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			const tainted = [...new Set([...session, ...(unit ? [unit.source] : [])])];
 			if (
 				tainted.length > 0 &&
-				lowers(name, input, tainted) &&
+				lowers(targetName, targetInput, tainted) &&
 				// 3.7's one exemption, as 5.3 lets a `per-part` source keep its own mutations.
 				!(
 					unit === undefined &&
-					(await deps.loopExempt?.(trace.session, name, input, context, tainted))
+					(await deps.loopExempt?.(trace.session, targetName, targetInput, context, tainted))
 				)
 			) {
 				sources = tainted;
@@ -524,14 +556,19 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			: [];
 		if (hosted && hostedSources.length > 0) {
 			call.taint = [...hostedSources];
-			if (lowers(name, input, hostedSources)) {
+			if (lowers(targetName, targetInput, hostedSources)) {
 				sources = [...hostedSources];
 				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
 				if (mode === 'act') mode = 'ask';
 				if (mode === 'ask') reason = 'taint';
 			}
 		}
-		const ceiling = await deps.ceilingOf?.(name, input, context, (call.taint?.length ?? 0) > 0);
+		const ceiling = await deps.ceilingOf?.(
+			targetName,
+			targetInput,
+			context,
+			(call.taint?.length ?? 0) > 0
+		);
 		if (ceiling) {
 			chain.push({ id: ceiling, mode: 'ask', as: 'ceiling' });
 			// An agent's automation is asked, never suggested (phase 7's 13.4): a person who ran a suggestion would make
@@ -557,21 +594,21 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			call.autonomy = mode;
 			return deps.kernelFailure(
 				'AUTOMATION_NOT_ACT',
-				`The owner's autonomy for '${name}' is ${mode === 'ask' ? 'Ask' : 'Suggest'}, so an automation does not run it`,
-				`Set '${name}' to Act in the autonomy settings, or delete the automation`,
+				`The owner's autonomy for '${targetName}' is ${mode === 'ask' ? 'Ask' : 'Suggest'}, so an automation does not run it`,
+				`Set '${targetName}' to Act in the autonomy settings, or delete the automation`,
 				{ details: { mode } }
 			);
 		}
 		// A unit's text never goes into a confirmation or a suggestion record (7.3): a submit that would ask or suggest is
 		// refused, and nothing is stored or counted.
 		// A command that declares a `confirm_prompt` would be asked by phase 4's gate in `act` too: refused alike.
-		if (unit && (mode !== 'act' || deps.declares(name))) {
+		if (unit && (mode !== 'act' || deps.declares(targetName))) {
 			if (trace !== undefined) deps.decided(trace, { mode, reason });
 			return deps.kernelFailure(
 				'UNIT_INVALID',
 				mode === 'act'
-					? `'${name}' asks the person first, so a unit's text is not sent to it`
-					: `The person's autonomy for '${name}' is ${mode === 'ask' ? 'Ask' : 'Suggest'}${reason === 'taint' ? ', under taint,' : ''} so a unit's text is not sent to it`,
+					? `'${targetName}' asks the person first, so a unit's text is not sent to it`
+					: `The person's autonomy for '${targetName}' is ${mode === 'ask' ? 'Ask' : 'Suggest'}${reason === 'taint' ? ', under taint,' : ''} so a unit's text is not sent to it`,
 				"None: the server's unit is malformed or not allowed; it is reported to the person"
 			);
 		}
@@ -579,7 +616,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// its scope would otherwise put the project's name in a header, and the person in front of a call that fails.
 		if (mode !== 'act' && !deps.enterable(context)) return deps.projectNotFound();
 		// A hosted browser handles `suggest` locally without calling the server, so run preflight before storing a suggestion.
-		if (deferred && mode === 'suggest') {
+		if (deferred && mode === 'suggest' && !taskTarget) {
 			const before = await runPreflight(name, input, context);
 			if (before) return before;
 		}
@@ -591,7 +628,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const at = deps.now(context);
 		const scope = call.scope as ScopeV1 | undefined;
 		const count = async (field: 'acted' | 'suggested') => {
-			if (person !== undefined) await health.bump(keyOf(person, name, scope, reason, at), field);
+			if (person !== undefined)
+				await health.bump(keyOf(person, targetName, scope, reason, at), field);
 		};
 		if (mode === 'suggest') {
 			let id: string | undefined;
@@ -603,13 +641,14 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 					person,
 					session: trace.session,
 					turn: trace.turn,
-					command: name,
-					input: structuredClone(input ?? {}),
+					command: targetName,
+					input: structuredClone(targetInput ?? {}),
 					scope: scope ?? { workspace: deps.workspace },
 					reasons: sources.length > 0 ? ['policy', 'taint'] : ['policy'],
 					sources: [...sources],
 					createdAt: at,
 					expiresAt: at + SUGGESTION_TTL_MS,
+					...(taskTarget ? { asTask: true as const } : {}),
 				};
 				await store.create(SUGGESTION_TABLE, record);
 				decision.suggestion = id;
@@ -618,11 +657,11 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			await count('suggested');
 			return deps.kernelFailure(
 				'AUTONOMY_SUGGEST_ONLY',
-				`The person's autonomy setting for '${name}' is Suggest, so nothing ran`,
+				`The person's autonomy setting for '${targetName}' is Suggest, so nothing ran`,
 				id !== undefined
 					? 'The person can run the suggested command from the panel'
-					: `The person can run '${name}' themselves from the palette`,
-				{ details: { command: name, ...(id !== undefined ? { suggestion: id } : {}) } }
+					: `The person can run '${targetName}' themselves from the palette`,
+				{ details: { command: targetName, ...(id !== undefined ? { suggestion: id } : {}) } }
 			);
 		}
 		if (!deferred) {
@@ -640,12 +679,10 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 							trace: { ...trace },
 						}
 					: {}),
+				...(taskTarget ? { taskTarget } : {}),
 			};
-			// Run in `act` without asking (6.3), a change: a read in `act` is no decision a person could be asked about, so the
-			// rates are over changes (the review's N4). A command whose own `confirm_prompt` asked is counted as asked instead.
-			// Counted before it runs, so nothing is written between its handler and its journal entry, which a read made then
-			// would see on the wrong side of it (#1936).
-			if (mode === 'act' && deps.isMutation(name) && !deps.declares(name)) await count('acted');
+			if (mode === 'act' && deps.isMutation(targetName) && !deps.declares(targetName))
+				await count('acted');
 		}
 		// Checked again after the gate's own writes, so no handler starts past the run's deadline (13.2).
 		if (automation) {
@@ -658,8 +695,8 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		if (
 			deferred &&
 			mode === 'act' &&
-			deps.isMutation(name) &&
-			!deps.declares(name) &&
+			deps.isMutation(targetName) &&
+			!deps.declares(targetName) &&
 			raised === undefined &&
 			result.success
 		) {

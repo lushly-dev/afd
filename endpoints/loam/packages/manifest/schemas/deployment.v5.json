@@ -301,6 +301,10 @@
 				"views": {
 					"type": "boolean"
 				},
+				"tasks": {
+					"description": "Mail step F8 (7.4): whether Loam may start and read MCP Tasks on this mounted instance over http. Default false.",
+					"type": "boolean"
+				},
 				"expose": {
 					"$ref": "#/$defs/expose"
 				},
@@ -416,6 +420,9 @@
 				},
 				"preview": {
 					"$ref": "#/$defs/preview"
+				},
+				"task_state": {
+					"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/commandName"
 				}
 			},
 			"additionalProperties": false

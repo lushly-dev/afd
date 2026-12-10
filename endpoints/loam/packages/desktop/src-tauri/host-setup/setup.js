@@ -331,6 +331,7 @@
 		if (c.preview) {
 			parts.push(`previewed by ${c.preview.previewCommand} (${previewKeys(c.preview)})`);
 		}
+		if (c.taskState) parts.push(`task state ${c.taskState}`);
 		return parts.join('; ');
 	}
 
@@ -342,6 +343,7 @@
 			['Labels', prev.labels, next.labels],
 			['Approvals', prev.approvals, next.approvals],
 			['Engine pages inside Loam', viewsText(prev.views), viewsText(next.views)],
+			['Background tasks', viewsText(Boolean(prev.tasks)), viewsText(Boolean(next.tasks))],
 			['Commands it does not list', defaultsText(prev.expose), defaultsText(next.expose)],
 		];
 		const prevCommands = prev.commands || [];
@@ -523,7 +525,9 @@
 					text: `auth: ${eng.authMode} · approvals: ${eng.approvals} · labels: ${eng.labels}`,
 				}),
 				el('dt', { text: 'Engine pages inside Loam' }),
-				el('dd', { text: viewsText(eng.views) })
+				el('dd', { text: viewsText(eng.views) }),
+				el('dt', { text: 'Background tasks' }),
+				el('dd', { text: viewsText(Boolean(eng.tasks)) })
 			);
 			body.appendChild(el('div', {}, el('strong', { text: 'Local Engine Service' }), engDl));
 

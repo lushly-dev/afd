@@ -1147,4 +1147,30 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'D238',
 		approvedOn: '2026-12-09',
 	},
+	{
+		row: 'lateMinified',
+		from: 205_300,
+		to: 227_100,
+		measured: 222_641,
+		reason:
+			"Mail step F8c (#4075, approved in #4723): the kernel's `task` store table, `task-start`/`task-get`/`task-list`/`task-cancel`/`task-settle` commands, ownership and retention enforcement, and task poller grow the lazy `late` chunk",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1424-amended-2026-12-09-mail-step-f8c-mcp-tasks-in-the-kernel',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/pull/4723',
+		approvedOn: '2026-12-09',
+	},
+	{
+		row: 'lateCopilotMinified',
+		from: 136_500,
+		to: 141_100,
+		measured: 138_336,
+		reason:
+			'Mail step F8c (#4075, approved in #4723): copilot preflight wiring for `task-start`/`task-cancel`, specialist tool filtering for `task-*` commands, and tainting of upstream `statusMessage` strings grow the lazy `late-copilot` chunk',
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1424-amended-2026-12-09-mail-step-f8c-mcp-tasks-in-the-kernel',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/pull/4723',
+		approvedOn: '2026-12-09',
+	},
 ]);

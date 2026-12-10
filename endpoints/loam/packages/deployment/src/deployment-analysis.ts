@@ -19,7 +19,7 @@ import {
 	mountedKeyOf,
 	NOTICES_V1,
 	nativeEntryProblem,
-	SHELL_DOMAINS_V1,
+	SHELL_DOMAINS_V2,
 } from '@lushly-dev/loam-manifest';
 import {
 	fromJsonSchema,
@@ -202,6 +202,7 @@ const MOUNTED_KEYS = [
 	'cwd',
 	'projects',
 	'space',
+	'tasks',
 	'expose',
 	'commands',
 ] as const;
@@ -280,6 +281,14 @@ function transportFindings(
 			'DEPLOYMENT_TEAM_NEEDS_HTTP'
 		);
 	}
+	if (transport === 'stdio' && 'tasks' in entry && (entry as { tasks?: unknown }).tasks === true) {
+		add(
+			'tasks',
+			'A `stdio` instance cannot opt into MCP Tasks because its process stops when its mount closes.',
+			'Serve the instance over `http`, or remove `tasks = true`.',
+			'DEPLOYMENT_TASKS_UNAVAILABLE'
+		);
+	}
 	return found;
 }
 
@@ -351,7 +360,7 @@ function noticesFor(effect: InstanceEffect): DeploymentNotice[] {
 
 /** Deployment order decides: the later holder of a domain is the one refused (D66). */
 function domainFindings(instances: readonly InstanceEffect[]): DeploymentFinding[] {
-	const shell = new Set<string>(SHELL_DOMAINS_V1);
+	const shell = new Set<string>(SHELL_DOMAINS_V2);
 	const held = new Map<string, string>();
 	const found: DeploymentFinding[] = [];
 	const firstOfApp = new Set<string>();

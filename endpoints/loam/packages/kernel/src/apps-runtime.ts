@@ -95,12 +95,64 @@ export interface CommandOwner {
 	approval?: 'required';
 	/** A mounted command the shell may release for a person, by its entry's preview (phase 5 specification, 7.2). */
 	release?: MountReleaseV1;
+	/** Whether this mounted command supports MCP Tasks (`optional` | `required`), from `afd-detail` (F8, spec §6.7). */
+	task?: 'optional' | 'required';
+	/** Read-only command on the same instance that reports this command's work state (`task_state`, spec §7.4). */
+	taskState?: string;
 	/**
 	 * Whether it needs input, by its shape and the validator's parse of `{}`, as New and a chord decide it:
 	 * the palette's flag reads it, and falls back to the shape alone for a command with none (documents
 	 * specification, 2.1). Set where the validator is, the `apps` chunk.
 	 */
 	needsInput?: boolean;
+}
+
+/** What the kernel's `task-*` commands need from one mounted instance (F8, spec §6.3–§6.5). */
+export interface MountedTaskHostV1 {
+	readonly instance: string;
+	/** Whether `command` can run as a task on this instance right now (spec §6.3 step 4). */
+	taskInfo(command: string): {
+		eligible: boolean;
+		mutation: boolean;
+		task?: 'optional' | 'required';
+		taskState?: string;
+	};
+	/** Step 3 of §6.3: project listing and mapped space pin for `command` and `input`. */
+	checkScopeAndPin(
+		command: string,
+		input: unknown,
+		context: import('@lushly-dev/afd-core').CommandContext
+	): { ok: true; input: unknown } | { ok: false; result: CommandResult<never> };
+	/** Step 2 of §6.2: whether this instance is ready and serves the given scope for the actor. */
+	canReadScope(scope: ScopeV1, actor: Actor | undefined): boolean;
+	/** Send `callToolAsTask` for a previously pinned input (60 s deadline, spec §6.3 step 7). */
+	startTask(
+		command: string,
+		pinnedInput: unknown,
+		context: import('@lushly-dev/afd-core').CommandContext
+	): Promise<
+		| { ok: true; kind: 'task'; task: import('./types.js').McpTaskInfo }
+		| { ok: true; kind: 'inline'; result: CommandResult }
+		| { ok: false; result: CommandResult<never> }
+	>;
+	/** Send `getTask` for `upstreamId` (10 s deadline, spec §6.5). */
+	getTask(
+		upstreamId: string,
+		signal?: AbortSignal
+	): Promise<
+		| { ok: true; state: import('./types.js').McpTaskState; parsedResult?: CommandResult }
+		| { ok: false; unknown: true }
+		| { ok: false; unknown?: false; result: CommandResult<never> }
+	>;
+	/** Send `cancelTask` for `upstreamId` (10 s deadline, spec §6.5). */
+	cancelTask(
+		upstreamId: string,
+		signal?: AbortSignal
+	): Promise<
+		| { ok: true; state?: Partial<import('./types.js').McpTaskState> }
+		| { ok: false; unknown: true }
+		| { ok: false; unknown?: false; result: CommandResult<never> }
+	>;
 }
 
 /** One row of `app-command-list`. */
@@ -171,6 +223,8 @@ export interface AppsRuntime {
 	mountedView?(instance: string, uri: string, scope: ScopeV1): Promise<CommandResult>;
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];
+	/** Task operations for a mounted instance (F8, spec §6.3–§6.5). Absent before `apps/` loads or for non-mounted apps. */
+	taskHost?(instance: string): MountedTaskHostV1 | undefined;
 	/**
 	 * The `apps` registry over `commands` (phase 5 specification, 9.1): AFD's `createAppCallRegistry`, whose grant check
 	 * is `call-grant.ts`'s rule over these apps, read live. Absent before `apps/` loads, when no app can call another.

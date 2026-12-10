@@ -211,6 +211,8 @@ const entry = z.strictObject({
 	approvals: z.optional(z.enum(['none', 'shell'])),
 	// Whether `shell-open` may render its `ui://` views (phase 5 specification, 9.3; D169).
 	views: z.optional(z.boolean()),
+	// Whether this instance's commands may run as MCP tasks (Mail F8, tasks/spec.md §7.4).
+	tasks: z.optional(z.boolean()),
 	expose: z.optional(z.record(z.string(), z.boolean())),
 	commands: z.optional(z.record(z.string(), z.unknown())),
 });
@@ -248,6 +250,7 @@ const ENTRY_JSON: JsonSchema = {
 		labels: { type: 'string', enum: ['whole', 'per-part'] },
 		approvals: { type: 'string', enum: ['none', 'shell'] },
 		views: { type: 'boolean' },
+		tasks: { type: 'boolean' },
 		expose: RECORD_JSON({ type: 'boolean' }),
 		commands: RECORD_JSON({}),
 	},
@@ -269,6 +272,7 @@ const KEPT = [
 	'labels',
 	'approvals',
 	'views',
+	'tasks',
 	'expose',
 	'commands',
 	'order',

@@ -554,6 +554,7 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"labels",
 			"approvals",
 			"views",
+			"tasks",
 			"expose",
 			"commands",
 			"boot"
@@ -571,7 +572,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"expose",
 			"effects",
 			"destructive",
-			"preview"
+			"preview",
+			"task_state"
 		],
 		"/apps/*/commands/*/expose": [
 			"agent",

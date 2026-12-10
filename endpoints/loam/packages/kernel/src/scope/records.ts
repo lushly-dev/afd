@@ -45,6 +45,8 @@ export interface WorkspaceAppV1 {
 	approvals?: 'none' | 'shell';
 	/** A mounted entry's `views` (phase 5 specification, 9.3; D169). */
 	views?: boolean;
+	/** A mounted entry's `tasks` opt-in (Mail F8, tasks/spec.md §7.4). */
+	tasks?: boolean;
 	expose?: Record<string, boolean>;
 	commands?: Record<string, unknown>;
 	order?: number;

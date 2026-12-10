@@ -117,8 +117,9 @@ export function createAppPort(options: AppPortOptions): {
 	// specification, 4.7; the owner's decision of 2026-12-06): an own command spelled in full is not its own here.
 	const worker = isWorkerManifest(manifest) ? workerNames(manifest) : undefined;
 	// `late/`'s list, which loads before any app (phase 2 specification, 11.2); with none, nothing is callable.
+	const hasCalls = granted.has('calls') && (manifest.calls?.length ?? 0) > 0;
 	const callable =
-		host.scope.callable?.(granted, APP_CALLABLE_SHELL_COMMANDS_BASE) ?? new Set<string>();
+		host.scope.callable?.(granted, APP_CALLABLE_SHELL_COMMANDS_BASE, hasCalls) ?? new Set<string>();
 	let modalRefusedUntil = 0;
 	/**
 	 * Set while this view's `modal-open` is in flight or the modal it opened is open, and cleared when both

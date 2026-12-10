@@ -4,7 +4,7 @@
  * with no DOM or CLI dependency (D213).
  */
 
-import { SHELL_DOMAINS_V1 } from '@lushly-dev/loam-manifest';
+import { SHELL_DOMAINS_V2 } from '@lushly-dev/loam-manifest';
 import type { AffordanceGradeV1, AffordanceReportV1 } from './affordance.js';
 
 /** Workspace store table for draft app artifacts (5.4). */
@@ -456,7 +456,7 @@ export const artifactStoreRecordId = (parts: {
  */
 export function isReservedArtifactInstance(id: string): boolean {
 	return (
-		id === 'shell' || id === 'loam' || id === 'p' || id === 'afd' || SHELL_DOMAINS_V1.includes(id)
+		id === 'shell' || id === 'loam' || id === 'p' || id === 'afd' || SHELL_DOMAINS_V2.includes(id)
 	);
 }
 

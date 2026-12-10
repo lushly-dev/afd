@@ -160,7 +160,6 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	const nestedRaised = new Map<string, string[]>();
 	/** Each confirmation read of the port gets a trace of its own, so two reads' labels never meet (B10). */
 	let reads = 0;
-	/** Never asked or suggested (6.1). */
 	const exempt = (name: string, input: unknown): boolean =>
 		name === COPILOT_PORT_REFUSE ||
 		deps.humanOnly(name) ||

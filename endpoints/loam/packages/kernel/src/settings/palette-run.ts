@@ -26,6 +26,7 @@ export interface SuggestionReader {
 				scope: ScopeV1;
 				person: string;
 				createdAt: number;
+				asTask?: true;
 		  }
 		| undefined
 	>;
@@ -472,10 +473,14 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 			// fill ends, so a prompt a refusal left open can be filled again.
 			const promptId = input.prompt;
 			consumed.add(promptId);
+			const dispatchName = from?.asTask ? 'task-start' : input.command;
+			const dispatchInput = from?.asTask
+				? { command: input.command, input: runs ?? {} }
+				: (runs ?? {});
 			// A target the journal does not record leaves no entry to replay: this call's own outcome is replayed instead,
 			// answered from its record (blocker 11).
 			if (
-				!deps.journaled(input.command, {
+				!deps.journaled(dispatchName, {
 					interface: 'palette',
 					actor: context.actor,
 					caller: (context as { caller?: unknown }).caller,
@@ -504,7 +509,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 						);
 					}
 				}
-				if (deps.askedFor(input.command)) {
+				if (deps.askedFor(dispatchName)) {
 					// Its confirmation replaces the input prompt in the slot, showing the input (R15); this call waits on it.
 					fields[REPLACES] = promptId;
 					deps.releaseQueue(context);
@@ -513,7 +518,7 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					const closed = await deps.runBoot('prompt-settle', { close: promptId, reason: 'user' });
 					if (!closed.success) return closed;
 				}
-				result = await deps.runNow('palette', input.command, runs ?? {}, fields);
+				result = await deps.runNow('palette', dispatchName, dispatchInput, fields);
 			} finally {
 				consumed.delete(promptId);
 			}

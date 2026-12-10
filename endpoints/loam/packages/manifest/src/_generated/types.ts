@@ -2420,6 +2420,7 @@ export interface ProjectionV2 {
 		labels?: 'whole' | 'per-part';
 		approvals?: 'none' | 'shell';
 		views?: boolean;
+		tasks?: boolean;
 		expose?: {
 			agent?: boolean;
 			palette?: boolean;
@@ -2662,6 +2663,7 @@ export interface ProjectionV2 {
 								string
 						  ];
 				};
+				task_state?: string;
 			};
 		};
 		boot?: {
@@ -2807,6 +2809,7 @@ export interface ProjectionV3 {
 		labels?: 'whole' | 'per-part';
 		approvals?: 'none' | 'shell';
 		views?: boolean;
+		tasks?: boolean;
 		expose?: {
 			agent?: boolean;
 			palette?: boolean;
@@ -3049,6 +3052,7 @@ export interface ProjectionV3 {
 								string
 						  ];
 				};
+				task_state?: string;
 			};
 		};
 		boot?: {
@@ -3153,6 +3157,7 @@ export interface DeploymentV4 {
 			labels?: 'whole' | 'per-part';
 			approvals?: 'none' | 'shell';
 			views?: boolean;
+			tasks?: boolean;
 			expose?: {
 				agent?: boolean;
 				palette?: boolean;
@@ -3395,6 +3400,7 @@ export interface DeploymentV4 {
 									string
 							  ];
 					};
+					task_state?: string;
 				};
 			};
 		};
@@ -3450,6 +3456,7 @@ export interface ProjectionV4 {
 		labels?: 'whole' | 'per-part';
 		approvals?: 'none' | 'shell';
 		views?: boolean;
+		tasks?: boolean;
 		expose?: {
 			agent?: boolean;
 			palette?: boolean;
@@ -3692,6 +3699,7 @@ export interface ProjectionV4 {
 								string
 						  ];
 				};
+				task_state?: string;
 			};
 		};
 		boot?: {
@@ -3796,6 +3804,7 @@ export interface DeploymentV5 {
 			labels?: 'whole' | 'per-part';
 			approvals?: 'none' | 'shell';
 			views?: boolean;
+			tasks?: boolean;
 			expose?: {
 				agent?: boolean;
 				palette?: boolean;
@@ -4038,6 +4047,7 @@ export interface DeploymentV5 {
 									string
 							  ];
 					};
+					task_state?: string;
 				};
 			};
 		};
@@ -4107,6 +4117,7 @@ export interface ProjectionV5 {
 		labels?: 'whole' | 'per-part';
 		approvals?: 'none' | 'shell';
 		views?: boolean;
+		tasks?: boolean;
 		expose?: {
 			agent?: boolean;
 			palette?: boolean;
@@ -4143,6 +4154,7 @@ export interface ProjectionV5 {
 					 */
 					optional?: [string, ...string[]];
 				};
+				task_state?: string;
 			};
 		};
 		boot?: {
@@ -4646,6 +4658,7 @@ export interface PluginManifestV1 {
 			labels?: 'whole' | 'per-part';
 			approvals?: 'none' | 'shell';
 			views?: boolean;
+			tasks?: boolean;
 			expose?: {
 				agent?: boolean;
 				palette?: boolean;
@@ -4884,6 +4897,7 @@ export interface PluginManifestV1 {
 									string
 							  ];
 					};
+					task_state?: string;
 				};
 			};
 		};

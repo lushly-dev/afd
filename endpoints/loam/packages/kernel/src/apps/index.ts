@@ -13,7 +13,7 @@ import {
 	mountedKeyOf,
 	NOTICES_V1,
 	type ProjectionAppV1,
-	SHELL_DOMAINS_V1,
+	SHELL_DOMAINS_V2,
 } from '@lushly-dev/loam-manifest';
 import { checkManifest, needsInput } from '@lushly-dev/loam-manifest/validate';
 import type { AppDefinitionV1 } from '@lushly-dev/loam-sdk';
@@ -119,7 +119,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	const owners = new Map<string, CommandOwner>();
 	const keybindings: AppKeybinding[] = [];
 	const chords = new Map<string, string>();
-	const domains = new DomainHolders(new Set(SHELL_DOMAINS_V1));
+	const domains = new DomainHolders(new Set(SHELL_DOMAINS_V2));
 	const hosts: Array<{ dispose(): void | Promise<void> }> = [];
 	const originOf = (url: string): string | undefined => {
 		try {
@@ -741,7 +741,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			held ||
 			(own !== undefined && own.source !== 'artifact') ||
 			(spec.artifact !== undefined && other !== undefined && other !== spec.artifact) ||
-			[...names].some((name) => SHELL_DOMAINS_V1.includes(name))
+			[...names].some((name) => SHELL_DOMAINS_V2.includes(name))
 		)
 			return refuse(
 				'APP_INSTANCE_CONFLICT',
@@ -928,6 +928,10 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			return appCallGranted(owners.get(command), command, caller, granted, calls);
 		},
 		// `shell-open`'s mounted view (phase 5 specification, 9.3): a connected instance enabled here, read by its host.
+		taskHost(instance) {
+			const record = records.get(instance);
+			return record?.kind === 'mounted' ? record.mounted?.tasks : undefined;
+		},
 		async mountedView(instance, uri, scope) {
 			const record = records.get(instance);
 			if (record?.kind !== 'mounted' || !record.mounted)

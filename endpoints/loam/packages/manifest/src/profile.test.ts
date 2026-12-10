@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { AJV_OPTIONS, readCore, readSchema } from '../scripts/compile.mjs';
-import { COMPOSITIONS_V1, ICONS_V1, SHELL_DOMAINS_V1, SURFACE_CATALOG_V1 } from './catalogs.js';
+import { COMPOSITIONS_V1, ICONS_V1, SHELL_DOMAINS_V2, SURFACE_CATALOG_V1 } from './catalogs.js';
 import { versionTwoKeybindings } from './loam-rules.js';
 import { valueAt } from './pointers.js';
 import { readCoreManifest } from './read-core-manifest.js';
@@ -109,7 +109,7 @@ describe("Loam's profile", () => {
 		};
 		// `p` reads as a URL's project segment (phase 2 specification, 4.3); `loam` is the shell's settings namespace
 		// (phase 4 specification, 3.1).
-		expect($defs.plugin.properties.id.not.enum).toEqual([...SHELL_DOMAINS_V1, 'afd', 'p', 'loam']);
+		expect($defs.plugin.properties.id.not.enum).toEqual([...SHELL_DOMAINS_V2, 'afd', 'p', 'loam']);
 		expect($defs.icon.enum).toEqual(ICONS_V1);
 		expect($defs.ui.properties.compositions.items.enum).toEqual(
 			COMPOSITIONS_V1.filter((entry) => entry.servedFrom === 1).map((entry) => entry.name)

@@ -13,6 +13,7 @@ use crate::plugins::{
     retry_revocation, rotate_token, service_action, uninstall,
 };
 use crate::plugins_error::PluginError;
+use crate::plugins_policy::views_text;
 use serde_json::json;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -215,6 +216,7 @@ fn proposal_text(proposal: &PluginInstallProposalV1) -> String {
         if policy.views {
             say!("  {VIEWS_NOTICE}");
         }
+        say!("  Background tasks: {}", views_text(policy.tasks));
         say!(
             "  Commands it does not list: {}",
             defaults_text(&policy.expose)
@@ -459,6 +461,7 @@ mod tests {
             labels: "whole".into(),
             approvals: "none".into(),
             views,
+            tasks: false,
             expose: vec!["agent".into(), "palette".into()],
             commands: Vec::new(),
             previews: Vec::new(),
@@ -570,6 +573,7 @@ mod tests {
             effects: Vec::new(),
             destructive: false,
             preview: Some(preview.clone()),
+            task_state: None,
         }];
         before.previews = vec![preview];
         let mut after = before.clone();

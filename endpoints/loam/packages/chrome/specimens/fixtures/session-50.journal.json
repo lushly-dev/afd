@@ -17,7 +17,7 @@
 		"result": {
 			"success": true,
 			"data": {
-				"kernelInterface": 7,
+				"kernelInterface": 8,
 				"layoutState": 0,
 				"storeInterface": 1,
 				"tokenContract": 1,
@@ -2035,7 +2035,7 @@
 		"result": {
 			"success": true,
 			"data": {
-				"kernelInterface": 7,
+				"kernelInterface": 8,
 				"layoutState": 0,
 				"storeInterface": 1,
 				"tokenContract": 1,

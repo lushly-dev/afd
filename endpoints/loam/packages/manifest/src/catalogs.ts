@@ -242,6 +242,9 @@ export const SHELL_DOMAINS_V1: readonly string[] = [
 	'confirmation',
 ];
 
+/** Version 2 (Mail step F8c, kernel interface 8): adds the `task` domain for MCP Tasks (`task-*`). */
+export const SHELL_DOMAINS_V2: readonly string[] = [...SHELL_DOMAINS_V1, 'task'];
+
 /**
  * The grants this build serves: phase 1's, and `projects` from phase 2's step 4 (phase 2 specification,
  * 5), `documents` from step 9 (documents specification, 11), and `settings` from phase 4's step 1 (phase 4

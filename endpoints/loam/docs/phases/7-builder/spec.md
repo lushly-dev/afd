@@ -1167,6 +1167,17 @@ The owner raised two ceilings on 2026-12-09 (D236), for FAST-AF's data-grid virt
 
 Both ceilings are set at the measurement plus about 1%. The other rows are unchanged.
 
+### 14.24 Amended 2026-12-09: Mail step F8c MCP Tasks in the kernel
+
+Mail step F8c ([#4075](https://github.com/lushly-dev/afd/issues/4075), approved in [#4723](https://github.com/lushly-dev/afd/pull/4723)) adds Loam's kernel support for MCP Tasks (`task-start`, `task-get`, `task-list`, `task-cancel`, `BOOT_ONLY` `task-settle`, the `task` store table, and the task poller) plus copilot preflight wiring, specialist tool filtering, and `statusMessage` tainting. First-paint JS is unchanged.
+
+| Row | From | To | Measured | What grew |
+| --- | --- | --- | --- | --- |
+| `lateMinified` | 205,300 | **227,100** | 222,641 | The `late` chunk: `task` store table, `task-start`/`-get`/`-list`/`-cancel`/`-settle`, ownership/retention rules, and task poller |
+| `lateCopilotMinified` | 136,500 | **141,100** | 138,336 | The `late-copilot` chunk: `task-start`/`task-cancel` preflight wiring, specialist `task-*` filtering, and `statusMessage` taint |
+
+Both ceilings are set at the measurement plus about 2%. The other rows are unchanged.
+
 ## 15. Accessibility
 
 The renderer adds no element of its own between the frame and the kit: every element a worker view draws is a kit element or a plain tag with its ARIA attributes, so phase 0's axe checks apply inside the frame. Scoped ids (4.2) keep `aria-labelledby`, `aria-describedby` and `<label for>` working. P7-A2 runs axe on the renderer frame with the full kit form of 0.5. Refused attributes are never silently replaced; an author who needs a label passes `aria-label`, which the allow-list keeps.

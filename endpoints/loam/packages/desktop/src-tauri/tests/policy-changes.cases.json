@@ -449,5 +449,42 @@
 			"exposedCommands": ["mail-draft-show"]
 		},
 		"changes": []
+	},
+	{
+		"name": "an upgrade that turns tasks on and sets task_state on a command (Mail F8)",
+		"previous": {
+			"authMode": "approver",
+			"labels": "per-part",
+			"approvals": "shell",
+			"views": false,
+			"tasks": false,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "approver",
+			"labels": "per-part",
+			"approvals": "shell",
+			"views": false,
+			"tasks": true,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-sync",
+					"expose": ["agent", "palette"],
+					"effects": [],
+					"destructive": false,
+					"taskState": "mail-status"
+				}
+			],
+			"previews": [],
+			"exposedCommands": ["mail-sync"]
+		},
+		"changes": [
+			"Background tasks: not allowed → allowed",
+			"Command mail-sync: not listed → exposed to agent, palette; task state mail-status"
+		]
 	}
 ]

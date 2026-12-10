@@ -42,6 +42,9 @@ const PHASE_7 = fileURLToPath(
 );
 const PHASE_7_B = `${PHASE_7}milestone-b/`;
 const PHASE_7_C = `${PHASE_7}milestone-c/`;
+const MAIL_F8 = fileURLToPath(
+	new URL('../../../plugins/mail/docs/tasks/scenarios/', import.meta.url)
+);
 
 /**
  * Phase 4's files, by the step that makes each runnable (its section 20). Step 1 built the settings core and
@@ -159,6 +162,18 @@ const RUNS_7_C: Readonly<Record<string, string>> = Object.freeze({
 	'affordance-graded': 'now',
 });
 
+/** Mail F8's scenarios (tasks/spec.md §12.1–§12.2): all 8 non-hosted run in F8c; `another-person-cannot-read` is F8d. */
+const RUNS_F8: Readonly<Record<string, string>> = Object.freeze({
+	'follow-a-long-sync': 'now',
+	'still-running-after-reload': 'now',
+	'cancel-a-long-sync': 'now',
+	'agent-resumes-by-id': 'now',
+	'my-tasks-stay-mine': 'now',
+	'only-what-can-be-a-task': 'now',
+	'finished-while-away': 'now',
+	'an-unreadable-task-says-so': 'now',
+	'another-person-cannot-read': 'F8d (hosted relay)',
+});
 /** Phase 7's milestone A slice (P7-A6): the files tagged `slice`. */
 const P7_SLICE_JOBS = [
 	'describe-an-app',
@@ -205,23 +220,42 @@ async function runFile(
 	const { kernel } = seeded;
 	if (scenario.job === 'reserved-keys') kernel.bindShellKeys?.(() => true);
 	const options = (scope?: { workspace: 'personal'; project: string }) => (scope ? { scope } : {});
-	const hostOver = (kernel: LoamKernel): ScenarioHost => ({
+	const hostOver = (getKernel: () => LoamKernel): ScenarioHost => ({
 		inactiveApp: 'console',
-		call: (command, input, scope) => kernel.call(command, input, options(scope)),
-		agent: (command, input, scope) => kernel.agent.call(command, input, options(scope)),
+		call: (command, input, scope) => getKernel().call(command, input, options(scope)),
+		agent: (command, input, scope) => getKernel().agent.call(command, input, options(scope)),
 		copy: (command, input, scope) =>
-			kernel.call(command, input, { ...options(scope), copy: 'preview' }),
+			getKernel().call(command, input, { ...options(scope), copy: 'preview' }),
 		port(instance, command, input, scope) {
-			const port = kernel.appPort(instance);
+			const port = getKernel().appPort(instance);
 			return (
 				scope ? port.surface({ scope }).call(command, input) : port.call(command, input)
 			) as Promise<CommandResult<unknown>>;
 		},
 	});
 	const person = seeded.person?.bind(seeded);
+	const currentSeed = seeded;
 	return runScenario(scenario, {
-		...hostOver(kernel),
-		...(person ? { person: async (name: string) => hostOver(await person(name)) } : {}),
+		...hostOver(() => currentSeed.kernel),
+		...(person
+			? {
+					person: async (name: string) => {
+						const k = await person(name);
+						return hostOver(() => k);
+					},
+				}
+			: {}),
+		...(currentSeed.reload ? { reload: () => currentSeed.reload?.() as Promise<void> } : {}),
+		...(currentSeed.restart
+			? { restart: (inst: string) => currentSeed.restart?.(inst) as Promise<void> }
+			: {}),
+		...(currentSeed.setClock
+			? {
+					setClock: (ms: number) => {
+						currentSeed.setClock?.(ms);
+					},
+				}
+			: {}),
 		idle: whenAutomationsIdle,
 	});
 }
@@ -554,5 +588,23 @@ describe("Loam's runner: the directives", () => {
 		expect(() => readDirectives('[agent] [caller: hello] x')).toThrow(/Two caller/);
 		expect(() => readDirectives('[scope: prj_atlas] [agent] x')).toThrow(/scope before/);
 		expect(() => readDirectives('[caller: hello, active] x')).toThrow(/malformed caller/);
+		expect(readDirectives('[reload] An hour later')).toEqual({ reload: true });
+		expect(readDirectives('[restart: mail] After restart')).toEqual({ restart: 'mail' });
+		expect(() => readDirectives('[reload] [reload] x')).toThrow(/Two reload/);
+		expect(() => readDirectives('[restart: Mail] x')).toThrow(/malformed restart/);
 	});
+});
+
+describe('Mail F8 scenarios (tasks/spec.md)', () => {
+	const files = scenarioNames(MAIL_F8);
+	it('accounts for every Mail F8 scenario file', () => {
+		expect(files.filter((name) => !(name in RUNS_F8))).toEqual([]);
+	});
+	for (const name of files) {
+		if (RUNS_F8[name] !== 'now') continue;
+		it(`runs ${name}`, async () => {
+			const ran = await runFile(MAIL_F8, `${name}.scenario.yaml`, 'f8-base');
+			expect(ran.passed, ran.detail).toBe(true);
+		});
+	}
 });

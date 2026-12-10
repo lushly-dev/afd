@@ -304,13 +304,15 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 			{ instance: 'b', approvals: 'shell', transport: 'http' },
 			{ instance: 'c', approvals: 'none', transport: 'stdio' },
 			{ instance: 'd', transport: 'stdio' },
+			{ instance: 'e', tasks: true, transport: 'http' },
 		])
 			await ports.mountTransport(entry as never, 'http://loam.localhost/mounts/x/mcp');
 		expect(made).toEqual([
-			['a', { era: 'modern' }],
-			['b', { era: 'modern' }],
+			['a', { era: 'modern', approvals: true, tasks: false }],
+			['b', { era: 'modern', approvals: true, tasks: false }],
 			['c', {}],
 			['d', {}],
+			['e', { era: 'modern', approvals: false, tasks: true }],
 		]);
 	});
 });
@@ -340,6 +342,132 @@ describe('P5-B3: MountTransportV3 on the desktop lane (phase 5 specification, 9.
 		expect(sent.at(-1)).toMatchObject({
 			method: 'resources/read',
 			params: { uri: 'ui://mail/thread' },
+		});
+	});
+});
+
+describe('Mail F8: MountTransportV4 on the desktop lane (T-K10, T-D4)', () => {
+	it('T-D4: task-only modern era does not claim approvals: true', async () => {
+		fakeHost((message) =>
+			message.method === 'server/discover'
+				? respond(message, { supportedVersions: [DESKTOP_MODERN_VERSION] })
+				: respond(message, {})
+		);
+		const tasksOnly = createDesktopMountTransport('mail', {
+			era: 'modern',
+			approvals: false,
+			tasks: true,
+		});
+		expect(await tasksOnly.connect()).toEqual({ protocolVersion: DESKTOP_MODERN_VERSION });
+
+		const both = createDesktopMountTransport('mail', {
+			era: 'modern',
+			approvals: true,
+			tasks: true,
+		});
+		expect(await both.connect()).toEqual({
+			protocolVersion: DESKTOP_MODERN_VERSION,
+			approvals: true,
+		});
+	});
+
+	it('T-K10: declares io.modelcontextprotocol/tasks only on callToolAsTask, getTask, and cancelTask', async () => {
+		const sent: Array<{ method?: string; params?: Record<string, unknown> }> = [];
+		fakeHost((message) => {
+			sent.push(message as { method?: string; params?: Record<string, unknown> });
+			if (message.method === 'server/discover') {
+				return respond(message, { supportedVersions: [DESKTOP_MODERN_VERSION] });
+			}
+			if (message.method === 'tools/call') {
+				const params = (message as { params?: { _meta?: Record<string, unknown> } }).params;
+				const caps = params?._meta?.['io.modelcontextprotocol/clientCapabilities'] as
+					| { extensions?: Record<string, unknown> }
+					| undefined;
+				if (caps?.extensions?.['io.modelcontextprotocol/tasks'] !== undefined) {
+					return respond(message, {
+						resultType: 'task',
+						taskId: 'up_1234',
+						status: 'working',
+						createdAt: '2026-12-08T09:00:00Z',
+						ttlMs: 3600000,
+						pollIntervalMs: 2000,
+					});
+				}
+				return respond(message, { structuredContent: { success: true, data: { inline: true } } });
+			}
+			if (message.method === 'tasks/get') {
+				return respond(message, {
+					taskId: 'up_1234',
+					status: 'working',
+					createdAt: '2026-12-08T09:00:00Z',
+					ttlMs: 3600000,
+				});
+			}
+			if (message.method === 'tasks/cancel') {
+				return respond(message, {});
+			}
+			return respond(message, {});
+		});
+
+		const transport = createDesktopMountTransport('mail', {
+			era: 'modern',
+			approvals: false,
+			tasks: true,
+		});
+		await transport.connect();
+		await transport.callTool('mail-sync', { account: 1 });
+		const started = await transport.callToolAsTask?.('mail-sync', { account: 1 });
+		expect(started).toMatchObject({ task: { taskId: 'up_1234', status: 'working' } });
+		const got = await transport.getTask?.('up_1234');
+		expect(got).toMatchObject({ taskId: 'up_1234', status: 'working' });
+		await transport.cancelTask?.('up_1234');
+
+		const capsOf = (entry: { params?: Record<string, unknown> } | undefined) =>
+			(entry?.params?._meta as Record<string, unknown> | undefined)?.[
+				'io.modelcontextprotocol/clientCapabilities'
+			];
+		expect(capsOf(sent[0])).toEqual({}); // server/discover
+		expect(capsOf(sent[1])).toEqual({}); // inline callTool
+		expect(capsOf(sent[2])).toEqual({ extensions: { 'io.modelcontextprotocol/tasks': {} } }); // callToolAsTask
+		expect(capsOf(sent[3])).toEqual({ extensions: { 'io.modelcontextprotocol/tasks': {} } }); // tasks/get
+		expect(capsOf(sent[4])).toEqual({ extensions: { 'io.modelcontextprotocol/tasks': {} } }); // tasks/cancel
+	});
+
+	it('maps JSON-RPC -32021 to MOUNT_TASK_REQUIRED and -32602 on tasks/* to MOUNT_TASK_UNKNOWN', async () => {
+		fakeHost((message) => {
+			if (message.method === 'server/discover') {
+				return respond(message, { supportedVersions: [DESKTOP_MODERN_VERSION] });
+			}
+			if (message.method === 'tools/call') {
+				return {
+					jsonrpc: '2.0',
+					id: message.id,
+					error: { code: -32021, message: 'Task required' },
+				};
+			}
+			if (message.method === 'tasks/get' || message.method === 'tasks/cancel') {
+				return {
+					jsonrpc: '2.0',
+					id: message.id,
+					error: { code: -32602, message: 'Task not found' },
+				};
+			}
+			return respond(message, {});
+		});
+		const transport = createDesktopMountTransport('mail', {
+			era: 'modern',
+			approvals: false,
+			tasks: true,
+		});
+		await transport.connect();
+		await expect(transport.callTool('mail-required', {})).rejects.toMatchObject({
+			code: 'MOUNT_TASK_REQUIRED',
+		});
+		await expect(transport.getTask?.('missing')).rejects.toMatchObject({
+			code: 'MOUNT_TASK_UNKNOWN',
+		});
+		await expect(transport.cancelTask?.('missing')).rejects.toMatchObject({
+			code: 'MOUNT_TASK_UNKNOWN',
 		});
 	});
 });

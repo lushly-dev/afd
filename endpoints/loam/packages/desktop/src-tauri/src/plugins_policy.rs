@@ -44,6 +44,9 @@ pub struct ProposalCommandPolicy {
     pub destructive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<ProposalPreviewSummary>,
+    /// Read-only command of the same instance that reports work state for a task (`task_state`, Mail F8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_state: Option<String>,
 }
 
 /// What consent shows of an engine's `engine.auth` and `engine.mount`, with 4.4's defaults for what the manifest
@@ -56,6 +59,9 @@ pub struct ProposalMountPolicy {
     pub approvals: String,
     /// Whether `shell-open` may render the engine's `ui://` views (`engine.mount.views`, D169; amendment 7.2).
     pub views: bool,
+    /// Whether Loam may run commands of this engine as background MCP tasks (`engine.mount.tasks`, Mail F8).
+    #[serde(default)]
+    pub tasks: bool,
     /// Where a read-only command `commands` does not list is exposed (`engine.mount.expose`, each surface `true`
     /// unless it says `false`), of `agent` and `palette`. A mutation it does not list is exposed nowhere.
     pub expose: Vec<String>,
@@ -109,6 +115,7 @@ pub fn mount_policy(engine: &Engine) -> ProposalMountPolicy {
                     input: p.input.clone(),
                     optional: p.optional.clone().unwrap_or_default(),
                 }),
+                task_state: ov.task_state.clone(),
             });
         }
     }
@@ -134,6 +141,7 @@ pub fn mount_policy(engine: &Engine) -> ProposalMountPolicy {
             .as_str()
             .to_owned(),
         views: mount.and_then(|m| m.views) == Some(true),
+        tasks: mount.and_then(|m| m.tasks) == Some(true),
         expose,
         previews: commands.iter().filter_map(|c| c.preview.clone()).collect(),
         exposed_commands: commands
@@ -190,6 +198,9 @@ pub fn command_text(command: Option<&ProposalCommandPolicy>) -> String {
             preview_keys(p)
         ));
     }
+    if let Some(ts) = &c.task_state {
+        parts.push(format!("task state {ts}"));
+    }
     parts.join("; ")
 }
 
@@ -226,6 +237,11 @@ pub fn policy_changes(
         "Engine pages inside Loam".into(),
         views_text(previous.views).to_owned(),
         views_text(new.views).to_owned(),
+    );
+    push(
+        "Background tasks".into(),
+        views_text(previous.tasks).to_owned(),
+        views_text(new.tasks).to_owned(),
     );
     push(
         "Commands it does not list".into(),

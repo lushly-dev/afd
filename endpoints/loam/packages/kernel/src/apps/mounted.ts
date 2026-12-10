@@ -18,10 +18,19 @@ import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/
 import type { ManifestV5, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
-import type { CommandOwner } from '../apps-runtime.js';
+import type { CommandOwner, MountedTaskHostV1 } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
-import { kernelFailure, type LoamKernelErrorCode, PAGE_DECIDED } from '../errors.js';
+import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import type { KernelPorts, McpToolCallResult, MountTransport } from '../types.js';
+import {
+	MOUNT_FAILURE_CODES,
+	MOUNT_FAILURES,
+	type MountFailureCode,
+	mountError,
+} from './mounted-failures.js';
+
+export { MOUNT_FAILURE_CODES, type MountFailureCode };
+
 import {
 	APPROVAL_META_KEY,
 	createInstanceHold,
@@ -40,6 +49,7 @@ import {
 	takeToken,
 	withoutTokens,
 } from './mounted-release.js';
+import { createMountedTaskHost, validTaskStateOf } from './mounted-tasks.js';
 import type { AppRecord } from './operations.js';
 import {
 	discoverMountedViews,
@@ -77,163 +87,8 @@ export const DISCOVERY_LIMITS = Object.freeze({
 /** A result nests more than a schema may, and past this `JSON.stringify` can overflow, losing its entry. */
 const RESULT_DEPTH_MAX = 256;
 
-export type MountFailureCode = Extract<
-	LoamKernelErrorCode,
-	| 'MOUNT_UNREACHABLE'
-	| 'MOUNT_UNAUTHORIZED'
-	| 'MOUNT_KEYCHAIN_MISSING'
-	| 'MOUNT_NOT_AFD'
-	| 'MOUNT_TIMEOUT'
-	| 'MOUNT_RESULT_INVALID'
-	// The hosted relay's own refusals (phase 6 specification, 8.1), which a transport carries only when the relay marked
-	// the answer as its own (`Loam-Relay-Refusal: 1`), each with the kernel's words below and never the relay's.
-	| 'REQUEST_NOT_SAME_ORIGIN'
-	| 'REQUEST_INVALID'
-	| 'REQUEST_TOO_LARGE'
-	| 'INSTANCE_UNKNOWN'
-	| 'MOUNT_BATCH_REFUSED'
-	| 'MOUNT_METHOD_REFUSED'
-	| 'MOUNT_COMMAND_NOT_EXPOSED'
-	| 'MOUNT_PROJECT_NOT_LISTED'
-	| 'MOUNT_SPACE_PINNED'
-	| 'MOUNT_SESSION_UNKNOWN'
-	| 'MOUNT_LIMIT'
-	| 'WORKSPACE_NOT_MEMBER'
-	| 'PROJECT_NOT_FOUND'
-	| 'PROJECT_ARCHIVED'
-	| 'UNAUTHORIZED'
-	| 'AGENT_CANNOT_SIGN_IN'
->;
-
-/** The kernel's own words for each failure: never a server's or a transport's. */
-const MOUNT_FAILURES: Readonly<
-	Record<MountFailureCode, { message: string; suggestion: string; retryable: boolean }>
-> = {
-	MOUNT_UNREACHABLE: {
-		message: 'The instance cannot be reached',
-		suggestion: 'Is the instance running? A browser reaches it through the hosted server.',
-		retryable: true,
-	},
-	MOUNT_UNAUTHORIZED: {
-		message: 'The instance refused its credential',
-		suggestion: "Check the deployment's credential reference; the token itself is never shown.",
-		retryable: false,
-	},
-	MOUNT_KEYCHAIN_MISSING: {
-		message: "The instance's keychain token is missing",
-		suggestion: "Open Loam → Plugins… and rotate or re-pair this plugin's token",
-		retryable: false,
-	},
-	MOUNT_NOT_AFD: {
-		message: 'This server did not answer `afd-help` with a CommandResult',
-		suggestion: 'Phase 1 mounts AFD servers; a plain MCP server arrives in phase 5.',
-		retryable: false,
-	},
-	MOUNT_TIMEOUT: {
-		message: 'The instance did not answer in time',
-		suggestion: 'Retry, or run app-instance-refresh.',
-		retryable: true,
-	},
-	MOUNT_RESULT_INVALID: {
-		message: 'The server did not return a CommandResult',
-		suggestion: "Report this to the server's owner.",
-		retryable: false,
-	},
-	REQUEST_NOT_SAME_ORIGIN: {
-		message: 'The hosted server refused a request that did not come from the shell',
-		suggestion: 'Reload the shell; only its own page calls a mounted instance.',
-		retryable: false,
-	},
-	REQUEST_INVALID: {
-		message: 'The hosted server refused the request as malformed',
-		suggestion: 'Reload the shell; if it happens again, report it.',
-		retryable: false,
-	},
-	REQUEST_TOO_LARGE: {
-		message: 'The request is over the hosted server’s size limit',
-		suggestion: 'Send a smaller input.',
-		retryable: false,
-	},
-	INSTANCE_UNKNOWN: {
-		message: 'The hosted server serves no such instance',
-		suggestion: "Check the deployment's instances, and that this one is enabled.",
-		retryable: false,
-	},
-	MOUNT_BATCH_REFUSED: {
-		message: 'The hosted server takes one message per request',
-		suggestion: 'Send one message per request.',
-		retryable: false,
-	},
-	MOUNT_METHOD_REFUSED: {
-		message: 'The hosted server does not forward this method',
-		suggestion: 'The shell sends only the methods a mounted call needs.',
-		retryable: false,
-	},
-	MOUNT_COMMAND_NOT_EXPOSED: {
-		message: 'This command is not exposed to the shell',
-		suggestion: 'Ask the deployer to expose it.',
-		retryable: false,
-	},
-	MOUNT_PROJECT_NOT_LISTED: {
-		message: 'This instance does not serve this project',
-		suggestion: 'Switch to a project this instance serves.',
-		retryable: false,
-	},
-	MOUNT_SPACE_PINNED: {
-		message: 'This project is pinned to its own space on this instance',
-		suggestion: 'Switch project, or leave out `space` and `spaces`.',
-		retryable: false,
-	},
-	MOUNT_SESSION_UNKNOWN: {
-		message: 'The hosted server no longer knows this session',
-		suggestion: 'Run it again; the shell starts a new session.',
-		retryable: true,
-	},
-	MOUNT_LIMIT: {
-		message: 'Too many calls to mounted instances are in flight',
-		suggestion: 'Try again shortly.',
-		retryable: true,
-	},
-	WORKSPACE_NOT_MEMBER: {
-		message: 'You are not a member of this workspace',
-		suggestion: 'Ask an owner to invite you.',
-		retryable: false,
-	},
-	PROJECT_NOT_FOUND: {
-		message: 'No project with this id exists',
-		suggestion: 'Run project-list to see the projects you can enter.',
-		retryable: false,
-	},
-	PROJECT_ARCHIVED: {
-		message: 'This project is archived, so nothing in it changes',
-		suggestion: 'Restore the project with project-restore, or work in another project.',
-		retryable: false,
-	},
-	UNAUTHORIZED: {
-		message: 'Authentication required',
-		suggestion: 'Sign in again.',
-		retryable: false,
-	},
-	AGENT_CANNOT_SIGN_IN: {
-		message: 'An agent never signs in as a person',
-		suggestion: 'Sign in again as a person; an agent connects over MCP.',
-		retryable: false,
-	},
-};
-
-const mountError = (code: MountFailureCode): CommandError & { code: MountFailureCode } => ({
-	code,
-	...MOUNT_FAILURES[code],
-});
-
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const CODES: ReadonlySet<string> = new Set(Object.keys(MOUNT_FAILURES));
-
-/** Every `MountFailureCode`: what a transport's rejection may carry, and the web host's `mount.ts` reads under the relay's mark. */
-export const MOUNT_FAILURE_CODES: ReadonlySet<MountFailureCode> =
-	CODES as ReadonlySet<MountFailureCode>;
 
 /** Whether a JSON value nests past `limit`, by a walk with no recursion, since it may nest past the stack. */
 function deeperThan(value: unknown, limit: number): boolean {
@@ -256,7 +111,7 @@ const lengthOf = (value: unknown): number => new TextEncoder().encode(JSON.strin
 function failureOf(cause: unknown, signal: AbortSignal | undefined): MountFailureCode {
 	if (signal?.aborted) return 'MOUNT_TIMEOUT';
 	const code = (cause as { code?: unknown } | null | undefined)?.code;
-	return typeof code === 'string' && CODES.has(code)
+	return typeof code === 'string' && MOUNT_FAILURE_CODES.has(code as MountFailureCode)
 		? (code as MountFailureCode)
 		: 'MOUNT_UNREACHABLE';
 }
@@ -367,7 +222,7 @@ export function boundRecorded(record: JournalRecord, oversized?: Set<string>): J
 	if (record.traceId !== undefined && oversized?.delete(record.traceId)) {
 		return { ...record, input: oversizedInput(record.input) };
 	}
-	if (record.context?.replay !== 'recorded') return record;
+	if (record.context?.replay !== 'recorded' && record.command !== 'task-start') return record;
 	const bytes = lengthOf(record.result);
 	if (bytes <= RECORDED_RESULT_MAX_BYTES) return record;
 	const { success: ok, error, metadata } = record.result;
@@ -526,6 +381,7 @@ export interface CatalogCommandV1 extends CommandFlags {
 	replaced?: boolean;
 	undoable?: boolean;
 	approval?: 'required';
+	task?: 'optional' | 'required';
 }
 
 export interface MountWarningV1 {
@@ -788,6 +644,7 @@ export async function discoverInstance(
 			replaced: advertised.replaced,
 			...(detail.undoable === true ? { undoable: true } : {}),
 			...(detail.approval === 'required' ? { approval: 'required' as const } : {}),
+			...(detail.task === 'optional' || detail.task === 'required' ? { task: detail.task } : {}),
 		};
 		// Counted as step 7 wrote it, so the explicit `replaced: false` takes no room from the cap (#1673).
 		const { replaced: _replaced, ...counted } = command;
@@ -844,11 +701,10 @@ export interface MountedHost {
 	/** Register what a journal recorded, with no network (7.6). */
 	applyCatalog(catalog: unknown): void;
 	approvalOf(command: string): 'required' | undefined;
-	/**
-	 * A `ui://` view for `shell-open` (phase 5 specification, 9.3), read within its bounds; never a tool call. Its data is
-	 * `{ instance, uri, bytes, html, origin }`, and `html` goes nowhere but the slot.
-	 */
+	/** A `ui://` view for `shell-open` (phase 5 specification, 9.3), read within its bounds; never a tool call. */
 	view(uri: string): Promise<CommandResult>;
+	/** MCP Tasks bridge for `task-*` commands (Mail F8, spec §6.3–§6.5). */
+	readonly tasks: MountedTaskHostV1;
 	dispose(): Promise<void>;
 }
 
@@ -1093,9 +949,19 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 					details: { [PAGE_DECIDED]: true },
 				});
 			}
-			// A confirmed run whose hold ended: what was sent may have run at the server, so it is never offered again.
 			if (releasing?.signal.aborted) return heldEnded();
 			const code = failureOf(cause, signal);
+			if (code === 'MOUNT_TASK_REQUIRED') {
+				return kernelFailure(
+					'HOST_LOAM_TASK_REQUIRED',
+					'This command runs only as a task',
+					'Start it with task-start',
+					{
+						retryable: false,
+						recovery: { kind: 'call', command: 'task-start' },
+					}
+				);
+			}
 			const { message, suggestion, retryable } = MOUNT_FAILURES[code];
 			return kernelFailure(code, message, suggestion, { retryable });
 		};
@@ -1250,6 +1116,13 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			});
 		}
 		catalogCommands = admitted;
+		for (const command of admitted) {
+			const owner = owners.get(command.name);
+			if (!owner) continue;
+			const taskState = validTaskStateOf(entry, command, admitted);
+			if (command.task !== undefined) owner.task = command.task;
+			if (taskState !== undefined) owner.taskState = taskState;
+		}
 		warnings.push(
 			...releaseWarnings(
 				entry,
@@ -1409,9 +1282,36 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		}
 	}
 
+	const tasks = createMountedTaskHost({
+		instance,
+		record,
+		entry,
+		host,
+		reading,
+		relayed,
+		getTransport: () => transport,
+		getCatalogCommands: () => catalogCommands,
+		isPlainMcp: () => plainMcp,
+		pinnedFor,
+		unlistedProject: (slug, actor, workspace) =>
+			unlistedProject(entry, slug, (listed) => {
+				const project = host.scope.projects.all().find((candidate) => candidate.slug === listed);
+				return (
+					project !== undefined && host.scope.allows(actor, { workspace, project: project.id })
+				);
+			}),
+		parseMountedResult,
+		failureOf,
+		mountFailure: (code) => failure(mountError(code)),
+		raced,
+		discoveryDeadlineMs: DISCOVERY_DEADLINE_MS,
+		callDeadlineMs: MOUNTED_CALL_DEADLINE_MS,
+	});
+
 	return {
 		reading,
 		view,
+		tasks,
 		async refresh(caller?: string) {
 			const key = host.person ? caller : undefined;
 			const staleCaller = () =>
