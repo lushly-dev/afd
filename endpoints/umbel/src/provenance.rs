@@ -1,19 +1,24 @@
-//! The provenance envelope, versions 0, 1 and 2 (`schemas/provenance-envelope.v0.json`,
-//! `schemas/provenance-envelope.v1.json`, `schemas/provenance-envelope.v2.json`).
+//! The provenance envelope, version 5 (`schemas/provenance-envelope.v5.json`; the phase 7
+//! specification, section 1; D259): the one version every event carries. Versions 0 to 4
+//! collapsed into it; `umbel workspace migrate` moves a journal line and an event line of any of
+//! them to it.
 //!
-//! Every event carries one. The command supplies `origin`, `session`, `validFrom`, `validUntil`,
-//! `confidence`, `authority` and, from version 1, `sources`, `generated`, `contentHash`,
-//! `derivedFrom`, `access` and `sensitivity`, and from version 2 `redactions` and `constraints`,
-//! in `result.metadata["dev.umbel/provenance"]`; the host fills the rest from the journal entry:
-//! `space`, `plugin`, `agent`, `principal`, `traceId` and `observedAt`. A value that is not of
-//! the documented shape reads as absent; the store writes of phase 2 refuse what the envelope
-//! must hold (`STORE_PROVENANCE_REQUIRED`).
+//! The command supplies `origin`, `session`, `validFrom`, `validUntil`, `confidence`, `sources`,
+//! `generated`, `contentHash`, `derivedFrom`, `access`, `sensitivity`, `redactions` and
+//! `constraints` in `result.metadata["dev.umbel/provenance"]`; the host fills the rest from the
+//! journal entry: `space`, `plugin`, `agent`, `principal`, `traceId` and `observedAt`. A value
+//! that is not of the documented shape reads as absent; the store writes refuse what the
+//! envelope must hold (`STORE_PROVENANCE_REQUIRED`). `authority`, `confirmation` and `erasure`
+//! are **host-owned**: a command supplies none of them, and they are read only from
+//! [`AUTHORITY_KEY`], which the plugin gate sets from what the host itself did (the authority it
+//! assigned to a memory write, the confirmation it performed), and the writing principal's chain
+//! only from [`DELEGATION_KEY`].
 //!
-//! Version 2 (phase 3 specification section 2.1, amendment 12 of step 4) makes `authority` and
-//! `confirmation` **host-owned**: a command supplies neither, and an event of version 2 reads them
-//! only from [`AUTHORITY_KEY`], which the plugin gate sets from what the host itself did (the
-//! authority it assigned to a memory write, the confirmation it performed), else `null`. An entry
-//! is read in the version it was journaled in, so a version 1 entry keeps its open `authority`.
+//! Version 5 reads every value an older version wrote as it was written (owner, 2026-12-09): the
+//! migrator moves a version 1 line's open `authority` into [`AUTHORITY_KEY`], keeps a version 2
+//! confirmation without an assurance, records a version 0 line's bare principal in
+//! [`BARE_PRINCIPAL_KEY`], and writes the empty `access` of D233's version 3 plugin event that
+//! had no writer, which no caller reads.
 
 use afd::{Actor, ActorKind, JournalEntry};
 use serde::ser::SerializeMap;
@@ -30,21 +35,26 @@ pub const PROVENANCE_KEY: &str = "dev.umbel/provenance";
 /// only by the plugin gate from what the host did; a plugin's own value is removed with every
 /// other `dev.umbel/` key it may not set.
 pub(crate) const AUTHORITY_KEY: &str = "dev.umbel/authority";
-/// `result.metadata` key: the writing principal's `delegationChain` (envelope version 3, phase 5
-/// section 2.4), set only by the host's event stamp from the principal it set, on a result the
-/// event log projects.
+/// `result.metadata` key: the writing principal's `delegationChain` (phase 5 section 2.4), set
+/// only by the host's event stamp from the principal it set, on a result the event log projects.
 pub(crate) const DELEGATION_KEY: &str = "dev.umbel/delegation";
+/// `result.metadata` key on a journal line `umbel workspace migrate` moved from event version 0
+/// alone: the envelope's `principal` as version 0 read it, a person's bare id or `null` (owner,
+/// 2026-12-09). Nothing else writes it: the plugin gate removes every `dev.umbel/` key a plugin
+/// sets and the event stamp removes this one from every result.
+pub(crate) const BARE_PRINCIPAL_KEY: &str = "dev.umbel/bare-principal";
 
 /// The most `sources` or `derivedFrom` entries an envelope holds.
 const MAX_LISTED: usize = 64;
-/// The most `redactions` entries (version 2).
+/// The most `redactions` entries.
 const MAX_REDACTIONS: usize = 32;
-/// The most `constraints` (version 2).
+/// The most `constraints`.
 const MAX_CONSTRAINTS: usize = 16;
 /// The longest constraint, in characters.
 const MAX_CONSTRAINT_CHARS: usize = 200;
 
-/// The closed set of `authority` in envelope version 2 (D71).
+/// The closed set of `authority` the host assigns (D71). A line migrated from event version 0 or
+/// 1 may hold another, which reads as written.
 pub const AUTHORITIES: &[&str] = &[
     "person",
     "agent",
@@ -55,26 +65,10 @@ pub const AUTHORITIES: &[&str] = &[
     "external",
 ];
 
-/// The fields a command may supply in `dev.umbel/provenance`, each with its documented shape. The
-/// host fills every other field of the envelope (`space`, `plugin`, `agent`, `principal`,
-/// `traceId`, `observedAt`) from the journal entry.
-const SUPPLIED_FIELDS_V1: &[(&str, FieldType)] = &[
-    ("origin", FieldType::Text),
-    ("session", FieldType::Text),
-    ("validFrom", FieldType::Text),
-    ("validUntil", FieldType::Text),
-    ("confidence", FieldType::Number),
-    ("authority", FieldType::Text),
-    ("sources", FieldType::Sources),
-    ("generated", FieldType::Generated),
-    ("contentHash", FieldType::Hash),
-    ("derivedFrom", FieldType::DerivedFrom),
-    ("access", FieldType::Access),
-    ("sensitivity", FieldType::Sensitivity),
-];
-
-/// Version 2's: no `authority` (host-owned), and `redactions` and `constraints`.
-const SUPPLIED_FIELDS_V2: &[(&str, FieldType)] = &[
+/// The fields a command may supply in `dev.umbel/provenance`, each with its documented shape:
+/// never `authority`, which is host-owned. The host fills every other field of the envelope
+/// (`space`, `plugin`, `agent`, `principal`, `traceId`, `observedAt`) from the journal entry.
+const SUPPLIED_FIELDS: &[(&str, FieldType)] = &[
     ("origin", FieldType::Text),
     ("session", FieldType::Text),
     ("validFrom", FieldType::Text),
@@ -209,7 +203,7 @@ fn is_content_hash(text: &str) -> bool {
     })
 }
 
-/// How sensitive a record is (envelope version 1).
+/// How sensitive a record is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sensitivity {
@@ -225,7 +219,7 @@ pub enum Sensitivity {
 }
 
 impl Sensitivity {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         match text {
             "public" => Some(Self::Public),
             "internal" => Some(Self::Internal),
@@ -252,23 +246,13 @@ pub fn effective_principal(actor: &Actor) -> Option<String> {
     parse_principal(&text).is_ok().then_some(text)
 }
 
-/// What a plugin supplied under [`PROVENANCE_KEY`], reduced to the fields a command may supply in
-/// the envelope version this host writes, each of its documented type: everything else is
-/// removed, so a plugin, sandboxed or not, cannot supply the host-filled fields. `None` when
-/// nothing is left, or the value is not an object.
+/// What a plugin supplied under [`PROVENANCE_KEY`], reduced to the fields a command may supply,
+/// each of its documented type: everything else is removed, so a plugin, sandboxed or not,
+/// cannot supply the host-filled fields. `None` when nothing is left, or the value is not an
+/// object.
 pub fn supplied_fields(value: &Value) -> Option<Value> {
-    supplied_fields_of(value, PROVENANCE_VERSION)
-}
-
-/// [`supplied_fields`] by the rules of envelope `version`: a journal entry is read in its own.
-fn supplied_fields_of(value: &Value, version: u32) -> Option<Value> {
     let map = value.as_object()?;
-    let fields = if version >= 2 {
-        SUPPLIED_FIELDS_V2
-    } else {
-        SUPPLIED_FIELDS_V1
-    };
-    let kept: Map<String, Value> = fields
+    let kept: Map<String, Value> = SUPPLIED_FIELDS
         .iter()
         .filter_map(|(name, kind)| {
             let field = map.get(*name)?;
@@ -294,7 +278,7 @@ pub enum Origin {
 }
 
 impl Origin {
-    fn from_value(value: Option<&Value>) -> Self {
+    pub(crate) fn from_value(value: Option<&Value>) -> Self {
         match value.and_then(Value::as_str) {
             Some("user-stated") => Self::UserStated,
             Some("agent-inferred") => Self::AgentInferred,
@@ -304,28 +288,25 @@ impl Origin {
     }
 }
 
-/// The provenance envelope, version 0 to 3. Every field of its version is present on the wire;
-/// absent ones are `null`. Version 0 has no `plugin`, `sources`, `generated`, `contentHash`,
-/// `derivedFrom`, `access` or `sensitivity`, versions 0 and 1 have no `redactions`,
-/// `constraints` or `confirmation`, and versions 0 to 2 no `delegationChain` (phase 5 section
-/// 2.4): those read as their empty values from an older line and are not written for one.
+/// The provenance envelope, version 5. Every field is present on the wire, absent ones `null`
+/// (`delegationChain` `[]`); `erasure` is present only on a `memory-erase` event.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Envelope {
-    /// 0, 1 or [`PROVENANCE_VERSION`].
+    /// [`PROVENANCE_VERSION`]; any other version is refused when read.
+    #[serde(deserialize_with = "umbel_store::current_version")]
     pub version: u32,
     /// Where the record came from.
     pub origin: Origin,
     /// The record's space.
     pub space: String,
-    /// Version 1: the plugin instance whose command produced the record; `null` for a host
-    /// built-in.
+    /// The plugin instance whose command produced the record; `null` for a host built-in.
     #[serde(default)]
     pub plugin: Option<String>,
     /// The actor when its kind is `agent`, `service` or `script`; otherwise `null`.
     pub agent: Option<Actor>,
-    /// Version 1: the call's effective principal string, such as `human:local`. Version 0: the
-    /// person, as a bare id.
+    /// The call's effective principal string, such as `human:local`; on an event migrated from
+    /// version 0, the person as version 0 read it, a bare id.
     pub principal: Option<String>,
     /// A harness session id when the command supplied one.
     pub session: Option<String>,
@@ -339,66 +320,58 @@ pub struct Envelope {
     pub valid_until: Option<String>,
     /// 0 to 1: the command's value, else the result's `confidence`.
     pub confidence: Option<f64>,
-    /// A string; version 2 closes the set to [`AUTHORITIES`].
+    /// Host-owned: one of [`AUTHORITIES`], or on an event migrated from version 0 or 1 the open
+    /// string its command supplied.
     pub authority: Option<String>,
-    /// Version 1: the OKF `sources` list as the command stated it.
+    /// The OKF `sources` list as the command stated it.
     #[serde(default)]
     pub sources: Option<Vec<Value>>,
-    /// Version 1: OKF's `{ by, at }`.
+    /// OKF's `{ by, at }`.
     #[serde(default)]
     pub generated: Option<Value>,
-    /// Version 1: `sha256:<hex>` of the record's bytes.
+    /// `sha256:<hex>` of the record's bytes.
     #[serde(default)]
     pub content_hash: Option<String>,
-    /// Version 1: the records this one was derived from.
+    /// The records this one was derived from.
     #[serde(default)]
     pub derived_from: Option<Vec<Value>>,
-    /// Version 1: the record's access set, never empty (empty in a version 0 envelope).
+    /// The record's access set: `["space"]` when the command supplied none. Empty only on D233's
+    /// version 3 plugin event that had no writer, which no caller reads.
     #[serde(default)]
     pub access: Vec<String>,
-    /// Version 1: how sensitive the record is.
+    /// How sensitive the record is.
     #[serde(default)]
     pub sensitivity: Option<Sensitivity>,
-    /// Version 2: what hygiene masked, `[{ kind, count }]` sorted by kind. Never the text.
+    /// What hygiene masked, `[{ kind, count }]` sorted by kind. Never the text.
     #[serde(default)]
     pub redactions: Option<Vec<Value>>,
-    /// Version 2: limits the source stated on use.
+    /// Limits the source stated on use.
     #[serde(default)]
     pub constraints: Option<Vec<String>>,
-    /// Version 2: `{ by, at, priorAuthority }`, filled only by the host, from a `memory-confirm`
-    /// it performed; `null` everywhere else. Version 3 adds its `assurance`.
+    /// `{ by, at, priorAuthority, assurance }`, filled only by the host, from a `memory-confirm`
+    /// it performed; `null` everywhere else. One migrated from event version 2 has no
+    /// `assurance`.
     #[serde(default)]
     pub confirmation: Option<Value>,
-    /// Version 3: the writing principal's chain, outermost first; empty without a token or
-    /// assertion, never `null`.
+    /// The writing principal's chain, outermost first; empty without a token or assertion, and on
+    /// an event migrated from before version 3, never `null`.
     #[serde(default)]
     pub delegation_chain: Option<Vec<crate::auth::ChainEntry>>,
-    /// Version 3, on the event of a `memory-erase` only (phase 5 section 8.4, step 10): the
-    /// erased principal's notice, `{ erasers, count, request, plan }`, filled only by the host
-    /// from the erase it performed. Absent (not `null`) everywhere else, so every other envelope
-    /// keeps its shape.
+    /// On the event of a `memory-erase` only (phase 5 section 8.4, step 10): the erased
+    /// principal's notice, `{ erasers, count, request, plan }`, filled only by the host from the
+    /// erase it performed. Absent (not `null`) everywhere else, so every other envelope keeps its
+    /// shape.
     #[serde(default)]
     pub erasure: Option<Value>,
 }
 
 impl Serialize for Envelope {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let v1 = self.version >= 1;
-        let v2 = self.version >= 2;
-        let v3 = self.version >= 3;
-        let erasure = self.erasure.as_ref().filter(|_| v3);
-        let mut map = serializer.serialize_map(Some(match (v1, v2) {
-            (_, true) if v3 => 23 + usize::from(erasure.is_some()),
-            (_, true) => 22,
-            (true, false) => 19,
-            _ => 12,
-        }))?;
+        let mut map = serializer.serialize_map(Some(23 + usize::from(self.erasure.is_some())))?;
         map.serialize_entry("version", &self.version)?;
         map.serialize_entry("origin", &self.origin)?;
         map.serialize_entry("space", &self.space)?;
-        if v1 {
-            map.serialize_entry("plugin", &self.plugin)?;
-        }
+        map.serialize_entry("plugin", &self.plugin)?;
         map.serialize_entry("agent", &self.agent)?;
         map.serialize_entry("principal", &self.principal)?;
         map.serialize_entry("session", &self.session)?;
@@ -408,46 +381,36 @@ impl Serialize for Envelope {
         map.serialize_entry("validUntil", &self.valid_until)?;
         map.serialize_entry("confidence", &self.confidence)?;
         map.serialize_entry("authority", &self.authority)?;
-        if v1 {
-            map.serialize_entry("sources", &self.sources)?;
-            map.serialize_entry("generated", &self.generated)?;
-            map.serialize_entry("contentHash", &self.content_hash)?;
-            map.serialize_entry("derivedFrom", &self.derived_from)?;
-            map.serialize_entry("access", &self.access)?;
-            map.serialize_entry("sensitivity", &self.sensitivity)?;
-        }
-        if v2 {
-            map.serialize_entry("redactions", &self.redactions)?;
-            map.serialize_entry("constraints", &self.constraints)?;
-            map.serialize_entry("confirmation", &self.confirmation)?;
-        }
-        if v3 {
-            let none: Vec<crate::auth::ChainEntry> = Vec::new();
-            map.serialize_entry(
-                "delegationChain",
-                self.delegation_chain.as_ref().unwrap_or(&none),
-            )?;
-            if let Some(erasure) = erasure {
-                map.serialize_entry("erasure", erasure)?;
-            }
+        map.serialize_entry("sources", &self.sources)?;
+        map.serialize_entry("generated", &self.generated)?;
+        map.serialize_entry("contentHash", &self.content_hash)?;
+        map.serialize_entry("derivedFrom", &self.derived_from)?;
+        map.serialize_entry("access", &self.access)?;
+        map.serialize_entry("sensitivity", &self.sensitivity)?;
+        map.serialize_entry("redactions", &self.redactions)?;
+        map.serialize_entry("constraints", &self.constraints)?;
+        map.serialize_entry("confirmation", &self.confirmation)?;
+        let none: Vec<crate::auth::ChainEntry> = Vec::new();
+        map.serialize_entry(
+            "delegationChain",
+            self.delegation_chain.as_ref().unwrap_or(&none),
+        )?;
+        if let Some(erasure) = &self.erasure {
+            map.serialize_entry("erasure", erasure)?;
         }
         map.end()
     }
 }
 
 impl Envelope {
-    /// The envelope of the journal entry `entry`, a mutation in `space`, in `version` (0 to 3, or
-    /// 4 only for a `declared` memory confirmation under D237; a newer one is written as the
-    /// newest this host knows).
-    pub fn from_entry(entry: &JournalEntry, space: &str, version: u32) -> Self {
-        let requested_version = version;
-        let version = version.min(PROVENANCE_VERSION);
+    /// The envelope of the journal entry `entry`, a mutation in `space` stamped with event
+    /// version 5.
+    pub fn from_entry(entry: &JournalEntry, space: &str) -> Self {
         let metadata = entry.result.metadata.as_ref();
         // The gate has already reduced what a plugin supplied, but the journal is a file: read
         // each field through the same shape check again.
-        let reduced = metadata
-            .and_then(|metadata| metadata.extra.get(PROVENANCE_KEY))
-            .and_then(|value| supplied_fields_of(value, version));
+        let raw = metadata.and_then(|metadata| metadata.extra.get(PROVENANCE_KEY));
+        let reduced = raw.and_then(supplied_fields);
         let supplied: Option<&Map<String, Value>> = reduced.as_ref().and_then(Value::as_object);
         let host_owned = metadata
             .and_then(|metadata| metadata.extra.get(AUTHORITY_KEY))
@@ -462,31 +425,27 @@ impl Envelope {
             .and_then(Value::as_f64)
             .or(entry.result.confidence)
             .filter(|value| (0.0..=1.0).contains(value));
-        let v1 = version >= 1;
-        let v2 = version >= 2;
-        let (agent, principal) = match &entry.actor {
-            Some(actor) => (
-                matches!(
-                    actor.kind,
-                    ActorKind::Agent | ActorKind::Service | ActorKind::Script
-                )
-                .then(|| actor.clone()),
-                if v1 {
-                    effective_principal(actor)
-                } else {
-                    actor.on_behalf_of.clone().or_else(|| {
-                        if actor.kind == ActorKind::Human {
-                            actor.id.clone()
-                        } else {
-                            None
-                        }
-                    })
-                },
-            ),
-            None => (None, None),
+        let agent = entry.actor.as_ref().and_then(|actor| {
+            matches!(
+                actor.kind,
+                ActorKind::Agent | ActorKind::Service | ActorKind::Script
+            )
+            .then(|| actor.clone())
+        });
+        // A line migrated from event version 0 keeps the principal version 0 read; every other
+        // takes the effective principal of its actor.
+        let principal = match metadata.and_then(|metadata| metadata.extra.get(BARE_PRINCIPAL_KEY)) {
+            Some(bare) => bare.as_str().map(str::to_owned),
+            None => entry.actor.as_ref().and_then(effective_principal),
         };
         // An access set is sorted and deduplicated. A command that supplied none (or an invalid
-        // one) leaves the record readable by everyone who may read the space.
+        // one) leaves the record readable by everyone who may read the space. An empty one,
+        // which the gate never lets a command supply, is D233's version 3 plugin event with no
+        // writer as the migrator moved it: no caller reads it.
+        let explicitly_empty = raw
+            .and_then(|raw| raw.get("access"))
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
         let mut access: Vec<String> = list("access")
             .into_iter()
             .flatten()
@@ -494,17 +453,14 @@ impl Envelope {
             .collect();
         access.sort();
         access.dedup();
-        if access.is_empty() {
+        if access.is_empty() && !explicitly_empty {
             access.push("space".to_owned());
         }
-        // D237: a `declared` memory confirmation is carried at envelope version 4 (valid only in
-        // event version 4+, and never beside an `erasure` notice which v4 forbids), while every
-        // other envelope stays at version 3 (`PROVENANCE_VERSION`) and `local` stays excluded.
-        let mut envelope = Self {
-            version,
+        Self {
+            version: PROVENANCE_VERSION,
             origin: Origin::from_value(field("origin")),
             space: space.to_owned(),
-            plugin: v1.then(|| plugin_id(entry)).flatten(),
+            plugin: plugin_id(entry),
             agent,
             principal,
             session: text("session"),
@@ -513,83 +469,53 @@ impl Envelope {
             valid_from: instant("validFrom"),
             valid_until: instant("validUntil"),
             confidence,
-            authority: if v2 {
-                host_owned
-                    .and_then(|host| host.get("authority"))
-                    .and_then(Value::as_str)
-                    .filter(|authority| AUTHORITIES.contains(authority))
-                    .map(str::to_owned)
-            } else {
-                text("authority")
-            },
-            sources: if v1 { list("sources") } else { None },
-            generated: if v1 {
-                field("generated").cloned()
-            } else {
-                None
-            },
-            content_hash: if v1 { text("contentHash") } else { None },
-            derived_from: if v1 { list("derivedFrom") } else { None },
-            access: if v1 { access } else { Vec::new() },
-            sensitivity: v1.then(|| {
+            authority: host_owned
+                .and_then(|host| host.get("authority"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            sources: list("sources"),
+            generated: field("generated").cloned(),
+            content_hash: text("contentHash"),
+            derived_from: list("derivedFrom"),
+            access,
+            sensitivity: Some(
                 text("sensitivity")
                     .and_then(|text| Sensitivity::parse(&text))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+            ),
+            redactions: list("redactions"),
+            constraints: list("constraints").map(|entries| {
+                entries
+                    .into_iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_owned))
+                    .collect()
             }),
-            redactions: if v2 { list("redactions") } else { None },
-            constraints: if v2 {
-                list("constraints").map(|entries| {
-                    entries
-                        .into_iter()
-                        .filter_map(|entry| entry.as_str().map(str::to_owned))
-                        .collect()
-                })
-            } else {
-                None
-            },
-            confirmation: if v2 {
-                host_owned
-                    .and_then(|host| host.get("confirmation"))
-                    .filter(|value| is_confirmation(value, version))
-                    .cloned()
-            } else {
-                None
-            },
+            confirmation: host_owned
+                .and_then(|host| host.get("confirmation"))
+                .filter(|value| is_confirmation(value))
+                .cloned(),
             // The chain the host's event stamp recorded from the principal it set, read through
-            // its shape again; an entry with none (journaled before version 3) has an empty one.
-            delegation_chain: (version >= 3).then(|| {
+            // its shape again; an entry with none has an empty one.
+            delegation_chain: Some(
                 metadata
                     .and_then(|metadata| metadata.extra.get(DELEGATION_KEY))
                     .and_then(|chain| {
                         serde_json::from_value::<Vec<crate::auth::ChainEntry>>(chain.clone()).ok()
                     })
                     .filter(|chain| chain.len() <= crate::auth::MAX_DELEGATION_CHAIN)
-                    .unwrap_or_default()
-            }),
-            erasure: (version >= 3)
-                .then(|| host_owned.and_then(|host| host.get("erasure")))
-                .flatten()
+                    .unwrap_or_default(),
+            ),
+            erasure: host_owned
+                .and_then(|host| host.get("erasure"))
                 .filter(|value| is_erasure(value))
                 .cloned(),
-        };
-        if requested_version >= umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
-            && envelope.confirmation.is_none()
-            && envelope.erasure.is_none()
-            && let Some(confirmation) = host_owned
-                .and_then(|host| host.get("confirmation"))
-                .filter(|value| is_declared_confirmation(value))
-                .cloned()
-        {
-            envelope.version = umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION;
-            envelope.confirmation = Some(confirmation);
         }
-        envelope
     }
 }
 
 /// `{ erasers, count, request, plan }` (phase 5 section 8.4): one or two principal strings, a
 /// count of at least 1, a request id or `null`, and a plan.
-fn is_erasure(value: &Value) -> bool {
+pub(crate) fn is_erasure(value: &Value) -> bool {
     value.as_object().is_some_and(|map| {
         map.len() == 4
             && map
@@ -620,22 +546,35 @@ fn is_erasure(value: &Value) -> bool {
     })
 }
 
-/// `{ by, at, priorAuthority }`, each a string, the prior authority of the closed set; in
-/// version 3 also a valid `assurance` (phase 5 sections 2.4 and 7.1). A `local` assurance is
-/// never carried in an event (the memory store refuses it, H3); a `declared` confirmation is
-/// admitted at envelope version 4 through [`is_declared_confirmation`] (D237).
-fn is_confirmation(value: &Value, version: u32) -> bool {
-    let assured = |map: &serde_json::Map<String, Value>| {
-        map.get("assurance")
-            .and_then(|assurance| {
-                serde_json::from_value::<umbel_store::Assurance>(assurance.clone()).ok()
-            })
-            .is_some_and(|assurance| assurance.is_valid(version))
-    };
+/// `{ by, at, priorAuthority, assurance }`, each a string but the assurance, the prior authority
+/// of the closed set, and the assurance one memory records: `terminal`, `verified`, `embedder`,
+/// or `declared` with its evidence (D237), never `local` (H3). A `declared` one names its person
+/// by a principal string and its instant as `provenance-envelope.v5.json`'s ISO-8601 pattern. A
+/// confirmation without its `assurance` is one event version 2 wrote, read as written.
+fn is_confirmation(value: &Value) -> bool {
     value.as_object().is_some_and(|map| {
-        let fields = if version >= 3 { 4 } else { 3 };
-        map.len() == fields
-            && (version < 3 || assured(map))
+        let assurance = map.get("assurance").map(|assurance| {
+            serde_json::from_value::<umbel_store::Assurance>(assurance.clone()).ok()
+        });
+        let assured = match &assurance {
+            None => true,
+            Some(None) => false,
+            Some(Some(assurance)) => {
+                assurance.is_valid()
+                    && assurance.level != "local"
+                    && (assurance.level != "declared"
+                        || (map
+                            .get("by")
+                            .and_then(Value::as_str)
+                            .is_some_and(|by| parse_principal(by).is_ok())
+                            && map
+                                .get("at")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_confirmation_instant)))
+            }
+        };
+        map.len() == 3 + usize::from(assurance.is_some())
+            && assured
             && map.get("by").is_some_and(Value::is_string)
             && map.get("at").is_some_and(Value::is_string)
             && map
@@ -645,46 +584,16 @@ fn is_confirmation(value: &Value, version: u32) -> bool {
     })
 }
 
-/// Whether `text` matches `provenance-envelope.v4.json`'s ISO-8601 `confirmation.at` pattern.
-fn is_confirmation_instant(text: &str) -> bool {
+/// Whether `text` matches `provenance-envelope.v5.json`'s ISO-8601 `confirmation.at` pattern for
+/// a declared confirmation.
+pub(crate) fn is_confirmation_instant(text: &str) -> bool {
     text.as_bytes().get(10) == Some(&b'T')
         && !text.ends_with('z')
         && chrono::DateTime::parse_from_rfc3339(text).is_ok()
 }
 
-/// A version 4 confirmation whose assurance is `declared` with valid evidence (D237). Never
-/// admits `local`.
-fn is_declared_confirmation(value: &Value) -> bool {
-    let assured = |map: &serde_json::Map<String, Value>| {
-        map.get("assurance")
-            .and_then(|assurance| {
-                serde_json::from_value::<umbel_store::Assurance>(assurance.clone()).ok()
-            })
-            .is_some_and(|assurance| {
-                assurance.level == "declared"
-                    && assurance.is_valid(umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION)
-            })
-    };
-    value.as_object().is_some_and(|map| {
-        map.len() == 4
-            && assured(map)
-            && map
-                .get("by")
-                .and_then(Value::as_str)
-                .is_some_and(|by| parse_principal(by).is_ok())
-            && map
-                .get("at")
-                .and_then(Value::as_str)
-                .is_some_and(is_confirmation_instant)
-            && map
-                .get("priorAuthority")
-                .and_then(Value::as_str)
-                .is_some_and(|prior| AUTHORITIES.contains(&prior))
-    })
-}
-
 /// The plugin instance the gate stamped on the entry's result.
-fn plugin_id(entry: &JournalEntry) -> Option<String> {
+pub(crate) fn plugin_id(entry: &JournalEntry) -> Option<String> {
     entry
         .result
         .metadata
@@ -723,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn version_1_fields_survive_only_in_their_documented_shape() {
+    fn supplied_fields_survive_only_in_their_documented_shape() {
         let hash = format!("sha256:{}", "ab".repeat(32));
         let good = json!({
             "sources": [{"resource": "/a", "title": "A"}],
@@ -758,8 +667,8 @@ mod tests {
     }
 
     #[test]
-    fn version_2_takes_no_authority_and_admits_redactions_and_constraints() {
-        // Authority is host-owned in version 2: a supplied one is dropped.
+    fn a_command_supplies_no_authority_but_redactions_and_constraints() {
+        // Authority is host-owned: a supplied one is dropped.
         assert_eq!(supplied_fields(&json!({ "authority": "person" })), None);
         let good = json!({
             "redactions": [{"kind": "aws-key", "count": 1}, {"kind": "pem", "count": 2}],
@@ -783,9 +692,6 @@ mod tests {
         }
         let too_many: Vec<Value> = (0..17).map(|n| json!(format!("c{n}"))).collect();
         assert_eq!(supplied_fields(&json!({ "constraints": too_many })), None);
-        // Read by version 1's rules, an open authority survives and the new fields do not.
-        let v1 = supplied_fields_of(&json!({"authority": "anything", "constraints": []}), 1);
-        assert_eq!(v1, Some(json!({"authority": "anything"})));
     }
 
     #[test]
@@ -834,43 +740,53 @@ mod tests {
         );
     }
 
+    fn entry_with(provenance: Value, host: Option<Value>, extra: &[(&str, Value)]) -> JournalEntry {
+        let mut result = afd::success(json!({}));
+        let mut meta = afd::ResultMetadata::default();
+        meta.extra.insert(PROVENANCE_KEY.to_owned(), provenance);
+        if let Some(host) = host {
+            meta.extra.insert(AUTHORITY_KEY.to_owned(), host);
+        }
+        for (key, value) in extra {
+            meta.extra.insert((*key).to_owned(), value.clone());
+        }
+        result.metadata = Some(meta);
+        JournalEntry {
+            seq: 1,
+            timestamp: "2026-12-03T08:00:00.000Z".to_owned(),
+            trace_id: Some("tr-1".to_owned()),
+            idempotency_key: None,
+            command: "memory-confirm".to_owned(),
+            input: json!({}),
+            actor: Some(Actor::new(ActorKind::Human).with_id("work/ada")),
+            context_digest: afd::JournalContextDigest {
+                hash: "sha256:00".to_owned(),
+                interface: None,
+            },
+            context: None,
+            context_omitted: None,
+            output_budget: None,
+            result,
+            duration_ms: 1.0,
+            tape: None,
+        }
+    }
+
     #[test]
-    fn a_declared_confirmation_is_kept_in_event_v4_at_envelope_v4_while_local_is_dropped() {
-        let entry_with = |confirmation: Value, erasure: Option<Value>| {
+    fn every_well_formed_confirmation_is_kept_and_local_or_malformed_is_dropped() {
+        let confirmed = |confirmation: Value, erasure: Option<Value>| {
             let mut authority = serde_json::Map::new();
             authority.insert("authority".to_owned(), json!("person"));
             authority.insert("confirmation".to_owned(), confirmation);
             if let Some(erasure) = erasure {
                 authority.insert("erasure".to_owned(), erasure);
             }
-            let mut result = afd::success(json!({}));
-            let mut meta = afd::ResultMetadata::default();
-            meta.extra.insert(
-                PROVENANCE_KEY.to_owned(),
-                json!({ "origin": "user-stated", "access": ["space"], "sensitivity": "internal" }),
-            );
-            meta.extra
-                .insert(AUTHORITY_KEY.to_owned(), Value::Object(authority));
-            result.metadata = Some(meta);
-            JournalEntry {
-                seq: 1,
-                timestamp: "2026-12-03T08:00:00.000Z".to_owned(),
-                trace_id: Some("tr-1".to_owned()),
-                idempotency_key: None,
-                command: "memory-confirm".to_owned(),
-                input: json!({}),
-                actor: Some(Actor::new(ActorKind::Human).with_id("work/ada")),
-                context_digest: afd::JournalContextDigest {
-                    hash: "sha256:00".to_owned(),
-                    interface: None,
-                },
-                context: None,
-                context_omitted: None,
-                output_budget: None,
-                result,
-                duration_ms: 1.0,
-                tape: None,
-            }
+            let provenance =
+                json!({ "origin": "user-stated", "access": ["space"], "sensitivity": "internal" });
+            Envelope::from_entry(
+                &entry_with(provenance, Some(Value::Object(authority)), &[]),
+                "main",
+            )
         };
         let declared = json!({
             "by": "human:work/ada",
@@ -889,23 +805,17 @@ mod tests {
                 }
             }
         });
-        // Event version 4 keeps a valid declared confirmation at envelope version 4 (D237).
-        let env = Envelope::from_entry(&entry_with(declared.clone(), None), "main", 4);
-        assert_eq!(env.version, 4);
+        // A declared confirmation with its evidence is kept (D237), in the one version.
+        let env = confirmed(declared.clone(), None);
+        assert_eq!(env.version, PROVENANCE_VERSION);
         assert_eq!(env.confirmation, Some(declared.clone()));
-        // Event version 3 stays at envelope version 3 and drops it.
-        let v3 = Envelope::from_entry(&entry_with(declared.clone(), None), "main", 3);
-        assert_eq!(v3.version, 3);
-        assert_eq!(v3.confirmation, None);
         // Declared without evidence is dropped.
         let mut bare = declared.clone();
         bare["assurance"]
             .as_object_mut()
             .unwrap()
             .remove("evidence");
-        let dropped_bare = Envelope::from_entry(&entry_with(bare, None), "main", 4);
-        assert_eq!(dropped_bare.version, 3);
-        assert_eq!(dropped_bare.confirmation, None);
+        assert_eq!(confirmed(bare, None).confirmation, None);
         // Local is never carried in an event (H3).
         let local = json!({
             "by": "human:ada",
@@ -913,10 +823,8 @@ mod tests {
             "priorAuthority": "agent",
             "assurance": { "level": "local", "method": "local-page" }
         });
-        let dropped_local = Envelope::from_entry(&entry_with(local, None), "main", 4);
-        assert_eq!(dropped_local.version, 3);
-        assert_eq!(dropped_local.confirmation, None);
-        // Verified stays at envelope version 3.
+        assert_eq!(confirmed(local, None).confirmation, None);
+        // Verified is kept, and so is a confirmation written before assurance was recorded.
         let verified = json!({
             "by": "human:work/ada",
             "at": "2026-12-03T08:00:00.000Z",
@@ -929,11 +837,20 @@ mod tests {
                 "acr": "phr"
             }
         });
-        let kept_verified = Envelope::from_entry(&entry_with(verified.clone(), None), "main", 4);
-        assert_eq!(kept_verified.version, 3);
-        assert_eq!(kept_verified.confirmation, Some(verified));
-        // Declared with empty/invalid `by` or `at` is dropped rather than emitted as a
-        // schema-invalid v4 event.
+        assert_eq!(
+            confirmed(verified.clone(), None).confirmation,
+            Some(verified)
+        );
+        let unassured = json!({
+            "by": "human:ada",
+            "at": "2026-11-02T10:15:00Z",
+            "priorAuthority": "agent"
+        });
+        assert_eq!(
+            confirmed(unassured.clone(), None).confirmation,
+            Some(unassured)
+        );
+        // Declared with empty or invalid `by` or `at` is dropped.
         for (field, bad) in [
             ("by", ""),
             ("by", "not-a-principal"),
@@ -942,19 +859,57 @@ mod tests {
         ] {
             let mut malformed = declared.clone();
             malformed[field] = json!(bad);
-            let dropped = Envelope::from_entry(&entry_with(malformed, None), "main", 4);
-            assert_eq!(dropped.version, 3, "{field}={bad}");
-            assert_eq!(dropped.confirmation, None, "{field}={bad}");
+            assert_eq!(
+                confirmed(malformed, None).confirmation,
+                None,
+                "{field}={bad}"
+            );
         }
-        // Declared beside an erasure notice is dropped so v4 never carries `erasure`.
+        // An erasure notice is carried beside a confirmation: version 5 holds both.
         let erasure = json!({
             "erasers": ["human:work/ada"],
             "count": 1,
             "request": null,
             "plan": format!("sha256:{}", "a".repeat(64))
         });
-        let with_erasure = Envelope::from_entry(&entry_with(declared, Some(erasure)), "main", 4);
-        assert_eq!(with_erasure.version, 3);
-        assert_eq!(with_erasure.confirmation, None);
+        let with_erasure = confirmed(declared.clone(), Some(erasure.clone()));
+        assert_eq!(with_erasure.confirmation, Some(declared));
+        assert_eq!(with_erasure.erasure, Some(erasure));
+    }
+
+    #[test]
+    fn a_migrated_line_keeps_its_bare_principal_open_authority_and_empty_access() {
+        // What the migrator writes for a version 0 line: the bare principal version 0 read, under
+        // the host-only key, and an open authority under the host-owned key.
+        let entry = entry_with(
+            json!({ "origin": "user-stated" }),
+            Some(json!({ "authority": "handbook" })),
+            &[(BARE_PRINCIPAL_KEY, json!("local"))],
+        );
+        let env = Envelope::from_entry(&entry, "main");
+        assert_eq!(env.principal.as_deref(), Some("local"));
+        assert_eq!(env.authority.as_deref(), Some("handbook"));
+        assert_eq!(env.access, vec!["space".to_owned()]);
+        // A version 0 line with no principal at all keeps none.
+        let entry = entry_with(
+            json!({ "origin": "user-stated" }),
+            None,
+            &[(BARE_PRINCIPAL_KEY, Value::Null)],
+        );
+        assert_eq!(Envelope::from_entry(&entry, "main").principal, None);
+        // D233's version 3 plugin event with no writer: an explicitly empty access, read by no
+        // caller; an absent access is the space's.
+        let entry = entry_with(json!({ "origin": "user-stated", "access": [] }), None, &[]);
+        assert!(Envelope::from_entry(&entry, "main").access.is_empty());
+        let entry = entry_with(json!({ "origin": "user-stated" }), None, &[]);
+        assert_eq!(
+            Envelope::from_entry(&entry, "main").access,
+            vec!["space".to_owned()]
+        );
+        // Every other line takes its actor's effective principal.
+        assert_eq!(
+            Envelope::from_entry(&entry, "main").principal.as_deref(),
+            Some("human:work/ada")
+        );
     }
 }

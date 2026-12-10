@@ -44,9 +44,13 @@ fn every_version_constant_names_a_schema_file() {
     for (stem, versions) in [
         ("principal", umbel::PRINCIPAL_VERSIONS),
         ("provenance-envelope", umbel::ENVELOPE_VERSIONS),
+        ("provenance-envelope", umbel::RETIRED_ENVELOPE_VERSIONS),
         ("event", umbel::EVENT_VERSIONS),
+        ("event", umbel::RETIRED_EVENT_VERSIONS),
         ("proposal", umbel::PROPOSAL_VERSIONS),
+        ("proposal", umbel::RETIRED_PROPOSAL_VERSIONS),
         ("memory-record", umbel::MEMORY_VERSIONS),
+        ("memory-record", umbel::RETIRED_MEMORY_VERSIONS),
         ("cursor", umbel::CURSOR_VERSIONS),
         ("locator", umbel::LOCATOR_VERSIONS),
     ] {
@@ -65,19 +69,23 @@ fn every_version_constant_names_a_schema_file() {
     assert_eq!(umbel::CONFIG_VERSIONS, [10]);
     assert_eq!(umbel::RETIRED_CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(umbel::PRINCIPAL_VERSIONS, [0, 1]);
-    assert_eq!(umbel::ENVELOPE_VERSIONS, [0, 1, 2, 3, 4]);
-    assert_eq!(umbel::EVENT_VERSIONS, [0, 1, 2, 3, 4]);
-    assert_eq!(umbel::PROPOSAL_VERSIONS, [1, 2, 3, 4]);
+    // Phase 7 step 1 (D259): the envelope, the event, the proposal and the memory record each
+    // collapsed to the number after its highest.
+    assert_eq!(umbel::ENVELOPE_VERSIONS, [5]);
+    assert_eq!(umbel::EVENT_VERSIONS, [5]);
+    assert_eq!(umbel::PROPOSAL_VERSIONS, [5]);
+    assert_eq!(umbel::MEMORY_VERSIONS, [3]);
+    assert_eq!(umbel::RETIRED_ENVELOPE_VERSIONS, [0, 1, 2, 3, 4]);
+    assert_eq!(umbel::RETIRED_EVENT_VERSIONS, [0, 1, 2, 3, 4]);
+    assert_eq!(umbel::RETIRED_MEMORY_VERSIONS, [1, 2]);
     assert_eq!(umbel::CURSOR_VERSIONS, [0, 1]);
     assert_eq!(umbel::LOCATOR_VERSIONS, [1, 2]);
-    // The versions this host writes: the envelope, the event and the memory record from step 5,
-    // the proposal from step 6, version 4 from the auth profiles (#3953).
+    // The versions this host reads and writes.
     assert_eq!(umbel::PRINCIPAL_VERSION, 1);
-    assert_eq!(umbel::PROVENANCE_VERSION, 3);
-    // #3415: version 4 marks a host that sets a records-lane plugin's event access.
-    assert_eq!(umbel::EVENT_VERSION, 4);
-    assert_eq!(umbel::MEMORY_VERSION, 2);
-    assert_eq!(umbel::PROPOSAL_VERSION, 4);
+    assert_eq!(umbel::PROVENANCE_VERSION, 5);
+    assert_eq!(umbel::EVENT_VERSION, 5);
+    assert_eq!(umbel::MEMORY_VERSION, 3);
+    assert_eq!(umbel::PROPOSAL_VERSION, 5);
     assert_eq!(umbel::CURSOR_VERSION, 0);
 }
 

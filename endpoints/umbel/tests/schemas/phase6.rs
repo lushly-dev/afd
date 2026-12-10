@@ -353,7 +353,7 @@ fn the_suites_certification_report_is_the_schemas() {
         .sign(b"attest");
     assert!(validator.is_valid(&passed), "{passed}");
     assert_eq!(passed["scope"], "full");
-    assert_eq!(passed["suite"]["storeTraits"], 4);
+    assert_eq!(passed["suite"]["storeTraits"], 5);
     assert_eq!(passed["suite"]["groups"], 38);
     assert!(Certification::verify_signed_for_scope(
         &passed,
@@ -365,7 +365,7 @@ fn the_suites_certification_report_is_the_schemas() {
         .sign(b"attest");
     assert!(validator.is_valid(&space_passed), "{space_passed}");
     assert_eq!(space_passed["scope"], "space");
-    assert_eq!(space_passed["suite"]["storeTraits"], 4);
+    assert_eq!(space_passed["suite"]["storeTraits"], 5);
     assert_eq!(space_passed["suite"]["groups"], 30);
     assert!(Certification::verify_signed_for_scope(
         &space_passed,

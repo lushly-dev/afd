@@ -1,7 +1,7 @@
-//! An import restores a memory version's version 4 `declared` confirmation carrying its
-//! evidence, and refuses one without it, writing nothing (#3855; the auth profiles
-//! specification, 6.3; D237). Nothing writes such a confirmation before step U3, so the
-//! archive's envelope is edited; the embedded store keeps the archive's envelope as it is.
+//! An import restores a memory version's `declared` confirmation carrying its evidence, and
+//! refuses one without it, writing nothing (#3855; the auth profiles specification, 6.3; D237).
+//! Nothing writes such a confirmation before step U3, so the archive's version 5 envelope (D259)
+//! is edited; the embedded store keeps the archive's envelope as it is.
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -44,7 +44,7 @@ fn envelope(items: &mut [ArchiveItem]) -> &mut Value {
         .expect("the export holds a live memory version")
 }
 
-/// A source export whose memory version is confirmed by a `declared` login at version 4, and the
+/// A source export whose memory version is confirmed by a `declared` login at version 5, and the
 /// source's key file bytes, which an import of its live memory needs (D251).
 fn confirmed_export(evidence: bool) -> (Vec<ArchiveItem>, Vec<u8>) {
     let dir = tempdir().unwrap();
@@ -80,7 +80,7 @@ fn confirmed_export(evidence: bool) -> (Vec<ArchiveItem>, Vec<u8>) {
         assurance.as_object_mut().unwrap().remove("evidence");
     }
     let envelope = envelope(&mut items);
-    envelope["version"] = json!(4);
+    envelope["version"] = json!(umbel_store::ENVELOPE_VERSION);
     envelope["confirmation"] = json!({
         "by": "human:ada",
         "at": "2026-12-02T08:00:00Z",

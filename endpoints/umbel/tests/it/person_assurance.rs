@@ -9,8 +9,8 @@
 //!   while still checking every ID token's claims);
 //! - `evidence` and `declared` across `PersonDecision` (SDK), `humanPresent`, `person-decide`
 //!   journal entry, `Assurance` / standing labels, and `verified_only` vs `verified_levels`;
-//! - D237: a `declared` login confirming memory at envelope version 4 (kept in `event-list` and
-//!   validating against `memory-record.v2`, `event.v4` and `event-view.v1`), changing a
+//! - D237: a `declared` login confirming memory at envelope version 5 (kept in `event-list` and
+//!   validating against `memory-record.v3`, `event.v5` and `event-view.v1`), changing a
 //!   `person`-authority memory, and proving an eraser on `memory-erase`.
 
 use std::sync::{Arc, Mutex};
@@ -313,10 +313,10 @@ uv_amr = ["pin", "mfa"]
     );
     assert!(support::schema_validator("principal.v1").is_valid(&run["principal"]));
 
-    // A standard `verified` confirmation envelope serializes byte-identically to base v3 bytes
-    // (version 3, no `evidence` key, no `null` placeholders).
+    // A standard `verified` confirmation envelope serializes to exactly these bytes (version 5,
+    // no `evidence` key in a verified assurance).
     let standard_envelope = umbel_store::Envelope {
-        version: umbel_store::MEMORY_ENVELOPE_VERSION,
+        version: umbel_store::ENVELOPE_VERSION,
         origin: umbel_store::Origin::AgentInferred,
         space: "main".to_owned(),
         plugin: Some("memory".to_owned()),
@@ -349,8 +349,8 @@ uv_amr = ["pin", "mfa"]
         }),
         delegation_chain: Some(Vec::new()),
     };
-    let expected_v3_bytes = concat!(
-        r#"{"version":3,"origin":"agent-inferred","space":"main","plugin":"memory","#,
+    let expected_bytes = concat!(
+        r#"{"version":5,"origin":"agent-inferred","space":"main","plugin":"memory","#,
         r#""agent":null,"principal":"human:corp/ada","session":null,"traceId":"tr-std","#,
         r#""observedAt":"2026-12-03T08:00:00.000Z","validFrom":null,"validUntil":null,"#,
         r#""confidence":null,"authority":"person","sources":null,"generated":null,"#,
@@ -362,7 +362,7 @@ uv_amr = ["pin", "mfa"]
     );
     assert_eq!(
         serde_json::to_string(&standard_envelope).unwrap(),
-        expected_v3_bytes,
+        expected_bytes,
     );
 
     let journal = std::fs::read_to_string(dir.path().join("state/journal.jsonl")).unwrap();
@@ -941,7 +941,7 @@ amr_all = ["fido", "mfa"]
     }
 }
 
-// ── D237: declared login confirms, edits and erases memory at envelope version 4 ───────────────
+// ── D237: declared login confirms, edits and erases memory at envelope version 5 ───────────────
 
 const MEMORY_MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
@@ -1184,7 +1184,7 @@ fn memory_plugin(decisions_seen: Arc<Mutex<Vec<umbel_sdk::PersonDecision>>>) -> 
 }
 
 #[tokio::test]
-async fn declared_login_confirms_edits_and_erases_memory_at_envelope_version_4() {
+async fn declared_login_confirms_edits_and_erases_memory_at_envelope_version_5() {
     let kit = TestIdp::start().await.unwrap();
     kit.identity_provider().register_client(
         KitClient::confidential("umbel-person-page", SECRET).redirect_uri(REDIRECT),
@@ -1267,7 +1267,7 @@ amr_all = ["fido", "mfa"]
     assert_eq!(remembered["success"], true, "{remembered}");
     let hash = remembered["data"]["hash"].as_str().unwrap().to_owned();
 
-    // 2. Confirm it with a `declared` login (D237): writes envelope version 4 with `evidence`.
+    // 2. Confirm it with a `declared` login (D237): writes envelope version 5 with `evidence`.
     let confirm_input = json!({ "id": mem_id, "hash": hash });
     let p_confirm = asked(
         &call(
@@ -1308,7 +1308,7 @@ amr_all = ["fido", "mfa"]
         })
     );
 
-    // Stored memory record validates against `memory-record.v2` with envelope version 4.
+    // Stored memory record validates against `memory-record.v3` with envelope version 5.
     let shown = result(
         &call(
             &client,
@@ -1322,8 +1322,8 @@ amr_all = ["fido", "mfa"]
     );
     assert_eq!(shown["success"], true, "{shown}");
     let record = &shown["data"];
-    assert_eq!(record["version"], 2);
-    assert_eq!(record["provenance"]["version"], 4);
+    assert_eq!(record["version"], 3);
+    assert_eq!(record["provenance"]["version"], 5);
     assert_eq!(record["provenance"]["authority"], "person");
     assert_eq!(
         record["provenance"]["confirmation"]["assurance"]["level"],
@@ -1334,16 +1334,16 @@ amr_all = ["fido", "mfa"]
         json!({ "rule": "entra-passkey", "acrClaim": "acrs", "amr": ["fido", "mfa"] })
     );
     assert!(
-        support::schema_validator("memory-record.v2").is_valid(record),
+        support::schema_validator("memory-record.v3").is_valid(record),
         "{record}"
     );
     assert!(
-        support::schema_validator("provenance-envelope.v4").is_valid(&record["provenance"]),
+        support::schema_validator("provenance-envelope.v5").is_valid(&record["provenance"]),
         "{record}"
     );
 
-    // Event stream and `event-list` preserve the version 4 `declared` confirmation (not dropped
-    // to `null`), validating against `event.v4` and `event-view.v1`.
+    // Event stream and `event-list` preserve the version 5 `declared` confirmation (not dropped
+    // to `null`), validating against `event.v5` and `event-view.v1`.
     let events_reply = result(
         &call(
             &client,
@@ -1362,7 +1362,7 @@ amr_all = ["fido", "mfa"]
         .iter()
         .find(|ev| ev["command"] == "memory-confirm")
         .expect("memory-confirm event in event-list");
-    assert_eq!(confirm_event["provenance"]["version"], 4);
+    assert_eq!(confirm_event["provenance"]["version"], 5);
     assert_eq!(
         confirm_event["provenance"]["confirmation"]["assurance"]["level"],
         "declared"
@@ -1383,7 +1383,7 @@ amr_all = ["fido", "mfa"]
         .find(|ev| ev["command"] == "memory-confirm")
         .expect("raw memory-confirm event");
     assert!(
-        support::schema_validator("event.v4").is_valid(&raw_confirm),
+        support::schema_validator("event.v5").is_valid(&raw_confirm),
         "{raw_confirm}"
     );
 

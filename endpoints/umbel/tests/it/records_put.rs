@@ -385,7 +385,7 @@ async fn a_standing_kind_gets_the_hosts_authority_and_version_whatever_the_plugi
     assert!(put(&host, agent("ada"), args).await.success);
     let by_agent = read(&host, agent("ada"), "note", "by-agent").await;
     assert_eq!(by_agent["envelope"]["authority"], "agent");
-    assert_eq!(by_agent["envelope"]["version"], 3);
+    assert_eq!(by_agent["envelope"]["version"], 5);
     assert_eq!(by_agent["envelope"]["delegationChain"], json!([]));
     // A human through the library is the person the embedder vouches for.
     let mut args = note("by-person", "Roses want morning sun.");
@@ -409,13 +409,19 @@ async fn a_standing_kind_gets_the_hosts_authority_and_version_whatever_the_plugi
     let by_cli = read(&host, agent("ada"), "note", "by-cli").await;
     assert_eq!(by_cli["envelope"]["authority"], "tool");
     assert_eq!(by_cli["envelope"]["principal"], "human:local");
-    // A kind without standing keeps the envelope's version and what the plugin said.
-    let bed = json!({ "kind": "bed", "id": "north", "authority": "import", "version": 2,
+    // A kind without standing keeps what the plugin said. Its envelope is the plugin's, so an
+    // older version than 5 is refused (phase 7 step 1, D259) and nothing is written.
+    let mut bed = json!({ "kind": "bed", "id": "north", "authority": "import", "version": 4,
         "body": { "name": "The north bed", "sun": "morning" } });
+    let old = put(&host, agent("ada"), bed.clone()).await;
+    assert_eq!(code(&old), "INVALID");
+    assert!(message(&old).contains("version must be 5"), "{old:?}");
+    assert_eq!(read(&host, agent("ada"), "bed", "north").await, Value::Null);
+    bed["version"] = json!(5);
     assert!(put(&host, agent("ada"), bed).await.success);
     let bed = read(&host, agent("ada"), "bed", "north").await;
     assert_eq!(bed["envelope"]["authority"], "import");
-    assert_eq!(bed["envelope"]["version"], 2);
+    assert_eq!(bed["envelope"]["version"], 5);
     assert_eq!(bed["dev.umbel/standing"], Value::Null);
     // A standing record with no standing fact reads unverified, with nothing behind it.
     assert_eq!(
@@ -1080,7 +1086,7 @@ async fn several_puts_in_one_call_each_answer_and_a_refused_one_leaves_the_rest(
         n1["envelope"]["authority"], "agent",
         "the host's authority (D71)"
     );
-    assert_eq!(n1["envelope"]["version"], 3);
+    assert_eq!(n1["envelope"]["version"], 5);
     let b1 = read(&host, agent("ada"), "bed", "b1").await;
     assert_eq!(
         b1["envelope"]["access"],

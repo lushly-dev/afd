@@ -1,8 +1,8 @@
-//! The event, versions 0, 1 and 2 (`schemas/event.v0.json`, `schemas/event.v1.json`,
-//! `schemas/event.v2.json`): a projection of one journal entry. An entry projects in the version
-//! the host that journaled the call stamped on it, and an unstamped one as version 0, as it was
-//! first written. Version 2 carries a provenance envelope version 2 and may name the store its
-//! `changes` range belongs to (phase 3 specification section 2.2).
+//! The event, version 5 (`schemas/event.v5.json`; the phase 7 specification, section 1; D259): a
+//! projection of one journal entry, carrying a provenance envelope version 5. Versions 0 to 4
+//! collapsed into it. An entry projects only when the host that journaled it stamped version 5;
+//! one stamped with an older version, or unstamped (version 0), is refused naming `umbel
+//! workspace migrate`, which moves the journal and the event streams to version 5.
 
 use super::cursor::Cursor;
 use crate::middleware::{EVENT_VERSION_KEY, MUTATION_KEY, SPACE_KEY};
@@ -56,8 +56,8 @@ impl RecordRef {
 /// specification, section 3.3 rule 6).
 pub(crate) const CHANGES_KEY: &str = "dev.umbel/changes";
 
-/// The store a `changes` range belongs to (event version 2). Absent means the document store, so
-/// version 1's meaning is unchanged; memory revisions are a sequence of their own.
+/// The store a `changes` range belongs to. Absent means the document store; memory revisions are a
+/// sequence of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChangesStore {
@@ -65,12 +65,12 @@ pub enum ChangesStore {
     Memory,
 }
 
-/// The store revisions one call wrote (event version 1): the lowest and highest, and how many.
+/// The store revisions one call wrote: the lowest and highest, and how many.
 /// Other processes may write between them, so `to_rev - from_rev + 1` can exceed `count`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Changes {
-    /// Version 2: the store, when it is not the document store.
+    /// The store, when it is not the document store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<ChangesStore>,
     /// The lowest revision the call wrote.
@@ -82,13 +82,13 @@ pub struct Changes {
 }
 
 impl Changes {
-    /// `{ store?, fromRev, toRev, count }` from the gate's stamp; `store` is read in event
-    /// version 2 only, and a value other than `memory` makes the range unreadable.
-    fn from_value(value: &Value, version: u32) -> Option<Self> {
+    /// `{ store?, fromRev, toRev, count }` from the gate's stamp; a `store` other than `memory`
+    /// makes the range unreadable.
+    fn from_value(value: &Value) -> Option<Self> {
         let object = value.as_object()?;
         let number = |name: &str| object.get(name)?.as_u64().filter(|n| *n >= 1);
         let store = match object.get("store") {
-            Some(store) if version >= 2 => match store.as_str() {
+            Some(store) => match store.as_str() {
                 Some("memory") => Some(ChangesStore::Memory),
                 _ => return None,
             },
@@ -108,8 +108,7 @@ impl Changes {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
-    /// 0 for a line written before event version 1; 1 or [`EVENT_VERSION`] as the journaling host
-    /// stamped it.
+    /// [`EVENT_VERSION`].
     pub version: u32,
     /// `<space>:<seq>`, unique in the deployment.
     pub id: String,
@@ -133,7 +132,7 @@ pub struct Event {
     pub actor: Option<Actor>,
     /// The record the command named, or `null`.
     pub record: Option<RecordRef>,
-    /// Version 1: the store revisions the call wrote, when it wrote any.
+    /// The store revisions the call wrote, when it wrote any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Changes>,
     /// Where the record came from.
@@ -141,34 +140,42 @@ pub struct Event {
 }
 
 impl Event {
-    /// The event for journal entry `entry`, number `seq` of `space`: the version the host stamped
-    /// in `dev.umbel/event-version` (1 or 2), version 0 for an unstamped entry.
-    pub fn from_entry(entry: &JournalEntry, space: &SpaceId, seq: u64) -> Self {
+    /// The event for journal entry `entry`, number `seq` of `space`, or why it cannot be one: an
+    /// entry the journaling host stamped with another event version than [`EVENT_VERSION`], or
+    /// left unstamped, is refused, naming the migrator for an older one and the upgrade for a
+    /// newer one.
+    ///
+    /// # Errors
+    /// The problem, worded to follow "journal entry N cannot be event M: ".
+    pub fn from_entry(entry: &JournalEntry, space: &SpaceId, seq: u64) -> Result<Self, String> {
         let extra = entry
             .result
             .metadata
             .as_ref()
             .map(|metadata| &metadata.extra);
-        // The stamp names the version the journaling host wrote; a version this host does not
-        // know is written as the newest it does.
-        let version = extra
+        let stamped = extra
             .and_then(|extra| extra.get(EVENT_VERSION_KEY))
             .and_then(Value::as_u64)
-            .map_or(0, |stamped| {
-                u32::try_from(stamped.min(u64::from(EVENT_VERSION))).unwrap_or(0)
+            .unwrap_or(0);
+        if stamped != u64::from(EVENT_VERSION) {
+            return Err(if stamped < u64::from(EVENT_VERSION) {
+                format!(
+                    "it is event version {stamped}, which this umbel no longer reads; run `umbel workspace migrate backup=<dir>` to move the journal to event version {EVENT_VERSION}"
+                )
+            } else {
+                format!(
+                    "it is event version {stamped}, newer than this umbel reads ({EVENT_VERSION}); upgrade umbel"
+                )
             });
-        let changes = (version >= 1)
-            .then(|| extra.and_then(|extra| extra.get(CHANGES_KEY)))
-            .flatten()
-            .and_then(|value| Changes::from_value(value, version));
-        let record = entry
-            .result
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.extra.get(RECORD_KEY))
+        }
+        let changes = extra
+            .and_then(|extra| extra.get(CHANGES_KEY))
+            .and_then(Changes::from_value);
+        let record = extra
+            .and_then(|extra| extra.get(RECORD_KEY))
             .and_then(RecordRef::from_value);
-        Self {
-            version,
+        Ok(Self {
+            version: EVENT_VERSION,
             id: format!("{space}:{seq}"),
             space: space.to_string(),
             seq,
@@ -180,8 +187,8 @@ impl Event {
             actor: entry.actor.clone(),
             record,
             changes,
-            provenance: Envelope::from_entry(entry, space.as_str(), version),
-        }
+            provenance: Envelope::from_entry(entry, space.as_str()),
+        })
     }
 
     /// The line this event is stored as, without the newline.

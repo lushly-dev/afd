@@ -136,6 +136,10 @@ pub enum StoreError {
     /// This backend does not support the requested operation (e.g. epoch rotation on the
     /// embedded backend, phase 6 section 3.1).
     Unsupported(String),
+    /// The store holds rows of a retired shape version (`WORKSPACE_MIGRATION_REQUIRED`, the
+    /// phase 7 specification section 1.4; D259): `umbel workspace migrate` moves it to the one
+    /// version this build reads. Nothing was read or written.
+    MigrationRequired(String),
 }
 
 impl StoreError {
@@ -222,6 +226,10 @@ impl fmt::Display for StoreError {
                 "epoch {epoch} cannot be destroyed while {rows} row(s) still reference it"
             ),
             Self::Unsupported(reason) => write!(f, "unsupported: {reason}"),
+            Self::MigrationRequired(what) => write!(
+                f,
+                "{what}, which this umbel no longer reads; run `umbel workspace migrate backup=<dir>`"
+            ),
         }
     }
 }

@@ -1,18 +1,12 @@
 //! The proposal record (phase 2 specification section 9.1, phase 4 section 2.1; D62, D92): a
 //! decision trace kept as a record of kind `proposal` in the knowledge instance's namespace.
 //!
-//! New proposals are version 4 (`schemas/proposal.v4.json`, the auth profiles specification
-//! section 12, #3953): version 3 with a decision over MCP that may record `declared`, a person on
-//! the person page after a login a deployer's declared assurance rule proved, with its evidence.
-//! Version 3 (`schemas/proposal.v3.json`, phase 5 sections 2.4 and 7.3) is version
-//! 2 nesting envelope version 3, with `decision.channel` gaining `mcp-elicitation` (a person on the
-//! person page, reached over MCP) and every person's decision carrying `decision.assurance`, how
-//! that person was proven. Version 2 (`schemas/proposal.v2.json`) added `drafter`, `conflictSet`,
-//! `withdrawal`, `redacted` and `decision.channel` and nests envelope version 2. A version 1 to 3
-//! record is read and stays in its own version when it is decided, withdrawn or applied: it is
-//! written back without the later versions' fields. A version 1 or 2 one is decided only at a
-//! terminal or by a policy, since neither can record a decision made over MCP, and a version 3 one
-//! never under a declared rule, since it cannot record `declared`.
+//! A proposal is version 5 (`schemas/proposal.v5.json`, D259): the one version, which every
+//! earlier version (1 to 4) became when `umbel workspace migrate` rewrote it. It holds every field
+//! the earlier versions added: `drafter`, `conflictSet`, `withdrawal` and `redacted` (`null` when
+//! unset), and a decision's `channel`, `assurance` and `reasonSource`, which a decision migrated
+//! from version 1 or 2 may lack (it was made before they existed). It nests envelope version 5.
+//! Any other version is not read.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -20,22 +14,17 @@ use umbel_store::{ContentHash, canonical_json};
 
 /// The record kind.
 pub(crate) const KIND: &str = "proposal";
-/// The version a new proposal is written in.
-pub(crate) const VERSION: u32 = 4;
-/// The provenance envelope a new proposal nests, version 3 (phase 5 section 2.4), in proposal
-/// version 3 and 4 alike: a proposal's envelope never carries a confirmation, so never the local
-/// or declared assurance that envelope version 4 holds; its decision records `declared` instead.
-pub(crate) const ENVELOPE_VERSION: u32 = 3;
-/// The versions this plugin reads; each is written back in its own version.
-pub(crate) const VERSIONS: [u32; 4] = [1, 2, 3, VERSION];
-/// The top-level keys version 2 adds; a version 1 record never holds them.
-const VERSION_2_KEYS: [&str; 4] = ["drafter", "conflictSet", "withdrawal", "redacted"];
+/// The one proposal version, read and written.
+pub(crate) const VERSION: u32 = 5;
+/// The provenance envelope a proposal nests. It never carries a confirmation: a person's
+/// decision records its assurance in `decision.assurance` instead.
+pub(crate) const ENVELOPE_VERSION: u32 = umbel_store::ENVELOPE_VERSION;
 /// `decision.channel` of a person's decision at a terminal.
 pub(crate) const CHANNEL_TERMINAL: &str = "terminal";
 /// `decision.channel` of an area's auto-approval rule (phase 4 section 8.3).
 pub(crate) const CHANNEL_POLICY: &str = "policy";
 /// `decision.channel` of a person's decision on the person page, reached over MCP through the
-/// approval relay (version 3, phase 5 section 7.3).
+/// approval relay (phase 5 section 7.3).
 pub(crate) const CHANNEL_MCP: &str = "mcp-elicitation";
 
 /// Where a proposal is in its life.
@@ -174,15 +163,15 @@ pub(crate) struct Decision {
     pub(crate) reason: Option<String>,
     pub(crate) trace_id: String,
     pub(crate) proposer_kind: String,
-    /// Version 2: `terminal` or `policy`; version 3 adds `mcp-elicitation`. A version 1 decision
-    /// has none.
+    /// `terminal`, `policy` or `mcp-elicitation`. A decision migrated from version 1 has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) channel: Option<String>,
-    /// Version 3: how the person who decided was proven, on every person's decision (`terminal`
-    /// at the command line, `verified` on the person page); a policy's decision has none.
+    /// How the person who decided was proven, on every person's decision (`terminal` at the
+    /// command line, `verified` or `declared` on the person page); a policy's decision has none,
+    /// and neither has one migrated from version 1 or 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) assurance: Option<umbel_store::Assurance>,
-    /// Version 3: who wrote `reason`, beside it: `person` at a terminal, `client` over MCP,
+    /// Who wrote `reason`, beside it: `person` at a terminal, `client` over MCP,
     /// where the asking client wrote it and the person saw it on the page and confirmed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reason_source: Option<String>,
@@ -193,7 +182,7 @@ pub(crate) const REASON_PERSON: &str = "person";
 /// `decision.reasonSource` of a reason the asking client wrote, which the person saw on the page.
 pub(crate) const REASON_CLIENT: &str = "client";
 
-/// The curator instance a drafted proposal came from (version 2). `plugin`, `instance`,
+/// The curator instance a drafted proposal came from. `plugin`, `instance`,
 /// `pipeline` and `run` are attested by the host; `mode`, `candidate` and `promoted_by` are
 /// verified by this plugin against the memory store (phase 4 section 3.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,7 +226,7 @@ impl Drafter {
 /// `mode` of a draft that widens nobody's readers.
 pub(crate) const MODE_SCHEDULED: &str = "scheduled";
 
-/// Who withdrew a proposal, why and when (version 2).
+/// Who withdrew a proposal, why and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Withdrawal {
@@ -274,7 +263,7 @@ pub(crate) const DRAFTER_REASONS: [&str; 3] =
 /// The reason a redaction records, and the only withdrawal reason that redacts.
 pub(crate) const SOURCE_ERASED: &str = "source-erased";
 
-/// When a forgotten source's text was removed (version 2, phase 4 section 9.1): beside a
+/// When a forgotten source's text was removed (phase 4 section 9.1): beside a
 /// withdrawal, a rejection or an approval whose apply never landed, never on a pending or an
 /// applied proposal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,66 +299,31 @@ pub(crate) struct Proposal {
     pub(crate) flags: Vec<String>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
-    /// Version 2: the drafting curator instance, or `None`.
+    /// The drafting curator instance, or `None`.
     #[serde(default)]
     pub(crate) drafter: Option<Drafter>,
-    /// Version 2: the conflict set a drafted alternative belongs to, or `None`.
+    /// The conflict set a drafted alternative belongs to, or `None`.
     #[serde(default)]
     pub(crate) conflict_set: Option<String>,
-    /// Version 2: set exactly when the state is `withdrawn`.
+    /// Set exactly when the state is `withdrawn`.
     #[serde(default)]
     pub(crate) withdrawal: Option<Withdrawal>,
-    /// Version 2: set when a forgotten source's text was removed.
+    /// Set when a forgotten source's text was removed.
     #[serde(default)]
     pub(crate) redacted: Option<Redacted>,
 }
 
 impl Proposal {
-    /// A proposal record of a version this plugin reads, or `None`.
+    /// A proposal record of version 5, or `None`.
     pub(crate) fn from_value(value: &Value) -> Option<Self> {
         let proposal: Self = serde_json::from_value(value.clone()).ok()?;
-        VERSIONS.contains(&proposal.version).then_some(proposal)
+        (proposal.version == VERSION).then_some(proposal)
     }
 
-    /// The record body in the proposal's own version: version 2 and later hold its four keys,
-    /// `null` when unset; version 1 holds none of them, and no `decision.channel`; only version 3
-    /// and later hold `decision.assurance`.
+    /// The record body: every top-level key, `null` when unset; a decision's `channel`,
+    /// `assurance` and `reasonSource` only when set.
     pub(crate) fn to_value(&self) -> Value {
-        let mut value = serde_json::to_value(self).unwrap_or(Value::Null);
-        if let Some(map) = value.as_object_mut() {
-            if self.version < 2 {
-                for key in VERSION_2_KEYS {
-                    map.remove(key);
-                }
-            }
-            if let Some(decision) = map.get_mut("decision").and_then(Value::as_object_mut) {
-                if self.version < 2 {
-                    decision.remove("channel");
-                }
-                if !self.is_v3() {
-                    decision.remove("assurance");
-                    decision.remove("reasonSource");
-                }
-            }
-        }
-        value
-    }
-
-    /// Whether the proposal is version 2 or later, so holds version 2's fields.
-    pub(crate) fn is_v2(&self) -> bool {
-        self.version >= 2
-    }
-
-    /// Whether the proposal is version 3 or later, so records how a person was proven and can
-    /// record a decision made over MCP.
-    pub(crate) fn is_v3(&self) -> bool {
-        self.version >= 3
-    }
-
-    /// Whether the proposal is version 4 or later, so can record a decision under a declared
-    /// assurance rule.
-    pub(crate) fn holds_declared(&self) -> bool {
-        self.version >= 4
+        serde_json::to_value(self).unwrap_or(Value::Null)
     }
 
     /// The document's collection and the path inside it.

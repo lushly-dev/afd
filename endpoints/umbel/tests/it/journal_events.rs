@@ -20,7 +20,7 @@ fn seal_with_fixtures(dir: &std::path::Path) -> umbel::Host {
 async fn events_only_for_successful_mutations_in_the_right_stream() {
     let dir = two_spaces();
     let host = seal_with_fixtures(dir.path());
-    let validator = schema_validator("event.v4");
+    let validator = schema_validator("event.v5");
     let actor = agent("local");
 
     let first = call(&host, actor.clone(), "note-remember", json!({"text": "a"})).await;
@@ -85,8 +85,8 @@ async fn events_only_for_successful_mutations_in_the_right_stream() {
         main[0]["provenance"]["agent"],
         json!({"kind": "agent", "id": "local"})
     );
-    assert_eq!(main[0]["version"], 4);
-    assert_eq!(main[0]["provenance"]["version"], 3);
+    assert_eq!(main[0]["version"], 5);
+    assert_eq!(main[0]["provenance"]["version"], 5);
     assert_eq!(main[0]["provenance"]["delegationChain"], json!([]));
     assert_eq!(main[0]["provenance"]["principal"], "agent:local");
     assert_eq!(main[0]["provenance"]["plugin"], Value::Null);
@@ -115,7 +115,7 @@ async fn record_and_provenance_come_from_the_result_metadata() {
     .await;
     assert!(result.success);
     let event = &events(dir.path(), "main")[0];
-    assert_event_valid(&schema_validator("event.v4"), event);
+    assert_event_valid(&schema_validator("event.v5"), event);
     let provenance = &event["provenance"];
     assert_eq!(provenance["origin"], "user-stated");
     assert_eq!(provenance["confidence"], 0.8);
@@ -149,7 +149,7 @@ async fn a_bare_execute_without_a_principal_is_still_projected() {
         .execute("note-remember", json!({"text": "x"}), None)
         .await;
     let event = &events(dir.path(), "main")[0];
-    assert_event_valid(&schema_validator("event.v4"), event);
+    assert_event_valid(&schema_validator("event.v5"), event);
     assert!(event.get("actor").is_none());
     assert!(event.get("traceId").is_none());
     assert_eq!(event["provenance"]["traceId"], Value::Null);
@@ -463,7 +463,7 @@ mod over_mcp {
     async fn mutations_over_mcp_are_journaled_and_projected_with_the_transports_actor() {
         let dir = minimal();
         let host = seal_with_fixtures(dir.path());
-        let validator = schema_validator("event.v4");
+        let validator = schema_validator("event.v5");
         for mut client in Client::lanes(&host).await {
             let label = client.label();
             let result = client
@@ -517,128 +517,106 @@ fn journal_line_with(seq: u64, metadata: Value) -> String {
     .to_string()
 }
 
+/// The refusal `event-list` and `event-rebuild` answer for a stream they cannot read: an older
+/// version is the migrator's (`WORKSPACE_MIGRATION_REQUIRED`, suggesting it), a newer one an
+/// upgrade's, and neither suggests a rebuild, which would refuse it again.
+fn assert_unreadable(result: &afd::CommandResult<Value>, says: &[&str]) {
+    assert!(!result.success, "{result:?}");
+    let error = result.error.as_ref().unwrap();
+    let suggestion = error.suggestion.as_deref().unwrap_or_default();
+    if error.message.contains("umbel workspace migrate") {
+        assert_eq!(error.code, "WORKSPACE_MIGRATION_REQUIRED", "{error:?}");
+        assert!(suggestion.contains("umbel workspace migrate"), "{error:?}");
+    } else {
+        assert_eq!(error.code, "WORKSPACE_UNHEALTHY", "{error:?}");
+        assert!(suggestion.contains("upgrade umbel"), "{error:?}");
+    }
+    assert!(!suggestion.contains("event rebuild"), "{error:?}");
+    for words in says {
+        assert!(error.message.contains(words), "{words}: {}", error.message);
+    }
+}
+
 #[tokio::test]
-async fn an_entry_projects_in_the_version_the_host_that_journaled_it_wrote() {
-    let dir = minimal();
-    fs::create_dir_all(dir.path().join("state")).unwrap();
-    let old = json!({ "dev.umbel/mutation": true, "dev.umbel/space": "main" });
-    let new = json!({
-        "dev.umbel/mutation": true,
-        "dev.umbel/space": "main",
-        "dev.umbel/event-version": 1,
-        "dev.umbel/plugin": { "id": "notes", "kind": "compiled" },
-        "dev.umbel/record": { "kind": "sync", "id": "main:handbook", "version": 9 },
-        "dev.umbel/changes": { "fromRev": 5, "toRev": 9, "count": 3 },
-        "dev.umbel/provenance": {
-            "origin": "document-derived",
-            "access": ["space", "group:platform", "space"],
-            "sensitivity": "restricted",
-            "contentHash": format!("sha256:{}", "ab".repeat(32)),
-            "sources": [{ "resource": "/handbook/a" }],
-            "generated": { "by": "human:ada", "at": "2026-10-30T09:00:00+00:00" },
-            "derivedFrom": [{ "kind": "proposal", "id": "p-1", "contentHash": format!("sha256:{}", "cd".repeat(32)) }]
-        },
-    });
-    // Changes the stamp never set read as absent: a malformed range is dropped.
-    let malformed = json!({
-        "dev.umbel/mutation": true,
-        "dev.umbel/space": "main",
-        "dev.umbel/event-version": 1,
-        "dev.umbel/changes": { "fromRev": 9, "toRev": 5, "count": 3 },
-        "dev.umbel/provenance": { "access": ["nobody"], "sensitivity": "secret", "contentHash": "nope" },
-    });
-    let lines = [
-        journal_line_with(1, old),
-        journal_line_with(2, new),
-        journal_line_with(3, malformed),
-    ];
-    fs::write(
-        dir.path().join("state/journal.jsonl"),
-        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
-    )
-    .unwrap();
-    // The marker says an event may be missing, so the first seal projects the journal.
-    fs::write(dir.path().join("state/projection.pending"), "").unwrap();
-    let host = seal_with_fixtures(dir.path());
-    // The host stamps what it journals from here on: version 4.
-    call(
-        &host,
-        agent("local"),
-        "note-remember",
-        json!({"text": "now"}),
-    )
-    .await;
-
-    let stream = events(dir.path(), "main");
-    assert_eq!(stream.len(), 4, "{stream:?}");
-    let (v0, v1, v4) = (
-        schema_validator("event.v0"),
-        schema_validator("event.v1"),
-        schema_validator("event.v4"),
-    );
-    assert_eq!(stream[0]["version"], 0);
-    assert_eq!(stream[0]["provenance"]["version"], 0);
-    assert!(stream[0].get("changes").is_none());
-    assert!(
-        stream[0]["provenance"].get("access").is_none(),
-        "no access is invented"
-    );
-    assert_event_valid(&v0, &stream[0]);
-
-    assert_eq!(stream[1]["version"], 1);
-    assert_event_valid(&v1, &stream[1]);
-    assert_eq!(
-        stream[1]["changes"],
-        json!({ "fromRev": 5, "toRev": 9, "count": 3 })
-    );
-    let provenance = &stream[1]["provenance"];
-    assert_eq!(provenance["plugin"], "notes");
-    assert_eq!(
-        provenance["access"],
-        json!(["group:platform", "space"]),
-        "sorted, deduplicated"
-    );
-    assert_eq!(provenance["sensitivity"], "restricted");
-    assert_eq!(
-        provenance["contentHash"],
-        format!("sha256:{}", "ab".repeat(32))
-    );
-    assert_eq!(
-        provenance["sources"],
-        json!([{ "resource": "/handbook/a" }])
-    );
-    assert_eq!(provenance["generated"]["by"], "human:ada");
-    assert_eq!(provenance["derivedFrom"][0]["id"], "p-1");
-    assert_eq!(provenance["origin"], "document-derived");
-
-    // Values that are not of the documented shape read as absent, and the defaults apply.
-    assert_eq!(stream[2]["version"], 1);
-    assert_event_valid(&v1, &stream[2]);
-    assert!(stream[2].get("changes").is_none());
-    assert_eq!(stream[2]["provenance"]["access"], json!(["space"]));
-    assert_eq!(stream[2]["provenance"]["sensitivity"], "internal");
-    assert_eq!(stream[2]["provenance"]["contentHash"], Value::Null);
-
-    assert_eq!(stream[3]["version"], 4);
-    assert_event_valid(&v4, &stream[3]);
-    assert_eq!(stream[3]["provenance"]["version"], 3);
-    assert_eq!(stream[3]["provenance"]["confirmation"], Value::Null);
-
-    // `event-rebuild` writes each in the version its journal entry supports, and event-list
-    // returns every line in its own version.
-    let rebuilt = host
-        .cli_client()
-        .call("event-rebuild", json!({}), None)
+async fn an_entry_or_a_line_of_an_older_event_version_is_refused_naming_the_migrator() {
+    // Phase 7 step 1 (D259): the host reads and writes event version 5 alone. A journal entry
+    // stamped with another version (or none, version 0) is never projected; reading the stream
+    // names the migrator for an older one and the upgrade for a newer one.
+    for (stamp, says) in [
+        (None, ["event version 0", "umbel workspace migrate"]),
+        (Some(1), ["event version 1", "umbel workspace migrate"]),
+        (Some(4), ["event version 4", "umbel workspace migrate"]),
+        (Some(6), ["event version 6", "upgrade umbel"]),
+    ] {
+        let dir = minimal();
+        fs::create_dir_all(dir.path().join("state")).unwrap();
+        let mut metadata = json!({ "dev.umbel/mutation": true, "dev.umbel/space": "main" });
+        if let Some(version) = stamp {
+            metadata["dev.umbel/event-version"] = json!(version);
+        }
+        fs::write(
+            dir.path().join("state/journal.jsonl"),
+            format!("{}\n", journal_line_with(1, metadata)),
+        )
+        .unwrap();
+        // The marker says an event may be missing, so the first seal projects the journal.
+        fs::write(dir.path().join("state/projection.pending"), "").unwrap();
+        let host = seal_with_fixtures(dir.path());
+        // A new mutation still answers and is journaled (D66), stamped version 5, but nothing
+        // is projected past the entry the host cannot read.
+        let now = call(
+            &host,
+            agent("local"),
+            "note-remember",
+            json!({"text": "now"}),
+        )
         .await;
-    assert!(rebuilt.success, "{rebuilt:?}");
-    let again = events(dir.path(), "main");
-    assert_eq!(
-        again
-            .iter()
-            .map(|e| e["version"].clone())
-            .collect::<Vec<_>>(),
-        [json!(0), json!(1), json!(1), json!(4)]
-    );
+        assert!(now.success, "{stamp:?}: {now:?}");
+        assert_eq!(
+            now.metadata.as_ref().unwrap().extra["dev.umbel/event-version"],
+            json!(5)
+        );
+        assert_eq!(journal_entries(dir.path()).len(), 2, "{stamp:?}");
+        assert!(stream_bytes(dir.path(), "main").is_empty(), "{stamp:?}");
+
+        let listed = call(
+            &host,
+            agent("local"),
+            "event-list",
+            json!({"space": "main"}),
+        )
+        .await;
+        assert_unreadable(&listed, &says);
+        assert!(listed.error.unwrap().message.contains("journal entry 1"));
+        let rebuilt = host
+            .cli_client()
+            .call("event-rebuild", json!({}), None)
+            .await;
+        assert_unreadable(&rebuilt, &says);
+        assert!(stream_bytes(dir.path(), "main").is_empty(), "{stamp:?}");
+        // The journal is kept as it was; only the refused rebuild was added to it.
+        let journal = journal_entries(dir.path());
+        assert_eq!(journal.len(), 3, "{stamp:?}");
+        let kept = &journal[0].result.metadata.as_ref().unwrap().extra;
+        assert_eq!(
+            kept.get("dev.umbel/event-version").and_then(Value::as_u64),
+            stamp,
+            "{stamp:?}"
+        );
+        assert_eq!(journal[2].command, "event-rebuild");
+    }
+
+    // A stream line of an older version is refused the same way when the stream is read.
+    let dir = minimal();
+    let host = seal_with_fixtures(dir.path());
+    call(&host, agent("local"), "note-remember", json!({"text": "a"})).await;
+    drop(host);
+    let path = events_path(dir.path(), "main");
+    let mut line = events(dir.path(), "main").remove(0);
+    line["version"] = json!(4);
+    line["provenance"]["version"] = json!(4);
+    fs::write(&path, format!("{line}\n")).unwrap();
+    let host = seal_with_fixtures(dir.path());
     let listed = call(
         &host,
         agent("local"),
@@ -646,16 +624,49 @@ async fn an_entry_projects_in_the_version_the_host_that_journaled_it_wrote() {
         json!({"space": "main"}),
     )
     .await;
-    let listed = listed.data.unwrap();
-    let versions: Vec<_> = listed["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["version"].clone())
-        .collect();
-    assert_eq!(
-        versions,
-        [json!(0), json!(1), json!(1), json!(4)],
-        "{listed}"
+    assert_unreadable(
+        &listed,
+        &["line 1 is event version 4", "umbel workspace migrate"],
     );
+}
+
+#[tokio::test]
+async fn a_revision_range_that_runs_backwards_is_not_projected() {
+    // Changes the stamp never set read as absent: of two version 5 entries that differ only in
+    // their range, the one whose range runs backwards projects no `changes`.
+    let dir = minimal();
+    let host = seal_with_fixtures(dir.path());
+    call(&host, agent("local"), "note-remember", json!({"text": "a"})).await;
+    drop(host);
+    let journal = dir.path().join("state/journal.jsonl");
+    let text = fs::read_to_string(&journal).unwrap();
+    let mut entry: Value = serde_json::from_str(
+        text.lines()
+            .find(|line| line.contains("\"dev.umbel/mutation\":true"))
+            .unwrap(),
+    )
+    .unwrap();
+    let next = text.lines().count() as u64 + 1;
+    let mut lines = text.clone();
+    for (offset, (from, to)) in [(5, 9), (9, 5)].into_iter().enumerate() {
+        entry["seq"] = json!(next + offset as u64);
+        entry["result"]["metadata"]["dev.umbel/changes"] =
+            json!({ "fromRev": from, "toRev": to, "count": 3 });
+        lines.push_str(&format!("{entry}\n"));
+    }
+    fs::write(&journal, lines).unwrap();
+    let host = seal_with_fixtures(dir.path());
+    let rebuilt = host
+        .cli_client()
+        .call("event-rebuild", json!({}), None)
+        .await;
+    assert!(rebuilt.success, "{rebuilt:?}");
+    let stream = events(dir.path(), "main");
+    assert_eq!(stream.len(), 3, "{stream:?}");
+    assert!(stream.iter().all(|event| event["version"] == 5));
+    assert_eq!(
+        stream[1]["changes"],
+        json!({ "fromRev": 5, "toRev": 9, "count": 3 })
+    );
+    assert!(stream[2].get("changes").is_none(), "{}", stream[2]);
 }

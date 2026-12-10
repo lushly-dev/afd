@@ -1,7 +1,8 @@
 //! Proposal records read and written straight through a space's document store, as a library
-//! embedder can (D14): the records phase 2 wrote (version 1) and the drafted ones the curator's
-//! pipeline submits from phase 4 step 3b on (version 2), so the reading side is tested before
-//! any command writes them. Also the record schemas, the journal and the event stream.
+//! embedder can (D14): version 5 records as `umbel workspace migrate` leaves the ones phase 2
+//! wrote (version 1) and the drafted ones the curator's pipeline submits (phase 4 step 3b on),
+//! so the reading side is tested before any command writes them. Also the record schemas, the
+//! journal and the event stream.
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
@@ -94,9 +95,10 @@ pub fn proposal_id(space: &str, actor: &str, key: &str) -> String {
     format!("p-{}", &hash.as_str()["sha256:".len()..][..20])
 }
 
-/// A version 1 proposal of `handbook/runbook` against `base`, by `agent:<agent>` acting for no
-/// one, under `key`, as phase 2 stored one.
-pub fn version_1(agent: &str, key: &str, base: &str, content: &str) -> Value {
+/// A pending version 5 proposal of `handbook/runbook` against `base`, by `agent:<agent>` acting
+/// for no one, under `key`, as `umbel workspace migrate` leaves one phase 2 stored as version 1:
+/// the four keys version 2 added are `null` and the envelope holds every field.
+pub fn from_version_1(agent: &str, key: &str, base: &str, content: &str) -> Value {
     let change =
         json!({ "op": "update", "doc": "handbook/runbook", "baseHash": base, "content": content });
     let rationale = "The procedure changed in October.";
@@ -104,7 +106,7 @@ pub fn version_1(agent: &str, key: &str, base: &str, content: &str) -> Value {
     let hash = change_hash(&change, rationale, &evidence);
     let actor = json!({ "kind": "agent", "id": agent });
     json!({
-        "version": 1,
+        "version": 5,
         "id": proposal_id("main", &format!("agent:{agent}"), key),
         "idempotencyKey": key,
         "changeHash": hash,
@@ -116,12 +118,13 @@ pub fn version_1(agent: &str, key: &str, base: &str, content: &str) -> Value {
         "rationale": rationale,
         "evidence": evidence,
         "provenance": {
-            "version": 1, "origin": "agent-inferred", "space": "main", "plugin": "knowledge",
+            "version": 5, "origin": "agent-inferred", "space": "main", "plugin": "knowledge",
             "agent": actor, "principal": format!("agent:{agent}"), "session": null,
             "traceId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9", "observedAt": "2026-01-01T00:00:00.000Z",
             "validFrom": null, "validUntil": null, "confidence": null, "authority": null,
             "sources": [{ "resource": "/handbook/runbook" }], "generated": null,
             "contentHash": hash, "derivedFrom": null, "access": ["space"], "sensitivity": "internal",
+            "redactions": null, "constraints": null, "confirmation": null, "delegationChain": [],
         },
         "policy": { "area": "handbook", "version": format!("sha256:{}", "12".repeat(32)), "rule": "person" },
         "exception": null,
@@ -132,6 +135,10 @@ pub fn version_1(agent: &str, key: &str, base: &str, content: &str) -> Value {
         "flags": [],
         "createdAt": "2026-01-01T00:00:00.000Z",
         "updatedAt": "2026-01-01T00:00:00.000Z",
+        "drafter": null,
+        "conflictSet": null,
+        "withdrawal": null,
+        "redacted": null,
     })
 }
 
@@ -153,8 +160,8 @@ pub fn draft_content(canary: &str) -> String {
     )
 }
 
-/// A pending version 2 proposal drafted by the curator for `human:local`'s run: one memory source
-/// of `human:ada`, with `derivedFrom` naming it. It validates against `proposal.v2.json`.
+/// A pending version 5 proposal drafted by the curator for `human:local`'s run: one memory source
+/// of `human:ada`, with `derivedFrom` naming it. It validates against `proposal.v5.json`.
 pub fn drafted(draft: &Draft<'_>) -> Value {
     let candidate = format!("c-{}", draft.candidate);
     let doc = format!("handbook/learned/{candidate}");
@@ -200,7 +207,7 @@ pub fn drafted(draft: &Draft<'_>) -> Value {
     }
     let actor = json!({ "kind": "human", "id": "local" });
     json!({
-        "version": 2,
+        "version": 5,
         "id": proposal_id("main", "human:local", &format!("curator/{candidate}/0")),
         "idempotencyKey": format!("curator/{candidate}/0"),
         "changeHash": hash,
@@ -212,14 +219,14 @@ pub fn drafted(draft: &Draft<'_>) -> Value {
         "rationale": rationale,
         "evidence": evidence,
         "provenance": {
-            "version": 2, "origin": "agent-inferred", "space": "main", "plugin": "knowledge",
+            "version": 5, "origin": "agent-inferred", "space": "main", "plugin": "knowledge",
             "agent": null, "principal": "human:local", "session": null, "traceId": RUN,
             "observedAt": "2026-01-01T00:00:00.000Z", "validFrom": null, "validUntil": null,
             "confidence": null, "authority": null, "sources": [{ "resource": format!("/{doc}") }],
             "generated": null, "contentHash": hash,
             "derivedFrom": [{ "kind": "memory", "id": SOURCE_ID, "contentHash": SOURCE_HASH }],
             "access": ["space"], "sensitivity": "internal",
-            "redactions": null, "constraints": null, "confirmation": null,
+            "redactions": null, "constraints": null, "confirmation": null, "delegationChain": [],
         },
         "policy": { "area": "handbook", "version": format!("sha256:{}", "11".repeat(32)), "rule": "person" },
         "exception": null,

@@ -99,7 +99,7 @@ pub(crate) fn build(
         .take(64)
         .collect();
     let envelope = Envelope {
-        version: 1,
+        version: umbel_store::ENVELOPE_VERSION,
         origin,
         space: proposal.space.clone(),
         plugin: None,

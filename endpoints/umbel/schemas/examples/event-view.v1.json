@@ -1,5 +1,5 @@
 {
-	"version": 3,
+	"version": 5,
 	"id": "v1.Qm9fc2VhbGVkX2N1cnNvcl9leGFtcGxlX3RoYXRfb25seV9lcXVhbGl0eV9tYXkxMjM0",
 	"space": "main",
 	"cursor": "v1.Qm9fc2VhbGVkX2N1cnNvcl9leGFtcGxlX3RoYXRfb25seV9lcXVhbGl0eV9tYXkxMjM0",
@@ -16,7 +16,7 @@
 		"id": "mem-3f9a1c0d7b2e4a6f8c1d5e90"
 	},
 	"provenance": {
-		"version": 3,
+		"version": 5,
 		"origin": "agent-inferred",
 		"space": "main",
 		"plugin": "memory",
@@ -45,12 +45,12 @@
 			}
 		],
 		"constraints": null,
+		"confirmation": null,
 		"delegationChain": [
 			{
 				"kind": "agent",
 				"id": "corp/f53f191f9311af35"
 			}
-		],
-		"confirmation": null
+		]
 	}
 }

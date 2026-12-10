@@ -1012,13 +1012,6 @@ impl RecordDecision {
     }
 }
 
-/// The envelope version whose assurances a decision or a mark may record: version 4's,
-/// `terminal`, `verified` and `local` (the Ideas host-review specification, step H3), and
-/// `declared` with its evidence (the auth profiles specification, 6.3). A decision is a row of
-/// the record lane, never an envelope, so recording `local` or `declared` changes no envelope.
-pub(crate) const DECISION_ASSURANCE_VERSION: u32 =
-    crate::envelope::LOCAL_ASSURANCE_ENVELOPE_VERSION;
-
 /// Who decided, when and how: the three members a decision and a mark share.
 fn check_decider(by: &str, at: &str, assurance: &Assurance) -> Result<()> {
     if by.is_empty() || by.chars().any(char::is_control) {
@@ -1029,7 +1022,9 @@ fn check_decider(by: &str, at: &str, assurance: &Assurance) -> Result<()> {
     if at.is_empty() || at.chars().any(char::is_control) {
         return Err(StoreError::invalid("a decision names when it was made"));
     }
-    if !assurance.is_valid(DECISION_ASSURANCE_VERSION) {
+    // Every assurance: `terminal`, `verified` and `local` (the Ideas host-review specification,
+    // step H3), `declared` with its evidence (the auth profiles specification, 6.3), `embedder`.
+    if !assurance.is_valid() {
         return Err(StoreError::invalid(
             "a decision's assurance must be the terminal's, the person page's (verified, or declared with its evidence), the local page's or the embedder's",
         ));
@@ -1349,7 +1344,7 @@ mod tests {
             content_hash: ContentHash::of(canonical_json(&body).as_bytes()),
             body,
             envelope: Envelope::from_value(json!({
-                "version": 1, "origin": "user-stated", "space": "garden", "plugin": "notes",
+                "version": 5, "origin": "user-stated", "space": "garden", "plugin": "notes",
                 "agent": null, "principal": "human:local", "session": null, "traceId": "t",
                 "observedAt": "2026-11-02T09:20:11.004Z", "validFrom": null, "validUntil": null,
                 "confidence": null, "authority": null, "sources": null, "generated": null,

@@ -2,6 +2,10 @@
 
 use umbel_sdk::{HostError, Outcome, failure};
 
+/// The host's code for a row of a version the workspace's migration retired; a [`HostError::Corrupt`]
+/// whose text starts with it is answered under it.
+pub(crate) const MIGRATION_REQUIRED: &str = "WORKSPACE_MIGRATION_REQUIRED";
+
 /// The failure for a host service refusing: the AFD code section 3.3 maps it to, and what the
 /// caller can do.
 pub(crate) fn host(error: &HostError) -> Outcome {
@@ -41,6 +45,12 @@ pub(crate) fn host(error: &HostError) -> Outcome {
             "STORE_BUSY",
             &message,
             "Another process holds the store or the index writer; run the command again shortly.",
+        ),
+        HostError::Corrupt(text) if text.starts_with(MIGRATION_REQUIRED) => failure(
+            MIGRATION_REQUIRED,
+            text.trim_start_matches(MIGRATION_REQUIRED)
+                .trim_start_matches(": "),
+            "Run `umbel workspace migrate backup=<dir>`: it backs the workspace up into <dir> first, then moves its stores to the versions this umbel reads.",
         ),
         HostError::Corrupt(_) => failure(
             "STORE_CORRUPT",

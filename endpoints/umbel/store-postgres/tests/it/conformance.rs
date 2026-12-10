@@ -766,7 +766,7 @@ fn the_suite_certifies_the_postgres_backend_at_full_scope() {
             assert_eq!(certification.suite.groups, 38);
             assert_eq!(certification.suite.cases as usize, expected_cases);
             assert_eq!(certification.suite.cases as usize, report.cases());
-            assert_eq!(certification.suite.store_traits, 4);
+            assert_eq!(certification.suite.store_traits, 5);
             assert!(certification.passed());
             assert!(certification.satisfies(CertificationScope::Space));
             assert!(

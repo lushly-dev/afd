@@ -29,8 +29,9 @@ use umbel::plugins::Manifest;
 use umbel::positions::{Kind, Positions};
 use umbel::workspace::Workspace;
 use umbel::{
-    CONFIG_VERSION, MANIFEST_VERSION, RETIRED_CONFIG_VERSIONS, RETIRED_MANIFEST_VERSIONS,
-    SCHEMA_SURFACES,
+    CONFIG_VERSION, EVENT_VERSION, MANIFEST_VERSION, MEMORY_VERSION, PROPOSAL_VERSION,
+    PROVENANCE_VERSION, RETIRED_CONFIG_VERSIONS, RETIRED_ENVELOPE_VERSIONS, RETIRED_EVENT_VERSIONS,
+    RETIRED_MANIFEST_VERSIONS, RETIRED_MEMORY_VERSIONS, RETIRED_PROPOSAL_VERSIONS, SCHEMA_SURFACES,
 };
 use umbel_store::conformance::samples;
 use umbel_store::memory::{AsOf, ReadFlags};
@@ -41,25 +42,17 @@ use umbel_store::{
 use umbel_store_embedded::{SqliteMemoryStore, SqliteStore, StoreOptions};
 
 /// The fixtures' directory.
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate")
 }
 
 /// The shapes the collapse still retires (phase 7 specification section 1.1): every shape with
 /// more than one version a deployment reads. [`every_collapsing_version_has_a_fixture`] holds the
 /// list to exactly the shapes `SCHEMA_SURFACES` lists with more than one version.
-const COLLAPSING: &[&str] = &[
-    "principal",
-    "provenance-envelope",
-    "event",
-    "cursor",
-    "locator",
-    "proposal",
-    "memory-record",
-];
+const COLLAPSING: &[&str] = &["principal", "cursor", "locator"];
 
-/// The shapes already collapsed (phase 7 step 1, its first pull request; D259): each read in one
-/// version, the number after its highest retired one, whose fixtures stay as the migrator's
+/// The shapes already collapsed (phase 7 step 1, its first two pull requests; D259): each read in
+/// one version, the number after its highest retired one, whose fixtures stay as the migrator's
 /// inputs.
 const COLLAPSED: &[(&str, &[u32], u32)] = &[
     ("workspace-config", RETIRED_CONFIG_VERSIONS, CONFIG_VERSION),
@@ -68,6 +61,14 @@ const COLLAPSED: &[(&str, &[u32], u32)] = &[
         RETIRED_MANIFEST_VERSIONS,
         MANIFEST_VERSION,
     ),
+    (
+        "provenance-envelope",
+        RETIRED_ENVELOPE_VERSIONS,
+        PROVENANCE_VERSION,
+    ),
+    ("event", RETIRED_EVENT_VERSIONS, EVENT_VERSION),
+    ("proposal", RETIRED_PROPOSAL_VERSIONS, PROPOSAL_VERSION),
+    ("memory-record", RETIRED_MEMORY_VERSIONS, MEMORY_VERSION),
 ];
 
 /// The schema example each configuration fixture is, version 1 first: the one holding the most
@@ -122,25 +123,25 @@ fn toml_of(value: &Value) -> String {
 
 /// A copy of a fixture workspace, so a read never touches the fixture. It is named `workspace`
 /// in a temporary directory: a workspace without a `name` is named after its directory.
-struct Copied {
+pub(crate) struct Copied {
     _temp: tempfile::TempDir,
     root: PathBuf,
 }
 
 impl Copied {
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.root
     }
 }
 
-fn copy_tree(from: &Path) -> Copied {
+pub(crate) fn copy_tree(from: &Path) -> Copied {
     let temp = support::tempdir();
     let root = temp.path().join("workspace");
     copy_into(from, &root);
     Copied { _temp: temp, root }
 }
 
-fn copy_into(from: &Path, to: &Path) {
+pub(crate) fn copy_into(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -250,6 +251,20 @@ fn every_collapsing_version_has_a_fixture() {
 
 // ── Reads ───────────────────────────────────────────────────────────────────────────────────────
 
+/// [`hold`] for a migrated fixture: `reads` equal `reads.json` but where the collapse changes them
+/// by design ([`umbel::testkit::migrated::differences`]).
+#[track_caller]
+fn hold_migrated(fixture: &Path, reads: &Value) {
+    let held = read_json(&fixture.join("reads.json"));
+    let out = umbel::testkit::migrated::differences(&held, reads);
+    assert!(
+        out.is_empty(),
+        "{}: the migrated reads differ from reads.json other than by design:\n{}",
+        fixture.display(),
+        out.join("\n")
+    );
+}
+
 /// Compare `reads` with the fixture's `reads.json`, or write it when absent and
 /// `UMBEL_UPDATE_MIGRATE_READS=1`.
 #[track_caller]
@@ -357,13 +372,13 @@ fn records(space_dir: &Path, ns: &str, kind: &str) -> Value {
 
 /// `workspace-migrate` on the workspace at `dir`, backing it up into `backup`: its `data`, or the
 /// failed result.
-async fn migrate(dir: &Path, backup: &str) -> Value {
+pub(crate) async fn migrate(dir: &Path, backup: &str) -> Value {
     let arg = format!("backup={backup}");
     cli(dir, &["workspace", "migrate", &arg]).await.json()
 }
 
 /// Every file under `dir` but `skip`, by its relative path, with its bytes.
-fn snapshot(dir: &Path, skip: &[&str]) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn snapshot(dir: &Path, skip: &[&str]) -> BTreeMap<String, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, skip: &[&str], out: &mut BTreeMap<String, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
@@ -909,41 +924,9 @@ fn memory_reads(space_dir: &Path, ids: &[String]) -> Value {
     )
 }
 
-#[tokio::test]
-async fn the_shapes_workspace_reads_as_it_did() {
-    let fixture = root().join("shapes");
-    let dir = copy_tree(&fixture.join("workspace"));
-    // Its configuration is version 9: the migrator moves it, and leaves every shape that has
-    // not collapsed yet as it was, so the reads are the fixture's.
-    let space_dir = dir.path().join("state/spaces").join(SPACE);
-    let before = snapshot(&dir.path().join("state"), &[]);
-    migrate_config(dir.path(), 9).await;
-    let mut after = snapshot(&dir.path().join("state"), &[]);
-    // `workspace-backup` takes the workspace lock, which leaves its file.
-    if !before.contains_key("lock") {
-        after.remove("lock");
-    }
-    let changed: Vec<&String> = before
-        .keys()
-        .filter(|key| before.get(*key) != after.get(*key))
-        .collect();
-    // Opening the stores for the copy leaves what any open leaves: locks, SQLite's side files and
-    // the search index it builds. Nothing else is new.
-    let added: Vec<&String> = after
-        .keys()
-        .filter(|key| !before.contains_key(*key))
-        .filter(|key| {
-            let name = key.rsplit('/').next().unwrap_or(key);
-            !(name.ends_with(".lock")
-                || name.ends_with("-shm")
-                || name.ends_with("-wal")
-                || key.contains("/index/"))
-        })
-        .collect();
-    assert!(
-        changed.is_empty() && added.is_empty(),
-        "only umbel.toml changed, not {changed:?} (added {added:?})"
-    );
+/// The reads of the shapes workspace at `dir`: events, proposals, memory, D233's writer, cursors.
+async fn shapes_reads(dir: &Path) -> Value {
+    let space_dir = dir.join("state/spaces").join(SPACE);
     let mut extra = Map::new();
     extra.insert(
         "proposals".into(),
@@ -957,17 +940,333 @@ async fn the_shapes_workspace_reads_as_it_did() {
     // nobody reads the one with no principal.
     extra.insert(
         "event-list-bob".into(),
-        call_as(
-            dir.path(),
-            "bob",
-            "event-list",
-            json!({ "after": "v0:main:0" }),
-        )
-        .await,
+        call_as(dir, "bob", "event-list", json!({ "after": "v0:main:0" })).await,
     );
-    extra.insert("cursors".into(), cursor_reads(dir.path()));
-    let reads = space_reads(dir.path(), extra).await;
-    hold(&fixture, &reads);
+    extra.insert("cursors".into(), cursor_reads(dir));
+    space_reads(dir, extra).await
+}
+
+#[tokio::test]
+async fn the_shapes_workspace_migrates_and_reads_as_it_did() {
+    let fixture = root().join("shapes");
+    let dir = copy_tree(&fixture.join("workspace"));
+    let before = snapshot(dir.path(), &[]);
+    let migrated = migrate(dir.path(), "backup").await;
+    assert_eq!(migrated["success"], true, "{migrated}");
+    // What moved, each from its own version: the configuration, the journal's and the stream's
+    // events of versions 0 to 4, the stored envelopes, proposals 1 to 4, memory and the store
+    // traits.
+    let moved = migrated["data"]["migrated"].as_array().unwrap();
+    let from = |shape: &str, file: &str| -> Vec<u64> {
+        moved
+            .iter()
+            .filter(|m| m["shape"] == shape && m["file"].as_str().unwrap().starts_with(file))
+            .filter_map(|m| m["from"].as_u64())
+            .collect()
+    };
+    assert_eq!(from("workspace-config", "umbel.toml"), [9], "{migrated}");
+    assert_eq!(
+        from("event", "state/journal"),
+        [0, 1, 2, 3, 4],
+        "{migrated}"
+    );
+    assert_eq!(
+        from("event", "state/spaces/main/events.jsonl"),
+        [0, 1, 2, 3, 4],
+        "{migrated}"
+    );
+    assert_eq!(
+        from("proposal", "state/spaces/main"),
+        [1, 2, 3, 4],
+        "{migrated}"
+    );
+    assert!(
+        !from("provenance-envelope", "state/spaces/main").is_empty(),
+        "{migrated}"
+    );
+    assert_eq!(
+        from("store-traits", "state/spaces/main"),
+        [4, 4],
+        "{migrated}"
+    );
+    assert!(
+        moved.iter().any(|m| m["shape"] == "memory-record"),
+        "{migrated}"
+    );
+    // The backup holds the workspace as it was: its journal and stream byte for byte.
+    for file in ["state/journal.jsonl", "state/spaces/main/events.jsonl"] {
+        assert_eq!(
+            fs::read(dir.path().join("backup").join(file)).unwrap(),
+            before[file],
+            "{file}"
+        );
+    }
+    // A second run is a no-op: byte for byte, and no backup taken.
+    let first = snapshot(dir.path(), &[]);
+    let again = migrate(dir.path(), "backup-again").await;
+    assert_eq!(again["success"], true, "{again}");
+    assert_eq!(again["data"]["migrated"], json!([]), "{again}");
+    assert_eq!(again["data"]["backup"], Value::Null);
+    let second = snapshot(dir.path(), &[]);
+    let changed: Vec<&String> = first
+        .keys()
+        .chain(second.keys())
+        .filter(|key| first.get(*key) != second.get(*key))
+        .collect();
+    assert!(changed.is_empty(), "the second run changed {changed:?}");
+    assert!(!dir.path().join("backup-again").exists());
+    // Every line now reads at the one version.
+    let journal = fs::read_to_string(dir.path().join("state/journal.jsonl")).unwrap();
+    for line in journal.lines() {
+        let entry: Value = serde_json::from_str(line).unwrap();
+        if entry["result"]["metadata"]["dev.umbel/mutation"] == true {
+            assert_eq!(
+                entry["result"]["metadata"]["dev.umbel/event-version"],
+                json!(EVENT_VERSION),
+                "{line}"
+            );
+        }
+    }
+    let stream = fs::read_to_string(dir.path().join("state/spaces/main/events.jsonl")).unwrap();
+    for line in stream.lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(event["version"], json!(EVENT_VERSION), "{line}");
+        assert_eq!(
+            event["provenance"]["version"],
+            json!(PROVENANCE_VERSION),
+            "{line}"
+        );
+    }
+    // D233 is explicit now: the version 3 plugin events open to the space are bob's alone, and
+    // the one with no principal no caller's.
+    let d233: Vec<Value> = stream
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| {
+            event["command"] != "memory-confirm" && !event["provenance"]["plugin"].is_null()
+        })
+        .map(|event| event["provenance"]["access"].clone())
+        .collect();
+    assert!(d233.contains(&json!(["principal:human:bob"])), "{d233:?}");
+    assert!(d233.contains(&json!([])), "{d233:?}");
+    hold_migrated(&fixture, &shapes_reads(dir.path()).await);
+    // The stream the migrator wrote is the one the journal projects: a rebuild leaves it as it is.
+    let rebuilt = call(dir.path(), &["event-rebuild", "space=main"]).await;
+    assert!(rebuilt.get("error").is_none(), "{rebuilt}");
+    assert_eq!(
+        stream,
+        fs::read_to_string(dir.path().join("state/spaces/main/events.jsonl")).unwrap(),
+        "a rebuild from the moved journal writes the moved stream"
+    );
+    // The moved stores pass the store's own check: every proposal's change log names its new hash.
+    let checked = call(dir.path(), &["store-check", "space=main"]).await;
+    assert!(
+        checked["checks"]
+            .as_array()
+            .is_some_and(|checks| checks.iter().all(|check| check["status"] != "fail")),
+        "{checked}"
+    );
+}
+
+/// A workspace holding a version this umbel does not know (newer, or none) is refused, naming
+/// the line or row, and nothing is copied or changed.
+#[tokio::test]
+async fn an_unknown_event_or_envelope_version_is_refused_and_nothing_changes() {
+    let fixture = root().join("shapes/workspace");
+    // A journal line stamped with a newer event version.
+    let dir = copy_tree(&fixture);
+    let path = dir.path().join("state/journal.jsonl");
+    let journal = fs::read_to_string(&path).unwrap();
+    let last_seq = journal
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|entry| entry["seq"].as_u64())
+        .max()
+        .unwrap();
+    let mutation = journal
+        .lines()
+        .rev()
+        .find(|line| line.contains("\"dev.umbel/mutation\":true"))
+        .unwrap();
+    let mut entry: Value = serde_json::from_str(mutation).unwrap();
+    entry["seq"] = json!(last_seq + 1);
+    entry["result"]["metadata"]["dev.umbel/event-version"] = json!(EVENT_VERSION + 1);
+    fs::write(
+        &path,
+        format!("{journal}{}\n", serde_json::to_string(&entry).unwrap()),
+    )
+    .unwrap();
+    let before = snapshot(dir.path(), &[]);
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(
+        refused["error"]["code"], "WORKSPACE_VERSION_UNKNOWN",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("newer than this umbel reads"),
+        "{refused}"
+    );
+    assert_eq!(before, snapshot(dir.path(), &[]), "untouched");
+    assert!(!dir.path().join("backup").exists());
+    // A stored envelope of a version this umbel does not know.
+    let dir = copy_tree(&fixture);
+    {
+        let conn =
+            rusqlite::Connection::open(dir.path().join("state/spaces/main/store/store.sqlite3"))
+                .unwrap();
+        conn.execute(
+            "UPDATE records SET envelope = json_set(envelope, '$.version', 9) WHERE id = (SELECT id FROM records LIMIT 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let before = snapshot(dir.path(), &[]);
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(
+        refused["error"]["code"], "WORKSPACE_VERSION_UNKNOWN",
+        "{refused}"
+    );
+    assert_eq!(before, snapshot(dir.path(), &[]), "untouched");
+    assert!(!dir.path().join("backup").exists());
+}
+
+/// `sha256:<hex>` of `bytes`, as a backup manifest records a file.
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+/// A `workspace-backup` taken before the collapse is brought forward by restoring it, then
+/// migrating (#1931): the restore puts the old stores back and says they need the migrator, and
+/// the migrated workspace reads as the shapes fixture does.
+#[tokio::test]
+async fn a_pre_collapse_workspace_backup_is_restored_then_migrated() {
+    let fixture = root().join("shapes");
+    let old = fixture.join("workspace");
+    // This umbel writes only collapsed backups, so the old one is made from a new one: its
+    // journal, stream and stores swapped for the fixture's own, as the umbel before the collapse
+    // wrote them, and its manifest made to name them.
+    let source = copy_tree(&old);
+    assert_eq!(migrate(source.path(), "backup").await["success"], true);
+    let taken = call(source.path(), &["workspace-backup", "path=old-backup"]).await;
+    assert!(taken.get("error").is_none(), "{taken}");
+    let backup = source.path().join("old-backup");
+    let manifest_path = backup.join("manifest.json");
+    let mut manifest = read_json(&manifest_path);
+    let mut swapped = Vec::new();
+    for file in manifest["files"].as_array_mut().unwrap() {
+        let path = file["path"].as_str().unwrap().to_owned();
+        let from = match path.as_str() {
+            "state/journal.jsonl" | "state/spaces/main/events.jsonl" => old.join(&path),
+            other if other.starts_with("spaces/main/") && other.ends_with(".sqlite3") => old
+                .join("state/spaces/main/store")
+                .join(other.trim_start_matches("spaces/main/")),
+            _ => continue,
+        };
+        let bytes = fs::read(&from).unwrap();
+        fs::write(backup.join(&path), &bytes).unwrap();
+        file["bytes"] = json!(bytes.len());
+        file["sha256"] = json!(sha256(&bytes));
+        swapped.push(path);
+    }
+    assert_eq!(
+        swapped.len(),
+        4,
+        "journal, stream, store and memory: {swapped:?}"
+    );
+    write_json(&manifest_path, &manifest);
+
+    // A workspace that holds none of the backup's files: this umbel's configuration and the key
+    // files, which a backup never holds.
+    let temp = support::tempdir();
+    let dir = temp.path().join("workspace");
+    fs::create_dir_all(dir.join("state/spaces/main/store")).unwrap();
+    fs::copy(source.path().join("umbel.toml"), dir.join("umbel.toml")).unwrap();
+    copy_into(&old.join("state/keys"), &dir.join("state/keys"));
+    let memory_keys = old.join("state/spaces/main/store/memory.keys");
+    if memory_keys.is_file() {
+        fs::copy(
+            &memory_keys,
+            dir.join("state/spaces/main/store/memory.keys"),
+        )
+        .unwrap();
+    }
+    copy_into(&backup, &dir.join("old-backup"));
+    let restored = cli(&dir, &["call", "workspace-restore", "path=old-backup"])
+        .await
+        .json();
+    assert_eq!(restored["success"], true, "{restored}");
+    // Its warning names the migrator.
+    assert!(
+        restored
+            .to_string()
+            .contains("umbel workspace migrate backup="),
+        "{restored}"
+    );
+    assert!(
+        restored["data"]
+            .to_string()
+            .contains("\"migrationRequired\":true"),
+        "{restored}"
+    );
+    // Until it is migrated, the restored space is refused, naming the migrator.
+    let refused = call(&dir, &["store-show", "space=main"]).await;
+    assert_eq!(refused, json!({ "error": "WORKSPACE_MIGRATION_REQUIRED" }));
+
+    let migrated = migrate(&dir, "migrate-backup").await;
+    assert_eq!(migrated["success"], true, "{migrated}");
+    let shapes: Vec<&str> = migrated["data"]["migrated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|moved| moved["shape"].as_str())
+        .collect();
+    for shape in [
+        "event",
+        "provenance-envelope",
+        "proposal",
+        "memory-record",
+        "store-traits",
+    ] {
+        assert!(shapes.contains(&shape), "{shape}: {migrated}");
+    }
+    hold_migrated(&fixture, &shapes_reads(&dir).await);
+}
+
+/// The collapsed host refuses what the migrator has not moved yet, naming it: an old event
+/// stream and old stored rows.
+#[tokio::test]
+async fn the_collapsed_host_refuses_what_is_not_migrated_naming_the_migrator() {
+    let dir = copy_tree(&root().join("shapes/workspace"));
+    // The configuration moved by hand, the rest left as it was.
+    let path = dir.path().join("umbel.toml");
+    let text = fs::read_to_string(&path).unwrap().replacen(
+        "config_version = 9\n",
+        &format!("config_version = {CONFIG_VERSION}\n"),
+        1,
+    );
+    fs::write(&path, text).unwrap();
+    let listed = cli(dir.path(), &["call", "event-list", "after=v0:main:0"])
+        .await
+        .json();
+    assert_eq!(listed["success"], false, "{listed}");
+    assert!(
+        listed.to_string().contains("umbel workspace migrate"),
+        "{listed}"
+    );
+    let shown = cli(dir.path(), &["call", "store-show", "space=main"])
+        .await
+        .json();
+    assert!(
+        shown.to_string().contains("WORKSPACE_MIGRATION_REQUIRED")
+            || shown.to_string().contains("umbel workspace migrate"),
+        "{shown}"
+    );
 }
 
 /// The cursor strings a client holds, and the position this host reads each as: version 0 by

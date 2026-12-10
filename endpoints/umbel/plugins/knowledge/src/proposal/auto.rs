@@ -272,7 +272,7 @@ fn deprecate_declared(
     if proposal.change.op != Op::Deprecate {
         return skip("op");
     }
-    let Some(drafter) = proposal.drafter.as_ref().filter(|_| proposal.is_v2()) else {
+    let Some(drafter) = proposal.drafter.as_ref() else {
         return skip("not-drafted");
     };
     if !ctx.drafters.contains(&drafter.instance) {

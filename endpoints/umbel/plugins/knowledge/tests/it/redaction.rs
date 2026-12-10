@@ -1,6 +1,6 @@
 //! Withdrawal and redaction of a drafted proposal (phase 4 specification, section 9.1; D103):
 //! the redacted record section 9.1 and step 1's amendments describe, checked against
-//! `proposal.v2.json`; its canaries and source hash gone from the raw bytes of `store.sqlite3` and
+//! `proposal.v5.json`; its canaries and source hash gone from the raw bytes of `store.sqlite3` and
 //! its write-ahead log after the checkpoint, from the journal, the events and every result; the
 //! checkpoint's `pending` answer carried to the batch's result while a reader holds the log, and a
 //! later checkpoint finishing it; idempotent; applied proposals untouched; only the drafter of its
@@ -131,7 +131,7 @@ fn in_state(candidate: &str, canary: &str, state: &str) -> Value {
         }
         other => panic!("no state {other}"),
     }
-    records::assert_valid("proposal.v2", &body);
+    records::assert_valid("proposal.v5", &body);
     body
 }
 
@@ -140,7 +140,7 @@ async fn a_forgotten_source_withdraws_and_redacts_the_draft() {
     let fx = fixture().await;
     let canary = "wombatcanary";
     let body = draft("1c2d3e4f5061728394a5", canary);
-    records::assert_valid("proposal.v2", &body);
+    records::assert_valid("proposal.v5", &body);
     let seeded = records::seed(&fx, &body);
     let id = body["id"].as_str().unwrap();
     assert!(!files_holding(&fx, canary).is_empty(), "the scan sees it");
@@ -155,9 +155,9 @@ async fn a_forgotten_source_withdraws_and_redacts_the_draft() {
     assert_eq!(batch["checkpoint"], "clean", "{result}");
     assert!(warning(&result, "PROPOSAL_REDACTION_PENDING").is_none());
 
-    // The record: section 9.1's redaction, valid as version 2, its id and document unchanged.
+    // The record: section 9.1's redaction, valid as version 5, its id and document unchanged.
     let record = records::read(&fx, id);
-    records::assert_valid("proposal.v2", &record.body);
+    records::assert_valid("proposal.v5", &record.body);
     assert_eq!(record.body, expected(&body));
     assert_eq!(record.body["id"], body["id"]);
     assert_eq!(record.body["change"]["doc"], body["change"]["doc"]);
@@ -235,7 +235,7 @@ async fn a_draft_withdrawn_for_another_reason_is_redacted_when_its_source_is_era
     assert_eq!(done["redacted"], false);
     assert_eq!(data(&changed)["checkpoint"], Value::Null);
     let withdrawn = records::read(&fx, id).body;
-    records::assert_valid("proposal.v2", &withdrawn);
+    records::assert_valid("proposal.v5", &withdrawn);
     assert_eq!(
         withdrawn["withdrawal"],
         json!({ "by": "drafter", "reason": "source-changed", "at": NOW })
@@ -249,7 +249,7 @@ async fn a_draft_withdrawn_for_another_reason_is_redacted_when_its_source_is_era
     assert_eq!(done["withdrawn"], false, "{erased}");
     assert_eq!(done["redacted"], true);
     let record = records::read(&fx, id).body;
-    records::assert_valid("proposal.v2", &record);
+    records::assert_valid("proposal.v5", &record);
     assert_eq!(record, expected_kept(&withdrawn));
     assert_eq!(files_holding(&fx, canary), Vec::<PathBuf>::new());
 }
@@ -315,7 +315,7 @@ async fn every_draft_that_was_not_applied_is_redacted_when_its_source_is_erased(
     let untouched = [&applied, &scribes, &zeds, &elsewhere];
     let mut seeded = Vec::new();
     for body in redactable.iter().chain(untouched) {
-        records::assert_valid("proposal.v2", body);
+        records::assert_valid("proposal.v5", body);
         seeded.push(records::seed(&fx, body).content_hash.to_string());
     }
 
@@ -343,7 +343,7 @@ async fn every_draft_that_was_not_applied_is_redacted_when_its_source_is_erased(
 
     for (state, body) in states.iter().zip(&redactable) {
         let record = records::read(&fx, body["id"].as_str().unwrap()).body;
-        records::assert_valid("proposal.v2", &record);
+        records::assert_valid("proposal.v5", &record);
         assert_eq!(record, expected_kept(body), "{state}");
     }
     for body in untouched {
@@ -414,7 +414,7 @@ async fn a_named_redaction_reaches_every_draft_that_was_not_applied() {
         assert_eq!(done["withdrawn"], false);
         assert_eq!(done["redacted"], true);
         let record = records::read(&fx, id).body;
-        records::assert_valid("proposal.v2", &record);
+        records::assert_valid("proposal.v5", &record);
         assert_eq!(record, expected_kept(&body), "{state}");
     }
     assert_eq!(files_holding(&fx, canary), Vec::<PathBuf>::new());
@@ -679,7 +679,7 @@ async fn only_the_drafter_of_its_callers_own_proposal_withdraws_or_redacts_it() 
     assert_eq!(item(batch, "withdrawals", 0)["proposal"], zeds["id"]);
     assert_eq!(item(batch, "withdrawals", 2)["redacted"], true, "{result}");
     let taken_back = records::read(&fx, retracted["id"].as_str().unwrap()).body;
-    records::assert_valid("proposal.v2", &taken_back);
+    records::assert_valid("proposal.v5", &taken_back);
     assert_eq!(taken_back["withdrawal"]["by"], "proposer");
     assert_eq!(taken_back["withdrawal"]["reason"], "retracted");
     assert_eq!(batch["checkpoint"], "clean");
@@ -795,7 +795,7 @@ async fn a_draft_citing_no_memory_record_is_not_redacted_as_if_a_source_were_era
     let (result, _) = submit(&fx, json!([]), Some(erase(seeded))).await;
     assert_eq!(data(&result)["checkpoint"], "clean", "{result}");
     let record = records::read(&fx, seeded).body;
-    records::assert_valid("proposal.v2", &record);
+    records::assert_valid("proposal.v5", &record);
     assert_eq!(record["state"], "withdrawn");
     assert_eq!(record["diff"], "");
     assert_eq!(record["rationale"], records::REDACTED_RATIONALE);

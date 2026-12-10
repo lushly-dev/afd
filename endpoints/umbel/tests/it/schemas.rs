@@ -31,7 +31,7 @@ use umbel::plugins::{Manifest, PackManifest};
 use umbel::provenance::Envelope;
 use umbel::workspace::ConfigFile;
 
-const STEMS: [&str; 65] = [
+const STEMS: [&str; 69] = [
     "workspace-config.v1",
     "workspace-config.v2",
     "workspace-config.v3",
@@ -71,7 +71,9 @@ const STEMS: [&str; 65] = [
     "provenance-envelope.v3",
     "event.v3",
     "event.v4",
+    "event.v5",
     "memory-record.v2",
+    "memory-record.v3",
     "proposal.v3",
     "cursor.v1",
     "locator.v2",
@@ -85,6 +87,7 @@ const STEMS: [&str; 65] = [
     "workspace-config.v8",
     "person-decision.v2",
     "provenance-envelope.v4",
+    "provenance-envelope.v5",
     "plugin-manifest.v7",
     "store-backup.v1",
     "workspace-backup.v1",
@@ -95,6 +98,7 @@ const STEMS: [&str; 65] = [
     "certification.v1",
     "plugin-manifest.v8",
     "proposal.v4",
+    "proposal.v5",
     "workspace-config.v10",
     "plugin-manifest.v9",
 ];
@@ -259,6 +263,21 @@ fn nested_reserved_provenance_fields_are_refused_inside_an_event() {
     assert!(validator.is_valid(&event));
     event["provenance"]["contentHash"] = json!("sha256:00");
     assert!(!validator.is_valid(&event));
+}
+
+#[test]
+fn a_version_5_event_holds_any_principal_version_0_recorded() {
+    let v0 = validator("event.v0");
+    let v5 = validator("event.v5");
+    let (_, mut old) = examples("event.v0").remove(0);
+    let (_, mut new) = examples("event.v5").remove(0);
+    // Version 0 took any string; the migrator keeps it as written.
+    for principal in ["local", "research:ada", "human:ada", " "] {
+        old["provenance"]["principal"] = json!(principal);
+        new["provenance"]["principal"] = json!(principal);
+        assert!(v0.is_valid(&old), "{principal:?} at version 0");
+        assert!(v5.is_valid(&new), "{principal:?} at version 5");
+    }
 }
 
 #[test]
@@ -959,40 +978,48 @@ fn version_0_and_version_1_events_sit_side_by_side() {
 
 #[test]
 fn the_host_reads_and_writes_the_examples_it_documents() {
-    // Round trip through the host's types: nothing is added, dropped or renamed.
-    for case in ["", "agent", "unspecified"] {
-        let value = example("provenance-envelope.v1", case);
+    // Round trip through the host's types and the store's: nothing is added, dropped or renamed.
+    for (name, value) in examples("provenance-envelope.v5") {
         let envelope: Envelope = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(envelope.version, 1);
-        assert_eq!(
-            serde_json::to_value(&envelope).unwrap(),
-            value,
-            "envelope v1 {case}"
-        );
+        assert_eq!(envelope.version, 5, "{name}");
+        assert_eq!(serde_json::to_value(&envelope).unwrap(), value, "{name}");
+        let stored = umbel_store::Envelope::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&stored).unwrap(), value, "{name}");
     }
-    for case in ["", "unspecified"] {
-        let value = example("provenance-envelope.v0", case);
-        let envelope: Envelope = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(envelope.version, 0);
-        assert_eq!(
-            serde_json::to_value(&envelope).unwrap(),
-            value,
-            "envelope v0 {case}"
-        );
+    for (name, value) in examples("event.v5") {
+        let event: Event = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(event.version, 5, "{name}");
+        assert_eq!(serde_json::to_value(&event).unwrap(), value, "{name}");
     }
-    for stem in ["event.v0", "event.v1"] {
-        for case in ["", "minimal"] {
-            let value = example(stem, case);
-            let event: Event = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(
-                serde_json::to_value(&event).unwrap(),
-                value,
-                "{stem} {case}"
+    let event: Event = serde_json::from_value(example("event.v5", "")).unwrap();
+    assert!(event.changes.is_some());
+}
+
+#[test]
+fn the_host_and_the_store_refuse_every_retired_envelope_and_event_naming_the_migrator() {
+    for version in umbel::RETIRED_ENVELOPE_VERSIONS {
+        for (name, value) in examples(&format!("provenance-envelope.v{version}")) {
+            let host = serde_json::from_value::<Envelope>(value.clone()).unwrap_err();
+            assert!(
+                host.to_string().contains("umbel workspace migrate"),
+                "{name}: {host}"
+            );
+            let store = umbel_store::Envelope::from_value(value).unwrap_err();
+            assert!(
+                store.to_string().contains("umbel workspace migrate"),
+                "{name}: {store}"
             );
         }
     }
-    let event: Event = serde_json::from_value(example("event.v1", "")).unwrap();
-    assert_eq!(event.changes.unwrap().count, 38);
+    for version in umbel::RETIRED_EVENT_VERSIONS {
+        for (name, value) in examples(&format!("event.v{version}")) {
+            assert!(serde_json::from_value::<Event>(value).is_err(), "{name}");
+        }
+    }
+    // A newer version is refused naming an upgrade.
+    let newer = set(&example("provenance-envelope.v5", ""), "/version", json!(6));
+    let error = umbel_store::Envelope::from_value(newer).unwrap_err();
+    assert!(error.to_string().contains("upgrade umbel"), "{error}");
 }
 
 #[test]
@@ -1313,43 +1340,6 @@ fn events_and_envelopes_of_versions_0_1_and_2_sit_side_by_side() {
     })));
     let old = example("event.v1", "");
     assert!(!validators[1].is_valid(&edited(&old, |e| e["changes"]["store"] = json!("memory"))));
-}
-
-#[test]
-fn the_host_reads_and_writes_the_version_2_examples() {
-    for case in ["", "document"] {
-        let value = example("provenance-envelope.v2", case);
-        let envelope: Envelope = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(envelope.version, 2);
-        assert_eq!(
-            serde_json::to_value(&envelope).unwrap(),
-            value,
-            "envelope v2 {case}"
-        );
-        // The store's envelope reads and writes them too, and passes its checks.
-        let stored = umbel_store::Envelope::from_value(value.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&stored).unwrap(), value, "{case}");
-        stored.check("main").unwrap();
-    }
-    for case in ["", "document"] {
-        let value = example("event.v2", case);
-        let event: Event = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(event.version, 2);
-        assert_eq!(
-            serde_json::to_value(&event).unwrap(),
-            value,
-            "event v2 {case}"
-        );
-    }
-    let event: Event = serde_json::from_value(example("event.v2", "")).unwrap();
-    assert_eq!(
-        event.changes.unwrap().store,
-        Some(umbel::events::ChangesStore::Memory)
-    );
-    // A version 1 row in the store is written back without version 2's fields.
-    let v1 = example("provenance-envelope.v1", "agent");
-    let stored = umbel_store::Envelope::from_value(v1.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&stored).unwrap(), v1);
 }
 
 #[test]
@@ -1888,7 +1878,7 @@ fn a_declared_person_decision_records_its_evidence_and_only_it_does() {
 }
 
 #[test]
-fn a_version_4_envelope_holds_a_declared_assurance_with_its_evidence() {
+fn a_version_4_and_5_envelope_holds_a_declared_assurance_with_its_evidence() {
     let validator = validator("provenance-envelope.v4");
     let declared = example("provenance-envelope.v4", "declared");
     let assurance = "/confirmation/assurance";
@@ -1922,32 +1912,56 @@ fn a_version_4_envelope_holds_a_declared_assurance_with_its_evidence() {
         &format!("{assurance}/evidence"),
         evidence()
     )));
-    // The store reads the example as it is written, and holds it to the same rule.
+    // Version 5 holds it as version 4 did, and the store reads it and holds it to the rule.
+    let v5 = self::validator("provenance-envelope.v5");
+    let declared = example("provenance-envelope.v5", "declared");
+    assert_eq!(declared["confirmation"]["assurance"]["level"], "declared");
+    let mut refused_v5 = vec![
+        unset(&declared, &format!("{assurance}/evidence")),
+        set(&declared, &format!("{assurance}/level"), json!("verified")),
+        set(&declared, &format!("{assurance}/level"), json!("local")),
+    ];
+    refused_v5.extend(
+        broken_evidence()
+            .into_iter()
+            .map(|broken| set(&declared, &format!("{assurance}/evidence"), broken)),
+    );
+    assert_refuses(&v5, "provenance-envelope.v5", &refused_v5);
     let envelope = umbel_store::Envelope::from_value(declared.clone()).unwrap();
     assert!(envelope.check("main").is_ok());
     assert_eq!(serde_json::to_value(&envelope).unwrap(), declared);
-    let mut as_v3 = envelope;
-    as_v3.version = 3;
-    assert!(as_v3.check("main").is_err());
+    let mut bare = envelope.clone();
+    bare.confirmation
+        .as_mut()
+        .unwrap()
+        .assurance
+        .as_mut()
+        .unwrap()
+        .evidence = None;
+    assert!(bare.check("main").is_err());
 
-    // D237: memory-record.v2, event.v4 and event-view.v1 admit a version 4 declared confirmation
-    // and refuse a version 4 local confirmation.
-    let memory_v2 = self::validator("memory-record.v2");
-    let mem_base = example("memory-record.v2", "");
+    // D237: memory-record.v3, event.v5 and event-view.v1 admit a declared confirmation and
+    // refuse a local one (H3).
+    let local = set(
+        &declared,
+        "/confirmation/assurance",
+        json!({ "level": "local", "method": "local-page" }),
+    );
+    let memory_v3 = self::validator("memory-record.v3");
+    let mem_base = example("memory-record.v3", "");
     let mem_declared = set(&mem_base, "/provenance", declared.clone());
-    assert!(memory_v2.is_valid(&mem_declared), "{mem_declared}");
-    let local_env = example("provenance-envelope.v4", "");
-    assert!(!memory_v2.is_valid(&set(&mem_base, "/provenance", local_env.clone())));
+    assert!(memory_v3.is_valid(&mem_declared), "{mem_declared}");
+    assert!(!memory_v3.is_valid(&set(&mem_base, "/provenance", local.clone())));
 
-    let event_v4 = self::validator("event.v4");
-    let ev_base = example("event.v4", "");
-    assert!(event_v4.is_valid(&set(&ev_base, "/provenance", declared.clone())));
-    assert!(!event_v4.is_valid(&set(&ev_base, "/provenance", local_env.clone())));
+    let event_v5 = self::validator("event.v5");
+    let ev_base = example("event.v5", "");
+    assert!(event_v5.is_valid(&set(&ev_base, "/provenance", declared.clone())));
+    assert!(!event_v5.is_valid(&set(&ev_base, "/provenance", local.clone())));
 
     let view_v1 = self::validator("event-view.v1");
     let view_base = example("event-view.v1", "");
     assert!(view_v1.is_valid(&set(&view_base, "/provenance", declared)));
-    assert!(!view_v1.is_valid(&set(&view_base, "/provenance", local_env)));
+    assert!(!view_v1.is_valid(&set(&view_base, "/provenance", local)));
 }
 
 #[test]

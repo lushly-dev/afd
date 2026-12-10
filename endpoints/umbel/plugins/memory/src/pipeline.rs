@@ -270,7 +270,7 @@ impl Call {
         let access = AccessSet::new([format!("principal:{}", self.principal)])
             .map_err(|_| fail::invalid("the caller has no principal"))?;
         let envelope = Envelope {
-            version: 2,
+            version: umbel_store::ENVELOPE_VERSION,
             origin: draft.origin,
             space: self.space.clone(),
             plugin: None,

@@ -337,7 +337,7 @@ async fn approval_over_mcp() {
     // process 0.
     let page = decide_on(&deployment, &prompt, "ada", "approve", 0).await;
     assert!(
-        page.contains(&format!("Proposal {id} (version 4), pending")),
+        page.contains(&format!("Proposal {id} (version 5), pending")),
         "{page}"
     );
     assert!(page.contains("<code>knowledge-approve</code>"), "{page}");
@@ -411,9 +411,9 @@ async fn approval_over_mcp() {
         std::fs::read_to_string(deployment.path(FILE)).unwrap(),
         updated(1)
     );
-    // Proposal version 4: decided over MCP, verified on the person page, in the namespace `idp`.
+    // Proposal version 5: decided over MCP, verified on the person page, in the namespace `idp`.
     let applied = proposal(&deployment, &ada, &id).await;
-    assert_eq!(applied["version"], 4, "{applied}");
+    assert_eq!(applied["version"], 5, "{applied}");
     assert_eq!(applied["state"], "applied", "{applied}");
     let decision = &applied["decision"];
     assert_eq!(decision["channel"], "mcp-elicitation", "{applied}");

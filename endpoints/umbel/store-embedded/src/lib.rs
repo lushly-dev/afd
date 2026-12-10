@@ -27,6 +27,8 @@ mod backend;
 #[cfg(feature = "sqlite")]
 mod busy;
 #[cfg(feature = "store")]
+pub mod collapse;
+#[cfg(feature = "store")]
 mod connection;
 #[cfg(feature = "store")]
 mod documents;

@@ -1,7 +1,8 @@
 //! `knowledge-approve` and `knowledge-reject` over MCP after a login a deployer's declared
 //! assurance rule proved (the auth profiles specification 6.1 and 6.3, section 12; #3953): the
-//! decision is a person's, recorded in proposal version 4 as `declared` with its evidence; a
-//! version 3 proposal, which cannot hold `declared`, is never decided under such a login.
+//! decision is a person's, recorded in proposal version 5 as `declared` with its evidence, on any
+//! version 5 proposal, one `umbel workspace migrate` rewrote from version 3 included; a record of
+//! another version is not read, so never decided.
 use crate::relay_kit;
 use crate::support;
 use relay_kit::{RUNBOOK, Relay, UPDATED, accepted, asked, asks, declared_script, result, stored};
@@ -40,7 +41,7 @@ async fn decided(r: &Relay, command: &str, input: Value) -> Value {
 }
 
 #[tokio::test]
-async fn a_declared_login_approves_over_mcp_and_version_4_records_it_with_its_evidence() {
+async fn a_declared_login_approves_over_mcp_and_version_5_records_it_with_its_evidence() {
     let r = Relay::start_declared().await;
     let id = r.propose("bo", "bo-agent", "k1").await;
     let ran = result(
@@ -56,15 +57,16 @@ async fn a_declared_login_approves_over_mcp_and_version_4_records_it_with_its_ev
     assert_eq!(r.file("alpha/handbook/runbook.md"), UPDATED);
 
     let body = stored(r.dir(), "alpha", &id).body;
-    assert_valid("proposal.v4", &body);
-    assert_eq!(body["version"], 4);
+    assert_valid("proposal.v5", &body);
+    assert_eq!(body["version"], 5);
     assert_eq!(body["state"], "applied");
     let decision = &body["decision"];
     assert_eq!(decision["channel"], "mcp-elicitation", "{body}");
     assert_eq!(decision["by"], json!({ "kind": "human", "id": "corp/ada" }));
     assert_declared(&decision["assurance"]);
-    // The envelope stays version 3 (section 12).
-    assert_eq!(body["provenance"]["version"], 3);
+    // The envelope is version 5 (D259); it never carries the confirmation.
+    assert_eq!(body["provenance"]["version"], 5);
+    assert_eq!(body["provenance"]["confirmation"], Value::Null);
 }
 
 #[tokio::test]
@@ -83,24 +85,17 @@ async fn a_declared_login_rejects_over_mcp_and_the_rejection_records_it() {
     assert_eq!(r.file("alpha/handbook/runbook.md"), RUNBOOK);
 
     let body = stored(r.dir(), "alpha", &id).body;
-    assert_valid("proposal.v4", &body);
+    assert_valid("proposal.v5", &body);
     assert_eq!(body["state"], "rejected");
     assert_eq!(body["decision"]["reasonSource"], "client");
     assert_declared(&body["decision"]["assurance"]);
 }
 
-#[tokio::test]
-async fn a_version_3_proposal_is_never_decided_under_a_declared_rule() {
-    let r = Relay::start_declared().await;
-    let id = r.propose("bo", "bo-agent", "k1").await;
-    // A version 3 proposal stored before the plugin wrote version 4, read as before.
-    let record = stored(r.dir(), "alpha", &id);
-    let mut body = record.body;
-    body["version"] = json!(3);
-    assert_valid("proposal.v3", &body);
-    let mut envelope = record.envelope;
+/// Rewrite proposal `id` in `alpha` to `body`, as a library embedder can (D14).
+fn put(r: &Relay, id: &str, body: &Value, envelope: &umbel_store::Envelope) {
+    let mut envelope = envelope.clone();
     envelope.content_hash = Some(
-        umbel_store::ContentHash::of(umbel_store::canonical_json(&body).as_bytes()).to_string(),
+        umbel_store::ContentHash::of(umbel_store::canonical_json(body).as_bytes()).to_string(),
     );
     umbel_store::blocking::in_blocking(|| {
         umbel_store_embedded::SqliteStore::open(
@@ -112,14 +107,27 @@ async fn a_version_3_proposal_is_never_decided_under_a_declared_rule() {
         .put_record(
             "knowledge",
             "proposal",
-            &id,
+            id,
             body.clone(),
             envelope,
             umbel_store::Expect::Any,
         )
         .unwrap()
     });
+}
 
+#[tokio::test]
+async fn a_version_3_record_is_not_decided_and_once_migrated_to_version_5_is_under_a_declared_rule()
+{
+    let r = Relay::start_declared().await;
+    let id = r.propose("bo", "bo-agent", "k1").await;
+    let record = stored(r.dir(), "alpha", &id);
+    let migrated = record.body.clone();
+    // A version 3 record `umbel workspace migrate` has not rewritten: not read, so not decided,
+    // and the answer names the migrator.
+    let mut old = record.body.clone();
+    old["version"] = json!(3);
+    put(&r, &id, &old, &record.envelope);
     for (command, input) in [
         (
             "knowledge-approve",
@@ -130,57 +138,43 @@ async fn a_version_3_proposal_is_never_decided_under_a_declared_rule() {
             json!({ "space": "alpha", "proposal": id, "reason": "Not needed." }),
         ),
     ] {
-        let answer = decided(&r, command, input).await;
+        let answer = r.call("ada", "ada-agent", command, input, json!({})).await;
         assert!(!asks(&answer), "{answer}");
         let refused = result(&answer);
         assert_eq!(refused["success"], false, "{refused}");
         assert_eq!(
-            refused["error"]["code"], "PROPOSAL_STATE_INVALID",
+            refused["error"]["code"], "WORKSPACE_MIGRATION_REQUIRED",
             "{refused}"
         );
-        assert_eq!(
-            refused["error"]["details"]["reason"], "proposal-version",
+        assert!(
+            refused["error"]["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("umbel workspace migrate"),
             "{refused}"
         );
-        let message = refused["error"]["message"].as_str().unwrap();
-        assert!(message.contains("declared assurance rule"), "{message}");
     }
-    // Nothing was written: still a pending version 3 proposal, the file as it was.
+    // Nothing was written: still the pending version 3 record, the file as it was.
     let after = stored(r.dir(), "alpha", &id).body;
-    assert_eq!(after["version"], 3);
-    assert_eq!(after["state"], "pending");
-    assert_eq!(after["decision"], Value::Null);
+    assert_eq!(after, old);
     assert_eq!(r.file("alpha/handbook/runbook.md"), RUNBOOK);
 
-    // A login the standard rule proves still decides it, and it stays version 3.
-    let input = json!({ "space": "alpha", "proposal": id });
-    let prompt = asked(
-        &r.call(
-            "ada",
-            "ada-agent",
-            "knowledge-approve",
-            input.clone(),
-            json!({}),
-        )
-        .await,
-    );
-    let (_, page) = r.decide(&prompt.path(), "ada", "approve").await;
-    assert_eq!(page.status, 200, "{}", page.text);
+    // Rewritten to version 5, as `umbel workspace migrate` leaves it, a login the declared rule
+    // proves decides it, and the decision records `declared`.
+    put(&r, &id, &migrated, &record.envelope);
     let ran = result(
-        &r.call(
-            "ada",
-            "ada-agent",
+        &decided(
+            &r,
             "knowledge-approve",
-            input,
-            accepted(&prompt.state),
+            json!({ "space": "alpha", "proposal": id }),
         )
         .await,
     );
     assert_eq!(ran["success"], true, "{ran}");
     let applied = stored(r.dir(), "alpha", &id).body;
-    assert_valid("proposal.v3", &applied);
-    assert_eq!(applied["version"], 3);
+    assert_valid("proposal.v5", &applied);
+    assert_eq!(applied["version"], 5);
     assert_eq!(applied["state"], "applied");
-    assert_eq!(applied["decision"]["assurance"]["level"], "verified");
+    assert_declared(&applied["decision"]["assurance"]);
     assert_eq!(r.file("alpha/handbook/runbook.md"), UPDATED);
 }

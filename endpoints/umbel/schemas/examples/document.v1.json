@@ -41,7 +41,7 @@
 	"size": 2048,
 	"lines": 61,
 	"envelope": {
-		"version": 1,
+		"version": 5,
 		"origin": "document-derived",
 		"space": "main",
 		"plugin": "sources-filesystem",
@@ -66,6 +66,10 @@
 		"contentHash": "sha256:9f2c1a7b0d3e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
 		"derivedFrom": null,
 		"access": ["space"],
-		"sensitivity": "internal"
+		"sensitivity": "internal",
+		"redactions": null,
+		"constraints": null,
+		"confirmation": null,
+		"delegationChain": []
 	}
 }

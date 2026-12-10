@@ -171,16 +171,12 @@ fn version_4_holds_a_local_assurance_and_nothing_else() {
 }
 
 #[test]
-fn the_store_reads_the_version_4_example_and_checks_it_as_the_schema_does() {
-    let base = example("provenance-envelope.v4", "");
-    let mut store = base.clone();
-    store.as_object_mut().unwrap().remove("tenant");
-    let envelope = umbel_store::Envelope::from_value(store.clone()).unwrap();
-    assert_eq!(envelope.version, 4);
-    assert!(envelope.check("main").is_ok());
-    assert_eq!(serde_json::to_value(&envelope).unwrap(), store);
-    // As version 3 it is refused, as the version 3 schema refuses it.
-    let mut v3 = envelope.clone();
-    v3.version = 3;
-    assert!(v3.check("main").is_err());
+fn the_store_refuses_the_version_4_example_naming_the_migrator() {
+    let mut base = example("provenance-envelope.v4", "");
+    base.as_object_mut().unwrap().remove("tenant");
+    let error = umbel_store::Envelope::from_value(base).unwrap_err();
+    assert!(
+        error.to_string().contains("umbel workspace migrate"),
+        "{error}"
+    );
 }

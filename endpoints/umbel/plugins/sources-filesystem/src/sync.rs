@@ -943,7 +943,7 @@ impl Sync<'_> {
 
 fn tombstone_envelope() -> umbel_store::Envelope {
     umbel_store::Envelope {
-        version: 1,
+        version: umbel_store::ENVELOPE_VERSION,
         origin: Origin::DocumentDerived,
         space: String::new(),
         plugin: None,

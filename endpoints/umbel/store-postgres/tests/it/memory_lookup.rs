@@ -11,6 +11,7 @@ use umbel_store::admin::{KeyAdmin, StoreAdmin};
 use umbel_store::archive::{
     ArchiveItem, ArchiveMemoryKey, MemoryArchiveState, base64url_decode, base64url_encode,
 };
+use umbel_store::collapse::{Collapsed, stored_envelope};
 use umbel_store::conformance::samples;
 use umbel_store::memory::{
     AsOf, Confirm, Erase, Forget, ForgetSelector, Invalidate, InvalidationReason, MemoryList,
@@ -485,7 +486,7 @@ fn aad_v1_restored_record_reads_recalls_exports_and_rotates_alongside_v2() {
     env.space = "mem-aad-compat".to_owned();
     env.authority = Some(Authority::Agent.as_str().to_owned());
     env.origin = Origin::AgentInferred;
-    env.version = umbel_store::MEMORY_ENVELOPE_VERSION;
+    env.version = umbel_store::ENVELOPE_VERSION;
     env.delegation_chain = Some(Vec::new());
     env.valid_from = Some(format_instant(samples::MEMORY_AT));
     let mut sealed = BTreeMap::new();
@@ -1908,7 +1909,7 @@ fn review_v1_mutated_record_reexports_and_reimports_cleanly() {
     env.space = "rev-v1-mut-a9".to_owned();
     env.authority = Some(Authority::Agent.as_str().to_owned());
     env.origin = Origin::AgentInferred;
-    env.version = umbel_store::MEMORY_ENVELOPE_VERSION;
+    env.version = umbel_store::ENVELOPE_VERSION;
     env.delegation_chain = Some(Vec::new());
     env.valid_from = Some(format_instant(samples::MEMORY_AT));
     let mut sealed = BTreeMap::new();
@@ -2657,6 +2658,36 @@ const TEST_EMBEDDED_V1_RECORD_KEY_B64: &str = "3qDFJ1TPudUOOs389jeg-YEbPFAysVQQx
 /// sealed `constraints` + `invalidation.note`).
 const TEST_EMBEDDED_V1_ARCHIVE_JSON: &str = r#"[{"kind":"memory","id":"mem-00000000000000000000000a","version":1,"state":"live","metadata":{"access":["principal:human:ada"],"agent":null,"agentId":null,"authority":"agent","captureKey":null,"class":"semantic","createdRev":1,"envelope":{"access":["principal:human:ada"],"agent":null,"authority":"agent","confidence":null,"confirmation":null,"constraints":null,"contentHash":null,"delegationChain":[],"derivedFrom":null,"generated":null,"observedAt":"2026-11-02T10:00:00.000Z","origin":"agent-inferred","plugin":"suite","principal":"human:ada","redactions":null,"sensitivity":"internal","session":null,"sources":null,"space":"mem-embedded-v1","traceId":"suite","validFrom":"2026-11-02T10:00:00.000Z","validUntil":null,"version":3},"expires":1809165600000,"flagged":false,"flags":[],"invAt":null,"invBy":null,"invReason":null,"observations":[{"at":1793613600000,"session":null}],"owner":"human:ada","project":"umbel","recordedAt":1793613600000,"recordedUntil":1793613600050,"sensitivity":"internal","session":null,"storedBytes":381,"supersededBy":null,"supersedes":[],"validFrom":1793613600000,"validUntil":null},"sealed":{"body":"AaPeF6j8abLFoTopizpXhCSZh-u83LNhB07_ec8eKSZLqtQztzH-q-b2S_oGozmGDBYUxoHBPd5gFVYEvDgq8rIn1Ih4OxjlfQOeEXI2sZ7_lzdbF47d5mCzoge2e0DlrEQJ0M2E3KVlE-dGM2PdALS9PHWuAI5myy1J2sgF6fYeTUaUjyNYuPBX7tmY16ad_UFT--pWPVzQgGhHTaendVF_jAcBnnADSnMwCrSIVOhQTmJ_JEkONmJwe-wFvE5tTa4VMTtUuJTTOh15ZOn_ZWytjweT4hDIb_EyTe-un_lGlpvGuKKpBg03L_yLMdBexVOpNVXtnInVvR-WMPxoxdUFeyvGjRfL4_vFwMxX7oLgcw","version":"AQSG0r7FnVcjvK2NvvO4aLGLseGoMzPPOIr8U3jD5jkkF8Oh6EGiQrwiUyvz-Uxd_17C4nVwFKM_aonD61bc3jpBWnayLpadxYkBaQgQYYcKvtpIxfUJ-GkpHCdztEOBbK_pqWBewRdDIyqgAds4JpObxeXHq3E7QERZfEzoJLJDDNJed_A_zNXVAOVWMooLR7hv76pK"},"aad":1},{"kind":"memory","id":"mem-00000000000000000000000a","version":2,"state":"live","metadata":{"access":["principal:human:ada"],"agent":null,"agentId":null,"authority":"agent","captureKey":null,"class":"semantic","createdRev":1,"envelope":{"access":["principal:human:ada"],"agent":null,"authority":"agent","confidence":null,"confirmation":null,"constraints":null,"contentHash":null,"delegationChain":[],"derivedFrom":null,"generated":null,"observedAt":"2026-11-02T10:00:00.050Z","origin":"agent-inferred","plugin":"suite","principal":"human:ada","redactions":null,"sensitivity":"internal","session":null,"sources":null,"space":"mem-embedded-v1","traceId":"tr-inv-v1","validFrom":"2026-11-02T10:00:00.000Z","validUntil":"2026-11-02T10:00:00.010Z","version":3},"expires":1809165600000,"flagged":false,"flags":[],"invAt":1793613600050,"invBy":"human:ada","invReason":"outdated","observations":[{"at":1793613600000,"session":null}],"owner":"human:ada","project":"umbel","recordedAt":1793613600050,"recordedUntil":null,"sensitivity":"internal","session":null,"storedBytes":381,"supersededBy":null,"supersedes":[],"validFrom":1793613600000,"validUntil":1793613600010},"sealed":{"body":"AaPeF6j8abLFoTopizpXhCSZh-u83LNhB07_ec8eKSZLqtQztzH-q-b2S_oGozmGDBYUxoHBPd5gFVYEvDgq8rIn1Ih4OxjlfQOeEXI2sZ7_lzdbF47d5mCzoge2e0DlrEQJ0M2E3KVlE-dGM2PdALS9PHWuAI5myy1J2sgF6fYeTUaUjyNYuPBX7tmY16ad_UFT--pWPVzQgGhHTaendVF_jAcBnnADSnMwCrSIVOhQTmJ_JEkONmJwe-wFvE5tTa4VMTtUuJTTOh15ZOn_ZWytjweT4hDIb_EyTe-un_lGlpvGuKKpBg03L_yLMdBexVOpNVXtnInVvR-WMPxoxdUFeyvGjRfL4_vFwMxX7oLgcw","version":"AcentGFC9ZKCceC1isAoVFjF6izeHO0N30IZE6zJs4iZAiGx8m3cBP4uGJyWM1HRfr-OgFK6Rtm_t58WEIaLcCyAAWcqv0VSiSAazx3lT89nBwNtC9Eblg6iBEM6wEUwICRTOMgvGl4-919nzdKAfPpAOCPZaAuqT2hRRqKi7_a1n2Zp4o7KqRfogTZYRe6Zh76AFM74d61__sJkovu00z6OwX8a8BSRZMH7gpRdPYgmyJAHv0Exfbo"},"aad":1},{"kind":"memory-key","id":"mem-00000000000000000000000a","key":{"kind":"keyfile","storeId":"0da86fcceb2e0223351e9467a076107d"}},{"kind":"memory-change","rev":1,"change":"created","id":"mem-00000000000000000000000a","recordVersion":1,"traceId":"suite","at":"2026-11-02T10:00:00.000Z","access":["principal:human:ada"],"owner":"human:ada","bytes":381,"principal":"human:ada"},{"kind":"memory-change","rev":2,"change":"invalidated","id":"mem-00000000000000000000000a","recordVersion":2,"traceId":"tr-inv-v1","at":"2026-11-02T10:00:00.050Z","access":["principal:human:ada"],"owner":"human:ada","bytes":0,"principal":"human:ada"}]"#;
 
+/// [`TEST_EMBEDDED_V1_ARCHIVE_JSON`] as a version 5 umbel reads it: the archive stays frozen as
+/// it was exported, and each memory version's clear envelope, written at version 3, is moved to
+/// version 5 as `umbel workspace migrate` moves every stored envelope (D259), since an archive
+/// holding a retired envelope is refused. Nothing is re-sealed: an AD v1 seal binds the sealed
+/// fields, the space, the record, its owner and the part, never the clear envelope.
+fn golden_embedded_v1_archive() -> Vec<ArchiveItem> {
+    let mut items: Vec<ArchiveItem> =
+        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    for item in &mut items {
+        if let ArchiveItem::Memory { metadata, .. } = item {
+            let envelope = metadata
+                .get_mut("envelope")
+                .expect("an archived memory version holds an envelope");
+            let Ok(Collapsed::Migrated {
+                from,
+                envelope: moved,
+            }) = stored_envelope(envelope)
+            else {
+                unreachable!("the golden archive's version 3 envelope moves to version 5");
+            };
+            assert_eq!(
+                from, 3,
+                "the golden archive was written at envelope version 3"
+            );
+            *envelope = moved;
+        }
+    }
+    items
+}
+
 /// Review ID 29 (A20): verify genuine `umbel-store-embedded`-exported AD v1 archive (with non-empty
 /// `sealed.version` on v1 and v2) restores, reads, recalls, rotates, and re-exports verbatim.
 #[test]
@@ -2665,8 +2696,7 @@ fn review_embedded_exporter_v1_fixture_restores_reads_recalls_and_rotates() {
     let admin = PgSpaceAdmin::new(ctx.clone());
     let ada = ada_reader();
 
-    let mut items: Vec<ArchiveItem> =
-        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    let mut items = golden_embedded_v1_archive();
     let raw_key_vec = base64url_decode(TEST_EMBEDDED_V1_RECORD_KEY_B64).expect("decode key");
     let raw_key: [u8; 32] = raw_key_vec.try_into().expect("32-byte key");
     let rk = DataKey::from_bytes(raw_key);
@@ -5236,8 +5266,7 @@ fn review_live_rotation_rejects_damaged_keyed_v1_record_and_version_envelopes() 
     let admin = PgSpaceAdmin::new(ctx.clone());
     let s = schema.as_str();
 
-    let mut base_items: Vec<ArchiveItem> =
-        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    let mut base_items = golden_embedded_v1_archive();
     let raw_key_vec = base64url_decode(TEST_EMBEDDED_V1_RECORD_KEY_B64).expect("decode key");
     let raw_key: [u8; 32] = raw_key_vec.try_into().expect("32-byte key");
     let rk = DataKey::from_bytes(raw_key);
@@ -5600,8 +5629,7 @@ fn review_recall_host_only_duplicate_version_authenticates_mirror_before_rejecti
     let ada = ada_reader();
     let s = schema.as_str();
 
-    let mut items: Vec<ArchiveItem> =
-        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    let mut items = golden_embedded_v1_archive();
     let raw_key_vec = base64url_decode(TEST_EMBEDDED_V1_RECORD_KEY_B64).expect("decode key");
     let raw_key: [u8; 32] = raw_key_vec.try_into().expect("32-byte key");
     let rk = DataKey::from_bytes(raw_key);
@@ -5689,8 +5717,7 @@ fn review_recall_exact_query_rejects_overlapping_versions_as_corrupt() {
     let ada = ada_reader();
     let s = schema.as_str();
 
-    let mut items: Vec<ArchiveItem> =
-        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    let mut items = golden_embedded_v1_archive();
     let raw_key_vec = base64url_decode(TEST_EMBEDDED_V1_RECORD_KEY_B64).expect("decode key");
     let raw_key: [u8; 32] = raw_key_vec.try_into().expect("32-byte key");
     let rk = DataKey::from_bytes(raw_key);
@@ -5793,8 +5820,7 @@ fn review_recall_rejects_overlapping_indexed_and_unindexed_versions() {
     let ada = ada_reader();
     let s = schema.as_str();
 
-    let mut items: Vec<ArchiveItem> =
-        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    let mut items = golden_embedded_v1_archive();
     let raw_key_vec = base64url_decode(TEST_EMBEDDED_V1_RECORD_KEY_B64).expect("decode key");
     let raw_key: [u8; 32] = raw_key_vec.try_into().expect("32-byte key");
     let rk = DataKey::from_bytes(raw_key);
@@ -5924,8 +5950,7 @@ fn review_import_rejects_empty_sealed_body_for_v1_and_v2_and_leaves_space_empty(
     let (cc1, _kc1, schema1, ctx1, _mem1) = setup_memory_space("mem-embedded-v1", 0xce);
     let admin1 = PgSpaceAdmin::new(ctx1);
     let s1 = schema1.as_str();
-    let mut v1_items: Vec<ArchiveItem> =
-        serde_json::from_str(TEST_EMBEDDED_V1_ARCHIVE_JSON).expect("parse golden embedded archive");
+    let mut v1_items = golden_embedded_v1_archive();
     for item in &mut v1_items {
         match item {
             ArchiveItem::Memory { sealed, .. } => {

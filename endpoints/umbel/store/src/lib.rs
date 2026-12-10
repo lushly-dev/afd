@@ -16,6 +16,7 @@ pub mod archive;
 pub mod backend;
 pub mod blocking;
 mod canonical;
+pub mod collapse;
 mod document;
 mod embed;
 mod envelope;
@@ -51,17 +52,15 @@ pub use document::{
     Change, ChangeKind, DocId, DocMeta, Document, DocumentWrite, Expect, Flag, ListQuery,
     MAX_CHANGES_LIMIT, MAX_DOC_ID_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_METADATA_BYTES,
     MAX_LIST_LIMIT, MAX_RECORD_BYTES, Page, Record, RecordMeta, RelativePathProblem, Rev, Status,
-    Tier, Verification, check_identifier, check_record, check_relative_path,
+    Tier, Verification, check_carried_record, check_identifier, check_record, check_relative_path,
     check_visible_relative_path, is_slug, record_target,
 };
 pub use embed::{EmbedError, Embedder, ModelId, unit_vector};
 pub use envelope::{
-    Actor, ActorKind, Assurance, Authority, ByAt, ChainLink, Confirmation,
-    DECLARED_ASSURANCE_ENVELOPE_VERSION, DerivedFrom, ENVELOPE_VERSION, Envelope, Evidence,
-    LATEST_ENVELOPE_VERSION, LOCAL_ASSURANCE_ENVELOPE_VERSION, MAX_CONSTRAINT_CHARS,
-    MAX_CONSTRAINTS, MAX_DELEGATION_CHAIN, MAX_ENVELOPE_LIST, MAX_EVIDENCE_AMR,
-    MAX_EVIDENCE_AMR_CHARS, MAX_REDACTIONS, MEMORY_ENVELOPE_VERSION, Origin, Redaction,
-    Sensitivity, Source,
+    Actor, ActorKind, Assurance, Authority, ByAt, ChainLink, Confirmation, DerivedFrom,
+    ENVELOPE_VERSION, Envelope, Evidence, MAX_CONSTRAINT_CHARS, MAX_CONSTRAINTS,
+    MAX_DELEGATION_CHAIN, MAX_ENVELOPE_LIST, MAX_EVIDENCE_AMR, MAX_EVIDENCE_AMR_CHARS,
+    MAX_REDACTIONS, Origin, Redaction, Sensitivity, Source, current_version,
 };
 pub use error::{Result, StoreError};
 pub use graph::{
@@ -82,5 +81,9 @@ pub use traits::{DocumentStore, GraphStore, IndexWriterSession, SearchIndex};
 /// host specification's (`lane`, `Embedder`, eleven `DocumentStore` lane methods; D170). Version
 /// 4 is phase 6 step 2's (D133 amended under D170): [`Backend`], [`StoreAdmin`], [`KeyAdmin`],
 /// [`blocking`], [`archive`], [`state`], `ErasureOutbox` folded into [`MemoryStore`], and the new
-/// [`StoreError`] variants and [`memory::KeyStatus`] epoch form.
-pub const STORE_TRAITS_VERSION: u32 = 4;
+/// [`StoreError`] variants and [`memory::KeyStatus`] epoch form. Version 5 is phase 7 step 1's
+/// (D259): one provenance envelope version, [`ENVELOPE_VERSION`] 5, which every store reads and
+/// writes alone, and [`StoreError::MigrationRequired`] for a store whose rows predate it. An
+/// embedded store records the version it was written under in `meta.store_traits_version`;
+/// one below 5 holds older envelopes, and `umbel workspace migrate` moves it.
+pub const STORE_TRAITS_VERSION: u32 = 5;

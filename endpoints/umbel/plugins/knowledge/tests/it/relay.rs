@@ -1,8 +1,9 @@
 //! `knowledge-approve` and `knowledge-reject` over MCP through the approval relay (phase 5 step 6;
 //! sections 7.3 and 7.4, owner decision 7, D116): end to end with the kit, a person decides on the
 //! person page, after a fresh login with user verification, what the preview shows, and the
-//! client's retry runs the decision once. Proposal version 4 (version 3's shape for a `verified`
-//! login) records `decision.channel = "mcp-elicitation"` and the `verified` assurance.
+//! client's retry runs the decision once. Proposal version 5 records
+//! `decision.channel = "mcp-elicitation"` and the `verified` assurance, on any version 5 proposal,
+//! one `umbel workspace migrate` rewrote from version 1 included.
 //!
 //! Every check of a terminal decision holds: an area must set `approve_over_mcp`; the person must
 //! be one of its approvers and read the target; self-approval is refused through the person's
@@ -97,7 +98,7 @@ async fn a_person_approves_over_mcp_on_the_page_and_the_proposal_is_applied_once
     let pending = stored(r.dir(), "alpha", &id).body;
     let change_hash = pending["changeHash"].as_str().unwrap();
     assert!(
-        page.contains(&format!("Proposal {id} (version 4), pending")),
+        page.contains(&format!("Proposal {id} (version 5), pending")),
         "{page}"
     );
     assert!(
@@ -127,11 +128,11 @@ async fn a_person_approves_over_mcp_on_the_page_and_the_proposal_is_applied_once
     // What was applied is what the page showed: the proposal's own content, by its hash.
     assert_eq!(r.file("alpha/handbook/runbook.md"), UPDATED);
 
-    // Proposal version 4: the person decided over MCP, verified on the person page.
+    // Proposal version 5: the person decided over MCP, verified on the person page.
     let record = stored(r.dir(), "alpha", &id);
     let body = &record.body;
-    assert_valid("proposal.v4", body);
-    assert_eq!(body["version"], 4);
+    assert_valid("proposal.v5", body);
+    assert_eq!(body["version"], 5);
     assert_eq!(body["state"], "applied");
     assert_eq!(body["changeHash"], change_hash);
     let decision = &body["decision"];
@@ -151,9 +152,9 @@ async fn a_person_approves_over_mcp_on_the_page_and_the_proposal_is_applied_once
     );
     assert_eq!(body["exception"], Value::Null);
     assert_eq!(body["policy"]["rule"], "person");
-    // The record's envelope is version 3, its chain the deciding client's, which the host
+    // The record's envelope is version 5, its chain the deciding client's, which the host
     // filled; the body's provenance keeps the proposing client's.
-    assert_eq!(record.envelope.version, 3);
+    assert_eq!(record.envelope.version, 5);
     assert_eq!(
         serde_json::to_value(&record.envelope.delegation_chain).unwrap(),
         json!([{ "kind": "agent", "id": "corp/ada-agent" }])
@@ -259,7 +260,7 @@ async fn a_person_rejects_over_mcp_and_a_declined_rejection_changes_nothing() {
     );
     assert_eq!(ran["data"]["rejected"], true, "{ran}");
     let body = stored(r.dir(), "alpha", &id).body;
-    assert_valid("proposal.v4", &body);
+    assert_valid("proposal.v5", &body);
     assert_eq!(body["state"], "rejected");
     assert_eq!(body["decision"]["channel"], "mcp-elicitation");
     assert_eq!(body["decision"]["by"]["id"], "corp/ada");
@@ -454,7 +455,7 @@ async fn an_area_that_allows_self_approval_records_it_over_mcp_too() {
     );
     assert_eq!(ran["data"]["applied"], true, "{ran}");
     let body = stored(r.dir(), "alpha", &legacy).body;
-    assert_valid("proposal.v4", &body);
+    assert_valid("proposal.v5", &body);
     assert_eq!(body["exception"], "self-approval");
     assert_eq!(body["decision"]["channel"], "mcp-elicitation");
 }
@@ -865,27 +866,20 @@ async fn a_hidden_space_or_proposal_answers_as_a_missing_one() {
     assert!(!asks(&urlish));
 }
 
-// ── Older proposals ─────────────────────────────────────────────────────────────────────────────
+// ── Migrated proposals ──────────────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn a_version_2_proposal_is_decided_only_at_a_terminal() {
+async fn a_proposal_migrated_from_version_1_is_decided_over_mcp() {
     let r = Relay::start("").await;
     let base = hash_of(r.host(), "corp/ada", "alpha", "handbook/runbook").await;
-    // A version 2 proposal phase 4 stored, read as before.
-    let mut body = support::records::version_1("old-agent", "v2", &base, UPDATED);
-    let id = support::records::proposal_id("alpha", "agent:old-agent", "v2");
+    // A proposal phase 2 stored as version 1, as `umbel workspace migrate` leaves it: version 5,
+    // the keys version 2 added null.
+    let mut body = support::records::from_version_1("old-agent", "v1", &base, UPDATED);
+    let id = support::records::proposal_id("alpha", "agent:old-agent", "v1");
     body["id"] = json!(id);
     body["space"] = json!("alpha");
-    body["version"] = json!(2);
-    for key in ["drafter", "conflictSet", "withdrawal", "redacted"] {
-        body[key] = Value::Null;
-    }
-    body["provenance"]["version"] = json!(2);
     body["provenance"]["space"] = json!("alpha");
-    for key in ["redactions", "constraints", "confirmation"] {
-        body["provenance"][key] = Value::Null;
-    }
-    assert_valid("proposal.v2", &body);
+    assert_valid("proposal.v5", &body);
     let mut envelope = umbel_store::Envelope::from_value(body["provenance"].clone()).unwrap();
     envelope.content_hash = Some(
         umbel_store::ContentHash::of(umbel_store::canonical_json(&body).as_bytes()).to_string(),
@@ -907,28 +901,40 @@ async fn a_version_2_proposal_is_decided_only_at_a_terminal() {
         )
         .unwrap()
     });
-    let answer = r
-        .call(
+    // No version gate: the person decides it on the page like any other proposal.
+    let prompt = asked(
+        &r.call(
             "ada",
             "ada-agent",
             "knowledge-approve",
             approve(&id),
             json!({}),
         )
-        .await;
-    assert_eq!(refused(&answer), "PROPOSAL_STATE_INVALID");
+        .await,
+    );
+    let (_, page) = r.decide(&prompt.path(), "ada", "approve").await;
+    assert_eq!(page.status, 200, "{}", page.text);
+    let ran = result(
+        &r.call(
+            "ada",
+            "ada-agent",
+            "knowledge-approve",
+            approve(&id),
+            accepted(&prompt.state),
+        )
+        .await,
+    );
+    assert_eq!(ran["success"], true, "{ran}");
+    assert_eq!(r.file("alpha/handbook/runbook.md"), UPDATED);
+    let decided = stored(r.dir(), "alpha", &id).body;
+    assert_valid("proposal.v5", &decided);
+    assert_eq!(decided["version"], 5);
+    assert_eq!(decided["state"], "applied");
     assert_eq!(
-        result(&answer)["error"]["details"]["reason"],
-        "proposal-version"
+        decided["decision"]["channel"], "mcp-elicitation",
+        "{decided}"
     );
-    assert!(
-        result(&answer)["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("version 1 or 2"),
-        "{answer}"
-    );
-    assert_eq!(stored(r.dir(), "alpha", &id).body["version"], 2);
+    assert_eq!(decided["decision"]["assurance"]["level"], "verified");
 
     // A record stored under an id of no proposal's shape is no proposal to any command: the
     // shape is checked before the store is read.
@@ -1044,7 +1050,7 @@ async fn through_a_gateway_the_person_decides_on_the_direct_listener_with_a_phis
     );
     assert_eq!(ran["data"]["applied"], true, "{ran}");
     let body = stored(g.dir.path(), "alpha", &id).body;
-    assert_valid("proposal.v4", &body);
+    assert_valid("proposal.v5", &body);
     assert_eq!(body["decision"]["channel"], "mcp-elicitation");
     assert_eq!(body["decision"]["by"]["id"], "corp/ada");
     assert_eq!(body["decision"]["assurance"]["acr"], "phr");
@@ -1382,7 +1388,7 @@ async fn a_draft_of_the_persons_legacy_memory_is_self_approval_over_mcp() {
     );
     assert_eq!(ran["data"]["applied"], true, "{ran}");
     let body = stored(r.dir(), "main", &ids[0]).body;
-    assert_valid("proposal.v4", &body);
+    assert_valid("proposal.v5", &body);
     assert_eq!(body["exception"], Value::Null);
     assert_eq!(body["decision"]["by"]["id"], "corp/cy");
 }

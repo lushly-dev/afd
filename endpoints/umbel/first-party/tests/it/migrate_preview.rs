@@ -2,8 +2,8 @@
 //! workspace the released `umbel-first-party 0.1.0-preview.0` wrote, under the host crate's
 //! `tests/fixtures/migrate/preview-0.1.0-preview.0/`. Its configuration is version 9, which this
 //! binary refuses; `umbel workspace migrate` moves a copy to version 10, and the copy's reads must
-//! equal that fixture's `reads.json`, written by the last binary before the collapse. The host crate's `migrate_fixtures.rs` holds the
-//! other fixtures; this one is here because it enables the compiled `ideas` and `knowledge`
+//! equal that fixture's `reads.json`, written by the last binary before the collapse, except where the
+//! collapse changes them by design. The host crate's `migrate_fixtures.rs` holds the other fixtures; this one is here because it enables the compiled `ideas` and `knowledge`
 //! plugins, which only this crate links. `UMBEL_UPDATE_MIGRATE_READS=1` writes a missing
 //! `reads.json`; it never overwrites one.
 
@@ -98,10 +98,37 @@ fn the_preview_workspace_reads_as_it_did() {
     let (code, stdout) = run_in(&ws, &["workspace", "migrate", "backup=backup"]);
     let migrated: Value = serde_json::from_slice(&stdout).unwrap();
     assert_eq!(code, 0, "{migrated}");
+    let moved = migrated["data"]["migrated"].as_array().unwrap();
     assert_eq!(
-        migrated["data"]["migrated"],
-        json!([{ "shape": "workspace-config", "file": "umbel.toml", "from": 9, "to": 10 }])
+        moved[0],
+        json!({ "shape": "workspace-config", "file": "umbel.toml", "from": 9, "to": 10 })
     );
+    // The collapse (D259) moves the preview's events and envelopes to version 5 and its
+    // proposals with them: every entry after the configuration's names a collapsed shape and ends
+    // at that shape's one version.
+    let collapsed: Vec<(&str, u64)> = moved[1..]
+        .iter()
+        .map(|entry| {
+            (
+                entry["shape"].as_str().unwrap(),
+                entry["to"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    for (shape, to) in &collapsed {
+        let current = match *shape {
+            "event" | "provenance-envelope" | "proposal" | "store-traits" => 5,
+            "memory-record" => 3,
+            other => panic!("the migrator moved {other}, which this collapse does not"),
+        };
+        assert_eq!(*to, current, "{shape}: {migrated}");
+    }
+    for shape in ["event", "provenance-envelope", "proposal", "store-traits"] {
+        assert!(
+            collapsed.iter().any(|(moved, _)| *moved == shape),
+            "the preview holds an old {shape}: {migrated}"
+        );
+    }
     assert_eq!(
         fs::read(backup.join("umbel.toml")).unwrap(),
         fs::read(fixture().join("workspace/umbel.toml")).unwrap(),
@@ -163,10 +190,11 @@ fn the_preview_workspace_reads_as_it_did() {
         return;
     }
     let held: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let out = umbel::testkit::migrated::differences(&held, &reads);
     assert!(
-        held == reads,
-        "{}: this binary's reads differ from reads.json; a fixture's reads are frozen\n{}",
+        out.is_empty(),
+        "{}: the migrated reads differ from reads.json other than by design:\n{}",
         path.display(),
-        serde_json::to_string_pretty(&reads).unwrap()
+        out.join("\n")
     );
 }

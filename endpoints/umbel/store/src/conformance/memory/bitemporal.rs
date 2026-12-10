@@ -439,8 +439,8 @@ fn confirm(env: &MemoryEnv<'_>) -> CaseResult {
         get_at(m, &declared_id, now, &ada())?.ok_or("the declared confirmed record")?;
     ensure_eq(
         declared_confirmed.provenance.version,
-        crate::DECLARED_ASSURANCE_ENVELOPE_VERSION,
-        "declared confirmation writes envelope version 4",
+        crate::ENVELOPE_VERSION,
+        "declared confirmation writes envelope version 5",
     )?;
     ensure_eq(
         declared_confirmed
@@ -453,8 +453,8 @@ fn confirm(env: &MemoryEnv<'_>) -> CaseResult {
     )?;
     ensure_eq(
         confirmed.provenance.version,
-        crate::MEMORY_ENVELOPE_VERSION,
-        "non-declared confirmation keeps envelope version 3",
+        crate::ENVELOPE_VERSION,
+        "every confirmation writes envelope version 5",
     )?;
     pass()
 }

@@ -130,18 +130,19 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
     // envelope version this host writes.
     assert_eq!(shown["versions"]["config"], json!([10]));
     assert_eq!(shown["versions"]["manifest"], json!([9]));
-    assert_eq!(shown["versions"]["provenance"], 3);
-    // Phase 6 step 2 (D170): store traits version 4.
-    assert_eq!(shown["versions"]["store"], 4);
+    assert_eq!(shown["versions"]["provenance"], 5);
+    // Phase 7 step 1 (D259): store traits version 5.
+    assert_eq!(shown["versions"]["store"], 5);
     for (shape, versions) in [
         ("principal", json!([0, 1])),
-        // The Ideas host-review specification, section 6.4: envelope version 4.
-        ("envelope", json!([0, 1, 2, 3, 4])),
-        ("event", json!([0, 1, 2, 3, 4])),
-        ("proposal", json!([1, 2, 3, 4])),
+        // Phase 7 step 1 (D259): one version of each wire shape; `umbel workspace migrate`
+        // moves the older ones.
+        ("envelope", json!([5])),
+        ("event", json!([5])),
+        ("proposal", json!([5])),
         ("cursor", json!([0, 1])),
         ("locator", json!([1, 2])),
-        ("memory", json!([1, 2])),
+        ("memory", json!([3])),
     ] {
         assert_eq!(shown["versions"][shape], versions, "{shape}");
     }

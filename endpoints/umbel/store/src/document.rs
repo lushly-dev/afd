@@ -439,6 +439,19 @@ impl DocumentWrite {
     /// # Errors
     /// [`StoreError::Invalid`] or [`StoreError::TooLarge`].
     pub fn check(&self, space: &str) -> Result<()> {
+        self.check_as(space, false)
+    }
+
+    /// [`check`](Self::check) for a document carried from another store as it was written (an
+    /// archive restore or a space move): its envelope passes [`Envelope::check_carried`].
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] or [`StoreError::TooLarge`].
+    pub fn check_carried(&self, space: &str) -> Result<()> {
+        self.check_as(space, true)
+    }
+
+    fn check_as(&self, space: &str, carried: bool) -> Result<()> {
         if self.version != 1 {
             return Err(StoreError::invalid("document record version must be 1"));
         }
@@ -472,7 +485,11 @@ impl DocumentWrite {
         if self.size != self.bytes.len() as u64 {
             return Err(StoreError::invalid("size is not the length of the bytes"));
         }
-        let access = self.envelope.check(space)?;
+        let access = if carried {
+            self.envelope.check_carried(space)?
+        } else {
+            self.envelope.check(space)?
+        };
         if access != self.access {
             return Err(StoreError::invalid(
                 "the envelope's access set must equal the document's",
@@ -549,6 +566,34 @@ pub fn check_record(
     envelope: &Envelope,
     space: &str,
 ) -> Result<(ContentHash, AccessSet)> {
+    check_record_as(ns, kind, id, body, envelope, space, false)
+}
+
+/// [`check_record`] for a record carried from another store as it was written (an archive
+/// restore or a space move): its envelope passes [`Envelope::check_carried`].
+///
+/// # Errors
+/// [`StoreError::Invalid`] or [`StoreError::TooLarge`].
+pub fn check_carried_record(
+    ns: &str,
+    kind: &str,
+    id: &str,
+    body: &Value,
+    envelope: &Envelope,
+    space: &str,
+) -> Result<(ContentHash, AccessSet)> {
+    check_record_as(ns, kind, id, body, envelope, space, true)
+}
+
+fn check_record_as(
+    ns: &str,
+    kind: &str,
+    id: &str,
+    body: &Value,
+    envelope: &Envelope,
+    space: &str,
+    carried: bool,
+) -> Result<(ContentHash, AccessSet)> {
     if !is_slug(ns) || !is_slug(kind) {
         return Err(StoreError::invalid(
             "a record namespace and kind must match ^[a-z][a-z0-9-]{0,62}$",
@@ -561,7 +606,11 @@ pub fn check_record(
             "a record body is at most {MAX_RECORD_BYTES} bytes"
         )));
     }
-    let access = envelope.check(space)?;
+    let access = if carried {
+        envelope.check_carried(space)?
+    } else {
+        envelope.check(space)?
+    };
     Ok((ContentHash::of(canonical.as_bytes()), access))
 }
 

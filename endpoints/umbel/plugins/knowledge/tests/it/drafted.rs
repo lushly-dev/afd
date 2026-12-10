@@ -84,7 +84,7 @@ async fn an_unattested_batch_is_an_ordinary_batch_by_its_caller() {
         .as_str()
         .unwrap();
     let body = records::read(&fx, id).body;
-    records::assert_valid("proposal.v4", &body);
+    records::assert_valid("proposal.v5", &body);
     assert_eq!(body["drafter"], Value::Null);
     assert_eq!(body["proposer"]["principal"], "agent:x");
     // An ordinary batch is not held to PROPOSAL_ALREADY_OPEN: a second open proposal for the
@@ -197,7 +197,7 @@ async fn a_listed_drafters_proposal_carries_the_hosts_attestation() {
     assert_eq!(created["created"], true, "{result}");
     let id = created["proposal"]["id"].as_str().unwrap();
     let body = records::read(&fx, id).body;
-    records::assert_valid("proposal.v4", &body);
+    records::assert_valid("proposal.v5", &body);
     assert_eq!(
         body["drafter"],
         json!({ "plugin": "curator", "instance": "curator", "pipeline": "curator-submit", "run": run, "mode": "scheduled" })
@@ -582,7 +582,7 @@ async fn the_feed_reports_decisions_on_the_drafters_own_proposals_after_a_revisi
     scribes["drafter"]["instance"] = json!("scribe");
     scribes["drafter"]["plugin"] = json!("scribe");
     for body in [&rejected, &applied, &pending, &others, &scribes] {
-        records::assert_valid("proposal.v2", body);
+        records::assert_valid("proposal.v5", body);
         records::seed(&fx, body);
     }
     let feed = feed_as(&fx, "curator", 0).await;
@@ -651,7 +651,7 @@ async fn a_drafted_document_is_agent_inferred_and_its_runner_is_not_its_author()
         .await;
     assert_eq!(data(&approved)["applied"], true, "{approved}");
     let body = records::read(&fx, &id).body;
-    records::assert_valid("proposal.v4", &body);
+    records::assert_valid("proposal.v5", &body);
     assert_eq!(body["exception"], Value::Null);
     assert_eq!(body["decision"]["channel"], "terminal");
     assert_eq!(body["decision"]["principal"], "human:local");

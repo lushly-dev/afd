@@ -110,7 +110,7 @@ fn creates(env: &MemoryEnv<'_>) -> CaseResult {
     ensure_eq(record.authority(), Some(Authority::Agent), "authority")?;
     ensure_eq(
         record.provenance.version,
-        crate::MEMORY_ENVELOPE_VERSION,
+        crate::ENVELOPE_VERSION,
         "envelope version",
     )?;
     let json = record.to_json();

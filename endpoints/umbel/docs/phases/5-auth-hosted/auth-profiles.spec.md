@@ -14,6 +14,13 @@
 > `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
 > ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
 > to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+>
+> Events (versions 0 to 4), provenance envelopes (0 to 4) and proposals (1 to 4) became version 5,
+> memory records (1 and 2) version 3 and the store traits version 5, in the step's second pull
+> request: each new version holds every old value as written, and the stricter rules apply to what
+> the host writes from then on (owner, 2026-12-09). `umbel workspace migrate` moves a workspace's
+> journal, event streams and stores; D233's version 3 plugin event at `["space"]` becomes its
+> writer's alone.
 
 Code paths are relative to `endpoints/umbel/` unless they start with `packages/` or `spec/`.
 
@@ -608,7 +615,7 @@ merged ([#3677](https://github.com/lushly-dev/afd/pull/3677)) when S0 merged, so
 memory write never holds a confirmation (`:253`). What U3 changes for D237, each to admit a `declared` assurance at
 version 4 and nothing else there:
 - the envelope's own rule, which holds version 4 for `local` only (`store/src/envelope.rs:585-594`), and the shared
-  conformance case that pins it (`a_local_assurance_needs_version_4`, `store/src/conformance/envelope.rs:159-166`),
+  conformance case that pins it (`a_local_assurance_needs_version_4`, `store/src/conformance/envelope.rs:159-166`; since the collapse to envelope version 5, `every_assurance_is_written_in_version_5`),
   which gains a `declared` twin so both stores are held to it;
 - in each store, the confirmation's assurance check and the version its confirmed envelope is written at: SQLite at
   `store-embedded/src/memory/change.rs:142` and `:169`, PostgreSQL at `store-postgres/src/memory/mutate.rs:265`
@@ -654,7 +661,7 @@ text it names.
 | 6.1 | Errors name the key | A rule's own keys are named `...person.assurance.<key>`, with the rule's number in the message; an unknown key in a rule is "is not a known key" there | An array entry has no dotted key |
 | 6.3 | `rule` is `standard` or a declared rule's name; `amr` is the first 16 of the token's strings | `Evidence` is valid only with a declared rule's name (never `standard`) and 1 to 16 `amr` strings, in the store and in each schema | The standard rule records no evidence (6.3), and a declared rule matches only an `amr` holding one of its methods |
 | 6.3 | `umbel_sdk::PersonDecision` gains `evidence` | Not in U1: U3 adds it when it carries evidence. `Evidence` is re-exported by the SDK | A new field breaks the literal in `plugins/ideas/tests/support/stub.rs`, and a host pull request does not change `plugins/` (11). The stub gains `..PersonDecision::default()` in a plugin pull request before U3 |
-| 6.3, S0's correction | U3 changes the envelope's rule and its conformance case for `declared` | U1 did both: `Assurance::is_valid` admits `declared` at version 4 with its evidence, its `namespace` matching `^[a-z][a-z0-9-]{0,31}$` and its `authTime` an ISO 8601 UTC timestamp as the version 4 schema holds them (the `verified` arm is unchanged); an explicit `evidence: null` is refused, as the closed schema refuses it; `Envelope::check` holds version 4 for `local` or `declared`; the record lane's `check_decider` (`store/src/lane.rs`) admits a decision with a `declared` assurance and refuses one without its evidence; and the case `a_declared_assurance_needs_version_4` runs in both stores, making the space suite 212 cases. Nothing writes it before U3; the memory stores and the journal event are U3's, as S0 says | Shapes: the store's rule and the schema it mirrors change together |
+| 6.3, S0's correction | U3 changes the envelope's rule and its conformance case for `declared` | U1 did both: `Assurance::is_valid` admits `declared` at version 4 with its evidence, its `namespace` matching `^[a-z][a-z0-9-]{0,31}$` and its `authTime` an ISO 8601 UTC timestamp as the version 4 schema holds them (the `verified` arm is unchanged); an explicit `evidence: null` is refused, as the closed schema refuses it; `Envelope::check` holds version 4 for `local` or `declared`; the record lane's `check_decider` (`store/src/lane.rs`) admits a decision with a `declared` assurance and refuses one without its evidence; and the case `a_declared_assurance_needs_version_4` (since the collapse to envelope version 5, `a_written_confirmation_needs_a_valid_assurance`) runs in both stores, making the space suite 212 cases. Nothing writes it before U3; the memory stores and the journal event are U3's, as S0 says | Shapes: the store's rule and the schema it mirrors change together |
 | 6.3 | `verified_levels` reads `declared` from U3 | `declared` is a configuration version 9 value: versions 7 and 8 refuse it with "needs config_version = 9" naming `spaces.<id>.verified_levels`, and their schemas are unchanged. Nothing records `declared` before U3, so listing it admits nothing yet | D236 puts every key and value the auth profiles add in version 9 |
 | 11 | "Nothing acts on them" | A login with declared rules only (the `entra` preset's default) fails `auth.person` with a failure naming step U3, so its namespace's verified commands are not served, and the return refuses its ID tokens with `PERSON_VERIFICATION_INSUFFICIENT` (`acr_values` is empty). `scopes` and `claims_supported_check` are parsed and not used, so the request and the check are today's | Fail closed until U2 and U3 act on the keys |
 

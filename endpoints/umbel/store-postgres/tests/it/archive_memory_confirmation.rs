@@ -1,6 +1,6 @@
-//! PostgreSQL memory archive import with a version 4 `declared` confirmation (carried from #3855
+//! PostgreSQL memory archive import with a `declared` confirmation (carried from #3855
 //! into step U3 of #3624; auth profiles specification, 6.3; D237):
-//! - an archive holding a real version 4 `declared` memory confirmation written through
+//! - an archive holding a real `declared` memory confirmation (envelope version 5) written through
 //!   `PgMemoryStore::confirm` restores cleanly and preserves its assurance and evidence;
 //! - an archive whose sealed version mirror (aad 2) carries a `declared` confirmation stripped of
 //!   its `evidence` — while its plaintext `metadata.envelope` still carries valid evidence — is
@@ -263,7 +263,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
     let at = samples::MEMORY_AT;
     let confirm_at = at + 60_000;
 
-    // 1. Write an agent memory and confirm it with a `declared` assurance at envelope version 4.
+    // 1. Write an agent memory and confirm it with a `declared` assurance at envelope version 5.
     h.src_mem
         .write(samples::memory_batch(
             at,
@@ -310,7 +310,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
     .expect("export");
     drop(snap);
 
-    // Verify exported version 2 carries envelope version 4 with the declared assurance.
+    // Verify exported version 2 carries envelope version 5 with the declared assurance.
     let exported_env = exported
         .iter()
         .find_map(|item| match item {
@@ -324,7 +324,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
             _ => None,
         })
         .expect("exported live v2 envelope");
-    assert_eq!(exported_env["version"], 4);
+    assert_eq!(exported_env["version"], 5);
     assert_eq!(
         exported_env["confirmation"]["assurance"]["level"],
         "declared"
@@ -350,7 +350,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
         .get(&id)
         .expect("record key for confirmed memory");
 
-    // 2. Valid archive with a version 4 `declared` confirmation restores cleanly on PostgreSQL.
+    // 2. Valid archive with a `declared` confirmation restores cleanly on PostgreSQL.
     let (_target_cluster, target_mem, target_admin) =
         h.open_same_keyring_empty_target("declared-ok");
     target_admin
@@ -361,10 +361,7 @@ fn postgres_archive_import_restores_declared_confirmation_and_refuses_forged_sea
         .expect("restored history")
         .pop()
         .expect("restored v2");
-    assert_eq!(
-        restored.provenance.version,
-        umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
-    );
+    assert_eq!(restored.provenance.version, umbel_store::ENVELOPE_VERSION);
     assert_eq!(
         restored
             .provenance

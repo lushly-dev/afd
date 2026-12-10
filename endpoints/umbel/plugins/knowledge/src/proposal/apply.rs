@@ -231,39 +231,33 @@ impl Person {
         matches!(self.proof, Proof::Verified(_) | Proof::Asking)
     }
 
-    /// Whether the person was proven by a deployer's declared assurance rule.
-    fn declared(&self) -> bool {
-        matches!(&self.proof, Proof::Verified(decided) if decided.level == "declared")
-    }
-
-    /// `decision.channel` in `proposal`'s version.
-    fn channel(&self, proposal: &Proposal) -> Option<String> {
-        if self.over_mcp() {
-            Some(CHANNEL_MCP.to_owned())
-        } else {
-            proposal.is_v2().then(|| CHANNEL_TERMINAL.to_owned())
-        }
-    }
-
-    /// `decision.reasonSource` of a rejection, in a version 3 proposal and later: `client` over MCP,
-    /// where the asking client wrote the reason and the person saw it on the page; `person` at a
-    /// terminal.
-    fn reason_source(&self, proposal: &Proposal) -> Option<String> {
-        proposal.is_v3().then(|| {
+    /// `decision.channel`: `mcp-elicitation` over MCP, `terminal` otherwise.
+    fn channel(&self) -> Option<String> {
+        Some(
             if self.over_mcp() {
-                REASON_CLIENT.to_owned()
+                CHANNEL_MCP
             } else {
-                REASON_PERSON.to_owned()
+                CHANNEL_TERMINAL
             }
-        })
+            .to_owned(),
+        )
     }
 
-    /// `decision.assurance`, in a version 3 proposal and later; `declared` only in version 4 and
-    /// later, with its evidence.
-    fn assurance(&self, proposal: &Proposal) -> Option<umbel_store::Assurance> {
-        if !proposal.is_v3() {
-            return None;
-        }
+    /// `decision.reasonSource` of a rejection: `client` over MCP, where the asking client wrote
+    /// the reason and the person saw it on the page; `person` at a terminal.
+    fn reason_source(&self) -> Option<String> {
+        Some(
+            if self.over_mcp() {
+                REASON_CLIENT
+            } else {
+                REASON_PERSON
+            }
+            .to_owned(),
+        )
+    }
+
+    /// `decision.assurance`; `declared` with its evidence.
+    fn assurance(&self) -> Option<umbel_store::Assurance> {
         match &self.proof {
             Proof::Terminal => Some(umbel_store::Assurance::terminal()),
             Proof::Verified(decided) if decided.level == "verified" => {
@@ -273,18 +267,15 @@ impl Person {
                     &decided.acr,
                 ))
             }
-            Proof::Verified(decided)
-                if decided.level == "declared" && proposal.holds_declared() =>
-            {
-                proven_evidence(decided).map(|evidence| {
+            Proof::Verified(decided) if decided.level == "declared" => proven_evidence(decided)
+                .map(|evidence| {
                     umbel_store::Assurance::declared(
                         &decided.namespace,
                         &decided.auth_time,
                         &decided.acr,
                         evidence.clone(),
                     )
-                })
-            }
+                }),
             Proof::Verified(_) | Proof::Asking => None,
         }
     }
@@ -388,24 +379,8 @@ fn gate(caller: &Caller<'_>, person: &Person, id: &str) -> Result<Gate, Outcome>
     if !area.admits(&tokens) {
         return Err(not_approver("it is not among the area's approvers"));
     }
-    if person.over_mcp() {
-        if !area.approve_over_mcp {
-            return Err(relay_disabled(&area));
-        }
-        if !proposal.is_v3() {
-            return Err(common::wrong_state(
-                &proposal,
-                "a version 1 or 2 proposal is decided only at a terminal: its version cannot record a decision made over MCP",
-            )
-            .with_error_details(json!({ "reason": "proposal-version" })));
-        }
-        if person.declared() && !proposal.holds_declared() {
-            return Err(common::wrong_state(
-                &proposal,
-                "a version 3 proposal cannot record a decision under a declared assurance rule: decide it at a terminal or after a login the standard rule proves, or withdraw it and propose it again",
-            )
-            .with_error_details(json!({ "reason": "proposal-version" })));
-        }
+    if person.over_mcp() && !area.approve_over_mcp {
+        return Err(relay_disabled(&area));
     }
     Ok(Gate {
         proposal,
@@ -558,17 +533,17 @@ impl Decider<'_> {
         }
     }
 
-    fn channel(self, proposal: &Proposal) -> Option<String> {
+    fn channel(self) -> Option<String> {
         match self {
-            Self::Person(person) => person.channel(proposal),
+            Self::Person(person) => person.channel(),
             Self::Policy(_) => Some(CHANNEL_POLICY.to_owned()),
         }
     }
 
-    /// `decision.assurance`: a person's, in a version 3 proposal and later; a policy has none.
-    fn assurance(self, proposal: &Proposal) -> Option<umbel_store::Assurance> {
+    /// `decision.assurance`: a person's; a policy has none.
+    fn assurance(self) -> Option<umbel_store::Assurance> {
         match self {
-            Self::Person(person) => person.assurance(proposal),
+            Self::Person(person) => person.assurance(),
             Self::Policy(_) => None,
         }
     }
@@ -591,13 +566,6 @@ pub(crate) fn apply_by_policy(
     area: &Area,
     rule: &str,
 ) -> Result<Outcome, Outcome> {
-    if !proposal.is_v2() {
-        // Version 1 has no `channel` to say a policy decided: never decided by one.
-        return Err(common::wrong_state(
-            &proposal,
-            "only a version 2 proposal is decided by an area's rule",
-        ));
-    }
     // Only a pending proposal, or one this rule decided whose apply stopped: never one a person
     // decided, rejected, withdrew or that is applied.
     let resumes = proposal.state == State::Approved
@@ -717,8 +685,8 @@ fn apply(
             reason: None,
             trace_id: caller.cx.call().trace_id.clone(),
             proposer_kind: proposal.proposer.actor.kind.clone(),
-            channel: decider.channel(&proposal),
-            assurance: decider.assurance(&proposal),
+            channel: decider.channel(),
+            assurance: decider.assurance(),
             reason_source: None,
         });
         proposal.exception = exception;
@@ -991,9 +959,9 @@ fn reject_inner(caller: &Caller<'_>, id: &str, reason: &str) -> Result<Outcome, 
         reason: Some(reason.to_owned()),
         trace_id: caller.cx.call().trace_id.clone(),
         proposer_kind: proposal.proposer.actor.kind.clone(),
-        channel: person.channel(&proposal),
-        assurance: person.assurance(&proposal),
-        reason_source: person.reason_source(&proposal),
+        channel: person.channel(),
+        assurance: person.assurance(),
+        reason_source: person.reason_source(),
     });
     proposal.policy = propose::policy_of(&area);
     proposal.updated_at.clone_from(&caller.now);
@@ -1131,7 +1099,7 @@ mod author_tests {
 mod person_tests {
     use super::{Proof, person_of};
     use crate::proposal::common::Caller;
-    use crate::proposal::model::{ActorRef, Proposal};
+    use crate::proposal::model::ActorRef;
     use umbel_sdk::{CallContext, Cx, PersonCheck, PersonDecision};
 
     // Every field is named today; `..default()` keeps this test building when the host adds one.
@@ -1342,7 +1310,7 @@ mod person_tests {
     }
 
     #[test]
-    fn the_channel_and_assurance_follow_the_proof_and_the_version() {
+    fn the_channel_and_assurance_follow_the_proof() {
         let terminal = super::Person {
             actor: ActorRef {
                 kind: "human".into(),
@@ -1355,58 +1323,27 @@ mod person_tests {
             proof: Proof::Verified(decided("corp/ada", "mcp")),
             ..terminal.clone()
         };
-        let body = |version: u32| -> Proposal {
-            let mut value = serde_json::json!({
-                "version": version, "id": "p-0", "idempotencyKey": "k", "changeHash": "h",
-                "space": "alpha", "area": "handbook", "state": "pending",
-                "change": { "op": "verify", "doc": "handbook/x", "baseHash": "h" },
-                "diff": "", "rationale": "r", "evidence": [], "provenance": {},
-                "policy": { "area": "handbook", "version": "v", "rule": "person" },
-                "exception": null, "proposer": { "actor": { "kind": "agent" }, "principal": "agent:x" },
-                "confidence": null, "decision": null, "result": null, "flags": [],
-                "createdAt": "", "updatedAt": "",
-            });
-            if version >= 2 {
-                for key in ["drafter", "conflictSet", "withdrawal", "redacted"] {
-                    value[key] = serde_json::Value::Null;
-                }
-            }
-            Proposal::from_value(&value).unwrap_or_else(|| panic!("a proposal {version}"))
-        };
-        assert_eq!(terminal.channel(&body(3)).as_deref(), Some("terminal"));
+        assert_eq!(terminal.channel().as_deref(), Some("terminal"));
         assert_eq!(
-            terminal.assurance(&body(3)),
+            terminal.assurance(),
             Some(umbel_store::Assurance::terminal())
         );
-        assert_eq!(terminal.channel(&body(2)).as_deref(), Some("terminal"));
-        assert_eq!(terminal.assurance(&body(2)), None);
-        assert_eq!(terminal.channel(&body(1)), None);
+        assert_eq!(verified.channel().as_deref(), Some("mcp-elicitation"));
         assert_eq!(
-            verified.channel(&body(3)).as_deref(),
-            Some("mcp-elicitation")
-        );
-        assert_eq!(
-            verified.assurance(&body(3)),
+            verified.assurance(),
             Some(umbel_store::Assurance::verified(
                 "corp",
                 "2026-11-09T00:00:00.000Z",
                 "phr"
             ))
         );
-        assert_eq!(verified.assurance(&body(2)), None);
-        assert_eq!(
-            verified.assurance(&body(4)),
-            verified.assurance(&body(3)),
-            "a verified decision is recorded alike in version 4"
-        );
-        // A declared login is recorded with its evidence in version 4, and never in version 3,
-        // which cannot hold it (the decision itself is refused there, [`super::gate`]).
+        // A declared login is recorded with its evidence.
         let declared_person = super::Person {
             proof: Proof::Verified(declared("corp/ada")),
             ..terminal.clone()
         };
         assert_eq!(
-            declared_person.assurance(&body(4)),
+            declared_person.assurance(),
             Some(umbel_store::Assurance::declared(
                 "corp",
                 "2026-11-09T00:00:00.000Z",
@@ -1414,7 +1351,6 @@ mod person_tests {
                 evidence()
             ))
         );
-        assert_eq!(declared_person.assurance(&body(3)), None);
         // Defense in depth: no other level inside `Proof::Verified` yields an assurance, nor a
         // declared one without valid evidence.
         let mut bare = declared("corp/ada");
@@ -1423,7 +1359,7 @@ mod person_tests {
             proof: Proof::Verified(bare),
             ..terminal.clone()
         };
-        assert_eq!(bare.assurance(&body(4)), None);
+        assert_eq!(bare.assurance(), None);
         for level in ["local", ""] {
             let mut other = decided("corp/ada", "mcp");
             other.level = level.into();
@@ -1432,14 +1368,13 @@ mod person_tests {
                 ..terminal.clone()
             };
             assert_eq!(
-                non_verified.assurance(&body(4)),
+                non_verified.assurance(),
                 None,
                 "level={level:?} must never produce verified assurance"
             );
         }
-        // Who wrote a rejection's reason, in version 3 alone: the client over MCP.
-        assert_eq!(verified.reason_source(&body(3)).as_deref(), Some("client"));
-        assert_eq!(terminal.reason_source(&body(3)).as_deref(), Some("person"));
-        assert_eq!(verified.reason_source(&body(2)), None);
+        // Who wrote a rejection's reason: the client over MCP, the person at a terminal.
+        assert_eq!(verified.reason_source().as_deref(), Some("client"));
+        assert_eq!(terminal.reason_source().as_deref(), Some("person"));
     }
 }

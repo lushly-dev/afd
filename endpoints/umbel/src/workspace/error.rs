@@ -16,6 +16,8 @@ pub mod codes {
     /// The workspace holds a retired version of a shape: `umbel workspace migrate` moves it to the
     /// one version this umbel reads (phase 7 specification section 1.4).
     pub const WORKSPACE_MIGRATION_REQUIRED: &str = "WORKSPACE_MIGRATION_REQUIRED";
+    /// The suggestion of every refusal that `umbel workspace migrate` answers.
+    pub const MIGRATE_SUGGESTION: &str = "Run `umbel workspace migrate backup=<dir>`: it backs the workspace up into <dir> first, then moves its stores, journal and events to the versions this umbel reads. Keep the backup: going back to an older umbel needs it. It moves embedded spaces only: move a PostgreSQL space to the embedded store with `umbel call store-move` from the umbel that last ran this workspace first.";
     /// `workspace-migrate` found a version it does not know, newer or unknown, and changed
     /// nothing.
     pub const WORKSPACE_VERSION_UNKNOWN: &str = "WORKSPACE_VERSION_UNKNOWN";

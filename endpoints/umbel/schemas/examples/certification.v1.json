@@ -15,7 +15,7 @@
 	},
 	"role": "runtime",
 	"suite": {
-		"storeTraits": 4,
+		"storeTraits": 5,
 		"suiteVersion": 4,
 		"groups": 30,
 		"cases": 212

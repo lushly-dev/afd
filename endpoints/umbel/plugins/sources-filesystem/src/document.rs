@@ -23,7 +23,7 @@ pub(crate) fn envelope(
     sensitivity: Sensitivity,
 ) -> Envelope {
     Envelope {
-        version: 1,
+        version: umbel_store::ENVELOPE_VERSION,
         origin: Origin::DocumentDerived,
         space: String::new(),
         plugin: None,

@@ -686,15 +686,13 @@ async fn the_doctor_warns_of_a_public_origin() {
     );
 }
 
-/// The follow-up of step H1's review: an event's envelope is version 3 at most, and a `local`
-/// assurance is valid only from version 4. No confirmation carries one into the journal: the
-/// memory store refuses it, so it is never journaled to be dropped.
+/// The follow-up of step H1's review: a `local` assurance is a valid assurance level, but no
+/// confirmation carries one: the memory store refuses it, so it is never journaled.
 #[test]
 fn no_journaled_confirmation_carries_local() {
     let local = umbel_store::Assurance::local();
-    assert!(!local.is_valid(umbel_store::MEMORY_ENVELOPE_VERSION));
-    assert!(!local.is_valid(umbel::PROVENANCE_VERSION));
-    assert!(local.is_valid(umbel_store::LOCAL_ASSURANCE_ENVELOPE_VERSION));
+    assert!(local.is_valid());
+    assert_eq!(umbel::PROVENANCE_VERSION, umbel_store::ENVELOPE_VERSION);
 }
 
 #[tokio::test]

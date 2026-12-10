@@ -65,7 +65,7 @@ fn shard_id(collection: &str, shard: usize) -> String {
 
 fn bookkeeping(sensitivity: Sensitivity, now: &str) -> Envelope {
     Envelope {
-        version: 1,
+        version: umbel_store::ENVELOPE_VERSION,
         origin: Origin::DocumentDerived,
         space: String::new(),
         plugin: None,

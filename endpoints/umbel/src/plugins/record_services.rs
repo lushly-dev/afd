@@ -472,7 +472,7 @@ impl CallServices {
         if decl.standing {
             // Version 3, whose delegation chain `seal` fills, and the authority, whatever the
             // plugin sent (D71): `person` for a call that carries the person gate's proof.
-            envelope.version = umbel_store::MEMORY_ENVELOPE_VERSION;
+            envelope.version = umbel_store::ENVELOPE_VERSION;
             envelope.authority = Some(
                 crate::authority::record_authority(&self.context, self.person_gate.is_some())
                     .as_str()

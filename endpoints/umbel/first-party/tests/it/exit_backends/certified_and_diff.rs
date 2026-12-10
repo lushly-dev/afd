@@ -170,7 +170,7 @@ fn point1_certified_embedded_and_postgres_with_mac_and_uncertified_refusal() {
             assert_eq!(data["scope"], json!("full"));
             assert_eq!(data["suite"]["groups"], json!(38));
             assert_eq!(data["suite"]["cases"], json!(251));
-            assert_eq!(data["suite"]["storeTraits"], json!(4));
+            assert_eq!(data["suite"]["storeTraits"], json!(5));
             assert_eq!(data["suite"]["suiteVersion"], json!(SUITE_VERSION));
             assert!(
                 data["mac"]

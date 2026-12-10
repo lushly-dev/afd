@@ -693,7 +693,7 @@ mod tests {
         .unwrap();
 
         let env_val = json!({
-            "version": 3,
+            "version": 5,
             "origin": "user-stated",
             "space": "main",
             "observedAt": "2026-01-01T00:00:00Z",
@@ -812,7 +812,7 @@ mod tests {
             (
                 "envelope",
                 json!({
-                    "version": 3,
+                    "version": 5,
                     "origin": "user-stated",
                     "space": "main",
                     "observedAt": "2026-01-01T00:00:00Z",

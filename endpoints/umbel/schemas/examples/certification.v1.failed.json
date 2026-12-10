@@ -10,7 +10,7 @@
 	"server": null,
 	"role": "runtime",
 	"suite": {
-		"storeTraits": 4,
+		"storeTraits": 5,
 		"suiteVersion": 4,
 		"groups": 38,
 		"cases": 246

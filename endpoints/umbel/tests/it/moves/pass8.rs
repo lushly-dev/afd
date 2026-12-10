@@ -11,7 +11,8 @@
 //!   using the newly opened document `store_id` instead of leaving the source frozen
 //! - `#166`: A warm host caching an initially-absent lazy memory handle keeps a fresh handle when
 //!   a documents-only move switches to an `mv:` embedded store (no permanent `STORE_BUSY`)
-//! - `#167`: A supported schema v1 embedded document store (`store-v1.sql`) opens and migrates
+//! - `#167`: A supported schema v1 embedded document store (`store-v1.sql`), once `umbel workspace
+//!   migrate` collapses it (D259), opens and migrates
 //!   cleanly when a PostgreSQL backend is declared in `umbel.toml`.
 
 use std::sync::Arc;
@@ -515,6 +516,19 @@ fn partial_memory_freeze_abort_preread_thaw_warm_host_mv_and_v1_migration() {
                 .expect("empty v1 store");
         }
         write_toml(ws.path(), &render_move_toml(&opts_cli("embedded")));
+        // Its store traits are version 3, from before the collapse to one version (D259,
+        // #1931): `umbel workspace migrate` brings it forward first, `[backends.pg1]` declared
+        // and no space on it.
+        let (mig_out, mig_json) = run_umbel_json_at(
+            ws.path(),
+            &["workspace", "migrate", "backup=before-migrate"],
+            Some(T0),
+        );
+        assert_no_secrets_leaked(&mig_out, &secrets);
+        assert!(
+            mig_out.status.success(),
+            "a v1 embedded store must migrate with [backends.pg1] declared: {mig_json}"
+        );
         let (show_out, show_json) =
             run_umbel_json_at(ws.path(), &["call", "store-show", "space=main"], Some(T0));
         assert_no_secrets_leaked(&show_out, &secrets);

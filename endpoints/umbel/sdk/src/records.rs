@@ -335,7 +335,7 @@ mod tests {
 
     fn envelope() -> Envelope {
         Envelope::from_value(json!({
-            "version": 1, "origin": "user-stated", "space": "garden", "plugin": "notes",
+            "version": 5, "origin": "user-stated", "space": "garden", "plugin": "notes",
             "agent": null, "principal": "human:local", "session": null, "traceId": "t",
             "observedAt": "2026-11-02T09:20:11.004Z", "validFrom": null, "validUntil": null,
             "confidence": null, "authority": null, "sources": null, "generated": null,
