@@ -4,7 +4,6 @@
  * deployment file (its sandbox origin, its sign-in methods), is the hosted server's check.
  */
 
-import { getDomain } from 'tldts';
 import type { ServerConfigV1 } from './_generated/types.js';
 import { keyOf, suggestKey } from './pointers.js';
 import type { Refusal } from './types.js';
@@ -153,6 +152,39 @@ export function splitListen(listen: string): { host: string; port: number } {
 	return { host: listen.slice(0, at), port: Number(listen.slice(at + 1)) };
 }
 
+type GetDomain = (hostname: string, options?: { allowPrivateDomains?: boolean }) => string | null;
+let cachedGetDomain: GetDomain | undefined;
+
+/** Loads `tldts` asynchronously when a caller wants the Public Suffix List warm ahead of time. */
+export async function preloadPublicSuffixList(): Promise<void> {
+	if (!cachedGetDomain) {
+		cachedGetDomain = (await import('tldts')).getDomain;
+	}
+}
+
+function lazyGetDomain(
+	hostname: string,
+	options?: { allowPrivateDomains?: boolean }
+): string | null {
+	if (!cachedGetDomain) {
+		const nodeModule = (
+			globalThis.process as
+				| {
+						getBuiltinModule?: (
+							id: string
+						) => { createRequire(url: string): (id: string) => unknown } | undefined;
+				  }
+				| undefined
+		)?.getBuiltinModule?.('node:module');
+		if (!nodeModule) {
+			throw new Error('siteOf() requires Node.js >= 22.12 or preloadPublicSuffixList() first');
+		}
+		const mod = nodeModule.createRequire(import.meta.url)('tldts') as { getDomain: GetDomain };
+		cachedGetDomain = mod.getDomain;
+	}
+	return cachedGetDomain(hostname, options);
+}
+
 /**
  * The site a host belongs to: its registrable domain under the Public Suffix List (private entries
  * included, as browsers read it), or the host itself for an IP address, `localhost`, or a host that is a
@@ -163,7 +195,7 @@ export function siteOf(host: string): string {
 	const bare = host.toLowerCase().replace(/\.$/, '');
 	if (bare.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(bare) || bare === 'localhost')
 		return bare;
-	return getDomain(bare, { allowPrivateDomains: true }) ?? bare;
+	return lazyGetDomain(bare, { allowPrivateDomains: true }) ?? bare;
 }
 
 type OriginProblem = 'unparsable' | 'scheme' | 'parts' | 'canonical';

@@ -22,12 +22,15 @@ import type {
     ViewBehaviorTargets,
     ViewController,
 } from "./html-directive.js";
+import { HydrationStage } from "./hydration-stage.js";
 import {
     DefaultExecutionContext,
     type ElementView,
     removeNodeSequence,
     type SyntheticView,
 } from "./view.js";
+
+export { HydrationStage };
 
 /** @public */
 export interface HydratableView<TSource = any, TParent = any>
@@ -54,13 +57,6 @@ export interface ViewNodes {
     first: Node;
     last: Node;
 }
-
-/** @public */
-export const HydrationStage = {
-    unhydrated: "unhydrated",
-    hydrating: "hydrating",
-    hydrated: "hydrated",
-} as const;
 
 /** @public */
 export class HydrationBindingError extends Error {

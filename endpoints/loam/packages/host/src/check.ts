@@ -190,6 +190,8 @@ export interface CheckHostOptions {
 	purpose: 'start' | 'serve';
 	/** The development profile's: the deployment is read as if its `[sandbox] origin` were this one (5.1). */
 	sandboxOrigin?: string;
+	/** Optional precomputed analysis matching `deployment` and `sandboxOrigin`. */
+	analysis?: DeploymentAnalysis;
 	environment?: NodeJS.ProcessEnv;
 }
 
@@ -459,10 +461,12 @@ export async function checkHost(options: CheckHostOptions): Promise<HostCheck> {
 		const smtpChecked = validateSmtpUrl(resolved.secrets.smtpUrl);
 		if (!smtpChecked.ok) refusals.push(smtpChecked.finding);
 	}
-	const analysis = await analyzeDeployment(
-		options.deployment,
-		options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }
-	);
+	const analysis =
+		options.analysis ??
+		(await analyzeDeployment(
+			options.deployment,
+			options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }
+		));
 	if (analysis.refusals.length > 0 || !analysis.deployment) {
 		refusals.push(...analysis.refusals);
 	} else {

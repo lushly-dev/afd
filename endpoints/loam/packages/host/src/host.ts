@@ -12,7 +12,7 @@
 
 import { constants as fsConstants, readFileSync } from 'node:fs';
 import { open as openFile, readFile as readFileAsync } from 'node:fs/promises';
-import type { IncomingMessage, Server } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Server as HttpsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
@@ -184,14 +184,47 @@ function readPages(site: string): Pages | HostFinding {
 async function fileResponse(
 	answer: Extract<SiteAnswer, { status: 200 }>,
 	method: string,
-	headers: Record<string, string>
+	headers: Record<string, string>,
+	outgoing: ServerResponse
 ): Promise<Response> {
-	const body = await readFileAsync(answer.file);
+	if (method !== 'HEAD' && (outgoing.destroyed || outgoing.writableEnded)) {
+		return RESPONSE_ALREADY_SENT;
+	}
 	const type = TYPES[extname(answer.file).toLowerCase()] ?? 'application/octet-stream';
-	return new Response(method === 'HEAD' ? null : body, {
-		status: 200,
-		headers: { 'content-type': type, 'content-length': String(body.length), ...headers },
-	});
+	const handle = await openFile(answer.file, 'r');
+	let handedOff = false;
+	try {
+		const info = await handle.stat();
+		if (method === 'HEAD') {
+			return new Response(null, {
+				status: 200,
+				headers: { 'content-type': type, 'content-length': String(info.size), ...headers },
+			});
+		}
+		if (outgoing.destroyed || outgoing.writableEnded) {
+			return RESPONSE_ALREADY_SENT;
+		}
+		outgoing.setHeader('content-type', type);
+		outgoing.setHeader('content-length', String(info.size));
+		for (const [k, v] of Object.entries(headers)) outgoing.setHeader(k, v);
+		outgoing.statusCode = 200;
+		const stream = handle.createReadStream({ highWaterMark: 16 * 1024, autoClose: true });
+		handedOff = true;
+		outgoing.once('close', () => {
+			if (!stream.destroyed) stream.destroy();
+		});
+		stream.once('error', () => {
+			if (!outgoing.destroyed) outgoing.destroy();
+		});
+		if (outgoing.destroyed || outgoing.writableEnded) {
+			stream.destroy();
+			return RESPONSE_ALREADY_SENT;
+		}
+		stream.pipe(outgoing);
+		return RESPONSE_ALREADY_SENT;
+	} finally {
+		if (!handedOff) await handle.close().catch(() => {});
+	}
 }
 
 /**
@@ -504,7 +537,7 @@ function shellApp(options: {
 		} else if (!isScriptOrStyle(answer.file)) {
 			headers['content-security-policy'] = INERT_POLICY;
 		}
-		return fileResponse(answer, method, headers);
+		return fileResponse(answer, method, headers, c.env.outgoing);
 	});
 	return app;
 }
@@ -547,10 +580,15 @@ function sandboxApp(options: { site: string; origin: string; sandboxOrigin: stri
 				: extname(answer.file).toLowerCase() === '.html'
 					? policy
 					: undefined;
-		return fileResponse(answer, c.req.method, {
-			'cache-control': 'no-cache',
-			...(own ? { 'content-security-policy': own } : {}),
-		});
+		return fileResponse(
+			answer,
+			c.req.method,
+			{
+				'cache-control': 'no-cache',
+				...(own ? { 'content-security-policy': own } : {}),
+			},
+			c.env.outgoing
+		);
 	});
 	return app;
 }
@@ -792,6 +830,7 @@ async function construct(
 		dist: config.dist,
 		purpose: internals.start ? 'start' : 'serve',
 		...(internals.sandboxOrigin ? { sandboxOrigin: internals.sandboxOrigin } : {}),
+		...(internals.analysis && !internals.sandboxOrigin ? { analysis: internals.analysis } : {}),
 	});
 	if (checked.refusals.length > 0) throw new HostError(checked.refusals);
 	// Every module's name before anything opens (10.2.1, T37).
@@ -834,6 +873,7 @@ async function construct(
 			deployment: config.deployment,
 			dist: config.dist,
 			...(internals.sandboxOrigin ? { sandboxOrigin: internals.sandboxOrigin } : {}),
+			...(checked.analysis ? { analysis: checked.analysis } : {}),
 		});
 		if (!written.ok) throw new HostError(written.refusals);
 		memory.mounts = written.mounts;

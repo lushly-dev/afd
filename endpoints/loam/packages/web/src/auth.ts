@@ -10,8 +10,8 @@ import { passkeyClient } from '@better-auth/passkey/client';
 import {
 	type AuthAdapter,
 	type AuthSessionState,
-	BetterAuthAdapter,
 	type BetterAuthAdapterOptions,
+	BetterAuthSessionAdapter,
 	type OrganizationAccess,
 	type OrganizationInvitation,
 	type PasskeyRow,
@@ -20,7 +20,6 @@ import {
 } from '@lushly-dev/afd-auth';
 import type { LoamAccountAccessV1 } from '@lushly-dev/loam-kernel';
 import { createAuthClient } from 'better-auth/client';
-import { organizationClient } from 'better-auth/client/plugins';
 import type { ProviderIdentity } from './identity.js';
 
 type BetterAuthClient = BetterAuthAdapterOptions['client'];
@@ -229,11 +228,11 @@ function loamPasskeys(client: BetterAuthClient): NonNullable<AuthAdapter['passke
 	};
 }
 
-const makeClient = (authBase: string, org = false) =>
+const makeClient = (authBase: string) =>
 	createAuthClient({
 		baseURL: authBase,
 		fetchOptions: { credentials: 'same-origin' },
-		plugins: org ? [passkeyClient(), organizationClient()] : [passkeyClient()],
+		plugins: [passkeyClient()],
 	}) as unknown as BetterAuthClient;
 
 /**
@@ -246,8 +245,8 @@ export function createProviderAdapter(
 	identity: Pick<ProviderIdentity, 'membershipMayHaveChanged'>,
 	view: Window = window
 ): AuthAdapter {
-	const client = makeClient(authBase, true);
-	const adapter = new BetterAuthAdapter({ client, initial });
+	const client = makeClient(authBase);
+	const adapter = new BetterAuthSessionAdapter({ client, initial });
 	const real = Object.assign(adapter, {
 		sessions: loamSessions(authBase),
 		passkeys: loamPasskeys(client),

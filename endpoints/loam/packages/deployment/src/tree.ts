@@ -68,7 +68,37 @@ export async function listCopy(
 	options: CopyOptions
 ): Promise<Array<{ source: string; path: string }>> {
 	const copies: Array<{ source: string; path: string }> = [];
-	const visit = async (full: string, path: string, within: readonly string[]): Promise<void> => {
+	const visitDir = async (full: string, path: string, within: readonly string[]): Promise<void> => {
+		const here = await realpath(full);
+		const entries = await readdir(full, { withFileTypes: true });
+		// Another package left in the tree, such as hello's for another manifest, is not part of this.
+		if (path !== '' && entries.some((entry) => entry.name === OUTPUT_MARKER)) return;
+		const nextWithin = [...within, here];
+		for (const entry of entries) {
+			const { name } = entry;
+			if (SKIPPED_NAMES.has(name) || name === OUTPUT_MARKER) continue;
+			const childFull = join(full, name);
+			if (options.skip && isWithin(childFull, options.skip)) continue;
+			const childPath = path ? `${path}/${name}` : name;
+			if (entry.isSymbolicLink()) {
+				const target = await linkTarget(childFull);
+				if (
+					target === undefined ||
+					!isWithin(target, options.root) ||
+					nextWithin.includes(target)
+				) {
+					options.onEscape(childFull);
+					continue;
+				}
+				await visitAny(target, childPath, nextWithin);
+			} else if (entry.isDirectory()) {
+				await visitDir(childFull, childPath, nextWithin);
+			} else if (entry.isFile()) {
+				copies.push({ source: childFull, path: childPath });
+			}
+		}
+	};
+	const visitAny = async (full: string, path: string, within: readonly string[]): Promise<void> => {
 		if (options.skip && isWithin(full, options.skip)) return;
 		const info = await lstat(full);
 		if (info.isSymbolicLink()) {
@@ -77,34 +107,57 @@ export async function listCopy(
 				options.onEscape(full);
 				return;
 			}
-			await visit(target, path, within);
+			await visitAny(target, path, within);
 		} else if (info.isDirectory()) {
-			const here = await realpath(full);
-			const names = await readdir(full);
-			// Another package left in the tree, such as hello's for another manifest, is not part of this.
-			if (path !== '' && names.includes(OUTPUT_MARKER)) return;
-			for (const name of names) {
-				if (SKIPPED_NAMES.has(name) || name === OUTPUT_MARKER) continue;
-				await visit(join(full, name), path ? `${path}/${name}` : name, [...within, here]);
-			}
+			await visitDir(full, path, within);
 		} else if (info.isFile()) {
 			copies.push({ source: full, path });
 		}
 	};
-	await visit(from, '', []);
+	await visitAny(from, '', []);
 	return copies;
 }
+
+const COPY_CONCURRENCY = 8;
 
 /** Writes what `listCopy` listed below `to`. */
 export async function copyListed(
 	copies: ReadonlyArray<{ source: string; path: string }>,
 	to: string
 ): Promise<void> {
-	for (const { source, path } of copies) {
+	if (copies.length === 0) return;
+	const dirs = new Set<string>();
+	const targets = copies.map(({ source, path }) => {
 		const target = join(to, path);
-		await mkdir(dirname(target), { recursive: true });
-		await copyFile(source, target);
+		dirs.add(dirname(target));
+		return { source, target };
+	});
+	const dirResults = await Promise.allSettled(
+		[...dirs].map((dir) => mkdir(dir, { recursive: true }))
+	);
+	for (const result of dirResults) {
+		if (result.status === 'rejected') throw result.reason;
 	}
+	let cursor = 0;
+	let failed = false;
+	let firstError: unknown;
+	const worker = async () => {
+		while (!failed && cursor < targets.length) {
+			const item = targets[cursor++];
+			if (!item) break;
+			try {
+				await copyFile(item.source, item.target);
+			} catch (error) {
+				if (!failed) {
+					failed = true;
+					firstError = error;
+				}
+				break;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(COPY_CONCURRENCY, targets.length) }, worker));
+	if (failed) throw firstError;
 }
 
 /** Whether a directory is absent, empty or one Loam's tools wrote, so replacing it loses nothing. */

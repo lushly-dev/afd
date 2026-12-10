@@ -14,6 +14,11 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
 import { buildInto } from './frame-out.mjs';
+import {
+	minifyCssTemplates,
+	minifyHtmlTemplates,
+	shortenPrivateCssProps,
+} from './minify-css-templates.mjs';
 import { bundleModules, writeModuleRecord } from './module-record.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -41,7 +46,12 @@ async function bundle(entry, name) {
 		configFile: false,
 		root,
 		logLevel: 'warn',
-		plugins: [definesWithoutAwait],
+		plugins: [
+			definesWithoutAwait,
+			minifyCssTemplates(),
+			minifyHtmlTemplates(),
+			shortenPrivateCssProps(),
+		],
 		define: { 'process.env.NODE_ENV': '"production"' },
 		build: {
 			write: false,

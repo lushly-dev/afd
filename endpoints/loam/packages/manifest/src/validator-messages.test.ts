@@ -58,8 +58,17 @@ function expectAjvMessages(errors: readonly ValidatorError[]): void {
 describe('messageOf', () => {
 	it('knows every keyword a generated validator reports', () => {
 		const used = new Set<string>();
-		for (const code of Object.values(compileValidators()))
+		for (const code of Object.values(compileValidators())) {
 			for (const [, keyword] of code.matchAll(/keyword:"([^"]+)"/g)) used.add(keyword as string);
+			for (const [, keyword] of code.matchAll(/__e[l]?\(vErrors,[^,]+,"([^"]+)"/g))
+				used.add(keyword as string);
+			for (const [, keyword] of code.matchAll(/__f\(validate\d+,[^,]+,"([^"]+)"/g))
+				used.add(keyword as string);
+			if (code.includes('__eq(')) used.add('required');
+			if (code.includes('__et(')) used.add('type');
+			if (code.includes('__ep(')) used.add('pattern');
+		}
+		expect(used.size).toBeGreaterThan(15);
 		expect([...used].filter((keyword) => !Object.hasOwn(KEYWORDS, keyword)).sort()).toEqual([]);
 	}, 30_000);
 

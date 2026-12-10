@@ -80,3 +80,11 @@ it('bundles them from /mock-capabilities', async () => {
 	}
 	expect(inputs.filter((input) => input.includes('src/testing/'))).toEqual([]);
 });
+
+it('keeps BetterAuth capabilities out of BetterAuthSessionAdapter', async () => {
+	const inputs = await bundledInputs("export { BetterAuthSessionAdapter } from './src/index.ts';");
+	expect(inputs.some((input) => input.endsWith('src/adapters/better-auth-session.ts'))).toBe(true);
+	expect(
+		inputs.filter((input) => input.endsWith('src/adapters/better-auth-capabilities.ts'))
+	).toEqual([]);
+});

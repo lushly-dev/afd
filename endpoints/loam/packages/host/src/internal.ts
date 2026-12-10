@@ -7,6 +7,7 @@
 
 import { createServer as createHttpServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
+import type { DeploymentAnalysis } from '@lushly-dev/loam-deployment';
 import type { DataLock } from './lock.js';
 import type { HostLogWriter } from './log.js';
 import type { TestOAuthV1 } from './provider.js';
@@ -34,6 +35,8 @@ export interface HostInternals {
 		log?: HostLogWriter;
 		/** Graceful shutdown drain timeout in ms (3.8 default 10,000 ms for `start`). */
 		drainMs?: number;
+		/** Precomputed deployment analysis from `dev` when `sandboxOrigin` was not overridden. */
+		analysis?: DeploymentAnalysis;
 	};
 }
 

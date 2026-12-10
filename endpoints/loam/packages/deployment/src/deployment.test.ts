@@ -1827,4 +1827,30 @@ describe('P7-A4: a deployment admits a worker app as a view app (phase 7, step 6
 			['VIEW_SANDBOX_ORIGIN_INVALID', 'apps.groceries'],
 		]);
 	});
+
+	it('rechecks credential containment against live package directories even when analysis is supplied', async () => {
+		const paths = await layout(listing('[sandbox]\norigin = "https://sandbox.example.com"\n\n'), {
+			groceries: worker,
+		});
+		await bundles(paths.root);
+		const analysis = await analyzeDeployment(paths.config);
+		expect(analysis.refusals).toEqual([]);
+		const mutated = {
+			...analysis,
+			instances: analysis.instances.map((inst) => ({
+				...inst,
+				directory: dirname(paths.config),
+			})),
+		};
+		const result = await writeDeployment({
+			config: paths.config,
+			dist: paths.dist,
+			out: paths.out,
+			analysis: mutated,
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.refusals.some((r) => r.code === 'DEPLOYMENT_PATH_INVALID')).toBe(true);
+		}
+	});
 });

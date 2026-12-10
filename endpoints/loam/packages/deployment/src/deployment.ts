@@ -30,6 +30,7 @@ import { DEFAULT_WORKSPACE_V2, readProjection } from '@lushly-dev/loam-manifest/
 import {
 	analyzeDeployment,
 	appKey,
+	type DeploymentAnalysis,
 	type DeploymentFinding,
 	type DeploymentNotice,
 	type InstanceEffect,
@@ -84,6 +85,8 @@ export interface WriteDeploymentOptions {
 	host?: HostKindV1;
 	/** The platform a desktop deployment is written for (its origins, `mounts.json`'s ACL). Default: this one. */
 	platform?: NodeJS.Platform;
+	/** Optional precomputed analysis from the caller (same config, `host`, and `sandboxOrigin`), to skip re-reading. */
+	analysis?: DeploymentAnalysis;
 }
 
 export type WriteDeploymentResult =
@@ -492,6 +495,30 @@ async function pathRefusals(
 			)
 		);
 	}
+	for (const [index, instance] of instances.entries()) {
+		const appDir = appDirs[index] as string;
+		if (secrets.some((secret) => isWithin(secret, appDir))) {
+			found.push(
+				pathRefusal(
+					appKey(instance.id, '/package'),
+					'This package holds the deployment file or a credential, and it is served whole.',
+					'Keep them outside every package; `loam app pack` writes a package of its own.'
+				)
+			);
+		}
+	}
+	for (const [index, pack] of packs.entries()) {
+		const packDir = packDirs[index] as string;
+		if (secrets.some((secret) => isWithin(secret, packDir))) {
+			found.push(
+				pathRefusal(
+					`packs.${pack.id}.path`,
+					'This agent pack directory holds the deployment file or a credential.',
+					'Keep deployment files and credentials outside every pack directory.'
+				)
+			);
+		}
+	}
 	// Prevent raw pack source files (`.mcp.json`, scripts, etc.) from being published via `--dist` or an app package (T42).
 	for (const [index, pack] of packs.entries()) {
 		const packDir = packDirs[index] as string;
@@ -612,11 +639,13 @@ async function planCopy(
 export async function writeDeployment(
 	options: WriteDeploymentOptions
 ): Promise<WriteDeploymentResult> {
-	const analysis = await analyzeDeployment(options.config, {
-		...(options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }),
-		...(options.host === undefined ? {} : { host: options.host }),
-		desktop: options.platform === undefined ? {} : { platform: options.platform },
-	});
+	const analysis =
+		options.analysis ??
+		(await analyzeDeployment(options.config, {
+			...(options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }),
+			...(options.host === undefined ? {} : { host: options.host }),
+			desktop: options.platform === undefined ? {} : { platform: options.platform },
+		}));
 	const warnings = [...analysis.instanceRefusals, ...analysis.warnings];
 	const stop = (refusals: DeploymentFinding[]): WriteDeploymentResult => ({
 		ok: false,
