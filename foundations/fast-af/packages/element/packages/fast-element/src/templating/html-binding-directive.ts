@@ -17,7 +17,7 @@ import {
     type ViewBehaviorFactory,
     type ViewController,
 } from "./html-directive.js";
-import { HydrationStage } from "./hydration-view.js";
+import { HydrationStage } from "./hydration-stage.js";
 import { Markup } from "./markup.js";
 import { createChildView, hydrateChildView, removeNodeSequence } from "./view.js";
 

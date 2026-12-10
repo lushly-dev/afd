@@ -59,6 +59,18 @@ export interface BetterAuthAdapterOptions {
 	initial?: AuthSessionState;
 	onListenerError?: ListenerErrorHandler;
 }
+export class BetterAuthSessionAdapter implements AuthAdapter {
+	constructor(options: BetterAuthAdapterOptions);
+	protected readonly client: BetterAuthClient;
+	protected currentState: AuthSessionState;
+	protected onSessionIdentityChanged(): void;
+	signIn(options: SignInOptions): Promise<SignInOutcome>;
+	signOut(): Promise<void>;
+	refresh(): Promise<void>;
+	getSession(): AuthSessionState;
+	onAuthStateChange(callback: (state: AuthSessionState) => void): { unsubscribe: () => void; };
+	dispose(): void;
+}
 export interface CredentialsSignInOptions {
 	method: 'credentials';
 	email: string;

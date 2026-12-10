@@ -22,6 +22,8 @@ export function pluginAjv(options?: Record<string, unknown>): {
 	getSchema(id: string): ((data: unknown) => boolean) & { errors?: unknown[] | null };
 };
 export function readShapeSchema(): { $id: string };
+export function stripAnnotations<T>(node: T): T;
+export function toModule(source: string, options?: { compact?: boolean }): string;
 export function compileValidators(): Record<string, string>;
 export function generateTypes(): Promise<string>;
 export function generateFacts(): string;

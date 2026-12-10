@@ -1,8 +1,18 @@
 import { cpSync, existsSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import {
+	minifyCssTemplates,
+	minifyHtmlTemplates,
+	shortenPrivateCssProps,
+} from '../renderer/scripts/minify-css-templates.mjs';
 import { recordModules } from '../renderer/scripts/module-record.mjs';
+import { narrowAiClient } from './scripts/narrow-ai-client.mjs';
+import { narrowBetterFetch } from './scripts/narrow-auth.mjs';
+import { narrowFastHydration } from './scripts/narrow-fast-hydration.mjs';
+import { narrowMcpClient } from './scripts/narrow-mcp.mjs';
 import { narrowZodFromJsonSchema, zodJitlessByDefault } from './scripts/narrow-zod.mjs';
+import { splitZodCore } from './scripts/split-zod-core.mjs';
 
 /**
  * The copilot's runtime frame (phase 5 specification, 3.2): `@lushly-dev/loam-copilot`'s `dist/frame/`, copied to
@@ -73,6 +83,16 @@ export default defineConfig({
 	plugins: [
 		zodJitlessByDefault(),
 		narrowZodFromJsonSchema(),
+		splitZodCore(),
+		narrowMcpClient(),
+		narrowAiClient(),
+		narrowBetterFetch(),
+		narrowFastHydration(),
+		minifyCssTemplates(),
+		minifyHtmlTemplates(),
+		shortenPrivateCssProps({
+			exclude: ['--_sidebar-width', '--_inspector-width', '--_panel-height'],
+		}),
 		copilotFrame(),
 		rendererFrame(),
 		// What the shell ships, for the desktop's third-party notices (#2808); beside `dist/`, not in it.

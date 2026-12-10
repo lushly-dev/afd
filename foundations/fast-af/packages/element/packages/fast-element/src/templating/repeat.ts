@@ -18,7 +18,8 @@ import {
     type ViewBehaviorFactory,
     type ViewController,
 } from "./html-directive.js";
-import { HydrationStage, type HydrationView } from "./hydration-view.js";
+import { HydrationStage } from "./hydration-stage.js";
+import type { HydrationView } from "./hydration-view.js";
 import { Markup } from "./markup.js";
 import type {
     CaptureType,

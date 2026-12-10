@@ -6,7 +6,11 @@
 
 import { chmod, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type WriteDeploymentResult, writeDeployment } from '@lushly-dev/loam-deployment';
+import {
+	type DeploymentAnalysis,
+	type WriteDeploymentResult,
+	writeDeployment,
+} from '@lushly-dev/loam-deployment';
 import { restrictAcls } from './acl.js';
 
 export const PUBLIC_DIRECTORY = 'public';
@@ -21,14 +25,45 @@ export async function ensureDataDirectory(data: string): Promise<void> {
 	if (created !== undefined && process.platform === 'win32') restrictAcls([data]);
 }
 
+const CHMOD_CONCURRENCY = 8;
+
 /** Every file 0600 and every directory 0700, below `directory` and itself. */
 export async function makePrivate(directory: string): Promise<void> {
-	await chmod(directory, 0o700);
-	for (const entry of await readdir(directory, { withFileTypes: true })) {
-		const path = join(directory, entry.name);
-		if (entry.isDirectory()) await makePrivate(path);
-		else if (entry.isFile()) await chmod(path, 0o600);
+	const files: string[] = [];
+	const dirs: string[] = [directory];
+	while (dirs.length > 0) {
+		const current = dirs.pop() as string;
+		await chmod(current, 0o700);
+		for (const entry of await readdir(current, { withFileTypes: true })) {
+			const path = join(current, entry.name);
+			if (entry.isDirectory()) {
+				dirs.push(path);
+			} else if (entry.isFile()) {
+				files.push(path);
+			}
+		}
 	}
+	if (files.length === 0) return;
+	let cursor = 0;
+	let failed = false;
+	let firstError: unknown;
+	const worker = async () => {
+		while (!failed && cursor < files.length) {
+			const file = files[cursor++];
+			if (!file) break;
+			try {
+				await chmod(file, 0o600);
+			} catch (error) {
+				if (!failed) {
+					failed = true;
+					firstError = error;
+				}
+				break;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(CHMOD_CONCURRENCY, files.length) }, worker));
+	if (failed) throw firstError;
 }
 
 /**
@@ -41,6 +76,8 @@ export async function writeSite(options: {
 	dist: string;
 	/** The development profile's sandbox origin, written in place of the file's (5.1). */
 	sandboxOrigin?: string;
+	/** Optional precomputed hosted analysis matching `deployment` and `sandboxOrigin`. */
+	analysis?: DeploymentAnalysis;
 }): Promise<WriteDeploymentResult & { site: string }> {
 	const publicDirectory = join(options.data, PUBLIC_DIRECTORY);
 	const site = join(options.data, SITE_DIRECTORY);
@@ -56,6 +93,7 @@ export async function writeSite(options: {
 		// `--host hosted` (3.3): the projection names the hosted server; `loam-host` serves nothing else.
 		host: 'hosted',
 		...(options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }),
+		...(options.analysis === undefined ? {} : { analysis: options.analysis }),
 	});
 	if (written.ok) await makePrivate(publicDirectory);
 	return { ...written, site };

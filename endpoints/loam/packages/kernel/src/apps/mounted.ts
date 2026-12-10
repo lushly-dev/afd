@@ -11,9 +11,10 @@ import {
 	type CommandResult,
 	failure,
 	type JournalRecord,
+	type JsonSchema,
 	success,
 } from '@lushly-dev/afd-core';
-import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestV5, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
@@ -1165,11 +1166,16 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	 * agent keep the entry's own exposure.
 	 */
 	function define(command: CatalogCommandV1): ZodCommandDefinition {
-		return defineCommand({
+		const jsonSchema = (command.inputSchema ?? {
+			type: 'object',
+			additionalProperties: true,
+		}) as JsonSchema;
+		return defineCommandWithSchema({
 			name: command.name,
 			description: command.description,
 			mutation: command.mutation,
 			input: looseInput,
+			jsonSchema,
 			advertisedInputSchema: command.inputSchema as never,
 			...(command.title !== undefined ? { title: command.title } : {}),
 			...(command.destructive ? { destructive: true } : {}),

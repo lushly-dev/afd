@@ -7,6 +7,7 @@
 // Adapters
 export type { BetterAuthAdapterOptions } from './adapters/better-auth.js';
 export { BetterAuthAdapter } from './adapters/better-auth.js';
+export { BetterAuthSessionAdapter } from './adapters/better-auth-session.js';
 export type { MockAuthAdapterOptions } from './adapters/mock.js';
 export { MockAuthAdapter } from './adapters/mock.js';
 // Built-in command names (always allowed by the middleware)

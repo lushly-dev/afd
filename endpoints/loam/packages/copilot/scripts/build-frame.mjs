@@ -15,10 +15,12 @@ import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
 import { buildInto } from '../../renderer/scripts/frame-out.mjs';
 import { bundleModules, writeModuleRecord } from '../../renderer/scripts/module-record.mjs';
+import { narrowCopilotRuntime } from './narrow-runtime.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = join(root, 'dist/frame');
 const stub = join(root, 'src/sdk-stub.ts');
+const devtoolsStub = join(root, 'src/devtools-stub.ts');
 const modules = new Set();
 
 async function bundle(entry, name) {
@@ -26,10 +28,12 @@ async function bundle(entry, name) {
 		configFile: false,
 		root,
 		logLevel: 'warn',
+		plugins: [narrowCopilotRuntime()],
 		resolve: {
 			alias: [
 				{ find: /^@anthropic-ai\/sdk$/, replacement: stub },
 				{ find: /^openai$/, replacement: stub },
+				{ find: /^@tanstack\/ai-event-client$/, replacement: devtoolsStub },
 			],
 		},
 		define: { 'process.env.NODE_ENV': '"production"' },

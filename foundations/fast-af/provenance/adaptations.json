@@ -2556,11 +2556,11 @@
       "upstream_sha256": "499b23171373e77328739a4149ea1ee20790cd711193597b76d7e3ddf1abf259",
       "staged_path": "packages/element/packages/fast-element/src/templating/html-binding-directive.ts",
       "staged_sha256": "499b23171373e77328739a4149ea1ee20790cd711193597b76d7e3ddf1abf259",
-      "current_import_sha256": "5323700a4b8a4241b1eee5b7fd19feddb9df8eb1e57a1afe78950a576f813362",
+      "current_import_sha256": "60d43aaf1eed142ca1e629340d1c362b0c00a077d764692ed5eb46b46fcc0fb2",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/html-directive.ts",
@@ -2592,11 +2592,11 @@
       "upstream_sha256": "1e0459c993f46d153edfeca201c956ac65dbf2a0bed67fa34fb294457889497e",
       "staged_path": "packages/element/packages/fast-element/src/templating/hydration-view.ts",
       "staged_sha256": "1e0459c993f46d153edfeca201c956ac65dbf2a0bed67fa34fb294457889497e",
-      "current_import_sha256": "35f0ca194460953eba4df67e3865de2984d5d72f3792f35a94c102ee6e7a6ead",
+      "current_import_sha256": "c5e444c55dc1e80ee615e3da440910189700fe88e13200c9057b897e2bdcfd64",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/markup.ts",
@@ -2688,11 +2688,11 @@
       "upstream_sha256": "b0e260294431c539de497f12672e2d1de16acbdf2b80774d61f83840c959a471",
       "staged_path": "packages/element/packages/fast-element/src/templating/render.ts",
       "staged_sha256": "b0e260294431c539de497f12672e2d1de16acbdf2b80774d61f83840c959a471",
-      "current_import_sha256": "057d6a95881091bcc28e2e4be5580c7bbc709f62d871f73a437111d98a676b5f",
+      "current_import_sha256": "16ec5babd8302cf7f128dd145fdd3c5f8b33689546e547c48d030d8eb6e3057b",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first"
+      "import_reason": "Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/repeat-lifecycle.pw.spec.ts",
@@ -2724,11 +2724,11 @@
       "upstream_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
       "staged_path": "packages/element/packages/fast-element/src/templating/repeat.ts",
       "staged_sha256": "d0e45b04d1bbeacb641a34871d7a2291e4acd11bd9b7a10d716cc3acb639ced3",
-      "current_import_sha256": "b6d77c7db0cfba0307ecc656149b24c2da8dddc77357e750c7411e418dbccc03",
+      "current_import_sha256": "fefbdb44a7ca6de5701a6d8268165a9503bab0701f9bc2f9a7c35739d03c1aab",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815)"
+      "import_reason": "Took Microsoft FAST Element 3.0.2-3.1.4 (microsoft/fast 1b389e82..d26aa135) by three-way merge, renaming @microsoft/fast-element to @lushly-dev/fast-element and keeping createChildView; Hydrated views keep a scoped host's registry, and a controller replaced by a late template is disconnected first; Optimize SubscriberSet unsubscribe/notify and repeat multi-splice recycling for violet-data-grid (#4815); Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
     },
     {
       "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/slotted.pw.spec.ts",
@@ -5821,6 +5821,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Guard the scoped polyfill's standard-option mapping in a production bundle and pin the external-polyfill path (#4329)"
+    },
+    {
+      "path": "foundations/fast-af/packages/element/packages/fast-element/src/templating/hydration-stage.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "f5a46bff5f2db8e733ce1f801a7b4e8c1b7087201501e31476816e864cea1593",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Extract HydrationStage into hydration-stage.ts so client-only bundles tree-shake SSR hydration"
     }
   ]
 }

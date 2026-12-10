@@ -14,7 +14,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { analyzeDeployment } from '@lushly-dev/loam-deployment';
+import { analyzeDeployment, type DeploymentAnalysis } from '@lushly-dev/loam-deployment';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { environmentFindings, hasCopilot } from './check.js';
 import {
@@ -190,17 +190,20 @@ export function devServerConfig(options: {
 	return { server, origin, sandboxOrigin };
 }
 
-/**
- * Whether the deployment needs the sandbox's origin: a view app, a `[copilot]`, whose frame is served there (phase 5
- * specification, 10.2.2), or a `[sandbox]` of its own.
- */
-export async function needsSandbox(deployment: string): Promise<boolean> {
-	const analysis = await analyzeDeployment(deployment);
+function analysisNeedsSandbox(analysis: DeploymentAnalysis): boolean {
 	return (
 		analysis.deployment?.sandbox !== undefined ||
 		hasCopilot(analysis) ||
 		analysis.instances.some(({ rawKind }) => rawKind === 'view')
 	);
+}
+
+/**
+ * Whether the deployment needs the sandbox's origin: a view app, a `[copilot]`, whose frame is served there (phase 5
+ * specification, 10.2.2), or a `[sandbox]` of its own.
+ */
+export async function needsSandbox(deployment: string): Promise<boolean> {
+	return analysisNeedsSandbox(await analyzeDeployment(deployment));
 }
 
 /** Each module file's default export, which must be a `HostModule` by its shape; `createLoamHost` checks its name. */
@@ -231,11 +234,28 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 	const servers: Server[] = [];
 	let handedOver = false;
 	try {
-		await writePrivate(join(data, '.gitignore'), DEV_GITIGNORE);
-		// 2. The certificate and the secret, kept across runs.
-		const tls = await ensureCertificate(data);
-		const secret = await ensureAuthSecret(data);
-		const mail = await createMailSink(data);
+		// 2. The certificate, secret, mail sink, .gitignore and deployment analysis are independent: overlap them,
+		// and wait for every started operation to settle before releasing the lock or reporting the first error
+		// in original startup order.
+		const [gitignoreSettled, tlsSettled, secretSettled, mailSettled, analysisSettled] =
+			await Promise.allSettled([
+				writePrivate(join(data, '.gitignore'), DEV_GITIGNORE),
+				ensureCertificate(data),
+				ensureAuthSecret(data),
+				createMailSink(data),
+				analyzeDeployment(deployment),
+			]);
+		for (const result of [gitignoreSettled, tlsSettled, secretSettled, mailSettled]) {
+			if (result.status === 'rejected') throw result.reason;
+		}
+		const tls = (
+			tlsSettled as PromiseFulfilledResult<Awaited<ReturnType<typeof ensureCertificate>>>
+		).value;
+		const secret = (
+			secretSettled as PromiseFulfilledResult<Awaited<ReturnType<typeof ensureAuthSecret>>>
+		).value;
+		const mail = (mailSettled as PromiseFulfilledResult<Awaited<ReturnType<typeof createMailSink>>>)
+			.value;
 		// 3. Both listeners bound before the configuration exists, so the origin is the bound port's.
 		const recorded = readDevPorts(data);
 		if (recorded && options.port !== undefined && options.port !== recorded.port) {
@@ -259,9 +279,11 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 			'shell',
 			true
 		);
+		if (analysisSettled.status === 'rejected') throw analysisSettled.reason;
+		const initialAnalysis = analysisSettled.value;
 		let sandboxPort: number | undefined;
 		let sandbox: Server | undefined;
-		if (await needsSandbox(deployment)) {
+		if (analysisNeedsSandbox(initialAnalysis)) {
 			sandbox = createHostServer(material);
 			servers.push(sandbox);
 			// A view app added after `dev.json` was written binds a free port and leaves the origin as it is.
@@ -300,7 +322,7 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 			[HOST_INTERNALS]: {
 				lock,
 				servers: { shell, ...(sandbox ? { sandbox } : {}) },
-				...(sandboxOrigin ? { sandboxOrigin } : {}),
+				...(sandboxOrigin ? { sandboxOrigin } : { analysis: initialAnalysis }),
 				...(options.rateLimit ? { rateLimit: options.rateLimit } : {}),
 				...(options.testOAuth ? { testOAuth: options.testOAuth } : {}),
 			},

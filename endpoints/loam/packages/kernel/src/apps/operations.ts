@@ -5,9 +5,9 @@
 
 import { type CommandError, type CommandResult, failure, success } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
-import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestRefusal, ManifestV5, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
-import { z } from 'zod';
+import * as z from 'zod/mini';
 import {
 	type AppCommandRowV1,
 	type AppSpecialistRuntimeV1,
@@ -498,31 +498,39 @@ export function createOperations(
 	};
 }
 
-const refuseInput = z.strictObject({ command: z.string().max(256) });
+const refuseInput = z.strictObject({ command: z.string().check(z.maxLength(256)) });
+const refuseInputSchema = {
+	type: 'object' as const,
+	properties: { command: { type: 'string' as const, maxLength: 256 } },
+	required: ['command'],
+	additionalProperties: false,
+};
 
 /** The commands the port refuses through, so a refusal reaches the journal (5.3). */
 export function createRefusalCommands(): ZodCommandDefinition[] {
 	return [
-		defineCommand<typeof refuseInput, never>({
+		defineCommandWithSchema<typeof refuseInput, never>({
 			name: 'app-call-refuse',
 			description: 'Refuses a call an app may not make, so the refusal reaches the journal',
 			category: 'app',
 			mutation: false,
 			executionTime: 'instant',
 			input: refuseInput,
+			jsonSchema: refuseInputSchema,
 			// AFD's fixed refusal (phase 5 specification, 9.1's step 3): no command name and no details reach the caller; the
 			// journal holds the name in this entry's input, and the calling app in its context.
 			async handler() {
 				return failure(callNotGranted());
 			},
-		}),
-		defineCommand<typeof refuseInput, never>({
+		}) as unknown as ZodCommandDefinition,
+		defineCommandWithSchema<typeof refuseInput, never>({
 			name: 'app-modal-refuse',
 			description: "Refuses a view's modal during its cooldown",
 			category: 'app',
 			mutation: false,
 			executionTime: 'instant',
 			input: refuseInput,
+			jsonSchema: refuseInputSchema,
 			async handler() {
 				return kernelFailure(
 					'OVERLAY_COOLDOWN',
@@ -531,14 +539,15 @@ export function createRefusalCommands(): ZodCommandDefinition[] {
 					{ retryable: true }
 				);
 			},
-		}),
-		defineCommand<typeof refuseInput, never>({
+		}) as unknown as ZodCommandDefinition,
+		defineCommandWithSchema<typeof refuseInput, never>({
 			name: 'app-nested-refuse',
 			description: 'Refuses a mutation from inside a handler, so the refusal reaches the journal',
 			category: 'app',
 			mutation: false,
 			executionTime: 'instant',
 			input: refuseInput,
+			jsonSchema: refuseInputSchema,
 			async handler(input) {
 				return kernelFailure(
 					'NESTED_MUTATION_REFUSED',
@@ -547,6 +556,6 @@ export function createRefusalCommands(): ZodCommandDefinition[] {
 					{ details: { command: input.command } }
 				);
 			},
-		}),
+		}) as unknown as ZodCommandDefinition,
 	] as unknown as ZodCommandDefinition[];
 }
