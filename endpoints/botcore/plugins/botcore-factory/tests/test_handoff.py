@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import NO_OP
 
 from botcore_factory import handoff
 from botcore_factory.events import is_open, view
@@ -2368,7 +2369,7 @@ def test_session_end_to_end_gateway_pr_open_and_enqueue_only_merge(make_run, tmp
                 "--worktree",
                 "{worktree}",
             ],
-            "validate_command": ["true"],
+            "validate_command": NO_OP,
             "prequeue": [],
             "body_check": [],
             "test_changes": [],

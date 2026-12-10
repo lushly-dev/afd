@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
+import sys
 import tomllib
 from pathlib import Path
 
@@ -28,6 +29,9 @@ FIXTURES = SCENARIOS / "fixtures"
 EXAMPLE = Path(__file__).resolve().parents[1] / "scenarios" / "repository"
 #: The foreman session tests hold the lane with (``Run.take_lane``).
 FOREMAN = "thread-foreman"
+#: A command that succeeds on every host. ``true`` is not one: a Windows host without Git's
+#: ``usr/bin`` on PATH has none, and a test that ran it failed there alone (#4780).
+NO_OP = [sys.executable, "-c", "pass"]
 
 
 def pytest_configure(config: pytest.Config) -> None:
