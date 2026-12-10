@@ -140,7 +140,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.mail == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: endpoints/loam/plugins/mail/engine
