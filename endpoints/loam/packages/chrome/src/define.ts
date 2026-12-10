@@ -71,6 +71,7 @@ export const CHROME_ELEMENTS: readonly string[] = Object.freeze([
 	'loam-modal',
 	'loam-tooltip',
 	'loam-project-list',
+	'loam-task-panel',
 ]);
 
 let defined: Promise<void> | null = null;

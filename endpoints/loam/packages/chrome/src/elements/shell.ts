@@ -77,6 +77,7 @@ export const MOCK_SIGN_IN_EMAIL = 'person@example.com';
 /** What the shell asks of the app surfaces' chunk, once a deployment or an overlay needs it. */
 export interface ShellApps {
 	readonly modalOpen: boolean;
+	syncOverlays?(): void;
 	undeclared(part: 'sidebar' | 'inspector' | 'panel'): boolean;
 	run(command: string): void;
 	start(): Promise<void>;
@@ -142,6 +143,8 @@ const template = html<LoamShell>`
 				key-shortcut="${(x) => (x.mac ? 'Meta+K' : 'Control+K')}"
 				shown-parts="${(x) => x.shownParts}"
 				unread="${(x) => x.unread}"
+				running-tasks="${(x) => x.runningTasks}"
+				?task-panel-open="${(x) => x.tasksOpen}"
 			></loam-titlebar>
 			<loam-rail
 				data-part="rail"
@@ -291,6 +294,10 @@ export class LoamShell extends FASTElement {
 	declare announcement: string;
 	/** The person's unread notices, for the title bar's inbox button; the `apps` chunk keeps it (10.3). */
 	declare unread: number;
+	/** The person's running background tasks, for the title bar indicator (Mail step F8e, §9.1). */
+	declare runningTasks: number;
+	/** Whether the background tasks panel is open (Mail step F8e, §9.1). */
+	declare tasksOpen: boolean;
 	/** The active persona's title beside the name, empty for `default` (phase 3 specification, 6.3). */
 	declare persona: string;
 	/** The rail's and the tab bar's entries, in first paint (7.2). */
@@ -356,6 +363,7 @@ export class LoamShell extends FASTElement {
 	/** The URL and the state, both ways, in a chunk loaded when stage B ends (6.3). */
 	#urlSync: Promise<UrlSyncV1> | null = null;
 	#appsLoad: Promise<void> | null = null;
+	#tasksWatcher: Promise<void> | null = null;
 	#unloading = false;
 
 	constructor() {
@@ -382,6 +390,8 @@ export class LoamShell extends FASTElement {
 			projectName: '',
 			announcement: '',
 			unread: 0,
+			runningTasks: 0,
+			tasksOpen: false,
 			persona: '',
 		} satisfies Partial<LoamShell>);
 	}
@@ -422,6 +432,7 @@ export class LoamShell extends FASTElement {
 		this.#started = null;
 		this.apps = null;
 		this.#appsLoad = null;
+		this.#tasksWatcher = null;
 		this.#unloading = false;
 		super.disconnectedCallback();
 	}
@@ -446,7 +457,9 @@ export class LoamShell extends FASTElement {
 		const view = this.ownerDocument.defaultView ?? window;
 
 		const unbind = kernel.bindShellKeys?.((action) =>
-			this.apps?.modalOpen || this.palette?.isOpen ? false : this.#performShellKey(action)
+			this.apps?.modalOpen || this.palette?.isOpen || this.tasksOpen
+				? false
+				: this.#performShellKey(action)
 		);
 		if (unbind) this.#cleanup.push(unbind);
 		this.#cleanup.push(kernel.subscribe((event) => this.#onEvent(event)));
@@ -604,6 +617,10 @@ export class LoamShell extends FASTElement {
 			.catch((cause: unknown) => {
 				if (!this.#unloading && this.$fastController.isConnected) reportError(cause);
 			});
+		// The title bar's running-tasks indicator, polling and finish notifications (Mail step F8e, §9.1).
+		void this.ensureTasksWatcher(kernel).catch((cause: unknown) => {
+			if (!this.#unloading && this.$fastController.isConnected) reportError(cause);
+		});
 		const listed = this.listsApps || this.appCount > 0;
 		// Stage B's list corrects what the boot records said (2.2), placed by the active persona's emphasis (6.2).
 		await this.#readPersona(false, false);
@@ -879,6 +896,12 @@ export class LoamShell extends FASTElement {
 		this.dataset.inspector = presentation.inspector;
 		this.dataset.panel = presentation.panel;
 		this.#measurePanelMax();
+		if (
+			this.tasksOpen &&
+			(presentation.sidebar === 'drawer' || presentation.inspector === 'drawer')
+		) {
+			this.closeTasks(false);
+		}
 		if (presentation.panel !== 'closed') this.#openCopilot();
 	}
 
@@ -992,12 +1015,53 @@ export class LoamShell extends FASTElement {
 	}
 
 	async #showPalette(): Promise<void> {
-		// An agent's palette-open closes a drawer here; the chrome's own already did.
+		// An agent's palette-open closes a drawer or tasks panel here; the chrome's own already did.
 		await this.#closeDrawer();
+		this.closeTasks(false);
 		const query = this.#pendingQuery;
 		this.#pendingQuery = '';
 		await this.preparePalette();
 		await (await this.#paletteHost)?.show(query);
+	}
+
+	/** Start the background tasks watcher once and register its disposer in `#cleanup` (ID 6). */
+	ensureTasksWatcher(kernel: LoamKernel | null = this.kernel): Promise<void> {
+		if (!kernel) return Promise.resolve();
+		this.#tasksWatcher ??= import('../tasks/task-watcher.js')
+			.then(({ watchTasks }) => {
+				if (this.kernel === kernel && this.$fastController.isConnected) {
+					this.#cleanup.push(watchTasks(this, kernel));
+				} else {
+					this.#tasksWatcher = null;
+				}
+			})
+			.catch((cause: unknown) => {
+				this.#tasksWatcher = null;
+				throw cause;
+			});
+		return this.#tasksWatcher;
+	}
+
+	/** Open or toggle the background tasks panel (Mail step F8e, §9.1), closing drawers and palette first. */
+	async openTasks(forceOpen = true): Promise<void> {
+		if (!this.kernel || !this.booted) return;
+		if (this.tasksOpen && !forceOpen) {
+			this.closeTasks(true);
+			return;
+		}
+		await this.#closeDrawer();
+		if (customElements.get('loam-palette') && this.palette?.isOpen) {
+			await this.kernel.call('palette-close');
+		}
+		const { toggleTasksPanel } = await import('../tasks/task-panel.js');
+		await toggleTasksPanel(this, forceOpen);
+	}
+
+	/** Programmatically close the background tasks panel; `restoreFocus: false` avoids stealing focus from a replacing modal. */
+	closeTasks(restoreFocus = false): void {
+		const panel = this.#q('loam-task-panel') as { close?(restoreFocus?: boolean): void } | null;
+		if (!panel && !this.tasksOpen) return;
+		panel?.close?.(restoreFocus);
 	}
 
 	async toggle(part: 'sidebar' | 'inspector' | 'panel'): Promise<void> {
@@ -1092,6 +1156,9 @@ export class LoamShell extends FASTElement {
 			case 'inbox':
 				void this.kernel?.call('section-open', { section: 'inbox' });
 				break;
+			case 'task-panel':
+				void this.openTasks(false).catch(reportError);
+				break;
 		}
 	}
 
@@ -1181,9 +1248,10 @@ export class LoamShell extends FASTElement {
 			if (resolved?.wait) this.#pending = null;
 			return;
 		}
-		// A modal of an app's, like the palette, keeps the keyboard to itself (section 8).
+		// A modal of an app's, like the palette or tasks panel, keeps the keyboard to itself (section 8).
 		const paletteOpen =
 			(customElements.get('loam-palette') !== undefined && this.palette?.isOpen === true) ||
+			this.tasksOpen === true ||
 			this.apps?.modalOpen === true;
 		if (resolved?.wait) {
 			event.preventDefault();
@@ -1318,7 +1386,7 @@ export class LoamShell extends FASTElement {
 	}
 }
 // Bound properties (`mainBusy` binds to main's `busy`, so a release clears `aria-busy`, documents specification, 6).
-for (const key of 'layout appearance presentation account gate notice lastSeq route panelMax failure booted landing mainBusy workspaceName projectName announcement unread persona'.split(
+for (const key of 'layout appearance presentation account gate notice lastSeq route panelMax failure booted landing mainBusy workspaceName projectName announcement unread runningTasks tasksOpen persona'.split(
 	' '
 ))
 	observable(LoamShell.prototype, key);

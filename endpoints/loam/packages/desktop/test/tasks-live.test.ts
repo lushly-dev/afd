@@ -13,7 +13,9 @@
  *   not claim `approvals: true`, `task-start mail-sync` runs, and calling a held command refuses with
  *   `MOUNT_APPROVAL_UNAVAILABLE` (the kernel releases nothing through it).
  */
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
@@ -25,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DesktopInvoke } from '../../web/src/desktop-ipc.ts';
 import { createDesktopMountTransport } from '../../web/src/mount-desktop.ts';
 import { type MailEngine, startMailEngine } from './fixtures/mail-engine.ts';
+import { type Desktop, openDesktop, packApp, untilInstance } from './harness';
 
 interface RecordedHttpCall {
 	method: string;
@@ -419,5 +422,390 @@ describe('Mail F8c desktop live tests (T-D1, T-D2, T-D4) against real loam-mail'
 			await kernel.dispose();
 			await store.close();
 		}
+	});
+});
+
+interface DesktopTaskFixtureServer {
+	url: string;
+	cancelledIds: string[];
+	close(): Promise<void>;
+}
+
+const DESKTOP_TU1_BEARER = 'loam-desktop-tasks-tu1-bearer';
+const DESKTOP_TU1_MARKUP = '<img src=x onerror="window.__xss=1"><b>50% done</b>';
+
+async function startDesktopTaskFixture(): Promise<DesktopTaskFixtureServer> {
+	let seq = 0;
+	const cancelledIds: string[] = [];
+	const tasks = new Map<
+		string,
+		{ taskId: string; status: string; statusMessage: string; createdAt: string }
+	>();
+	const server: Server = createServer(async (req, res) => {
+		if (req.headers.authorization !== `Bearer ${DESKTOP_TU1_BEARER}`) {
+			res.writeHead(401).end();
+			return;
+		}
+		const chunks: Buffer[] = [];
+		for await (const chunk of req) chunks.push(chunk as Buffer);
+		const bodyText = Buffer.concat(chunks).toString('utf8');
+		const msg = (bodyText ? JSON.parse(bodyText) : {}) as Record<string, unknown>;
+		const id = msg.id;
+		const method = msg.method as string;
+		const params = (msg.params ?? {}) as Record<string, unknown>;
+		const meta = (params._meta ?? {}) as Record<string, unknown>;
+		const caps = (meta['io.modelcontextprotocol/clientCapabilities'] ?? {}) as Record<
+			string,
+			unknown
+		>;
+		const extensions = (caps.extensions ?? {}) as Record<string, unknown>;
+		const wantsTask = 'io.modelcontextprotocol/tasks' in extensions;
+
+		let reply: Record<string, unknown>;
+		if (method === 'server/discover') {
+			reply = {
+				jsonrpc: '2.0',
+				id,
+				result: {
+					supportedVersions: ['2026-07-28'],
+					serverInfo: { name: 'mail-tu1-desktop', version: '1.0.0' },
+					capabilities: { tools: {}, extensions: { 'io.modelcontextprotocol/tasks': {} } },
+				},
+			};
+		} else if (method === 'tools/list') {
+			reply = {
+				jsonrpc: '2.0',
+				id,
+				result: {
+					tools: [
+						{
+							name: 'afd-help',
+							description: 'List commands',
+							inputSchema: { type: 'object', properties: {} },
+						},
+						{
+							name: 'afd-detail',
+							description: 'Describe commands',
+							inputSchema: {
+								type: 'object',
+								properties: { command: { type: 'array', items: { type: 'string' } } },
+							},
+						},
+						{
+							name: 'mail-sync',
+							description: 'Sync mail accounts',
+							inputSchema: { type: 'object', properties: {} },
+							execution: { taskSupport: 'optional' },
+						},
+						{
+							name: 'mail-status',
+							description: 'Show sync status',
+							inputSchema: { type: 'object', properties: {} },
+						},
+					],
+				},
+			};
+		} else if (method === 'tools/call') {
+			const name = params.name as string;
+			const args = (params.arguments ?? {}) as Record<string, unknown>;
+			if (name === 'afd-help') {
+				const data = {
+					success: true,
+					data: {
+						toolStrategy: 'hybrid',
+						firstClassTools: ['mail-sync', 'mail-status'],
+						commands: [
+							{ name: 'mail-sync', title: 'Sync mail', description: 'Sync mail accounts' },
+							{ name: 'mail-status', title: 'Mail status', description: 'Show sync status' },
+						],
+					},
+				};
+				reply = {
+					jsonrpc: '2.0',
+					id,
+					result: {
+						structuredContent: data,
+						content: [{ type: 'text', text: JSON.stringify(data) }],
+					},
+				};
+			} else if (name === 'afd-detail') {
+				const asked = Array.isArray(args.command) ? (args.command as string[]) : [];
+				const catalog: Record<string, Record<string, unknown>> = {
+					'mail-sync': {
+						name: 'mail-sync',
+						title: 'Sync mail',
+						description: 'Sync mail accounts',
+						mutation: true,
+						task: 'optional',
+						inputSchema: { type: 'object', properties: {} },
+						found: true,
+						callable: true,
+					},
+					'mail-status': {
+						name: 'mail-status',
+						title: 'Mail status',
+						description: 'Show sync status',
+						mutation: false,
+						inputSchema: { type: 'object', properties: {} },
+						found: true,
+						callable: true,
+					},
+				};
+				const data = {
+					success: true,
+					data: asked.map((cmd) => catalog[cmd] ?? { name: cmd, found: false }),
+				};
+				reply = {
+					jsonrpc: '2.0',
+					id,
+					result: {
+						structuredContent: data,
+						content: [{ type: 'text', text: JSON.stringify(data) }],
+					},
+				};
+			} else if (wantsTask && name === 'mail-sync') {
+				const taskId = `desktop_up_${++seq}`;
+				const record = {
+					taskId,
+					status: 'working',
+					statusMessage: DESKTOP_TU1_MARKUP,
+					createdAt: new Date().toISOString(),
+				};
+				tasks.set(taskId, record);
+				reply = {
+					jsonrpc: '2.0',
+					id,
+					result: {
+						resultType: 'task',
+						...record,
+						ttlMs: 3_600_000,
+						pollIntervalMs: 2_000,
+					},
+				};
+			} else {
+				const data = { success: true, data: { ok: true } };
+				reply = {
+					jsonrpc: '2.0',
+					id,
+					result: {
+						structuredContent: data,
+						content: [{ type: 'text', text: JSON.stringify(data) }],
+					},
+				};
+			}
+		} else if (method === 'tasks/get') {
+			const record = tasks.get(params.taskId as string);
+			reply = record
+				? {
+						jsonrpc: '2.0',
+						id,
+						result: { ...record, ttlMs: 3_600_000, pollIntervalMs: 2_000 },
+					}
+				: { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown task' } };
+		} else if (method === 'tasks/cancel') {
+			const taskId = params.taskId as string;
+			const record = tasks.get(taskId);
+			if (!record) {
+				reply = { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown task' } };
+			} else {
+				cancelledIds.push(taskId);
+				record.status = 'cancelled';
+				record.statusMessage = 'cancelled on desktop';
+				reply = {
+					jsonrpc: '2.0',
+					id,
+					result: { ...record, ttlMs: 3_600_000 },
+				};
+			}
+		} else {
+			reply = { jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method ${method}` } };
+		}
+
+		res.writeHead(200, { 'Content-Type': 'application/json' });
+		res.end(JSON.stringify(reply));
+	});
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address() as AddressInfo;
+	return {
+		url: `http://127.0.0.1:${port}/mcp`,
+		cancelledIds,
+		close: () =>
+			new Promise((resolve) => {
+				server.closeAllConnections();
+				server.close(() => resolve());
+			}),
+	};
+}
+
+describe('Mail F8e desktop WebDriver T-U1: live loam-titlebar indicator, loam-task-panel, Cancel, and plain-text statusMessage', () => {
+	let desktop: Desktop | undefined;
+	let fixture: DesktopTaskFixtureServer | undefined;
+	let scratch = '';
+
+	beforeAll(async () => {
+		fixture = await startDesktopTaskFixture();
+		scratch = await mkdtemp(join(tmpdir(), 'loam-desktop-tu1-'));
+		const tokenFile = join(scratch, 'token');
+		await writeFile(tokenFile, DESKTOP_TU1_BEARER, { mode: 0o600 });
+		const pkgDir = join(scratch, 'mail-pkg');
+		await mkdir(pkgDir, { recursive: true });
+		await writeFile(
+			join(pkgDir, 'loam-app.toml'),
+			[
+				'manifest_version = 4',
+				'protocol = 1',
+				'afd_contract = "1.0"',
+				'',
+				'[plugin]',
+				'id = "mail"',
+				'title = "Mail"',
+				'version = "0.1.0"',
+				'description = "Mail fixture for desktop WebDriver T-U1."',
+				'kind = "mounted"',
+				'domains = ["mail"]',
+				'homepage = "https://afd.dev"',
+				'',
+				'[mount]',
+				'prefix = "mail"',
+				'transport = "http"',
+				'',
+				'[[mount.tools]]',
+				'tool = "mail-sync"',
+				'effects = ["plugin-state"]',
+				'',
+				'[[mount.tools]]',
+				'tool = "mail-status"',
+				'effects = ["inspect"]',
+				'',
+				'[app]',
+				'scope_levels = ["workspace", "project"]',
+				'',
+			].join('\n')
+		);
+		const packed = await packApp(pkgDir);
+		const deployment = [
+			'deployment_version = 5',
+			'',
+			'[host]',
+			'kind = "desktop"',
+			'',
+			'[identity]',
+			'mode = "local"',
+			'',
+			'[apps.mail]',
+			'app = "mail"',
+			`package = ${JSON.stringify(packed)}`,
+			'transport = "http"',
+			`url = ${JSON.stringify(fixture.url)}`,
+			`bearer_file = ${JSON.stringify(tokenFile)}`,
+			'audience = "person"',
+			'tasks = true',
+			'',
+			'[apps.mail.commands."mail-sync"]',
+			'expose = { palette = true, agent = true }',
+			'task_state = "mail-status"',
+			'',
+			'[apps.mail.commands."mail-status"]',
+			'expose = { palette = true, agent = true }',
+			'',
+		].join('\n');
+		desktop = await openDesktop({ deployment });
+		await untilInstance(desktop, 'mail', 'ready');
+	}, 240_000);
+
+	afterAll(async () => {
+		await desktop?.close();
+		await fixture?.close();
+		if (scratch) await rm(scratch, { recursive: true, force: true });
+	});
+
+	it('T-U1 (WebKitGTK): shows live indicator, renders HTML-like statusMessage strictly as plain text, and cancels cleanly', async () => {
+		if (!desktop || !fixture) throw new Error('expected desktop and fixture');
+		const live = desktop;
+
+		const started = await live.call('task-start', { command: 'mail-sync', input: {} });
+		expect(started.success, JSON.stringify(started.error)).toBe(true);
+
+		// 1. Live <loam-titlebar> running indicator shows "Tasks 1 running".
+		await expect
+			.poll(
+				() =>
+					live.browser.execute(() => {
+						const shell = document.querySelector('loam-shell');
+						const bar = shell?.shadowRoot?.querySelector('loam-titlebar');
+						const btn = bar?.shadowRoot?.querySelector<HTMLButtonElement>('button.tasks');
+						return btn ? btn.getAttribute('aria-label') : null;
+					}),
+				{ timeout: 15_000 }
+			)
+			.toBe('Tasks 1 running');
+
+		// 2. Click the indicator to open <loam-task-panel> and inspect the row + plain-text statusMessage.
+		await live.browser.execute(() => {
+			const shell = document.querySelector('loam-shell');
+			const bar = shell?.shadowRoot?.querySelector('loam-titlebar');
+			bar?.shadowRoot?.querySelector<HTMLButtonElement>('button.tasks')?.click();
+		});
+
+		const rowState = await expect
+			.poll(
+				() =>
+					live.browser.execute(() => {
+						const shell = document.querySelector('loam-shell');
+						const panel = shell?.shadowRoot?.querySelector('loam-task-panel');
+						const dialog = panel?.shadowRoot?.querySelector('dialog[open]');
+						const row = dialog?.querySelector('li.task-card');
+						if (!row) return null;
+						const status = row.querySelector('.status-message');
+						return {
+							title: row.querySelector('.row-title')?.textContent?.trim() ?? '',
+							badge: row.querySelector('.badge')?.textContent?.trim() ?? '',
+							meta: row.querySelector('.meta')?.textContent?.trim() ?? '',
+							statusText: status?.textContent?.trim() ?? '',
+							statusChildren: status?.children.length ?? -1,
+							xssFlag: (window as unknown as { __xss?: unknown }).__xss ?? null,
+						};
+					}),
+				{ timeout: 15_000 }
+			)
+			.toEqual({
+				title: 'Sync mail',
+				badge: 'Running',
+				meta: expect.stringContaining('Mail'),
+				statusText: DESKTOP_TU1_MARKUP,
+				statusChildren: 0,
+				xssFlag: null,
+			});
+		void rowState;
+
+		// 3. Click Cancel inside <loam-task-panel> -> calls task-cancel, badge becomes Cancelled, indicator drops to 0.
+		await live.browser.execute(() => {
+			const shell = document.querySelector('loam-shell');
+			const panel = shell?.shadowRoot?.querySelector('loam-task-panel');
+			panel?.shadowRoot?.querySelector<HTMLButtonElement>('button.cancel-action')?.click();
+		});
+
+		await expect
+			.poll(
+				() =>
+					live.browser.execute(() => {
+						const shell = document.querySelector('loam-shell');
+						const panel = shell?.shadowRoot?.querySelector('loam-task-panel');
+						const row = panel?.shadowRoot?.querySelector('li.task-card');
+						return {
+							badge: row?.querySelector('.badge')?.textContent?.trim() ?? '',
+							cancelHidden:
+								row?.querySelector<HTMLButtonElement>('button.cancel-action')?.hidden ?? false,
+							runningTasks: (shell as unknown as { runningTasks?: number })?.runningTasks ?? -1,
+						};
+					}),
+				{ timeout: 15_000 }
+			)
+			.toEqual({
+				badge: 'Cancelled',
+				cancelHidden: true,
+				runningTasks: 0,
+			});
+		expect(fixture.cancelledIds).toHaveLength(1);
 	});
 });

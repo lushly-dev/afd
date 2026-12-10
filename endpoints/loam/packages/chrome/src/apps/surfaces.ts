@@ -208,6 +208,11 @@ export class AppSurfaces implements ShellApps {
 		return this.#overlays.modalOpen;
 	}
 
+	/** Re-sync toasts when a shell-owned modal (such as the tasks panel) opens or closes. */
+	syncOverlays(): void {
+		if (this.#overlays.waiting) this.#enqueue(() => this.#overlays.read());
+	}
+
 	/** A toggle or chord for a part the active app did not declare does nothing (4.5). */
 	undeclared(part: Part): boolean {
 		return this.#declared !== null && !this.#declared.has(part);

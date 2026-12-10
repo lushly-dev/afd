@@ -37,6 +37,18 @@
 			"exportName": "TitlebarSignedIn"
 		},
 		{
+			"id": "titlebar-running-tasks",
+			"title": "Loam/Chrome/TitlebarRunningTasks",
+			"module": "./chrome.specimens.ts",
+			"exportName": "TitlebarRunningTasks"
+		},
+		{
+			"id": "task-panel",
+			"title": "Loam/Chrome/TasksPanel",
+			"module": "./chrome.specimens.ts",
+			"exportName": "TasksPanel"
+		},
+		{
 			"id": "rail",
 			"title": "Loam/Chrome/Rail",
 			"module": "./chrome.specimens.ts",

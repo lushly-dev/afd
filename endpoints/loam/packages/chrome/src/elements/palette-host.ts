@@ -26,26 +26,48 @@ import type { LoamPalette, PaletteFailure, PaletteResult } from './palette.js';
 interface PaletteShell extends NewHost {
 	readonly kernel: LoamKernel | null;
 	readonly palette: LoamPalette;
+	openTasks?(): Promise<void> | void;
 }
 
 /**
- * A row that is not a plain command: a document to open, a setting to show, what New creates, the inbox, or a command
- * that needs input, which the palette's input prompt asks for (7.1).
+ * A row that is not a plain command: a document to open, a setting to show, what New creates, the inbox, background
+ * tasks, a command run as a background task (Mail step F8e, §9.1), or a command that needs input, which the palette's
+ * input prompt asks for (7.1).
  */
 type Row =
 	| { document: string }
 	| { setting: string }
 	| { item: NewItemV1 }
 	| { inbox: true }
+	| { taskPanel: true }
+	| { task: string }
 	| { input: string };
 
 /** The "Open inbox" row's name, no command's (a command's name has no colon). */
 const OPEN_INBOX = 'inbox:open';
+/** The "Open background tasks" row's name, no command's (Mail step F8e, §9.1). */
+const OPEN_TASKS = 'tasks:open';
 
 /** Whether a query asks for the inbox: a part of "Open inbox", or a word for what it holds. */
 const asksInbox = (query: string): boolean => {
 	const wanted = query.trim().toLowerCase();
 	return wanted.length > 1 && ('open inbox'.includes(wanted) || /inbox|notif|notice/.test(wanted));
+};
+
+/** Whether a query explicitly asks for the background tasks panel (promoted above app commands). */
+const asksBackgroundTasks = (query: string): boolean => {
+	const wanted = query.trim().toLowerCase();
+	if (wanted.length < 2 || /^(open|tasks?)$/.test(wanted)) return false;
+	return (
+		/\b(background|running)\s*tasks?\b/.test(wanted) ||
+		(wanted.includes('background') && 'open background tasks'.includes(wanted))
+	);
+};
+
+/** Whether a general query mentions task/plural (offered after direct app command matches). */
+const asksTasksWord = (query: string): boolean => {
+	const wanted = query.trim().toLowerCase();
+	return wanted.length > 1 && /\btasks?\b/.test(wanted);
 };
 
 export class ShellPalette {
@@ -136,7 +158,25 @@ export class ShellPalette {
 				disabled: false,
 			});
 		}
-		if (!result?.success) return rows;
+		const promoteTasks = asksBackgroundTasks(query);
+		const appendTasks = !promoteTasks && asksTasksWord(query);
+		const openTasksRow: PaletteResult = {
+			name: OPEN_TASKS,
+			title: 'Open background tasks',
+			description: 'Running and recent background tasks',
+			disabled: false,
+		};
+		if (promoteTasks) {
+			this.#rows.set(OPEN_TASKS, { taskPanel: true });
+			rows.unshift(openTasksRow);
+		}
+		if (!result?.success) {
+			if (appendTasks) {
+				this.#rows.set(OPEN_TASKS, { taskPanel: true });
+				rows.push(openTasksRow);
+			}
+			return rows;
+		}
 		// The rows' flags from the commands as they are now: stage B adds more.
 		const commands = new Map<string, CommandSummary>(
 			kernel?.listCommands().map((command) => [command.name, command])
@@ -174,16 +214,44 @@ export class ShellPalette {
 				continue;
 			}
 			const summary = commands.get(item.name);
+			const description = item.app ? `${item.app}: ${item.description}` : item.description;
+			// A command whose catalog says `task: 'required'` has only Run as a task (Mail step F8e, §9.1).
+			if (summary?.task === 'required') {
+				const taskRow = `task:${item.name}`;
+				this.#rows.set(taskRow, { task: item.name });
+				rows.push({
+					name: taskRow,
+					title: `${item.title ?? item.name} — Run as a task`,
+					description: `Run as a background task · ${description}`,
+					disabled: false,
+				});
+				continue;
+			}
 			// A command that needs input asks for it in the palette's prompt (7.1), never disabled.
 			if (summary?.needsInput === true) this.#rows.set(item.name, { input: item.name });
 			rows.push({
 				name: item.name,
 				...(item.title !== undefined ? { title: item.title } : {}),
 				// Each names its app (A-P0-1), as a setting's row does.
-				description: item.app ? `${item.app}: ${item.description}` : item.description,
+				description,
 				disabled: false,
 				...(summary?.keybinding !== undefined ? { keybinding: summary.keybinding } : {}),
 			});
+			// A command whose catalog says `task: 'optional'` gets a second action beside running it (Mail step F8e, §9.1).
+			if (summary?.task === 'optional') {
+				const taskRow = `task:${item.name}`;
+				this.#rows.set(taskRow, { task: item.name });
+				rows.push({
+					name: taskRow,
+					title: `${item.title ?? item.name} — Run as a task`,
+					description: `Run as a background task · ${description}`,
+					disabled: false,
+				});
+			}
+		}
+		if (appendTasks) {
+			this.#rows.set(OPEN_TASKS, { taskPanel: true });
+			rows.push(openTasksRow);
 		}
 		return rows;
 	}
@@ -199,6 +267,11 @@ export class ShellPalette {
 			await runNew(this.#shell, row.item);
 			return null;
 		}
+		if (row && 'taskPanel' in row) {
+			await kernel.call('palette-close');
+			await this.#shell.openTasks?.();
+			return null;
+		}
 		const shellKey = SHELL_KEY_ACTIONS.some((action) => action === name);
 		if (shellKey) await kernel.call('palette-close');
 		const result = !row
@@ -206,11 +279,13 @@ export class ShellPalette {
 			: 'input' in row
 				? // The input prompt opens in the slot, which closes the palette as it shows (7.1).
 					await kernel.call('palette-run', { command: row.input })
-				: 'inbox' in row
-					? await kernel.call('section-open', { section: 'inbox' })
-					: 'setting' in row
-						? await kernel.call('section-open', { section: 'settings', target: row.setting })
-						: await kernel.call('document-open', { document: row.document, preview: false });
+				: 'task' in row
+					? await kernel.call('palette-run', { command: row.task, asTask: true })
+					: 'inbox' in row
+						? await kernel.call('section-open', { section: 'inbox' })
+						: 'setting' in row
+							? await kernel.call('section-open', { section: 'settings', target: row.setting })
+							: await kernel.call('document-open', { document: row.document, preview: false });
 		if (!result.success) {
 			if (shellKey) {
 				await kernel.call('toast-show', {

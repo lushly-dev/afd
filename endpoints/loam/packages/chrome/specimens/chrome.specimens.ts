@@ -5,6 +5,12 @@
  */
 
 import type { SpecimenDefinition } from '@lushly-dev/specimen';
+import { defineTasksPanel, type LoamTasksPanel } from '../dist/tasks/task-panel.js';
+import type {
+	TaskRecordV1,
+	TaskResultCacheEntry,
+	TasksController,
+} from '../dist/tasks/task-watcher.js';
 import {
 	type Density,
 	mediaKernel,
@@ -15,6 +21,7 @@ import {
 } from './support.js';
 
 await registerForCopies();
+await defineTasksPanel();
 
 const allOpen = [
 	{ interface: 'palette', name: 'layout-set', input: { inspector: { open: true } } },
@@ -106,6 +113,113 @@ export const TitlebarSignedIn = part(
 	},
 	{ inline: '960px', block: 'auto' }
 );
+export const TitlebarRunningTasks = part(
+	'loam-titlebar',
+	(element) => {
+		element.setAttribute('shown-parts', 'sidebar panel');
+		element.setAttribute('running-tasks', '2');
+	},
+	{ inline: '960px', block: 'auto' }
+);
+export const TasksPanel: SpecimenDefinition = {
+	render: () => {
+		const wrapper = document.createElement('div');
+		wrapper.dataset.fixture = 'loam-task-panel';
+		wrapper.style.setProperty('display', 'grid');
+		wrapper.style.setProperty('inline-size', '960px');
+		wrapper.style.setProperty('block-size', '640px');
+		const panel = document.createElement('loam-task-panel') as LoamTasksPanel;
+		wrapper.append(panel);
+		const now = Date.now();
+		const tasks: TaskRecordV1[] = [
+			{
+				id: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+				instance: 'mail',
+				command: 'mail-sync',
+				state: 'working',
+				statusMessage: 'account 1: 1200 of 5000 headers',
+				startedBy: 'person',
+				createdAt: now - 42_000,
+				lastReadAt: now - 2_000,
+				expiresAt: now + 86_400_000,
+				pollIntervalMs: 2_000,
+				cancelRequested: false,
+			},
+			{
+				id: 'tsk_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+				instance: 'mail',
+				command: 'mail-sync',
+				state: 'completed',
+				statusMessage: 'account 2: synced 420 messages',
+				startedBy: 'agent:shell-agent',
+				createdAt: now - 300_000,
+				lastReadAt: now - 180_000,
+				finishedAt: now - 180_000,
+				expiresAt: now + 86_400_000,
+				cancelRequested: false,
+			},
+			{
+				id: 'tsk_cccccccccccccccccccccccccc',
+				instance: 'mail',
+				command: 'mail-export',
+				state: 'unreadable',
+				startedBy: 'person',
+				createdAt: now - 600_000,
+				lastReadAt: now - 540_000,
+				expiresAt: now + 86_400_000,
+				cancelRequested: false,
+			},
+			{
+				id: 'tsk_dddddddddddddddddddddddddd',
+				instance: 'mail',
+				command: 'mail-sync',
+				state: 'cancelled',
+				statusMessage: 'account 1: cancelled; the pass stopped',
+				startedBy: 'agent:agt_0123456789abcdef',
+				createdAt: now - 900_000,
+				lastReadAt: now - 850_000,
+				finishedAt: now - 850_000,
+				expiresAt: now + 86_400_000,
+				cancelRequested: true,
+			},
+		];
+		const results = new Map<string, TaskResultCacheEntry>([
+			[
+				'tsk_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+				{ result: { success: true, data: { work: 'sync', synced: 420 } } },
+			],
+		]);
+		const controller: TasksController = {
+			snapshot: () => ({ tasks, results, loading: false, error: null }),
+			subscribe: () => () => {},
+			refresh: async () => {},
+			readTask: async () => {},
+			cancelTask: async () => ({ ok: true, message: 'Cancelled Sync mail.' }),
+			runTaskState: async () => ({
+				ok: true,
+				text: JSON.stringify({ work: { sync: { running: false } } }, null, 2),
+			}),
+			appTitle: (inst) => (inst === 'mail' ? 'Mail' : inst),
+			commandTitle: (cmd) =>
+				cmd === 'mail-sync'
+					? 'Sync mail'
+					: cmd === 'mail-export'
+						? 'Export mail'
+						: cmd === 'mail-status'
+							? 'Mail status'
+							: cmd,
+			taskStateOf: (cmd) =>
+				cmd === 'mail-sync' || cmd === 'mail-export' ? 'mail-status' : undefined,
+		};
+		return {
+			element: wrapper,
+			ready: themePart()
+				.then(() => defineTasksPanel())
+				.then(() => panel.open(controller))
+				.then(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))),
+		};
+	},
+};
 export const Rail = part('loam-rail', () => {}, { inline: 'auto', block: '320px' });
 export const Tabbar = part('loam-tabbar', () => {}, { inline: '390px', block: 'auto' });
 /** The part at its content's height, with nothing around it to fill: the `side-part` pattern's setup. */

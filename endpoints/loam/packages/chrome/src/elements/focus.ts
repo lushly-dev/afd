@@ -40,6 +40,17 @@ function active(doc: Document): Element | null {
 	return element;
 }
 
+/** Map `node` up through open shadow hosts until it belongs to `targetRoot`, or null if disconnected. */
+function inRoot(node: Node, targetRoot: Node): Node | null {
+	let current: Node | null = node;
+	while (current) {
+		const root = current.getRootNode();
+		if (root === targetRoot) return current;
+		current = root instanceof ShadowRoot ? root.host : null;
+	}
+	return null;
+}
+
 /** Keep Tab and Shift+Tab inside `container`, wrapping at either end. */
 export function trapTab(event: KeyboardEvent, container: Node): void {
 	if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -51,6 +62,37 @@ export function trapTab(event: KeyboardEvent, container: Node): void {
 		return;
 	}
 	const current = active(container.ownerDocument ?? document);
+	if (current && !list.includes(current as HTMLElement)) {
+		const containerRoot = container.getRootNode();
+		const anchor = inRoot(current, containerRoot);
+		if (anchor && container.contains(anchor)) {
+			if (event.shiftKey) {
+				let prev: HTMLElement | undefined;
+				for (const item of list) {
+					const mapped = inRoot(item, containerRoot);
+					if (
+						mapped &&
+						(anchor.compareDocumentPosition(mapped) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
+					) {
+						prev = item;
+					}
+				}
+				event.preventDefault();
+				(prev ?? last).focus();
+				return;
+			}
+			const next = list.find((item) => {
+				const mapped = inRoot(item, containerRoot);
+				return (
+					mapped !== null &&
+					(anchor.compareDocumentPosition(mapped) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+				);
+			});
+			event.preventDefault();
+			(next ?? first).focus();
+			return;
+		}
+	}
 	if (event.shiftKey && (current === first || !list.includes(current as HTMLElement))) {
 		event.preventDefault();
 		last.focus();

@@ -210,11 +210,12 @@ export class OverlaySurfaces {
 		return this.#waiting || (this.#region?.childElementCount ?? 0) > 0 || this.#hidden.size > 0;
 	}
 
-	/** Any modal: this one, the palette, or a compact drawer. */
+	/** Any modal: this one, the tasks panel, the palette, or a compact drawer. */
 	get #anyModal(): boolean {
 		const shell = this.#shell;
 		return (
 			this.modalOpen ||
+			shell.tasksOpen === true ||
 			(customElements.get('loam-palette') !== undefined && shell.palette?.isOpen === true) ||
 			shell.presentation.sidebar === 'drawer' ||
 			shell.presentation.inspector === 'drawer'
@@ -465,7 +466,10 @@ export class OverlaySurfaces {
 		if (modal.overlayId === overlay.overlayId) return;
 		// Another question replaced the one shown: the old one closes first.
 		if (modal.overlayId !== '') modal.hide();
-		// At most one modal (section 8): the palette and a compact drawer close first.
+		// At most one modal (section 8): the tasks panel, the palette, and a compact drawer close first.
+		if (this.#shell.tasksOpen) {
+			this.#shell.closeTasks(false);
+		}
 		if (customElements.get('loam-palette') && this.#shell.palette?.isOpen) {
 			await this.#kernel.call('palette-close');
 		}

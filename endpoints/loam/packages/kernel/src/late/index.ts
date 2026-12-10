@@ -822,6 +822,7 @@ export async function createLateParts(
 			// Approval health and the copilot's waiting turn (phase 5's 6.3, 3.5).
 			observe: (event, row, replacedBy) => copilot.observe(event, row, replacedBy),
 			suggestions: copilot.suggestions,
+			taskPreflight: tasks.preflightCommand,
 			paletteCommand(command) {
 				if (command === 'palette-run' || INTERNAL_COMMANDS.includes(command)) return undefined;
 				if (!deps.paletteRows().some((row) => row.name === command)) return undefined;
