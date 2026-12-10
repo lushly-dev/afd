@@ -57,9 +57,10 @@ const KNOWN: &[Known] = &[
     },
 ];
 
-/// The faults of the section 4 rows #4539 settled, and of #4700, by refusing the archive on both
-/// backends, each with words both backends' refusal holds, so an earlier check refusing it does
-/// not pass for the row's. `items-reversed` puts row 22's tombstone before the live versions.
+/// The faults of the section 4 rows #4539 and #4808 settled, and of #4700, by refusing the archive
+/// on both backends, each with words both backends' refusal holds, so an earlier check refusing it
+/// does not pass for the row's. Row 24 (D253): items out of canonical order are refused, whatever
+/// else the archive holds.
 const SETTLED_REFUSED: [(&str, &[&str], &str); 10] = [
     ("row 18", &["graph-label-too-long"], "a node label"),
     (
@@ -93,9 +94,9 @@ const SETTLED_REFUSED: [(&str, &[&str], &str); 10] = [
         "both live and erased",
     ),
     (
-        "row 22",
-        &["memory-live-and-tombstone", "items-reversed"],
-        "both live and erased",
+        "row 24",
+        &["items-reversed"],
+        "not in canonical ascending order",
     ),
     (
         "#4700",
@@ -322,8 +323,15 @@ pub(crate) fn apply_fault(
     let changed = match fault {
         "none" => true,
         "document-twice" => {
-            let doc = items.iter().filter(|i| is_doc(i)).nth(pick % 3).cloned();
-            doc.map(|d| items.push(d)).is_some()
+            // Beside its original, so it is refused as a repeat, not as out of order (D253).
+            let at = items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| is_doc(i))
+                .nth(pick % 3);
+            at.map(|(at, d)| (at, d.clone()))
+                .map(|(at, d)| items.insert(at + 1, d))
+                .is_some()
         }
         "document-bytes-not-base64" => match nth(&mut items, pick, is_doc) {
             Some(ArchiveItem::Document { bytes, .. }) => {
@@ -388,12 +396,14 @@ pub(crate) fn apply_fault(
         "graph-dropped" => remove_nth(&mut items, pick, |i| matches!(i, ArchiveItem::Graph { .. })),
         "memory-twice" => {
             let count = items.iter().filter(|i| is_memory(i)).count().max(1);
-            let memory = items
+            let at = items
                 .iter()
-                .filter(|i| is_memory(i))
-                .nth(pick % count)
-                .cloned();
-            memory.map(|m| items.push(m)).is_some()
+                .enumerate()
+                .filter(|(_, i)| is_memory(i))
+                .nth(pick % count);
+            at.map(|(at, m)| (at, m.clone()))
+                .map(|(at, m)| items.insert(at + 1, m))
+                .is_some()
         }
         "memory-key-dropped" => remove_nth(&mut items, pick, |i| {
             matches!(i, ArchiveItem::MemoryKey { .. })
@@ -753,8 +763,8 @@ fn archive_imports_answer_as_embedded_on_seeded_faults() {
         "only {tried} archives applied to both exports"
     );
     assert!(stale.is_empty(), "{}", stale.join("\n"));
-    // Rows 18 to 22, 26(a) (#4539), and #4700, settled by refusing: each fault alone is refused as
-    // invalid by both importers, not only answered alike.
+    // Rows 18 to 22, 26(a) (#4539), 24 (#4808), and #4700, settled by refusing: each fault alone is
+    // refused as invalid by both importers, not only answered alike.
     for (settled, faults, words) in SETTLED_REFUSED {
         let archive = Seeded {
             faults: faults.iter().map(|f| (*f, 0)).collect(),
@@ -822,9 +832,13 @@ fn the_archive_differential_catches_a_drifted_importer() {
         row: 0,
         issue: 4539,
     }];
-    // `items-reversed` is accepted alone by both sides; paired with a fault one side refuses, the
-    // pair answers apart, which must not keep its entry.
-    let mut paired = archives.clone();
+    // `items-reversed` is tried here only paired with a fault one side refuses: the pair answers
+    // apart, which must not keep its entry, since only an archive carrying the fault alone can.
+    let mut paired: Vec<Seeded> = archives
+        .iter()
+        .filter(|a| !matches!(a.faults.as_slice(), [("items-reversed", _)]))
+        .cloned()
+        .collect();
     paired.push(Seeded {
         faults: vec![("items-reversed", 0), ("document-twice", 0)],
     });
@@ -848,7 +862,7 @@ fn the_archive_differential_catches_a_drifted_importer() {
         &mut accept_all,
         &settled,
     );
-    assert_eq!(tried, FAULTS.len() + 1);
+    assert_eq!(tried, FAULTS.len());
     assert!(
         differences.iter().any(|d| !d.known),
         "an importer that accepts everything was not caught"

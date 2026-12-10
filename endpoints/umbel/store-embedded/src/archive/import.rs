@@ -9,8 +9,8 @@ use std::time::Duration;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 use umbel_store::archive::{
-    ArchiveItem, ArchiveMemoryKey, ArchiveSortKey, MemoryArchiveState, MemoryKeyCoverage,
-    base64url_decode,
+    ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ChangeLogCheck, MemoryArchiveState,
+    MemoryKeyCoverage, base64url_decode,
 };
 use umbel_store::{
     AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
@@ -236,10 +236,12 @@ pub(crate) fn import_archive_verified(
             .into());
         }
 
-        let mut seen: HashSet<ArchiveSortKey> = HashSet::new();
+        // One canonical item order for every importer (D253, #4808 review row 24).
+        let mut order = ArchiveOrder::new();
         let mut seen_docs: HashMap<String, (Rev, String, Vec<String>)> = HashMap::new();
         let mut seen_records: HashMap<String, (Rev, String, Vec<String>)> = HashMap::new();
-        let mut change_history: Vec<ChangeSummary> = Vec::new();
+        // The change log is checked as it streams, holding one entry per target (D253).
+        let mut change_log = ChangeLogCheck::new();
         let mut live_memory: HashSet<String> = HashSet::new();
         let mut erased_memory: HashSet<String> = HashSet::new();
         let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
@@ -247,7 +249,6 @@ pub(crate) fn import_archive_verified(
         let mut inserted_memory_records: HashSet<String> = HashSet::new();
         let mut max_created_rev: i64 = 0;
         let mut mem_store_id: Option<String> = expected_memory_store_id.map(str::to_owned);
-        let mut max_change_rev: Rev = 0;
         let mut max_graph_rev: Rev = 0;
         let mut pending_mem: Option<PendingMemTx> = None;
         let mut coverage = MemoryKeyCoverage::new();
@@ -255,13 +256,7 @@ pub(crate) fn import_archive_verified(
         for next in items {
             let item = next?;
             item.validate()?;
-            if !seen.insert(item.sort_key()) {
-                return Err(StoreError::invalid(format!(
-                    "the archive names one {} item twice",
-                    item.file_name()
-                ))
-                .into());
-            }
+            order.check(&item)?;
             match item {
                 ArchiveItem::Document {
                     id,
@@ -332,7 +327,6 @@ pub(crate) fn import_archive_verified(
                         )
                         .into());
                     };
-                    max_change_rev = max_change_rev.max(rev);
                     let rev_i = to_i64(rev)?;
                     tx.execute(
                         "INSERT INTO changes (rev, kind, target, content_hash, trace_id, at)
@@ -358,13 +352,19 @@ pub(crate) fn import_archive_verified(
                         )?;
                     }
                     let canonical_ch_access = AccessSet::new(effective_tokens)?.tokens().to_vec();
-                    change_history.push(ChangeSummary {
-                        rev,
-                        kind: change,
-                        target,
-                        content_hash,
-                        access: canonical_ch_access,
-                    });
+                    let kind = match change.as_str() {
+                        "put" => ChangeKind::Put,
+                        "delete" => ChangeKind::Delete,
+                        "record" => ChangeKind::Record,
+                        "standing" => ChangeKind::Standing,
+                        other => {
+                            return Err(StoreError::invalid(format!(
+                                "unknown change kind `{other}`"
+                            ))
+                            .into());
+                        }
+                    };
+                    change_log.push(rev, kind, target, content_hash, &canonical_ch_access)?;
                 }
                 ArchiveItem::Graph {
                     origin,
@@ -563,16 +563,9 @@ pub(crate) fn import_archive_verified(
         // Every live memory record has exactly one key descriptor (#4539 row 26, case a).
         let covered = coverage.finish()?;
 
-        // Validate change-log density (1..=max_change_rev), two-way agreement (revision, content
-        // hash, and canonical access set) between the change log and current documents/records,
-        // delete-change access/hash agreement, and graph revision bounds (matching PostgreSQL).
-        verify_change_history(
-            &mut change_history,
-            &seen_docs,
-            &seen_records,
-            max_change_rev,
-            max_graph_rev,
-        )?;
+        // Two-way agreement (revision, content hash and canonical access set) between the change
+        // log and the current documents and records, and graph revision bounds (D253).
+        change_log.finish(&seen_docs, &seen_records, max_graph_rev)?;
 
         // Any declared kind that also has a sibling record without archived `standing` (e.g. from
         // a legacy schema-v1 backup) must stay stale until `reindex_records` indexes the sibling.
@@ -582,7 +575,7 @@ pub(crate) fn import_archive_verified(
                 params![ns, kind],
             )?;
         }
-        let applied = max_graph_rev.min(max_change_rev);
+        let applied = max_graph_rev.min(change_log.head());
         tx.execute(
             "UPDATE graph_applied SET rev = ?1 WHERE id = 1",
             [to_i64(applied)?],
@@ -897,134 +890,6 @@ fn rollback_embedded_import(
     } else {
         error
     }
-}
-
-struct ChangeSummary {
-    rev: Rev,
-    kind: String,
-    target: String,
-    content_hash: Option<String>,
-    access: Vec<String>,
-}
-
-fn verify_change_history(
-    changes: &mut [ChangeSummary],
-    seen_docs: &HashMap<String, (Rev, String, Vec<String>)>,
-    seen_records: &HashMap<String, (Rev, String, Vec<String>)>,
-    max_change_rev: Rev,
-    max_graph_rev: Rev,
-) -> Result<(), Fail> {
-    changes.sort_by_key(|c| c.rev);
-    let mut expected_docs: HashMap<String, (Rev, Option<String>, Vec<String>)> = HashMap::new();
-    let mut expected_records: HashMap<String, (Rev, Option<String>, Vec<String>)> = HashMap::new();
-    for (idx, ch) in changes.iter().enumerate() {
-        let rev = &ch.rev;
-        let kind = &ch.kind;
-        let target = &ch.target;
-        let content_hash = &ch.content_hash;
-        let ch_access = &ch.access;
-        let expected_rev = u64::try_from(idx + 1).unwrap_or(u64::MAX);
-        if *rev != expected_rev {
-            return Err(StoreError::invalid(format!(
-                "archive change log is not dense: expected rev {expected_rev}, found {rev}"
-            ))
-            .into());
-        }
-        let parsed_kind = match kind.as_str() {
-            "put" => ChangeKind::Put,
-            "delete" => ChangeKind::Delete,
-            "record" => ChangeKind::Record,
-            "standing" => ChangeKind::Standing,
-            other => {
-                return Err(StoreError::invalid(format!("unknown change kind `{other}`")).into());
-            }
-        };
-        match parsed_kind {
-            ChangeKind::Put => {
-                expected_docs.insert(
-                    target.clone(),
-                    (*rev, content_hash.clone(), ch_access.clone()),
-                );
-            }
-            ChangeKind::Delete => {
-                let Some((_, prev_hash, prev_access)) = expected_docs.remove(target) else {
-                    return Err(StoreError::invalid(format!(
-                        "archive delete change rev {rev} targets `{target}` with no live document"
-                    ))
-                    .into());
-                };
-                if ch_access != &prev_access {
-                    return Err(StoreError::invalid(format!(
-                        "archive delete change rev {rev} access disagrees with deleted document `{target}`"
-                    ))
-                    .into());
-                }
-                match (content_hash, &prev_hash) {
-                    (Some(dh), Some(ph)) if dh == ph => {}
-                    _ => {
-                        return Err(StoreError::invalid(format!(
-                            "archive delete change rev {rev} contentHash is missing or disagrees with deleted document `{target}`"
-                        ))
-                        .into());
-                    }
-                }
-            }
-            ChangeKind::Record => {
-                expected_records.insert(
-                    target.clone(),
-                    (*rev, content_hash.clone(), ch_access.clone()),
-                );
-            }
-            ChangeKind::Standing => {}
-        }
-    }
-    for (doc_id, (rev, hash, doc_access)) in seen_docs {
-        match expected_docs.get(doc_id) {
-            Some((exp_rev, Some(exp_hash), exp_access))
-                if exp_rev == rev && exp_hash == hash && exp_access == doc_access => {}
-            _ => {
-                return Err(StoreError::invalid(format!(
-                    "archived document `{doc_id}` (rev {rev}) disagrees with the change log"
-                ))
-                .into());
-            }
-        }
-    }
-    for exp_id in expected_docs.keys() {
-        if !seen_docs.contains_key(exp_id) {
-            return Err(StoreError::invalid(format!(
-                "archive change log expects live document `{exp_id}`, which is missing"
-            ))
-            .into());
-        }
-    }
-    for (target, (rev, hash, rec_access)) in seen_records {
-        match expected_records.get(target) {
-            Some((exp_rev, Some(exp_hash), exp_access))
-                if exp_rev == rev && exp_hash == hash && exp_access == rec_access => {}
-            _ => {
-                return Err(StoreError::invalid(format!(
-                    "archived record `{target}` (rev {rev}) disagrees with the change log"
-                ))
-                .into());
-            }
-        }
-    }
-    for exp_target in expected_records.keys() {
-        if !seen_records.contains_key(exp_target) {
-            return Err(StoreError::invalid(format!(
-                "archive change log expects live record `{exp_target}`, which is missing"
-            ))
-            .into());
-        }
-    }
-    if max_graph_rev > max_change_rev {
-        return Err(StoreError::invalid(format!(
-            "archived graph revision ({max_graph_rev}) is past change log head ({max_change_rev})"
-        ))
-        .into());
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

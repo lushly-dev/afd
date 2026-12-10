@@ -389,6 +389,9 @@ pub trait StoreAdmin: Send + Sync {
     /// Import archive items into an **empty** space, refusing a non-empty space or damaged stream
     /// without leaving partial writes.
     ///
+    /// Items must arrive in strictly ascending [`ArchiveItem::sort_key`] order, as [`Self::export`]
+    /// gives them: a repeat or a step back is refused as `Invalid` (D253, checked by
+    /// [`crate::archive::ArchiveOrder`]).
     /// # Errors
     /// `Conflict` when the target space is not empty, `Invalid`, `Corrupt`, `Frozen`, `Retired`,
     /// `Busy`, `Unavailable`, `Io`.

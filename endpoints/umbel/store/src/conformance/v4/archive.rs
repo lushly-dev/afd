@@ -1,8 +1,8 @@
 //! Group `archive` (phase 6 section 3.3): `export` then `import` into a fresh store gives equal
 //! archive and content digests and byte-identical reads for three readers; `export` under
 //! concurrent writes gives one snapshot's items; import refuses a non-empty space, a stream that
-//! fails part-way, an item named twice, a malformed item and a memory confirmation whose
-//! assurance the memory store would refuse, writing nothing. The archive files'
+//! fails part-way, an item named twice, items out of canonical order (D253), a malformed item and
+//! a memory confirmation whose assurance the memory store would refuse, writing nothing. The archive files'
 //! own checks (each file's `sha256`, the manifest's digests) are `store-restore`'s (section 6.2),
 //! over these items.
 
@@ -374,8 +374,16 @@ fn bad_items(env: &Env<'_>) -> CaseResult {
         .find(|item| matches!(item, ArchiveItem::Document { .. }))
         .cloned()
         .ok_or("the export holds no document")?;
+    // The repeat right after the first, so it is refused as a repeat, not as out of order.
     let mut twice = items.clone();
-    twice.push(first_document.clone());
+    let at = twice
+        .iter()
+        .position(|item| item == &first_document)
+        .ok_or("the export holds its first document")?;
+    twice.insert(at + 1, first_document.clone());
+    // Every item, in reverse canonical order (D253, #4808 review row 24).
+    let mut reversed = items.clone();
+    reversed.reverse();
     let mut malformed = items.clone();
     if let Some(ArchiveItem::Document { bytes, .. }) = malformed
         .iter_mut()
@@ -416,6 +424,7 @@ fn bad_items(env: &Env<'_>) -> CaseResult {
     }
     let mut cases = vec![
         ("an item named twice", twice),
+        ("items out of canonical order", reversed),
         ("a malformed item", malformed),
     ];
     if has_memory {
@@ -425,6 +434,17 @@ fn bad_items(env: &Env<'_>) -> CaseResult {
         let target = env.fresh()?;
         let refused = import(&target.stores, bad);
         ensure(refused.is_err(), &format!("an import of {what} succeeded"))?;
+        let words = match what {
+            "an item named twice" => Some("item twice"),
+            "items out of canonical order" => Some("not in canonical ascending order"),
+            _ => None,
+        };
+        if let (Err(err), Some(words)) = (&refused, words) {
+            ensure(
+                matches!(err, StoreError::Invalid(_)) && err.to_string().contains(words),
+                &format!("an import of {what} was refused for another reason: {err}"),
+            )?;
+        }
         if let Err(err) = refused
             && what.starts_with("a memory")
         {
