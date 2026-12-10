@@ -107,7 +107,7 @@ async fn the_cli_sets_its_own_principal_and_ignores_a_forged_one_in_umbel_batch(
 
 #[tokio::test]
 async fn principal_local_id_names_the_cli_actor() {
-    let dir = workspace("config_version = 1\n[principal]\nlocal_id = \"ada-laptop\"\n");
+    let dir = workspace("config_version = 10\n[principal]\nlocal_id = \"ada-laptop\"\n");
     let run = cli_with(
         dir.path(),
         &["call", "fixture-whoami"],
@@ -357,7 +357,7 @@ async fn a_read_that_sets_the_host_keys_makes_no_event() {
     // Opt into `journal.reads = "all"` so the read enters the journal and we verify the stamped
     // result keeps neither forged host key in the journal either.
     let dir = workspace(
-        "config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\ntitle = \"Second\"\n\n[journal]\nreads = \"all\"\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\ntitle = \"Second\"\n\n[journal]\nreads = \"all\"\n",
     );
     let host = HostBuilder::open(dir.path())
         .unwrap()

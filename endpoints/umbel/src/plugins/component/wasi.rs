@@ -249,7 +249,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 1\ndefault_space = \"main\"\n[spaces.main]\n",
+            "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n",
         )
         .unwrap();
         let workspace = crate::workspace::Workspace::open(dir.path()).unwrap();

@@ -1132,7 +1132,7 @@ mod tests {
         fs::write(
             dir.path().join("umbel.toml"),
             r#"
-config_version = 6
+config_version = 10
 default_space = "garden"
 [spaces.garden]
 person = "human:ada"

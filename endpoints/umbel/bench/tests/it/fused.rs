@@ -254,7 +254,7 @@ fn a_model_is_configured_for_the_space_at_the_hosts_defaults() {
     );
     let config: toml::Table = toml::from_str(
         &model
-            .configure("config_version = 9\n[spaces.main]\nname = \"x\"\n")
+            .configure("config_version = 10\n[spaces.main]\nname = \"x\"\n")
             .unwrap(),
     )
     .unwrap();

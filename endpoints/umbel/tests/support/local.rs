@@ -18,7 +18,7 @@ pub const FORM: &str = "application/x-www-form-urlencoded";
 /// `ada`, with the `gate` plugin; `extra` is appended.
 pub fn config(bind: SocketAddr, extra: &str) -> String {
     format!(
-        "config_version = 7\n\n[principal]\non_behalf_of = \"ada\"\n\n[mcp]\nfirst_class_tools = [\"gate-approve\", \"gate-reject\"]\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n\n[plugins]\nenabled = [\"gate\"]\n{extra}"
+        "config_version = 10\n\n[principal]\non_behalf_of = \"ada\"\n\n[mcp]\nfirst_class_tools = [\"gate-approve\", \"gate-reject\"]\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n\n[plugins]\nenabled = [\"gate\"]\n{extra}"
     )
 }
 

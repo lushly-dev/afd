@@ -82,7 +82,7 @@ default_access = "space"
 /// and `human:bo` mapping to `corp/ada` and `corp/bo`, and [`spaces_and_plugin`].
 pub fn oauth_config(kit: &TestIdp, policy: &str) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]
@@ -672,7 +672,7 @@ pub fn pinned_jwks(kit: &TestIdp) -> Value {
 /// `https://localhost:<port>`, the login asking for `acr` (TOML list items).
 pub fn gateway_config(kit: &TestIdp, port: u16, acr: &str, policy: &str) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

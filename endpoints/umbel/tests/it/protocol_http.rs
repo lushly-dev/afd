@@ -72,7 +72,7 @@ async fn tools_list_is_the_meta_tools_then_the_first_class_tools() {
 
 #[tokio::test]
 async fn the_tools_list_ttl_follows_configuration() {
-    let dir = workspace("config_version = 1\n\n[mcp]\ntools_list_ttl_ms = 1234\n");
+    let dir = workspace("config_version = 10\n\n[mcp]\ntools_list_ttl_ms = 1234\n");
     let host = host(dir.path());
     let body = Http::new(&host).modern("tools/list", json!({})).await;
     assert_eq!(body["result"]["ttlMs"], 1234);
@@ -215,7 +215,7 @@ async fn a_foreign_host_and_a_foreign_origin_are_refused() {
     assert_eq!(reply.status, 200);
     // An allowed origin passes, once configured.
     let dir =
-        workspace("config_version = 1\n\n[http]\nallowed_origins = [\"http://localhost:5173\"]\n");
+        workspace("config_version = 10\n\n[http]\nallowed_origins = [\"http://localhost:5173\"]\n");
     let host = support::host(dir.path());
     let http = Http::new(&host);
     let reply = http
@@ -234,7 +234,7 @@ async fn a_foreign_host_and_a_foreign_origin_are_refused() {
 
 #[tokio::test]
 async fn a_body_over_the_cap_is_refused() {
-    let dir = workspace("config_version = 1\n\n[http]\nmax_body_bytes = 1024\n");
+    let dir = workspace("config_version = 10\n\n[http]\nmax_body_bytes = 1024\n");
     let host = host(dir.path());
     let http = Http::new(&host);
     let big = "x".repeat(4096);
@@ -470,7 +470,7 @@ mod path_and_bind {
 
     #[tokio::test]
     async fn a_non_default_http_path_serves_there_and_not_at_mcp() {
-        let dir = workspace("config_version = 1\n\n[http]\npath = \"/umbel/v1/rpc\"\n");
+        let dir = workspace("config_version = 10\n\n[http]\npath = \"/umbel/v1/rpc\"\n");
         let host = host(dir.path());
         let http = Http::new(&host);
         let body = json!({
@@ -492,7 +492,7 @@ mod path_and_bind {
 
     #[tokio::test]
     async fn a_path_with_braces_or_a_wildcard_serves_exactly_and_never_panics() {
-        let dir = workspace("config_version = 1\n\n[http]\npath = \"/a/{b}/*c\"\n");
+        let dir = workspace("config_version = 10\n\n[http]\npath = \"/a/{b}/*c\"\n");
         let host = host(dir.path());
         let http = Http::new(&host);
         let body = json!({
@@ -512,7 +512,7 @@ mod path_and_bind {
 
     #[tokio::test]
     async fn a_bind_on_another_loopback_address_accepts_its_own_host_header() {
-        let dir = workspace("config_version = 1\n\n[http]\nbind = \"127.0.0.2:0\"\n");
+        let dir = workspace("config_version = 10\n\n[http]\nbind = \"127.0.0.2:0\"\n");
         let host = host(dir.path());
         let http = Http::new(&host).with_host("127.0.0.2:41234");
         let reply = http.modern_reply("tools/list", json!({}), &[]).await;
@@ -540,7 +540,8 @@ mod path_and_bind {
             403
         );
         // Allowed hosts add to the loopback names.
-        let dir = workspace("config_version = 1\n\n[http]\nallowed_hosts = [\"umbel.internal\"]\n");
+        let dir =
+            workspace("config_version = 10\n\n[http]\nallowed_hosts = [\"umbel.internal\"]\n");
         let host = support::host(dir.path());
         let http = Http::new(&host).with_host("umbel.internal");
         assert_eq!(
@@ -551,7 +552,7 @@ mod path_and_bind {
 
     #[tokio::test]
     async fn an_ipv6_loopback_bind_is_allowed_as_a_host() {
-        let dir = workspace("config_version = 1\n\n[http]\nbind = \"[::1]:0\"\n");
+        let dir = workspace("config_version = 10\n\n[http]\nbind = \"[::1]:0\"\n");
         let host = host(dir.path());
         let http = Http::new(&host).with_host("[::1]:5555");
         assert_eq!(
@@ -571,7 +572,7 @@ mod path_and_bind {
             ("[http]\npath = \"/health\"\n", "http.path"),
             ("[http]\npath = \"mcp\"\n", "http.path"),
         ] {
-            let dir = workspace(&format!("config_version = 1\n\n{config}"));
+            let dir = workspace(&format!("config_version = 10\n\n{config}"));
             let error = HostBuilder::open(dir.path()).err().expect(config);
             assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{config}");
             assert!(

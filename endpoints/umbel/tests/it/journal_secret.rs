@@ -25,7 +25,7 @@ impl afd::CommandHandler for Answer {
 
 fn manifest() -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -56,7 +56,7 @@ async fn a_secret_command_never_reaches_the_journal() {
     // Enable `journal.reads = "all"` so the plain read control (`vault-peek`) is journaled while
     // `vault-unlock` (marked `secret`) is still dropped.
     let dir = support::workspace(
-        "config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"vault\"]\n\n[journal]\nrecord_failures = true\nreads = \"all\"\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"vault\"]\n\n[journal]\nrecord_failures = true\nreads = \"all\"\n",
     );
     let vault = Raw::new(manifest(), |_| {
         let schema = json!({ "type": "object", "properties": {}, "additionalProperties": false });

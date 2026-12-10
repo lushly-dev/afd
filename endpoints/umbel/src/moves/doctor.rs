@@ -765,7 +765,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[store]\nmax_connections = 1\nlock_timeout_ms = 100\n[spaces.main]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[store]\nmax_connections = 1\nlock_timeout_ms = 100\n[spaces.main]\n",
         )
         .expect("write umbel.toml");
         let ws = Workspace::open(dir.path()).expect("open workspace");

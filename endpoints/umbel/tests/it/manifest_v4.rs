@@ -86,7 +86,7 @@ fn v4(body: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 fn invalid(text: &str, key: &str) -> PluginError {
@@ -304,7 +304,16 @@ fn the_preview_declares_only_inputs_the_gated_command_declares() {
 fn schemas_in_files_are_checked_when_the_files_are_read() {
     let dir = tempfile::tempdir().unwrap();
     let returns = r#"{ "type": "object", "properties": { "preview": { "type": "string" } }, "required": ["preview"], "additionalProperties": false }"#;
-    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    let write = |name: &str, text: &str| {
+        // The loader reads manifest version 9 alone: the manifest is upgraded as its author
+        // would (D259); the schema files are written as they are.
+        let text = if name == FILE {
+            support::plugins::upgrade(text)
+        } else {
+            text.to_owned()
+        };
+        fs::write(dir.path().join(name), text).unwrap();
+    };
     write("returns.json", returns);
     write(
         "gated.json",
@@ -461,7 +470,7 @@ fn a_version_4_plugin_seals_with_its_pipeline_no_wider_than_its_steps() {
             good_preview(),
             pipeline("sweep", keys)
         ));
-        let plugin = Raw::new(text, |_| {
+        let plugin = Raw::upgraded(text, |_| {
             Ok(["review-approve", "review-preview"]
                 .into_iter()
                 .map(|name| closure(name, |input, _| afd::success(input)))
@@ -544,14 +553,12 @@ fn versions_1_to_3_refuse_what_version_4_adds() {
 
 #[test]
 fn a_host_reads_manifest_versions_1_to_4_and_versions_5_to_7_beside_them() {
-    assert_eq!(umbel::MANIFEST_VERSION, 8);
-    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
-    for other in [0, 9] {
+    assert_eq!(umbel::MANIFEST_VERSION, 9);
+    assert_eq!(umbel::MANIFEST_VERSIONS, [9]);
+    assert_eq!(umbel::RETIRED_MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
+    for other in [0, 10] {
         let error = parse(&head(other, "compiled")).unwrap_err();
         assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED", "{other}");
-        assert!(
-            error.suggestion().contains("manifest versions 1 to 8"),
-            "{error}"
-        );
+        assert!(error.suggestion().contains("manifest version 9"), "{error}");
     }
 }

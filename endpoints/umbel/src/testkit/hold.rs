@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, Outcome, Plugin, failure, success};
 
-const MANIFEST: &str = r#"manifest_version = 5
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

@@ -31,7 +31,7 @@ const FIRST_CLASS: [&str; 7] = [
 
 fn config() -> String {
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

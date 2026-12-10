@@ -18,7 +18,7 @@ struct Probe {
 fn manifest(grants: &str) -> &'static str {
     Box::leak(
         format!(
-            r#"manifest_version = 4
+            r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -70,7 +70,7 @@ const SECRET: &str = "zebracanary file text";
 /// root. The probe is enabled in both spaces with `extra` keys.
 fn workspace(extra: &str) -> tempfile::TempDir {
     let dir = support::workspace(&format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

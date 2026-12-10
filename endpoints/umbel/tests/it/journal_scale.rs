@@ -81,7 +81,7 @@ async fn journal_scale_1m_entries_bounded_time_and_memory() {
 
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]

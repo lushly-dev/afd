@@ -225,30 +225,44 @@ fn a_workspace_whose_umbel_toml_does_not_parse_is_still_reported() {
 
 #[test]
 fn config_parse_fails_for_another_version_and_names_the_supported_one() {
-    let (_dir, root) = with_config("config_version = 10\n");
+    let (_dir, root) = with_config("config_version = 11\n");
     let report = doctor::run(&root);
     let parse = check(&report, "config.parse");
     assert_eq!(parse.status, CheckStatus::Fail);
-    assert!(parse.message.contains("versions 1 to 9"));
+    assert!(parse.message.contains("version 10"), "{}", parse.message);
     assert!(parse.suggestion.is_some());
+    // A retired version names the migrator (D259).
+    let (_dir, root) = with_config("config_version = 9\n");
+    let report = doctor::run(&root);
+    let parse = check(&report, "config.parse");
+    assert_eq!(parse.status, CheckStatus::Fail);
+    assert!(
+        parse
+            .suggestion
+            .as_deref()
+            .is_some_and(|s| s.contains("umbel workspace migrate backup=<dir>")),
+        "{parse:?}"
+    );
 }
 
 #[test]
 fn a_workspace_that_will_not_open_is_never_reported_healthy() {
     for text in [
-        "config_version = 1\n[journal]\nlock_timeout_ms = 5\n",
-        "config_version = 1\n[mcp]\nconfirmations = \"x\"\n",
-        "config_version = 1\n[log]\nlevel = \"loud\"\n",
-        "config_version = 1\n[principal]\nlocal_id = \"\"\n",
-        "config_version = 1\nprofile = \"solo\"\n",
-        "config_version = 1\n[http]\nbind = \"0.0.0.0:1\"\n",
-        "config_version = 1\n[http]\npath = \"/health\"\n",
-        "config_version = 1\n[http]\nallowed_hosts = [\"*\"]\n",
-        "config_version = 1\n[http]\nallowed_origins = [\"null\"]\n",
-        "config_version = 1\ndefault_space = \"x\"\n",
-        "config_version = 1\n[spaces.Bad]\n",
-        "config_version = 1\n[plugins]\nenabled = [\"x\"]\n",
-        "config_version = 1\nbogus = true\n",
+        "config_version = 10\n[journal]\nlock_timeout_ms = 5\n",
+        "config_version = 10\n[mcp]\nconfirmations = \"x\"\n",
+        "config_version = 10\n[log]\nlevel = \"loud\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"\"\n",
+        "config_version = 10\nprofile = \"solo\"\n",
+        "config_version = 10\n[http]\nbind = \"0.0.0.0:1\"\n",
+        "config_version = 10\n[http]\npath = \"/health\"\n",
+        "config_version = 10\n[http]\nallowed_hosts = [\"*\"]\n",
+        "config_version = 10\n[http]\nallowed_origins = [\"null\"]\n",
+        "config_version = 10\ndefault_space = \"x\"\n",
+        "config_version = 10\n[spaces.Bad]\n",
+        "config_version = 10\n[plugins]\nenabled = [\"x\", \"x\"]\n",
+        "config_version = 10\nbogus = true\n",
+        // A retired version, which the host does not open (D259).
+        "config_version = 1\n",
     ] {
         let (_dir, root) = with_config(text);
         assert!(!doctor::run(&root).healthy(), "{text}");
@@ -258,20 +272,23 @@ fn a_workspace_that_will_not_open_is_never_reported_healthy() {
 
 #[test]
 fn config_keys_fails_on_unknown_and_warns_on_reserved() {
-    let (_dir, root) = with_config("config_version = 1\nbogus = 1\n[http]\nnope = 2\n");
+    let (_dir, root) = with_config("config_version = 10\nbogus = 1\n[http]\nnope = 2\n");
     let report = doctor::run(&root);
     let keys = check(&report, "config.keys");
     assert_eq!(keys.status, CheckStatus::Fail);
     assert!(keys.message.contains("bogus") && keys.message.contains("http.nope"));
 
+    // `spaces.<id>.backend`, reserved until version 9, is read at version 10.
     let (_dir, root) = with_config(
-        "config_version = 1\n[events]\nretention = \"forever\"\n[spaces.main]\nbackend = \"embedded\"\n",
+        "config_version = 10\n[events]\nretention = \"forever\"\n[spaces.main]\nbackend = \"embedded\"\n",
     );
     let report = doctor::run(&root);
     let keys = check(&report, "config.keys");
     assert_eq!(keys.status, CheckStatus::Warn);
     assert!(
-        keys.message.contains("events.retention") && keys.message.contains("spaces.main.backend")
+        keys.message.contains("events.retention") && !keys.message.contains("spaces.main.backend"),
+        "{}",
+        keys.message
     );
     assert!(report.healthy());
     let result = report.into_result();
@@ -284,9 +301,9 @@ fn config_keys_fails_on_unknown_and_warns_on_reserved() {
 #[test]
 fn spaces_valid_fails_on_a_bad_id_or_an_undeclared_default() {
     for text in [
-        "config_version = 1\n[spaces.Bad]\n",
-        "config_version = 1\ndefault_space = \"x\"\n",
-        "config_version = 1\n[spaces.a]\n[spaces.b]\n",
+        "config_version = 10\n[spaces.Bad]\n",
+        "config_version = 10\ndefault_space = \"x\"\n",
+        "config_version = 10\n[spaces.a]\n[spaces.b]\n",
     ] {
         let (_dir, root) = with_config(text);
         let report = doctor::run(&root);
@@ -296,7 +313,7 @@ fn spaces_valid_fails_on_a_bad_id_or_an_undeclared_default() {
 
 #[test]
 fn state_writable_fails_when_state_is_not_a_directory_and_passes_when_it_can_be_created() {
-    let (_dir, root) = with_config("config_version = 1\n");
+    let (_dir, root) = with_config("config_version = 10\n");
     assert_eq!(
         status(&doctor::run(&root), "state.writable"),
         CheckStatus::Pass
@@ -341,7 +358,7 @@ fn state_lock_warns_after_a_second_and_fails_after_the_timeout() {
 
     fs::write(
         root.join("umbel.toml"),
-        "config_version = 1\n[journal]\nlock_timeout_ms = 100\n",
+        "config_version = 10\n[journal]\nlock_timeout_ms = 100\n",
     )
     .unwrap();
     let held = workspace.lock().unwrap();
@@ -627,7 +644,7 @@ fn events_are_found_by_directory_when_the_configuration_is_unreadable() {
 #[test]
 fn http_config_and_plugins_config_fail_on_their_rules() {
     let (_dir, root) = with_config(
-        "config_version = 1\n[http]\nbind = \"0.0.0.0:1\"\n[plugins]\nenabled = [\"x\"]\n",
+        "config_version = 10\n[http]\nbind = \"0.0.0.0:1\"\n[plugins]\nenabled = [\"x\", \"x\"]\n",
     );
     let report = doctor::run(&root);
     assert_eq!(status(&report, "http.config"), CheckStatus::Fail);
@@ -635,7 +652,9 @@ fn http_config_and_plugins_config_fail_on_their_rules() {
     assert!(
         check(&report, "plugins.config")
             .message
-            .contains("configuration version 1")
+            .contains("plugins.enabled"),
+        "{}",
+        check(&report, "plugins.config").message
     );
     // Each of these rules is reported by its own check, so config.parse stays a pass.
     assert_eq!(status(&report, "config.parse"), CheckStatus::Pass);
@@ -644,7 +663,7 @@ fn http_config_and_plugins_config_fail_on_their_rules() {
 #[test]
 fn an_unhealthy_report_is_the_failure_workspace_unhealthy_with_the_report_as_details() {
     let (_dir, root) = with_config(
-        "config_version = 1\n[http]\npath = \"/health\"\n[plugins]\nenabled = [\"x\"]\n",
+        "config_version = 10\n[http]\npath = \"/health\"\n[plugins]\nenabled = [\"x\"]\n",
     );
     let report = doctor::run(&root);
     let first = report

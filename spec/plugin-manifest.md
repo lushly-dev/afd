@@ -361,6 +361,10 @@ cannot forge it.
   `expose.apps`, reserved in version 1, and changes nothing else, which
   `scripts/plugin-manifest.test.mjs` checks. Umbel's profile conforms to version 1. Loam's manifest
   versions 1 and 2 conform to version 1, and its manifest version 3 (phase 5's step 10) to version 2.
+  Umbel's manifest versions 1 to 8, named in the table of keys above, became its manifest version 9
+  on 2026-12-09, which they read as with no change of meaning (save that a version 1 to 3 pipeline's
+  exposure is checked at seal) and which its host loads alone
+  ([#1931](https://github.com/lushly-dev/afd/issues/1931)).
 - **Profiles.** Each manifest version pins one core version and follows its host's rules. Adopting a
   newer core version means a new manifest version, so an older host refuses the newer file and says
   what it serves.

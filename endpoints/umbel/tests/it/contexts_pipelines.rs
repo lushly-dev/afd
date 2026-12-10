@@ -18,7 +18,7 @@ const TEXT: &str = "{ type = \"object\", properties = { text = { type = \"string
 /// The `ctxp` plugin's manifest; `pipelines` is appended.
 fn manifest(pipelines: &str) -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

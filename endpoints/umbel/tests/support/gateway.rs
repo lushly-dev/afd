@@ -97,7 +97,7 @@ pub fn config(kit: &TestIdp, setup: &Setup<'_>) -> String {
         ),
     };
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

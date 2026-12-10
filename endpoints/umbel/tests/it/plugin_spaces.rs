@@ -50,7 +50,7 @@ fn a_plugin_with_a_space_less_command_must_include_the_default_space() {
 #[tokio::test]
 async fn a_plugin_whose_commands_all_take_a_space_may_leave_the_default_out() {
     // Only commands with a `space` input: one probe manifest with the space-less commands removed.
-    let manifest = r#"manifest_version = 1
+    let manifest = r#"manifest_version = 9
 protocol = 1
 [plugin]
 id = "probe"

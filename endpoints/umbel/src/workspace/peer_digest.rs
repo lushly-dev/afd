@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn meaning_config_model_weight_and_k_all_affect_canonical_peer_json() {
-        let mut base = ConfigFile::parse("config_version = 1\n")
+        let mut base = ConfigFile::parse("config_version = 10\n")
             .expect("parse default config")
             .into_config(Path::new("."))
             .expect("resolve default config");

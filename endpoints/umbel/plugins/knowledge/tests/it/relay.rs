@@ -1186,7 +1186,7 @@ async fn an_area_cannot_open_the_relay_without_listed_approvers() {
         );
         std::fs::write(
             dir.path().join("umbel.toml"),
-            format!("config_version = 5\ndefault_space = \"alpha\"\n\n{rest}"),
+            format!("config_version = 10\ndefault_space = \"alpha\"\n\n{rest}"),
         )
         .unwrap();
         relay_kit::write_files(dir.path());

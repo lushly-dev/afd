@@ -1,4 +1,4 @@
-manifest_version = 7
+manifest_version = 9
 protocol = 1
 # The paragraph the host adds after AFD's default instructions (phase 1 specification, section
 # 8.7); this plugin's specification, section 11.2, holds it.

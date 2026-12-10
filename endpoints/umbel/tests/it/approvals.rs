@@ -67,7 +67,7 @@ async fn over_mcp_in_both_eras_the_hold_carries_no_token_and_nothing_runs() {
 #[tokio::test]
 async fn a_first_class_gated_tool_holds_over_mcp_and_evidence_in_the_request_is_none() {
     let dir = workspace(
-        "config_version = 1\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-gated\"]\n",
+        "config_version = 10\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-gated\"]\n",
     );
     let runs = Arc::new(AtomicUsize::new(0));
     let host = gated(dir.path(), &runs);
@@ -231,7 +231,7 @@ async fn non_human_approval_holds_over_mcp_even_with_confirm_and_runs_for_human_
 
 #[tokio::test]
 async fn mcp_approvals_off_disables_only_mcp_approvals_and_keeps_cli_enforced() {
-    let dir = workspace("config_version = 7\n\n[mcp]\napprovals = \"off\"\n");
+    let dir = workspace("config_version = 10\n\n[mcp]\napprovals = \"off\"\n");
     let runs = Arc::new(AtomicUsize::new(0));
     let host_verified_runs = Arc::new(AtomicUsize::new(0));
     let mut host_verified = needs_approval("fixture-verified", Arc::clone(&host_verified_runs));
@@ -314,7 +314,7 @@ struct OffProbe;
 
 impl umbel_sdk::Plugin for OffProbe {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -354,7 +354,7 @@ async fn mcp_approvals_off_runs_a_commands_own_policy_over_mcp_but_not_elsewhere
     // #2029: AFD's approval middleware and the registry both decide from the policy a command is
     // registered with, so "off" is in that policy, not only in the middleware's list.
     let dir = workspace(
-        r#"config_version = 7
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -523,7 +523,7 @@ async fn stdio_elicit_call(host: &Host, action: &str, command: &str) -> (Value, 
 #[tokio::test]
 async fn mcp_approvals_elicitation_relays_over_stdio_and_holds_without_capability() {
     let dir = workspace(
-        "config_version = 7\n\n[mcp]\nconfirmations = \"off\"\napprovals = \"mcp-elicitation\"\n",
+        "config_version = 10\n\n[mcp]\nconfirmations = \"off\"\napprovals = \"mcp-elicitation\"\n",
     );
     let runs = Arc::new(AtomicUsize::new(0));
     let host = HostBuilder::open(dir.path())

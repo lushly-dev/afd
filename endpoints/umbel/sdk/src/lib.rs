@@ -17,7 +17,7 @@
 //!
 //! impl Plugin for Echo {
 //!     fn manifest(&self) -> &'static str {
-//!         "manifest_version = 1\nprotocol = 1\n"
+//!         "manifest_version = 9\nprotocol = 1\n"
 //!     }
 //!
 //!     fn handle(&self, name: &str, input: serde_json::Value, _cx: &mut Cx) -> Outcome {

@@ -411,7 +411,7 @@ mod tests {
         std::fs::write(
             dir.path().join("umbel.toml"),
             r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 [principal]
 local_id = "ada"

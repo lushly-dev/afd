@@ -1384,7 +1384,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("umbel.toml"),
-            r#"config_version = 9
+            r#"config_version = 10
 default_space = "main"
 
 [principal]

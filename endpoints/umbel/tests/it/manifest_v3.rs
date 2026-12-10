@@ -59,7 +59,7 @@ fn v3(grant_names: &[&str], body: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 fn invalid(text: &str, key: &str) -> PluginError {
@@ -318,7 +318,7 @@ fn the_memory_grants_are_in_the_catalog_and_granted_to_a_compiled_plugin() {
         head(3, "compiled"),
         command("find", PLAIN)
     );
-    let plugin = Raw::new(manifest, |services| {
+    let plugin = Raw::upgraded(manifest, |services| {
         assert!(services.is_granted("memory"));
         Ok(vec![closure("notes-find", |input, _| afd::success(input))])
     });
@@ -339,7 +339,7 @@ fn memory_plugin(commands: &[(&str, &str)], pipelines: &str) -> Raw {
         .iter()
         .map(|(name, _)| format!("notes-{name}"))
         .collect();
-    Raw::new(
+    Raw::upgraded(
         format!("{}{pipelines}", v3(&["memory"], &body)),
         move |_| {
             Ok(names
@@ -427,14 +427,14 @@ fn a_pipeline_inherits_digest_and_its_steps_authority_prompts_in_step_order() {
         .replace("[\"inspect\"]", "[\"store-write\"]");
     let text = format!("{}{pipeline}", v3(&["memory_write"], &commands));
     let plugin = || {
-        Raw::new(text.clone(), |_| {
+        Raw::upgraded(text.clone(), |_| {
             Ok(["notes-first", "notes-second", "notes-third"]
                 .into_iter()
                 .map(|name| closure(name, |input, _| afd::success(input)))
                 .collect())
         })
     };
-    let config = "config_version = 4\ndefault_space = \"main\"\n[spaces.main]\n[plugins]\nenabled = [\"notes\"]\n[plugins.notes]\nsource = \"compiled:notes\"\n[plugins.notes.grants.memory_write]\nallow = [\"main\"]\n";
+    let config = "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[plugins]\nenabled = [\"notes\"]\n[plugins.notes]\nsource = \"compiled:notes\"\n[plugins.notes.grants.memory_write]\nallow = [\"main\"]\n";
     let dir = support::workspace(config);
     let console = support::Scripted::new(true, true);
     let run = tokio::runtime::Builder::new_current_thread()
@@ -492,5 +492,5 @@ fn versions_1_and_2_still_load_and_refuse_what_version_3_adds() {
         assert!(error.message().contains("manifest_version = 3"), "{error}");
     }
     // Version 4 (phase 4) is tested in `manifest_v4.rs`.
-    assert!(umbel::MANIFEST_VERSIONS.contains(&3));
+    assert!(umbel::RETIRED_MANIFEST_VERSIONS.contains(&3));
 }

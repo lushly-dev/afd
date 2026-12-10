@@ -316,7 +316,7 @@ struct EquivalentsProbe;
 
 impl umbel_sdk::Plugin for EquivalentsProbe {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

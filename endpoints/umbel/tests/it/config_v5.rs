@@ -22,9 +22,9 @@ fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
     let (_dir, root) = workspace_with(text);
-    Workspace::open(&root)
+    crate::support::open_any(&root)
 }
 
 fn open_with(text: &str, overrides: &Overrides) -> Result<Workspace, WorkspaceError> {
@@ -63,14 +63,14 @@ fn oauth(body: &str) -> String {
         "access_tokens = true\n"
     };
     format!(
-        "config_version = 5\n\n[principal]\nlocal_id = \"corp/U019488227\"\n\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"oauth\"\n\n[auth.namespaces.corp]\n{PERSON}\n\n[auth.issuers.corp-idp]\nissuer = \"https://idp.example.com\"\n{tokens}namespace = \"corp\"\n{body}"
+        "config_version = 10\n\n[principal]\nlocal_id = \"corp/U019488227\"\n\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"oauth\"\n\n[auth.namespaces.corp]\n{PERSON}\n\n[auth.issuers.corp-idp]\nissuer = \"https://idp.example.com\"\n{tokens}namespace = \"corp\"\n{body}"
     )
 }
 
 /// A `gateway` workspace, `bind` and `tls` given, its gateway table followed by `gateway`.
 fn gateway(bind: &str, tls: &str, gateway: &str) -> String {
     format!(
-        "config_version = 5\n\n[principal]\nlocal_id = \"corp/U019488227\"\n\n[http]\nbind = \"{bind}\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n{tls}\n\n[auth]\nmode = \"gateway\"\n\n[auth.namespaces.corp]\n\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://gateway.example.com\"\nkeys = \"secrets/gateway/jwks.json\"\nmax_scopes = [\"umbel:read\", \"umbel:write:main\"]\n{gateway}"
+        "config_version = 10\n\n[principal]\nlocal_id = \"corp/U019488227\"\n\n[http]\nbind = \"{bind}\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n{tls}\n\n[auth]\nmode = \"gateway\"\n\n[auth.namespaces.corp]\n\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://gateway.example.com\"\nkeys = \"secrets/gateway/jwks.json\"\nmax_scopes = [\"umbel:read\", \"umbel:write:main\"]\n{gateway}"
     )
 }
 
@@ -97,8 +97,9 @@ fn versions_1_to_4_read_as_version_5_with_auth_mode_none() {
     }
     // Versions 6 (the records host specification), 7 (the Ideas host-review specification), 8
     // (D212) and 9 (D142) are read beside them and tested in `config_v6.rs` to `config_v9.rs`.
-    assert_eq!(umbel::CONFIG_VERSION, 9);
-    assert_eq!(umbel::CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(umbel::CONFIG_VERSION, 10);
+    assert_eq!(umbel::CONFIG_VERSIONS, [10]);
+    assert_eq!(umbel::RETIRED_CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 }
 
 #[test]
@@ -132,7 +133,7 @@ fn version_5_keys_are_refused_in_versions_1_to_4() {
             &format!("config_version = {version}\n[http]\nbind = \"0.0.0.0:7410\"\n"),
             "http.bind",
         );
-        assert!(error.message().contains("config_version = 5"), "{error}");
+        assert!(error.message().contains("auth.mode"), "{error}");
     }
     for version in 3..=4 {
         let error = invalid(
@@ -174,11 +175,11 @@ fn a_refusal_names_its_key_in_details() {
 }
 
 #[test]
-fn another_version_is_unsupported_and_names_1_to_9() {
-    for version in [0, 10] {
+fn another_version_is_unsupported_and_names_10() {
+    for version in [0, 11] {
         let error = open(&format!("config_version = {version}\n")).unwrap_err();
         assert_eq!(error.code(), "WORKSPACE_CONFIG_UNSUPPORTED");
-        assert!(error.message().contains("1 to 9"), "{error}");
+        assert!(error.message().contains("version 10"), "{error}");
     }
 }
 
@@ -186,7 +187,7 @@ fn another_version_is_unsupported_and_names_1_to_9() {
 
 #[test]
 fn a_bare_version_5_file_is_mode_none_with_every_default() {
-    let workspace = open("config_version = 5\n").unwrap();
+    let workspace = open("config_version = 10\n").unwrap();
     let config = workspace.config();
     let auth = &config.auth;
     assert_eq!(auth.mode, AuthMode::None);
@@ -278,11 +279,11 @@ fn a_non_loopback_bind_needs_a_hosted_mode_and_tls() {
     let tls = "\n[http.tls]\ncert = \"secrets/tls/cert.pem\"\nkey = \"secrets/tls/key.pem\"\n";
     // Mode none: refused with or without TLS.
     invalid(
-        "config_version = 5\n[http]\nbind = \"0.0.0.0:8443\"\n",
+        "config_version = 10\n[http]\nbind = \"0.0.0.0:8443\"\n",
         "http.bind",
     );
     invalid(
-        &format!("config_version = 5\n[http]\nbind = \"0.0.0.0:8443\"\n{tls}"),
+        &format!("config_version = 10\n[http]\nbind = \"0.0.0.0:8443\"\n{tls}"),
         "http.bind",
     );
     // Hosted without TLS: refused, naming what it needs.
@@ -308,7 +309,7 @@ fn a_bind_override_follows_the_same_rule() {
         http_person_bind: None,
     };
     // Not hosted, or hosted without TLS: still loopback only.
-    for text in ["config_version = 5\n".to_owned(), oauth("")] {
+    for text in ["config_version = 10\n".to_owned(), oauth("")] {
         let error = open_with(&text, &wide).unwrap_err();
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID");
         assert!(error.message().contains("UMBEL_HTTP_BIND"), "{error}");
@@ -412,9 +413,9 @@ fn the_public_url_is_required_when_hosted_and_names_this_endpoint() {
         .replace("[http]\n", "[http]\npath = \"/v1/mcp\"\n");
     open(&moved).unwrap();
     // In mode none the key is optional and still checked when set.
-    open("config_version = 5\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n").unwrap();
+    open("config_version = 10\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n").unwrap();
     invalid(
-        "config_version = 5\n[http]\npublic_url = \"https://h.test/mcp\"\n",
+        "config_version = 10\n[http]\npublic_url = \"https://h.test/mcp\"\n",
         "http.public_url",
     );
 }
@@ -492,7 +493,7 @@ fn the_auth_table_refuses_what_it_does_not_define() {
 
 #[test]
 fn oauth_needs_an_issuer_whose_tokens_are_accepted() {
-    let none = "config_version = 5\n[principal]\nlocal_id = \"corp/U1\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"oauth\"\n[auth.namespaces.corp]\n";
+    let none = "config_version = 10\n[principal]\nlocal_id = \"corp/U1\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"oauth\"\n[auth.namespaces.corp]\n";
     invalid(none, "auth.issuers");
     // An issuer that only serves the person login does not count.
     let login_only = oauth("access_tokens = false\n");
@@ -658,7 +659,11 @@ fn issuers_name_a_namespace_an_exact_https_iss_and_their_checks() {
             ),
             "auth.issuers.extra.access_tokens",
         ),
-        (issuer("audience = \"x\"\n"), "auth.issuers.extra.audience"),
+        // A later version's key, refused by version 5's (retired) reader.
+        (
+            issuer("audience = \"x\"\n").replacen("config_version = 10", "config_version = 5", 1),
+            "auth.issuers.extra.audience",
+        ),
     ] {
         invalid(&text, key);
     }
@@ -898,7 +903,7 @@ fn bound_tokens_need_oauth_and_a_client_certificate() {
         assert!(workspace.config().auth.require_bound_tokens);
     }
     invalid(
-        "config_version = 5\n[auth]\nrequire_bound_tokens = true\n",
+        "config_version = 10\n[auth]\nrequire_bound_tokens = true\n",
         "auth.require_bound_tokens",
     );
 }
@@ -1147,7 +1152,7 @@ fn in_hosted_modes_the_operator_is_a_namespaced_principal() {
     let hashed = format!("corp/~{}", "a".repeat(52));
     open(&oauth("").replace("corp/U019488227", &hashed)).unwrap();
     // In mode none any local id stays valid, as in version 4.
-    open("config_version = 5\n[principal]\nlocal_id = \"ada\"\non_behalf_of = \"ada\"\n").unwrap();
+    open("config_version = 10\n[principal]\nlocal_id = \"ada\"\non_behalf_of = \"ada\"\n").unwrap();
 }
 
 #[test]
@@ -1189,10 +1194,10 @@ fn equivalents_map_a_legacy_principal_one_way_to_a_namespaced_one() {
     );
     // In mode none, a target still needs a declared namespace.
     invalid(
-        "config_version = 5\n[principal.equivalents]\n\"human:ada\" = \"human:corp/U1\"\n",
+        "config_version = 10\n[principal.equivalents]\n\"human:ada\" = \"human:corp/U1\"\n",
         "principal.equivalents",
     );
-    open("config_version = 5\n[principal.equivalents]\n\"human:ada\" = \"human:corp/U1\"\n[auth.namespaces.corp]\n").unwrap();
+    open("config_version = 10\n[principal.equivalents]\n\"human:ada\" = \"human:corp/U1\"\n[auth.namespaces.corp]\n").unwrap();
 }
 
 // ── Groups, limits and usage ───────────────────────────────────────────────────────────────────
@@ -1255,7 +1260,7 @@ fn a_group_claim_names_an_issuer_whose_tokens_are_accepted() {
 #[test]
 fn limits_and_usage_take_their_defaults_and_refuse_what_they_do_not_define() {
     let workspace = open(
-        "config_version = 5\n[limits]\nip_requests_per_minute = 1\ncalls_per_minute = 2\nread_bytes_per_minute = 3\nperson_pages_per_hour = 4\n[usage]\nenabled = false\nreaders = [\"human:corp/U1\", \"group:auditors\"]\nretention_days = 30\n[access.groups.auditors]\nmembers = []\n",
+        "config_version = 10\n[limits]\nip_requests_per_minute = 1\ncalls_per_minute = 2\nread_bytes_per_minute = 3\nperson_pages_per_hour = 4\n[usage]\nenabled = false\nreaders = [\"human:corp/U1\", \"group:auditors\"]\nretention_days = 30\n[access.groups.auditors]\nmembers = []\n",
     )
     .unwrap();
     let config = workspace.config();
@@ -1301,7 +1306,7 @@ fn limits_and_usage_take_their_defaults_and_refuse_what_they_do_not_define() {
         ("[usage]\nenabled = 1\n", "usage.enabled"),
         ("[usage]\npath = \"x\"\n", "usage.path"),
     ] {
-        invalid(&format!("config_version = 5\n{body}"), key);
+        invalid(&format!("config_version = 10\n{body}"), key);
     }
 }
 
@@ -1309,7 +1314,7 @@ fn limits_and_usage_take_their_defaults_and_refuse_what_they_do_not_define() {
 fn the_memory_write_table_holds_editors_erasers_and_the_two_person_rule() {
     let memory = |keys: &str| {
         format!(
-            "config_version = 5\n[plugins]\nenabled = [\"memory\"]\n[plugins.memory]\nsource = \"compiled:memory\"\n[plugins.memory.grants.memory_write]\nallow = [\"main\"]\n{keys}\n"
+            "config_version = 10\n[plugins]\nenabled = [\"memory\"]\n[plugins.memory]\nsource = \"compiled:memory\"\n[plugins.memory.grants.memory_write]\nallow = [\"main\"]\n{keys}\n"
         )
     };
     let defaults = open(&memory("")).unwrap();
@@ -1381,7 +1386,7 @@ fn the_doctor_reads_version_5_and_reports_its_rules() {
         .find(|c| c.id == "config.parse")
         .unwrap();
     assert_eq!(parse.status, CheckStatus::Pass, "{}", parse.message);
-    assert!(parse.message.contains("version 5"), "{}", parse.message);
+    assert!(parse.message.contains("version 10"), "{}", parse.message);
     let keys = report
         .checks
         .iter()
@@ -1440,7 +1445,7 @@ fn a_hosted_workspace_opens_but_the_bare_router_leaves_it_to_the_listener() {
         (oauth(""), "auth.mode"),
         (gateway("127.0.0.1:8443", "", ""), "auth.mode"),
         (
-            "config_version = 5\n[http.tls]\ncert = \"c.pem\"\nkey = \"k.pem\"\n".to_owned(),
+            "config_version = 10\n[http.tls]\ncert = \"c.pem\"\nkey = \"k.pem\"\n".to_owned(),
             "http.tls",
         ),
     ] {
@@ -1451,6 +1456,6 @@ fn a_hosted_workspace_opens_but_the_bare_router_leaves_it_to_the_listener() {
         assert!(error.message().contains(key), "{}", error.message());
     }
     // Mode none on loopback serves as before.
-    let dir = support::workspace("config_version = 5\n");
+    let dir = support::workspace("config_version = 10\n");
     let _router = support::host(dir.path()).http_router().unwrap();
 }

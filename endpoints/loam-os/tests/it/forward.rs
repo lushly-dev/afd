@@ -635,7 +635,7 @@ fn store_show_forwards_only_on_embedded_workspaces_and_stays_local_with_backends
     let pw = pg_dir.path().join("pw");
     std::fs::write(&pw, "secret\n").expect("write pw");
     let toml = format!(
-        r#"config_version = 9
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

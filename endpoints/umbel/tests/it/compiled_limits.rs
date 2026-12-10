@@ -91,7 +91,7 @@ struct Slow {
 impl Plugin for Slow {
     fn manifest(&self) -> &'static str {
         leak(format!(
-            r#"manifest_version = 1
+            r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -168,7 +168,7 @@ fn workspace(limits: &str) -> tempfile::TempDir {
 fn workspace_with(enabled: &[&str], limits: &str, store: &str) -> tempfile::TempDir {
     let enabled: Vec<String> = enabled.iter().map(|id| format!("\"{id}\"")).collect();
     support::workspace(&format!(
-        "config_version = 7\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [{}]\n\n[journal]\nrecord_failures = true\n\n[limits]\n{limits}\n\n[store]\n{store}\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [{}]\n\n[journal]\nrecord_failures = true\n\n[limits]\n{limits}\n\n[store]\n{store}\n",
         enabled.join(", ")
     ))
 }
@@ -332,9 +332,15 @@ fn open(text: &str) -> Result<Workspace, umbel::workspace::WorkspaceError> {
     Workspace::open(dir.path())
 }
 
+fn open_retired(text: &str) -> Result<crate::support::Opened, umbel::workspace::WorkspaceError> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("umbel.toml"), text).unwrap();
+    crate::support::open_any(dir.path())
+}
+
 #[test]
 fn the_limits_have_their_defaults_ranges_and_version() {
-    let config = open("config_version = 7\n").unwrap();
+    let config = open("config_version = 10\n").unwrap();
     let config = config.call_limits();
     assert_eq!(config.compiled_calls, DEFAULT_COMPILED_CALLS);
     assert_eq!(config.compiled_timeout_ms, DEFAULT_COMPILED_TIMEOUT_MS);
@@ -346,7 +352,7 @@ fn the_limits_have_their_defaults_ranges_and_version() {
     assert_eq!(DEFAULT_STORE_MAX_CONNECTIONS, 32);
 
     let set = open(
-        "config_version = 7\n\n[limits]\ncompiled_calls = 4\ncompiled_timeout_ms = 1000\n\n[store]\nmax_connections = 8\n",
+        "config_version = 10\n\n[limits]\ncompiled_calls = 4\ncompiled_timeout_ms = 1000\n\n[store]\nmax_connections = 8\n",
     )
     .unwrap();
     assert_eq!(set.call_limits().compiled_calls, 4);
@@ -368,21 +374,22 @@ fn the_limits_have_their_defaults_ranges_and_version() {
         ("[store]\nmax_connections = 0", "store.max_connections"),
         ("[store]\nmax_connections = 1025", "store.max_connections"),
     ] {
-        let error = open(&format!("config_version = 7\n\n{text}\n")).expect_err(text);
+        let error = open(&format!("config_version = 10\n\n{text}\n")).expect_err(text);
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}: {error}");
         assert_eq!(error.key(), Some(key), "{text}: {error}");
     }
 
-    // The keys are version 7's (D188): a version 6 file that sets one is refused.
+    // The keys are version 7's (D188): a version 6 file that sets one is refused (by the retired
+    // reader, the migrator's input since the collapse, D259).
     for (text, key) in [
         ("[limits]\ncompiled_calls = 4", "limits.compiled_calls"),
         ("[store]\nmax_connections = 4", "store.max_connections"),
     ] {
-        let error = open(&format!("config_version = 6\n\n{text}\n")).expect_err(text);
+        let error = open_retired(&format!("config_version = 6\n\n{text}\n")).expect_err(text);
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}: {error}");
         assert_eq!(error.key(), Some(key), "{text}: {error}");
     }
-    let v6 = open("config_version = 6\n").unwrap();
+    let v6 = open_retired("config_version = 6\n").unwrap();
     assert_eq!(v6.call_limits().compiled_calls, DEFAULT_COMPILED_CALLS);
     assert_eq!(
         v6.call_limits().max_connections,
@@ -392,7 +399,7 @@ fn the_limits_have_their_defaults_ranges_and_version() {
 
 #[test]
 fn the_deadline_may_be_set_up_to_a_second_under_afds_mcp_deadline() {
-    let set = open("config_version = 7\n\n[limits]\ncompiled_timeout_ms = 29000\n").unwrap();
+    let set = open("config_version = 10\n\n[limits]\ncompiled_timeout_ms = 29000\n").unwrap();
     assert_eq!(set.call_limits().compiled_timeout_ms, 29_000);
     assert_eq!(
         umbel::workspace::MAX_COMPILED_TIMEOUT_MS,
@@ -421,7 +428,7 @@ impl afd::CommandHandler for Direct {
 
 fn direct_manifest() -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

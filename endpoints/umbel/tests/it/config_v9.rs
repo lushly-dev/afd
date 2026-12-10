@@ -17,7 +17,7 @@ use umbel::workspace::{
 };
 
 fn read(text: &str) -> Result<Config, WorkspaceError> {
-    ConfigFile::parse(text)?.into_config(Path::new("/w/example"))
+    ConfigFile::parse_retired(text)?.into_config(Path::new("/w/example"))
 }
 
 /// The refusal of `text`, which must be `WORKSPACE_CONFIG_INVALID` naming exactly `key`.
@@ -46,8 +46,9 @@ fn workspace_root(text: &str) -> PathBuf {
 const TCP: &str = "[backends.main]\nkind = \"postgres\"\nhost = \"db.internal.example\"\ndatabase = \"umbel\"\nuser = \"umbel_runtime\"\npassword_file = \"/run/secrets/umbel-runtime\"\n";
 const FILES_KEYRING: &str = "[keyring]\nkind = \"files\"\n";
 
+/// Version 9's keys, at the one version the host reads (D259).
 fn v9(body: &str) -> String {
-    format!("config_version = 9\n\n{body}")
+    format!("config_version = 10\n\n{body}")
 }
 
 fn space(id: &str) -> SpaceId {
@@ -475,7 +476,7 @@ fn a_link_to_where_a_store_held_root_will_be_is_an_overlap() {
     let root = workspace_root(&text);
     fs::create_dir_all(root.join("content")).unwrap();
     std::os::unix::fs::symlink("content", root.join("mirror")).unwrap();
-    let error = ConfigFile::parse(&text)
+    let error = ConfigFile::parse_retired(&text)
         .unwrap()
         .into_config(&root)
         .expect_err("the link reaches the store-held folder");
@@ -498,7 +499,7 @@ fn a_store_held_root_is_apart_from_every_other_root_and_from_packs() {
     let root = workspace_root(&text);
     fs::create_dir_all(root.join("content")).unwrap();
     std::os::unix::fs::symlink("content", root.join("mirror")).unwrap();
-    let error = ConfigFile::parse(&text)
+    let error = ConfigFile::parse_retired(&text)
         .unwrap()
         .into_config(&root)
         .expect_err("the link reaches the store-held folder");
@@ -676,11 +677,11 @@ fn versions_3_to_8_refuse_the_keys_and_keep_backend_reserved() {
         let text = format!("{head}[spaces.alpha]\nbackend = \"anything\"\n");
         let config = read(&text).unwrap();
         assert_eq!(config.backends, BackendsConfig::default());
-        let scan = ConfigFile::parse(&text).unwrap().scan_keys();
+        let scan = ConfigFile::parse_retired(&text).unwrap().scan_keys();
         assert_eq!(scan.reserved, ["spaces.alpha.backend"], "{version}");
     }
     // At version 9 it is a key like any other.
-    let scan = ConfigFile::parse(&v9("[spaces.alpha]\nbackend = \"embedded\"\n"))
+    let scan = ConfigFile::parse_retired(&v9("[spaces.alpha]\nbackend = \"embedded\"\n"))
         .unwrap()
         .scan_keys();
     assert!(
@@ -714,9 +715,10 @@ fn a_key_of_the_same_spelling_elsewhere_stays_unknown() {
 }
 
 #[test]
-fn umbel_init_writes_version_9() {
-    assert_eq!(umbel::CONFIG_VERSION, 9);
-    assert_eq!(umbel::CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+fn umbel_init_writes_version_10() {
+    assert_eq!(umbel::CONFIG_VERSION, 10);
+    assert_eq!(umbel::CONFIG_VERSIONS, [10]);
+    assert_eq!(umbel::RETIRED_CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("fresh");
     Workspace::init(&target, None).unwrap();
@@ -726,7 +728,7 @@ fn umbel_init_writes_version_9() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(written).unwrap(),
-        example("workspace-config.v9.json")
+        example("workspace-config.v10.json")
     );
     let opened = Workspace::open(&target).unwrap();
     assert_eq!(opened.config().backends, BackendsConfig::default());

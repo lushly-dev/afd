@@ -88,7 +88,7 @@ allow = ["alpha"]
         format!("[plugins.context.config]\n{}\n", options.context)
     };
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

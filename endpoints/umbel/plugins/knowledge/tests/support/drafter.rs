@@ -18,7 +18,7 @@ use super::{CONFIG, Fx, human, json_of};
 /// The manifest of a stand-in drafter with the plugin and instance id `id`.
 fn manifest(id: &str) -> String {
     format!(
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

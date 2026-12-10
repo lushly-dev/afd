@@ -35,7 +35,7 @@ use umbel_store_embedded::{SqliteMemoryStore, StoreOptions};
 const T0: i64 = 1_767_225_600_000;
 const NOW: i64 = T0 + 8 * DAY_MS;
 
-const CONFIG: &str = r#"config_version = 4
+const CONFIG: &str = r#"config_version = 10
 default_space = "alpha"
 
 [principal]
@@ -79,7 +79,7 @@ struct StandIn;
 
 impl Plugin for StandIn {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

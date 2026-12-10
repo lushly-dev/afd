@@ -29,7 +29,7 @@ pub fn config() -> String {
 /// [`config`] with `grant` in place of the write grant's `default_access` line.
 pub fn config_with(grant: &str) -> String {
     format!(
-        r#"config_version = 6
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

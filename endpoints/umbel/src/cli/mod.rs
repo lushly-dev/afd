@@ -26,6 +26,7 @@ mod store_flags;
 #[cfg(test)]
 mod suggested_commands;
 mod terminal;
+mod unsealed;
 // The test kit's stand-ins for a frozen clock and a person at a terminal: never in a normal build.
 #[cfg(feature = "testkit")]
 mod test_env;
@@ -33,6 +34,7 @@ mod test_env;
 pub use process::{run_main, run_process};
 pub use prompt::Console;
 use store_flags::{normalize_command_flags, rewrite_store_move_flags};
+use unsealed::should_run_direct_cli;
 
 use crate::host::{Host, HostBuilder, HostError};
 use crate::plugins::CompiledCatalog;
@@ -627,6 +629,18 @@ where
             suggestion,
         );
     }
+    let input = match Box::pin(unsealed::run(
+        &command,
+        &cli.workspace,
+        input,
+        environment,
+        &mut writers,
+    ))
+    .await
+    {
+        Ok(code) => return code,
+        Err(input) => input,
+    };
     let mut configure = Some(configure);
     if should_run_direct_cli(&command, &input)
         && let Some(code) = Box::pin(try_run_direct_cli_command(
@@ -673,7 +687,8 @@ where
 fn is_direct_store_cli_command(command: &str) -> bool {
     matches!(
         command,
-        "store-init"
+        "workspace-migrate"
+            | "store-init"
             | "store-certify"
             | "store-move"
             | "store-move-abort"
@@ -682,26 +697,6 @@ fn is_direct_store_cli_command(command: &str) -> bool {
             | "store-root-rotate"
             | "store-keyring-verify"
     )
-}
-
-/// Whether `command` with `input` must bypass [`HostBuilder::seal`] and run directly against an
-/// opened workspace.
-///
-/// Any `store-move` or `store-move-abort` call carrying `space` stays on the sealed [`Host`] path
-/// so deployment admission (single-mode cutover fence, shared-mode `CertificationScope::Full` and
-/// authority checks), embedder `JournalPolicies`, and ordinary mutation audit journaling all apply.
-/// Calls without `space` (host-state `--state` migrations and bare selectorless probes) stay on
-/// the direct CLI path; `MoveHandler` and `AbortHandler` refuse to execute any space operation
-/// unless `space` is present.
-fn should_run_direct_cli(command: &str, input: &Input) -> bool {
-    match command {
-        "store-init" | "store-certify" | "store-rebind" | "store-rekey" => true,
-        "store-move" | "store-move-abort" => !matches!(
-            input,
-            Input::Ready(value) | Input::ReadyFromStdin(value) if value.get("space").is_some()
-        ),
-        _ => false,
-    }
 }
 
 /// Run CLI-only operator storage commands directly against an opened workspace without sealing a

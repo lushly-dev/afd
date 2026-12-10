@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn the_suggestion_names_what_the_modes_callers_obtain() {
         let missing = ["umbel:write:main".to_owned()];
-        let none = insufficient_scope(&config("config_version = 5\n"), &missing);
+        let none = insufficient_scope(&config("config_version = 10\n"), &missing);
         assert!(
             none.suggestion
                 .as_deref()
@@ -180,7 +180,7 @@ mod tests {
             "{none:?}"
         );
         let gateway = config(
-            "config_version = 5\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"gateway\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://g.example.com\"\nkeys = \"k.json\"\nmax_scopes = [\"umbel:read\"]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"gateway\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://g.example.com\"\nkeys = \"k.json\"\nmax_scopes = [\"umbel:read\"]\n",
         );
         let error = insufficient_scope(&gateway, &missing);
         let suggestion = error.suggestion.as_deref().unwrap();
@@ -198,7 +198,7 @@ mod tests {
             "umbel:approve:main".to_owned(),
         ];
         let oauth = config(
-            "config_version = 9\n[principal]\nlocal_id = \"work/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"oauth\"\nscope_qualifier = \"https://h.test/mcp/\"\n[auth.namespaces.work]\n[auth.issuers.as]\nissuer = \"https://as.example.com\"\nnamespace = \"work\"\n",
+            "config_version = 10\n[principal]\nlocal_id = \"work/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"oauth\"\nscope_qualifier = \"https://h.test/mcp/\"\n[auth.namespaces.work]\n[auth.issuers.as]\nissuer = \"https://as.example.com\"\nnamespace = \"work\"\n",
         );
         let error = insufficient_scope(&oauth, &missing);
         assert_eq!(
@@ -217,7 +217,7 @@ mod tests {
         );
 
         let gateway = config(
-            "config_version = 9\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"gateway\"\nscope_qualifier = \"https://h.test/mcp/\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://g.example.com\"\nkeys = \"k.json\"\nmax_scopes = [\"umbel:read\"]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"gateway\"\nscope_qualifier = \"https://h.test/mcp/\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://g.example.com\"\nkeys = \"k.json\"\nmax_scopes = [\"umbel:read\"]\n",
         );
         let gw_error = insufficient_scope(&gateway, &missing);
         assert_eq!(
@@ -235,7 +235,7 @@ mod tests {
         );
 
         let none = config(
-            "config_version = 9\n[auth]\nmode = \"none\"\nscope_qualifier = \"https://h.test/mcp/\"\n",
+            "config_version = 10\n[auth]\nmode = \"none\"\nscope_qualifier = \"https://h.test/mcp/\"\n",
         );
         let none_error = insufficient_scope(&none, &missing);
         assert_eq!(

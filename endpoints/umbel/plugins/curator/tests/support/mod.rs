@@ -50,7 +50,7 @@ pub fn config(extra: &str) -> String {
 /// [`config`] with `target` in place of the default target table.
 pub fn config_with(target: &str, extra: &str) -> String {
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

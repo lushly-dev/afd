@@ -279,7 +279,7 @@ fn a_command_the_plugin_does_not_declare_is_refused_and_the_doctor_says_so() {
     behaviors_dir(&root.join("plugins"), &["clock", "random"]);
     std::fs::write(
         root.join("umbel.toml"),
-        "config_version = 7\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"probe\"]\n\n[plugins.probe]\nsource = \"plugins/probe\"\n\n[plugins.probe.journal.commands]\nprobe-nothing = { mode = \"digest\" }\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"probe\"]\n\n[plugins.probe]\nsource = \"plugins/probe\"\n\n[plugins.probe.journal.commands]\nprobe-nothing = { mode = \"digest\" }\n",
     )
     .unwrap();
     let report = doctor::run(root);

@@ -122,13 +122,7 @@ async fn fixture() -> Fx {
     // person at the command line, who approves, is `human:ada`. Opt into `journal.reads = "all"`
     // so read-only proposal commands (`knowledge-proposal-feed`, `-list`, `-show`) are also
     // exercised through the digest redactor.
-    let base = support::drafter::config(&["curator"], "ada")
-        .replace("config_version = 3", "config_version = 9")
-        .replace("config_version = 4", "config_version = 9")
-        .replace("config_version = 5", "config_version = 9")
-        .replace("config_version = 6", "config_version = 9")
-        .replace("config_version = 7", "config_version = 9")
-        .replace("config_version = 8", "config_version = 9");
+    let base = support::drafter::config(&["curator"], "ada");
     let fx = Fx::with_drafters(&format!("{base}\n[journal]\nreads = \"all\"\n"));
     fx.handbook(
         "runbook.md",

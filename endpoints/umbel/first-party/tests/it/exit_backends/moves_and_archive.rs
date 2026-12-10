@@ -57,7 +57,7 @@ fn move_workspace_toml(
     alpha_backend: &str,
 ) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"alpha\"");
     let _ = writeln!(s, "\n[principal]");
     let _ = writeln!(s, "local_id = \"ada\"");
@@ -92,7 +92,7 @@ fn hosted_move_workspace_toml(
     alpha_backend: &str,
 ) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"alpha\"");
     let _ = writeln!(s, "\n[principal]");
     let _ = writeln!(s, "local_id = \"idp/ada\"");
@@ -132,7 +132,7 @@ fn hosted_move_workspace_toml(
 
 fn pure_embedded_workspace_toml() -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"alpha\"");
     let _ = writeln!(s, "\n[principal]");
     let _ = writeln!(s, "local_id = \"ada\"");

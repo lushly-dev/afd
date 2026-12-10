@@ -71,7 +71,7 @@ fn scoped_with_groups(
 
 /// `alpha` is ada's, `private` is bo's; `main`, the default, is anyone's.
 const SPACES: &str = r#"
-config_version = 5
+config_version = 10
 default_space = "main"
 [principal]
 local_id = "corp/ada"
@@ -2754,7 +2754,7 @@ fn a_plugin_s_gated_task_is_served_inline_on_a_store_that_keeps_no_input() {
         .unwrap()
     };
     let manifest = crate::plugins::Manifest::parse(
-        "manifest_version = 8
+        "manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -3033,7 +3033,7 @@ async fn attach_shared_approval_options_uses_shared_db_clock_for_expiry() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("umbel.toml"),
-        "config_version = 9\n\
+        "config_version = 10\n\
          default_space = \"main\"\n\
          [principal]\n\
          local_id = \"corp/ops\"\n\

@@ -95,15 +95,15 @@ pub fn workspace(config: &str) -> TempDir {
     dir
 }
 
-/// The smallest workspace: `config_version = 1` and the default space `main`.
+/// The smallest workspace: `config_version = 10` and the default space `main`.
 pub fn minimal() -> TempDir {
-    workspace("config_version = 1\n")
+    workspace("config_version = 10\n")
 }
 
 /// A workspace with spaces `main` and `second`.
 pub fn two_spaces() -> TempDir {
     workspace(
-        "config_version = 1\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\ntitle = \"Second\"\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\ntitle = \"Second\"\n",
     )
 }
 
@@ -525,4 +525,51 @@ pub fn default_tools(_host: &Host) -> Vec<String> {
     ]
     .map(str::to_owned)
     .into()
+}
+
+/// A workspace's configuration as the host reads it, or, when its `umbel.toml` is of a retired
+/// version (1 to 9), as `workspace-migrate` reads it: that version's own reading before the
+/// collapse (the phase 7 specification, section 1.4; D259). The tests of what each retired
+/// version meant hold the migrator's input to it.
+#[derive(Debug)]
+pub struct Opened {
+    config: umbel::Config,
+    calls: umbel::workspace::CallLimits,
+}
+
+impl Opened {
+    /// The configuration read.
+    pub fn config(&self) -> &umbel::Config {
+        &self.config
+    }
+
+    /// The records write quota, as [`Workspace::record_quota`] answers it.
+    pub fn record_quota(&self) -> umbel_store::lane::RecordQuota {
+        self.config.record_quota
+    }
+
+    /// The call limits, as [`Workspace::call_limits`] answers them.
+    pub fn call_limits(&self) -> umbel::workspace::CallLimits {
+        self.calls
+    }
+}
+
+/// [`Opened`] for the workspace at `root`.
+///
+/// # Errors
+/// What the host's open, or the retired reader, returns.
+pub fn open_any(root: &Path) -> Result<Opened, umbel::workspace::WorkspaceError> {
+    let text = std::fs::read_to_string(root.join("umbel.toml")).unwrap_or_default();
+    match umbel::workspace::ConfigFile::parse(&text) {
+        Err(error) if error.code() == umbel::workspace::codes::WORKSPACE_MIGRATION_REQUIRED => {
+            let file = umbel::workspace::ConfigFile::parse_retired(&text)?;
+            let calls = file.call_limits()?;
+            let config = file.into_config(root)?;
+            Ok(Opened { config, calls })
+        }
+        _ => Workspace::open(root).map(|workspace| Opened {
+            config: workspace.config().clone(),
+            calls: workspace.call_limits(),
+        }),
+    }
 }

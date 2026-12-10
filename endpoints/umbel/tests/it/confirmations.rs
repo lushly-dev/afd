@@ -22,7 +22,7 @@ const FIRST_CLASS: &str = "\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"f
 
 #[tokio::test]
 async fn over_mcp_a_confirmation_is_refused_without_acknowledgement_and_runs_with_it() {
-    let dir = workspace(&format!("config_version = 1\n{FIRST_CLASS}"));
+    let dir = workspace(&format!("config_version = 10\n{FIRST_CLASS}"));
     let runs = Arc::new(AtomicUsize::new(0));
     let host = confirming(dir.path(), &runs);
     let mut expected = 0;
@@ -62,7 +62,7 @@ async fn over_mcp_a_confirmation_is_refused_without_acknowledgement_and_runs_wit
 
 #[tokio::test]
 async fn the_first_class_tool_advertises_confirm_under_enforce() {
-    let dir = workspace(&format!("config_version = 1\n{FIRST_CLASS}"));
+    let dir = workspace(&format!("config_version = 10\n{FIRST_CLASS}"));
     let runs = Arc::new(AtomicUsize::new(0));
     let host = confirming(dir.path(), &runs);
     let tools = host.mcp_server().tools();
@@ -79,7 +79,7 @@ async fn the_first_class_tool_advertises_confirm_under_enforce() {
 #[tokio::test]
 async fn require_human_over_mcp_refuses_the_acknowledgement() {
     let dir = workspace(&format!(
-        "config_version = 1\n{FIRST_CLASS}confirmations = \"require-human\"\n"
+        "config_version = 10\n{FIRST_CLASS}confirmations = \"require-human\"\n"
     ));
     let runs = Arc::new(AtomicUsize::new(0));
     let host = confirming(dir.path(), &runs);
@@ -108,7 +108,7 @@ async fn require_human_over_mcp_refuses_the_acknowledgement() {
 
 #[tokio::test]
 async fn off_gates_nothing_over_mcp() {
-    let dir = workspace("config_version = 1\n\n[mcp]\nconfirmations = \"off\"\n");
+    let dir = workspace("config_version = 10\n\n[mcp]\nconfirmations = \"off\"\n");
     let runs = Arc::new(AtomicUsize::new(0));
     let host = confirming(dir.path(), &runs);
     let mut client = Client::connect(&host, Transport::Http, support::mcp::Era::Modern).await;
@@ -138,7 +138,7 @@ fn accept() -> Value {
 
 #[tokio::test]
 async fn a_request_state_issued_by_one_host_is_accepted_by_a_second_on_the_same_workspace() {
-    let dir = workspace(&format!("config_version = 1\n{FIRST_CLASS}"));
+    let dir = workspace(&format!("config_version = 10\n{FIRST_CLASS}"));
     let runs = Arc::new(AtomicUsize::new(0));
     let first = confirming(dir.path(), &runs);
     let asked = elicited(&Http::new(&first), "fixture-clear", json!({}), json!({})).await;
@@ -161,7 +161,7 @@ async fn a_request_state_issued_by_one_host_is_accepted_by_a_second_on_the_same_
 
 #[tokio::test]
 async fn a_request_state_survives_a_restart() {
-    let dir = workspace(&format!("config_version = 1\n{FIRST_CLASS}"));
+    let dir = workspace(&format!("config_version = 10\n{FIRST_CLASS}"));
     let runs = Arc::new(AtomicUsize::new(0));
     let state = {
         let host = confirming(dir.path(), &runs);
@@ -184,8 +184,8 @@ async fn a_request_state_survives_a_restart() {
 #[tokio::test]
 async fn a_request_state_from_another_workspace_is_not_accepted() {
     let runs = Arc::new(AtomicUsize::new(0));
-    let one = workspace(&format!("config_version = 1\n{FIRST_CLASS}"));
-    let two = workspace(&format!("config_version = 1\n{FIRST_CLASS}"));
+    let one = workspace(&format!("config_version = 10\n{FIRST_CLASS}"));
+    let two = workspace(&format!("config_version = 10\n{FIRST_CLASS}"));
     let host_one = confirming(one.path(), &runs);
     let asked = elicited(&Http::new(&host_one), "fixture-clear", json!({}), json!({})).await;
     let state = asked["result"]["requestState"].as_str().unwrap().to_owned();
@@ -241,7 +241,7 @@ mod cli {
 
     #[tokio::test]
     async fn under_require_human_yes_is_refused_and_only_a_terminal_answer_counts() {
-        let dir = workspace("config_version = 1\n\n[mcp]\nconfirmations = \"require-human\"\n");
+        let dir = workspace("config_version = 10\n\n[mcp]\nconfirmations = \"require-human\"\n");
         let runs = Arc::new(AtomicUsize::new(0));
         let configure = |runs: Arc<AtomicUsize>| {
             move |builder: HostBuilder| builder.register(needs_confirmation("fixture-clear", runs))

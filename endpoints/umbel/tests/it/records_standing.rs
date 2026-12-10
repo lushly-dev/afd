@@ -2170,8 +2170,7 @@ async fn a_decision_on_the_local_page_affirms_as_local_and_verified_content_list
             &format!(
                 "\n[principal]\non_behalf_of = \"local\"\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n"
             ),
-        )
-        .replacen("config_version = 6", "config_version = 7", 1);
+        );
         let dir = workspace(&text);
         put(dir.path(), "a", MULCH).await;
         put(dir.path(), "l", ROSES).await;
@@ -2359,8 +2358,7 @@ async fn a_mark_made_on_the_local_page_attests_verified_content_only_when_local_
             &format!(
                 "\n[principal]\non_behalf_of = \"local\"\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n"
             ),
-        )
-        .replacen("config_version = 6", "config_version = 7", 1);
+        );
         let dir = workspace(&text);
         // `t` is attested through the journal, an own collection; `k` cites a talk, which only
         // a mark can make the person's own.
@@ -2416,12 +2414,10 @@ async fn a_mark_made_on_the_local_page_attests_verified_content_only_when_local_
 /// `doc_own_mark` (`mark`) and `doc_own_unmark` (`unmark`) with `STORE_WRITE_NOT_ALLOWED`.
 #[tokio::test]
 async fn records_write_writers_person_refuses_cite_mark_and_unmark_for_colleagues() {
-    let text = config(PERSON, "", "")
-        .replace("config_version = 6", "config_version = 9")
-        .replace(
-            "[plugins.notes.grants.records_write]\n",
-            "[plugins.notes.grants.records_write]\nwriters = \"person\"\n",
-        );
+    let text = config(PERSON, "", "").replace(
+        "[plugins.notes.grants.records_write]\n",
+        "[plugins.notes.grants.records_write]\nwriters = \"person\"\n",
+    );
     let dir = workspace(&text);
     sync(dir.path(), "talks", "sun", SUN).await;
     let host = host(dir.path());

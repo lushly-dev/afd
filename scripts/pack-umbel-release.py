@@ -252,22 +252,35 @@ def should_advance_preview(args: argparse.Namespace) -> int:
     return 0
 
 
-def read_config_versions(root: Path) -> tuple[str, str]:
-    config_rs = (root / "endpoints/umbel/src/workspace/config.rs").read_text(encoding="utf-8")
+def _version_list(config_rs: str, name: str, current: str) -> list[int] | None:
+    found = re.search(rf"pub const {name}:\s*&\[u32\]\s*=\s*&\[([^\]]*)\];", config_rs)
+    if not found:
+        return None
+    items = [item.strip() for item in found.group(1).split(",") if item.strip()]
+    return [int(current) if item == "CONFIG_VERSION" else int(item) for item in items]
+
+
+def _readable(nums: list[int]) -> str:
+    if len(nums) > 1 and nums == list(range(nums[0], nums[-1] + 1)):
+        return f"{nums[0]}..={nums[-1]}"
+    return ", ".join(str(n) for n in nums)
+
+
+def read_config_versions(root: Path) -> tuple[str, str, str]:
+    """The configuration version the host writes, the versions it reads, and the retired
+    versions `workspace migrate` moves to it (empty before the collapse, phase 7 section 1)."""
+    source = "endpoints/umbel/src/workspace/config_version.rs"
+    config_rs = (root / source).read_text(encoding="utf-8")
     current = re.search(r"pub const CONFIG_VERSION:\s*u32\s*=\s*(\d+);", config_rs)
     if not current:
-        raise ValueError("Could not read CONFIG_VERSION from endpoints/umbel/src/workspace/config.rs")
-    supported = re.search(r"pub const CONFIG_VERSIONS:\s*&\[u32\]\s*=\s*&\[([^\]]+)\];", config_rs)
-    if not supported:
-        raise ValueError("Could not read CONFIG_VERSIONS from endpoints/umbel/src/workspace/config.rs")
-    nums = [int(item.strip()) for item in supported.group(1).split(",") if item.strip()]
+        raise ValueError(f"Could not read CONFIG_VERSION from {source}")
+    nums = _version_list(config_rs, "CONFIG_VERSIONS", current.group(1))
+    if nums is None:
+        raise ValueError(f"Could not read CONFIG_VERSIONS from {source}")
     if not nums:
         raise ValueError("CONFIG_VERSIONS is empty")
-    if nums == list(range(nums[0], nums[-1] + 1)):
-        readable = f"{nums[0]}..={nums[-1]}"
-    else:
-        readable = ", ".join(str(n) for n in nums)
-    return current.group(1), readable
+    retired = _version_list(config_rs, "RETIRED_CONFIG_VERSIONS", current.group(1)) or []
+    return current.group(1), _readable(nums), _readable(retired) if retired else ""
 
 
 def read_store_schema_versions(root: Path) -> list[tuple[str, str]]:
@@ -298,9 +311,21 @@ def render_notes(args: argparse.Namespace) -> int:
         raise ValueError(f"Invalid tarball SHA-256: {tarball_sha}")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
         raise ValueError(f"Invalid OCI image digest: {image_digest}")
-    config_version, config_readable = read_config_versions(root)
+    config_version, config_readable, config_retired = read_config_versions(root)
     schemas = read_store_schema_versions(root)
     schema_list = ", ".join(f"`{label}` v{ver}" for label, ver in schemas)
+    # The phase 7 specification, section 1.9: a workspace of a retired version must be migrated.
+    config_migration = ""
+    if config_retired:
+        config_migration = (
+            f"\n- **Migrating an earlier workspace:** this release no longer opens configuration "
+            f"versions `{config_retired}`; it refuses them with `WORKSPACE_MIGRATION_REQUIRED`. Run "
+            f"`{BINARY_NAME} --workspace <dir> workspace migrate backup=<new-dir>` once, with every "
+            f"server stopped: it takes `workspace backup` into `<new-dir>` and keeps the old "
+            f"`umbel.toml` there, then moves `umbel.toml` to version {config_version}. A downgrade "
+            f"needs that backup. A plugin directory's manifest of version 1 to 8 is upgraded by its "
+            f"author with `{BINARY_NAME} plugin manifest-upgrade path=<dir> write=true`."
+        )
 
     security_block = ""
     if args.security_advisory:
@@ -349,7 +374,7 @@ docker pull {IMAGE_REPO}@{image_digest}
 
 ## Configuration and store versions
 
-- **Configuration version:** writes `config_version = {config_version}`; reads `{config_readable}` (`endpoints/umbel/src/workspace/config.rs`, re-exported from `endpoints/umbel/src/versions.rs`).
+- **Configuration version:** writes `config_version = {config_version}`; reads `{config_readable}` (`endpoints/umbel/src/workspace/config_version.rs`, re-exported from `endpoints/umbel/src/versions.rs`).{config_migration}
 - **Embedded store schema versions:** {schema_list}.
 
 ## Before upgrading (D214 backup and automatic pre-migration copy)

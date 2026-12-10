@@ -12,7 +12,7 @@ use support::{Ws, data, human};
 /// A hosted workspace (mode `oauth`; nothing is served here, but every library caller is then a
 /// hosted caller who is not the operator): `alpha` with a handbook, the group `platform` (ada),
 /// and the sources, knowledge, memory and context plugins.
-const CONFIG: &str = r#"config_version = 5
+const CONFIG: &str = r#"config_version = 10
 default_space = "alpha"
 
 [principal]

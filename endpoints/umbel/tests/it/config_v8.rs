@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use jsonschema::Validator;
 use serde_json::{Value, json};
 use umbel::workspace::{
-    ConfigFile, DEFAULT_KIND_POSTINGS, DEFAULT_KIND_RECORDS, MAX_KIND_LIMIT, Workspace,
-    WorkspaceError, default_record_quota,
+    ConfigFile, DEFAULT_KIND_POSTINGS, DEFAULT_KIND_RECORDS, MAX_KIND_LIMIT, WorkspaceError,
+    default_record_quota,
 };
 use umbel_store::lane::RecordQuota;
 
@@ -23,8 +23,8 @@ fn workspace_root(text: &str) -> PathBuf {
     root
 }
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
-    Workspace::open(workspace_root(text))
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
+    crate::support::open_any(&workspace_root(text))
 }
 
 /// The refusal of `text`, which must be `WORKSPACE_CONFIG_INVALID` naming exactly `key`.
@@ -41,7 +41,7 @@ fn the_defaults_apply_in_a_hosted_mode_and_mode_none_limits_only_what_it_sets() 
     assert_eq!(DEFAULT_KIND_RECORDS, 50_000);
     assert_eq!(DEFAULT_KIND_POSTINGS, 1_000_000);
     assert_eq!(DEFAULT_KIND_POSTINGS, umbel_store::lane::MATCH_POSTINGS / 4);
-    let file = ConfigFile::parse("config_version = 8\n").unwrap();
+    let file = ConfigFile::parse_retired("config_version = 8\n").unwrap();
     let hosted = file.record_quota(true).unwrap();
     assert_eq!(
         (hosted.records, hosted.postings),
@@ -56,11 +56,12 @@ fn the_defaults_apply_in_a_hosted_mode_and_mode_none_limits_only_what_it_sets() 
         .record_quota();
     assert_eq!((quota.records, quota.postings), (u64::MAX, 9));
     // In a hosted mode a key not set is its default.
-    let file = ConfigFile::parse("config_version = 8\n\n[limits]\nkind_records = 7\n").unwrap();
+    let file =
+        ConfigFile::parse_retired("config_version = 8\n\n[limits]\nkind_records = 7\n").unwrap();
     let quota = file.record_quota(true).unwrap();
     assert_eq!((quota.records, quota.postings), (7, DEFAULT_KIND_POSTINGS));
     // Before version 8, the mode's defaults.
-    let file = ConfigFile::parse("config_version = 7\n").unwrap();
+    let file = ConfigFile::parse_retired("config_version = 7\n").unwrap();
     assert_eq!(file.record_quota(true).unwrap(), default_record_quota());
     assert_eq!(file.record_quota(false).unwrap(), RecordQuota::unlimited());
 }
@@ -75,7 +76,7 @@ fn oauth(limits: &str) -> String {
 #[test]
 fn a_hosted_workspace_is_held_to_the_defaults_and_to_what_it_sets() {
     let read = |text: &str| {
-        ConfigFile::parse(text)
+        ConfigFile::parse_retired(text)
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|error| panic!("the hosted fixture does not open: {error}"))
             .record_quota
@@ -110,10 +111,10 @@ fn version_8_sets_each_limit_between_one_and_its_cap() {
         ("kind_postings", "1000000001"),
         ("kind_records", "\"many\""),
     ] {
-        let text = format!("config_version = 8\n\n[limits]\n{key} = {value}\n");
+        let text = format!("config_version = 10\n\n[limits]\n{key} = {value}\n");
         invalid(&text, &format!("limits.{key}"));
         // The doctor's reading refuses what opening refuses, naming the same key.
-        let error = ConfigFile::parse(&text)
+        let error = ConfigFile::parse_retired(&text)
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_err();
         assert_eq!(
@@ -212,11 +213,11 @@ fn the_version_8_examples_validate_and_open_and_each_schema_refuses_the_other() 
         if let Err(error) = v8.validate(&instance) {
             panic!("{name}: {error}");
         }
-        ConfigFile::parse(&as_toml(&instance))
+        ConfigFile::parse_retired(&as_toml(&instance))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
-    let quota = ConfigFile::parse(&as_toml(&example("workspace-config.v8.quota.json")))
+    let quota = ConfigFile::parse_retired(&as_toml(&example("workspace-config.v8.quota.json")))
         .unwrap()
         .record_quota(false)
         .unwrap();

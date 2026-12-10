@@ -74,10 +74,11 @@ pub(crate) fn single_plugin_config(
     keys: &toml::Table,
 ) -> toml::Table {
     let mut table = toml::Table::new();
-    // The lowest version that admits the instance's keys: `journal` needs version 7 (the
-    // component journal specification, section 5); everything else, version 2.
-    let version = if keys.contains_key("journal") { 7 } else { 2 };
-    table.insert("config_version".into(), version.into());
+    // The one version the host reads (D259).
+    table.insert(
+        "config_version".into(),
+        i64::from(crate::workspace::CONFIG_VERSION).into(),
+    );
     if let Some(first) = spaces.first() {
         table.insert("default_space".into(), first.clone().into());
     }

@@ -657,7 +657,7 @@ async fn the_doctor_warns_of_a_public_origin() {
     );
     // Set while the page is not enabled, it has no effect, and the doctor says so.
     let dir = support::workspace(
-        "config_version = 7\n\n[person.local]\npublic_origin = \"https://garden-host.example-tailnet.ts.net:8443\"\n",
+        "config_version = 10\n\n[person.local]\npublic_origin = \"https://garden-host.example-tailnet.ts.net:8443\"\n",
     );
     let report = umbel::doctor::run(dir.path());
     let check = report
@@ -718,7 +718,7 @@ async fn person_local_is_refused_outside_mode_none_or_off_loopback() {
         ),
         // Mode gateway refuses the page as mode oauth does.
         (
-            "config_version = 7\n\n[principal]\nlocal_id = \"corp/U019488227\"\n\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"gateway\"\n\n[auth.namespaces.corp]\n\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://gateway.example.com\"\nkeys = \"secrets/gateway/jwks.json\"\nmax_scopes = [\"umbel:read\", \"umbel:write:main\"]\n\n[person.local]\nenabled = true\n".to_owned(),
+            "config_version = 10\n\n[principal]\nlocal_id = \"corp/U019488227\"\n\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"gateway\"\n\n[auth.namespaces.corp]\n\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://gateway.example.com\"\nkeys = \"secrets/gateway/jwks.json\"\nmax_scopes = [\"umbel:read\", \"umbel:write:main\"]\n\n[person.local]\nenabled = true\n".to_owned(),
             "person.local.enabled",
         ),
         // Every IPv6 address but `::1` is off loopback, an IPv4-mapped one included.
@@ -756,7 +756,7 @@ async fn person_local_is_refused_outside_mode_none_or_off_loopback() {
 #[tokio::test]
 async fn person_page_serve_is_the_operators_and_needs_the_page_enabled() {
     // Not enabled.
-    let dir = support::workspace("config_version = 7\n");
+    let dir = support::workspace("config_version = 10\n");
     let run = support::cli(dir.path(), &["call", "person-page-serve", "{}"]).await;
     assert_eq!(
         run.error_code(),
@@ -825,7 +825,7 @@ async fn the_doctor_warns_while_the_local_page_is_enabled() {
         "{}",
         check.message
     );
-    let dir = support::workspace("config_version = 7\n");
+    let dir = support::workspace("config_version = 10\n");
     let report = umbel::doctor::run(dir.path());
     let check = report
         .checks
@@ -836,7 +836,7 @@ async fn the_doctor_warns_while_the_local_page_is_enabled() {
     assert!(check.message.contains("not enabled"), "{}", check.message);
     // A space that lists `local` among its verified levels is named, page or no page.
     let dir = support::workspace(
-        "config_version = 7\n\n[spaces.main]\nverified_levels = [\"terminal\", \"local\"]\n",
+        "config_version = 10\n\n[spaces.main]\nverified_levels = [\"terminal\", \"local\"]\n",
     );
     let report = umbel::doctor::run(dir.path());
     let check = report
@@ -939,7 +939,6 @@ steps = [ { command = "gate-approve", input = { proposal = "$input.proposal" } }
 async fn memory_confirm_under_a_local_decision_is_refused_by_name() {
     use support::memory::{MemoryProbe, config, manifest};
     let gated = manifest("")
-        .replace("manifest_version = 3", "manifest_version = 5")
         .replace(
             "journal = { mode = \"digest\" }\nconfirm_prompt = \"You are vouching for this record's text as your own.\"\nconfirm = \"require-human\"\nexpose = { mcp = false, agent = false, cli = true }",
             "journal = { mode = \"digest\", keep = [\"space\"] }\nconfirm_prompt = \"You are vouching for this record's text as your own.\"\nconfirm = \"require-human\"\nperson = { cli = \"terminal\", mcp = \"verified\" }\nexpose = { mcp = true, agent = false, cli = true }\nconfirm_preview = \"mem-preview\"",
@@ -947,11 +946,8 @@ async fn memory_confirm_under_a_local_decision_is_refused_by_name() {
         + "\n[[commands]]\nname = \"mem-preview\"\ndescription = \"Show what a confirmation does.\"\neffects = [\"inspect\"]\ninput_schema = { type = \"object\", properties = { space = { type = \"string\" } }, additionalProperties = false }\nexpose = { mcp = false, agent = false, cli = true }\njournal = { mode = \"digest\", keep = [\"space\"] }\nreturns = { type = \"object\", properties = { preview = { type = \"string\" } }, required = [\"preview\"], additionalProperties = false }\n";
     assert!(gated.contains("mcp = \"verified\""));
     let (listener, bind) = support::local::bound();
-    let text = config("", "on_behalf_of = \"ada\"").replacen(
-        "config_version = 4",
-        "config_version = 7",
-        1,
-    ) + &format!("\n[person.local]\nenabled = true\nbind = \"{bind}\"\n");
+    let text = config("", "on_behalf_of = \"ada\"")
+        + &format!("\n[person.local]\nenabled = true\nbind = \"{bind}\"\n");
     let dir = support::workspace(&text);
     let host = HostBuilder::open(dir.path())
         .unwrap()

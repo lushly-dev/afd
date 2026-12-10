@@ -537,7 +537,7 @@ fn stripped_config_refuses_prepared_embedded_target_and_aborted_embedded_unsynce
     assert_eq!(mf["state"], json!("copying"));
 
     // Strip `[backends]` and `[keyring]` completely!
-    let stripped_toml = r#"config_version = 9
+    let stripped_toml = r#"config_version = 10
 default_space = "main"
 
 [principal]
@@ -635,7 +635,7 @@ allow = ["main"]
     });
 
     // Doctor check must also flag the unverified embedded target when `[backends]` is stripped!
-    let stripped_cli = r#"config_version = 9
+    let stripped_cli = r#"config_version = 10
 default_space = "main"
 
 [principal]

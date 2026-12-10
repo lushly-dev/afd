@@ -215,13 +215,11 @@ fn hellos_imports_are_exactly_the_ones_its_grants_allow() {
 /// A manifest whose first command declares `output_budget = { default_bytes = 100, max_bytes =
 /// 200 }` (manifest version 2).
 fn budgeted_manifest(id: &str, file: &str, grants: &[&str], commands: &[&str]) -> String {
-    fixture_manifest(id, file, grants, commands, "")
-        .replace("manifest_version = 1", "manifest_version = 2")
-        .replacen(
-            "effects = [\"inspect\"]\n",
-            "effects = [\"inspect\"]\noutput_budget = { default_bytes = 100, max_bytes = 200 }\n",
-            1,
-        )
+    fixture_manifest(id, file, grants, commands, "").replacen(
+        "effects = [\"inspect\"]\n",
+        "effects = [\"inspect\"]\noutput_budget = { default_bytes = 100, max_bytes = 200 }\n",
+        1,
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]

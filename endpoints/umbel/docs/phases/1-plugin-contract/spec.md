@@ -7,6 +7,14 @@
 | Read first | [STATUS.md](../../STATUS.md), then the [architecture](../../architecture.md), the [decision log](../../decisions.md) and the [phase 0 specification](../0-host-skeleton/spec.md), whose shapes this one extends |
 | Elevation | Exact shapes, names, files, tests and pull requests. An implementing agent needs no further design decision; where it finds one, it stops and amends this document by pull request, as phase 0's steps did |
 
+> **What the versions named here became (2026-12-09).** The configuration and manifest versions this
+> document names are history: configuration versions 1 to 9 and manifest versions 1 to 8 each read
+> as configuration version 10 or manifest version 9 with no change of meaning, the one version the
+> host reads since phase 7 step 1 (D259, [#1931](https://github.com/lushly-dev/afd/issues/1931)).
+> `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
+> ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
+> to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+
 ## Status
 
 - **State:** done 2026-11-01; the exit criterion is met (see the step 8

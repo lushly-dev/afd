@@ -97,7 +97,7 @@ fn usage_key() -> CommandDefinition {
     })
 }
 
-const PROBE: &str = r#"manifest_version = 5
+const PROBE: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -1243,7 +1243,7 @@ async fn records_past_retention_are_never_read_and_are_purged_from_the_database_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_record_past_retention_is_hidden_before_any_purge() {
     let dir = support::workspace(
-        "config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n\n[usage]\nretention_days = 1\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[usage]\nretention_days = 1\n",
     );
     let clock = afd::fixed_clock(support::oauth::now_ms() - 3 * 86_400_000);
     let host = HostBuilder::open(dir.path())
@@ -1272,7 +1272,7 @@ async fn a_record_past_retention_is_hidden_before_any_purge() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mode_none_stdio_the_library_and_the_operator_each_read_as_the_spec_says() {
     let dir = support::workspace(
-        "config_version = 5\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"ops\"\n\n[spaces.main]\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"ops\"\n\n[spaces.main]\n",
     );
     let host = HostBuilder::open(dir.path())
         .unwrap()
@@ -1333,7 +1333,7 @@ async fn mode_none_stdio_the_library_and_the_operator_each_read_as_the_spec_says
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_usage_off_no_request_is_watched() {
     let dir = support::workspace(
-        "config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n\n[usage]\nenabled = false\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[usage]\nenabled = false\n",
     );
     let host = HostBuilder::open(dir.path())
         .unwrap()
@@ -1355,7 +1355,8 @@ async fn with_usage_off_no_request_is_watched() {
 async fn legacy_records_are_their_person_s_own_through_equivalents() {
     // Records made in mode `none` belong to the loopback agent.
     let kit = TestIdp::start().await.unwrap();
-    let dir = support::workspace("config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let dir =
+        support::workspace("config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n");
     {
         let host = HostBuilder::open(dir.path()).unwrap().seal().unwrap();
         let mut http = support::mcp::Client::connect(
@@ -1390,7 +1391,7 @@ async fn legacy_records_are_their_person_s_own_through_equivalents() {
 #[test]
 fn a_group_that_holds_everyone_cannot_read_everyone_s_usage() {
     let dir = support::workspace(
-        "config_version = 5\n\n[access.groups.everyone]\nmembers = [\"*\"]\n\n[usage]\nreaders = [\"group:everyone\"]\n",
+        "config_version = 10\n\n[access.groups.everyone]\nmembers = [\"*\"]\n\n[usage]\nreaders = [\"group:everyone\"]\n",
     );
     let error = umbel::Workspace::open(dir.path()).unwrap_err();
     assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID");
@@ -1402,7 +1403,8 @@ fn a_group_that_holds_everyone_cannot_read_everyone_s_usage() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_server_processes_append_to_one_store_the_operator_reads() {
     use support::process::{Process as Child, http, listening_port};
-    let dir = support::workspace("config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let dir =
+        support::workspace("config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n");
     let spawn = || {
         let child = Child::spawn(
             dir.path(),

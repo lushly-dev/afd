@@ -14,7 +14,7 @@ use umbel::workspace::{
 };
 
 fn read(text: &str) -> Result<Config, WorkspaceError> {
-    ConfigFile::parse(text)?.into_config(Path::new("/w/example"))
+    ConfigFile::parse_retired(text)?.into_config(Path::new("/w/example"))
 }
 
 /// The refusal of `text`, which must be `WORKSPACE_CONFIG_INVALID` naming exactly `key`.

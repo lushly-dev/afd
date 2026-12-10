@@ -25,7 +25,7 @@ const SPREAD_INPUT: &str = "{ type = \"object\", properties = { spaces = { type 
 /// standing, two text pointers and one key; and `log`, a kind it writes and does not declare.
 pub fn manifest() -> String {
     format!(
-        r#"manifest_version = 6
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -494,7 +494,7 @@ impl Plugin for Notes {
 /// `grant` appended to its `records_write` table and `rest` to the file.
 pub fn config(grant: &str, rest: &str) -> String {
     format!(
-        r#"config_version = 6
+        r#"config_version = 10
 default_space = "garden"
 
 [spaces.garden]

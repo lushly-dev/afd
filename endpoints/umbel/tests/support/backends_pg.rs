@@ -108,7 +108,7 @@ pub struct PgTomlOptions<'a> {
 /// on the embedded backend.
 pub fn render_pg_toml(opts: &PgTomlOptions<'_>) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"main\"");
     if let Some(state_backend) = opts.deployment_state {
         let _ = writeln!(s, "\n[deployment]");

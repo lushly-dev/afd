@@ -1071,7 +1071,7 @@ mod tests {
     fn a_persons_identities_are_the_configured_person_and_its_equivalent_and_no_other() {
         let config = crate::workspace::ConfigFile::parse(
             r#"
-config_version = 6
+config_version = 10
 default_space = "garden"
 [principal.equivalents]
 "human:ada" = "human:corp/ada"

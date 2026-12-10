@@ -13,7 +13,7 @@ use umbel::workspace::ConfigFile;
 use super::{as_toml, assert_refuses, edited, example, examples, schemas_dir, validator};
 
 fn opens(instance: &Value) -> bool {
-    ConfigFile::parse(&as_toml(instance))
+    ConfigFile::parse_retired(&as_toml(instance))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .is_ok()
 }
@@ -28,10 +28,17 @@ fn every_version_constant_names_a_schema_file() {
             "{stem}"
         );
     };
-    for version in umbel::CONFIG_VERSIONS {
+    // The one version of each the host reads, and each retired one the migrator reads.
+    for version in umbel::CONFIG_VERSIONS
+        .iter()
+        .chain(umbel::RETIRED_CONFIG_VERSIONS)
+    {
         exists(format!("workspace-config.v{version}"));
     }
-    for version in umbel::MANIFEST_VERSIONS {
+    for version in umbel::MANIFEST_VERSIONS
+        .iter()
+        .chain(umbel::RETIRED_MANIFEST_VERSIONS)
+    {
         exists(format!("plugin-manifest.v{version}"));
     }
     for (stem, versions) in [
@@ -55,7 +62,8 @@ fn every_version_constant_names_a_schema_file() {
     // (`config_v6.rs`, `manifest_v6.rs`), and the Ideas host-review specification configuration
     // version 7 and envelope version 4 (`config_v7.rs`, `schemas/review.rs`), D212
     // configuration version 8 (`config_v8.rs`) and D142 version 9 (`config_v9.rs`).
-    assert_eq!(umbel::CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(umbel::CONFIG_VERSIONS, [10]);
+    assert_eq!(umbel::RETIRED_CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     assert_eq!(umbel::PRINCIPAL_VERSIONS, [0, 1]);
     assert_eq!(umbel::ENVELOPE_VERSIONS, [0, 1, 2, 3, 4]);
     assert_eq!(umbel::EVENT_VERSIONS, [0, 1, 2, 3, 4]);
@@ -176,7 +184,7 @@ fn the_version_5_config_schema_refuses_what_the_host_refuses() {
     let with = |edit: &dyn Fn(&mut Value)| edited(&base, |c| edit(c));
     let bad = [
         json!({ "config_version": 4, "auth": { "mode": "none" } }),
-        json!({ "config_version": 10 }),
+        json!({ "config_version": 11 }),
         // A non-loopback bind needs a hosted mode and TLS.
         json!({ "config_version": 5, "http": { "bind": "0.0.0.0:8443" } }),
         with(&|c| c["http"]["bind"] = json!("0.0.0.0:8443")),
@@ -335,7 +343,7 @@ fn the_version_5_config_examples_open_in_the_host_too() {
     );
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        ConfigFile::parse(&as_toml(&example))
+        ConfigFile::parse_retired(&as_toml(&example))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -408,7 +416,7 @@ fn the_version_5_manifest_schema_refuses_what_the_host_refuses() {
     assert_refuses(&validator, "plugin-manifest.v5", &cases);
     for (index, case) in cases.iter().enumerate() {
         assert!(
-            Manifest::parse(&as_toml(case), "m").is_err(),
+            Manifest::parse_retired(&as_toml(case), "m").is_err(),
             "case {index}: the host accepted {case}"
         );
     }
@@ -421,18 +429,18 @@ fn the_version_5_manifest_schema_refuses_what_the_host_refuses() {
         m["commands"][0]["task"] = json!("optional");
     });
     assert!(!validator.is_valid(&refused));
-    assert!(Manifest::parse(&as_toml(&refused), "c").is_err());
+    assert!(Manifest::parse_retired(&as_toml(&refused), "c").is_err());
     let mut mounted = example("plugin-manifest.v1", "mounted");
     mounted["manifest_version"] = json!(5);
     assert!(validator.is_valid(&mounted));
     mounted["mount"]["tools"] = json!([{ "tool": "a", "task": "optional" }]);
     assert!(!validator.is_valid(&mounted));
-    assert!(Manifest::parse(&as_toml(&mounted), "m").is_err());
+    assert!(Manifest::parse_retired(&as_toml(&mounted), "m").is_err());
     // What needs the preview's schema or the steps is the reader's to check: the schema admits
     // these, the host refuses them (the second at seal, in manifest_v5.rs).
     let keepless = with(&|m| m["commands"][1]["journal"]["keep"] = json!(["change"]));
     assert!(validator.is_valid(&keepless));
-    assert!(Manifest::parse(&as_toml(&keepless), "m").is_err());
+    assert!(Manifest::parse_retired(&as_toml(&keepless), "m").is_err());
     // Version 4 files stay version 4: the version 4 schema refuses what version 5 adds.
     let v4 = super::validator("plugin-manifest.v4");
     assert!(!v4.is_valid(&base));
@@ -449,11 +457,12 @@ fn the_version_5_manifest_examples_are_manifests_to_the_host_too() {
     assert_eq!(found.len(), 2, "every key, and none of them");
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        let manifest =
-            Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let manifest = Manifest::parse_retired(&as_toml(&example), &name)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(manifest.manifest_version, 5, "{name}");
     }
-    let manifest = Manifest::parse(&as_toml(&example("plugin-manifest.v5", "")), "x").unwrap();
+    let manifest =
+        Manifest::parse_retired(&as_toml(&example("plugin-manifest.v5", "")), "x").unwrap();
     let approve = manifest.commands[0].person.unwrap();
     assert!(approve.mcp.is_some() && approve.cli == umbel::plugins::Assurance::Terminal);
     assert_eq!(
@@ -470,7 +479,7 @@ fn the_version_5_manifest_examples_are_manifests_to_the_host_too() {
     );
     assert!(manifest.pipelines[2].person.is_some());
     let defaults =
-        Manifest::parse(&as_toml(&example("plugin-manifest.v5", "defaults")), "x").unwrap();
+        Manifest::parse_retired(&as_toml(&example("plugin-manifest.v5", "defaults")), "x").unwrap();
     assert!(
         defaults
             .commands

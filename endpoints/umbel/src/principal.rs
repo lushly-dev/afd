@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn a_gateway_caller_is_gateway_with_no_binding_and_no_person() {
-        let config = crate::workspace::ConfigFile::parse("config_version = 5\n")
+        let config = crate::workspace::ConfigFile::parse("config_version = 10\n")
             .and_then(|file| file.into_config(std::path::Path::new("/w")))
             .unwrap();
         let mut gateway = caller(&afd::Credentials::new(

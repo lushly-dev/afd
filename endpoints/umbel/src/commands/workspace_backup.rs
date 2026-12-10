@@ -29,8 +29,8 @@ use crate::plugins::LoadedPlugins;
 use crate::store::{Hub, codes, command_error};
 use crate::workspace::{SpaceId, Workspace};
 use afd::{
-    CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult, ExposeOptions,
-    ResultOptions, Warning, failure, success_with,
+    CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult, ResultOptions,
+    Warning, failure, success_with,
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -211,7 +211,35 @@ fn copy_marker_nofollow(from: &Path, to: &Path) -> Result<bool, CommandError> {
     Ok(true)
 }
 
-fn backup(
+/// The warnings a backup's result carries: the key files it leaves out, and the stores of spaces
+/// `umbel.toml` no longer declares (`workspace-migrate` carries them too).
+pub(super) fn warnings(data: &Value) -> Vec<Warning> {
+    let excluded = data["keysExcluded"].as_u64().unwrap_or(0);
+    let mut warnings = vec![Warning::new(
+        codes::MEMORY_KEYS_NOT_BACKED_UP,
+        format!(
+            "The backup holds no key file ({excluded} excluded, each named in its manifest): copy state/keys/ and each space's memory.keys yourself and keep them apart from it; without memory.keys a space's memory cannot be read."
+        ),
+    )];
+    let undeclared: Vec<&str> = data["undeclared"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !undeclared.is_empty() {
+        warnings.push(Warning::new(
+            codes::WORKSPACE_BACKUP_UNDECLARED,
+            format!(
+                "The stores of {} are not in the backup: umbel.toml no longer declares them. Their events and cursors are; declare a space again and back up once more to keep its stores.",
+                undeclared.join(", ")
+            ),
+        ));
+    }
+    warnings
+}
+
+pub(super) fn backup(
     workspace: &Workspace,
     stores: &Hub,
     path: &str,
@@ -983,7 +1011,7 @@ fn restore(
     }))
 }
 
-fn now_text(context: &CommandContext) -> String {
+pub(super) fn now_text(context: &CommandContext) -> String {
     chrono::DateTime::from_timestamp_millis(context.clock().now())
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_default()
@@ -1023,31 +1051,8 @@ impl CommandHandler for Backup {
         let now = now_text(&context);
         match blocking(move || backup(&workspace, &stores, &path, &now)).await {
             Ok(data) => {
-                let excluded = data["keysExcluded"].as_u64().unwrap_or(0);
-                let warning = Warning::new(
-                    codes::MEMORY_KEYS_NOT_BACKED_UP,
-                    format!(
-                        "The backup holds no key file ({excluded} excluded, each named in its manifest): copy state/keys/ and each space's memory.keys yourself and keep them apart from it; without memory.keys a space's memory cannot be read."
-                    ),
-                );
-                let mut warnings = vec![warning];
-                let undeclared: Vec<&str> = data["undeclared"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                if !undeclared.is_empty() {
-                    warnings.push(Warning::new(
-                        codes::WORKSPACE_BACKUP_UNDECLARED,
-                        format!(
-                            "The stores of {} are not in the backup: umbel.toml no longer declares them. Their events and cursors are; declare a space again and back up once more to keep its stores.",
-                            undeclared.join(", ")
-                        ),
-                    ));
-                }
                 let options = ResultOptions {
-                    warnings: Some(warnings),
+                    warnings: Some(warnings(&data)),
                     ..ResultOptions::default()
                 };
                 success_with(data, options)
@@ -1105,14 +1110,6 @@ impl CommandHandler for Restore {
     }
 }
 
-fn expose() -> ExposeOptions {
-    ExposeOptions::new()
-        .with_palette(false)
-        .with_mcp(false)
-        .with_agent(false)
-        .with_cli(true)
-}
-
 /// `workspace-backup`.
 pub(crate) fn workspace_backup(workspace: Arc<Workspace>, stores: Hub) -> Builtin {
     let definition = CommandDefinition::new(
@@ -1126,7 +1123,7 @@ pub(crate) fn workspace_backup(workspace: Arc<Workspace>, stores: Hub) -> Builti
         "path, files, bytes, spaces, memory, keysExcluded, undeclared and manifest",
     ))
     .as_mutation()
-    .with_expose(expose());
+    .with_expose(super::cli_only());
     Builtin {
         definition,
         schema: json!({
@@ -1165,7 +1162,7 @@ pub(crate) fn workspace_restore(
         "path, files, bytes, spaces (each with its checks) and keysMissing",
     ))
     .as_mutation()
-    .with_expose(expose());
+    .with_expose(super::cli_only());
     Builtin {
         definition,
         schema: json!({
@@ -1221,7 +1218,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
         )
         .expect("write umbel.toml");
         let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));
@@ -1255,7 +1252,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
         )
         .expect("write umbel.toml");
         let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));

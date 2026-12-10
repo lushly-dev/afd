@@ -1,8 +1,8 @@
 //! The migrator's preview fixture (phase 7 specification section 1.3, D234 F2; #1931): the
 //! workspace the released `umbel-first-party 0.1.0-preview.0` wrote, under the host crate's
-//! `tests/fixtures/migrate/preview-0.1.0-preview.0/`, read by this binary, the last before the
-//! collapse. Its reads must equal that fixture's `reads.json`, the oracle the migrator's tests
-//! compare a migrated preview workspace against. The host crate's `migrate_fixtures.rs` holds the
+//! `tests/fixtures/migrate/preview-0.1.0-preview.0/`. Its configuration is version 9, which this
+//! binary refuses; `umbel workspace migrate` moves a copy to version 10, and the copy's reads must
+//! equal that fixture's `reads.json`, written by the last binary before the collapse. The host crate's `migrate_fixtures.rs` holds the
 //! other fixtures; this one is here because it enables the compiled `ideas` and `knowledge`
 //! plugins, which only this crate links. `UMBEL_UPDATE_MIGRATE_READS=1` writes a missing
 //! `reads.json`; it never overwrites one.
@@ -89,6 +89,31 @@ fn the_preview_workspace_reads_as_it_did() {
     // Named `workspace`, as the fixture is: a workspace's default name is its directory's.
     let ws = temp.path().join("workspace");
     copy_into(&fixture().join("workspace"), &ws);
+
+    // The host refuses the preview's configuration and names the migrator (D259).
+    let refused = call(&ws, &["workspace-show"]);
+    assert_eq!(refused, json!({ "error": "WORKSPACE_MIGRATION_REQUIRED" }));
+    // A backup is written inside the workspace, outside `state/`.
+    let backup = ws.join("backup");
+    let (code, stdout) = run_in(&ws, &["workspace", "migrate", "backup=backup"]);
+    let migrated: Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(code, 0, "{migrated}");
+    assert_eq!(
+        migrated["data"]["migrated"],
+        json!([{ "shape": "workspace-config", "file": "umbel.toml", "from": 9, "to": 10 }])
+    );
+    assert_eq!(
+        fs::read(backup.join("umbel.toml")).unwrap(),
+        fs::read(fixture().join("workspace/umbel.toml")).unwrap(),
+        "the backup keeps the preview's umbel.toml"
+    );
+    // A second run is a no-op.
+    let again = ws.join("backup-again");
+    let (code, stdout) = run_in(&ws, &["workspace", "migrate", "backup=backup-again"]);
+    let second: Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(code, 0, "{second}");
+    assert_eq!(second["data"]["migrated"], json!([]));
+    assert!(!again.exists());
 
     let mut shown = call(&ws, &["workspace-show"]);
     // What describes this binary rather than the workspace, which the collapse and any release

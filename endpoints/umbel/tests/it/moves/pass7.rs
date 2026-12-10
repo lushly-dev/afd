@@ -40,7 +40,7 @@ fn memory_only_space_survives_doc_store_open_and_absent_lazy_handle_blocked_post
     {
         let ws = write_workspace(
             r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [principal]

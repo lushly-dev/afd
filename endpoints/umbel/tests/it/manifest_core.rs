@@ -370,12 +370,13 @@ fn umbels_manifests_conform_to_the_core() {
         assert!(keys.is_empty(), "{}: {keys:?}", path.display());
         versions.insert(manifest["manifest_version"].as_u64().unwrap());
     }
-    // Every manifest version Umbel reads has an example here, so a version that stopped
-    // conforming is caught.
+    // Every manifest version Umbel reads, or upgrades from, has an example here, so a version
+    // that stopped conforming is caught.
     assert_eq!(
         versions,
-        MANIFEST_VERSIONS
+        umbel::RETIRED_MANIFEST_VERSIONS
             .iter()
+            .chain(MANIFEST_VERSIONS)
             .map(|&v| u64::from(v))
             .collect::<BTreeSet<_>>(),
         "manifest versions with an example"

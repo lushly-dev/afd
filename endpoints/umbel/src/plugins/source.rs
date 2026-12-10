@@ -255,7 +255,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state_plugin = dir.path().join("state").join("sneaky");
         fs::create_dir_all(&state_plugin).unwrap();
-        fs::write(state_plugin.join(MANIFEST_FILE), "manifest_version = 1\n").unwrap();
+        fs::write(state_plugin.join(MANIFEST_FILE), "manifest_version = 9\n").unwrap();
 
         let err = resolve_source(dir.path(), "sneaky", Some("state/sneaky"), None).unwrap_err();
         assert_eq!(err.code(), crate::plugins::codes::PLUGIN_CONFIG_INVALID);

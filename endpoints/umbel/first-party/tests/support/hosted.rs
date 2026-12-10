@@ -68,7 +68,7 @@ const SCRUBBED: [&str; 10] = [
 /// `extra` is appended.
 pub fn config(kit: &TestIdp, extra: &str) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

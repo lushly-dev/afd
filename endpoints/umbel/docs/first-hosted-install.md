@@ -328,7 +328,7 @@ since a person login's issuer refuses to accept tokens by omission (`WORKSPACE_C
 `auth.issuers.<alias>.access_tokens`):
 
 ```toml
-config_version = 9
+config_version = 10
 
 [principal]
 local_id = "ba/operator"
@@ -398,7 +398,7 @@ the person login, where the README has separate `idp` and `as` issuers; and in e
 top of the file with `config_version`, add `first_class_tools` to section 3's `[mcp]` table, and append the rest:
 
 ```toml
-# At the top, beside config_version = 9:
+# At the top, beside config_version = 10:
 default_space = "team"
 
 # In section 3's [mcp] table, beside confirmations = "require-human":

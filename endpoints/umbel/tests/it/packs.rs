@@ -11,7 +11,7 @@ use support::{agent, call};
 use umbel::plugins::{Asset, CompiledPlugin, PackServices, PluginCommand, PluginError, Services};
 use umbel::testkit::TestHost;
 
-const MANIFEST: &str = r#"manifest_version = 1
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

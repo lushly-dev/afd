@@ -1052,7 +1052,7 @@ fn grants(loaded: &[Loaded<'_>], config: Option<&Config>) -> Check {
                         if unprotected.len() == 1 { "has" } else { "have" },
                     ),
                     suggestion: format!(
-                        "Set writers = \"person\" (or an explicit per-space writers table) under [plugins.{}.grants.records_write] in umbel.toml (config_version = 9), or narrow the space's readers.",
+                        "Set writers = \"person\" (or an explicit per-space writers table) under [plugins.{}.grants.records_write] in umbel.toml (config_version = 10), or narrow the space's readers.",
                         entry.instance.id,
                     ),
                 });
@@ -1288,7 +1288,7 @@ mod plugin_check_tests {
         test_instance(
             id,
             &format!(
-                "manifest_version = 1\nprotocol = 1\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"component\"\ndomains = [\"{id}\"]\n[component]\npath = \"{id}.wasm\"\n"
+                "manifest_version = 9\nprotocol = 1\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"component\"\ndomains = [\"{id}\"]\n[component]\npath = \"{id}.wasm\"\n"
             ),
             status,
             packs,
@@ -1339,7 +1339,7 @@ mod plugin_check_tests {
                 // Non-component kinds (pack, mounted) with overrides: not counted under components.
                 test_instance(
                     "style",
-                    "manifest_version = 1\nprotocol = 1\n[plugin]\nid = \"style\"\ntitle = \"style\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"pack\"\n",
+                    "manifest_version = 9\nprotocol = 1\n[plugin]\nid = \"style\"\ntitle = \"style\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"pack\"\n",
                     Status::Loaded,
                     vec![(
                         "voice".to_owned(),
@@ -1348,7 +1348,7 @@ mod plugin_check_tests {
                 ),
                 test_instance(
                     "tickets",
-                    "manifest_version = 1\nprotocol = 1\n[plugin]\nid = \"tickets\"\ntitle = \"tickets\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"mounted\"\ndomains = [\"tickets\"]\n[mount]\nprefix = \"tickets\"\ntransport = \"stdio\"\ncommand = [\"bin/server\"]\n",
+                    "manifest_version = 9\nprotocol = 1\n[plugin]\nid = \"tickets\"\ntitle = \"tickets\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"mounted\"\ndomains = [\"tickets\"]\n[mount]\nprefix = \"tickets\"\ntransport = \"stdio\"\ncommand = [\"bin/server\"]\n",
                     Status::Loaded,
                     vec![(
                         "rules".to_owned(),

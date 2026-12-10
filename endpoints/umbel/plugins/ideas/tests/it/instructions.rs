@@ -56,7 +56,7 @@ async fn initialize_instructions(fx: &Fx) -> String {
 async fn the_manifest_paragraph_follows_afds_default_for_the_hybrid_strategy() {
     let paragraph = quoted_after(SPEC, "### 11.2 The paragraph for the server's instructions");
     let manifest: toml::Table = umbel_plugin_ideas::MANIFEST.parse().unwrap();
-    assert_eq!(manifest["manifest_version"].as_integer(), Some(7));
+    assert_eq!(manifest["manifest_version"].as_integer(), Some(9));
     assert_eq!(
         manifest["instructions"].as_str().unwrap(),
         paragraph,
@@ -75,7 +75,7 @@ async fn the_manifest_paragraph_follows_afds_default_for_the_hybrid_strategy() {
 
     // AFD's default for the hybrid strategy, read from a host with no plugin enabled (the
     // plugin contributes no context, so its sentence is not in either), then the paragraph.
-    let bare = Fx::with("config_version = 6\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let bare = Fx::with("config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n");
     let default = initialize_instructions(&bare).await;
     assert!(
         default.contains("The command tools listed are the common ones."),

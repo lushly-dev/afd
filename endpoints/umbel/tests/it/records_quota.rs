@@ -18,10 +18,7 @@ use umbel::plugins::sdk;
 
 /// The fixture's configuration at version 8, with `limits`.
 fn config(limits: &str) -> String {
-    format!(
-        "{}\n[limits]\n{limits}\n",
-        support::records::config("", "").replace("config_version = 6", "config_version = 8")
-    )
+    format!("{}\n[limits]\n{limits}\n", support::records::config("", ""))
 }
 
 /// The fixture's manifest with `note` declared without standing.

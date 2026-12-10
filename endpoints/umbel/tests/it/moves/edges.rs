@@ -93,12 +93,10 @@ erase_approvals = 1
             rest: &pg_section,
             ..OauthSetup::default()
         };
-        oauth_config(kit, &setup)
-            .replace("config_version = 5", "config_version = 9")
-            .replace(
-                "first_class_tools = [\"fixture-whoami\", \"fixture-touch\", \"event-list\"]",
-                "first_class_tools = [\"memory-erase\"]",
-            )
+        oauth_config(kit, &setup).replace(
+            "first_class_tools = [\"fixture-whoami\", \"fixture-touch\", \"event-list\"]",
+            "first_class_tools = [\"memory-erase\"]",
+        )
     };
 
     let (kit, erase_toml, mem_id, plan, outbox_before) = rt.block_on(async {
@@ -607,7 +605,7 @@ fn reverted_config_indeterminate_empty_target_unfinished_source_and_redaction() 
     //    refuse with retryable `STORE_UNAVAILABLE` (never serve stale embedded source!).
     write_toml(
         ws.path(),
-        r#"config_version = 9
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

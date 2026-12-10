@@ -1638,7 +1638,7 @@ mod tests {
     #[test]
     fn the_relays_areas_are_the_knowledge_plugins_alone() {
         let config = crate::workspace::ConfigFile::parse(
-            r#"config_version = 5
+            r#"config_version = 10
 
 [plugins]
 enabled = ["knowledge", "kb", "other"]
@@ -1690,7 +1690,7 @@ approve_over_mcp = true
     }
 
     const OAUTH: &str = r#"
-config_version = 5
+config_version = 10
 [principal]
 local_id = "corp/ada"
 [mcp]

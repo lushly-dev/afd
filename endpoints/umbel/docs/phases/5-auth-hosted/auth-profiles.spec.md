@@ -7,6 +7,14 @@
 | Read first | [STATUS.md](../../STATUS.md), the [phase 5 specification](spec.md) (sections 2.2, 3.1 to 3.3, 6.1, 7.1, 7.2), [`spec/authorization.md`](../../../../../spec/authorization.md) (M3, M3.1, M3.2, M4, M5, M7), the [MCP Authorization proposal](../../../../../docs/features/complete/mcp-authorization/mcp-authorization.proposal.md), the [review host specification](../../plugins/ideas/host-review.spec.md) (sections 6.4 and 6.5, and its H1 amendments), [language parity](../../../../../docs/language-parity.md) (rows "MCP authorization"), and the [decision log](../../decisions.md) (D106, D108, D115, D180, D181, and D182 to D188, made here) |
 | Elevation | Exact names, shapes, defaults, codes, files, tests and pull requests. An implementing agent needs no further design decision; where it finds one, it stops and amends this document by pull request |
 
+> **What the versions named here became (2026-12-09).** The configuration and manifest versions this
+> document names are history: configuration versions 1 to 9 and manifest versions 1 to 8 each read
+> as configuration version 10 or manifest version 9 with no change of meaning, the one version the
+> host reads since phase 7 step 1 (D259, [#1931](https://github.com/lushly-dev/afd/issues/1931)).
+> `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
+> ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
+> to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+
 Code paths are relative to `endpoints/umbel/` unless they start with `packages/` or `spec/`.
 
 ## Status

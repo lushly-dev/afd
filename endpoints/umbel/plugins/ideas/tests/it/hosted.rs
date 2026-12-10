@@ -75,7 +75,7 @@ fn paragraph() -> String {
 /// 11.4).
 fn config(kit: &TestIdp) -> String {
     format!(
-        r#"config_version = 7
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

@@ -43,6 +43,15 @@ cursor strings. The reads also leave out each backend's `certification`, which d
 build and the server. The reads already leave out what describes
 the host rather than the workspace: `host`, `versions` and each plugin's `version`.
 
+**What has collapsed.** The configuration (version 10) and the manifest (version 9), in the first
+of the step's three pull requests (owner, 2026-12-09). `migrate_fixtures.rs` runs
+`umbel workspace migrate` on a copy of each `config/v<n>` and `umbel plugin manifest-upgrade` on
+each `manifest/v<n>`; `config/v9` declares a PostgreSQL space, which the migrator refuses for now
+(`workspace backup` copies embedded spaces only), so its test checks that refusal and moves the
+copy's version line by hand to hold its reads. Events, envelopes, proposals and memory follow in
+the second pull request, cursors, locators and principals in the third; until then
+`COLLAPSING` in that test still lists them.
+
 A workspace's `state/.gitignore` ignores everything under `state/`, so the preview's files were
 added with `git add -f`; this folder's `.gitignore` keeps out what SQLite or a host leaves beside
 them while reading.

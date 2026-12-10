@@ -362,7 +362,7 @@ pub(crate) fn umbel_toml(fixture: &Value) -> String {
 /// The workspace's `umbel.toml` for the plugin's configuration `config`.
 pub(crate) fn umbel_toml_of(config: &Value) -> String {
     format!(
-        "config_version = 7\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"loamos\"]\n\n[plugins.loamos]\nsource = \"compiled:loamos\"\nconfig = {}\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"loamos\"]\n\n[plugins.loamos]\nsource = \"compiled:loamos\"\nconfig = {}\n",
         toml(config)
     )
 }

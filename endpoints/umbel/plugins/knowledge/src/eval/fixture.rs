@@ -1152,7 +1152,7 @@ impl Builder {
 #[must_use]
 pub fn config_text() -> String {
     format!(
-        r#"config_version = 3
+        r#"config_version = 10
 default_space = "alpha"
 
 [spaces.alpha]

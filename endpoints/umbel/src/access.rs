@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn usage_readers_are_named_principals_and_groups_never_everyone() {
         let mut config = config(
-            "config_version = 5\n\n[access.groups.audit]\nmembers = [\"human:dee\"]\n\n[usage]\nreaders = [\"human:ada\", \"group:audit\"]\n",
+            "config_version = 10\n\n[access.groups.audit]\nmembers = [\"human:dee\"]\n\n[usage]\nreaders = [\"human:ada\", \"group:audit\"]\n",
         );
         // 4.6's equivalents, set directly: a namespace would have to produce the target.
         config
@@ -647,7 +647,7 @@ mod tests {
     }
 
     const TEXT: &str = r#"
-config_version = 3
+config_version = 10
 default_space = "main"
 [spaces.main]
 [spaces.hidden]
@@ -692,7 +692,7 @@ members = ["*"]
     }
 
     const HOSTED: &str = r#"
-config_version = 5
+config_version = 10
 default_space = "main"
 [principal]
 local_id = "corp/ada"
@@ -764,7 +764,7 @@ members = []
         assert!(claim_groups_of(&CommandContext::new()).is_empty());
     }
     const NARROWED: &str = r#"
-config_version = 5
+config_version = 10
 default_space = "main"
 [principal]
 local_id = "corp/ada"

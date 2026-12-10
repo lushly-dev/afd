@@ -70,7 +70,7 @@ fn all_journal_entries(dir: &Path) -> Vec<afd::JournalEntry> {
 fn config_v9_accepts_journal_lifecycle_keys_and_v8_refuses_them() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 
 [journal]
 record_failures = true
@@ -90,18 +90,18 @@ sync = "always"
     assert_eq!(j.max_age_days, 14);
     assert_eq!(j.sync, JournalSync::Always);
 
-    // Schema agrees with valid v9 config.
-    let validator = schema_validator("workspace-config.v9");
+    // Schema agrees with valid v10 config.
+    let validator = schema_validator("workspace-config.v10");
     let parsed: toml::Value =
         toml::from_str(&fs::read_to_string(dir.path().join("umbel.toml")).unwrap()).unwrap();
     let json_val = serde_json::to_value(parsed).unwrap();
     assert!(
         validator.is_valid(&json_val),
-        "schema rejected valid v9 journal config"
+        "schema rejected valid v10 journal config"
     );
 
     // Defaults on v9 when [journal] omits the new keys.
-    let def_dir = workspace("config_version = 9\n");
+    let def_dir = workspace("config_version = 10\n");
     let def_ws = Workspace::open(def_dir.path()).unwrap();
     assert_eq!(def_ws.config().journal.reads, JournalReads::Off);
     assert_eq!(def_ws.config().journal.segment_bytes, 16 * 1024 * 1024);
@@ -109,24 +109,22 @@ sync = "always"
     assert_eq!(def_ws.config().journal.max_age_days, 30);
     assert_eq!(def_ws.config().journal.sync, JournalSync::Group);
 
-    // Version 8 refuses the new v9 keys.
-    let v8_dir = workspace(
-        r#"
-config_version = 8
-
-[journal]
-reads = "all"
-"#,
-    );
-    assert!(Workspace::open(v8_dir.path()).is_err());
+    // Version 8 refuses the new v9 keys (the retired reader, the migrator's input since D259).
+    let refused = umbel::workspace::ConfigFile::parse_retired(
+        "config_version = 8\n\n[journal]\nreads = \"all\"\n",
+    )
+    .and_then(|file| file.into_config(std::path::Path::new("/w/ws")))
+    .unwrap_err();
+    assert_eq!(refused.code(), "WORKSPACE_CONFIG_INVALID", "{refused}");
+    assert!(refused.message().contains("journal.reads"), "{refused}");
 
     // Invalid enum and out-of-range values are rejected on v9.
     for bad in [
-        "config_version = 9\n[journal]\nreads = \"sometimes\"\n",
-        "config_version = 9\n[journal]\nsync = \"maybe\"\n",
-        "config_version = 9\n[journal]\nsegment_bytes = 100\n",
-        "config_version = 9\n[journal]\nmax_segments = 99999\n",
-        "config_version = 9\n[journal]\nmax_age_days = 99999\n",
+        "config_version = 10\n[journal]\nreads = \"sometimes\"\n",
+        "config_version = 10\n[journal]\nsync = \"maybe\"\n",
+        "config_version = 10\n[journal]\nsegment_bytes = 100\n",
+        "config_version = 10\n[journal]\nmax_segments = 99999\n",
+        "config_version = 10\n[journal]\nmax_age_days = 99999\n",
     ] {
         let bad_dir = workspace(bad);
         assert!(
@@ -138,7 +136,7 @@ reads = "all"
 
 #[tokio::test]
 async fn reads_off_default_skips_ordinary_reads_and_keeps_mutations_and_gated_commands() {
-    let dir = workspace("config_version = 9\n");
+    let dir = workspace("config_version = 10\n");
     let gated_confirm = fixture("audit-check", |_, _| {
         afd::success(json!({ "checked": true }))
     })
@@ -220,7 +218,7 @@ async fn reads_off_default_skips_ordinary_reads_and_keeps_mutations_and_gated_co
 #[tokio::test]
 async fn reads_digest_redacts_reads_and_reads_all_records_plain() {
     let canary = "CANARY_READ_PAYLOAD_8842";
-    let digest_dir = workspace("config_version = 9\n[journal]\nreads = \"digest\"\n");
+    let digest_dir = workspace("config_version = 10\n[journal]\nreads = \"digest\"\n");
     let digest_host = HostBuilder::open(digest_dir.path())
         .unwrap()
         .register(fixture("note-peek", move |_, _| {
@@ -252,7 +250,7 @@ async fn reads_digest_redacts_reads_and_reads_all_records_plain() {
         Some("digest")
     );
 
-    let all_dir = workspace("config_version = 9\n[journal]\nreads = \"all\"\n");
+    let all_dir = workspace("config_version = 10\n[journal]\nreads = \"all\"\n");
     let all_host = HostBuilder::open(all_dir.path())
         .unwrap()
         .register(fixture("note-peek", move |_, _| {
@@ -280,7 +278,7 @@ async fn segment_rotation_retention_by_count_and_safety_floor() {
     let clock = Arc::new(StepClock::new(start_ms));
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -395,7 +393,7 @@ async fn age_retention_prunes_expired_segments_while_keeping_monotonic_seq() {
     // Pure age retention: max_segments = 0 disables count pruning so only max_age_days acts.
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -470,7 +468,7 @@ sync = "group"
 async fn event_rebuild_after_retention_preserves_prefix_and_refuses_corrupt_prefix() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -584,7 +582,7 @@ async fn workspace_journal_sink_continues_monotonic_seq_and_preserves_unterminat
 
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -708,7 +706,7 @@ async fn per_space_projection_lock_isolation_holds_with_journal_policies() {
 
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -777,7 +775,7 @@ lock_timeout_ms = 2000
 async fn streamed_catch_up_and_rebuild_work_across_rotated_segments() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -861,7 +859,7 @@ sync = "group"
 async fn per_space_projection_lock_does_not_block_journal_or_other_spaces() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "alpha"
 
 [spaces.alpha]
@@ -927,7 +925,7 @@ sync = "group"
 async fn workspace_backup_and_restore_preserve_rotated_segments() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -991,7 +989,7 @@ sync = "group"
     // Restore into a fresh workspace.
     let fresh_dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -1053,7 +1051,7 @@ sync = "group"
 async fn event_rebuild_detects_missing_segment_across_256_segment_batch_boundary() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -1136,7 +1134,7 @@ sync = "group"
 async fn event_rebuild_detects_missing_segment_at_closed_to_active_transition() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -1222,7 +1220,7 @@ sync = "group"
 async fn durable_append_after_external_rotation_continues_monotonic_seq() {
     let dir = workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -1314,7 +1312,7 @@ fn copy_tree(from: &Path, to: &Path) {
 async fn the_public_sink_marks_the_declared_space_a_mutation_names_and_no_other() {
     use afd::{JournalContextDigest, JournalRange, JournalRecord, JournalSink, ResultMetadata};
 
-    let dir = workspace("config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let dir = workspace("config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n");
     let workspace = Workspace::open(dir.path()).unwrap();
     let mutation_in = |space: &str| {
         let mut result = afd::success(json!({ "ok": true }));

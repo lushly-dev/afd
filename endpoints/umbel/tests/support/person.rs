@@ -22,7 +22,7 @@ pub const ORIGIN: &str = "https://127.0.0.1";
 /// What a preview of proposal `canary` shows, never stored.
 pub const PREVIEW_CANARY: &str = "preview-canary-0c91d2";
 
-pub const MANIFEST: &str = r#"manifest_version = 5
+pub const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

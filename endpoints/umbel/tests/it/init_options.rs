@@ -117,7 +117,7 @@ async fn each_option_is_written_into_its_table_whatever_the_order_of_plugins() {
         config["mcp"]["first_class_tools"],
         toml::Value::Array(vec!["notes-write".into(), "workspace-show".into()])
     );
-    assert_eq!(config["config_version"].as_integer(), Some(9), "{text}");
+    assert_eq!(config["config_version"].as_integer(), Some(10), "{text}");
     assert!(config.get("auth").is_none(), "no hosted mode: {text}");
 
     let (code, written) = umbel(home.path(), &args).await;

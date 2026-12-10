@@ -15,7 +15,7 @@ const CHALLENGE: &str = "Umbel-Gateway realm=\"umbel\"";
 /// sources and knowledge plugins.
 fn config(kit: &TestIdp) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

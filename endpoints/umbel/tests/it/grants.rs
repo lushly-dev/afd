@@ -106,7 +106,7 @@ fn allow_in_a_grants_entry_is_refused_as_reserved() {
 #[test]
 fn any_grant_on_a_mounted_manifest_is_refused() {
     let manifest = format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 [plugin]
 id = "m"
@@ -262,7 +262,7 @@ fn write_pack_plugin(root: &std::path::Path, id: &str) {
     std::fs::write(
         dir.join("umbel-plugin.toml"),
         format!(
-            "manifest_version = 1\nprotocol = 1\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"pack\"\n[[packs]]\nid = \"voice\"\npath = \"packs/voice\"\n"
+            "manifest_version = 9\nprotocol = 1\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"d\"\nkind = \"pack\"\n[[packs]]\nid = \"voice\"\npath = \"packs/voice\"\n"
         ),
     )
     .unwrap();
@@ -274,7 +274,7 @@ fn write_pack_plugin(root: &std::path::Path, id: &str) {
     std::fs::write(dir.join("packs/voice/data/words.txt"), "hello").unwrap();
 }
 
-const STOPPER_MANIFEST: &str = r#"manifest_version = 2
+const STOPPER_MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -417,7 +417,7 @@ fn assert_cancelled_report(report: &CancelReport) {
 
 fn stopper_workspace() -> tempfile::TempDir {
     support::workspace(
-        r#"config_version = 3
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

@@ -1417,7 +1417,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 9\n\n[spaces.main]\ntitle = \"Main\"\n",
+            "config_version = 10\n\n[spaces.main]\ntitle = \"Main\"\n",
         )
         .unwrap();
         let located = crate::workspace::Located {

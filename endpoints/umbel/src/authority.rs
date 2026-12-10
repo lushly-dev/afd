@@ -299,9 +299,11 @@ mod tests {
 
     /// Mode `none`, the operator `ada`.
     fn config() -> Config {
-        crate::workspace::ConfigFile::parse("config_version = 4\n[principal]\nlocal_id = \"ada\"\n")
-            .and_then(|file| file.into_config(std::path::Path::new("/w")))
-            .expect("a valid configuration")
+        crate::workspace::ConfigFile::parse(
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n",
+        )
+        .and_then(|file| file.into_config(std::path::Path::new("/w")))
+        .expect("a valid configuration")
     }
 
     /// A library context of the human `id`.

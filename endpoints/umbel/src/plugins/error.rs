@@ -13,6 +13,9 @@ pub mod codes {
     pub const PLUGIN_MANIFEST_INVALID: &str = "PLUGIN_MANIFEST_INVALID";
     /// The manifest version, protocol or WIT major version is not served.
     pub const PLUGIN_PROTOCOL_UNSUPPORTED: &str = "PLUGIN_PROTOCOL_UNSUPPORTED";
+    /// The manifest is of a retired version, 1 to 8: `umbel plugin manifest-upgrade` moves it to
+    /// the one version this host reads (phase 7 specification section 1.7).
+    pub const MANIFEST_VERSION_RETIRED: &str = "MANIFEST_VERSION_RETIRED";
     /// The host was built without that loader.
     pub const PLUGIN_KIND_UNAVAILABLE: &str = "PLUGIN_KIND_UNAVAILABLE";
     /// The instance configuration fails the schema, or a kind rule.
@@ -130,10 +133,28 @@ impl PluginError {
         Self::new(
             codes::PLUGIN_PROTOCOL_UNSUPPORTED,
             format!(
-                "{file}: `{key}` is {found}; this umbel serves manifest versions 1 to 8, protocol {} and umbel:plugin@1.x",
+                "{file}: `{key}` is {found}; this umbel serves manifest version {}, protocol {} and umbel:plugin@1.x",
+                super::MANIFEST_VERSION,
                 super::PLUGIN_PROTOCOL_VERSION
             ),
-            "This umbel serves manifest versions 1 to 8, protocol 1 and umbel:plugin@1.x; rebuild the plugin against them or upgrade umbel.".to_owned(),
+            format!(
+                "This umbel serves manifest version {}, protocol 1 and umbel:plugin@1.x; rebuild the plugin against them or upgrade umbel.",
+                super::MANIFEST_VERSION
+            ),
+        )
+    }
+
+    /// `MANIFEST_VERSION_RETIRED` for `file`, whose `manifest_version` is the retired `found`.
+    pub(crate) fn manifest_retired(file: &str, found: u32) -> Self {
+        let current = super::MANIFEST_VERSION;
+        Self::new(
+            codes::MANIFEST_VERSION_RETIRED,
+            format!(
+                "{file}: `manifest_version` is {found}, which this umbel no longer reads; it reads manifest version {current}"
+            ),
+            format!(
+                "Run `umbel plugin manifest-upgrade path=<dir>` on the plugin's directory to see the change, then again with write=true to write manifest version {current}."
+            ),
         )
     }
 
@@ -295,7 +316,7 @@ impl PluginError {
         Self::new(
             codes::PLUGIN_PROTOCOL_UNSUPPORTED,
             format!("plugins.{instance}: {problem}"),
-            "This umbel serves manifest versions 1 to 8, protocol 1 and umbel:plugin@1.x; rebuild the plugin against them or upgrade umbel.".to_owned(),
+            "This umbel serves manifest version 9, protocol 1 and umbel:plugin@1.x; rebuild the plugin against them or upgrade umbel.".to_owned(),
         )
     }
 

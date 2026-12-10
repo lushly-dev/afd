@@ -1,4 +1,5 @@
-//! `umbel.toml`, versions 1 to 9: defaults, key scan and validation (phase 0 specification
+//! `umbel.toml`, version 10, and versions 1 to 9 for `workspace-migrate` alone (D259; see
+//! [`CONFIG_VERSION`]): defaults, key scan and validation (phase 0 specification
 //! section 2; phase 1 section 9.1 adds the plugin instances of version 2; phase 2 section 4.1
 //! adds the collections, readers, access groups and store of version 3; phase 3 section 2.4 adds
 //! the `memory_write` grant table, `principal.agent_env` and
@@ -42,17 +43,7 @@ use super::records::{
 };
 use super::space::SpaceId;
 
-/// The configuration version this build writes (`umbel init`). It also reads version 1, which
-/// is version 2 with no plugins, version 2, which is version 3 with no collections, version 3,
-/// which is version 4 with no memory policy, version 4, which is version 5 with
-/// `auth.mode = "none"`, version 5, which is version 6 with no person, no own collection and no
-/// model, and version 6, which is version 7 with the default decision lifetime, no local page and
-/// the default `verified_levels`: each reads as version 7 with no change of meaning; version 7,
-/// which is version 8 with the default records write quota (D212); and version 8, which is
-/// version 9 with every space on the embedded backend (D142).
-pub const CONFIG_VERSION: u32 = 9;
-/// Every configuration version this build reads.
-pub const CONFIG_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
+pub use super::config_version::{CONFIG_VERSION, CONFIG_VERSIONS, RETIRED_CONFIG_VERSIONS};
 
 const TOP_KEYS: &[&str] = &[
     "config_version",
@@ -363,9 +354,7 @@ pub struct PrincipalConfig {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Config {
-    /// The `config_version` the file declared: 1, 2 with plugin instances, 3 with collections,
-    /// access groups and a store, 4 with the memory policy, 5 with `[auth]`, 6 with standing
-    /// and `[models]`, or 7 with `[person]`.
+    /// The declared `config_version`: [`CONFIG_VERSION`], or a retired one in `workspace-migrate`.
     pub version: u32,
     /// The workspace name.
     pub name: String,
@@ -468,12 +457,24 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
-    /// Parse `text`.
+    /// Parse `text`, which must be of [`CONFIG_VERSION`].
+    ///
+    /// # Errors
+    /// [`parse_retired`](Self::parse_retired)'s, and `WORKSPACE_MIGRATION_REQUIRED` for 1 to 9.
+    pub fn parse(text: &str) -> Result<Self, WorkspaceError> {
+        let file = Self::parse_retired(text)?;
+        match file.version {
+            CONFIG_VERSION => Ok(file),
+            retired => Err(WorkspaceError::migration_required(retired)),
+        }
+    }
+
+    /// Parse `text` of [`CONFIG_VERSION`] or a retired version, 1 to 9, as it read before (1.4).
     ///
     /// # Errors
     /// `WORKSPACE_CONFIG_INVALID` for a syntax error or a missing or mistyped `config_version`;
-    /// `WORKSPACE_CONFIG_UNSUPPORTED` for a version other than 1 to 9.
-    pub fn parse(text: &str) -> Result<Self, WorkspaceError> {
+    /// `WORKSPACE_CONFIG_UNSUPPORTED` for a version other than 1 to 10.
+    pub fn parse_retired(text: &str) -> Result<Self, WorkspaceError> {
         let table: Table = text.parse().map_err(|error: toml::de::Error| {
             let place = error.span().map(|span| {
                 let line = text[..span.start.min(text.len())].matches('\n').count() + 1;
@@ -488,21 +489,20 @@ impl ConfigFile {
         match table.get("config_version") {
             None => Err(WorkspaceError::config_invalid(
                 "config_version",
-                "is required; set config_version = 9",
+                format!("is required; set config_version = {CONFIG_VERSION}"),
             )),
-            Some(Value::Integer(version @ (1..=9))) => {
-                let version = u32::try_from(*version).unwrap_or(CONFIG_VERSION);
-                Ok(Self { table, version })
-            }
-            Some(Value::Integer(other)) => Err(WorkspaceError::config_unsupported(other)),
+            Some(Value::Integer(other)) => match super::config_version::known(*other) {
+                Some(version) => Ok(Self { table, version }),
+                None => Err(WorkspaceError::config_unsupported(other)),
+            },
             Some(_) => Err(WorkspaceError::config_invalid(
                 "config_version",
-                "must be the integer 1, 2, 3, 4, 5, 6, 7, 8 or 9",
+                format!("must be the integer {CONFIG_VERSION}"),
             )),
         }
     }
 
-    /// The `config_version` of the file: 1 to 9.
+    /// The `config_version` of the file: [`CONFIG_VERSION`], or a retired one (`parse_retired`).
     pub fn version(&self) -> u32 {
         self.version
     }
@@ -1822,7 +1822,7 @@ mod tests {
 
     #[test]
     fn the_minimal_file_is_a_complete_workspace() {
-        let config = config("config_version = 1").unwrap();
+        let config = config("config_version = 10").unwrap();
         assert_eq!(config.name, "my-team");
         assert_eq!(config.default_space.as_str(), "main");
         assert_eq!(config.spaces.len(), 1);
@@ -1838,12 +1838,11 @@ mod tests {
 
     #[test]
     fn spaces_keep_the_files_order_and_the_only_space_is_the_default() {
-        let several =
-            config("config_version = 1\ndefault_space = \"b\"\n[spaces.z]\n[spaces.b]\n[spaces.a]")
-                .unwrap();
+        let text = "config_version = 10\ndefault_space = \"b\"\n[spaces.z]\n[spaces.b]\n[spaces.a]";
+        let several = config(text).unwrap();
         let ids: Vec<_> = several.spaces.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["z", "b", "a"]);
-        let only = config("config_version = 1\n[spaces.solo]\ntitle = \"Solo\"").unwrap();
+        let only = config("config_version = 10\n[spaces.solo]\ntitle = \"Solo\"").unwrap();
         assert_eq!(only.default_space.as_str(), "solo");
         assert_eq!(only.spaces[0].title, "Solo");
     }

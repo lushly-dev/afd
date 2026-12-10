@@ -40,7 +40,7 @@ fn on(version: u32, body: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 /// The refusal of `text`: `PLUGIN_MANIFEST_INVALID` naming `key` and holding `problem`.
@@ -175,7 +175,7 @@ fn version_8_still_refuses_what_would_wait_elsewhere_or_could_not_run_inline() {
 
 /// A sealed host with the version 8 `body`, each of `commands` answering its input.
 fn sealed(body: &str, commands: &'static [&'static str]) -> Result<umbel::Host, umbel::HostError> {
-    let plugin = Raw::new(on(8, body), move |_| {
+    let plugin = Raw::upgraded(on(8, body), move |_| {
         Ok(commands
             .iter()
             .map(|name| closure(name, |input, _| afd::success(input)))
@@ -242,7 +242,7 @@ fn with_definition(
     prompt: Option<&'static str>,
     mode: Option<afd::CommandConfirmationMode>,
 ) -> Result<umbel::Host, umbel::HostError> {
-    let plugin = Raw::new(on(8, &command("cancel", keys)), move |_| {
+    let plugin = Raw::upgraded(on(8, &command("cancel", keys)), move |_| {
         let mut definition = afd::CommandDefinition::new(
             "orders-cancel",
             "Do cancel.",

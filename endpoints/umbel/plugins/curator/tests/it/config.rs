@@ -240,7 +240,7 @@ async fn bad_input_is_refused_naming_the_rule() {
 #[test]
 fn the_manifest_reads_memory_and_writes_only_its_own_records() {
     let manifest: toml::Value = toml::from_str(umbel_plugin_curator::MANIFEST).unwrap();
-    assert_eq!(manifest["manifest_version"].as_integer(), Some(4));
+    assert_eq!(manifest["manifest_version"].as_integer(), Some(9));
     assert_eq!(manifest["plugin"]["id"].as_str(), Some("curator"));
     assert_eq!(manifest["plugin"]["kind"].as_str(), Some("compiled"));
     let grants: Vec<(String, bool)> = manifest["grants"]

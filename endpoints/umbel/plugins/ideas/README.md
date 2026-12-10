@@ -79,7 +79,7 @@ that holds no `umbel.toml`: it prints the `umbel.toml` it would write, plugin ta
 writes nothing.
 
 ```toml
-config_version = 7
+config_version = 10
 default_space = "garden"
 
 # The stdio agent acts for the person, so its captures are theirs.
@@ -242,7 +242,7 @@ that colleagues may read, and one `ideas` instance serving them all (the specifi
 11.4, "Several people on one hosted instance"):
 
 ```toml
-config_version = 9
+config_version = 10
 default_space = "team"
 
 [principal]
@@ -317,7 +317,7 @@ over HTTPS:
 umbel-first-party --workspace ~/team-ideas serve --http
 ```
 
-- **Writer separation:** `writers = "person"` (`config_version = 9`) enforces write separation in
+- **Writer separation:** `writers = "person"` (`config_version = 10`) enforces write separation in
   the host across capture, staging, unstaging and review apply. Where your provider supports
   per-person, per-space scopes, also grant each person `umbel:write:<person>`,
   `umbel:approve:<person>` and `umbel:read:<colleague>` as defense in depth. In hosted modes,
@@ -367,7 +367,7 @@ in `details.maxItems`. `ideas-guide` shows the limit as `limits.captureWordings`
 
 The host can also limit how much one principal writes to each record kind of a space (D212), with
 `limits.kind_records` and `limits.kind_postings` (postings are distinct terms in each text field) in
-`umbel.toml` (`config_version = 8`). In a hosted mode they default to 50 000 and 1 000 000; in mode
+`umbel.toml` (`config_version = 10`). In a hosted mode they default to 50 000 and 1 000 000; in mode
 `none` they limit only when set. No command deletes an idea, so a limit is a writer's for good until
 the operator raises it. A capture past either answers `QUOTA_EXCEEDED` with `details.limit`; the
 record refused is not written, ideas the call captured before it stay, and the same call sent again

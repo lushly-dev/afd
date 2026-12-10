@@ -703,7 +703,13 @@ material, from loosest to strongest:
   the task record, the usage event and the person decision; phase 6
   adds workspace configuration version 6 (version 9 under D170, amended
   2026-11-29), the space archive, the move record and the certification
-  report, with store traits version 3.
+  report, with store traits version 3. Phase 7's first step collapses each
+  shape to one version numbered after its highest (D259, 2026-12-09): so far
+  workspace configuration version 10 and manifest version 9, which earlier
+  versions read as with no change of meaning (save that a manifest version 1
+  to 3 pipeline's exposure is checked at seal); `umbel workspace migrate` and
+  `umbel plugin manifest-upgrade` move an older file
+  ([#1931](https://github.com/lushly-dev/afd/issues/1931)).
 - **Repository placement.** Umbel lives in `endpoints/umbel/`, following
   Botcore's layout: the host runtime, plugin SDK, first-party plugins and
   binary are endpoint units, beside these documents. An engine with no AFD

@@ -31,7 +31,7 @@ use umbel::plugins::{Manifest, PackManifest};
 use umbel::provenance::Envelope;
 use umbel::workspace::ConfigFile;
 
-const STEMS: [&str; 63] = [
+const STEMS: [&str; 65] = [
     "workspace-config.v1",
     "workspace-config.v2",
     "workspace-config.v3",
@@ -95,6 +95,8 @@ const STEMS: [&str; 63] = [
     "certification.v1",
     "plugin-manifest.v8",
     "proposal.v4",
+    "workspace-config.v10",
+    "plugin-manifest.v9",
 ];
 
 fn schemas_dir() -> PathBuf {
@@ -313,7 +315,7 @@ fn the_config_examples_open_in_the_host_too() {
         assert!(validator.is_valid(&example), "{name}");
         let table = toml::Value::try_from(&example).unwrap();
         let text = toml::to_string(&table).unwrap();
-        ConfigFile::parse(&text)
+        ConfigFile::parse_retired(&text)
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -383,7 +385,7 @@ fn the_version_2_config_examples_open_in_the_host_too() {
     assert_eq!(found.len(), 3);
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        ConfigFile::parse(&as_toml(&example))
+        ConfigFile::parse_retired(&as_toml(&example))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -400,7 +402,8 @@ fn the_plugin_manifest_examples_are_manifests_to_the_host_too() {
     );
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        Manifest::parse_retired(&as_toml(&example), &name)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
 
@@ -744,7 +747,7 @@ fn the_version_3_config_examples_open_in_the_host_too() {
     assert_eq!(found.len(), 3, "minimal, full and reserved");
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        ConfigFile::parse(&as_toml(&example))
+        ConfigFile::parse_retired(&as_toml(&example))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -833,11 +836,12 @@ fn the_version_2_manifest_examples_are_manifests_to_the_host_too() {
     );
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        let manifest =
-            Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let manifest = Manifest::parse_retired(&as_toml(&example), &name)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(manifest.manifest_version, 2, "{name}");
     }
-    let manifest = Manifest::parse(&as_toml(&example("plugin-manifest.v2", "")), "x").unwrap();
+    let manifest =
+        Manifest::parse_retired(&as_toml(&example("plugin-manifest.v2", "")), "x").unwrap();
     assert!(manifest.commands.iter().any(|c| c.require_human));
     assert!(manifest.commands.iter().any(|c| c.output_budget.is_some()));
 }
@@ -1540,7 +1544,7 @@ fn the_version_3_manifest_schema_refuses_what_the_host_refuses() {
     // The host refuses each of them too.
     for (index, case) in cases.iter().enumerate() {
         assert!(
-            Manifest::parse(&as_toml(case), "m").is_err(),
+            Manifest::parse_retired(&as_toml(case), "m").is_err(),
             "case {index}: the host accepted {case}"
         );
     }
@@ -1554,14 +1558,17 @@ fn the_version_3_manifest_schema_refuses_what_the_host_refuses() {
     ] {
         let refused = edited(&component, |m| m["commands"][0][key] = value.clone());
         assert!(!validator.is_valid(&refused), "component {key}");
-        assert!(Manifest::parse(&as_toml(&refused), "c").is_err(), "{key}");
+        assert!(
+            Manifest::parse_retired(&as_toml(&refused), "c").is_err(),
+            "{key}"
+        );
     }
     let mut mounted = example("plugin-manifest.v1", "mounted");
     mounted["manifest_version"] = json!(3);
     assert!(validator.is_valid(&mounted));
     mounted["mount"]["tools"] = json!([{ "tool": "a", "journal": { "mode": "digest" } }]);
     assert!(!validator.is_valid(&mounted));
-    assert!(Manifest::parse(&as_toml(&mounted), "m").is_err());
+    assert!(Manifest::parse_retired(&as_toml(&mounted), "m").is_err());
     // Version 2 files stay version 2: the version 2 schema refuses what version 3 adds.
     let v2 = self::validator("plugin-manifest.v2");
     assert!(!v2.is_valid(&base));
@@ -1575,11 +1582,12 @@ fn the_version_3_manifest_examples_are_manifests_to_the_host_too() {
     assert_eq!(found.len(), 2, "a memory plugin, and one without memory");
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        let manifest =
-            Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let manifest = Manifest::parse_retired(&as_toml(&example), &name)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(manifest.manifest_version, 3, "{name}");
     }
-    let manifest = Manifest::parse(&as_toml(&example("plugin-manifest.v3", "")), "x").unwrap();
+    let manifest =
+        Manifest::parse_retired(&as_toml(&example("plugin-manifest.v3", "")), "x").unwrap();
     assert!(manifest.commands.iter().all(|c| c.journal.is_some()));
     assert!(manifest.commands[0].authority_prompt.is_some());
     assert!(manifest.pipelines[0].journal.is_some());
@@ -1601,13 +1609,13 @@ fn the_version_4_config_schema_refuses_what_the_host_refuses() {
     ];
     for instance in &ok {
         assert!(validator.is_valid(instance), "{instance}");
-        ConfigFile::parse(&as_toml(instance))
+        ConfigFile::parse_retired(&as_toml(instance))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("{instance}: {e}"));
     }
     let bad = [
         json!({ "config_version": 3, "principal": { "agent_env": ["MY_AGENT"] } }),
-        json!({ "config_version": 10 }),
+        json!({ "config_version": 11 }),
         json!({ "config_version": 4, "principal": { "agent_env": ["not a name"] } }),
         json!({ "config_version": 4, "principal": { "agent_env": "MY_AGENT" } }),
         json!({ "config_version": 4, "store": { "exclude_memory_from_machine_backup": "yes" } }),
@@ -1628,7 +1636,7 @@ fn the_version_4_config_schema_refuses_what_the_host_refuses() {
             !validator.is_valid(instance),
             "the schema accepted {instance}"
         );
-        let parsed = ConfigFile::parse(&as_toml(instance))
+        let parsed = ConfigFile::parse_retired(&as_toml(instance))
             .and_then(|file| file.into_config(Path::new("/w/example")));
         assert!(parsed.is_err(), "the host accepted {instance}");
     }
@@ -1641,7 +1649,7 @@ fn the_version_4_config_examples_open_in_the_host_too() {
     assert_eq!(found.len(), 3, "minimal, full and reserved");
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        ConfigFile::parse(&as_toml(&example))
+        ConfigFile::parse_retired(&as_toml(&example))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -1692,7 +1700,7 @@ fn records_write_writers_validates_in_v9_and_refuses_older_versions_or_wildcards
         with_writers(9, json!({ "ada": [] })),
     ] {
         assert!(v9.is_valid(&ok), "v9 schema rejected {ok}");
-        ConfigFile::parse(&as_toml(&ok))
+        ConfigFile::parse_retired(&as_toml(&ok))
             .and_then(|file| file.into_config(Path::new("/w/example")))
             .unwrap_or_else(|e| panic!("host rejected {ok}: {e}"));
     }
@@ -1700,7 +1708,7 @@ fn records_write_writers_validates_in_v9_and_refuses_older_versions_or_wildcards
     // Version 8 refuses `writers` in both the schema and the host, naming config_version = 9.
     let too_old = with_writers(8, json!("person"));
     assert!(!v8.is_valid(&too_old), "v8 schema accepted {too_old}");
-    let err = ConfigFile::parse(&as_toml(&too_old))
+    let err = ConfigFile::parse_retired(&as_toml(&too_old))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .unwrap_err();
     assert!(err.message().contains("needs config_version = 9"), "{err}");
@@ -1714,7 +1722,7 @@ fn records_write_writers_validates_in_v9_and_refuses_older_versions_or_wildcards
         with_writers(9, json!({ "NOT_A_SPACE": ["human:ada"] })),
     ] {
         assert!(!v9.is_valid(&bad), "v9 schema accepted {bad}");
-        let parsed = ConfigFile::parse(&as_toml(&bad))
+        let parsed = ConfigFile::parse_retired(&as_toml(&bad))
             .and_then(|file| file.into_config(Path::new("/w/example")));
         assert!(parsed.is_err(), "host accepted {bad}");
     }
@@ -1724,12 +1732,12 @@ fn records_write_writers_validates_in_v9_and_refuses_older_versions_or_wildcards
         with_writers(9, json!({ "ghost": ["human:ada"] })),
         with_writers(9, json!({ "ada": ["group:ghost"] })),
     ] {
-        let parsed = ConfigFile::parse(&as_toml(&bad_ref))
+        let parsed = ConfigFile::parse_retired(&as_toml(&bad_ref))
             .and_then(|file| file.into_config(Path::new("/w/example")));
         assert!(parsed.is_err(), "host accepted {bad_ref}");
     }
     let invalid_entry = with_writers(9, json!({ "ada": ["not-a-principal"] }));
-    let err = ConfigFile::parse(&as_toml(&invalid_entry))
+    let err = ConfigFile::parse_retired(&as_toml(&invalid_entry))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .unwrap_err();
     assert!(
@@ -2010,7 +2018,7 @@ fn the_version_9_config_schema_holds_the_auth_profile_keys() {
     // `declared` is a level a space's verified_levels may list.
     let levels = json!({ "config_version": 9, "spaces": { "main": { "verified_levels": ["terminal", "verified", "local", "declared"] } } });
     assert!(v9.is_valid(&levels));
-    ConfigFile::parse(&as_toml(&levels))
+    ConfigFile::parse_retired(&as_toml(&levels))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .unwrap();
     let rule = |edit: Value| {
@@ -2079,4 +2087,63 @@ fn the_version_9_config_schema_holds_the_auth_profile_keys() {
             set(&levels, "/spaces/main/verified_levels", json!(["strong"])),
         ],
     );
+}
+
+/// Configuration version 10 and manifest version 9 are versions 9 and 8 under the number after
+/// each (the phase 7 specification, section 1.2; D259): the same schema but for its id, title,
+/// description and the version's `const`, and their examples are what the host's one-version
+/// readers read.
+#[test]
+fn the_collapsed_versions_are_their_predecessors_renumbered() {
+    for (stem, key, old, new) in [
+        ("workspace-config", "config_version", 9, 10),
+        ("plugin-manifest", "manifest_version", 8, 9),
+    ] {
+        let mut before = schema(&format!("{stem}.v{old}"));
+        let mut after = schema(&format!("{stem}.v{new}"));
+        assert_eq!(
+            after["$id"],
+            format!("https://afd.dev/umbel/schemas/{stem}.v{new}.json")
+        );
+        assert!(
+            after["description"]
+                .as_str()
+                .unwrap()
+                .ends_with(before["description"].as_str().unwrap()),
+            "{stem}.v{new} keeps version {old}'s description after its own"
+        );
+        for value in [&mut before, &mut after] {
+            let map = value.as_object_mut().unwrap();
+            for field in ["$id", "title", "description"] {
+                map.remove(field);
+            }
+        }
+        let text = serde_json::to_string(&before)
+            .unwrap()
+            .replace(&format!("\"const\":{old}"), &format!("\"const\":{new}"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            after,
+            "{stem}.v{new} is version {old} renumbered ({key})"
+        );
+    }
+    let config = validator("workspace-config.v10");
+    for (name, example) in examples("workspace-config.v10") {
+        assert!(config.is_valid(&example), "{name}");
+        ConfigFile::parse(&as_toml(&example))
+            .and_then(|file| file.into_config(Path::new("/w/example")))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let manifest = validator("plugin-manifest.v9");
+    for (name, example) in examples("plugin-manifest.v9") {
+        assert!(manifest.is_valid(&example), "{name}");
+        Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // The examples of a retired version are refused by those readers and name the command.
+    let old = as_toml(&example("workspace-config.v9", ""));
+    let refused = ConfigFile::parse(&old).unwrap_err();
+    assert_eq!(refused.code(), "WORKSPACE_MIGRATION_REQUIRED");
+    let old = as_toml(&example("plugin-manifest.v8", ""));
+    let refused = Manifest::parse(&old, "m").unwrap_err();
+    assert_eq!(refused.code(), "MANIFEST_VERSION_RETIRED");
 }

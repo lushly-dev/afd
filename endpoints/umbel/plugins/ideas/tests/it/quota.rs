@@ -8,10 +8,7 @@ use support::*;
 /// The fixture's configuration at version 8, with each principal allowed `records` records of
 /// each declared kind.
 fn config_with_quota(records: u64) -> String {
-    format!(
-        "{}\n[limits]\nkind_records = {records}\n",
-        config().replace("config_version = 6", "config_version = 8")
-    )
+    format!("{}\n[limits]\nkind_records = {records}\n", config())
 }
 
 fn idea(statement: &str) -> serde_json::Value {
@@ -60,10 +57,7 @@ async fn a_writer_past_its_records_quota_is_refused_and_another_writer_is_not() 
 
 #[tokio::test]
 async fn past_its_postings_a_keyed_capture_keeps_what_it_wrote_and_finishes_once_raised() {
-    let mut fx = Fx::with(&format!(
-        "{}\n[limits]\nkind_postings = 10\n",
-        config().replace("config_version = 6", "config_version = 8")
-    ));
+    let mut fx = Fx::with(&format!("{}\n[limits]\nkind_postings = 10\n", config()));
     let first = fx
         .agent(
             "ideas-capture",
@@ -91,10 +85,7 @@ async fn past_its_postings_a_keyed_capture_keeps_what_it_wrote_and_finishes_once
     // The operator raises the limit, and the same call finishes what the first wrote.
     std::fs::write(
         fx.path("umbel.toml"),
-        format!(
-            "{}\n[limits]\nkind_postings = 1000\n",
-            config().replace("config_version = 6", "config_version = 8")
-        ),
+        format!("{}\n[limits]\nkind_postings = 1000\n", config()),
     )
     .unwrap();
     let clock = fx.clock;

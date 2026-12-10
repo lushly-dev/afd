@@ -11,8 +11,7 @@ use jsonschema::Validator;
 use serde_json::{Value, json};
 use umbel::doctor::{self, CheckStatus};
 use umbel::workspace::{
-    AssuranceLevel, ConfigFile, DEFAULT_VERIFIED_LEVELS, McpApprovals, PersonConfig, Workspace,
-    WorkspaceError,
+    AssuranceLevel, ConfigFile, DEFAULT_VERIFIED_LEVELS, McpApprovals, PersonConfig, WorkspaceError,
 };
 
 fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
@@ -23,9 +22,9 @@ fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
     let (_dir, root) = workspace_with(text);
-    Workspace::open(&root)
+    crate::support::open_any(&root)
 }
 
 /// The refusal of `text`, which must be `WORKSPACE_CONFIG_INVALID` naming exactly `key`.
@@ -46,7 +45,7 @@ fn invalid(text: &str, key: &str) -> WorkspaceError {
 /// and a local page on its default port. `rest` is appended.
 fn garden(rest: &str) -> String {
     format!(
-        r#"config_version = 7
+        r#"config_version = 10
 
 [spaces.garden]
 person = "human:local"
@@ -92,7 +91,9 @@ fn gateway(rest: &str) -> String {
 #[test]
 #[cfg(feature = "auth")]
 fn the_specifications_example_opens_with_every_key() {
-    let workspace = open(&garden("")).unwrap();
+    // The specification's example as it printed it, read by the retired reader (D259).
+    let example = garden("").replacen("config_version = 10", "config_version = 7", 1);
+    let workspace = open(&example).unwrap();
     let config = workspace.config();
     assert_eq!(config.version, 7);
     assert_eq!(config.person.decision_ttl_s, 3600);
@@ -342,7 +343,7 @@ fn the_doctor_reads_version_7_and_names_an_unknown_key() {
         keys.suggestion
             .as_deref()
             .unwrap()
-            .contains("versions 1 to 9")
+            .contains("configuration version 10")
     );
 }
 
@@ -372,7 +373,7 @@ fn as_toml(instance: &Value) -> String {
 }
 
 fn opens(instance: &Value) -> Result<(), WorkspaceError> {
-    ConfigFile::parse(&as_toml(instance))
+    ConfigFile::parse_retired(&as_toml(instance))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .map(drop)
 }
@@ -648,7 +649,7 @@ fn the_journal_rules_are_refused_naming_the_key() {
 }
 
 #[test]
-fn the_journal_before_version_7_needs_version_7_on_both_paths() {
+fn the_journal_before_version_7_needs_version_7() {
     for version in [3, 6] {
         let text = journaled(version, "[plugins.components.journal]\nmode = \"digest\"\n");
         let error = invalid(&text, "plugins.components.journal");
@@ -656,19 +657,22 @@ fn the_journal_before_version_7_needs_version_7_on_both_paths() {
             error.message().contains("needs config_version = 7"),
             "{error}"
         );
-        // The doctor reads `[plugins]` on its own path, with the same message.
+        // The doctor reads version 10 alone since the collapse (D259): it names the migrator,
+        // which refuses the file with the message above and changes nothing.
         let (_dir, root) = workspace_with(&text);
         let report = doctor::run(&root);
-        let config = report
+        let parse = report
             .checks
             .iter()
-            .find(|check| check.id == "plugins.config")
+            .find(|check| check.id == "config.parse")
             .unwrap();
-        assert_eq!(config.status, CheckStatus::Fail, "{}", config.message);
+        assert_eq!(parse.status, CheckStatus::Fail, "{}", parse.message);
         assert!(
-            config.message.contains("needs config_version = 7"),
-            "{}",
-            config.message
+            parse
+                .suggestion
+                .as_deref()
+                .is_some_and(|s| s.contains("umbel workspace migrate")),
+            "{parse:?}"
         );
     }
 }

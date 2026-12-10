@@ -631,7 +631,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
         )
         .expect("write umbel.toml");
         let ws = Arc::new(Workspace::open(dir.path()).expect("open ws"));

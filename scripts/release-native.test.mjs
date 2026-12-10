@@ -1255,7 +1255,10 @@ test('pack-umbel-release.py packs deterministic tarball, checks preview monotoni
 	]);
 	assert.equal(notes.status, 0, notes.stderr);
 	assert.match(notes.stdout, /## \[Security\]/);
-	assert.match(notes.stdout, /config_version = 9/);
+	assert.match(notes.stdout, /config_version = 10/);
+	assert.match(notes.stdout, /workspace migrate backup=<new-dir>/);
+	assert.match(notes.stdout, /reads `10`/);
+	assert.match(notes.stdout, /no longer opens configuration versions `1..=9`/);
 	assert.match(notes.stdout, /`store\.sqlite3` v6/);
 	assert.match(notes.stdout, /VACUUM INTO/);
 	assert.match(notes.stdout, /gh attestation verify/);

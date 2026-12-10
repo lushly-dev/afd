@@ -24,7 +24,7 @@ pub fn manifest(id: &str) -> &'static str {
 }
 
 const MANIFEST: &str = concat!(
-    r#"manifest_version = 3
+    r#"manifest_version = 9
 protocol = 1
 
 [plugin]

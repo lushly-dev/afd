@@ -529,6 +529,7 @@ impl HostBuilder {
             commands::skill_export(Arc::clone(&loaded_cell)),
             commands::plugin_new(),
             commands::plugin_check(self.compiled.clone()),
+            commands::plugin_manifest_upgrade(),
             commands::event_list(Arc::clone(&workspace), Arc::clone(&projector)),
             commands::event_ack(Arc::clone(&workspace), Arc::clone(&projector)),
             commands::space_list(Arc::clone(&workspace), Arc::clone(&projector)),
@@ -599,6 +600,10 @@ impl HostBuilder {
                 Arc::clone(&workspace),
                 Arc::clone(&stores),
                 Arc::clone(&loaded_cell),
+            ));
+            builtins.push(commands::workspace_migrate(
+                workspace.layout().root().to_path_buf(),
+                Some(Arc::clone(&workspace)),
             ));
         }
         builtins.push(commands::store_init(Arc::clone(&workspace)));

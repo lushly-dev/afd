@@ -46,7 +46,7 @@ fn quoted(text: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 /// The refusal of `text`: `PLUGIN_MANIFEST_INVALID` naming `instructions` and holding `problem`.
@@ -139,14 +139,12 @@ fn versions_1_to_6_name_and_refuse_the_key() {
 
 #[test]
 fn version_7_keeps_every_earlier_key_and_reservation() {
-    assert_eq!(umbel::MANIFEST_VERSION, 8);
-    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
-    let error = parse(&head(9, "compiled", "")).unwrap_err();
+    assert_eq!(umbel::MANIFEST_VERSION, 9);
+    assert_eq!(umbel::MANIFEST_VERSIONS, [9]);
+    assert_eq!(umbel::RETIRED_MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let error = parse(&head(10, "compiled", "")).unwrap_err();
     assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED");
-    assert!(
-        error.suggestion().contains("manifest versions 1 to 8"),
-        "{error}"
-    );
+    assert!(error.suggestion().contains("manifest version 9"), "{error}");
     // Version 6's records, in a version 7 manifest.
     let records = format!(
         "{}\n[[grants]]\nname = \"records\"\nreason = \"Reads.\"\n\n[[grants]]\nname = \"records_write\"\nreason = \"Writes.\"\n\n[[records]]\nkind = \"note\"\nkeys = [\"/bed\"]\n",

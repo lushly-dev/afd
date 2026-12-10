@@ -777,7 +777,7 @@ fn standing_check(found: &[StandingSpace]) -> Check {
                 without.join(", "),
                 listed.join(". ")
             ),
-            "Set person = \"human:<id>\" under [spaces.<id>] in umbel.toml (config_version = 6): the one person whose decisions give standing in the space.",
+            "Set person = \"human:<id>\" under [spaces.<id>] in umbel.toml (config_version = 10): the one person whose decisions give standing in the space.",
         )
     }
 }

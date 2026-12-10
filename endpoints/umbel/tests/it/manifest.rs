@@ -92,7 +92,7 @@ command = ["bin/server"]
 "#;
 
 fn parse(text: &str) -> Result<Manifest, umbel::plugins::PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 /// `FULL` with `from` replaced by `to`.
@@ -195,7 +195,7 @@ fn another_manifest_version_or_protocol_is_unsupported_and_names_what_is_served(
     for (key, text) in [
         (
             "manifest_version",
-            edited("manifest_version = 1", "manifest_version = 9"),
+            edited("manifest_version = 1", "manifest_version = 10"),
         ),
         ("protocol", edited("protocol = 1", "protocol = 2")),
         ("protocol", edited("protocol = 1", "protocol = 0")),
@@ -204,19 +204,17 @@ fn another_manifest_version_or_protocol_is_unsupported_and_names_what_is_served(
         assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED", "{key}");
         assert!(error.message().contains(key), "{error}");
         assert!(
-            error
-                .message()
-                .contains("manifest versions 1 to 8, protocol 1"),
+            error.message().contains("manifest version 9, protocol 1"),
             "{error}"
         );
         assert!(
             error
                 .suggestion()
-                .contains("manifest versions 1 to 8, protocol 1")
+                .contains("manifest version 9, protocol 1")
         );
     }
     // A newer manifest may have keys this host cannot know: the version is judged first.
-    let future = "manifest_version = 9\nprotocol = 1\nsomething_new = true\n";
+    let future = "manifest_version = 10\nprotocol = 1\nsomething_new = true\n";
     assert_eq!(
         parse(future).unwrap_err().code(),
         "PLUGIN_PROTOCOL_UNSUPPORTED"
@@ -995,9 +993,15 @@ path = "skills/style-guide"
 
 // ── Files ──────────────────────────────────────────────────────────────────────────────────────
 
+/// A plugin directory holding `manifest`, upgraded as `plugin manifest-upgrade` writes it: the
+/// loader reads manifest version 9 alone (D259).
 fn plugin_dir(manifest: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join(FILE), manifest).unwrap();
+    fs::write(
+        dir.path().join(FILE),
+        crate::support::plugins::upgrade(manifest),
+    )
+    .unwrap();
     dir
 }
 

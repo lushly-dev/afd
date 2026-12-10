@@ -707,7 +707,7 @@ fn test_authorization(kit: &TestIdp) -> Authorization {
 /// A mode `gateway` workspace on the loopback channel.
 fn gateway_config(kit: &TestIdp) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 
 [principal]
 local_id = "corp/ada"
@@ -753,7 +753,7 @@ async fn removing_an_authenticating_layer_fails_closed() {
     }
     // The same composition in mode none serves the loopback agent: the refusal above is the
     // hosted mode's.
-    let none = support::workspace("config_version = 5\n");
+    let none = support::workspace("config_version = 10\n");
     let loopback = support::host(none.path());
     let text = without_the_bearer_layer(
         loopback.mcp_server(),
@@ -1048,7 +1048,7 @@ async fn tls_files_that_cannot_serve_refuse_to_start_without_echoing_a_key() {
 #[tokio::test]
 async fn mode_none_serves_its_loopback_token_over_tls() {
     let kit = TestIdp::start().await.unwrap();
-    let dir = support::workspace(&format!("config_version = 5\n{}", tls_table("none")));
+    let dir = support::workspace(&format!("config_version = 10\n{}", tls_table("none")));
     write_tls(dir.path(), &kit);
     let host = support::host(dir.path());
     // TLS needs the listener: the bare router refuses it.

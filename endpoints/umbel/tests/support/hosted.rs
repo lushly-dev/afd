@@ -78,7 +78,7 @@ pub fn tls_table(client_auth: &str) -> String {
 /// hold extra `[http]` and `[auth]` keys, and `rest` is appended (`[http.tls]`, `[limits]`, ...).
 pub fn oauth_config(kit: &TestIdp, http: &str, auth: &str, rest: &str) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 
 [principal]
 local_id = "corp/ada"

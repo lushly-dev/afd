@@ -59,7 +59,7 @@ async fn the_legacy_initialize_names_umbel() {
 // tool_strategies_vectors.rs: the_calls_match_the_shared_cases
 #[tokio::test]
 async fn workspace_show_runs_in_both_eras_with_structured_content() {
-    let dir = workspace("config_version = 1\nname = \"stdio-team\"\n");
+    let dir = workspace("config_version = 10\nname = \"stdio-team\"\n");
     let host = host(dir.path());
     for era in ERAS {
         let mut client = Client::connect(&host, Transport::Stdio, era).await;
@@ -107,7 +107,7 @@ async fn an_unknown_tool_is_a_failed_command_result_in_both_eras() {
 #[tokio::test]
 async fn the_stdio_actor_is_the_configured_local_principal() {
     let dir = workspace(
-        "config_version = 1\n\n[principal]\nlocal_id = \"ada-laptop\"\non_behalf_of = \"ada\"\n",
+        "config_version = 10\n\n[principal]\nlocal_id = \"ada-laptop\"\non_behalf_of = \"ada\"\n",
     );
     let host = HostBuilder::open(dir.path())
         .unwrap()

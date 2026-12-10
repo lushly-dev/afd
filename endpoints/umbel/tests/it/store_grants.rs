@@ -1057,7 +1057,7 @@ async fn a_checkpoint_needs_a_write_grant_allowed_for_the_space() {
 /// with no configured `person` (fail-closed).
 #[tokio::test]
 async fn records_write_writers_person_enforces_owner_and_cli_operator_only() {
-    let text = r#"config_version = 9
+    let text = r#"config_version = 10
 default_space = "ada"
 
 [principal]
@@ -1208,7 +1208,7 @@ writers = "person"
 /// spaces for non-operators.
 #[tokio::test]
 async fn records_write_writers_by_space_admits_listed_and_fails_closed_on_omitted() {
-    let text = r#"config_version = 9
+    let text = r#"config_version = 10
 default_space = "main"
 
 [principal]
@@ -1329,13 +1329,11 @@ writers = { main = ["human:ada-legacy", "group:editors", "group:claimed", "group
 // operator at the command line; a collection read from its files is unchanged.
 #[tokio::test]
 async fn a_store_held_collections_files_answer_no_caller_but_the_operator() {
-    let text = config("", "", ALLOW_ALL)
-        .replace("config_version = 3", "config_version = 9")
-        .replacen(
-            "root = \"spaces/main/notes\"",
-            "root = \"spaces/main/notes\"\nsource = \"store\"",
-            1,
-        );
+    let text = config("", "", ALLOW_ALL).replacen(
+        "root = \"spaces/main/notes\"",
+        "root = \"spaces/main/notes\"\nsource = \"store\"",
+        1,
+    );
     let (dir, host) = make(&text, StoreProbe::new());
     for space in ["main", "beta"] {
         let root = dir.path().join(format!("spaces/{space}/notes"));

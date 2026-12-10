@@ -137,13 +137,13 @@ fn the_child_inherits_no_umbel_variable() {
     }
 }
 
-/// What `umbel-first-party init` writes, as of config version 9.
-const INIT: &str = "config_version = 9\n\n[principal]\non_behalf_of = \"local\"\n";
+/// What `umbel-first-party init` writes, as of config version 10.
+const INIT: &str = "config_version = 10\n\n[principal]\non_behalf_of = \"local\"\n";
 
 #[test]
 fn the_workspace_enables_memory_with_its_write_grant() {
     let config: toml::Table = toml::from_str(&enable_memory(INIT).unwrap()).unwrap();
-    assert_eq!(config["config_version"].as_integer(), Some(9));
+    assert_eq!(config["config_version"].as_integer(), Some(10));
     assert_eq!(config["principal"]["on_behalf_of"].as_str(), Some("local"));
     let plugins = &config["plugins"];
     assert_eq!(

@@ -1432,7 +1432,7 @@ async fn in_mode_oauth_a_phishable_class_warns() {
 // ── Configuration ──────────────────────────────────────────────────────────────────────────────
 
 /// A gateway workspace with no network behind it, and `[http.person]` from [`PERSON`].
-const BASE: &str = r#"config_version = 5
+const BASE: &str = r#"config_version = 10
 
 [principal]
 local_id = "corp/ada"
@@ -1455,7 +1455,7 @@ max_scopes = ["umbel:read"]
 "#;
 
 /// The same deployment in mode `oauth`, which serves the page beside the MCP path.
-const OAUTH: &str = r#"config_version = 5
+const OAUTH: &str = r#"config_version = 10
 
 [principal]
 local_id = "corp/ada"
@@ -1537,7 +1537,7 @@ fn the_pages_own_listener_is_read_with_every_rule_of_its_own() {
     // Only in mode gateway: mode oauth serves the page beside the MCP path, mode none none.
     assert!(opened(OAUTH).is_ok());
     refused(&format!("{OAUTH}{PERSON}"), "http.person");
-    refused(&format!("config_version = 5\n{PERSON}"), "http.person");
+    refused(&format!("config_version = 10\n{PERSON}"), "http.person");
     // Every key required.
     refused(&with("bind = \"0.0.0.0:8444\"\n", ""), "http.person.bind");
     refused(
@@ -1739,8 +1739,9 @@ fn the_pages_own_listener_is_read_with_every_rule_of_its_own() {
         panic!("the override clashes");
     };
     assert_eq!(error.key(), Some("http.person.bind"), "{error}");
-    // A version 4 file has no such table.
-    let v4 = opened(&format!("config_version = 4\n{PERSON}"))
+    // A version 4 file has no such table (the retired reader, the migrator's input since D259).
+    let v4 = umbel::workspace::ConfigFile::parse_retired(&format!("config_version = 4\n{PERSON}"))
+        .and_then(|file| file.into_config(std::path::Path::new("/w")))
         .err()
         .unwrap();
     assert_eq!(v4.code(), "WORKSPACE_CONFIG_INVALID");
@@ -1749,7 +1750,7 @@ fn the_pages_own_listener_is_read_with_every_rule_of_its_own() {
 
 #[test]
 fn the_schema_admits_and_refuses_the_pages_own_listener_as_the_host_does() {
-    let validator = support::schema_validator("workspace-config.v5");
+    let validator = support::schema_validator("workspace-config.v10");
     let json = |text: &str| -> Value {
         serde_json::to_value(text.parse::<toml::Table>().unwrap()).unwrap()
     };

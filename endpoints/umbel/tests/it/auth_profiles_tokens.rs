@@ -128,7 +128,7 @@ fn entra_token(
 
 fn entra_config(kit: &TestIdp, extra_issuers: &str) -> String {
     format!(
-        r#"config_version = 9
+        r#"config_version = 10
 default_space = "main"
 
 [principal]
@@ -273,7 +273,7 @@ async fn explicit_profile_supports_appid_both_token_types_and_custom_qualifier()
     let served = ServedHost::start(
         |kit| {
             format!(
-                r#"config_version = 9
+                r#"config_version = 10
 default_space = "main"
 
 [principal]
@@ -612,7 +612,7 @@ async fn introspection_strips_scope_qualifier_from_opaque_tokens() {
     let served = ServedHost::start(
         |kit| {
             format!(
-                r#"config_version = 9
+                r#"config_version = 10
 default_space = "main"
 
 [principal]
@@ -670,7 +670,7 @@ async fn an_issuer_without_profile_settings_refuses_the_entra_shaped_token_as_be
     let default_host = ServedHost::start(
         |kit| {
             format!(
-                r#"config_version = 9
+                r#"config_version = 10
 default_space = "main"
 
 [principal]

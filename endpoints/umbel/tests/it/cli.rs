@@ -190,9 +190,9 @@ fn exit_codes_follow_the_afd_cli() {
 
 #[test]
 fn the_workspace_is_found_by_flag_then_environment_then_search() {
-    let flagged = workspace("config_version = 1\nname = \"by-flag\"\n");
-    let environment = workspace("config_version = 1\nname = \"by-env\"\n");
-    let searched = workspace("config_version = 1\nname = \"by-search\"\n");
+    let flagged = workspace("config_version = 10\nname = \"by-flag\"\n");
+    let environment = workspace("config_version = 10\nname = \"by-env\"\n");
+    let searched = workspace("config_version = 10\nname = \"by-search\"\n");
     std::fs::create_dir(searched.path().join("deep")).unwrap();
     let name = |output: &Output| {
         stdout_json(output)["data"]["name"]
@@ -602,7 +602,7 @@ async fn confirmations_need_a_terminal_or_yes_and_require_human_refuses_yes() {
     assert_eq!(accepted.code, 0);
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 
-    let human = workspace("config_version = 1\n[mcp]\nconfirmations = \"require-human\"\n");
+    let human = workspace("config_version = 10\n[mcp]\nconfirmations = \"require-human\"\n");
     let refused = cli_with(
         human.path(),
         &["call", "fixture-confirm", "--yes"],
@@ -613,7 +613,7 @@ async fn confirmations_need_a_terminal_or_yes_and_require_human_refuses_yes() {
     assert_eq!(refused.error_code(), "CONFIRMATION_REQUIRED");
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 
-    let off = workspace("config_version = 1\n[mcp]\nconfirmations = \"off\"\n");
+    let off = workspace("config_version = 10\n[mcp]\nconfirmations = \"off\"\n");
     let free = cli_with(
         off.path(),
         &["call", "fixture-confirm"],

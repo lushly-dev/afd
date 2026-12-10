@@ -33,8 +33,7 @@ const PAGE_CHARS: usize = 5800;
 
 /// [`support::config`] at configuration version 7, its local page enabled at `bind`.
 fn local_config(bind: SocketAddr) -> String {
-    config().replace("config_version = 6", "config_version = 7")
-        + &format!("\n[person.local]\nenabled = true\nbind = \"{bind}\"\n")
+    config() + &format!("\n[person.local]\nenabled = true\nbind = \"{bind}\"\n")
 }
 
 /// A local workspace with the ideas plugin, its person page served on a loopback bind.

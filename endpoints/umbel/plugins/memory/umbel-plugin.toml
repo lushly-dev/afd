@@ -1,4 +1,4 @@
-manifest_version = 5
+manifest_version = 9
 protocol = 1
 
 [plugin]

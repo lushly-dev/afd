@@ -199,7 +199,7 @@ fn prepare_embedded_target_in_state(
 #[test]
 fn b1_verify_live_switched_embedded_target_rejects_missing_or_mismatched_sqlite() {
     let (_dir, ws, attest, _naming) = setup_workspace(
-        "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
     );
     let space = SpaceId::parse("main").unwrap();
     let sid =
@@ -251,7 +251,7 @@ fn b1_verify_live_switched_embedded_target_rejects_missing_or_mismatched_sqlite(
 #[test]
 fn b2_compute_backend_lexical_digest_succeeds_on_verified_embedded_target_with_index() {
     let (_dir, ws, attest, _naming) = setup_workspace(
-        "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
     );
     let space = SpaceId::parse("main").unwrap();
     let move_id = "mv-b2-idx";
@@ -344,7 +344,7 @@ fn b2_compute_backend_lexical_digest_succeeds_on_verified_embedded_target_with_i
 #[test]
 fn b3_inspect_backend_move_state_accepts_second_move_source_retirement_of_mv_a_store() {
     let (_dir, ws, attest, naming) = setup_workspace(
-        "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
     );
     let space = SpaceId::parse("main").unwrap();
     let sid_a = prepare_embedded_target_in_state(&ws, &space, "mv-a", MoveState::Switched, &attest);
@@ -426,7 +426,7 @@ fn b4_store_restore_through_registry_refuses_move_json_without_advancing_move() 
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     for state in [MoveState::Verified, MoveState::Retired] {
         let (dir, ws, attest, _naming) = setup_workspace(
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
         );
         let space = SpaceId::parse("main").unwrap();
         let space_dir = ws.layout().space_state_dir(&space);
@@ -523,7 +523,7 @@ fn b5_b6_workspace_backup_succeeds_on_switched_target_and_preserves_undeclared_t
         serde_json::to_string(&pg.admin().password_file().display().to_string()).unwrap();
     let ca_file = serde_json::to_string(&pg.tls().ca_file().display().to_string()).unwrap();
     let toml = format!(
-        r#"config_version = 9
+        r#"config_version = 10
 [principal]
 local_id = "ada"
 [spaces.main]
@@ -711,7 +711,7 @@ ca_file = {ca_file}
 #[test]
 fn b7_embedded_identity_probes_respect_host_connection_limit() {
     let (_dir, ws, _attest, _naming) = setup_workspace(
-        "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[store]\nmax_connections = 1\nlock_timeout_ms = 100\n[spaces.main]\n",
+        "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[store]\nmax_connections = 1\nlock_timeout_ms = 100\n[spaces.main]\n",
     );
     let stores = Stores::new(Arc::clone(&ws));
     // Populate `main` once so `store.sqlite3` exists on disk.
@@ -751,7 +751,7 @@ fn focused_1_2_switched_target_verification_requires_live_store_and_memory_dbs()
     use super::recovery::verify_live_switched_target;
 
     let (_dir, ws, attest, naming) = setup_workspace(
-        "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
     );
     let space = SpaceId::parse("main").unwrap();
     let space_dir = ws.layout().space_state_dir(&space);
@@ -888,7 +888,7 @@ fn focused_1_2_switched_target_verification_requires_live_store_and_memory_dbs()
 #[test]
 fn focused_3_embedded_space_for_restore_refuses_move_json_without_advancing() {
     let (_dir, ws, attest, _naming) = setup_workspace(
-        "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
     );
     let space = SpaceId::parse("main").unwrap();
     let space_dir = ws.layout().space_state_dir(&space);
@@ -926,7 +926,7 @@ fn focused_4_5_7_workspace_backup_refuses_verified_target_recovers_import_and_re
     // #4: Valid `verified` target with `store.sqlite3` must NOT be switched by `workspace-backup`.
     {
         let (dir, ws, attest, _naming) = setup_workspace(
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
         );
         let space = SpaceId::parse("main").unwrap();
         let space_dir = ws.layout().space_state_dir(&space);
@@ -954,7 +954,7 @@ fn focused_4_5_7_workspace_backup_refuses_verified_target_recovers_import_and_re
     // self-deadlocking on `move.lock`.
     {
         let (dir, ws, _attest, _naming) = setup_workspace(
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[store]\nlock_timeout_ms = 200\n[spaces.main]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[store]\nlock_timeout_ms = 200\n[spaces.main]\n",
         );
         let stores = Stores::new(Arc::clone(&ws));
         let _opened = stores.space("main").expect("create store.sqlite3");
@@ -990,8 +990,9 @@ fn focused_4_5_7_workspace_backup_refuses_verified_target_recovers_import_and_re
     // `STORE_CORRUPT` and never copied into the backup.
     #[cfg(unix)]
     {
-        let (dir, ws, _attest, _naming) =
-            setup_workspace("config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n");
+        let (dir, ws, _attest, _naming) = setup_workspace(
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+        );
         let secret_file = dir.path().join("state/keys/secret.txt");
         fs::create_dir_all(secret_file.parent().unwrap()).unwrap();
         fs::write(&secret_file, b"TOP_SECRET_KEY_BYTES").unwrap();
@@ -1040,7 +1041,7 @@ fn focused_4_5_7_workspace_backup_refuses_verified_target_recovers_import_and_re
 #[test]
 fn focused_8_fast_probe_detects_memory_only_freeze_mark() {
     let (_dir, ws, _attest, _naming) =
-        setup_workspace("config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n");
+        setup_workspace("config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n");
     let space = SpaceId::parse("main").unwrap();
     let space_dir = ws.layout().space_state_dir(&space);
     let opts = StoreOptions {
@@ -1112,7 +1113,7 @@ fn narrow_3_4_6_7_restore_peer_check_backup_locks_plain_relative_and_lone_symlin
     // `meta.import_in_progress` WITHOUT mutating `move.json` or removing staged memory.
     {
         let (_dir, ws, attest, _naming) = setup_workspace(
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
         );
         let space = SpaceId::parse("main").unwrap();
         let space_dir = ws.layout().space_state_dir(&space);
@@ -1176,7 +1177,7 @@ fn narrow_3_4_6_7_restore_peer_check_backup_locks_plain_relative_and_lone_symlin
             serde_json::to_string(&pg.admin().password_file().display().to_string()).unwrap();
         let ca_file = serde_json::to_string(&pg.tls().ca_file().display().to_string()).unwrap();
         let toml = format!(
-            r#"config_version = 9
+            r#"config_version = 10
 [principal]
 local_id = "ada"
 [spaces.main]
@@ -1251,8 +1252,9 @@ ca_file = {ca_file}
     #[cfg(unix)]
     {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let (dir, ws, _attest, _naming) =
-            setup_workspace("config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n");
+        let (dir, ws, _attest, _naming) = setup_workspace(
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+        );
         let secret_file = dir.path().join("state/keys/lone-secret.txt");
         fs::create_dir_all(secret_file.parent().unwrap()).unwrap();
         fs::write(&secret_file, b"LONE_SYMLINK_SECRET").unwrap();
@@ -1279,7 +1281,7 @@ ca_file = {ca_file}
     {
         // Keyring-only config with NO peer backend passes peer check.
         let (_dir, ws_kr_only, _, _) = setup_workspace(
-            "config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n[keyring]\nkind = \"files\"\n",
         );
         let stores_kr = Stores::new(Arc::clone(&ws_kr_only));
         stores_kr
@@ -1297,7 +1299,7 @@ ca_file = {ca_file}
         fs::write(
             dir_peer.path().join("umbel.toml"),
             format!(
-                r#"config_version = 9
+                r#"config_version = 10
 [principal]
 local_id = "ada"
 [spaces.main]
@@ -1333,8 +1335,9 @@ ca_file = {ca_str}
             b"{\"version\":1,\"state\":\"retired\",\"moveId\":\"ext\",\"targetBackend\":\"pg1\",\"retiredAt\":\"2026-12-01T00:00:00.000Z\",\"aborted\":false}",
         )
         .unwrap();
-        let (dir, ws, _attest, _naming) =
-            setup_workspace("config_version = 9\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n");
+        let (dir, ws, _attest, _naming) = setup_workspace(
+            "config_version = 10\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n",
+        );
         fs::create_dir_all(ws.layout().space_states_dir()).unwrap();
         std::os::unix::fs::symlink(
             outside.path(),

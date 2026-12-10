@@ -67,7 +67,7 @@ fn pipeline(name: &str, step: &str, keys: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 /// The refusal of `text`, which must be `PLUGIN_MANIFEST_INVALID` naming `key` in backticks and
@@ -495,9 +495,13 @@ fn a_plugin_that_declares_a_kind_journals_every_command_and_pipeline() {
 fn a_host_reads_manifest_versions_1_to_6() {
     // Versions 7 (phase 1 section 8.7) and 8 (D241) are read beside them and tested in
     // `manifest_v7.rs` and `manifest_v8.rs`.
-    assert_eq!(umbel::MANIFEST_VERSION, 8);
-    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
-    for version in umbel::MANIFEST_VERSIONS {
+    assert_eq!(umbel::MANIFEST_VERSION, 9);
+    assert_eq!(umbel::MANIFEST_VERSIONS, [9]);
+    assert_eq!(umbel::RETIRED_MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
+    for version in umbel::RETIRED_MANIFEST_VERSIONS
+        .iter()
+        .chain(umbel::MANIFEST_VERSIONS)
+    {
         assert!(
             schemas_dir()
                 .join(format!("plugin-manifest.v{version}.json"))
@@ -505,13 +509,10 @@ fn a_host_reads_manifest_versions_1_to_6() {
             "{version}"
         );
     }
-    for other in [0, 9] {
+    for other in [0, 10] {
         let error = parse(&head(other, "compiled", "")).unwrap_err();
         assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED", "{other}");
-        assert!(
-            error.suggestion().contains("manifest versions 1 to 8"),
-            "{error}"
-        );
+        assert!(error.suggestion().contains("manifest version 9"), "{error}");
     }
     // Version 6 keeps every earlier key and reservation.
     let error = invalid(
@@ -535,7 +536,7 @@ fn a_host_reads_manifest_versions_1_to_6() {
 #[test]
 fn a_version_6_plugin_that_declares_a_kind_loads() {
     let body = format!("{NOTE}{}", command("capture", "\"store-write\"", JOURNAL));
-    let plugin = Raw::new(v6(&body), |_| {
+    let plugin = Raw::upgraded(v6(&body), |_| {
         Ok(vec![closure("notes-capture", |input, _| {
             afd::success(input)
         })])

@@ -724,7 +724,7 @@ mod tests {
 
     fn test_pg_hub() -> (tempfile::TempDir, PgBackendHub) {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("umbel.toml"), "config_version = 9\n")
+        std::fs::write(dir.path().join("umbel.toml"), "config_version = 10\n")
             .expect("write config");
         let ws = Arc::new(Workspace::open(dir.path()).expect("open workspace"));
         (dir, PgBackendHub::new_with_read_only(ws, false))

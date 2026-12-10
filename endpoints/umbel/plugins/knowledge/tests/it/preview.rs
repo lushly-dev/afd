@@ -109,7 +109,7 @@ fn command<'a>(manifest: &'a toml::Table, name: &str) -> &'a toml::Table {
 #[test]
 fn approve_and_reject_declare_the_preview_and_verify_does_not() {
     let manifest = manifest();
-    assert_eq!(manifest["manifest_version"].as_integer(), Some(5));
+    assert_eq!(manifest["manifest_version"].as_integer(), Some(9));
     for (gated, previewed) in [
         ("knowledge-approve", PREVIEW),
         ("knowledge-reject", "knowledge-rejection-preview"),

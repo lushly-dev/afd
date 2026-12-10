@@ -7,6 +7,14 @@
 | Read first | [STATUS.md](../../STATUS.md), the [architecture](../../architecture.md) (principles 4 and 7 to 10, sections 4, 5 and 7), the [decision log](../../decisions.md) (D9, D42, D53, D55, D56, D63, D65, D68, D70 to D72, D74, D115, D125, D150, D157, open decision O4, and D158 to D171, made here), the Ideas plan's sections 4.3, 4.4, 4.9, 6, 7 and 9, and [phase 0's results](../../../../../docs/features/complete/ideas/prototype/README.md) (0.2) with `prototype/match.py` (class `Lexical`) |
 | Elevation | Exact names, shapes, codes, tables, files, tests and pull requests. An implementing agent needs no further design decision; where it finds one, it stops and amends this document by pull request |
 
+> **What the versions named here became (2026-12-09).** The configuration and manifest versions this
+> document names are history: configuration versions 1 to 9 and manifest versions 1 to 8 each read
+> as configuration version 10 or manifest version 9 with no change of meaning, the one version the
+> host reads since phase 7 step 1 (D259, [#1931](https://github.com/lushly-dev/afd/issues/1931)).
+> `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
+> ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
+> to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+
 Code paths are relative to `endpoints/umbel/`.
 
 ## Status

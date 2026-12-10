@@ -11,8 +11,14 @@ pub mod codes {
     pub const WORKSPACE_NOT_FOUND: &str = "WORKSPACE_NOT_FOUND";
     /// `umbel.toml` is invalid, or a command breaks a registration rule.
     pub const WORKSPACE_CONFIG_INVALID: &str = "WORKSPACE_CONFIG_INVALID";
-    /// `config_version` is not 1 to 9.
+    /// `config_version` is not one this umbel reads or migrates.
     pub const WORKSPACE_CONFIG_UNSUPPORTED: &str = "WORKSPACE_CONFIG_UNSUPPORTED";
+    /// The workspace holds a retired version of a shape: `umbel workspace migrate` moves it to the
+    /// one version this umbel reads (phase 7 specification section 1.4).
+    pub const WORKSPACE_MIGRATION_REQUIRED: &str = "WORKSPACE_MIGRATION_REQUIRED";
+    /// `workspace-migrate` found a version it does not know, newer or unknown, and changed
+    /// nothing.
+    pub const WORKSPACE_VERSION_UNKNOWN: &str = "WORKSPACE_VERSION_UNKNOWN";
     /// `state/` cannot be created or written.
     pub const WORKSPACE_STATE_UNWRITABLE: &str = "WORKSPACE_STATE_UNWRITABLE";
     /// A key file is shorter than 32 bytes or, for `http.token`, malformed.
@@ -122,13 +128,43 @@ impl WorkspaceError {
     }
 
     pub(crate) fn config_unsupported(found: impl fmt::Display) -> Self {
+        let current = super::CONFIG_VERSION;
         Self::new(
             codes::WORKSPACE_CONFIG_UNSUPPORTED,
             format!(
-                "umbel.toml has config_version {found}; this umbel reads configuration versions 1 to 9"
+                "umbel.toml has config_version {found}; this umbel reads configuration version {current}"
             ),
-            "This umbel reads configuration versions 1 to 9; upgrade umbel or migrate umbel.toml."
-                .to_owned(),
+            format!(
+                "This umbel reads configuration version {current} and migrates versions 1 to 9; a newer version needs a newer umbel."
+            ),
+        )
+    }
+
+    /// `WORKSPACE_MIGRATION_REQUIRED` for `umbel.toml` of the retired version `found`.
+    pub(crate) fn migration_required(found: u32) -> Self {
+        let current = super::CONFIG_VERSION;
+        Self::new(
+            codes::WORKSPACE_MIGRATION_REQUIRED,
+            format!(
+                "umbel.toml has config_version {found}, which this umbel no longer reads; it reads configuration version {current}"
+            ),
+            format!(
+                "Run `umbel workspace migrate backup=<dir>`: it backs the workspace up into <dir> first, then moves umbel.toml to configuration version {current}. Keep the backup: going back to an older umbel needs it."
+            ),
+        )
+    }
+
+    /// `WORKSPACE_VERSION_UNKNOWN`: `workspace-migrate` found `what`, a version it does not
+    /// know.
+    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    pub(crate) fn version_unknown(what: impl fmt::Display) -> Self {
+        Self::new(
+            codes::WORKSPACE_VERSION_UNKNOWN,
+            format!("{what}; nothing was changed"),
+            format!(
+                "This umbel migrates configuration versions 1 to 9 to {}. A newer version was written by a newer umbel: run that umbel, or restore the backup taken before it upgraded the workspace.",
+                super::CONFIG_VERSION
+            ),
         )
     }
 

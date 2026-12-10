@@ -5,7 +5,7 @@
 # A component declares no journal mode (D191); the deployer sets it in `umbel.toml`, as
 # `[plugins.components.journal]` (D195 to D197, the plugin's README). `tests/component_manifest.rs`
 # holds the two manifests equal otherwise.
-manifest_version = 5
+manifest_version = 9
 protocol = 1
 
 [plugin]

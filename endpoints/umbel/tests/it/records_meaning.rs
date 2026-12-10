@@ -168,7 +168,7 @@ fn model_id_is_deterministic_ignores_bearer_and_timeout_and_resolves_defaults() 
 
     // HTTP: bearer_env and timeout_ms do not change model_id; version and url do.
     let http_a = parse(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.e]
 provider = "http"
 name = "embed-1"
@@ -178,7 +178,7 @@ version = "1"
 "#,
     );
     let http_b = parse(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.e]
 provider = "http"
 name = "embed-1"
@@ -190,7 +190,7 @@ timeout_ms = 12000
 "#,
     );
     let http_v2 = parse(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.e]
 provider = "http"
 name = "embed-1"
@@ -205,7 +205,7 @@ version = "2"
 
     // ONNX: omitting defaults equals writing them explicitly; changing pooling or a file digest changes id.
     let onnx_default = parse(&format!(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.m]
 provider = "onnx"
 name = "minilm"
@@ -219,7 +219,7 @@ dir = "models/minilm"
 "#
     ));
     let onnx_explicit = parse(&format!(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.m]
 provider = "onnx"
 name = "minilm"
@@ -235,7 +235,7 @@ max_length = 512
 "#
     ));
     let onnx_cls = parse(&format!(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.m]
 provider = "onnx"
 name = "minilm"
@@ -250,7 +250,7 @@ pooling = "cls"
 "#
     ));
     let onnx_changed_file = parse(&format!(
-        r#"config_version = 6
+        r#"config_version = 10
 [models.m]
 provider = "onnx"
 name = "minilm"
@@ -272,7 +272,7 @@ dir = "models/minilm"
 fn http_url_refuses_names_and_accepts_literal_loopback() {
     let parse = |url: &str| {
         let text = format!(
-            r#"config_version = 6
+            r#"config_version = 10
 [models.e]
 provider = "http"
 name = "embed-1"
@@ -654,7 +654,7 @@ version = "1"
 #[tokio::test]
 async fn doctor_keeps_http_destination_warning_when_another_model_fails_to_load() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = r#"config_version = 6
+    let cfg = r#"config_version = 10
 
 [spaces.garden]
 person = "human:ada"
@@ -714,7 +714,7 @@ allow = ["garden"]
 #[tokio::test]
 async fn eval_report_inside_command_writable_collection_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = r#"config_version = 6
+    let cfg = r#"config_version = 10
 
 [spaces.garden]
 person = "human:ada"

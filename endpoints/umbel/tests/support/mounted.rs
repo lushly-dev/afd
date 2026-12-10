@@ -107,7 +107,7 @@ pub fn hello_http_manifest(bearer: &str) -> String {
 /// under `[mount]` and `tools` after it (`[[mount.tools]]` entries and the like).
 pub fn fx_manifest(transport_lines: &str, mount_extra: &str, tools: &str) -> String {
     format!(
-        "manifest_version = 1\nprotocol = 1\n\n[plugin]\nid = \"fx\"\ntitle = \"Fixture\"\nversion = \"0.3.0\"\ndescription = \"A scriptable mounted server.\"\nkind = \"mounted\"\ndomains = [\"fx\"]\n\n[mount]\nprefix = \"fx\"\n{transport_lines}\n{mount_extra}\n{tools}\n"
+        "manifest_version = 9\nprotocol = 1\n\n[plugin]\nid = \"fx\"\ntitle = \"Fixture\"\nversion = \"0.3.0\"\ndescription = \"A scriptable mounted server.\"\nkind = \"mounted\"\ndomains = [\"fx\"]\n\n[mount]\nprefix = \"fx\"\n{transport_lines}\n{mount_extra}\n{tools}\n"
     )
 }
 
