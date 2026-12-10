@@ -3,18 +3,32 @@
  * `loam.yml`'s `Hosted development profile` job (`CI=true`), the place section 14 measures.
  *
  * - Cold start: the median of `COLD_STARTS` (5) `loam-host dev` cold starts, each from its own empty
- *   directory. Set on 2026-11-22 (#1125) from the 20 most recent `main` runs of `Hosted development
- *   profile` (2026-11-21 to 2026-11-22, runs `44945132562` to `45000027021`): 95th percentile 324 ms
- *   (19th of 20), plus 25%, rounded up = 405 ms (replacing the interim 750 ms from #1062).
+ *   directory. Set again on 2026-12-09 (#4783, the owner's decision; section 14.8) by the rule #1125 set it by, now
+ *   over every event the job gates: the 110 runs `P6_H1_MEDIANS_MS` holds, 95th percentile 381 ms (105th of 110),
+ *   plus 25%, rounded up = 477 ms (replacing 405 ms, set on 2026-11-22 from 20 `main` runs alone, whose p95 was 324 ms).
  * - Resident memory: three `ubuntu-latest` samples of 93 MB, plus 25%, approved by the coordinator
  *   2026-11-10 (recent 20 `main` runs measure 95 to 97 MB).
  */
 
-/** The 20 `main` `Hosted development profile` cold-start medians (ms), newest first (2026-11-22 to 2026-11-21). */
-export const P6_H1_MAIN_MEDIANS_MS = [
-	233, 230, 274, 300, 203, 299, 264, 189, 324, 248, 297, 332, 298, 184, 229, 237, 186, 201, 292,
-	203,
-] as const;
+/**
+ * The cold-start medians (ms) of every `Hosted development profile` run that finished between 2026-12-09 00:15Z and 18:03Z
+ * (runs `48193006689` to `48367318594`), by the event that ran it, newest first: the job's `P6-H1 measurement` lines (#4783).
+ */
+export const P6_H1_MEDIANS_MS = {
+	pullRequest: [
+		344, 358, 323, 369, 369, 361, 221, 367, 279, 274, 360, 361, 293, 296, 294, 358, 232, 238, 367,
+		301, 381, 284, 240, 357, 316, 362, 234, 338, 292, 257, 353, 355, 282, 360, 295, 214, 353, 364,
+		309, 223, 323, 372, 303, 288, 356, 307, 354, 224, 401, 247, 280, 318, 234, 222, 282, 385, 267,
+		359, 208, 275, 353, 338, 375, 244, 328, 316, 307, 357, 285, 292, 320, 242, 363, 355, 298, 356,
+		342,
+	],
+	mergeGroup: [
+		280, 365, 369, 348, 303, 358, 276, 381, 312, 363, 217, 232, 390, 428, 289, 354, 280, 276, 274,
+		211, 283, 312, 232,
+	],
+	main: [234, 231, 275, 348, 230, 286, 325],
+	workflowDispatch: [373, 280, 243],
+} as const;
 
 /** Nearest-rank 95th percentile plus 25%, rounded up (section 14); shared with first paint's ceiling, outside the lane. */
 export { p95CeilingMs } from '../p95-ceiling';
@@ -40,7 +54,7 @@ export const TOOLS_LIST_REQUESTS = 200;
 export const TOOLS_LIST_P95_MS = { ci: 7, local: 500 } as const;
 
 /** Section 14's CI ceilings for P6-H1 (`CI=true`). */
-export const SECTION_14_CEILINGS = { coldStartMs: 405, residentMb: 117 } as const;
+export const SECTION_14_CEILINGS = { coldStartMs: 477, residentMb: 117 } as const;
 
 /** Cold starts per run, each from its own empty directory; their median is section 14's sample (#1062). */
 export const COLD_STARTS = 5;
