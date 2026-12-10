@@ -233,6 +233,61 @@ struct Ids {
     bo_review: String,
 }
 
+/// How long a setup refresh may run as a task before the test fails: well past the 25 s
+/// `limits.compiled_timeout_ms` a direct call has, which a loaded CI runner can pass (#4846).
+const REFRESH_SECONDS: u64 = 120;
+
+/// `knowledge-refresh` of `space` as `token`'s caller, which must succeed: run as a task, so
+/// a slow `sources-sync` on a loaded runner is waited for, not cut off at the compiled-plugin
+/// deadline. Only for a refresh that is setup, before what a test measures ([`before_reading`]).
+/// It polls every half second, so its `tasks/get` calls stay far under the default 600 calls a
+/// minute. Its data.
+async fn refreshed(client: &Client, token: &str, space: &str) -> Value {
+    let started = std::time::Instant::now();
+    let params = json!({
+        "name": "knowledge-refresh",
+        "arguments": { "space": space },
+        "_meta": hosted::meta(true),
+    });
+    let reply = hosted::rpc(
+        client,
+        Some(token),
+        "tools/call",
+        Some("knowledge-refresh"),
+        params,
+    )
+    .await;
+    assert_eq!(reply.status, 200, "knowledge-refresh: {}", reply.text);
+    let created = reply.json()["result"].clone();
+    assert_eq!(created["resultType"], json!("task"), "{}", reply.text);
+    let id = created["taskId"].as_str().unwrap().to_owned();
+    let deadline = started + std::time::Duration::from_secs(REFRESH_SECONDS);
+    let body = loop {
+        let params = json!({ "taskId": id, "_meta": hosted::meta(true) });
+        let reply = hosted::rpc(client, Some(token), "tasks/get", Some(&id), params).await;
+        assert_eq!(reply.status, 200, "tasks/get: {}", reply.text);
+        let body: Value = reply.json();
+        if body["result"]["status"] != json!("working") {
+            break body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "knowledge-refresh of {space} still working after {REFRESH_SECONDS} s: {body}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    };
+    // A refresh takes about a second unloaded; say so when one ran long. libtest shows it when
+    // the test fails, or with `--nocapture`.
+    let took = started.elapsed();
+    if took > std::time::Duration::from_secs(10) {
+        eprintln!("knowledge-refresh of {space} took {took:?}");
+    }
+    assert_eq!(body["result"]["status"], json!("completed"), "{body}");
+    let result = body["result"]["result"]["structuredContent"].clone();
+    assert_eq!(result["success"], json!(true), "knowledge-refresh: {body}");
+    result["data"].clone()
+}
+
 /// The data of a call that must succeed.
 async fn ok(client: &Client, token: &str, command: &str, input: Value) -> Value {
     let answer = call(client, token, command, input).await;
@@ -245,14 +300,8 @@ async fn ok(client: &Client, token: &str, command: &str, input: Value) -> Value 
 /// one ada shares with the space, an idea of bo's and a proposal of bo's.
 async fn before_reading(deployment: &Deployment, ada: &str, bo: &str) -> Ids {
     let client = deployment.client();
-    ok(
-        &client,
-        ada,
-        "knowledge-refresh",
-        json!({ "space": "alpha" }),
-    )
-    .await;
-    ok(&client, bo, "knowledge-refresh", json!({ "space": "beta" })).await;
+    refreshed(&client, ada, "alpha").await;
+    refreshed(&client, bo, "beta").await;
     let bo_record = ok(
         &client,
         bo,
@@ -412,6 +461,8 @@ async fn write_documents(deployment: &Deployment, ada: &str) {
         std::fs::write(deployment.path(path), text).unwrap();
     }
     let client = deployment.client();
+    // A direct call, not [`refreshed`]: in `bo_is_shown_only_that_a_sync_ran_and_when` and the
+    // hidden-documents differential this refresh is the write the test measures.
     ok(
         &client,
         ada,
