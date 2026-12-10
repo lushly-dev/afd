@@ -84,13 +84,22 @@ export type LateCommandDeps = ShellCommandDeps &
 		copilot?: CopilotOptionsV1 | undefined;
 		/** A registered command's definition, a host's own included (phase 5's 6.1 reads `destructive`). */
 		definitionOf?(name: string): ZodCommandDefinition | undefined;
+		/**
+		 * Exact registry step-1 refusal (`COMMAND_NOT_FOUND` / `COMMAND_NOT_EXPOSED`) for `name` on `iface`,
+		 * or `undefined` if `name` is registered and exposed on that interface (Mail F8, spec §6.3 step 1).
+		 */
+		registryLookupRefusal?(
+			iface: 'palette' | 'agent',
+			name: string
+		): Promise<CommandResult<never> | undefined>;
 		/** The kernel's minted call as `copilot`, with the turn's trace: the only path that sets it (3.2). */
 		callAsCopilot?(
 			name: string,
 			input: unknown,
 			trace: CopilotTraceV1,
 			scope: ScopeV1 | 'workspace',
-			agent?: { id: string; onBehalfOf: string }
+			agent?: { id: string; onBehalfOf: string },
+			specialistTools?: ReadonlySet<string>
 		): Promise<CommandResult>;
 		/** The agent registry's commands, with their input schemas (4.5). */
 		agentCommands?(): Array<{ name: string; description: string; inputSchema?: unknown }>;

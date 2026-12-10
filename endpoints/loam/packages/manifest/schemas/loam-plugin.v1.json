@@ -130,6 +130,10 @@
 							"description": "Whether `shell-open` may render the instance's `ui://` views in the sandboxed slot (phase 5 specification, 9.3; D169), as `views = true` on a deployment's entry; left out, it may not.",
 							"type": "boolean"
 						},
+						"tasks": {
+							"description": "Whether Loam may start and read MCP Tasks on this mounted instance over http (Mail step F8, 7.4); left out, it may not.",
+							"type": "boolean"
+						},
 						"expose": {
 							"type": "object",
 							"properties": {
@@ -244,6 +248,9 @@
 					},
 					"required": ["command", "input"],
 					"additionalProperties": false
+				},
+				"task_state": {
+					"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/commandName"
 				}
 			},
 			"additionalProperties": false

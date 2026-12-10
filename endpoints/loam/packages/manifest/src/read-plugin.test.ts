@@ -193,4 +193,125 @@ describe('the plugin manifest schema', () => {
 		const manifest: PluginManifestV1 | undefined = read.ok ? read.manifest : undefined;
 		expect(manifest?.engine?.auth.mode).toBe('approver');
 	});
+
+	it('T-D3: reads tasks and task_state on engine.mount and refuses bad task_state', () => {
+		const mountApps = new Map([
+			[
+				'mail',
+				{
+					plugin: {
+						id: 'mail',
+						title: 'Mail',
+						version: '0.1.0',
+						description: 'Mail mount',
+						kind: 'mounted' as const,
+						domains: ['mail'] as [string, ...string[]],
+					},
+					mount: { prefix: 'mail', transport: 'http' as const },
+				},
+			],
+		]);
+		const valid = readPluginManifest(
+			manifestOf({
+				engine: {
+					mount: {
+						tasks: true,
+						commands: {
+							'mail-sync': {
+								expose: { agent: true, palette: true },
+								task_state: 'mail-status',
+							},
+						},
+					},
+				},
+			})
+		);
+		expect(valid.ok ? [] : valid.refusals).toEqual([]);
+		if (valid.ok) {
+			expect(valid.manifest.engine?.mount?.tasks).toBe(true);
+			expect(valid.manifest.engine?.mount?.commands?.['mail-sync']?.task_state).toBe('mail-status');
+			expect(pluginAppsRefusals(valid.manifest, mountApps)).toEqual([]);
+		}
+
+		// Non-boolean tasks is refused by readPluginManifest.
+		const badTasks = readPluginManifest(
+			manifestOf({
+				engine: {
+					mount: {
+						tasks: 'yes',
+					},
+				},
+			})
+		);
+		expect(badTasks.ok).toBe(false);
+
+		// task_state naming the command itself is refused by pluginAppsRefusals.
+		const selfRef = readPluginManifest(
+			manifestOf({
+				engine: {
+					mount: {
+						tasks: true,
+						commands: {
+							'mail-sync': {
+								task_state: 'mail-sync',
+							},
+						},
+					},
+				},
+			})
+		);
+		expect(selfRef.ok).toBe(true);
+		if (selfRef.ok) {
+			expect(
+				pluginAppsRefusals(selfRef.manifest, mountApps).some(
+					(r) => r.key === 'engine.mount.commands["mail-sync"].task_state'
+				)
+			).toBe(true);
+		}
+
+		// task_state outside the instance's prefix is refused by pluginAppsRefusals.
+		const badPrefix = readPluginManifest(
+			manifestOf({
+				engine: {
+					mount: {
+						tasks: true,
+						commands: {
+							'mail-sync': {
+								task_state: 'other-status',
+							},
+						},
+					},
+				},
+			})
+		);
+		expect(badPrefix.ok).toBe(true);
+		if (badPrefix.ok) {
+			expect(
+				pluginAppsRefusals(badPrefix.manifest, mountApps).some(
+					(r) => r.key === 'engine.mount.commands["mail-sync"].task_state'
+				)
+			).toBe(true);
+		}
+
+		// Reserved domain `task` (SHELL_DOMAINS_V2) is refused on a packed app's prefix.
+		const reservedApps = new Map([
+			[
+				'mail',
+				{
+					plugin: {
+						id: 'mail',
+						title: 'Mail',
+						version: '0.1.0',
+						description: 'Mail mount',
+						kind: 'mounted' as const,
+						domains: ['task'] as [string, ...string[]],
+					},
+					mount: { prefix: 'task', transport: 'http' as const },
+				},
+			],
+		]);
+		if (valid.ok) {
+			expect(pluginAppsRefusals(valid.manifest, reservedApps).length).toBeGreaterThan(0);
+		}
+	});
 });

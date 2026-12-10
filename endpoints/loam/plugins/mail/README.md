@@ -162,6 +162,7 @@ for the full contract.
    bearer_file = "<token-file>"
    labels = "per-part"
    approvals = "shell"
+   tasks = true
    expose = { agent = true, palette = true }
 
    [apps.mail.commands."mail-operation-approve"]
@@ -192,6 +193,11 @@ for the full contract.
 
    [apps.mail.commands."mail-replyset-submit"]
    expose = { agent = true }
+
+   # Background sync (F8c): exposed to the agent and palette, with `mail-status` reading its state.
+   [apps.mail.commands."mail-sync"]
+   expose = { agent = true, palette = true }
+   task_state = "mail-status"
 
    # What the mail app calls: `expose.apps` is set per command, never on the instance. A command
    # named here takes its exposure from its own table alone, so each read keeps `agent` and `palette`.

@@ -109,6 +109,8 @@ export type StoredConfirmation = NotificationV1 & {
 	raiserAgent?: string;
 	/** The act's claim, as a notice's (step 5): a confirm runs once. */
 	claim?: string;
+	/** Mail F8 (§6.3): confirmation raised for `task-start`; confirming dispatches `task-start { command, input }`. */
+	ctask?: true;
 };
 
 /** The fields a confirmation row carries that no list shows (phase 4, 10.2). */
@@ -121,6 +123,7 @@ export const KERNEL_ONLY_FIELDS = [
 	'cslot',
 	'claim',
 	'raiserAgent',
+	'ctask',
 ] as const;
 
 /** A confirmation's live state at `now` (phase 4, 7.2). */

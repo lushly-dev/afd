@@ -674,7 +674,8 @@ command = ["umbel", "--workspace", "/home/me/notes-umbel", "serve", "--stdio"]
 | `command`, `cwd` | For `stdio` (D56). An array of strings, never a shell line |
 | `projects`, `space` | Recorded and projected. Phase 2 enforces `projects` by membership (D55); `space` is pinned ([7.5](#75-a-mapped-space-is-pinned)) |
 | `expose` | `agent` and `palette` for the instance's commands that report no mutation; each defaults to `true`. `mcp` and `cli` may be `false`; `true` is refused in phase 1 (no surface; `DEPLOYMENT_EXPOSE_UNAVAILABLE`). `apps` is refused until D30 lands, naming phase 5 |
-| `commands."<name>"` | `expose`, `effects`, `destructive`. The only way to expose a command that reports a mutation (D65). A flag a named override leaves out is off. A name matching no discovered command is a warning on the instance, `INSTANCE_OVERRIDE_UNKNOWN` |
+| `tasks` | Mounted `http` only (`false` by default). Opens the modern MCP era (`2026-07-28`) and allows `task-start` on commands reporting `task` as `optional` or `required` ([Mail tasks spec](../../../plugins/mail/docs/tasks/spec.md#74-the-entry)). Refused on `stdio` and on `audience = "team"` of a static deployment (`DEPLOYMENT_TASKS_UNAVAILABLE`) |
+| `commands."<name>"` | `expose`, `effects`, `destructive`, `preview`, `task_state`. The only way to expose a command that reports a mutation (D65). A flag a named override leaves out is off. `task_state` names a read-only command of the same instance that reports the work state of a task. A name matching no discovered command is a warning on the instance, `INSTANCE_OVERRIDE_UNKNOWN` |
 
 `readDeployment` applies what the file alone can say, each refusal naming the key and giving a suggestion:
 
@@ -689,6 +690,7 @@ command = ["umbel", "--workspace", "/home/me/notes-umbel", "serve", "--stdio"]
 | A `url` that is neither `https://` nor `http://` on a loopback address | `DEPLOYMENT_URL_INVALID` |
 | A key of the other transport, `transport = "http"` with no `url`, or `transport = "stdio"` with no `command` | `DEPLOYMENT_TRANSPORT_KEYS` |
 | `expose.mcp` or `expose.cli` true, or `expose.apps` | `DEPLOYMENT_EXPOSE_UNAVAILABLE` |
+| `tasks = true` on `transport = "stdio"`, or on `audience = "team"` of a static deployment | `DEPLOYMENT_TASKS_UNAVAILABLE` |
 
 What needs a package's manifest (the kind, the transport it defaults, `DEPLOYMENT_APP_MISMATCH`, a required `sandbox.origin`) is `loam deployment check`'s, in step 2. A projection that fails `readProjection` is `DEPLOYMENT_INVALID`, whichever key it names.
 

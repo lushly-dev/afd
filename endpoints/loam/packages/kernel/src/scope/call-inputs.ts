@@ -245,6 +245,11 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'app-import': { files: { 'README.md': 'Sweep.' } },
 	'app-import-chunk': { importId: 'sweep', seq: 2, files: {} },
 	'app-import-finish': { importId: 'sweep' },
+	// Mail F8 (tasks/spec.md §6): MCP Tasks commands, each scoped to the caller's person and call scope.
+	'task-start': { command: 'project-get' },
+	'task-get': { task: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+	'task-list': {},
+	'task-cancel': { task: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
 };
 
 /**

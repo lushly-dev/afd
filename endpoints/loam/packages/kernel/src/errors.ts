@@ -79,6 +79,7 @@ export type LoamKernelErrorCode =
 	| 'EDITOR_TAB_UNKNOWN'
 	| 'DEPLOYMENT_INSTANCE_MISMATCH'
 	| 'DEPLOYMENT_INVALID'
+	| 'DEPLOYMENT_TASKS_UNAVAILABLE'
 	| 'DEPLOYMENT_TEAM_NEEDS_HTTP'
 	| 'HANDLER_NO_CALL'
 	| 'HANDLER_READY_TIMEOUT'
@@ -104,6 +105,8 @@ export type LoamKernelErrorCode =
 	| 'MOUNT_RESULT_INVALID'
 	| 'MOUNT_SCHEMA_UNUSABLE'
 	| 'MOUNT_SPACE_PINNED'
+	| 'MOUNT_TASK_REQUIRED'
+	| 'MOUNT_TASK_UNKNOWN'
 	| 'MOUNT_TIMEOUT'
 	| 'MOUNT_TOOL_ERROR'
 	| 'MOUNT_TOOL_UNNAMEABLE'
@@ -299,7 +302,12 @@ export type LoamKernelErrorCode =
 	| 'APP_INSTALL_CHECK_FAILED'
 	// Its step 13: revocation (10.2, 10.5, 10.6; D207, D225).
 	| 'APP_VERSION_NOT_REVOCABLE'
-	| 'APP_TEAM_STALE';
+	| 'APP_TEAM_STALE'
+	// Mail step F8c (tasks/spec.md, 6.7): MCP Tasks error codes.
+	| 'NOT_FOUND'
+	| 'HOST_LOAM_TASK_NOT_SUPPORTED'
+	| 'HOST_LOAM_TASK_UNREADABLE'
+	| 'HOST_LOAM_TASK_REQUIRED';
 
 /**
  * In a failure's `details`: the page decided this and not a command, as an import or a frame's deadline
@@ -311,6 +319,7 @@ export const PAGE_DECIDED = 'dev.loam/page-decided';
 export interface KernelFailureExtra {
 	retryable?: boolean;
 	details?: Record<string, unknown>;
+	recovery?: CommandError['recovery'];
 }
 
 /** A failure result with a code the kernel knows. Every kernel failure has a suggestion. */

@@ -69,7 +69,10 @@ export function loamSources() {
 	const errors = readFileSync(here('../../../../packages/kernel/src/errors.ts'), 'utf8');
 	const union = errors.slice(errors.indexOf('export type LoamKernelErrorCode'));
 	const kernel = all(union.slice(0, union.indexOf("';\n") + 2), /'([A-Z][A-Z0-9_]{2,})'/g);
-	const mounted = readFileSync(here('../../../../packages/kernel/src/apps/mounted.ts'), 'utf8');
+	const mounted = readFileSync(
+		here('../../../../packages/kernel/src/apps/mounted-failures.ts'),
+		'utf8'
+	);
 	const mount = all(mounted.split('const MOUNT_FAILURES')[0] ?? '', /'([A-Z][A-Z0-9_]{2,})'/g);
 	const relay = all(
 		readFileSync(here('../../../../packages/host/src/relay/refusals.ts'), 'utf8'),

@@ -12,6 +12,10 @@ export type Directive = {
 	copy?: 'preview';
 	/** `[person: <name>]`: the hosted lane's person whose browser runs the step, by the name before `@`. */
 	person?: string;
+	/** `[reload]` (Mail F8 §9.3): dispose and reload the kernel over the same store before running the step. */
+	reload?: true;
+	/** `[restart: <instance>]` (Mail F8 §9.3): restart the named mounted fixture instance before running the step. */
+	restart?: string;
 };
 
 /** Read and strip a step description's directives. */
@@ -47,6 +51,15 @@ export function readDirectives(description: string): Directive {
 		} else if (body === 'copy: preview') {
 			if (out.caller || out.copy) throw new Error(`A copy beside a caller in "${description}"`);
 			out.copy = 'preview';
+		} else if (body === 'reload') {
+			if (out.reload) throw new Error(`Two reload directives in "${description}"`);
+			out.reload = true;
+		} else if (body.startsWith('restart:')) {
+			if (out.restart) throw new Error(`Two restart directives in "${description}"`);
+			const instance = body.slice('restart:'.length).trim();
+			if (!/^[a-z][a-z0-9-]*$/.test(instance))
+				throw new Error(`A malformed restart in "${description}"`);
+			out.restart = instance;
 		} else if (body.startsWith('scope:')) {
 			const project = body.slice('scope:'.length).trim();
 			if (!project) throw new Error(`A malformed scope in "${description}"`);

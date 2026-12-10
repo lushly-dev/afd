@@ -322,7 +322,14 @@ export function mountOf(
 	apps: AppsRuntime,
 	name: string
 ):
-	| { instance: string; labels: 'whole' | 'per-part'; named: boolean; deployerText: string }
+	| {
+			instance: string;
+			labels: 'whole' | 'per-part';
+			named: boolean;
+			deployerText: string;
+			task?: 'optional' | 'required';
+			taskState?: string;
+	  }
 	| undefined {
 	const owner = apps.owners.get(name);
 	if (!owner?.recorded) return undefined;
@@ -334,6 +341,8 @@ export function mountOf(
 		labels: owner.labels === 'per-part' ? 'per-part' : 'whole',
 		named: owner.named === true,
 		deployerText: base && desc ? `${base} ${desc}` : base || desc,
+		...(owner.task !== undefined ? { task: owner.task } : {}),
+		...(owner.taskState !== undefined ? { taskState: owner.taskState } : {}),
 	};
 }
 
@@ -388,6 +397,32 @@ export function mountWordsIn(
 	input: unknown,
 	result: CommandResult
 ): { whole: string[]; vouched: string[] } {
+	// Mail F8 (spec §6.7, T-K9): every `statusMessage` on `task-*` is the instance's words (content).
+	if (
+		name === 'task-start' ||
+		name === 'task-get' ||
+		name === 'task-list' ||
+		name === 'task-cancel'
+	) {
+		const data = (result as { data?: unknown }).data as
+			| {
+					task?: { instance?: unknown; statusMessage?: unknown };
+					tasks?: Array<{ instance?: unknown; statusMessage?: unknown }>;
+			  }
+			| undefined;
+		const rows = name === 'task-list' ? (data?.tasks ?? []) : data?.task ? [data.task] : [];
+		const named = new Set<string>();
+		for (const row of rows) {
+			if (
+				typeof row?.instance === 'string' &&
+				typeof row.statusMessage === 'string' &&
+				row.statusMessage.length > 0
+			) {
+				named.add(row.instance);
+			}
+		}
+		return { whole: [...named], vouched: [] };
+	}
 	if (!CATALOG_READS.includes(name)) return { whole: [], vouched: [] };
 	const text = JSON.stringify((result as { data?: unknown }).data ?? {});
 	const asked = (input as { instance?: unknown } | null)?.instance;
@@ -496,6 +531,13 @@ export interface CopilotWiringRefs {
 			final?: boolean
 		): CommandResult<never> | undefined;
 	};
+	/** Mail F8 (spec §6.3 steps 1–4): preflight `task-start` before autonomy and confirmation. */
+	taskPreflight?: CopilotDeps['taskPreflight'];
+	/** Mail F8 (phase 5 §6.1): `task-cancel` ownership/readability preflight before confirmation. */
+	taskCancelPreflight?(
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult<never> | undefined>;
 }
 
 const DESKTOP_PROVIDER_MISSING =
@@ -555,8 +597,8 @@ export function copilotPartsOf(
 		appWordsOf: appWordsIn,
 		agentCommands: () => deps.agentCommands?.() ?? [],
 		// A kernel always gives it; a test of `late/` alone has no copilot, so its calls fail closed.
-		callAsCopilot: (name, input, trace, scope, agent) =>
-			deps.callAsCopilot?.(name, input, trace, scope, agent) ??
+		callAsCopilot: (name, input, trace, scope, agent, specialistTools) =>
+			deps.callAsCopilot?.(name, input, trace, scope, agent, specialistTools) ??
 			Promise.resolve(
 				DOCUMENT_KIT.kernelFailure(
 					'COPILOT_PORT_REFUSED',
@@ -588,6 +630,10 @@ export function copilotPartsOf(
 		preflight: (name, context) => mountPreflight(name, context, apps(), scope),
 		// Lazy shell resource preflight (#3577) + builder preflight (phase 7 step 4), before autonomy enforcement.
 		shellPreflight: async (name, input, context) => {
+			if (name === 'task-cancel') {
+				const taskRefusal = await refs.taskCancelPreflight?.(input, context);
+				if (taskRefusal) return taskRefusal;
+			}
 			const builderRefusal = await refs.builder?.preflight(name, input, context);
 			if (builderRefusal) return builderRefusal;
 			return import('./shell-preflight.js').then(
@@ -682,6 +728,7 @@ export function copilotPartsOf(
 		packSkills: (target, text) => refs.packs?.().skillsFor(target, text) ?? [],
 		builder: refs.builder,
 		automations: refs.automations,
+		...(refs.taskPreflight ? { taskPreflight: refs.taskPreflight } : {}),
 		...(refs.deferredToServer ? { deferredToServer: refs.deferredToServer } : {}),
 		...(refs.canWithdrawServer ? { canWithdrawServer: refs.canWithdrawServer } : {}),
 	});

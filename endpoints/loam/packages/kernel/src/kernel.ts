@@ -94,6 +94,7 @@ export type KernelInterface = 'palette' | 'agent' | 'apps' | 'mcp';
 
 /** `CallOptions.onLabels` on the call's context, which `copilot/taint.ts` reads by `Symbol.for` (5.1, #4181). */
 const LABEL_SINK = Symbol.for('dev.loam/label-sink');
+const SPECIALIST_TOOLS = Symbol.for('dev.loam/specialist-tools');
 
 /** Suggestion for a refused name (phase 0 specification, 6.1). */
 export const COMMAND_NAME_SUGGESTION = 'Rename it domain-action, e.g. reports-create';
@@ -428,16 +429,19 @@ export async function createKernelParts(
 			)
 			.map((command) => {
 				const keybinding = keybindings.keybindingFor(command.name);
-				const instance = apps.owners.get(command.name)?.instance;
+				const owner = apps.owners.get(command.name);
+				const instance = owner?.instance;
 				return {
 					name: command.name,
 					...(command.title !== undefined ? { title: command.title } : {}),
 					description: command.description,
 					mutation: command.mutation === true,
 					// The `apps` chunk's whole answer for an app's command, the shape alone for the rest (2.1).
-					needsInput: apps.owners.get(command.name)?.needsInput ?? needsInput(command.inputSchema),
+					needsInput: owner?.needsInput ?? needsInput(command.inputSchema),
 					...(keybinding !== undefined ? { keybinding } : {}),
 					...(instance !== undefined ? { instance } : {}),
+					...(owner?.task !== undefined ? { task: owner.task } : {}),
+					...(owner?.taskState !== undefined ? { taskState: owner.taskState } : {}),
 				};
 			});
 	};
@@ -711,12 +715,15 @@ export async function createKernelParts(
 				personal,
 				pending,
 				personas,
-				callAsCopilot(name, input, trace, asScope, agent) {
+				callAsCopilot(name, input, trace, asScope, agent, specialistTools) {
 					const made: CallOptions = { agent: agent?.id ?? 'copilot', scope: asScope, trace };
 					minted.add(made);
 					const fields: KernelCallFields = agent
 						? { actor: { kind: 'agent', id: agent.id, onBehalfOf: agent.onBehalfOf } }
 						: {};
+					if (specialistTools !== undefined) {
+						(fields as Record<symbol, unknown>)[SPECIALIST_TOOLS] = specialistTools;
+					}
 					return stageBEnded
 						? execute('agent', name, input, made, fields)
 						: run('agent', name, input, made, fields);
@@ -743,6 +750,11 @@ export async function createKernelParts(
 				emit,
 				commandNames: () => [...(mutations?.keys() ?? [])],
 				definitionOf: (name) => current.commands.find((command) => command.name === name),
+				async registryLookupRefusal(iface, name) {
+					const reg = iface === 'agent' ? registries.agent : registries.palette;
+					if (reg.hasCommand(name)) return undefined;
+					return (await reg.execute(name, {})) as CommandResult<never>;
+				},
 				disposed: () => disposed,
 				// An app's gate opened or closed: its commands registered again, or not (phase 4's 5.3).
 				regate: () => setAppCommands(appCommandsGiven),
@@ -1317,7 +1329,7 @@ export async function createKernelParts(
 	);
 
 	const kernel: LoamKernel = {
-		version: 7,
+		version: 8,
 		bindShellKeys(perform) {
 			performShellKey = perform;
 			return () => {

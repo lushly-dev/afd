@@ -1271,8 +1271,8 @@ describe('P2-E13: E2: the host context', () => {
 		);
 		const parsed = McpUiInitializeResultSchema.parse(result);
 		expect(parsed.protocolVersion).toBe('2026-01-26');
-		// `"<kernel interface>"` (phase 1 specification, 6.2): interface 7 from phase 5's step 11a.
-		expect(parsed.hostInfo).toEqual({ name: 'loam', version: '7' });
+		// `"<kernel interface>"` (phase 1 specification, 6.2): interface 8 from Mail F8c.
+		expect(parsed.hostInfo).toEqual({ name: 'loam', version: '8' });
 		expect(parsed.hostCapabilities).toEqual({
 			serverTools: {},
 			serverResources: {},

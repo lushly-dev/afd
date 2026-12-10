@@ -152,6 +152,8 @@ export interface EnforcedV1 {
 	session?: string;
 	group?: string;
 	trace?: { session: string; turn: number; call: string; delegation?: string };
+	/** Mail F8 (§6.3): target command and input when `task-start` is confirmed. */
+	taskTarget?: { command: string; input: unknown };
 }
 
 /**

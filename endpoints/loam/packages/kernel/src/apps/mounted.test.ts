@@ -1374,11 +1374,19 @@ describe('section 3.3: nothing writes an instance', () => {
 				const properties = Object.keys(
 					(inputSchema as { properties?: Record<string, unknown> }).properties ?? {}
 				)
-					// `palette-run`'s `command` alone is a palette command's name (phase 4 specification, 7.1), never a command
-					// line; and `keybinding-list` (its 8.5) filters by a binding's `command`, a name it reads and writes nowhere, as
-					// P2-E10 exempts it (`stores.test.ts`). Their other keys are checked as any command's.
+					// `palette-run`'s `command` is a palette command's name (phase 4 specification, 7.1), `keybinding-list`
+					// (its 8.5) filters by a binding's `command`, and `task-start` / `task-list` (Mail F8, spec §6.7) take a
+					// registered mounted command's name (never a process command line), as P2-E10 exempts them (`stores.test.ts`).
+					// Their other keys are checked as any command's.
 					.filter(
-						(key) => !((name === 'palette-run' || name === 'keybinding-list') && key === 'command')
+						(key) =>
+							!(
+								(name === 'palette-run' ||
+									name === 'keybinding-list' ||
+									name === 'task-start' ||
+									name === 'task-list') &&
+								key === 'command'
+							)
 					);
 				return properties.some((key) => /^(command|url|bearer.*|cwd)$/.test(key));
 			})

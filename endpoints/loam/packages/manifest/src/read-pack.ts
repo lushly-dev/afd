@@ -4,7 +4,7 @@
  * `late` or first paint. Held equal to `schemas/pack-manifest.v1.json` by unit tests.
  */
 
-import { SHELL_DOMAINS_V1 } from './catalogs.js';
+import { SHELL_DOMAINS_V2 } from './catalogs.js';
 import { saysShellName } from './shell-name.js';
 import type {
 	CandidateConnectorV1,
@@ -56,7 +56,7 @@ const WINDOWS_RESERVED_PACK_ID = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
 
 /** Shell domains a pack specialist may NEVER declare (human, owner, auth, copilot, internal, shell, multi-segment). */
 export const FORBIDDEN_SPECIALIST_DOMAINS: ReadonlySet<string> = new Set<string>([
-	...SHELL_DOMAINS_V1,
+	...SHELL_DOMAINS_V2,
 	'shell',
 	'auth',
 	'copilot',
@@ -92,7 +92,7 @@ export function isReservedPackId(id: string): boolean {
 		id === 'afd' ||
 		id === 'packs' ||
 		WINDOWS_RESERVED_PACK_ID.test(id) ||
-		SHELL_DOMAINS_V1.includes(id)
+		SHELL_DOMAINS_V2.includes(id)
 	);
 }
 

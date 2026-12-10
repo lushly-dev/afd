@@ -256,7 +256,38 @@ export function createTaint(deps: TaintDeps): Taint {
 			);
 		const result = await next();
 		const mount = mountOf(result, command);
-		await keep(caller, mount ? [mount] : await heldIn(command, context), context);
+		if (mount) {
+			await keep(caller, [mount], context);
+		} else {
+			const data = (result as { data?: unknown }).data;
+			const taskSources = new Set<string>();
+			if (result.success && isRecord(data)) {
+				if (isRecord(data.task) && typeof data.task.instance === 'string') {
+					taskSources.add(data.task.instance);
+				}
+				if (isRecord(data.result)) {
+					const innerMount = mountOf(data.result as unknown as CommandResult, { mounted: true });
+					if (innerMount) taskSources.add(innerMount);
+				}
+				if (Array.isArray(data.tasks)) {
+					for (const row of data.tasks) {
+						if (
+							isRecord(row) &&
+							typeof row.instance === 'string' &&
+							typeof row.statusMessage === 'string' &&
+							row.statusMessage.length > 0
+						) {
+							taskSources.add(row.instance);
+						}
+					}
+				}
+			}
+			await keep(
+				caller,
+				taskSources.size > 0 ? [...taskSources] : await heldIn(command, context),
+				context
+			);
+		}
 		return result;
 	}
 
@@ -526,6 +557,38 @@ export function createTaint(deps: TaintDeps): Taint {
 					read.mode === 'trusted' && read.sources.length === 0
 						? labels
 						: { ...read, sources: mergeSources(labels.sources, read.sources) };
+			}
+		}
+		if ((name === 'task-get' || name === 'task-start') && result.success) {
+			const data = (result as { data?: unknown }).data;
+			if (isRecord(data) && isRecord(data.result)) {
+				const targetCommand =
+					name === 'task-get'
+						? isRecord(data.task) && typeof data.task.command === 'string'
+							? data.task.command
+							: undefined
+						: isRecord(input) && typeof input.command === 'string'
+							? input.command
+							: undefined;
+				if (targetCommand) {
+					const inner = labelResult(
+						data.result as unknown as CommandResult,
+						deps.commandOf(targetCommand)
+					);
+					labels =
+						labels.mode === 'trusted'
+							? { ...inner, sources: mergeSources(labels.sources, inner.sources) }
+							: {
+									...labels,
+									mode: labels.mode === 'whole' || inner.mode === 'whole' ? 'whole' : inner.mode,
+									counts: {
+										content: labels.counts.content + inner.counts.content,
+										server: labels.counts.server + inner.counts.server,
+										trusted: labels.counts.trusted,
+									},
+									sources: mergeSources(labels.sources, inner.sources),
+								};
+				}
 			}
 		}
 		// An app that received a mount's content, in this call or long before it, gives it whole (T20).

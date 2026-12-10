@@ -717,4 +717,22 @@ mod tests {
         assert_eq!(param_primitive_to_string(&json!([1, 2])), None);
         assert_eq!(param_primitive_to_string(&json!({ "a": 1 })), None);
     }
+
+    #[test]
+    fn tasks_get_and_cancel_carry_task_id_in_mcp_name_header() {
+        for method in ["tasks/get", "tasks/cancel"] {
+            let req = modern(method, json!({ "taskId": "up_task_42" }));
+            let emitted = headers(&req).unwrap().unwrap();
+            let map: HashMap<String, String> = emitted
+                .into_iter()
+                .map(|(k, v)| (k.into_owned(), v))
+                .collect();
+            assert_eq!(
+                map.get("MCP-Protocol-Version").map(String::as_str),
+                Some("2026-07-28")
+            );
+            assert_eq!(map.get("Mcp-Method").map(String::as_str), Some(method));
+            assert_eq!(map.get("Mcp-Name").map(String::as_str), Some("up_task_42"));
+        }
+    }
 }

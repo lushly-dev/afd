@@ -37,6 +37,7 @@ export const MOUNTED_KEYS = [
 	'route',
 	'projects',
 	'space',
+	'tasks',
 	'expose',
 	'commands',
 ] as const;

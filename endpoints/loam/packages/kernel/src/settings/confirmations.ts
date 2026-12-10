@@ -702,6 +702,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 								? 'apps'
 								: 'palette',
 				cbucket: caller,
+				...(asked.enforced?.taskTarget ? { ctask: true as const } : {}),
 			};
 			// On a hosted server, prune settled/expired `sntf_*` rows older than 24h (phase 5, 10.1.5).
 			const expired24h = deps.gated
@@ -905,23 +906,33 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	): Promise<CommandResult> {
 		const id = call.confirmation;
 		const person = personOf(call);
+		const isTask =
+			name === 'task-start' &&
+			typeof input === 'object' &&
+			input !== null &&
+			typeof (input as { command?: unknown }).command === 'string';
+		const matchName = isTask ? (input as { command: string }).command : name;
+		const matchInput = isTask ? ((input as { input?: unknown }).input ?? {}) : input;
 		const row =
 			person === undefined
 				? undefined
 				: (await rowsOf(person)).find(
-						(each) => each.id === id && each.confirmation.command === name
+						(each) =>
+							each.id === id &&
+							each.confirmation.command === matchName &&
+							(each.ctask === true) === isTask
 					);
 		const live = approved.get(id);
 		approved.delete(id);
 		const key =
 			row && person !== undefined
-				? await keyOf(person, row.cbucket, name, input, scopeOf(call), row.confirmation)
+				? await keyOf(person, row.cbucket, matchName, matchInput, scopeOf(call), row.confirmation)
 				: undefined;
 		// A replay's run needs a pending row too (fifth round, 3): a declined or withdrawn one never runs.
 		const allowed = deps.replaying()
 			? row !== undefined && key === row.ckey && row.confirmation.state === 'pending'
 			: live !== undefined &&
-				live.command === name &&
+				live.command === matchName &&
 				live.key === key &&
 				row?.confirmation.state === 'pending' &&
 				row.claim === live.claim;
@@ -932,13 +943,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				'Call the command itself to ask the person'
 			);
 		}
-		// The same re-checks, together, immediately before the handler, after this run's own awaits (fourth round, 3;
-		// fifth round, 2): the resources (lines 5 and 6) in place, then access, the app, the input and the person.
 		const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
 		const checkActor = deps.gated ? call.actor : row.cactor;
 		const refused =
 			(await deps.chainOf(call)?.check()) ??
-			stale(checkActor, name, caller, row.scope, input, row.person, call);
+			stale(checkActor, matchName, caller, row.scope, matchInput, row.person, call);
 		if (refused) {
 			// Decided by what changed since the act: a replay answers it from its record, running nothing.
 			(call as KernelFieldContext).replay = 'recorded';
@@ -1015,13 +1024,15 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		} else {
 			// Phase 5's enforcement (its 6.1) asks whatever the command declares, and says why on the record (6.2).
 			const enforced = (call as Record<symbol, unknown>)[ENFORCED] as EnforcedV1 | undefined;
+			const askName = enforced?.taskTarget ? enforced.taskTarget.command : name;
+			const askInput = enforced?.taskTarget ? enforced.taskTarget.input : input;
 			const declared =
-				deps.askedFor(name) ??
-				(enforced?.ask ? deps.genericAsked?.(name, enforced) : undefined) ??
-				(await deps.appAsk?.(name, call, input));
+				deps.askedFor(askName) ??
+				(enforced?.ask ? deps.genericAsked?.(askName, enforced) : undefined) ??
+				(await deps.appAsk?.(askName, call, askInput));
 			const asked = declared && enforced ? { ...declared, enforced } : declared;
 			if (asked) {
-				result = await ask(name, input, context, next, asked);
+				result = await ask(askName, askInput, context, next, asked);
 			} else if (enforced?.ask) {
 				result = fail(
 					'HUMAN_REQUIRED',
@@ -1268,8 +1279,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 							dispatched = true;
 							return deps.runNow(
 								row.ciface,
-								row.confirmation.command,
-								row.confirmation.input ?? {},
+								row.ctask ? 'task-start' : row.confirmation.command,
+								row.ctask
+									? { command: row.confirmation.command, input: row.confirmation.input ?? {} }
+									: (row.confirmation.input ?? {}),
 								{
 									actor: principal.actor,
 									...(caller !== undefined ? { caller } : {}),
@@ -1321,8 +1334,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			} else {
 				result = await deps.runNow(
 					row.ciface,
-					row.confirmation.command,
-					row.confirmation.input ?? {},
+					row.ctask ? 'task-start' : row.confirmation.command,
+					row.ctask
+						? { command: row.confirmation.command, input: row.confirmation.input ?? {} }
+						: (row.confirmation.input ?? {}),
 					{
 						...(row.cactor !== undefined ? { actor: row.cactor } : {}),
 						...(caller !== undefined ? { caller } : {}),

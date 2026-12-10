@@ -710,7 +710,9 @@ flowchart TD
   relative to a deployment's `base_path`, and a workspace may not be a name a
   deployment's own files use (D74).
 - **Persistence.** Projects, documents, settings, experiments,
-  notifications, runs, view-state and the journal go through store
+  notifications, runs, tasks (`task` table: MCP Tasks records with 24-hour
+  retention; upstream ids stay in the store and never enter results or the
+  journal), view-state and the journal go through store
   interfaces with a reference backend and a conformance suite; the browser
   backs them with IndexedDB, the desktop with a SQLite file the Rust host owns
   (D160, phase 6's 10.5: a new profile from step 11d, and from step 11e a

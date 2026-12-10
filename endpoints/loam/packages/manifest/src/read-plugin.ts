@@ -8,7 +8,7 @@
 
 import type { ManifestV2, PluginManifestV1 } from './_generated/types.js';
 import { approvalsRefusals } from './approvals-rules.js';
-import { SHELL_DOMAINS_V1 } from './catalogs.js';
+import { SHELL_DOMAINS_V2 } from './catalogs.js';
 import { keyOf, suggestKey } from './pointers.js';
 import { saysShellName } from './shell-name.js';
 import type { Refusal } from './types.js';
@@ -51,9 +51,9 @@ export const PLUGIN_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/engine/artifacts': PLUGIN_TARGETS_V1,
 	'/engine/artifacts/*': ['path', 'sha256'],
 	'/engine/auth': ['mode'],
-	'/engine/mount': ['audience', 'labels', 'approvals', 'views', 'expose', 'commands'],
+	'/engine/mount': ['audience', 'labels', 'approvals', 'views', 'tasks', 'expose', 'commands'],
 	'/engine/mount/expose': ['agent', 'palette'],
-	'/engine/mount/commands/*': ['expose', 'effects', 'destructive', 'preview'],
+	'/engine/mount/commands/*': ['expose', 'effects', 'destructive', 'preview', 'task_state'],
 	'/engine/mount/commands/*/expose': ['agent', 'palette', 'apps'],
 	'/engine/mount/commands/*/preview': ['command', 'input', 'optional'],
 };
@@ -106,7 +106,7 @@ const SCRIPT_SUFFIX = /\.(bat|cmd|com|ps1|vbs|sh)$/i;
 /** An id the shell or AFD holds: a shell domain, `afd`, `p` or `loam`, or `shell` (4.4, rule 2). */
 export function isReservedPluginName(id: string): boolean {
 	return (
-		id === 'shell' || id === 'loam' || id === 'p' || id === 'afd' || SHELL_DOMAINS_V1.includes(id)
+		id === 'shell' || id === 'loam' || id === 'p' || id === 'afd' || SHELL_DOMAINS_V2.includes(id)
 	);
 }
 
@@ -524,6 +524,24 @@ export function pluginAppsRefusals(
 				message: `A preview is a read of the same instance, and \`${preview}\` is not one of \`${prefix}…\`.`,
 				suggestion: `Name a read of the mount, such as \`${prefix}…-show\`.`,
 			});
+		}
+		const taskState = override?.task_state;
+		if (taskState !== undefined && !taskState.startsWith(prefix)) {
+			refusals.push(
+				invalid(
+					`${pointer}/task_state`,
+					`\`task_state\` names a read of the same instance, and \`${taskState}\` is not one of \`${prefix}…\`.`,
+					`Name a read of the mount, such as \`${prefix}status\`.`
+				)
+			);
+		} else if (taskState === name) {
+			refusals.push(
+				invalid(
+					`${pointer}/task_state`,
+					"`task_state` names the read that shows the work's own state, not the command itself.",
+					`Name a read of the mount, such as \`${prefix}status\`.`
+				)
+			);
 		}
 	}
 	return refusals;

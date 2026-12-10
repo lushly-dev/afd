@@ -130,6 +130,7 @@ describe('V9: who gave a code (F7k re-check 42)', () => {
 		expect(both(MAIL_CODES, LOAM_CODES)).toEqual(both(mailCodes, loamCodes));
 		expect(both(mailCodes, loamCodes)).toEqual([
 			'COMMAND_NOT_FOUND',
+			'NOT_FOUND',
 			'OUTPUT_BUDGET_EXCEEDED',
 			'UNAUTHORIZED',
 		]);

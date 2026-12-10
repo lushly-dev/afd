@@ -56,6 +56,12 @@ export interface ScenarioHost {
 	person?(name: string): Promise<ScenarioHost>;
 	/** Resolves once the automations' executors are idle, which the runner waits for before each step (13.2). */
 	idle?(): Promise<void>;
+	/** `[reload]` (Mail F8 §9.3): reload the kernel over the same persisted store before running the step. */
+	reload?(): Promise<void>;
+	/** `[restart: <instance>]` (Mail F8 §9.3): restart a mounted fixture instance before running the step. */
+	restart?(instance: string): Promise<void>;
+	/** Sync the host's and fixture's clock with the scenario clock before running each step. */
+	setClock?(ms: number): void;
 }
 
 /** A file's scenario, read and parsed; a file that does not parse throws with its name. */
@@ -104,12 +110,22 @@ export async function runScenario(
 		onStepComplete: () => {
 			index += 1;
 		},
-		async handler(command, input): Promise<CommandResult<unknown>> {
+		async handler(command, input, stepContext): Promise<CommandResult<unknown>> {
 			// What an earlier step's publish started has run (phase 7's 13.2: automations run after their event).
 			await on.idle?.();
 			const directive = directives[index] ?? {};
 			const named = people[index];
 			const host = named !== undefined && on.person ? await on.person(named) : on;
+			if (stepContext?.clock !== undefined) host.setClock?.(stepContext.clock.now());
+			if (directive.reload) {
+				if (!host.reload) throw new Error('This host runs no [reload] step');
+				await host.reload();
+			}
+			if (directive.restart !== undefined) {
+				if (!host.restart)
+					throw new Error(`This host runs no [restart: ${directive.restart}] step`);
+				await host.restart(directive.restart);
+			}
 			const scope = directive.scope
 				? ({ workspace: 'personal', project: directive.scope } as const)
 				: undefined;

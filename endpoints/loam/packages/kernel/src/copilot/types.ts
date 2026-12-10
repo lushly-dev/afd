@@ -235,6 +235,10 @@ export interface ToolDescriptorV1 {
 	inputSchema: Record<string, unknown>;
 	/** A `per-part` instance's description: its server's claim, which the runtime blocks as one (5.2). */
 	claim?: { source: string };
+	/** MCP Tasks support declared by the mounted catalog (Mail F8, spec §6.7). */
+	task?: 'optional' | 'required';
+	/** Read-only command of the same instance that reports work state for a task (Mail F8, spec §6.7). */
+	taskState?: string;
 }
 
 /** A message of the history 5.2's builder gets: the kernel's records, never the client's copy. */

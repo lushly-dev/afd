@@ -6,7 +6,12 @@
  * words, never the host's.
  */
 
-import type { McpToolCallResult, MountTransport } from '@lushly-dev/loam-kernel';
+import type {
+	McpTaskInfo,
+	McpTaskState,
+	McpToolCallResult,
+	MountTransport,
+} from '@lushly-dev/loam-kernel';
 import { captureDesktopInvoke, type DesktopInvoke } from './desktop-ipc.js';
 import { collectListedTools } from './mount-list-tools.js';
 
@@ -26,10 +31,21 @@ const MODERN_META = Object.freeze({
 	'io.modelcontextprotocol/clientCapabilities': {},
 	'io.modelcontextprotocol/clientInfo': { name: 'loam', version: '1' },
 });
+const MODERN_TASKS_META = Object.freeze({
+	'io.modelcontextprotocol/protocolVersion': DESKTOP_MODERN_VERSION,
+	'io.modelcontextprotocol/clientCapabilities': {
+		extensions: { 'io.modelcontextprotocol/tasks': {} },
+	},
+	'io.modelcontextprotocol/clientInfo': { name: 'loam', version: '1' },
+});
 
 export interface DesktopMountOptions {
-	/** `modern` for an instance whose entry releases commands for a person (7.2). */
+	/** `modern` for an instance whose entry releases commands for a person (7.2) or allows tasks (F8 §5.2). */
 	era?: 'modern';
+	/** Whether this entry declares `approvals = "shell"` (F8 §5.2 era split, T-D4). */
+	approvals?: boolean;
+	/** Whether this entry declares `tasks = true` (F8 §5.2). */
+	tasks?: boolean;
 	/**
 	 * Boot-captured Tauri IPC invoker (`desktop-ipc.ts`), or `null` when absent at boot so globals are never
 	 * re-read later; omitted (`undefined`) captures on construction for direct unit callers.
@@ -41,7 +57,9 @@ type Failure =
 	| 'MOUNT_UNAUTHORIZED'
 	| 'MOUNT_UNREACHABLE'
 	| 'MOUNT_RESULT_INVALID'
-	| 'MOUNT_KEYCHAIN_MISSING';
+	| 'MOUNT_KEYCHAIN_MISSING'
+	| 'MOUNT_TASK_REQUIRED'
+	| 'MOUNT_TASK_UNKNOWN';
 
 /** A refusal that says only its code. */
 class MountRefusal extends Error {
@@ -81,12 +99,28 @@ async function call(
 }
 
 /** A JSON-RPC response to `id`, or a refusal. The server's words stay out of it. */
-function resultOf(answer: unknown, id: number): unknown {
-	const message = answer as { id?: unknown; result?: unknown; error?: unknown } | null;
+function resultOf(answer: unknown, id: number, method?: string, tasksExtension = false): unknown {
+	const message = answer as {
+		id?: unknown;
+		result?: unknown;
+		error?: { code?: unknown } | unknown;
+	} | null;
 	if (typeof message !== 'object' || message === null || message.id !== id)
 		throw new MountRefusal('MOUNT_RESULT_INVALID');
-	if (message.error !== undefined || !('result' in message))
+	if (message.error !== undefined) {
+		const code =
+			typeof message.error === 'object' && message.error !== null
+				? (message.error as { code?: unknown }).code
+				: undefined;
+		if (code === -32602 && (method === 'tasks/get' || method === 'tasks/cancel')) {
+			throw new MountRefusal('MOUNT_TASK_UNKNOWN');
+		}
+		if (code === -32021 && method === 'tools/call' && !tasksExtension) {
+			throw new MountRefusal('MOUNT_TASK_REQUIRED');
+		}
 		throw new MountRefusal('MOUNT_RESULT_INVALID');
+	}
+	if (!('result' in message)) throw new MountRefusal('MOUNT_RESULT_INVALID');
 	return message.result;
 }
 
@@ -103,12 +137,14 @@ export function createDesktopMountTransport(
 	async function request(
 		method: string,
 		given: Record<string, unknown>,
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		tasksExtension = false
 	): Promise<unknown> {
 		if (handle === undefined) throw new MountRefusal('MOUNT_UNREACHABLE');
 		const sent = ++id;
+		const modernMeta = tasksExtension ? MODERN_TASKS_META : MODERN_META;
 		const params = modern
-			? { ...given, _meta: { ...((given._meta as object | undefined) ?? {}), ...MODERN_META } }
+			? { ...given, _meta: { ...((given._meta as object | undefined) ?? {}), ...modernMeta } }
 			: given;
 		try {
 			const answer = await call(
@@ -117,7 +153,7 @@ export function createDesktopMountTransport(
 				{ handle, message: { jsonrpc: '2.0', id: sent, method, params } },
 				signal
 			);
-			return resultOf(answer, sent);
+			return resultOf(answer, sent, method, tasksExtension);
 		} catch (cause) {
 			throw refusalOf(cause);
 		}
@@ -160,15 +196,20 @@ export function createDesktopMountTransport(
 			} catch (cause) {
 				throw refusalOf(cause);
 			}
-			if (options.era === 'modern') {
+			if (options.era === 'modern' || options.approvals === true || options.tasks === true) {
 				modern = true;
 				const discovered = (await request('server/discover', {}, signal).catch(() => null)) as {
 					supportedVersions?: unknown;
 				} | null;
 				const versions = discovered?.supportedVersions;
-				// The lane's own word that it carries a person's approval (7.2): only here, never from a server's answer.
+				// Era split (F8 §5.2, T-D4): claim `approvals: true` only when approvals are enabled, never for a tasks-only entry.
+				const claimsApprovals =
+					options.approvals !== undefined ? options.approvals : options.tasks !== true;
 				if (Array.isArray(versions) && versions.includes(DESKTOP_MODERN_VERSION))
-					return { protocolVersion: DESKTOP_MODERN_VERSION, approvals: true };
+					return {
+						protocolVersion: DESKTOP_MODERN_VERSION,
+						...(claimsApprovals ? { approvals: true as const } : {}),
+					};
 				// Not spoken: the 2025 handshake on the same connection, and the kernel releases nothing (7.2).
 				modern = false;
 			}
@@ -213,6 +254,30 @@ export function createDesktopMountTransport(
 				{ name, arguments: args ?? {}, ...(meta ? { _meta: meta } : {}) },
 				signal
 			)) as McpToolCallResult;
+		},
+		/** `MountTransportV4` (F8 §5.1, §5.2): MCP Tasks creating call, declaring the Tasks extension on this request alone. */
+		async callToolAsTask(name, args, signal, meta) {
+			const raw = await request(
+				'tools/call',
+				{ name, arguments: args ?? {}, ...(meta ? { _meta: meta } : {}) },
+				signal,
+				true
+			);
+			if (
+				typeof raw === 'object' &&
+				raw !== null &&
+				(raw as { resultType?: unknown }).resultType === 'task'
+			) {
+				return { task: raw as McpTaskInfo };
+			}
+			return { result: raw as McpToolCallResult };
+		},
+		async getTask(taskId, signal) {
+			return (await request('tasks/get', { taskId }, signal, true)) as McpTaskState;
+		},
+		async cancelTask(taskId, signal) {
+			const raw = await request('tasks/cancel', { taskId }, signal, true);
+			return typeof raw === 'object' && raw !== null ? (raw as Partial<McpTaskState>) : {};
 		},
 		/**
 		 * `MountTransportV3` (phase 5 specification, 9.3): the server's resources, for `shell-open`'s mounted view, which the

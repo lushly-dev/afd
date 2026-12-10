@@ -72,6 +72,7 @@ import { AGENT_MEMBER_TABLE } from '../src/scope/tables.js';
 import { createFixedEnvironment } from '../src/testing.js';
 import type { KernelPorts, LoamKernel } from '../src/types.js';
 import { LOAM, type SeedAppV1, seedApps } from './apps.js';
+import { f8Base } from './f8-mail-fixture.js';
 import { P5_AUTONOMY } from './host-seed.js';
 import {
 	MAILFIX_MANIFEST,
@@ -104,6 +105,12 @@ export interface SeededKernel {
 	 * which runs phase 3's 4.3 refresh.
 	 */
 	person?(name: string): Promise<LoamKernel>;
+	/** Mail F8 (§9.3): reload the kernel over the same persisted store (`[reload]`). */
+	reload?(): Promise<void>;
+	/** Mail F8 (§9.3): restart a mounted fixture instance (`[restart: <instance>]`). */
+	restart?(instance: string): Promise<void>;
+	/** Mail F8: synchronize the seed's clock with the scenario clock before each step. */
+	setClock?(ms: number): void;
 	dispose(): Promise<void>;
 }
 
@@ -663,6 +670,7 @@ export const SEEDS: Readonly<Record<string, () => Promise<SeededKernel>>> = Obje
 	'p7-team-installed': () => p7Team('p7-team-installed'),
 	'p7-doctype': () => p7Overlay('p7-doctype'),
 	'p7-affordance': () => p7Affordance(),
+	'f8-base': () => f8Base(P4_PERSON),
 });
 
 /**

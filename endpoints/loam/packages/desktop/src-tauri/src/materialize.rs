@@ -575,6 +575,9 @@ pub fn project_with_fallbacks(
                 if typed.and_then(|mount| mount.views) == Some(true) {
                     entry.push(("views".to_owned(), Json::Bool(true)));
                 }
+                if typed.and_then(|mount| mount.tasks) == Some(true) {
+                    entry.push(("tasks".to_owned(), Json::Bool(true)));
+                }
                 for key in ["expose", "commands"] {
                     if let Some(value) = policy.and_then(|policy| policy.get_present(key)) {
                         entry.push((key.to_owned(), value.clone()));

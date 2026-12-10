@@ -158,6 +158,8 @@ pub struct Mount {
     pub approvals: Option<Approvals>,
     /// Whether `shell-open` may render the instance's `ui://` views (phase 5 specification, 9.3; D169).
     pub views: Option<bool>,
+    /// Whether this instance's commands may run as MCP tasks (Mail F8, spec §7.4).
+    pub tasks: Option<bool>,
     pub expose: Option<MountExpose>,
     pub commands: Option<BTreeMap<String, CommandOverride>>,
 }
@@ -214,6 +216,8 @@ pub struct CommandOverride {
     pub effects: Option<Vec<Effect>>,
     pub destructive: Option<bool>,
     pub preview: Option<Preview>,
+    /// Read-only command on the same instance that reports this command's work state (Mail F8, spec §7.4).
+    pub task_state: Option<String>,
 }
 
 /// What a command may change (`plugin-manifest.core.v1.json`'s `effects`).
@@ -363,6 +367,10 @@ pub fn read(bytes: &[u8]) -> Option<(PluginManifest, Json)> {
             && commands.iter().all(|(name, command)| {
                 command_name(name)
                     && command.effects.as_deref().is_none_or(effects_valid)
+                    && command
+                        .task_state
+                        .as_deref()
+                        .is_none_or(|state| command_name(state) && state != name)
                     && command.preview.as_ref().is_none_or(|preview| {
                         command_name(&preview.command)
                             && {
@@ -578,5 +586,46 @@ mod tests {
             read(shared_case("refused", "a views opt-in that is not a boolean").as_bytes())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn reads_tasks_opt_in_and_command_task_state_for_f8c_t_d3() {
+        let base_case = shared_case("valid", "a homepage with a query and a port");
+        let parsed = Json::parse(base_case.as_bytes()).expect("base JSON");
+        let with_tasks = merge(
+            parsed.clone(),
+            &Json::parse(
+                br#"{
+                    "engine": {
+                        "mount": {
+                            "tasks": true,
+                            "commands": {
+                                "mail-sync": {
+                                    "expose": { "agent": true, "palette": true },
+                                    "task_state": "mail-status"
+                                }
+                            }
+                        }
+                    }
+                }"#,
+            )
+            .expect("patch"),
+        );
+        let (manifest, _) =
+            read(crate::js_json::pretty(&with_tasks).as_bytes()).expect("valid tasks manifest");
+        let mount = manifest.engine.unwrap().mount.unwrap();
+        assert_eq!(mount.tasks, Some(true));
+        let commands = mount.commands.unwrap();
+        assert_eq!(
+            commands["mail-sync"].task_state.as_deref(),
+            Some("mail-status")
+        );
+
+        // Non-boolean `tasks` is refused.
+        let bad_tasks = merge(
+            parsed,
+            &Json::parse(br#"{ "engine": { "mount": { "tasks": "yes" } } }"#).expect("patch"),
+        );
+        assert!(read(crate::js_json::pretty(&bad_tasks).as_bytes()).is_none());
     }
 }

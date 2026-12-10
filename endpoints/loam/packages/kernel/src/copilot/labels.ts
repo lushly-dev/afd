@@ -106,6 +106,11 @@ export const KERNEL_ANSWERS: ReadonlySet<KernelAnswerCode> = new Set<KernelAnswe
 	'MOUNT_NOT_AFD',
 	'MOUNT_PROJECT_NOT_LISTED',
 	'MOUNT_SPACE_PINNED',
+	'MOUNT_TASK_REQUIRED',
+	'MOUNT_TASK_UNKNOWN',
+	'HOST_LOAM_TASK_NOT_SUPPORTED',
+	'HOST_LOAM_TASK_UNREADABLE',
+	'HOST_LOAM_TASK_REQUIRED',
 	'SCOPE_PROJECT_REQUIRED',
 	'SESSION_CHANGED',
 	'KERNEL_DISPOSED',
@@ -369,6 +374,10 @@ export interface CopilotToolV1 {
 	inputSchema: Record<string, unknown>;
 	/** A `per-part` instance's description: the server's claim, which the runtime blocks as such (5.2). */
 	claim?: { source: string };
+	/** MCP Tasks support declared by the mounted catalog (Mail F8, spec §6.7). */
+	task?: 'optional' | 'required';
+	/** Read-only command of the same instance that reports work state for a task (Mail F8, spec §6.7). */
+	taskState?: string;
 }
 
 /** What 4.5 needs of a mounted command. */
@@ -383,6 +392,10 @@ export interface MountedToolV1 {
 	inputSchema: unknown;
 	/** The deployer's words for the instance: its entry's or manifest's title and description. */
 	deployerText: string;
+	/** MCP Tasks support declared by the mounted catalog (Mail F8, spec §6.7). */
+	task?: 'optional' | 'required';
+	/** Read-only command of the same instance that reports work state for a task (Mail F8, spec §6.7). */
+	taskState?: string;
 }
 
 /**
@@ -393,6 +406,16 @@ export interface MountedToolV1 {
  */
 export function mountedTool(tool: MountedToolV1): CopilotToolV1 | undefined {
 	const schema = isRecord(tool.inputSchema) ? tool.inputSchema : { type: 'object' };
+	const taskFields = {
+		...(tool.task !== undefined ? { task: tool.task } : {}),
+		...(tool.taskState !== undefined ? { taskState: tool.taskState } : {}),
+	};
+	const taskNote =
+		tool.task === 'required'
+			? ` Task required: start with task-start.${tool.taskState ? ` State command: ${tool.taskState}.` : ''}`
+			: tool.task === 'optional'
+				? ` Supports task-start.${tool.taskState ? ` State command: ${tool.taskState}.` : ''}`
+				: '';
 	if (tool.labels === 'per-part') {
 		let kept: Record<string, unknown>;
 		try {
@@ -403,9 +426,10 @@ export function mountedTool(tool: MountedToolV1): CopilotToolV1 | undefined {
 		}
 		return {
 			name: tool.name,
-			description: tool.description,
+			description: `${tool.description}${taskNote}`,
 			inputSchema: { ...kept, type: 'object' },
 			claim: { source: tool.instance },
+			...taskFields,
 		};
 	}
 	const plain = IDENTIFIER.test(tool.name);
@@ -419,8 +443,9 @@ export function mountedTool(tool: MountedToolV1): CopilotToolV1 | undefined {
 	if (cut === undefined && !tool.named) return undefined;
 	return {
 		name: tool.name,
-		description: tool.deployerText || tool.name,
+		description: `${tool.deployerText || tool.name}${taskNote}`,
 		inputSchema: cut ? { ...cut, type: 'object' } : { type: 'object' },
+		...taskFields,
 	};
 }
 

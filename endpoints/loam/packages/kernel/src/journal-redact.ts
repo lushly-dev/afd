@@ -51,6 +51,9 @@ export const UNJOURNALED_COMMANDS: readonly string[] = Object.freeze([
 	// Phase 5's 9.8: unjournaled reads of durable runs.
 	'run-list',
 	'run-get',
+	// Mail step F8c (tasks/spec.md, 6.7): unjournaled reads of MCP Tasks.
+	'task-list',
+	'task-get',
 	// Phase 7's 13.2: the automations' internal operations, so no event's payload reaches the journal.
 	'app-event-append',
 	'automation-claim',

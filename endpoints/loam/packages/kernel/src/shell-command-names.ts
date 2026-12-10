@@ -221,4 +221,9 @@ export const SHELL_COMMAND_NAMES = [
 	'automation-create',
 	'automation-list',
 	'automation-delete',
+	// Mail step F8c (tasks/spec.md, 6.7): MCP Tasks shell commands.
+	'task-start',
+	'task-get',
+	'task-list',
+	'task-cancel',
 ] as const;

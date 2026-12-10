@@ -559,6 +559,7 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
             "labels",
             "approvals",
             "views",
+            "tasks",
             "expose",
             "commands",
         ],
@@ -596,6 +597,8 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
     }
     // D169's opt-in on a managed desktop (amendment 4.4): a boolean, shown at consent (7.2).
     optional_bool(mount, "views", "engine.mount", refusals);
+    // Mail F8 (tasks/spec.md §7.4): whether this instance's commands may run as MCP tasks.
+    optional_bool(mount, "tasks", "engine.mount", refusals);
     if let Some((_, expose_val)) = mount.iter().find(|(k, _)| k == "expose") {
         let Json::Obj(expose) = expose_val else {
             refusals.push(ValidationRefusal::new(
@@ -655,10 +658,20 @@ fn validate_mount_schema(mount: &[(String, Json)], refusals: &mut Vec<Validation
             check_allowed_keys(
                 cmd,
                 &cmd_base,
-                &["expose", "effects", "destructive", "preview"],
+                &["expose", "effects", "destructive", "preview", "task_state"],
                 refusals,
             );
             optional_bool(cmd, "destructive", &cmd_base, refusals);
+            if let Some(state_cmd) = optional_str(cmd, "task_state", &cmd_base, refusals)
+                && !command_name(state_cmd)
+            {
+                refusals.push(ValidationRefusal::new(
+                    PLUGIN_MANIFEST_INVALID,
+                    format!("{cmd_base}.task_state"),
+                    "bundle",
+                    "invalid task_state command name",
+                ));
+            }
             if let Some((_, ex_val)) = cmd.iter().find(|(k, _)| k == "expose") {
                 let ex_base = format!("{cmd_base}.expose");
                 if let Json::Obj(ex) = ex_val {

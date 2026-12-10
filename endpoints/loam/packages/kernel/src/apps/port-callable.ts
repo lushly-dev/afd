@@ -14,7 +14,8 @@
  */
 export function appCallable(
 	grants: ReadonlySet<string>,
-	base: readonly string[]
+	base: readonly string[],
+	hasCalls?: boolean
 ): ReadonlySet<string> {
 	return new Set<string>([
 		...base,
@@ -39,6 +40,10 @@ export function appCallable(
 		'event-ack',
 		// And its 9.3: the active app's or the active document editor's alone, which its handler checks.
 		'shell-open',
+		// Kernel interface 8 (Mail step F8, 6.7): MCP Tasks commands for an app whose manifest declares a `[[calls]]` table.
+		...((hasCalls ?? grants.has('calls'))
+			? ['task-start', 'task-get', 'task-list', 'task-cancel']
+			: []),
 		...(grants.has('projects') ? ['project-list', 'project-get'] : []),
 		// Kernel interface 4's (phase 4 specification, 3.8 and 12): the app's own sections, `SETTING_NOT_OWNED` past them.
 		...(grants.has('settings') ? ['setting-get', 'setting-list'] : []),

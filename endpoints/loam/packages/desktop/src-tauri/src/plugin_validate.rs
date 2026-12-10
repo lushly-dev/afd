@@ -35,8 +35,8 @@ pub const BUNDLE_BYTES_MAX: usize = 256 * 1024 * 1024;
 /// Maximum size of `plugin-manifest.json` (1 MiB; amendment 4.4, rule 3).
 pub const MANIFEST_MAX_BYTES: usize = 1024 * 1024;
 
-/// Exact list from `@lushly-dev/loam-manifest`'s `SHELL_DOMAINS_V1` (`catalogs.ts`).
-const SHELL_DOMAINS_V1: &[&str] = &[
+/// Exact list from `@lushly-dev/loam-manifest`'s `SHELL_DOMAINS_V2` (`catalogs.ts`).
+const SHELL_DOMAINS_V2: &[&str] = &[
     "shell",
     "app",
     "project",
@@ -78,6 +78,7 @@ const SHELL_DOMAINS_V1: &[&str] = &[
     "new",
     "member",
     "confirmation",
+    "task",
 ];
 
 /// A single validation refusal carrying the exact section 11 `code`, manifest/file `key`, and
@@ -108,7 +109,7 @@ impl ValidationRefusal {
 
 /// Whether `id` is reserved by the shell or AFD (amendment 4.4, rule 2).
 pub fn is_reserved_plugin_name(id: &str) -> bool {
-    matches!(id, "shell" | "loam" | "p" | "afd") || SHELL_DOMAINS_V1.contains(&id)
+    matches!(id, "shell" | "loam" | "p" | "afd") || SHELL_DOMAINS_V2.contains(&id)
 }
 
 /// Whether `text` holds any Unicode `Cc` control char, `Cf` invisible format char, or line/paragraph
@@ -880,6 +881,16 @@ pub fn validate_plugin_apps(
                     format!("{key}.preview.command"),
                     "bundle",
                     "preview command does not belong to mount.prefix",
+                ));
+            }
+            if let Some(task_state) = &ov.task_state
+                && (!task_state.starts_with(&prefix) || task_state == cmd_name)
+            {
+                refusals.push(ValidationRefusal::new(
+                    PLUGIN_MANIFEST_INVALID,
+                    format!("{key}.task_state"),
+                    "bundle",
+                    "task_state must name another command under mount.prefix",
                 ));
             }
         }

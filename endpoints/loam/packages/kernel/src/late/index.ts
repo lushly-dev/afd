@@ -88,25 +88,26 @@ import { buildMcpOptions } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
+import { createTasks } from './tasks.js';
 import type { LateCommandDeps, LateParts } from './types.js';
 
 export { createOverlayStore } from '../overlays/store.js';
 export { withBootActions } from './boot-actions.js';
-export type { LateCommandDeps, LateParts };
-
-export { PERSON_SESSION };
+export {
+	type AppliedProjection,
+	applyDeployment,
+	type LateCommandDeps,
+	type LateParts,
+	PERSON_SESSION,
+};
 
 /** The signed-out commands as a set, the palette's filter on a signed-out `provider` page (2.1). */
 const SIGNED_OUT_SET: ReadonlySet<string> = new Set(SIGNED_OUT_COMMANDS);
-
 /** JSON with object keys sorted at every level, as AFD's journal digests it: a turn's call's `inputDigest` (phase 5's 3.4). */
 const canonical = canonicalJson;
-
 /** Report a failure of stage B's own work, which fails alone (2.2). */
 const reportLate = (cause: unknown): void =>
 	(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);
-
-export { type AppliedProjection, applyDeployment };
 
 /**
  * The late parts, once the `late-documents` chunk has loaded: its `document-*` definitions are awaited
@@ -219,8 +220,8 @@ export async function createLateParts(
 		sanitizeCode: (command, code) => copilot.sanitizeCode(command, code),
 		shellNotice: (context, person, fields) => notifications.shellNotice(context, person, fields),
 	});
-	// The editor owner after a call that may move it (documents specification, 5.4); built below, with its scope.
 	let editor: EditorParts | undefined;
+	const tasks = createTasks({ deps, definitionOf: (name) => definitionOf(name) });
 	const copilot: CopilotParts = copilotPartsOf(createCopilotParts, deps, documents, {
 		settings: () => settings,
 		autonomy: () => autonomy,
@@ -241,6 +242,8 @@ export async function createLateParts(
 		editorOwner: () => editor?.owner(),
 		builder,
 		automations,
+		taskPreflight: tasks.preflight,
+		taskCancelPreflight: tasks.cancelPreflight,
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
 	const definitionOf = (
@@ -1052,6 +1055,8 @@ export async function createLateParts(
 			...packs.commands,
 			...builder.commands,
 			...automations.commands,
+			...tasks.commands,
+			tasks.settleCommand,
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
 			...(deps.localWorkspace && localWorkspaceModule
@@ -1409,44 +1414,38 @@ export async function createLateParts(
 			} catch (cause) {
 				reportLate(cause);
 			}
-			// Recount app stored bytes where rows differ (section 11).
+			// Recount app stored bytes where rows differ (section 11), and reconcile persisted MCP task records (F8 §6.3–6.4).
 			try {
 				const usage = replaying
 					? []
 					: await limitCommands.usageChanges(deps.clock?.now() ?? Date.now());
 				if (usage.length > 0) await run('store-usage-settle', { usage });
+				if (!replaying) await tasks.reconcile();
 			} catch (cause) {
 				reportLate(cause);
 			}
 			if (settle) await parts.settle(run);
 		},
 		async settle(run) {
-			const replaying = deps.internals?.replaying === true;
-			// As the apply: a failure fails the settle alone, reported, never the shell's commands.
 			try {
-				if (!replaying && lateScope.activeRefusal()) await run('app-settle', {});
+				if (deps.internals?.replaying !== true && lateScope.activeRefusal())
+					await run('app-settle', {});
 			} catch (cause) {
 				reportLate(cause);
 			}
 		},
 		async reload() {
-			// A reload forgets the overlays, the push rate and the apps' session state, and signs the Mock out
-			// (`host.ts`), so the boot's `auth-session-get` reads the same.
 			deps.overlays.reset();
 			pushRate.reset();
-			// The call rates and the hour's refusals are the page's, as the push rate is (section 11).
 			deps.limits?.reset();
 			deps.apps().resetSession();
 			await deps.auth.signOut();
-			// A replay's page starts as the person its first settle names, as the original's stage A did (4.4).
 			deps.internals?.startPage?.();
 			lateScope.forgetActor();
 			sessions?.reload();
-			// Dirty tabs and selections are memory alone, lost as an unsaved change is (5.2).
 			editor?.reset();
 			confirmations.reset();
 		},
-		// The server hears no adapter (9.5): nothing to begin.
 		begin: async () => {
 			await sessions?.begin();
 			await trust?.begin();

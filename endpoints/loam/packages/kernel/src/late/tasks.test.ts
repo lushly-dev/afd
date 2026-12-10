@@ -1,0 +1,1812 @@
+/**
+ * @fileoverview Kernel unit tests for Mail step F8c (tasks/spec.md §12.3, T-K1 through T-K13).
+ *
+ * Exercises MCP Tasks in the kernel with a controllable in-process fixture lane:
+ * - T-K1: §6.3 decision order, named-command autonomy vs `shell/*`, destructive confirmation, no request/confirm on ineligible
+ * - T-K2: `starting` before request, `working` before answer, `tsk_<26 base32>`, 60 s starting -> unreadable, upstream id secrecy
+ * - T-K3: Owner matrix (person, shell-agent, agt_* agent member, specialist, app), identical NOT_FOUND, removed-from-project
+ * - T-K4: Poller `max(pollIntervalMs, 2 s)`, backoff to 30 s, visibility pause, `task-get` inside `pollIntervalMs`
+ * - T-K5: Deadlines (`getTask`/`cancelTask` 10 s, `callToolAsTask` 60 s), silent fixture -> `MOUNT_TIMEOUT`, record unchanged
+ * - T-K6: `required` direct call -> `MOUNT_TASK_REQUIRED` -> `HOST_LOAM_TASK_REQUIRED` with recovery; via `task-start` runs
+ * - T-K7: `-32602` -> `MOUNT_TASK_UNKNOWN`, running -> unreadable, read finished -> `HOST_LOAM_TASK_RESULT_GONE`, expiry bounds
+ * - T-K8: 9th running on one instance -> `RATE_LIMITED`; 33rd with none finished -> `RATE_LIMITED`; 33rd evicts oldest finished; instance `RATE_LIMITED` passes through
+ * - T-K9: Completed result labels/taint/depth/tokens; `failed` -> `MOUNT_RESULT_INVALID`; `statusMessage` taints copilot context
+ * - T-K10: Inline call to `optional` command outside `task-start` declares NO tasks extension
+ * - T-K11: `task-settle` journaled once per record; projects `mount-mutated` for mutations, nothing for reads; replay parity
+ * - T-K12: Exposure (palette, app with/without `[[calls]]`, worker claiming `task` domain refused, `DESKTOP_MCP_COMMANDS` excludes `task-*`)
+ * - T-K13: Catalog (`afd-detail` `task` in `CatalogCommandV1` & `CommandSummary` with `taskState`, `mail-sync` exposure, legacy catalog, plain MCP)
+ */
+
+import { createHash } from 'node:crypto';
+import { MockAuthAdapter } from '@lushly-dev/afd-auth';
+import { type CommandResult, type JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
+import type { ManifestV5, PackManifestV1, ProjectionV5 } from '@lushly-dev/loam-manifest';
+import { readManifest } from '@lushly-dev/loam-manifest/validate';
+import { type AppDefinitionV1, defineApp, success } from '@lushly-dev/loam-sdk';
+import { MemoryAdapter } from '@lushly-dev/local-db';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DESKTOP_MCP_COMMANDS } from '../inbound/index.js';
+import { createKernel } from '../kernel.js';
+import type { AgentMemberV1, ProjectV1 } from '../scope/records.js';
+import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
+import { createFixedEnvironment, replayKernel } from '../testing.js';
+import type {
+	CommandSummary,
+	KernelPorts,
+	LoamKernel,
+	McpTaskInfo,
+	McpTaskState,
+	McpToolCallResult,
+	MountTransport,
+} from '../types.js';
+import { createTaskPoller } from './task-poller.js';
+import { type StoredTaskV1, TASK_TABLE, type TaskRecordV1 } from './tasks.js';
+
+const ADA = 'mock-user-ada@example.com';
+
+const asResult = (body: unknown): McpToolCallResult => ({
+	structuredContent: body,
+	content: [{ type: 'text', text: JSON.stringify(body) }],
+});
+
+const mountErr = (code: string) => Object.assign(new Error(code), { code });
+
+interface FixtureTool {
+	name: string;
+	mutation: boolean;
+	destructive?: boolean;
+	approval?: 'required';
+	task?: 'optional' | 'required' | 'never';
+	inputSchema?: Record<string, unknown>;
+}
+
+interface FixtureLogEntry {
+	kind: 'callTool' | 'callToolAsTask' | 'getTask' | 'cancelTask';
+	name: string;
+	args?: unknown;
+	meta?: Record<string, unknown>;
+}
+
+interface ControlledFixture {
+	log: FixtureLogEntry[];
+	tasks: Map<string, McpTaskState>;
+	transport: MountTransport;
+	onCallToolAsTask?: (
+		name: string,
+		args: unknown,
+		signal?: AbortSignal,
+		meta?: Record<string, unknown>
+	) => Promise<{ task: McpTaskInfo } | { result: McpToolCallResult }>;
+	onGetTask?: (taskId: string, signal?: AbortSignal) => Promise<McpTaskState>;
+	onCancelTask?: (
+		taskId: string,
+		signal?: AbortSignal
+	) => Promise<Partial<McpTaskState> | undefined>;
+	onCallTool?: (
+		name: string,
+		args: unknown,
+		signal?: AbortSignal,
+		meta?: Record<string, unknown>
+	) => Promise<McpToolCallResult>;
+}
+
+function createControlledFixture(
+	tools: FixtureTool[],
+	options: {
+		protocolVersion?: string;
+		approvals?: true;
+		plainMcp?: boolean;
+		noTaskMethods?: boolean;
+		now: () => number;
+	}
+): ControlledFixture {
+	let seq = 0;
+	const log: FixtureLogEntry[] = [];
+	const tasks = new Map<string, McpTaskState>();
+
+	const fixture: ControlledFixture = {
+		log,
+		tasks,
+		transport: undefined as unknown as MountTransport,
+	};
+
+	const baseTransport: MountTransport = {
+		async connect() {
+			return {
+				protocolVersion: options.protocolVersion ?? '2026-07-28',
+				...(options.approvals ? { approvals: true as const } : {}),
+			};
+		},
+		async listTools() {
+			if (!options.plainMcp) return [];
+			return tools.map((t) => ({
+				name: t.name,
+				description: `Plain MCP ${t.name}`,
+				inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
+			}));
+		},
+		async callTool(name, args, signal, meta) {
+			if (name === 'afd-help') {
+				if (options.plainMcp) {
+					return asResult({ success: false, error: { code: 'COMMAND_NOT_FOUND', message: 'no' } });
+				}
+				return asResult({
+					success: true,
+					data: {
+						toolStrategy: 'hybrid',
+						firstClassTools: tools.map((t) => t.name),
+						commands: tools.map((t) => ({ name: t.name, description: `Tool ${t.name}` })),
+					},
+				});
+			}
+			if (name === 'afd-detail') {
+				const asked = Array.isArray((args as { command?: unknown })?.command)
+					? (args as { command: string[] }).command
+					: [];
+				return asResult({
+					success: true,
+					data: asked.map((cmd) => {
+						const found = tools.find((t) => t.name === cmd);
+						if (!found) return { name: cmd, found: false };
+						return {
+							name: found.name,
+							title: found.name,
+							description: `Tool ${found.name}`,
+							mutation: found.mutation,
+							...(found.destructive ? { destructive: true } : {}),
+							...(found.approval ? { approval: found.approval } : {}),
+							...(found.task ? { task: found.task } : {}),
+							inputSchema: found.inputSchema ?? {
+								type: 'object',
+								properties: {
+									account: { type: 'integer' },
+									space: { type: 'string' },
+								},
+							},
+							found: true,
+							callable: true,
+						};
+					}),
+				});
+			}
+			log.push({ kind: 'callTool', name, args, ...(meta ? { meta } : {}) });
+			if (fixture.onCallTool) return fixture.onCallTool(name, args, signal, meta);
+			const tool = tools.find((t) => t.name === name);
+			if (tool?.task === 'required') throw mountErr('MOUNT_TASK_REQUIRED');
+			return asResult({ success: true, data: { ok: true, direct: name, args } });
+		},
+		...(options.noTaskMethods
+			? {}
+			: {
+					async callToolAsTask(
+						name: string,
+						args: unknown,
+						signal?: AbortSignal,
+						meta?: Record<string, unknown>
+					) {
+						log.push({ kind: 'callToolAsTask', name, args, ...(meta ? { meta } : {}) });
+						if (fixture.onCallToolAsTask) {
+							return fixture.onCallToolAsTask(name, args, signal, meta);
+						}
+						const taskId = `up_secret_${String(++seq).padStart(16, '0')}`;
+						const t = options.now();
+						const info: McpTaskInfo = {
+							taskId,
+							status: 'working',
+							statusMessage: `running ${name}`,
+							createdAt: new Date(t).toISOString(),
+							lastUpdatedAt: new Date(t).toISOString(),
+							ttlMs: 3_600_000,
+							pollIntervalMs: 2_000,
+						};
+						tasks.set(taskId, { ...info });
+						return { task: info };
+					},
+					async getTask(taskId: string, signal?: AbortSignal) {
+						log.push({ kind: 'getTask', name: taskId });
+						if (fixture.onGetTask) return fixture.onGetTask(taskId, signal);
+						const found = tasks.get(taskId);
+						if (!found) throw mountErr('MOUNT_TASK_UNKNOWN');
+						return structuredClone(found);
+					},
+					async cancelTask(taskId: string, signal?: AbortSignal) {
+						log.push({ kind: 'cancelTask', name: taskId });
+						if (fixture.onCancelTask) return fixture.onCancelTask(taskId, signal);
+						const found = tasks.get(taskId);
+						if (!found) throw mountErr('MOUNT_TASK_UNKNOWN');
+						tasks.set(taskId, { ...found, status: 'cancelled' });
+						return {};
+					},
+				}),
+		async close() {},
+	};
+
+	fixture.transport = baseTransport;
+	return fixture;
+}
+
+const DEFAULT_TOOLS: FixtureTool[] = [
+	{ name: 'mail-sync', mutation: true, task: 'optional' },
+	{ name: 'mail-read-long', mutation: false, task: 'optional' },
+	{ name: 'mail-purge', mutation: true, destructive: true, task: 'optional' },
+	{ name: 'mail-required', mutation: true, task: 'required' },
+	{ name: 'mail-status', mutation: false },
+	{ name: 'mail-held', mutation: true, approval: 'required', task: 'optional' },
+	{ name: 'mail-previewed', mutation: true, task: 'optional' },
+	{ name: 'mail-never', mutation: true, task: 'never' },
+	{ name: 'mail-hidden', mutation: true, task: 'optional' },
+];
+
+interface HarnessOptions {
+	tools?: FixtureTool[];
+	tasksFlag?: boolean;
+	labels?: 'whole' | 'per-part';
+	approvals?: 'none' | 'shell';
+	projects?: string[];
+	space?: Record<string, string>;
+	protocolVersion?: string;
+	plainMcp?: boolean;
+	noTaskMethods?: boolean;
+	omitMailSyncOverride?: boolean;
+	provider?: boolean;
+	store?: MemoryAdapter;
+	journal?: MemoryJournalSink;
+	clock?: () => number;
+	extraProjects?: ProjectV1[];
+	agentMembers?: AgentMemberV1[];
+	withUnprivilegedApp?: boolean;
+	withCopilot?: boolean;
+	copilotRunner?: import('../copilot/types.js').CopilotRunnerV1;
+	withPackSpecialist?: {
+		id: string;
+		tools: Array<{ tool: string; instance: string; app: string }>;
+	};
+}
+
+const disposers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+	while (disposers.length > 0) {
+		await disposers.pop()?.();
+	}
+	vi.useRealTimers();
+});
+
+async function bootHarness(opts: HarnessOptions = {}) {
+	let clockMs = Date.parse('2026-12-08T09:00:00Z');
+	const clock = opts.clock ?? (() => clockMs);
+	const store = opts.store ?? new MemoryAdapter();
+	const journal = opts.journal ?? new MemoryJournalSink();
+	const fixture = createControlledFixture(opts.tools ?? DEFAULT_TOOLS, {
+		protocolVersion: opts.protocolVersion ?? '2026-07-28',
+		...(opts.approvals === 'shell' ? { approvals: true as const } : {}),
+		plainMcp: opts.plainMcp === true,
+		noTaskMethods: opts.noTaskMethods === true,
+		now: clock,
+	});
+
+	for (const project of opts.extraProjects ?? []) {
+		await store.create('project', project);
+	}
+	for (const member of opts.agentMembers ?? []) {
+		await store.create(AGENT_MEMBER_TABLE, member);
+	}
+
+	const mailManifest = {
+		manifest_version: 2,
+		protocol: 1,
+		plugin: {
+			id: 'mail',
+			title: 'Mail',
+			version: '0.1.0',
+			description: 'Fixture mail mount.',
+			kind: 'mounted',
+			domains: ['mail'],
+		},
+		mount: { prefix: 'mail', transport: 'http' },
+	} as unknown as ManifestV5;
+
+	const grantedAppManifest = {
+		manifest_version: 3,
+		protocol: 1,
+		plugin: {
+			id: 'callerapp',
+			title: 'Caller App',
+			version: '0.1.0',
+			description: 'Native app with [[calls]] grant.',
+			kind: 'native',
+			domains: ['callerapp'],
+		},
+		native: { entry: 'dist/native.js' },
+		app: { scope_levels: ['workspace', 'project'] },
+		grants: [{ name: 'calls', reason: 'Starts mail sync.' }],
+		calls: [{ app: 'mail', commands: ['mail-sync', 'mail-status'] }],
+		commands: [
+			{
+				name: 'callerapp-noop',
+				title: 'Noop',
+				description: 'Native app command.',
+				effects: ['inspect'],
+				input_schema: { type: 'object', properties: {}, additionalProperties: false },
+			},
+		],
+	} as unknown as ManifestV5;
+
+	const plainAppManifest = {
+		manifest_version: 3,
+		protocol: 1,
+		plugin: {
+			id: 'plainapp',
+			title: 'Plain App',
+			version: '0.1.0',
+			description: 'Native app without [[calls]].',
+			kind: 'native',
+			domains: ['plainapp'],
+		},
+		native: { entry: 'dist/native.js' },
+		app: { scope_levels: ['workspace', 'project'] },
+		commands: [
+			{
+				name: 'plainapp-noop',
+				title: 'Noop',
+				description: 'Plain app command.',
+				effects: ['inspect'],
+				input_schema: { type: 'object', properties: {}, additionalProperties: false },
+			},
+		],
+	} as unknown as ManifestV5;
+
+	const commandsOverride: Record<string, unknown> = {
+		...(opts.omitMailSyncOverride
+			? {}
+			: {
+					'mail-sync': {
+						expose: { agent: true, palette: true, apps: true },
+						task_state: 'mail-status',
+					},
+				}),
+		'mail-read-long': {
+			expose: { agent: true, palette: true },
+			task_state: 'mail-status',
+		},
+		'mail-purge': {
+			expose: { agent: true, palette: true },
+			task_state: 'mail-status',
+		},
+		'mail-required': {
+			expose: { agent: true, palette: true },
+			task_state: 'mail-status',
+		},
+		'mail-status': {
+			expose: { agent: true, palette: true, apps: true },
+		},
+		'mail-held': {
+			expose: { agent: true, palette: true },
+		},
+		'mail-previewed': {
+			expose: { agent: true, palette: true },
+			preview: { command: 'mail-status', input: ['account'] },
+		},
+		'mail-never': {
+			expose: { agent: true, palette: true },
+		},
+		'mail-hidden': {
+			expose: { agent: false, palette: false },
+		},
+	};
+
+	const packData = opts.withPackSpecialist
+		? (() => {
+				const manifest: PackManifestV1 = {
+					pack_version: 1,
+					id: 'f8-pack',
+					title: 'F8 Pack',
+					version: '1.0.0',
+					description: 'Pack for T-K1/T-K3 specialist checks.',
+					bundleSha256: 'b'.repeat(64),
+					skills: [],
+					commands: [],
+					specialists: [
+						{
+							id: opts.withPackSpecialist.id,
+							title: 'F8 Specialist',
+							description: 'Test specialist.',
+							instructions: 'Use declared tools.',
+							tools: opts.withPackSpecialist.tools,
+							budget: { calls: 10, rounds: 4 },
+						},
+					],
+					candidateConnectors: [],
+				};
+				const raw = `${JSON.stringify(manifest, null, '\t')}\n`;
+				const sha = createHash('sha256').update(raw).digest('hex');
+				return { raw, sha };
+			})()
+		: undefined;
+
+	const deployment: ProjectionV5 = {
+		deployment_version: 5,
+		generation: 'tasks-test',
+		workspace: { id: 'personal', name: 'Personal' },
+		sandbox_origin: null,
+		identity: opts.provider
+			? { mode: 'provider', organization: 'acme', path: 'api/auth', methods: ['password'] }
+			: { mode: 'local' },
+		host: { kind: 'desktop' },
+		apps: [
+			{
+				instance: 'mail',
+				app: 'mail',
+				package: 'apps/mail/',
+				order: 1,
+				prefix: 'mail',
+				audience: 'person',
+				transport: 'http',
+				route: 'mounts/mail/mcp',
+				labels: opts.labels ?? 'per-part',
+				approvals: opts.approvals ?? 'none',
+				...(opts.tasksFlag !== false ? { tasks: true } : {}),
+				...(opts.projects ? { projects: opts.projects } : {}),
+				...(opts.space ? { space: opts.space } : {}),
+				expose: { agent: true, palette: true },
+				commands: commandsOverride,
+			} as never,
+			{ instance: 'callerapp', app: 'callerapp', package: 'apps/callerapp/', order: 2 },
+			...(opts.withUnprivilegedApp
+				? [{ instance: 'plainapp', app: 'plainapp', package: 'apps/plainapp/', order: 3 }]
+				: []),
+		],
+		...(packData
+			? {
+					packs: [
+						{
+							id: 'f8-pack',
+							title: 'F8 Pack',
+							version: '1.0.0',
+							bundleSha256: 'b'.repeat(64),
+							manifestSha256: packData.sha,
+							enabled: true,
+							scopeLevels: ['workspace', 'project'],
+							package: 'packs/f8-pack/',
+						},
+					],
+				}
+			: {}),
+	};
+
+	const manifests: Record<string, ManifestV5> = {
+		mail: mailManifest,
+		callerapp: grantedAppManifest,
+		plainapp: plainAppManifest,
+	};
+	const defs: Record<string, AppDefinitionV1> = {
+		callerapp: defineApp({
+			sdk: 1,
+			handlers: { 'callerapp-noop': async () => success({ ok: true }) },
+		}),
+		plainapp: defineApp({
+			sdk: 1,
+			handlers: { 'plainapp-noop': async () => success({ ok: true }) },
+		}),
+	};
+
+	const ports: KernelPorts = {
+		baseUrl: 'http://loam.test/',
+		async fetchJson(url) {
+			const match = /\/apps\/([^/]+)\/app-manifest\.json$/.exec(url);
+			const found = match?.[1] ? manifests[match[1]] : undefined;
+			if (!found) throw new Error(`Missing manifest ${url}`);
+			return structuredClone(found);
+		},
+		async fetchText(url) {
+			if (packData && url.endsWith('/packs/f8-pack/pack-manifest.json')) return packData.raw;
+			throw new Error('no text');
+		},
+		async fetchBytes(url) {
+			if (packData && url.endsWith('/packs/f8-pack/pack-manifest.json')) {
+				return new TextEncoder().encode(packData.raw);
+			}
+			throw new Error('no bytes');
+		},
+		async importNative(url) {
+			const match = /\/apps\/([^/]+)\//.exec(url);
+			const found = match?.[1] ? defs[match[1]] : undefined;
+			if (!found) throw new Error(`Missing native ${url}`);
+			return found;
+		},
+		openHandlerFrame() {
+			throw new Error('no frame');
+		},
+		async mountTransport() {
+			return fixture.transport;
+		},
+	};
+
+	const auth = new MockAuthAdapter();
+	const kernel = await createKernel({
+		store,
+		storeKind: 'memory',
+		journal,
+		auth,
+		environment: createFixedEnvironment(),
+		host: 'desktop',
+		clock,
+		deployment,
+		ports,
+		...(opts.copilotRunner
+			? {
+					copilot: {
+						providers: [{ id: 'mock', kind: 'anthropic', model: 'm1' }],
+						runner: opts.copilotRunner,
+					},
+				}
+			: {}),
+		...(opts.provider
+			? {
+					identity: {
+						mode: 'provider',
+						organization: 'acme',
+						path: 'api/auth',
+						methods: ['password'],
+					},
+					membership: {
+						mode: 'provider',
+						members: new Map([
+							[ADA, 'owner'],
+							['mock-user-bo@example.com', 'member'],
+						]),
+						digest: 'tasks-test-members',
+					},
+				}
+			: {}),
+	});
+	const signedIn = await kernel.call('auth-sign-in', {
+		method: 'credentials',
+		email: 'ada@example.com',
+		password: 'dev',
+	});
+	expect(signedIn.success, JSON.stringify(signedIn.error)).toBe(true);
+	await kernel.startInstances();
+	disposers.push(() => kernel.dispose());
+
+	return {
+		kernel,
+		store,
+		journal,
+		fixture,
+		auth,
+		deployment,
+		ports,
+		now: () => clockMs,
+		advance: (ms: number) => {
+			clockMs += ms;
+		},
+		setClock: (ms: number) => {
+			clockMs = ms;
+		},
+	};
+}
+
+describe('Mail F8c kernel unit tests (T-K1 through T-K13)', () => {
+	it('T-K1: decision order, named-command autonomy vs shell/*, destructive confirmation, no confirm/request on ineligible', async () => {
+		const h = await bootHarness({
+			projects: ['atlas'],
+			space: { atlas: 'sp-atlas' },
+			extraProjects: [
+				{
+					id: 'prj_atlas',
+					workspace: 'personal',
+					slug: 'atlas',
+					name: 'Atlas',
+					icon: 'system/folder',
+					status: 'active',
+					access: { mode: 'workspace' },
+					memberEpoch: 0,
+					createdAt: 1,
+					createdBy: ADA,
+					updatedAt: 1,
+					updatedBy: ADA,
+				},
+			],
+		});
+		const scope = { workspace: 'personal', project: 'prj_atlas' };
+
+		// Set shell/* = act and mail/mail-sync = ask -> agent's task-start mail-sync MUST ask.
+		await h.kernel.call('autonomy-set', { level: 'workspace', instance: 'shell', mode: 'act' });
+		await h.kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mail',
+			command: 'mail-sync',
+			mode: 'ask',
+		});
+		const asked = await h.kernel.agent.call(
+			'task-start',
+			{ command: 'mail-sync', input: { account: 1 } },
+			{ scope }
+		);
+		expect(asked.success).toBe(false);
+		expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
+		expect(asked.error?.message).toContain('mail-sync');
+		expect(h.fixture.log).toHaveLength(0);
+
+		// Flip: shell/* = suggest and mail/mail-sync = act -> agent's task-start mail-sync MUST run!
+		await h.kernel.call('autonomy-set', { level: 'workspace', instance: 'shell', mode: 'suggest' });
+		await h.kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mail',
+			command: 'mail-sync',
+			mode: 'act',
+		});
+		const ran = await h.kernel.agent.call<{ task: TaskRecordV1 }>(
+			'task-start',
+			{ command: 'mail-sync', input: { account: 1 } },
+			{ scope }
+		);
+		expect(ran.success, JSON.stringify(ran.error)).toBe(true);
+		expect(ran.data?.task.command).toBe('mail-sync');
+		expect(h.fixture.log.filter((e) => e.kind === 'callToolAsTask')).toHaveLength(1);
+		// Pinned space was injected into the task input.
+		expect(h.fixture.log[0]?.args).toEqual({ account: 1, space: 'sp-atlas' });
+
+		// Destructive command: even with autonomy = act, agent's task-start asks naming mail-purge and its input;
+		// confirming sends callToolAsTask with the confirmed input.
+		await h.kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mail',
+			command: 'mail-purge',
+			mode: 'act',
+		});
+		const purgeAsked = await h.kernel.agent.call(
+			'task-start',
+			{ command: 'mail-purge', input: { account: 9 } },
+			{ scope }
+		);
+		expect(purgeAsked.success).toBe(false);
+		expect(purgeAsked.error?.code).toBe('CONFIRMATION_PENDING');
+		const ntfId = (purgeAsked.error?.details as { notification?: string } | undefined)
+			?.notification;
+		expect(ntfId).toMatch(/^ntf_/);
+		const card = await h.kernel.call<{
+			notifications: Array<{ id: string; confirmation?: { command: string; input: unknown } }>;
+		}>('notification-list', { body: true });
+		const row = card.data?.notifications.find((n) => n.id === ntfId);
+		expect(row?.confirmation?.command).toBe('mail-purge');
+		expect(row?.confirmation?.input).toEqual({ account: 9 });
+
+		const confirmed = await h.kernel.call<{ state: string }>('notification-act', {
+			notification: ntfId,
+			answer: 'confirm',
+		});
+		expect(confirmed.success, JSON.stringify(confirmed.error)).toBe(true);
+		expect(confirmed.data?.state).toBe('confirmed');
+		const purgeCalls = h.fixture.log.filter(
+			(e) => e.kind === 'callToolAsTask' && e.name === 'mail-purge'
+		);
+		expect(purgeCalls).toHaveLength(1);
+		expect(purgeCalls[0]?.args).toEqual({ account: 9, space: 'sp-atlas' });
+
+		// Ineligible commands fail BEFORE any confirmation or request!
+		const logBefore = h.fixture.log.length;
+		const ntfsBefore = (await h.kernel.call<{ notifications: unknown[] }>('notification-list', {}))
+			.data?.notifications.length;
+
+		// Unexposed command matches direct call whole.
+		const directUnexposed = await h.kernel.agent.call('mail-hidden', {}, { scope });
+		const unexposed = await h.kernel.agent.call(
+			'task-start',
+			{ command: 'mail-hidden', input: {} },
+			{ scope }
+		);
+		expect(unexposed.error?.code).toBe('COMMAND_NOT_EXPOSED');
+		expect(unexposed.error).toEqual(directUnexposed.error);
+
+		// Specialist tools check: specialist restricted to mail-status gets SPECIALIST_TOOL_REFUSED for task-start mail-sync,
+		// matching direct call's error code and raising nothing.
+		let specDirectErr: unknown;
+		let specTaskErr: unknown;
+		let specDone!: () => void;
+		const specFinished = new Promise<void>((resolve) => {
+			specDone = resolve;
+		});
+		const hSpec = await bootHarness({
+			withPackSpecialist: {
+				id: 'status-only',
+				tools: [{ tool: 'mail-status', instance: 'mail', app: 'mail' }],
+			},
+			copilotRunner: {
+				start(run) {
+					void (async () => {
+						try {
+							const opened = await run.agent.delegateBegin?.(
+								{ specialist: 'pack:f8-pack/status-only', input: { prompt: 'sync' } },
+								{ rounds: 1, inputTokens: 1, outputTokens: 1 }
+							);
+							if (opened?.ok) {
+								specDirectErr = (await opened.child.call('mail-sync', { account: 1 })).error;
+								specTaskErr = (
+									await opened.child.call('task-start', {
+										command: 'mail-sync',
+										input: { account: 1 },
+									})
+								).error;
+								await opened.child.end('done', 'ok', undefined, 'n-tk1');
+							}
+							run.settle({
+								state: 'done',
+								reply: 'ok',
+								usage: { inputTokens: 1, outputTokens: 1 },
+							});
+						} finally {
+							specDone();
+						}
+					})();
+				},
+			},
+		});
+		const specSess = await hSpec.kernel.call<{ session: { id: string } }>(
+			'copilot-session-start',
+			{}
+		);
+		await hSpec.kernel.call('copilot-message-send', {
+			session: specSess.data?.session.id,
+			text: 'run specialist',
+		});
+		await specFinished;
+		expect(specTaskErr).toMatchObject({ code: 'SPECIALIST_TOOL_REFUSED' });
+		expect(specTaskErr).toEqual(specDirectErr);
+		expect(hSpec.fixture.log).toHaveLength(0);
+
+		// App without grant for mail-purge
+		const appDenied = await h.kernel
+			.appPort('callerapp')
+			.surface({ scope })
+			.call('task-start', { command: 'mail-purge', input: {} });
+		expect(appDenied.error?.code).toBe('CALL_NOT_GRANTED');
+
+		// Wrong scope (workspace scope when mail only serves atlas)
+		const wrongScope = await h.kernel.agent.call('task-start', {
+			command: 'mail-sync',
+			input: { account: 1 },
+		});
+		expect(wrongScope.error?.code).toBe('MOUNT_PROJECT_NOT_LISTED');
+
+		// Wrong pinned space
+		const badPin = await h.kernel.agent.call(
+			'task-start',
+			{ command: 'mail-sync', input: { account: 1, space: 'other' } },
+			{ scope }
+		);
+		expect(badPin.error?.code).toBe('MOUNT_SPACE_PINNED');
+
+		// Previewed, approval:required, task:never, shell command, app command
+		for (const cmd of [
+			'mail-previewed',
+			'mail-held',
+			'mail-never',
+			'scope-get',
+			'callerapp-noop',
+		]) {
+			const res = await h.kernel.agent.call('task-start', { command: cmd, input: {} }, { scope });
+			expect(res.success, cmd).toBe(false);
+			expect(res.error?.code, cmd).toBe('HOST_LOAM_TASK_NOT_SUPPORTED');
+		}
+
+		expect(h.fixture.log.length).toBe(logBefore);
+		const ntfsAfter = (await h.kernel.call<{ notifications: unknown[] }>('notification-list', {}))
+			.data?.notifications.length;
+		expect(ntfsAfter).toBe(ntfsBefore);
+	});
+
+	it('T-K2: starting written before request, working before answer, id format, 60 s starting -> unreadable, upstream id secrecy', async () => {
+		const h = await bootHarness();
+		let sawStartingInStore = false;
+		const secretUpstream = 'up_super_secret_9999999999';
+
+		h.fixture.onCallToolAsTask = async () => {
+			const rows = (await h.store.list<StoredTaskV1>(TASK_TABLE)).data;
+			sawStartingInStore = rows.some((r) => r.state === 'starting' && r.upstream === undefined);
+			const t = h.now();
+			const info: McpTaskInfo = {
+				taskId: secretUpstream,
+				status: 'working',
+				statusMessage: 'syncing',
+				createdAt: new Date(t).toISOString(),
+				ttlMs: 3_600_000,
+				pollIntervalMs: 2_000,
+			};
+			h.fixture.tasks.set(secretUpstream, { ...info });
+			return { task: info };
+		};
+
+		const started = await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+			command: 'mail-sync',
+			input: { account: 1 },
+		});
+		expect(started.success, JSON.stringify(started.error)).toBe(true);
+		expect(sawStartingInStore).toBe(true);
+		const task = started.data?.task as TaskRecordV1;
+		expect(task.id).toMatch(/^tsk_[a-z2-7]{26}$/);
+		expect(task.state).toBe('working');
+
+		// Upstream id MUST NOT appear in task-start result, task-list result, task-get result, journal, or copilot context!
+		let copilotContextDump = '';
+		let ctxDone!: () => void;
+		const ctxFinished = new Promise<void>((resolve) => {
+			ctxDone = resolve;
+		});
+		const hCopilot = await bootHarness({
+			copilotRunner: {
+				start(run) {
+					void (async () => {
+						try {
+							const s = await run.agent.call('task-start', {
+								command: 'mail-sync',
+								input: { account: 1 },
+							});
+							const id = (s.data as { task?: TaskRecordV1 } | undefined)?.task?.id;
+							const g = id ? await run.agent.call('task-get', { task: id }) : undefined;
+							const l = await run.agent.call('task-list', {});
+							copilotContextDump = JSON.stringify({ history: run.history, s, g, l });
+							run.settle({
+								state: 'done',
+								reply: 'checked',
+								usage: { inputTokens: 1, outputTokens: 1 },
+							});
+						} finally {
+							ctxDone();
+						}
+					})();
+				},
+			},
+		});
+		await hCopilot.kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mail',
+			command: 'mail-sync',
+			mode: 'act',
+		});
+		hCopilot.fixture.onCallToolAsTask = async () => {
+			const t = hCopilot.now();
+			const info: McpTaskInfo = {
+				taskId: secretUpstream,
+				status: 'working',
+				statusMessage: 'syncing',
+				createdAt: new Date(t).toISOString(),
+				ttlMs: 3_600_000,
+				pollIntervalMs: 2_000,
+			};
+			hCopilot.fixture.tasks.set(secretUpstream, { ...info });
+			return { task: info };
+		};
+		const cSess = await hCopilot.kernel.call<{ session: { id: string } }>(
+			'copilot-session-start',
+			{}
+		);
+		await hCopilot.kernel.call('copilot-message-send', {
+			session: cSess.data?.session.id,
+			text: 'start sync',
+		});
+		await ctxFinished;
+		const cSessionGet = await hCopilot.kernel.call('copilot-session-get', {
+			session: cSess.data?.session.id,
+		});
+		expect(copilotContextDump).not.toContain(secretUpstream);
+		expect(JSON.stringify(cSessionGet)).not.toContain(secretUpstream);
+
+		h.advance(3_000);
+		const got = await h.kernel.call('task-get', { task: task.id });
+		const listed = await h.kernel.call('task-list', {});
+		const entries = await h.journal.read();
+		const scan = JSON.stringify({ started, got, listed, entries });
+		expect(scan).not.toContain(secretUpstream);
+		expect('upstream' in task).toBe(false);
+
+		// A `starting` record left behind by an interrupted call becomes `unreadable` after 60 s.
+		const orphanId = 'tsk_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+		await h.store.create<StoredTaskV1>(TASK_TABLE, {
+			id: orphanId,
+			workspace: 'personal',
+			scope: { workspace: 'personal' },
+			person: ADA,
+			startedBy: 'person',
+			instance: 'mail',
+			command: 'mail-sync',
+			mutation: true,
+			state: 'starting',
+			createdAt: h.now(),
+			lastReadAt: h.now(),
+			expiresAt: h.now() + 86_400_000,
+			cancelRequested: false,
+		});
+		// Before 60 s: task-get returns `starting` without calling transport.
+		const logBefore = h.fixture.log.length;
+		const stillStarting = await h.kernel.call<{ task: TaskRecordV1 }>('task-get', {
+			task: orphanId,
+		});
+		expect(stillStarting.success).toBe(true);
+		expect(stillStarting.data?.task.state).toBe('starting');
+		expect(h.fixture.log.length).toBe(logBefore);
+
+		// After 60 s: becomes `unreadable` and fails with HOST_LOAM_TASK_UNREADABLE.
+		h.advance(60_000);
+		const gone = await h.kernel.call('task-get', { task: orphanId });
+		expect(gone.success).toBe(false);
+		expect(gone.error?.code).toBe('HOST_LOAM_TASK_UNREADABLE');
+		expect(h.fixture.log.length).toBe(logBefore);
+	});
+
+	it('T-K3: owner matrix, identical NOT_FOUND, and removed-from-project person reads nothing', async () => {
+		const restrictedProject: ProjectV1 = {
+			id: 'prj_vault',
+			workspace: 'personal',
+			slug: 'vault',
+			name: 'Vault',
+			icon: 'system/folder',
+			status: 'active',
+			access: { mode: 'restricted', members: [ADA] },
+			memberEpoch: 0,
+			createdAt: 1,
+			createdBy: ADA,
+			updatedAt: 1,
+			updatedBy: ADA,
+		};
+		const agentMember: AgentMemberV1 = {
+			id: 'agt_helperaaaaaaaaaaaaaa',
+			workspace: 'personal',
+			kind: 'installed',
+			name: 'Helper',
+			sponsor: ADA,
+			installedBy: ADA,
+			status: 'active',
+			access: { workspace: true, projects: ['prj_vault'] },
+			createdAt: 1,
+			updatedAt: 1,
+			updatedBy: ADA,
+		};
+		let memberTask!: TaskRecordV1;
+		let memberList!: CommandResult<{ tasks: TaskRecordV1[] }>;
+		let memberOtherErr!: CommandResult;
+		let copilotTask!: TaskRecordV1;
+		let specDone!: () => void;
+		const specFinished = new Promise<void>((resolve) => {
+			specDone = resolve;
+		});
+		const h = await bootHarness({
+			provider: true,
+			extraProjects: [restrictedProject],
+			agentMembers: [agentMember],
+			withPackSpecialist: {
+				id: 'syncer',
+				tools: [{ tool: 'mail-sync', instance: 'mail', app: 'mail' }],
+			},
+			copilotRunner: {
+				start(run) {
+					void (async () => {
+						try {
+							// Specialist without agentMember acts as parent copilot (`agent:copilot`).
+							const s0 = await run.agent.delegateBegin?.(
+								{ specialist: 'pack:f8-pack/syncer', input: { prompt: 'copilot sync' } },
+								{ rounds: 1, inputTokens: 1, outputTokens: 1 }
+							);
+							if (s0?.ok) {
+								const started = (await s0.child.call('task-start', {
+									command: 'mail-sync',
+									input: { account: 5 },
+								})) as CommandResult<{ task: TaskRecordV1 }>;
+								copilotTask = started.data?.task as TaskRecordV1;
+								await s0.child.end('done', 'ok', undefined, 'n-tk3-cop');
+							}
+							// Specialist with real `agt_*` agent member acts as `agent:agt_helperaaaaaaaaaaaaaa`.
+							const s1 = await run.agent.delegateBegin?.(
+								{
+									specialist: 'pack:f8-pack/syncer',
+									input: { prompt: 'member sync' },
+									agentMember: agentMember.id,
+								},
+								{ rounds: 1, inputTokens: 1, outputTokens: 1 }
+							);
+							if (s1?.ok) {
+								const started = (await s1.child.call('task-start', {
+									command: 'mail-sync',
+									input: { account: 3 },
+								})) as CommandResult<{ task: TaskRecordV1 }>;
+								memberTask = started.data?.task as TaskRecordV1;
+								memberList = (await s1.child.call('task-list', {})) as CommandResult<{
+									tasks: TaskRecordV1[];
+								}>;
+								memberOtherErr = await s1.child.call('task-get', { task: copilotTask.id });
+								await s1.child.end('done', 'ok', undefined, 'n-tk3-agt');
+							}
+							run.settle({
+								state: 'done',
+								reply: 'ok',
+								usage: { inputTokens: 1, outputTokens: 1 },
+							});
+						} finally {
+							specDone();
+						}
+					})();
+				},
+			},
+		});
+		await h.kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mail',
+			command: 'mail-sync',
+			mode: 'act',
+		});
+
+		const scope = { workspace: 'personal', project: 'prj_vault' };
+		const pTask = (
+			await h.kernel.call<{ task: TaskRecordV1 }>(
+				'task-start',
+				{ command: 'mail-sync', input: { account: 1 } },
+				{ scope }
+			)
+		).data?.task as TaskRecordV1;
+		const shellAgentTask = (
+			await h.kernel.agent.call<{ task: TaskRecordV1 }>(
+				'task-start',
+				{ command: 'mail-sync', input: { account: 2 } },
+				{ scope }
+			)
+		).data?.task as TaskRecordV1;
+		const appTask = (
+			await h.kernel
+				.appPort('callerapp')
+				.surface({ scope })
+				.call<{ task: TaskRecordV1 }>('task-start', { command: 'mail-sync', input: { account: 4 } })
+		).data?.task as TaskRecordV1;
+
+		// Run copilot turn inside `prj_vault` to exercise specialist (`agent:copilot`) and real `agt_*` agent member.
+		const srSess = await h.kernel.call<{ session: { id: string } }>(
+			'copilot-session-start',
+			{},
+			{ scope }
+		);
+		expect(srSess.success, JSON.stringify(srSess.error)).toBe(true);
+		await h.kernel.call(
+			'copilot-message-send',
+			{ session: srSess.data?.session.id, text: 'delegate syncs' },
+			{ scope }
+		);
+		await specFinished;
+
+		expect(pTask.startedBy).toBe('person');
+		expect(shellAgentTask.startedBy).toBe('agent:shell-agent');
+		expect(copilotTask.startedBy).toBe('agent:copilot');
+		expect(memberTask.startedBy).toBe(`agent:${agentMember.id}`);
+		expect(appTask.startedBy).toBe('app:callerapp');
+
+		// Person sees ALL five in task-list.
+		const personList = await h.kernel.call<{ tasks: TaskRecordV1[] }>('task-list', {});
+		expect(personList.data?.tasks.map((t) => t.id).sort()).toEqual(
+			[pTask.id, shellAgentTask.id, copilotTask.id, memberTask.id, appTask.id].sort()
+		);
+
+		// Each non-person caller sees ONLY its own task.
+		const saList = await h.kernel.agent.call<{ tasks: TaskRecordV1[] }>('task-list', {});
+		expect(saList.data?.tasks.map((t) => t.id)).toEqual([shellAgentTask.id]);
+		expect(memberList.data?.tasks.map((t) => t.id)).toEqual([memberTask.id]);
+		const appList = await h.kernel
+			.appPort('callerapp')
+			.surface({ scope })
+			.call<{ tasks: TaskRecordV1[] }>('task-list', {});
+		expect(appList.data?.tasks.map((t) => t.id)).toEqual([appTask.id]);
+
+		// Unknown id, someone else's id, and dropped id produce byte-identical NOT_FOUND error!
+		const unknownErr = await h.kernel.agent.call('task-get', {
+			task: 'tsk_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+		});
+		const otherErr = await h.kernel.agent.call('task-get', { task: pTask.id });
+		const appOtherErr = await h.kernel
+			.appPort('callerapp')
+			.surface({ scope })
+			.call('task-get', { task: pTask.id });
+		expect(unknownErr.error?.code).toBe('NOT_FOUND');
+		expect(unknownErr.error?.recovery).toEqual({ kind: 'call', command: 'task-list' });
+		expect(otherErr.error).toEqual(unknownErr.error);
+		expect(memberOtherErr.error).toEqual(unknownErr.error);
+		expect(appOtherErr.error).toEqual(unknownErr.error);
+
+		// Person can cancel agent's and app's tasks.
+		expect(
+			(await h.kernel.call<{ task: TaskRecordV1 }>('task-cancel', { task: shellAgentTask.id })).data
+				?.task.cancelRequested
+		).toBe(true);
+		expect(
+			(await h.kernel.call<{ task: TaskRecordV1 }>('task-cancel', { task: appTask.id })).data?.task
+				.cancelRequested
+		).toBe(true);
+
+		// Removed-from-project person reads nothing (project access revoked -> identical NOT_FOUND).
+		await h.store.update('project', 'prj_vault', {
+			access: { mode: 'restricted', members: ['mock-user-bo@example.com'] },
+		} as never);
+		// Reload kernel so project access map reflects removal.
+		const auth2 = new MockAuthAdapter();
+		const kernel2 = await createKernel({
+			store: h.store,
+			storeKind: 'memory',
+			journal: h.journal,
+			auth: auth2,
+			environment: createFixedEnvironment(),
+			host: 'desktop',
+			clock: h.now,
+			deployment: h.deployment,
+			ports: h.ports,
+			identity: {
+				mode: 'provider',
+				organization: 'acme',
+				path: 'api/auth',
+				methods: ['password'],
+			},
+			membership: {
+				mode: 'provider',
+				members: new Map([
+					[ADA, 'member'],
+					['mock-user-bo@example.com', 'owner'],
+				]),
+				digest: 'tasks-test-members-2',
+			},
+		});
+		disposers.push(() => kernel2.dispose());
+		const signedIn2 = await kernel2.call('auth-sign-in', {
+			method: 'credentials',
+			email: 'ada@example.com',
+			password: 'dev',
+		});
+		expect(signedIn2.success, JSON.stringify(signedIn2.error)).toBe(true);
+		await kernel2.startInstances();
+		const removedRead = await kernel2.call('task-get', { task: pTask.id });
+		expect(removedRead.error).toEqual(unknownErr.error);
+		const removedList = await kernel2.call<{ tasks: TaskRecordV1[] }>('task-list', {});
+		expect(removedList.data?.tasks).toEqual([]);
+	});
+
+	it('T-K4: poller max(pollIntervalMs, 2 s), backoff to 30 s, visibility pause, and task-get inside pollIntervalMs', async () => {
+		// Part A: createTaskPoller schedule, backoff, reset on change, visibility pause, terminal stop.
+		vi.useFakeTimers();
+		let reads = 0;
+		let visible = true;
+		let snapshot: { state: 'working' | 'completed'; statusMessage?: string } = {
+			state: 'working',
+			statusMessage: 'step 1',
+		};
+		const poller = createTaskPoller({
+			pollIntervalMs: 500, // below 2 s floor -> clamped to 2000 ms
+			isVisible: () => visible,
+			async read() {
+				reads += 1;
+				return snapshot;
+			},
+		});
+		poller.start();
+		expect(poller.currentDelayMs()).toBe(2_000);
+
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(reads).toBe(0);
+		await vi.advanceTimersByTimeAsync(1); // t=2000 -> first read (establishes baseline signature)
+		expect(reads).toBe(1);
+		expect(poller.currentDelayMs()).toBe(2_000);
+
+		// Unchanged reads double: 2000 -> 4000 -> 8000 -> 16000 -> 30000 (capped)
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(reads).toBe(2);
+		expect(poller.currentDelayMs()).toBe(4_000);
+		await vi.advanceTimersByTimeAsync(4_000);
+		expect(reads).toBe(3);
+		expect(poller.currentDelayMs()).toBe(8_000);
+		await vi.advanceTimersByTimeAsync(8_000);
+		expect(reads).toBe(4);
+		expect(poller.currentDelayMs()).toBe(16_000);
+		await vi.advanceTimersByTimeAsync(16_000);
+		expect(reads).toBe(5);
+		expect(poller.currentDelayMs()).toBe(30_000);
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(reads).toBe(6);
+		expect(poller.currentDelayMs()).toBe(30_000);
+
+		// Hidden window pauses polling completely.
+		visible = false;
+		poller.setVisible(false);
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(reads).toBe(6);
+
+		// Visible again resumes, and a changed statusMessage resets delay to base (2000 ms).
+		snapshot = { state: 'working', statusMessage: 'step 2' };
+		visible = true;
+		poller.setVisible(true);
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(reads).toBe(7);
+		expect(poller.currentDelayMs()).toBe(2_000);
+
+		// Terminal state stops poller.
+		snapshot = { state: 'completed' };
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(reads).toBe(8);
+		expect(poller.active()).toBe(false);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(reads).toBe(8);
+		vi.useRealTimers();
+
+		// Part B: task-get inside pollIntervalMs answers from record without calling transport.
+		const h = await bootHarness();
+		const started = await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+			command: 'mail-sync',
+			input: { account: 1 },
+		});
+		const taskId = started.data?.task.id as string;
+		const beforeReads = h.fixture.log.filter((e) => e.kind === 'getTask').length;
+		h.advance(1_000); // < pollIntervalMs (2000 ms)
+		const cached = await h.kernel.call<{ task: TaskRecordV1 }>('task-get', { task: taskId });
+		expect(cached.success).toBe(true);
+		expect(h.fixture.log.filter((e) => e.kind === 'getTask').length).toBe(beforeReads);
+
+		h.advance(1_500); // total 2500 ms >= 2000 ms
+		await h.kernel.call('task-get', { task: taskId });
+		expect(h.fixture.log.filter((e) => e.kind === 'getTask').length).toBe(beforeReads + 1);
+	});
+
+	it('T-K5: deadlines (getTask/cancelTask 10 s, callToolAsTask 60 s) -> MOUNT_TIMEOUT, record unchanged', async () => {
+		const h = await bootHarness();
+		vi.useFakeTimers();
+		const never = (_id: string, signal?: AbortSignal) =>
+			new Promise<never>((_resolve, reject) => {
+				signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+			});
+
+		// 60 s deadline on callToolAsTask -> MOUNT_TIMEOUT and starting record removed.
+		h.fixture.onCallToolAsTask = (_n, _a, signal) => never('start', signal);
+		const startPending = h.kernel.call('task-start', { command: 'mail-sync', input: {} });
+		await vi.advanceTimersByTimeAsync(60_100);
+		const startTimedOut = await startPending;
+		expect(startTimedOut.success).toBe(false);
+		expect(startTimedOut.error?.code).toBe('MOUNT_TIMEOUT');
+		expect((await h.store.list(TASK_TABLE)).data).toHaveLength(0);
+
+		// Start a normal task, then stall getTask and cancelTask -> 10 s MOUNT_TIMEOUT leaves record unchanged.
+		h.fixture.onCallToolAsTask = undefined;
+		const started = await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+			command: 'mail-sync',
+			input: {},
+		});
+		const taskId = started.data?.task.id as string;
+		const before = await h.store.get<StoredTaskV1>(TASK_TABLE, taskId);
+
+		h.advance(5_000);
+		h.fixture.onGetTask = never;
+		const getPending = h.kernel.call('task-get', { task: taskId });
+		await vi.advanceTimersByTimeAsync(10_100);
+		const getTimedOut = await getPending;
+		expect(getTimedOut.success).toBe(false);
+		expect(getTimedOut.error?.code).toBe('MOUNT_TIMEOUT');
+		expect(await h.store.get<StoredTaskV1>(TASK_TABLE, taskId)).toEqual(before);
+
+		h.fixture.onCancelTask = never;
+		const cancelPending = h.kernel.call('task-cancel', { task: taskId });
+		await vi.advanceTimersByTimeAsync(10_100);
+		const cancelTimedOut = await cancelPending;
+		expect(cancelTimedOut.success).toBe(false);
+		expect(cancelTimedOut.error?.code).toBe('MOUNT_TIMEOUT');
+		expect(await h.store.get<StoredTaskV1>(TASK_TABLE, taskId)).toEqual(before);
+	});
+
+	it('T-K6: required command direct call -> HOST_LOAM_TASK_REQUIRED with recovery; via task-start runs', async () => {
+		const h = await bootHarness();
+		const direct = await h.kernel.call('mail-required', { account: 1 });
+		expect(direct.success).toBe(false);
+		expect(direct.error?.code).toBe('HOST_LOAM_TASK_REQUIRED');
+		expect(direct.error?.recovery).toEqual({ kind: 'call', command: 'task-start' });
+
+		const viaTask = await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+			command: 'mail-required',
+			input: { account: 1 },
+		});
+		expect(viaTask.success, JSON.stringify(viaTask.error)).toBe(true);
+		expect(viaTask.data?.task.state).toBe('working');
+	});
+
+	it('T-K7: MOUNT_TASK_UNKNOWN on running vs read-finished, expiry bounds, and identical unreadable answers', async () => {
+		const h = await bootHarness();
+
+		// 1. Running task dropped upstream (-32602 / MOUNT_TASK_UNKNOWN) -> unreadable + HOST_LOAM_TASK_UNREADABLE.
+		const running = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 1 },
+			})
+		).data?.task as TaskRecordV1;
+		h.fixture.tasks.clear();
+		h.advance(5_000);
+		const firstUnreadable = await h.kernel.call('task-get', { task: running.id });
+		expect(firstUnreadable.success).toBe(false);
+		expect(firstUnreadable.error?.code).toBe('HOST_LOAM_TASK_UNREADABLE');
+		expect(firstUnreadable.error?.suggestion).toContain('mail-status');
+
+		// Reading or cancelling an already unreadable record gives byte-identical error and sends NO request!
+		const callsAfterFirst = h.fixture.log.length;
+		const secondGet = await h.kernel.call('task-get', { task: running.id });
+		const secondCancel = await h.kernel.call('task-cancel', { task: running.id });
+		expect(secondGet.error).toEqual(firstUnreadable.error);
+		expect(secondCancel.error).toEqual(firstUnreadable.error);
+		expect(h.fixture.log.length).toBe(callsAfterFirst);
+
+		// 2. Running task past upstreamExpiresAt becomes unreadable without calling transport, same error.
+		const expRunning = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 2 },
+			})
+		).data?.task as TaskRecordV1;
+		const callsBeforeExpiry = h.fixture.log.length;
+		h.advance(4_000_000); // > 3_600_000 ttlMs
+		const expiredGet = await h.kernel.call('task-get', { task: expRunning.id });
+		expect(expiredGet.error).toEqual(firstUnreadable.error);
+		expect(h.fixture.log.length).toBe(callsBeforeExpiry);
+
+		// 3. Task read finished, then upstream drops it -> succeeds with state, no result, HOST_LOAM_TASK_RESULT_GONE.
+		const fin = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 3 },
+			})
+		).data?.task as TaskRecordV1;
+		const storedFin = await h.store.get<StoredTaskV1>(TASK_TABLE, fin.id);
+		const upId = storedFin?.upstream as string;
+		h.fixture.tasks.set(upId, {
+			...(h.fixture.tasks.get(upId) as McpTaskState),
+			status: 'completed',
+			ttlMs: 3_600_000,
+			result: asResult({ success: true, data: { done: true } }),
+		});
+		h.advance(5_000);
+		const readDone = await h.kernel.call<{ task: TaskRecordV1; result?: unknown }>('task-get', {
+			task: fin.id,
+		});
+		expect(readDone.success).toBe(true);
+		expect(readDone.data?.task.state).toBe('completed');
+		expect(readDone.data?.result).toBeDefined();
+
+		// Now upstream drops it early -> MOUNT_TASK_UNKNOWN -> warning HOST_LOAM_TASK_RESULT_GONE.
+		h.fixture.tasks.delete(upId);
+		const goneResult = await h.kernel.call<{ task: TaskRecordV1; result?: unknown }>('task-get', {
+			task: fin.id,
+		});
+		expect(goneResult.success).toBe(true);
+		expect(goneResult.data?.task.state).toBe('completed');
+		expect(goneResult.data?.result).toBeUndefined();
+		expect(goneResult.warnings?.some((w) => w.code === 'HOST_LOAM_TASK_RESULT_GONE')).toBe(true);
+
+		// 4. Past Loam's 24h expiresAt -> NOT_FOUND and record deleted from store.
+		h.advance(25 * 60 * 60 * 1000);
+		const dropped = await h.kernel.call('task-get', { task: fin.id });
+		expect(dropped.error?.code).toBe('NOT_FOUND');
+		expect(await h.store.get(TASK_TABLE, fin.id)).toBeNull();
+	});
+
+	it('T-K8: 9th running on one instance -> RATE_LIMITED; 33rd evicts oldest finished or refuses; instance RATE_LIMITED passes through', async () => {
+		const h = await bootHarness();
+		for (let i = 0; i < 8; i++) {
+			const res = await h.kernel.call('task-start', {
+				command: 'mail-sync',
+				input: { account: i },
+			});
+			expect(res.success, `task ${i}`).toBe(true);
+		}
+		// 9th running on same instance -> RATE_LIMITED (retryable, suggests task-list).
+		const ninth = await h.kernel.call('task-start', {
+			command: 'mail-sync',
+			input: { account: 9 },
+		});
+		expect(ninth.success).toBe(false);
+		expect(ninth.error?.code).toBe('RATE_LIMITED');
+		expect(ninth.error?.retryable).toBe(true);
+		expect(ninth.error?.suggestion).toContain('task-list');
+
+		// Seed 32 running tasks across different instances -> 33rd fails with RATE_LIMITED.
+		const store32 = new MemoryAdapter();
+		const h2 = await bootHarness({ store: store32 });
+		for (let i = 0; i < 32; i++) {
+			await store32.create<StoredTaskV1>(TASK_TABLE, {
+				id: `tsk_${String.fromCharCode(97 + (i % 26))}${'a'.repeat(24)}${i < 26 ? '2' : '3'}`,
+				workspace: 'personal',
+				scope: { workspace: 'personal' },
+				person: ADA,
+				startedBy: 'person',
+				instance: `inst${Math.floor(i / 8)}`,
+				command: 'mail-sync',
+				mutation: true,
+				state: 'working',
+				createdAt: h2.now() + i,
+				lastReadAt: h2.now() + i,
+				expiresAt: h2.now() + 86_400_000,
+				cancelRequested: false,
+			});
+		}
+		const thirtyThird = await h2.kernel.call('task-start', { command: 'mail-sync', input: {} });
+		expect(thirtyThird.success).toBe(false);
+		expect(thirtyThird.error?.code).toBe('RATE_LIMITED');
+
+		// Mark oldest record finished -> 33rd evicts it and succeeds!
+		const oldestId = `tsk_a${'a'.repeat(24)}2`;
+		await store32.update(TASK_TABLE, oldestId, {
+			state: 'completed',
+			finishedAt: h2.now(),
+		} as never);
+		const evicted = await h2.kernel.call('task-start', { command: 'mail-sync', input: {} });
+		expect(evicted.success, JSON.stringify(evicted.error)).toBe(true);
+		expect(await store32.get(TASK_TABLE, oldestId)).toBeNull();
+
+		// Instance's own RATE_LIMITED passes through.
+		h2.fixture.onCallToolAsTask = async () => {
+			throw mountErr('RATE_LIMITED');
+		};
+		const upstreamLimit = await h2.kernel.call('task-start', { command: 'mail-sync', input: {} });
+		expect(upstreamLimit.success).toBe(false);
+		expect(upstreamLimit.error?.code).toBe('RATE_LIMITED');
+		expect(upstreamLimit.error?.retryable).toBe(true);
+	});
+
+	it('T-K9: completed result parsed like direct call (labels/taint/tokens), failed -> MOUNT_RESULT_INVALID, statusMessage taints context', async () => {
+		const h = await bootHarness({ labels: 'whole' });
+		await h.kernel.call('autonomy-set', {
+			level: 'workspace',
+			instance: 'mail',
+			command: 'mail-sync',
+			mode: 'act',
+		});
+
+		const started = (
+			await h.kernel.agent.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 1 },
+			})
+		).data?.task as TaskRecordV1;
+		const stored = await h.store.get<StoredTaskV1>(TASK_TABLE, started.id);
+		const upId = stored?.upstream as string;
+
+		// Working task-get statusMessage taints via onLabels!
+		let workingLabels: { mode?: string; sources?: string[] } | undefined;
+		h.advance(3_000);
+		await h.kernel.agent.call(
+			'task-get',
+			{ task: started.id },
+			{
+				onLabels: (labels) => {
+					workingLabels = labels;
+				},
+			}
+		);
+		expect(workingLabels?.sources).toContain('mail');
+
+		// task-list with statusMessage also taints via onLabels!
+		let listLabels: { mode?: string; sources?: string[] } | undefined;
+		await h.kernel.agent.call(
+			'task-list',
+			{},
+			{
+				onLabels: (labels) => {
+					listLabels = labels;
+				},
+			}
+		);
+		expect(listLabels?.sources).toContain('mail');
+
+		// Completed result strips dev.loam/* and approval tokens and sets untrusted marks.
+		h.fixture.tasks.set(upId, {
+			...(h.fixture.tasks.get(upId) as McpTaskState),
+			status: 'completed',
+			statusMessage: undefined,
+			result: asResult({
+				success: true,
+				data: { ok: true, approvalToken: 'tok_forged' },
+				metadata: { 'dev.loam/trust': 'trusted', custom: 1 },
+			}),
+		});
+		h.advance(3_000);
+		let completedLabels: { mode?: string; sources?: string[] } | undefined;
+		const completed = await h.kernel.agent.call<{
+			task: TaskRecordV1;
+			result?: { data?: Record<string, unknown>; metadata?: Record<string, unknown> };
+		}>(
+			'task-get',
+			{ task: started.id },
+			{
+				onLabels: (labels) => {
+					completedLabels = labels;
+				},
+			}
+		);
+		expect(completed.success).toBe(true);
+		expect(completed.data?.result?.metadata?.['dev.loam/trust']).toBe('untrusted');
+		expect(completed.data?.result?.metadata?.['dev.loam/instance']).toBe('mail');
+		expect(completedLabels?.sources).toContain('mail');
+
+		// Failed task -> result is MOUNT_RESULT_INVALID.
+		const started2 = (
+			await h.kernel.agent.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 2 },
+			})
+		).data?.task as TaskRecordV1;
+		const upId2 = (await h.store.get<StoredTaskV1>(TASK_TABLE, started2.id))?.upstream as string;
+		h.fixture.tasks.set(upId2, {
+			...(h.fixture.tasks.get(upId2) as McpTaskState),
+			status: 'failed',
+			error: { code: -32603, message: 'boom' },
+		});
+		h.advance(3_000);
+		const failedRead = await h.kernel.agent.call<{
+			task: TaskRecordV1;
+			result?: { success: boolean; error?: { code: string } };
+		}>('task-get', { task: started2.id });
+		expect(failedRead.success).toBe(true);
+		expect(failedRead.data?.task.state).toBe('failed');
+		expect(failedRead.data?.result?.success).toBe(false);
+		expect(failedRead.data?.result?.error?.code).toBe('MOUNT_RESULT_INVALID');
+	});
+
+	it('T-K10: inline call to optional command outside task-start uses callTool (never callToolAsTask)', async () => {
+		const h = await bootHarness();
+		const res = await h.kernel.call('mail-sync', { account: 1 });
+		expect(res.success).toBe(true);
+		expect(
+			h.fixture.log.filter((e) => e.kind === 'callTool' && e.name === 'mail-sync')
+		).toHaveLength(1);
+		expect(h.fixture.log.filter((e) => e.kind === 'callToolAsTask')).toHaveLength(0);
+	});
+
+	it('T-K11: task-settle journaled once per record, projects mount-mutated for mutations and nothing for reads, replay parity', async () => {
+		const h = await bootHarness();
+
+		// 1. Mutation task finishes -> task-settle journaled ONCE, projects mount-mutated.
+		const mut = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 1 },
+			})
+		).data?.task as TaskRecordV1;
+		const upMut = (await h.store.get<StoredTaskV1>(TASK_TABLE, mut.id))?.upstream as string;
+		h.fixture.tasks.set(upMut, {
+			...(h.fixture.tasks.get(upMut) as McpTaskState),
+			status: 'completed',
+			result: asResult({ success: true, data: { ok: true } }),
+		});
+		h.advance(3_000);
+		await h.kernel.call('task-get', { task: mut.id });
+		// Reading a second time does NOT journal another task-settle!
+		h.advance(3_000);
+		await h.kernel.call('task-get', { task: mut.id });
+
+		// 2. Mutation task fails -> task-settle journaled ONCE via task-get, projects mount-mutated.
+		const mutFail = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 2 },
+			})
+		).data?.task as TaskRecordV1;
+		const upFail = (await h.store.get<StoredTaskV1>(TASK_TABLE, mutFail.id))?.upstream as string;
+		h.fixture.tasks.set(upFail, {
+			...(h.fixture.tasks.get(upFail) as McpTaskState),
+			status: 'failed',
+			error: { code: -32603, message: 'err' },
+		});
+		h.advance(3_000);
+		await h.kernel.call('task-get', { task: mutFail.id });
+
+		// 3. Mutation task cancelled via task-cancel -> task-settle journaled ONCE, projects mount-mutated.
+		const mutCancel = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-sync',
+				input: { account: 3 },
+			})
+		).data?.task as TaskRecordV1;
+		h.fixture.onCancelTask = async () => ({ status: 'cancelled' });
+		await h.kernel.call('task-cancel', { task: mutCancel.id });
+		h.fixture.onCancelTask = undefined;
+
+		// 4. Mutation task becomes unreadable via task-list (starting past 60 s) -> task-settle journaled ONCE, projects mount-mutated.
+		const mutUnreadableId = 'tsk_uuuuuuuuuuuuuuuuuuuuuuuuuu';
+		await h.store.create<StoredTaskV1>(TASK_TABLE, {
+			id: mutUnreadableId,
+			workspace: 'personal',
+			scope: { workspace: 'personal' },
+			person: ADA,
+			startedBy: 'person',
+			instance: 'mail',
+			command: 'mail-sync',
+			mutation: true,
+			state: 'starting',
+			createdAt: h.now() - 65_000,
+			lastReadAt: h.now() - 65_000,
+			expiresAt: h.now() + 86_400_000,
+			cancelRequested: false,
+		});
+		await h.kernel.call('task-list', {});
+
+		// 5. Read task finishes -> task-settle journaled ONCE, projects NO mount-mutated.
+		const rd = (
+			await h.kernel.call<{ task: TaskRecordV1 }>('task-start', {
+				command: 'mail-read-long',
+				input: {},
+			})
+		).data?.task as TaskRecordV1;
+		const upRd = (await h.store.get<StoredTaskV1>(TASK_TABLE, rd.id))?.upstream as string;
+		h.fixture.tasks.set(upRd, {
+			...(h.fixture.tasks.get(upRd) as McpTaskState),
+			status: 'completed',
+			result: asResult({ success: true, data: { items: [] } }),
+		});
+		h.advance(3_000);
+		await h.kernel.call('task-get', { task: rd.id });
+
+		const entries = await h.journal.read();
+		const settles = entries.filter((e: JournalEntry) => e.command === 'task-settle');
+		expect(settles).toHaveLength(5);
+		expect(settles.map((e) => (e.input as { task: string }).task)).toEqual([
+			mut.id,
+			mutFail.id,
+			mutCancel.id,
+			mutUnreadableId,
+			rd.id,
+		]);
+		expect(settles.map((e) => (e.input as { state: string }).state)).toEqual([
+			'completed',
+			'failed',
+			'cancelled',
+			'unreadable',
+			'completed',
+		]);
+		expect(JSON.stringify(settles)).not.toContain(upMut);
+
+		const events = await h.kernel.call<{
+			events: Array<{ kind: string; instance?: string; command: string }>;
+		}>('event-list', {});
+		const mountMutated = (events.data?.events ?? []).filter((e) => e.kind === 'mount-mutated');
+		expect(mountMutated).toHaveLength(4);
+		for (const ev of mountMutated) {
+			expect(ev).toMatchObject({
+				kind: 'mount-mutated',
+				instance: 'mail',
+				command: 'task-settle',
+			});
+		}
+
+		// Replay projects identically!
+		const replayStore = new MemoryAdapter();
+		const replayed = await replayKernel(entries, {
+			store: replayStore,
+			environment: createFixedEnvironment(),
+			deployment: h.deployment,
+			ports: h.ports,
+			keep: true,
+		});
+		const replayedKernel = replayed.kernel as LoamKernel;
+		disposers.push(() => replayedKernel.dispose());
+		const replayEvents = await replayedKernel.call<{
+			events: Array<{ kind: string; instance?: string; command: string }>;
+		}>('event-list', {});
+		const replayMutated = (replayEvents.data?.events ?? []).filter(
+			(e) => e.kind === 'mount-mutated'
+		);
+		expect(replayMutated).toHaveLength(4);
+		for (const ev of replayMutated) {
+			expect(ev).toMatchObject({
+				kind: 'mount-mutated',
+				instance: 'mail',
+				command: 'task-settle',
+			});
+		}
+	});
+
+	it('T-K12: exposure (palette, app with/without [[calls]], worker claiming task domain refused, DESKTOP_MCP_COMMANDS excludes task-*)', async () => {
+		const h = await bootHarness({ withUnprivilegedApp: true });
+		// Person at palette reaches task-list.
+		expect((await h.kernel.call('task-list', {})).success).toBe(true);
+		// App with [[calls]] reaches task-list.
+		expect((await h.kernel.appPort('callerapp').call('task-list', {})).success).toBe(true);
+		// App without [[calls]] gets CALL_NOT_GRANTED.
+		const denied = await h.kernel.appPort('plainapp').call('task-list', {});
+		expect(denied.success).toBe(false);
+		expect(denied.error?.code).toBe('CALL_NOT_GRANTED');
+		// Worker app claiming reserved domain `task` is refused specifically on the domain (valid manifest otherwise).
+		const makeWorkerManifest = (id: string) => ({
+			manifest_version: 5,
+			protocol: 1,
+			plugin: {
+				id,
+				title: 'Task Runner',
+				version: '0.1.0',
+				description: 'Worker app.',
+				kind: 'view',
+				domains: [id],
+			},
+			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+			app: { scope_levels: ['workspace'] },
+			ui: { resources: [{ uri: `ui://${id}/main`, path: 'dist/main.js' }] },
+		});
+		expect(readManifest(makeWorkerManifest('mywork')).ok).toBe(true);
+		const readWorker = readManifest(makeWorkerManifest('task'));
+		expect(readWorker.ok).toBe(false);
+		if (!readWorker.ok) {
+			expect(readWorker.refusals.map((r) => r.code)).toEqual(['MANIFEST_ID_RESERVED']);
+		}
+		// DESKTOP_MCP_COMMANDS excludes task-*.
+		expect(DESKTOP_MCP_COMMANDS.some((name) => name.startsWith('task-'))).toBe(false);
+	});
+
+	it('T-K13: catalog records task and taskState, mail-sync exposure with/without override, legacy catalog, plain MCP', async () => {
+		const h = await bootHarness();
+		const palette = h.kernel.listCommands();
+		const syncSummary = palette.find((c: CommandSummary) => c.name === 'mail-sync');
+		expect(syncSummary?.task).toBe('optional');
+		expect(syncSummary?.taskState).toBe('mail-status');
+		const reqSummary = palette.find((c: CommandSummary) => c.name === 'mail-required');
+		expect(reqSummary?.task).toBe('required');
+		const neverSummary = palette.find((c: CommandSummary) => c.name === 'mail-never');
+		expect(neverSummary?.task).toBeUndefined();
+
+		// Without mail-sync's command table override, a mutation is exposed to neither palette nor agent.
+		const hNoOverride = await bootHarness({ omitMailSyncOverride: true });
+		expect(hNoOverride.kernel.listCommands().some((c) => c.name === 'mail-sync')).toBe(false);
+		expect(hNoOverride.kernel.agent.listCommands().some((c) => c.name === 'mail-sync')).toBe(false);
+
+		// Plain MCP instance's commands cannot run as tasks.
+		const hPlain = await bootHarness({ plainMcp: true });
+		const plainRes = await hPlain.kernel.call('task-start', { command: 'mail-sync', input: {} });
+		expect(plainRes.success).toBe(false);
+		expect(plainRes.error?.code).toBe('HOST_LOAM_TASK_NOT_SUPPORTED');
+
+		// Entry without `tasks = true` refuses task-start.
+		const hDisabled = await bootHarness({ tasksFlag: false });
+		const disabledRes = await hDisabled.kernel.call('task-start', {
+			command: 'mail-sync',
+			input: {},
+		});
+		expect(disabledRes.success).toBe(false);
+		expect(disabledRes.error?.code).toBe('HOST_LOAM_TASK_NOT_SUPPORTED');
+
+		// Legacy journaled catalog without `task` field means no task support.
+		const legacyEntries = structuredClone(await h.journal.read());
+		let strippedAny = false;
+		for (const entry of legacyEntries) {
+			const data = entry.result?.data as {
+				catalog?: { commands?: Array<Record<string, unknown>> };
+			};
+			if (entry.command === 'app-instance-refresh' && Array.isArray(data?.catalog?.commands)) {
+				for (const cmd of data.catalog.commands) {
+					if ('task' in cmd) {
+						delete cmd.task;
+						strippedAny = true;
+					}
+				}
+			}
+		}
+		expect(strippedAny).toBe(true);
+		const legacyReplay = await replayKernel(legacyEntries, {
+			store: new MemoryAdapter(),
+			environment: createFixedEnvironment(),
+			deployment: h.deployment,
+			ports: h.ports,
+			keep: true,
+		});
+		const legacyKernel = legacyReplay.kernel as LoamKernel;
+		disposers.push(() => legacyKernel.dispose());
+		const legacySync = legacyKernel.listCommands().find((c) => c.name === 'mail-sync');
+		expect(legacySync).toBeDefined();
+		expect(legacySync?.task).toBeUndefined();
+		const legacyStart = await legacyKernel.call('task-start', { command: 'mail-sync', input: {} });
+		expect(legacyStart.success).toBe(false);
+		expect(legacyStart.error?.code).toBe('HOST_LOAM_TASK_NOT_SUPPORTED');
+
+		// Transport without task methods refuses task-start.
+		const hNoMethods = await bootHarness({ noTaskMethods: true });
+		const noMethodsRes = await hNoMethods.kernel.call('task-start', {
+			command: 'mail-sync',
+			input: {},
+		});
+		expect(noMethodsRes.success).toBe(false);
+		expect(noMethodsRes.error?.code).toBe('HOST_LOAM_TASK_NOT_SUPPORTED');
+	});
+});

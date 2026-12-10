@@ -461,7 +461,6 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			record.agentMember && record.sponsor
 				? { id: record.agentMember, onBehalfOf: record.sponsor }
 				: undefined;
-		const allowedSet = new Set(specialist.tools);
 		const samePerson = () => deps.person() === session.person;
 		const wallClockExceeded = () =>
 			active.priorElapsedMs + Math.max(0, deps.now() - active.startedMs) >=
@@ -643,22 +642,38 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				}
 
 				const agentCommandNames = new Set(deps.agentCommands().map((cmd) => cmd.name));
+				const taskStartTarget =
+					name === 'task-start' &&
+					typeof input === 'object' &&
+					input !== null &&
+					typeof (input as { command?: unknown }).command === 'string'
+						? (input as { command: string }).command
+						: undefined;
+				const checkedName = taskStartTarget ?? name;
+				const liveSpecialistTools = new Set(
+					specialist.tools.filter((tool) => isPinnedToolLive(specialist, tool, record.scope))
+				);
+				const taskReadAllowed =
+					(name === 'task-get' || name === 'task-list' || name === 'task-cancel') &&
+					[...liveSpecialistTools].some((tool) => deps.isMounted(tool));
 				const isAllowed =
-					allowedSet.has(name) &&
-					isPinnedToolLive(specialist, name, record.scope) &&
-					agentCommandNames.has(name) &&
-					!deps.internal(name) &&
-					!deps.humanOnly(name) &&
-					!name.startsWith('auth-') &&
-					!name.startsWith('confirmation-') &&
-					!CHROME_ONLY.includes(name);
+					(taskStartTarget !== undefined
+						? liveSpecialistTools.has(taskStartTarget) && agentCommandNames.has('task-start')
+						: taskReadAllowed
+							? agentCommandNames.has(name)
+							: liveSpecialistTools.has(name) && agentCommandNames.has(name)) &&
+					!deps.internal(checkedName) &&
+					!deps.humanOnly(checkedName) &&
+					!checkedName.startsWith('auth-') &&
+					!checkedName.startsWith('confirmation-') &&
+					!CHROME_ONLY.includes(checkedName);
 
-				const instance = deps.instanceOf(name);
+				const instance = deps.instanceOf(checkedName);
 
 				if (!isAllowed) {
 					const refusedEntry: CopilotCallV1 = {
 						callId,
-						command: name,
+						command: checkedName,
 						...(instance ? { instance } : {}),
 						inputDigest,
 						mode: 'act',
@@ -670,7 +685,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					await taint.writeDelegation(session.id, structuredClone(record));
 					return fail(
 						'SPECIALIST_TOOL_REFUSED',
-						`Specialist '${record.specialist}' is not allowed to call '${name}'`,
+						`Specialist '${record.specialist}' is not allowed to call '${checkedName}'`,
 						`Use only this specialist's declared tools: ${specialist.tools.join(', ')}`
 					);
 				}
@@ -681,7 +696,14 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					call: callId,
 					delegation: record.id,
 				};
-				const answered = await deps.callAsCopilot(name, input, trace, scopeArg, agentActor);
+				const answered = await deps.callAsCopilot(
+					name,
+					input,
+					trace,
+					scopeArg,
+					agentActor,
+					liveSpecialistTools
+				);
 				const decided = decisions.get(traceKey(trace));
 				decisions.delete(traceKey(trace));
 				const labels = taint.take(trace);
