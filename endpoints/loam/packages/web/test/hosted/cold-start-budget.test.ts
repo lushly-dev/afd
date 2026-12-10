@@ -1,7 +1,7 @@
 /**
- * Regression test for #1125: P6-H1's section 14 cold-start ceiling is derived from 20 `main`
- * `Hosted development profile` medians (nearest-rank 95th percentile + 25%, rounded up),
- * replacing the interim 750 ms ceiling from #1062.
+ * Regression test for #1125 and #4783: P6-H1's section 14 cold-start ceiling is derived from the
+ * `Hosted development profile` medians of every event the job gates (nearest-rank 95th percentile
+ * + 25%, rounded up), replacing 405 ms from 20 `main` runs, itself replacing the interim 750 ms from #1062.
  */
 import { describe, expect, it } from 'vitest';
 import hostedConfig, { orderHostedSpecs, ProfileFirstSequencer } from '../../vitest.hosted.config';
@@ -10,7 +10,7 @@ import {
 	COLD_START_LOCAL_NOTE,
 	COLD_STARTS,
 	LOCAL_BOUNDS,
-	P6_H1_MAIN_MEDIANS_MS,
+	P6_H1_MEDIANS_MS,
 	p95CeilingMs,
 	SECTION_14_CEILINGS,
 	TOOLS_LIST_P95_MS,
@@ -30,13 +30,22 @@ describe('P6-H1 section 14 cold-start ceiling (#1125)', () => {
 		expect(() => p95CeilingMs([])).toThrow();
 	});
 
-	it('sets SECTION_14_CEILINGS.coldStartMs from the 20 main medians and replaces the interim 750 ms', () => {
-		expect(P6_H1_MAIN_MEDIANS_MS.length).toBeGreaterThanOrEqual(20);
-		const computed = p95CeilingMs(P6_H1_MAIN_MEDIANS_MS);
+	it('sets SECTION_14_CEILINGS.coldStartMs from every event the job gates (#4783), not main alone', () => {
+		const all = Object.values(P6_H1_MEDIANS_MS).flat();
+		expect(all).toHaveLength(110);
+		expect(Object.keys(P6_H1_MEDIANS_MS).sort()).toEqual([
+			'main',
+			'mergeGroup',
+			'pullRequest',
+			'workflowDispatch',
+		]);
+		const computed = p95CeilingMs(all);
 		expect(SECTION_14_CEILINGS.coldStartMs).toBe(computed);
-		expect(SECTION_14_CEILINGS.coldStartMs).toBe(405);
+		expect(SECTION_14_CEILINGS.coldStartMs).toBe(477);
+		// The merge-group run #4783 reported (48296524532, 428 ms) is a sample, and the ceiling stands above every one.
+		expect(P6_H1_MEDIANS_MS.mergeGroup).toContain(428);
+		expect(SECTION_14_CEILINGS.coldStartMs).toBeGreaterThan(Math.max(...all));
 		expect(SECTION_14_CEILINGS.coldStartMs).toBeLessThan(750);
-		expect(SECTION_14_CEILINGS.coldStartMs).toBeGreaterThan(Math.max(...P6_H1_MAIN_MEDIANS_MS));
 		expect(COLD_STARTS).toBe(5);
 		expect(LOCAL_BOUNDS).toEqual({ coldStartMs: 3_000, residentMb: 300 });
 		expect(assertsSection14Ceilings({ CI: 'true' })).toBe(true);
