@@ -42,12 +42,10 @@ pub use query::{
 };
 pub use store_trait::MemoryStore;
 
-/// `memory-record.v1.json`'s version: a record version whose envelope is version 2.
-pub const MEMORY_RECORD_VERSION: u32 = 1;
-/// `memory-record.v2.json`'s version (phase 5 section 2.4): a record version whose envelope is
-/// version 3, which every version written from phase 5 step 5 on has. A version written before
-/// stays version 1.
-pub const MEMORY_RECORD_VERSION_2: u32 = 2;
+/// `memory-record.v3.json`'s version (phase 7 step 1, D259): the one memory record version, with
+/// envelope version 5. Versions 1 and 2 collapsed into it when `umbel workspace migrate`
+/// rewrote their envelopes.
+pub const MEMORY_RECORD_VERSION: u32 = 3;
 /// The longest `subject`, in characters.
 pub const MAX_MEMORY_SUBJECT_CHARS: usize = 256;
 /// The largest `text` the store takes, in bytes (capture and import; remember's 16 KiB is the
@@ -220,7 +218,7 @@ pub struct Observations {
     pub sessions: u64,
 }
 
-/// One record at one version, as `memory-show` returns it (`memory-record.v1.json`).
+/// One record at one version, as `memory-show` returns it (`memory-record.v3.json`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryRecord {
     /// `mem-` and 24 hex digits.
@@ -279,16 +277,12 @@ impl MemoryRecord {
             .and_then(Authority::parse)
     }
 
-    /// The record as `memory-record.v1.json`.
+    /// The record as `memory-record.v3.json`.
     #[must_use]
     pub fn to_json(&self) -> Value {
         let instant = |ms: Option<Millis>| ms.map(format_instant);
         json!({
-            "version": if self.provenance.version >= 3 {
-                MEMORY_RECORD_VERSION_2
-            } else {
-                MEMORY_RECORD_VERSION
-            },
+            "version": MEMORY_RECORD_VERSION,
             "id": self.id,
             "recordVersion": self.record_version,
             "class": self.class.as_str(),

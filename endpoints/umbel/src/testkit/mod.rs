@@ -7,6 +7,7 @@
 
 pub mod hold;
 pub mod mcp;
+pub mod migrated;
 
 #[cfg(feature = "cli")]
 use crate::cli::{Console, Environment};

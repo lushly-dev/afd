@@ -155,7 +155,46 @@ fn migrate(root: &Path, backup: &str, now: &str) -> Result<Outcome, CommandError
     };
     let workspace = Workspace::open_for_migration(&located).map_err(|e| workspace_error(&e))?;
     let mut warnings = retired_manifests(root, workspace.config());
-    if from == CONFIG_VERSION {
+    let new_text = if from == CONFIG_VERSION {
+        None
+    } else {
+        Some(migrated_config(root, &workspace, &text, from)?)
+    };
+    // The copy comes first (D214 (3)), and `workspace-backup` copies embedded spaces only. A
+    // workspace with a PostgreSQL space is refused for good (phase 7 section 1 item 10): no
+    // preview shipped one.
+    let on_postgres: Vec<&str> = workspace
+        .config()
+        .backends
+        .space_backends
+        .iter()
+        .map(|(space, _)| space.as_str())
+        .collect();
+    // What a sealed host checks before it touches `state/`, which this path opens without: a
+    // real directory, and no host-state move begun or finished (the backup would write there).
+    let state_dir = workspace.layout().state_dir();
+    match fs::symlink_metadata(&state_dir) {
+        Ok(meta) if !meta.file_type().is_dir() => {
+            return Err(workspace_error(&WorkspaceError::unwritable(
+                &state_dir,
+                "state path exists and is not a directory; nothing was changed",
+            )));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(workspace_error(&WorkspaceError::unwritable(
+                &state_dir, error,
+            )));
+        }
+    }
+    // Everything the collapse would move is read and checked before anything is copied: the
+    // journal, every space's event stream and every embedded space's stores, whatever backend
+    // the other spaces use.
+    let collapse = super::collapse::plan(&workspace)?;
+    if new_text.is_none() && collapse.is_empty() {
+        // Nothing here to move. A PostgreSQL space's rows are not read by this command; one the
+        // host refuses as retired takes the route the refusal below names.
         return Ok(Outcome {
             data: json!({
                 "migrated": [],
@@ -165,19 +204,96 @@ fn migrate(root: &Path, backup: &str, now: &str) -> Result<Outcome, CommandError
             warnings,
         });
     }
-    let Some(new_text) = with_version(&text, "config_version", from, CONFIG_VERSION) else {
+    if !on_postgres.is_empty() {
+        return Err(crate::store::command_error(
+            &umbel_store::StoreError::Unsupported(format!(
+                "umbel workspace migrate takes workspace-backup's copy first, which holds embedded SQLite/Tantivy spaces only, and space(s) {} are on PostgreSQL; nothing was changed",
+                on_postgres.join(", ")
+            )),
+        )
+        .with_suggestion(
+            "umbel workspace migrate moves embedded workspaces only: move each PostgreSQL space to the embedded store with `umbel call store-move` from the umbel that last ran this workspace, then run umbel workspace migrate again.",
+        ));
+    }
+    crate::backends::state::check_single_mode_markers(&workspace)
+        .map_err(|error| error.to_command_error())?;
+    let workspace = Arc::new(workspace);
+    let stores: crate::store::Hub = Arc::new(crate::store::Stores::new(Arc::clone(&workspace)));
+    // Resolved before the backup creates it, which a second resolution would refuse.
+    let target = super::store_backup::destination(&workspace, backup)?;
+    let taken = super::workspace_backup::backup(&workspace, &stores, backup, now)?;
+    drop(stores);
+    // The backup's manifest names umbel.toml by its digest alone; a downgrade needs the file
+    // itself, so the old one goes beside the manifest (restore reads only what it lists). Should
+    // that write fail, the copy goes too, so the same command can run again.
+    let kept = target.join("umbel.toml");
+    write_private(&kept, &text).map_err(|error| {
+        let _ = fs::remove_dir_all(&target);
+        workspace_error(&WorkspaceError::unwritable(&kept, error))
+    })?;
+    // Once the collapse has written, the backup stays: it holds the workspace as it was.
+    let kept_backup = |mut error: CommandError| {
+        error.message = format!(
+            "{} The backup in {} holds the workspace as it was before this run.",
+            error.message,
+            target.display()
+        );
+        error
+    };
+    if !collapse.is_empty() {
+        super::collapse::apply(&workspace).map_err(kept_backup)?;
+    }
+    let mut migrated = Vec::new();
+    if let Some(new_text) = &new_text {
+        replace_file(&path, new_text, "migrating").map_err(|error| {
+            let error = workspace_error(&WorkspaceError::unwritable(&path, error));
+            if collapse.is_empty() {
+                // Nothing was written yet: the copy goes too, so the same command can run again.
+                let _ = fs::remove_dir_all(&target);
+                error
+            } else {
+                kept_backup(error)
+            }
+        })?;
+        migrated.push(json!({
+            "shape": "workspace-config",
+            "file": "umbel.toml",
+            "from": from,
+            "to": CONFIG_VERSION,
+        }));
+    }
+    migrated.extend(collapse.migrated());
+    warnings.extend(super::workspace_backup::warnings(&taken));
+    Ok(Outcome {
+        data: json!({
+            "migrated": migrated,
+            "backup": taken,
+            "configVersion": CONFIG_VERSION,
+        }),
+        warnings,
+    })
+}
+
+/// `umbel.toml` at configuration version 10, read the same as `text` at version `from`.
+fn migrated_config(
+    root: &Path,
+    workspace: &Workspace,
+    text: &str,
+    from: u32,
+) -> Result<String, CommandError> {
+    let Some(new_text) = with_version(text, "config_version", from, CONFIG_VERSION) else {
         return Err(unsafe_migration(
             "config_version is not one plain `config_version = <n>` line before the first table",
         ));
     };
-    if !changes_only(&text, &new_text, "config_version", CONFIG_VERSION) {
+    if !changes_only(text, &new_text, "config_version", CONFIG_VERSION) {
         return Err(unsafe_migration(
             "the rewrite would change more than config_version",
         ));
     }
     // A key reserved at the old version had no effect there; one version 10 reads (or refuses)
     // would change what the file means. The deployer removes it first, which keeps the meaning.
-    let reserved_before = ConfigFile::parse_retired(&text)
+    let reserved_before = ConfigFile::parse_retired(text)
         .map_err(|e| workspace_error(&e))?
         .scan_keys()
         .reserved;
@@ -208,81 +324,7 @@ fn migrate(root: &Path, backup: &str, now: &str) -> Result<Outcome, CommandError
             "configuration version {from} would not read the same at version {CONFIG_VERSION}"
         )));
     }
-    // The copy comes first (D214 (3)), and `workspace-backup` copies embedded spaces only. A
-    // workspace with a PostgreSQL space is refused for good (phase 7 section 1 item 10): no
-    // preview shipped one.
-    let on_postgres: Vec<&str> = workspace
-        .config()
-        .backends
-        .space_backends
-        .iter()
-        .map(|(space, _)| space.as_str())
-        .collect();
-    if !on_postgres.is_empty() {
-        return Err(crate::store::command_error(
-            &umbel_store::StoreError::Unsupported(format!(
-                "umbel workspace migrate takes workspace-backup's copy first, which holds embedded SQLite/Tantivy spaces only, and space(s) {} are on PostgreSQL; nothing was changed",
-                on_postgres.join(", ")
-            )),
-        )
-        .with_suggestion(
-            "umbel workspace migrate moves embedded workspaces only: move each PostgreSQL space to the embedded store with `umbel call store-move` from the umbel that last ran this workspace, then run umbel workspace migrate again.",
-        ));
-    }
-    // What a sealed host checks before it touches `state/`, which this path opens without: a
-    // real directory, and no host-state move begun or finished (the backup would write there).
-    let state_dir = workspace.layout().state_dir();
-    match fs::symlink_metadata(&state_dir) {
-        Ok(meta) if !meta.file_type().is_dir() => {
-            return Err(workspace_error(&WorkspaceError::unwritable(
-                &state_dir,
-                "state path exists and is not a directory; nothing was changed",
-            )));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(workspace_error(&WorkspaceError::unwritable(
-                &state_dir, error,
-            )));
-        }
-    }
-    crate::backends::state::check_single_mode_markers(&workspace)
-        .map_err(|error| error.to_command_error())?;
-    let workspace = Arc::new(workspace);
-    let stores: crate::store::Hub = Arc::new(crate::store::Stores::new(Arc::clone(&workspace)));
-    // Resolved before the backup creates it, which a second resolution would refuse.
-    let target = super::store_backup::destination(&workspace, backup)?;
-    let taken = super::workspace_backup::backup(&workspace, &stores, backup, now)?;
-    drop(stores);
-    // The backup's manifest names umbel.toml by its digest alone; a downgrade needs the file
-    // itself, so the old one goes beside the manifest (restore reads only what it lists). Should
-    // either write fail, the copy goes too, so the same command can run again.
-    let kept = target.join("umbel.toml");
-    write_private(&kept, &text)
-        .map_err(|error| WorkspaceError::unwritable(&kept, error))
-        .and_then(|()| {
-            replace_file(&path, &new_text, "migrating")
-                .map_err(|error| WorkspaceError::unwritable(&path, error))
-        })
-        .map_err(|error| {
-            let _ = fs::remove_dir_all(&target);
-            workspace_error(&error)
-        })?;
-    warnings.extend(super::workspace_backup::warnings(&taken));
-    Ok(Outcome {
-        data: json!({
-            "migrated": [{
-                "shape": "workspace-config",
-                "file": "umbel.toml",
-                "from": from,
-                "to": CONFIG_VERSION,
-            }],
-            "backup": taken,
-            "configVersion": CONFIG_VERSION,
-        }),
-        warnings,
-    })
+    Ok(new_text)
 }
 
 struct Migrate {
@@ -334,13 +376,13 @@ impl CommandHandler for Migrate {
 pub(crate) fn workspace_migrate(root: PathBuf, workspace: Option<Arc<Workspace>>) -> Builtin {
     let definition = CommandDefinition::new(
         "workspace-migrate",
-        "Move a workspace holding a retired version of a shape to the one version this umbel reads: back it up into a new directory with workspace-backup first, then rewrite umbel.toml's config_version (1 to 9 become 10, read the same). Changes nothing when the workspace is current, and refuses a version it does not know",
+        "Move a workspace holding a retired version of a shape to the one version this umbel reads: check everything first, back it up into a new directory with workspace-backup, then rewrite umbel.toml's config_version (1 to 9 become 10), the journal's envelope and event-version stamps, each space's event stream (events 0 to 4 become 5) and each declared embedded space's stores (provenance envelopes 0 to 4 become 5, proposals 1 to 4 become 5, memory records 1 and 2 become 3, store traits 5), each read the same. Changes nothing when the workspace is current, refuses a version it does not know, and refuses a workspace with a PostgreSQL space while anything needs moving",
         vec![],
         Migrate { root, workspace },
     )
     .with_category("workspace")
     .with_returns(returns_object(
-        "migrated (each shape, file, from and to), backup (what workspace-backup returned, or null when nothing was migrated) and configVersion",
+        "migrated (each shape, file, from and to, with count for the shapes counted by line or row: event, provenance-envelope, proposal and memory-record), backup (what workspace-backup returned, or null when nothing was migrated) and configVersion",
     ))
     .as_mutation()
     .with_expose(super::cli_only());

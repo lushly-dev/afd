@@ -263,9 +263,9 @@ impl PgMemoryStore {
                         ));
                     }
                     let Some(assurance) = req_c.assurance.clone().filter(|a| {
-                        a.is_valid(umbel_store::MEMORY_ENVELOPE_VERSION)
-                            || (a.level == "declared"
-                                && a.is_valid(umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION))
+                        // A memory confirmation records terminal, verified, embedder or declared (with
+                        // its evidence); never local (H3).
+                        a.is_valid() && a.level != "local"
                     }) else {
                         return Err(StoreError::invalid(
                             "memory-confirm: the host records how the person was proven (assurance)",
@@ -292,11 +292,7 @@ impl PgMemoryStore {
                         req_c.trace_id.clone(),
                         |v| {
                             v.envelope.authority = Some(Authority::Person.as_str().to_owned());
-                            v.envelope.version = if assurance.level == "declared" {
-                                umbel_store::DECLARED_ASSURANCE_ENVELOPE_VERSION
-                            } else {
-                                umbel_store::MEMORY_ENVELOPE_VERSION
-                            };
+                            v.envelope.version = umbel_store::ENVELOPE_VERSION;
                             if v.envelope.delegation_chain.is_none() {
                                 v.envelope.delegation_chain = Some(Vec::new());
                             }

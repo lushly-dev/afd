@@ -402,7 +402,7 @@ async fn the_gate_sets_changes_from_what_the_call_wrote_and_the_event_carries_th
     );
     let stream = events(dir.path(), "main");
     assert_eq!(stream.len(), 1);
-    assert_eq!(stream[0]["version"], 4);
+    assert_eq!(stream[0]["version"], 5);
     assert_eq!(
         stream[0]["changes"],
         json!({"fromRev": 1, "toRev": 2, "count": 2})
@@ -424,19 +424,42 @@ async fn the_gate_sets_changes_from_what_the_call_wrote_and_the_event_carries_th
 
 #[tokio::test]
 async fn the_delegation_chain_and_a_confirmation_are_the_hosts_alone() {
-    // Phase 5 step 6: a version 3 record's chain is the writing caller's, whatever the plugin
-    // sent; an earlier version holds none; no document or record is ever confirmed.
+    // Phase 5 step 6: a record's chain is the writing caller's, whatever the plugin sent, and no
+    // document or record is ever confirmed. Phase 7 step 1 (D259): the envelope is version 5;
+    // an older one a plugin sends is refused, and nothing is written.
     let (_dir, host) = standard();
-    for (id, version, chain) in [
-        ("r3", 3, json!([])),
-        ("r2", 2, Value::Null),
-        ("r1", 1, Value::Null),
-    ] {
+    let mut args = json!({ "kind": "note", "id": "r5", "version": 5, "forge_chain": true });
+    args["body"] = json!({ "n": "r5" });
+    let written = run(&host, "sp-write", "main", "record-put", args).await;
+    assert!(written.success, "{written:?}");
+    let envelope = result(
+        &run(
+            &host,
+            "sp-read",
+            "main",
+            "record-envelope",
+            json!({ "kind": "note", "id": "r5" }),
+        )
+        .await,
+    );
+    assert_eq!(envelope["version"], 5, "{envelope}");
+    // The library caller has no token: an empty chain.
+    assert_eq!(envelope["delegationChain"], json!([]), "{envelope}");
+    assert!(
+        envelope.get("confirmation").is_none_or(Value::is_null),
+        "{envelope}"
+    );
+    for (id, version) in [("r4", 4), ("r3", 3), ("r1", 1)] {
         let mut args = json!({ "kind": "note", "id": id, "version": version, "forge_chain": true });
         args["body"] = json!({ "n": id });
-        let written = run(&host, "sp-write", "main", "record-put", args).await;
-        assert!(written.success, "{id}: {written:?}");
-        let envelope = result(
+        let refused = run(&host, "sp-write", "main", "record-put", args).await;
+        assert_eq!(code(&refused), "INVALID", "{id}");
+        let message = &refused.error.as_ref().unwrap().message;
+        assert!(
+            message.contains("STORE_PROVENANCE_REQUIRED") && message.contains("version must be 5"),
+            "{id}: {message}"
+        );
+        let missing = result(
             &run(
                 &host,
                 "sp-read",
@@ -446,20 +469,7 @@ async fn the_delegation_chain_and_a_confirmation_are_the_hosts_alone() {
             )
             .await,
         );
-        assert_eq!(envelope["version"], version, "{envelope}");
-        // The library caller has no token: an empty chain in version 3, none before it.
-        assert_eq!(
-            envelope
-                .get("delegationChain")
-                .cloned()
-                .unwrap_or(Value::Null),
-            chain,
-            "{id}: {envelope}"
-        );
-        assert!(
-            envelope.get("confirmation").is_none_or(Value::is_null),
-            "{id}: {envelope}"
-        );
+        assert_eq!(missing, Value::Null, "{id}: nothing was written");
     }
 }
 
@@ -481,10 +491,10 @@ async fn host_owned_keys_cannot_be_forged_through_the_gate() {
     assert!(meta.get("dev.umbel/replay").is_none(), "{meta}");
     // The mutation and event version are the host's, whatever the plugin said.
     assert_eq!(meta["dev.umbel/mutation"], json!(true));
-    assert_eq!(meta["dev.umbel/event-version"], json!(4));
+    assert_eq!(meta["dev.umbel/event-version"], json!(5));
     assert_eq!(meta["dev.umbel/plugin"]["id"], "sp");
     let stream = events(dir.path(), "main");
-    assert_eq!(stream[0]["version"], 4);
+    assert_eq!(stream[0]["version"], 5);
     assert!(stream[0].get("changes").is_none(), "{:?}", stream[0]);
 }
 

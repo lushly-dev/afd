@@ -16,7 +16,7 @@ use umbel_store::archive::{
 use umbel_store::memory::MemoryFlag;
 use umbel_store::{
     AccessSet, Actor, ContentHash, DocGraph, DocumentWrite, Envelope, Rev, StoreError,
-    canonical_json, check_identifier, check_record, record_target,
+    canonical_json, check_carried_record, check_identifier, record_target,
 };
 use zeroize::Zeroizing;
 
@@ -276,7 +276,7 @@ pub fn import_pg_move_stream_channel(
                     let meta_json = serde_json::to_string(&Value::Object(obj))
                         .map_err(|e| StoreError::invalid(format!("document metadata json: {e}")))?;
                     let doc = DocumentWrite::from_metadata_json(&meta_json, raw_bytes)?;
-                    doc.check(&space_id)?;
+                    doc.check_carried(&space_id)?;
                     let canon_acc = canonical_access_tokens(doc.access.tokens());
                     doc_access.insert(doc.id.clone(), canon_acc.clone());
                     seen_docs.insert(
@@ -376,7 +376,7 @@ pub fn import_pg_move_stream_channel(
                     };
                     let env: Envelope = serde_json::from_value(envelope)
                         .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
-                    check_record(&ns, &record_kind, &id, &body, &env, &space_id)?;
+                    check_carried_record(&ns, &record_kind, &id, &body, &env, &space_id)?;
                     let hash = ContentHash::of(canonical_json(&body).as_bytes());
                     let target = record_target(&ns, &record_kind, &id);
                     let rec_access = canonical_access_tokens(&env.access);

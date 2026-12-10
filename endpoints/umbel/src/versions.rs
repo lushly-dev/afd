@@ -16,37 +16,36 @@ pub use crate::workspace::{CONFIG_VERSION, CONFIG_VERSIONS, RETIRED_CONFIG_VERSI
 
 /// The principal projection, version 0.
 pub use crate::principal::PRINCIPAL_VERSION;
-/// The provenance envelope this host writes, version 3 (phase 5 section 2.4, from step 5): the
-/// writing principal's `delegationChain`, and a confirmation's `assurance`. It reads versions 0
-/// to 2 in events and stored rows already written.
-pub const PROVENANCE_VERSION: u32 = 3;
-/// An event this host writes, version 4 (#3415): event version 3 from a host that sets a
-/// records-lane plugin's event access from the records its call wrote (#3296). It reads version 0
-/// to 3 lines as written, a plugin event of version 3 with access `["space"]` as its
-/// writer's alone ([`crate::events::access_of`]).
-pub const EVENT_VERSION: u32 = 4;
+/// The provenance envelope this host reads and writes, version 5 (`schemas/provenance-envelope.v5.json`;
+/// the phase 7 specification, section 1; D259): versions 0 to 4 collapsed into it, every field
+/// present, each older value read as written. The store's `umbel_store::ENVELOPE_VERSION` is the
+/// same number.
+pub const PROVENANCE_VERSION: u32 = 5;
+const _: () = assert!(PROVENANCE_VERSION == umbel_store::ENVELOPE_VERSION);
+/// The event this host reads and writes, version 5 (`schemas/event.v5.json`, D259): versions 0
+/// to 4 collapsed into it. `umbel workspace migrate` applied D233's read rule as a rewrite: a
+/// plugin event of version 3 whose access was exactly `["space"]` is its writer's alone.
+pub const EVENT_VERSION: u32 = 5;
 /// A cursor, version 0 (`v0:<space>:<seq>`).
 pub const CURSOR_VERSION: u32 = 0;
-/// The store traits, version 4 (phase 6 step 2, D133 amended under D170). `umbel-store` owns
+/// The store traits, version 5 (phase 7 step 1, D259: one envelope version). `umbel-store` owns
 /// the constant.
 pub use umbel_store::STORE_TRAITS_VERSION as STORE_VERSION;
 /// The document record, version 1 (`schemas/document.v1.json`).
 pub const DOCUMENT_VERSION: u32 = 1;
 /// The locator, version 1 (`schemas/locator.v1.json`).
 pub const LOCATOR_VERSION: u32 = 1;
-/// The proposal record version the knowledge plugin writes, 4 (`schemas/proposal.v4.json`, the auth
-/// profiles specification section 12, #3953): version 3 with a decision over MCP that may record a
-/// `declared` login and its evidence, the envelope still version 3. Version 3
-/// (`schemas/proposal.v3.json`, phase 5 sections 2.4 and 7.3, from step 6) was version 2 with
-/// envelope version 3 and a decision that records how its person was proven. A version 1 to 3
-/// record stays in its own version.
-pub const PROPOSAL_VERSION: u32 = 4;
-/// Every proposal record version a deployment holds, read side by side (phase 5 section 2).
-pub const PROPOSAL_VERSIONS: &[u32] = &[1, 2, 3, 4];
-/// The memory record this host writes, version 2 (`schemas/memory-record.v2.json`, phase 5
-/// section 2.4, from step 5): version 1 with envelope version 3. A version written before stays
-/// version 1.
-pub const MEMORY_VERSION: u32 = 2;
+/// The proposal record the knowledge plugin reads and writes, version 5 (`schemas/proposal.v5.json`,
+/// D259): versions 1 to 4 collapsed into it, nesting envelope version 5. Every field is present;
+/// a record migrated from an older version keeps each value as it was written (a version 1
+/// decision with no `channel`, a version 1 or 2 decision with no `assurance`).
+pub const PROPOSAL_VERSION: u32 = 5;
+/// Every proposal record version a deployment holds: version 5 alone.
+pub const PROPOSAL_VERSIONS: &[u32] = &[PROPOSAL_VERSION];
+/// The memory record this host reads and writes, version 3 (`schemas/memory-record.v3.json`,
+/// D259): versions 1 and 2 collapsed into it, with envelope version 5.
+pub const MEMORY_VERSION: u32 = 3;
+const _: () = assert!(MEMORY_VERSION == umbel_store::memory::MEMORY_RECORD_VERSION);
 /// The memory key file, version 1 (`PRAGMA user_version` of `memory.keys`, phase 3 section 5.4).
 pub const MEMORY_KEYS_VERSION: u32 = 1;
 /// The capture contract, version 1 (`schemas/capture.v1.json`, phase 3 section 10.1).
@@ -57,22 +56,28 @@ pub const BUNDLE_VERSION: u32 = 1;
 /// `schemas/curator-report.v1.json`, phase 4 sections 2.3 and 7.2).
 pub const CURATOR_VERSION: u32 = 1;
 
-// Phase 5 (specification section 2). Each list names the versions of a shape a phase 5 deployment
-// reads side by side, as `workspace-show` reports them; the constants above are the versions this
-// host writes (the principal from step 2a, the envelope, event and memory record from step 5, the
-// proposal from step 6, cursors and locators from step 7).
+// Phase 5 (specification section 2). Each list names the versions of a shape a deployment reads
+// side by side, as `workspace-show` reports them; the constants above are the versions this host
+// writes. Since phase 7 step 1 (D259) the envelope, the event, the proposal and the memory record
+// list one version each.
 
 /// Every principal projection version (`schemas/principal.v0.json`, `principal.v1.json`).
 pub const PRINCIPAL_VERSIONS: &[u32] = &[0, 1];
-/// Every provenance envelope version (`schemas/provenance-envelope.v0.json` to `.v4.json`). Version
-/// 4 is version 3 with the `local` or `declared` assurance, written only for an envelope that
-/// carries one (the Ideas host-review specification, section 6.4; the auth profiles specification,
-/// section 6.3, D237).
-pub const ENVELOPE_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
-/// Every event version (`schemas/event.v0.json` to `event.v4.json`).
-pub const EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
-/// Every memory record version (`schemas/memory-record.v1.json`, `memory-record.v2.json`).
-pub const MEMORY_VERSIONS: &[u32] = &[1, 2];
+/// Every provenance envelope version: version 5 alone.
+pub const ENVELOPE_VERSIONS: &[u32] = &[PROVENANCE_VERSION];
+/// Every event version: version 5 alone.
+pub const EVENT_VERSIONS: &[u32] = &[EVENT_VERSION];
+/// Every memory record version: version 3 alone.
+pub const MEMORY_VERSIONS: &[u32] = &[MEMORY_VERSION];
+/// The retired provenance envelope versions `umbel workspace migrate` reads (D259).
+pub const RETIRED_ENVELOPE_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
+/// The retired event versions `umbel workspace migrate` reads (D259).
+pub const RETIRED_EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
+/// The retired proposal versions `umbel workspace migrate` reads (D259).
+pub const RETIRED_PROPOSAL_VERSIONS: &[u32] = &[1, 2, 3, 4];
+/// The retired memory record versions (D259): a memory record's version follows its envelope's,
+/// so `umbel workspace migrate` moves them by rewriting the envelope.
+pub const RETIRED_MEMORY_VERSIONS: &[u32] = &[1, 2];
 /// Every cursor string version (`schemas/cursor.v0.json`, `cursor.v1.json`, phase 5 section 9.3).
 pub const CURSOR_VERSIONS: &[u32] = &[0, 1];
 /// Every locator version (`schemas/locator.v1.json`, `locator.v2.json`, phase 5 section 9.3).
@@ -159,6 +164,10 @@ pub const SCHEMA_SURFACES: &[(&str, &[u32])] = &[
 /// specification section 1; D259).
 const RETIRED: &str = "retired by the collapse (D259): an input of umbel workspace migrate or plugin manifest-upgrade, which the host no longer reads";
 
+/// Why a retired envelope, event, proposal or memory record version's schema file stays in
+/// `schemas/` (phase 7 specification section 1; D259).
+const RETIRED_DATA: &str = "retired by the collapse (D259): an input of umbel workspace migrate, which the host no longer reads";
+
 /// Schema files in `schemas/` that are not the host's surfaces, with the reason. Every other file
 /// there is a version [`SCHEMA_SURFACES`] lists, or the `versions::` tests fail.
 pub const NOT_SURFACES: &[(&str, &str)] = &[
@@ -179,6 +188,22 @@ pub const NOT_SURFACES: &[(&str, &str)] = &[
     ("plugin-manifest.v6.json", RETIRED),
     ("plugin-manifest.v7.json", RETIRED),
     ("plugin-manifest.v8.json", RETIRED),
+    ("provenance-envelope.v0.json", RETIRED_DATA),
+    ("provenance-envelope.v1.json", RETIRED_DATA),
+    ("provenance-envelope.v2.json", RETIRED_DATA),
+    ("provenance-envelope.v3.json", RETIRED_DATA),
+    ("provenance-envelope.v4.json", RETIRED_DATA),
+    ("event.v0.json", RETIRED_DATA),
+    ("event.v1.json", RETIRED_DATA),
+    ("event.v2.json", RETIRED_DATA),
+    ("event.v3.json", RETIRED_DATA),
+    ("event.v4.json", RETIRED_DATA),
+    ("proposal.v1.json", RETIRED_DATA),
+    ("proposal.v2.json", RETIRED_DATA),
+    ("proposal.v3.json", RETIRED_DATA),
+    ("proposal.v4.json", RETIRED_DATA),
+    ("memory-record.v1.json", RETIRED_DATA),
+    ("memory-record.v2.json", RETIRED_DATA),
     (
         "person-decision.v1.json",
         "superseded by version 2; the person store migrates its rows at open and serves version 2 alone",

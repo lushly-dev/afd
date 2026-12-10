@@ -953,6 +953,28 @@ fn restore(
         {
             continue;
         }
+        // A backup taken before the collapse to one version (D259) is restored as it was taken:
+        // its stores open again only after `umbel workspace migrate`, which this restore names.
+        if let Err(umbel_store::StoreError::MigrationRequired(what)) =
+            umbel_store_embedded::collapse::check_collapsed(
+                &layout.space_state_dir(id),
+                std::time::Duration::from_millis(workspace.config().store.lock_timeout_ms),
+            )
+        {
+            warnings.push(Warning::new(
+                crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED,
+                format!(
+                    "space `{id}`: {what}, which this umbel no longer reads; its stores were restored without their check. Run `umbel workspace migrate backup=<dir>` to move the workspace to the versions this umbel reads"
+                ),
+            ));
+            checked.push(json!({
+                "space": id.as_str(),
+                "indexRetired": index_retired,
+                "migrationRequired": true,
+                "checks": [],
+            }));
+            continue;
+        }
         let checks = match stores
             .space(id.as_str())
             .map_err(|error| command_error(&error))

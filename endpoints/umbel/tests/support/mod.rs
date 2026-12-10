@@ -443,6 +443,8 @@ pub fn schema_validator(stem: &str) -> Validator {
         "event.v3",
         "event.v4",
         "cursor.v1",
+        "provenance-envelope.v5",
+        "event.v5",
     ]
     .iter()
     .map(|stem| {
@@ -488,10 +490,10 @@ pub fn stream_bytes(dir: &Path, space: &str) -> Vec<u8> {
     std::fs::read(events_path(dir, space)).unwrap_or_default()
 }
 
-/// Assert that `event` is valid against `event.v0.json`.
+/// Assert that `event` is valid against the validator given (`event.v5.json` for what this host writes).
 pub fn assert_event_valid(validator: &Validator, event: &Value) {
     if let Err(error) = validator.validate(event) {
-        panic!("event is not valid against event.v0.json: {error}\n{event}");
+        panic!("event is not valid against its schema: {error}\n{event}");
     }
 }
 

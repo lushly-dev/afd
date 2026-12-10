@@ -1183,3 +1183,72 @@ async fn embedded_restore_refuses_unresolved_wrapped_descriptors_unless_destroye
         );
     }
 }
+
+/// An archive `store-backup` wrote before the collapse to one version (D259, #1931) holds
+/// envelopes this umbel no longer reads: `store-restore` refuses it before writing anything and
+/// names the route forward, restoring with the umbel that wrote it and then migrating.
+#[tokio::test]
+async fn an_archive_holding_an_old_envelope_version_is_refused_naming_the_migrator() {
+    let ws_a = support::workspace(&combined_embedded_toml());
+    {
+        let host_a = seal_combined(ws_a.path(), None);
+        seed_space(&host_a, "main").await;
+    }
+    let bak = cli_combined(ws_a.path(), &["call", "store-backup", "path=backups/snap"]).await;
+    assert_eq!(bak.code, 0, "{}", bak.stdout);
+
+    let ws = support::workspace(&combined_embedded_toml());
+    let dir = ws.path().join("backups/old");
+    copy_dir_recursive(&ws_a.path().join("backups/snap"), &dir);
+    // The first item that holds an envelope, as version 4 wrote it.
+    let mut aged = None;
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".jsonl"))
+        .collect();
+    names.sort();
+    'files: for name in names {
+        let path = dir.join(&name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        for line in &mut lines {
+            let mut item: Value = serde_json::from_str(line).unwrap();
+            if item["envelope"]["version"].is_u64() {
+                item["envelope"]["version"] = json!(4);
+                *line = serde_json::to_string(&item).unwrap();
+                std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+                aged = Some(name);
+                break 'files;
+            }
+        }
+    }
+    let aged = aged.expect("the seeded archive holds an envelope");
+    recompute_manifest_digests(&dir);
+
+    let res = cli_combined(ws.path(), &["call", "store-restore", "path=backups/old"]).await;
+    assert_ne!(res.code, 0, "{}", res.stdout);
+    let err = &res.json()["error"];
+    assert_eq!(err["code"], json!("WORKSPACE_MIGRATION_REQUIRED"), "{err}");
+    assert!(
+        err["message"].as_str().unwrap().contains(&aged)
+            && err["message"]
+                .as_str()
+                .unwrap()
+                .contains("envelope version 4"),
+        "{err}"
+    );
+    assert!(
+        err["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("umbel workspace migrate backup="),
+        "{err}"
+    );
+    // Nothing was written: the target space holds no store.
+    assert!(
+        !ws.path()
+            .join("state/spaces/main/store/store.sqlite3")
+            .exists()
+    );
+}

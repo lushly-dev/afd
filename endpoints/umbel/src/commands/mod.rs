@@ -6,6 +6,8 @@
 mod auth_show;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) mod backup_files;
+#[cfg(feature = "store-embedded")]
+pub(crate) mod collapse;
 mod event_ack;
 mod event_list;
 mod event_rebuild;
@@ -15,6 +17,8 @@ mod plugin_list;
 mod plugin_manifest_upgrade;
 mod plugin_new;
 mod plugin_show;
+#[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
+pub(crate) mod proposal_kind;
 mod retired;
 mod skill_export;
 mod skill_list;

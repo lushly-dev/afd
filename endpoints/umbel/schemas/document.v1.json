@@ -187,7 +187,8 @@
 			"minimum": 0
 		},
 		"envelope": {
-			"$ref": "provenance-envelope.v1.json"
+			"description": "The document's provenance envelope, version 5 (D259): a document written before the collapse holds the envelope umbel workspace migrate rewrote.",
+			"$ref": "provenance-envelope.v5.json"
 		}
 	}
 }

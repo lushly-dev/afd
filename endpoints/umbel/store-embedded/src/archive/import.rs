@@ -14,7 +14,7 @@ use umbel_store::archive::{
 };
 use umbel_store::{
     AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
-    StoreError, canonical_json, check_identifier, check_record, record_target,
+    StoreError, canonical_json, check_carried_record, check_identifier, record_target,
 };
 
 use super::checks::{
@@ -1183,7 +1183,7 @@ fn insert_document_item(
     let meta_json = serde_json::to_string(&Value::Object(obj))
         .map_err(|e| StoreError::invalid(format!("document metadata json: {e}")))?;
     let doc = DocumentWrite::from_metadata_json(&meta_json, raw_bytes)?;
-    doc.check(space)?;
+    doc.check_carried(space)?;
     let record_json = doc.metadata_json()?;
     let flags_json = serde_json::to_string(&doc.flags)
         .map_err(|e| StoreError::Corrupt(format!("flags json: {e}")))?;
@@ -1264,7 +1264,7 @@ fn insert_record_item(
     }
     let env: Envelope = serde_json::from_value(envelope)
         .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
-    check_record(&ns, &record_kind, &id, &body, &env, space)?;
+    check_carried_record(&ns, &record_kind, &id, &body, &env, space)?;
     let access = AccessSet::new(env.access.clone())?;
     let body_json = serde_json::to_string(&body)
         .map_err(|e| StoreError::invalid(format!("record body json: {e}")))?;

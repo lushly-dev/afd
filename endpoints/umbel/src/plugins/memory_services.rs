@@ -615,7 +615,7 @@ impl CallServices {
                     Origin::AgentInferred
                 };
             }
-            envelope.version = umbel_store::MEMORY_ENVELOPE_VERSION;
+            envelope.version = umbel_store::ENVELOPE_VERSION;
             envelope.delegation_chain = Some(chain.clone());
             envelope.space = space.to_owned();
             envelope.plugin = Some(self.shared.instance.clone());

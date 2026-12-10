@@ -14,7 +14,7 @@
 //! - `memory-recall` ranks what the caller can read against a query, and `memory-list` lists it
 //!   newest first with a cursor, both under the filters and project rule of section 8.4 and the
 //!   two instants of section 4.1;
-//! - `memory-show` reads one record as `memory-record.v1.json`, labeled with its state;
+//! - `memory-show` reads one record as `memory-record.v3.json`, labeled with its state;
 //! - `memory-invalidate` closes a record's validity with a new version (the owner's, or a listed
 //!   editor's as a person, phase 5 section 8.3), and `memory-confirm` (a person at a terminal, or
 //!   on the person page over MCP, own records only) gives it authority `person`, after

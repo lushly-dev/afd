@@ -1147,7 +1147,7 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 	];
 	assert.deepEqual(boundary.publicSurfaces.slice(0, handWritten.length), handWritten);
 	const generated = boundary.publicSurfaces.slice(handWritten.length);
-	for (const shape of ['workspace-config-10', 'plugin-manifest-9', 'pack-manifest-1', 'event-0'])
+	for (const shape of ['workspace-config-10', 'plugin-manifest-9', 'pack-manifest-1', 'event-5'])
 		assert.ok(generated.includes(shape), shape);
 	assert.equal(new Set(boundary.publicSurfaces).size, boundary.publicSurfaces.length);
 	// Each generated name is a schema file, and every version of a listed shape is listed (but a
@@ -1157,12 +1157,17 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 	);
 	// Keep in step with NOT_SURFACES's superseded and retired versions in
 	// endpoints/umbel/src/versions.rs: the configuration's and the manifest's versions before the
-	// collapse (Umbel's D259) are the migrator's inputs, which the host no longer reads.
+	// collapse (Umbel's D259), and the events', envelopes', proposals' and memory records', are the
+	// migrator's inputs, which the host no longer reads.
 	const superseded = new Set([
 		'person-decision.v1.json',
 		'task-record.v1.json',
 		...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((version) => `workspace-config.v${version}.json`),
 		...[1, 2, 3, 4, 5, 6, 7, 8].map((version) => `plugin-manifest.v${version}.json`),
+		...[0, 1, 2, 3, 4].map((version) => `event.v${version}.json`),
+		...[0, 1, 2, 3, 4].map((version) => `provenance-envelope.v${version}.json`),
+		...[1, 2, 3, 4].map((version) => `proposal.v${version}.json`),
+		...[1, 2].map((version) => `memory-record.v${version}.json`),
 	]);
 	for (const surface of generated) {
 		const [, stem, version] = surface.match(/^([a-z][a-z-]*)-(\d+)$/) ?? [];

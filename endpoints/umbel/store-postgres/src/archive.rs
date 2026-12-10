@@ -14,7 +14,7 @@ use umbel_store::archive::{
 };
 use umbel_store::{
     AccessSet, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev, SpaceSnapshot,
-    StoreError, canonical_json, check_identifier, check_record, record_target,
+    StoreError, canonical_json, check_carried_record, check_identifier, record_target,
 };
 
 use crate::archive_keys::{DestroyedMemoryKey, PgImportReport};
@@ -731,7 +731,7 @@ async fn run_streaming_import_tx(
                                     StoreError::invalid(format!("document metadata json: {e}"))
                                 })?;
                             let doc = DocumentWrite::from_metadata_json(&meta_json, raw_bytes)?;
-                            doc.check(&space_id)?;
+                            doc.check_carried(&space_id)?;
 
                             let canonical_acc = canonical_access_tokens(doc.access.tokens());
                             let sealed = seal_document_row(
@@ -851,7 +851,7 @@ async fn run_streaming_import_tx(
                             let env: Envelope = serde_json::from_value(envelope).map_err(|e| {
                                 StoreError::invalid(format!("record envelope: {e}"))
                             })?;
-                            check_record(&ns, &record_kind, &id, &body, &env, &space_id)?;
+                            check_carried_record(&ns, &record_kind, &id, &body, &env, &space_id)?;
                             let hash = ContentHash::of(canonical_json(&body).as_bytes());
                             let sealed = seal_record_row(
                                 &space_id,

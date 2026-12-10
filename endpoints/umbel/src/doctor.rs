@@ -699,6 +699,8 @@ struct JournalRead {
     bytes: u64,
     torn: bool,
     error: Option<String>,
+    /// Mutations stamped with an event version other than this host's (D259).
+    retired: u64,
 }
 
 /// The doctor reads the journal and the streams where it is called, holding the blocking guard,
@@ -708,9 +710,32 @@ fn read_journal(layout: &Layout) -> JournalRead {
 }
 
 fn read_journal_files(layout: &Layout) -> JournalRead {
+    let mut retired = 0;
     match crate::journal::reader(layout).stream_journal(
         0,
-        |_entry| Ok::<(), String>(()),
+        |view| {
+            // Only an entry of this host's projection is weighed.
+            let Ok(entry) = crate::events::entry_of(view) else {
+                return Ok(());
+            };
+            let extra = entry
+                .result
+                .metadata
+                .as_ref()
+                .map(|metadata| &metadata.extra);
+            let mutation = extra
+                .and_then(|extra| extra.get(crate::middleware::MUTATION_KEY))
+                .and_then(Value::as_bool)
+                == Some(true);
+            let stamped = extra
+                .and_then(|extra| extra.get(crate::middleware::EVENT_VERSION_KEY))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if mutation && stamped != u64::from(crate::versions::EVENT_VERSION) {
+                retired += 1;
+            }
+            Ok::<(), String>(())
+        },
         |path, error| format!("{} cannot be read: {error}", path.display()),
         |path, message| format!("{}: {message}", path.display()),
     ) {
@@ -720,6 +745,7 @@ fn read_journal_files(layout: &Layout) -> JournalRead {
             bytes: stats.bytes,
             torn: stats.torn,
             error: None,
+            retired,
         },
         Err(error) => JournalRead {
             entries: 0,
@@ -727,6 +753,7 @@ fn read_journal_files(layout: &Layout) -> JournalRead {
             bytes: 0,
             torn: false,
             error: Some(error),
+            retired,
         },
     }
 }
@@ -780,6 +807,34 @@ fn events_consistent(layout: &Layout, spaces: Option<&SpaceRules>, journal: &Jou
     if let Some(failure) = found.failure {
         return Check::fail("events.consistent", failure, REBUILD);
     }
+    // Lines of an event version this host no longer reads (D259): a rebuild refuses them too,
+    // so only the migrator answers them.
+    let mut retired = Vec::new();
+    if journal.retired > 0 {
+        retired.push(format!(
+            "{} journal mutation(s) are stamped with an event version other than {}",
+            journal.retired,
+            crate::versions::EVENT_VERSION
+        ));
+    }
+    for space in stream_dirs(layout, spaces) {
+        let lines = umbel_store::blocking::in_blocking(|| {
+            retired_stream_lines(&layout.events_file(&space))
+        });
+        if lines > 0 {
+            retired.push(format!(
+                "{lines} line(s) of state/spaces/{space}/events.jsonl are of an event version other than {}",
+                crate::versions::EVENT_VERSION
+            ));
+        }
+    }
+    if !retired.is_empty() {
+        return Check::fail(
+            "events.consistent",
+            format!("{}; this umbel no longer reads them", retired.join("; ")),
+            crate::workspace::codes::MIGRATE_SUGGESTION,
+        );
+    }
     if found.pending || found.behind > 0 || !found.torn.is_empty() || !found.stale_index.is_empty()
     {
         let mut why = Vec::new();
@@ -814,6 +869,24 @@ fn events_consistent(layout: &Layout, spaces: Option<&SpaceRules>, journal: &Jou
             space_list.len()
         ),
     )
+}
+
+/// How many lines of the stream at `path` hold an event version other than this host's; none
+/// when it cannot be read (the stream check reports that).
+fn retired_stream_lines(path: &Path) -> usize {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        version: Option<u64>,
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return 0;
+    };
+    std::io::BufRead::split(std::io::BufReader::new(file), b'\n')
+        .map_while(Result::ok)
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .filter_map(|line| serde_json::from_slice::<Header>(&line).ok())
+        .filter(|header| header.version != Some(u64::from(crate::versions::EVENT_VERSION)))
+        .count()
 }
 
 /// The hosted profile's checks: none in mode `none` (but `auth.tls` with `[http.tls]`), all of

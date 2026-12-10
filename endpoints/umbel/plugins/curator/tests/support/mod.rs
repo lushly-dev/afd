@@ -391,7 +391,6 @@ impl Fx {
             let store = SqliteStore::open(&self.space_dir("main"), "main", StoreOptions::default())
                 .unwrap();
             let mut envelope = samples::envelope(access, "curator", &format_instant(self.clock));
-            envelope.version = 2;
             envelope.space = "main".to_owned();
             envelope.plugin = Some("curator".to_owned());
             store
@@ -725,7 +724,6 @@ pub fn put_record_at(dir: &Path, kind: &str, id: &str, body: Value) {
         .collect();
     let tokens: Vec<&str> = access.iter().map(String::as_str).collect();
     let mut envelope = samples::envelope(&tokens, "curator", &format_instant(T0));
-    envelope.version = 2;
     envelope.space = "main".to_owned();
     envelope.plugin = Some("curator".to_owned());
     store

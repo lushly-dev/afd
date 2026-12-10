@@ -30,9 +30,13 @@ reads come from a copy without the `[plugins]` tables, which this test host cann
 limits) by parsing the configuration before and after. Wire shapes have no `reads.json`: the host never stores them.
 
 **Comparing after the collapse.** A migrated fixture's reads equal `reads.json` except where the
-collapse changes them by design (D259): each shape's `version` field (and `envelopeVersion`,
-`manifestVersion`), which takes the number after its highest, and fields whose presence depends
-on that version. The cursor strings are the exception: a client holds them, so the migrator
+collapse changes them by design (D259), and nowhere else: each collapsed shape's own `version`
+(an event's and its envelope's, a proposal's and its envelope's, a memory record's and its
+envelope's, and the `envelopeVersion` a list reports), only to the number after its highest, and
+a field a newer version added, only on an envelope or a version 1 proposal and only as the
+value the collapse gives it (`null`, `[]`, or version 0's `["space"]` and `internal`).
+`umbel::testkit::migrated::differences` holds the rule for both fixture tests; any other
+`version`, value or extra key must read the same. The cursor strings are the exception: a client holds them, so the migrator
 cannot rewrite them, and the collapsed host refuses both with `INVALID_CURSOR` and a suggestion
 that the cursor predates the upgrade (the specification's section 1.6); the workspace's own
 cursor files are migrated and read as before. The same goes for the version 0 cursors inside
@@ -44,13 +48,20 @@ build and the server. The reads already leave out what describes
 the host rather than the workspace: `host`, `versions` and each plugin's `version`.
 
 **What has collapsed.** The configuration (version 10) and the manifest (version 9), in the first
-of the step's three pull requests (owner, 2026-12-09). `migrate_fixtures.rs` runs
-`umbel workspace migrate` on a copy of each `config/v<n>` and `umbel plugin manifest-upgrade` on
-each `manifest/v<n>`; `config/v9` declares a PostgreSQL space, which the migrator refuses for now
-(`workspace backup` copies embedded spaces only), so its test checks that refusal and moves the
-copy's version line by hand to hold its reads. Events, envelopes, proposals and memory follow in
-the second pull request, cursors, locators and principals in the third; until then
-`COLLAPSING` in that test still lists them.
+of the step's three pull requests (owner, 2026-12-09); events (version 5), provenance envelopes
+(version 5), proposals (version 5) and memory records (version 3), with store traits 5, in the
+second. `migrate_fixtures.rs` runs `umbel workspace migrate` on a copy of each `config/v<n>` and
+of `shapes/workspace`, and `umbel plugin manifest-upgrade` on each `manifest/v<n>`;
+`first-party/tests/it/migrate_preview.rs` migrates a copy of the preview. `config/v9` declares a
+PostgreSQL space, which the migrator refuses (`workspace backup` copies embedded spaces only), so
+its test checks that refusal and moves the copy's version line by hand to hold its reads.
+Cursors, locators and principals follow in the third pull request; until then `COLLAPSING` in that
+test still lists them.
+
+A migrated read may also hold a field its old version lacked: a version 0 event's `plugin`
+(the one the gate stamped), `access` (`["space"]`, which version 0's missing access meant) and
+`sensitivity` (`internal`), and the `null` or `[]` of every field a version before 5 lacked.
+`hold_migrated` compares everything `reads.json` holds, `version` fields aside.
 
 A workspace's `state/.gitignore` ignores everything under `state/`, so the preview's files were
 added with `git add -f`; this folder's `.gitignore` keeps out what SQLite or a host leaves beside

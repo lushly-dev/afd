@@ -709,7 +709,11 @@ material, from loosest to strongest:
   versions read as with no change of meaning (save that a manifest version 1
   to 3 pipeline's exposure is checked at seal); `umbel workspace migrate` and
   `umbel plugin manifest-upgrade` move an older file
-  ([#1931](https://github.com/lushly-dev/afd/issues/1931)).
+  ([#1931](https://github.com/lushly-dev/afd/issues/1931)). Then events,
+  provenance envelopes and proposals version 5, memory records version 3 and
+  store traits version 5, each holding every old value as written;
+  `umbel workspace migrate` moves the journal, the event streams and the
+  stores.
 - **Repository placement.** Umbel lives in `endpoints/umbel/`, following
   Botcore's layout: the host runtime, plugin SDK, first-party plugins and
   binary are endpoint units, beside these documents. An engine with no AFD

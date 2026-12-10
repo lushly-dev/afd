@@ -157,6 +157,9 @@ pub(crate) fn event_stamp(
                 let unchanged = result.metadata.as_ref().is_some_and(|metadata| {
                     metadata.extra.get(NO_CHANGE_KEY) == Some(&Value::Bool(true))
                 });
+                // The bare principal of a migrated version 0 line is the migrator's alone: no
+                // command writes it.
+                remove(&mut result, crate::provenance::BARE_PRINCIPAL_KEY);
                 if stamped && result.success && !unchanged {
                     set(&mut result, MUTATION_KEY, Value::Bool(true));
                     set(&mut result, EVENT_VERSION_KEY, Value::from(EVENT_VERSION));

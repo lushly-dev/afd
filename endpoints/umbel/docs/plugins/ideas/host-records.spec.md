@@ -14,6 +14,13 @@
 > `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
 > ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
 > to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+>
+> Events (versions 0 to 4), provenance envelopes (0 to 4) and proposals (1 to 4) became version 5,
+> memory records (1 and 2) version 3 and the store traits version 5, in the step's second pull
+> request: each new version holds every old value as written, and the stricter rules apply to what
+> the host writes from then on (owner, 2026-12-09). `umbel workspace migrate` moves a workspace's
+> journal, event streams and stores; D233's version 3 plugin event at `["space"]` becomes its
+> writer's alone.
 
 Code paths are relative to `endpoints/umbel/`.
 

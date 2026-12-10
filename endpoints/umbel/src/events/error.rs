@@ -12,6 +12,13 @@ pub const INVALID_CURSOR: &str = "INVALID_CURSOR";
 const REBUILD: &str =
     "Run umbel workspace doctor, then umbel event rebuild to rebuild the streams from the journal.";
 
+/// What the message of a journal entry or stream line of a retired event version names (see
+/// `Event::from_entry` and the projection's line reader).
+pub(crate) const MIGRATE: &str = "umbel workspace migrate";
+
+/// What the message of one of a newer event version says.
+pub(crate) const UPGRADE: &str = "upgrade umbel";
+
 /// A failure of the event log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EventsError {
@@ -58,6 +65,21 @@ impl EventsError {
     pub(crate) fn to_command_error(&self) -> CommandError {
         match self {
             Self::Lock(error) => error.to_command_error(),
+            // A line of an event version the collapse retired (D259) is not damage: the
+            // migrator moves it, and a rebuild would refuse it again.
+            Self::Damaged(message) if message.contains(MIGRATE) => {
+                CommandError::new(codes::WORKSPACE_MIGRATION_REQUIRED, message)
+                    .with_suggestion(codes::MIGRATE_SUGGESTION)
+                    .with_retryable(false)
+            }
+            Self::Damaged(message) if message.contains(UPGRADE) => CommandError::new(
+                codes::WORKSPACE_UNHEALTHY,
+                message,
+            )
+            .with_suggestion(
+                "A newer umbel wrote this; upgrade umbel to read it, and leave the line as it is.",
+            )
+            .with_retryable(false),
             Self::Damaged(message) => CommandError::new(codes::WORKSPACE_UNHEALTHY, message)
                 .with_suggestion(REBUILD)
                 .with_retryable(false),

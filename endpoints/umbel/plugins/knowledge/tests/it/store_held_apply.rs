@@ -323,7 +323,7 @@ mod race {
         let raw = bytes.as_bytes().to_vec();
         let access_set = AccessSet::new(access.iter().map(|s| (*s).to_owned())).unwrap();
         let envelope = Envelope {
-            version: 1,
+            version: 5,
             origin: Origin::UserStated,
             space: "main".to_owned(),
             plugin: Some("knowledge".to_owned()),

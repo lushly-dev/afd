@@ -1301,7 +1301,7 @@ fn fixture_file_to_doc(
     let sensitivity = analysis.sensitivity.unwrap_or(Sensitivity::Internal);
     let hash = ContentHash::of(bytes);
     let envelope = Envelope {
-        version: 1,
+        version: 5,
         origin: Origin::DocumentDerived,
         space: space.to_owned(),
         plugin: Some("sources".to_owned()),

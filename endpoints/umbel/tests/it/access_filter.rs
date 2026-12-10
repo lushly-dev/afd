@@ -489,9 +489,9 @@ async fn workspace_show_says_how_far_access_filtering_holds() {
     );
     assert_eq!(data["versions"]["config"], json!([10]));
     assert_eq!(data["versions"]["manifest"], json!([9]));
-    assert_eq!(data["versions"]["provenance"], 3);
-    assert_eq!(data["versions"]["event"], json!([0, 1, 2, 3, 4]));
-    assert_eq!(data["versions"]["store"], 4);
+    assert_eq!(data["versions"]["provenance"], 5);
+    assert_eq!(data["versions"]["event"], json!([5]));
+    assert_eq!(data["versions"]["store"], 5);
 }
 
 #[tokio::test]

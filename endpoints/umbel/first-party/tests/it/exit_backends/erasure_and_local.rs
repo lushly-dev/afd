@@ -252,7 +252,7 @@ impl JournalEntryView for CanaryJournalView {
     }
     fn event(&self, space: &str, seq: u64) -> Result<String, String> {
         Ok(json!({
-            "version": 4,
+            "version": 5,
             "seq": seq,
             "journalSeq": self.seq(),
             "space": space,

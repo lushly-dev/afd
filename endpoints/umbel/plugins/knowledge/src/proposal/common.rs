@@ -206,6 +206,20 @@ pub(crate) fn get(caller: &Caller<'_>, id: &str) -> Result<Option<(Proposal, Rec
     let Some(record) = caller.cx.record_get(&caller.space, KIND, id)? else {
         return Ok(None);
     };
+    // A proposal of a retired version is there to read once the workspace is migrated: not
+    // reported as absent, which would send the caller looking for another id.
+    if let Some(version) = record
+        .body
+        .get("version")
+        .and_then(Value::as_u64)
+        .filter(|version| (1..u64::from(super::model::VERSION)).contains(version))
+    {
+        return Err(HostError::Corrupt(format!(
+            "{}: proposal {id} is version {version}, which umbel workspace migrate moves to version {}",
+            crate::fail::MIGRATION_REQUIRED,
+            super::model::VERSION
+        )));
+    }
     Ok(Proposal::from_value(&record.body).map(|proposal| (proposal, record)))
 }
 

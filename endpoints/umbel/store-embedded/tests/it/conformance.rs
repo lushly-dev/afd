@@ -32,7 +32,7 @@ fn the_suite_certifies_the_embedded_backend() {
     let certification = report.assert_certified(&backend, at);
     assert_eq!(report.groups.len(), GROUP_NAMES.len());
     assert_eq!(certification.suite.groups, 38);
-    assert_eq!(certification.suite.store_traits, 4);
+    assert_eq!(certification.suite.store_traits, 5);
     assert!(certification.passed());
     assert!(certification.server.is_none(), "embedded has no server");
     // Every group whole: the record lane's (the records host specification, section 15.1) and

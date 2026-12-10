@@ -57,6 +57,7 @@ fn verify_archive_dir(
     backup_dir: &Path,
     expected_space: &SpaceId,
     raw_manifest: Value,
+    knowledge: &BTreeSet<String>,
 ) -> Result<VerifiedArchiveSummary, CommandError> {
     let version = raw_manifest.get("version").and_then(Value::as_u64);
     if version != Some(u64::from(ARCHIVE_VERSION)) {
@@ -156,6 +157,9 @@ fn verify_archive_dir(
                 "Restore from an undamaged archive written by store-backup.",
             )
         })?;
+        if let Some(what) = retired_item(&item, knowledge) {
+            return Err(retired_archive(file_name, &what));
+        }
         match item {
             ArchiveItem::Change { rev, .. } => {
                 doc_change_count += 1;
@@ -287,6 +291,59 @@ fn verify_archive_dir(
     })
 }
 
+/// What of `item` holds a version retired by the collapse to one version (D259): an envelope
+/// before version 5, or a knowledge proposal before version 5.
+fn retired_item(item: &ArchiveItem, knowledge: &BTreeSet<String>) -> Option<String> {
+    let envelope = |what: &str, envelope: &Value| {
+        envelope
+            .get("version")
+            .and_then(Value::as_u64)
+            .filter(|version| *version < u64::from(umbel_store::ENVELOPE_VERSION))
+            .map(|version| format!("{what} holds provenance envelope version {version}"))
+    };
+    match item {
+        ArchiveItem::Document {
+            id, envelope: held, ..
+        } => envelope(&format!("document `{id}`"), held),
+        ArchiveItem::Record {
+            ns,
+            record_kind,
+            id,
+            body,
+            envelope: held,
+            ..
+        } => envelope(&format!("record {ns}/{record_kind}/{id}"), held).or_else(|| {
+            // Only the knowledge plugin's proposal: another plugin's kind of the same name is its own.
+            crate::commands::proposal_kind::proposal_version(knowledge, ns, record_kind, body)
+                .flatten()
+                .and_then(Value::as_u64)
+                .filter(|version| (1..5).contains(version))
+                .map(|version| {
+                    format!("record {ns}/{record_kind}/{id} is proposal version {version}")
+                })
+        }),
+        ArchiveItem::Memory { id, metadata, .. } => metadata
+            .get("envelope")
+            .and_then(|held| envelope(&format!("memory `{id}`"), held)),
+        _ => None,
+    }
+}
+
+/// `WORKSPACE_MIGRATION_REQUIRED` for an archive written before the collapse: restored as it is,
+/// it would hold rows this umbel no longer reads.
+fn retired_archive(file: &str, what: &str) -> CommandError {
+    CommandError::new(
+        crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED,
+        format!(
+            "the archive's {file}: {what}, which this umbel no longer reads; nothing was restored"
+        ),
+    )
+    .with_suggestion(
+        "Bring the archive forward first: restore it into an embedded space with the umbel that wrote it, run `umbel workspace migrate backup=<dir>` with this umbel, then back the space up again with store-backup and restore that copy.",
+    )
+    .with_retryable(false)
+}
+
 /// Execute `store-restore` for a space archive v1 directory.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_archive(
@@ -312,7 +369,9 @@ pub(crate) async fn run_archive(
             .as_deref()
             .map(|raw| resolve_keys_path(&ws_blocking, raw))
             .transpose()?;
-        let verified = verify_archive_dir(&backup_dir, &space_blocking, raw_manifest)?;
+        let knowledge =
+            crate::commands::proposal_kind::knowledge_namespaces(&ws_blocking.config().plugins);
+        let verified = verify_archive_dir(&backup_dir, &space_blocking, raw_manifest, &knowledge)?;
 
         // 2. Check target emptiness without provisioning missing embedded databases. A
         //    non-empty target is always refused: a restore writes all of an archive or nothing.

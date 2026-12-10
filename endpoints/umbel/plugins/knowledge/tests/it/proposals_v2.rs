@@ -1,14 +1,13 @@
-//! Proposal record versions 2 to 4 (phase 4 specification, section 2.1, D92; phase 5 sections
-//! 2.4 and 7.3, D116; the auth profiles specification section 12): every new proposal is version
-//! 4 (from #3953; version 3 from phase 5 step 6), with version 2's `drafter`, `conflictSet`,
-//! `withdrawal` and `redacted`, `decision.channel` and, on a person's decision,
-//! `decision.assurance`, and envelope version 3, each stored record valid against
-//! `schemas/proposal.v4.json`; a version 1 record phase 2 stored, or a version 2 one phase 4
-//! stored, is read, retried by key, decided, withdrawn and applied, and stays in its own version,
-//! valid against its own schema. `knowledge-propose` never takes memory evidence, which needs a
-//! drafter's attestation.
+//! The one proposal record version, 5 (phase 4 specification, section 2.1, D92; phase 5 sections
+//! 2.4 and 7.3, D116; the auth profiles specification section 12; D259): every new proposal is
+//! version 5, with `drafter`, `conflictSet`, `withdrawal` and `redacted`, `decision.channel` and,
+//! on a person's decision, `decision.assurance`, and envelope version 5, each stored record valid
+//! against `schemas/proposal.v5.json`. A version 5 record `umbel workspace migrate` made from a
+//! version 1 or 2 one (a decision with no channel or assurance) is read, listed, previewed,
+//! retried by key, decided, withdrawn and applied; a record of any other version is not read.
+//! `knowledge-propose` never takes memory evidence, which needs a drafter's attestation.
 use crate::support;
-use afd::{Actor, ActorKind};
+use afd::{Actor, ActorKind, CommandInterface};
 use serde_json::{Value, json};
 use support::records::{self, Draft, assert_valid};
 use support::*;
@@ -18,7 +17,7 @@ const RUNBOOK: &str =
 const UPDATED: &str = "---\ntitle: Rolling back\ntype: runbook\n---\n# Rolling back\n\nUse the previous release tag, then verify.\n";
 const NEW_DOC: &str =
     "---\ntitle: Canary checks\ntype: runbook\n---\n# Canary checks\n\nWatch the canary.\n";
-const VERSION_2_KEYS: [&str; 4] = ["drafter", "conflictSet", "withdrawal", "redacted"];
+const DRAFT_KEYS: [&str; 4] = ["drafter", "conflictSet", "withdrawal", "redacted"];
 
 const AREA: &str = r#"
 [plugins.knowledge.config.areas.handbook]
@@ -67,16 +66,29 @@ async fn propose(fx: &Fx, actor: Actor, key: &str, change: Value) -> String {
     data(&result)["proposal"]["id"].as_str().unwrap().to_owned()
 }
 
-/// The stored body, checked against the schema of its own version.
+/// `knowledge-proposal-preview` of `proposal` at the command line, where it is exposed.
+async fn preview(fx: &Fx, proposal: impl serde::Serialize) -> Value {
+    json_of(
+        fx.call(
+            human("local"),
+            CommandInterface::Cli,
+            "knowledge-proposal-preview",
+            json!({ "proposal": proposal }),
+        )
+        .await,
+    )
+}
+
+/// The stored body, checked against `proposal.v5.json`.
 fn stored(fx: &Fx, id: &str) -> Value {
     let record = records::read(fx, id);
-    let version = record.body["version"].as_u64().unwrap();
-    assert_valid(&format!("proposal.v{version}"), &record.body);
+    assert_eq!(record.body["version"], 5, "{}", record.body);
+    assert_valid("proposal.v5", &record.body);
     record.body
 }
 
 #[tokio::test]
-async fn a_new_proposal_is_version_4_with_its_fields_null() {
+async fn a_new_proposal_is_version_5_with_its_fields_null() {
     let fx = fixture().await;
     let base = hash_of(&fx, "handbook/runbook").await;
     let ops = [
@@ -88,14 +100,13 @@ async fn a_new_proposal_is_version_4_with_its_fields_null() {
     for (n, change) in ops.into_iter().enumerate() {
         let id = propose(&fx, agent_of("ada"), &format!("k{n}"), change).await;
         let body = stored(&fx, &id);
-        // Version 4 from #3953 (version 3's shape from phase 5 step 6): version 2's fields,
-        // envelope version 3.
-        assert_eq!(body["version"], 4, "{body}");
-        for key in VERSION_2_KEYS {
+        // Version 5 (D259): every earlier version's fields, envelope version 5.
+        assert_eq!(body["version"], 5, "{body}");
+        for key in DRAFT_KEYS {
             assert_eq!(body[key], Value::Null, "{key}: {body}");
         }
         let provenance = &body["provenance"];
-        assert_eq!(provenance["version"], 3);
+        assert_eq!(provenance["version"], 5);
         // No token, so no chain: the library's caller is not delegated.
         assert_eq!(provenance["delegationChain"], json!([]), "{provenance}");
         for key in [
@@ -115,9 +126,9 @@ async fn a_new_proposal_is_version_4_with_its_fields_null() {
         assert_eq!(body["policy"]["rule"], "person");
         // The store's envelope is the version the body nests (D36), its chain the host's.
         let envelope = records::read(&fx, &id).envelope;
-        assert_eq!(envelope.version, 3);
+        assert_eq!(envelope.version, 5);
         assert_eq!(envelope.delegation_chain, Some(Vec::new()));
-        // knowledge-proposal-show reads it in its version.
+        // knowledge-proposal-show reads it.
         let shown = fx
             .as_actor(
                 member(),
@@ -125,7 +136,7 @@ async fn a_new_proposal_is_version_4_with_its_fields_null() {
                 json!({ "proposal": id }),
             )
             .await;
-        assert_eq!(data(&shown)["proposal"]["version"], 4, "{shown}");
+        assert_eq!(data(&shown)["proposal"]["version"], 5, "{shown}");
         assert_eq!(data(&shown)["proposal"]["drafter"], Value::Null);
     }
 }
@@ -164,7 +175,7 @@ async fn decisions_name_their_channel_and_a_withdrawal_who_withdrew() {
     assert_eq!(body["state"], "applied");
     assert_eq!(body["decision"]["channel"], "terminal", "{body}");
     assert_eq!(body["decision"]["by"]["kind"], "human");
-    // Version 3 records how the person was proven: the terminal's check (phase 5 section 7.3).
+    // The decision records how the person was proven: the terminal's check (phase 5 section 7.3).
     assert_eq!(
         body["decision"]["assurance"],
         json!({ "level": "terminal", "method": "cli-terminal" }),
@@ -172,8 +183,8 @@ async fn decisions_name_their_channel_and_a_withdrawal_who_withdrew() {
     );
     assert_eq!(body["withdrawal"], Value::Null);
     assert_eq!(body["result"]["path"], "runbook.md");
-    // Each later save keeps the record's envelope version.
-    assert_eq!(records::read(&fx, &applied).envelope.version, 3);
+    // Each later save keeps envelope version 5.
+    assert_eq!(records::read(&fx, &applied).envelope.version, 5);
 
     let result = fx
         .at_terminal(
@@ -207,19 +218,19 @@ async fn decisions_name_their_channel_and_a_withdrawal_who_withdrew() {
 }
 
 #[tokio::test]
-async fn a_version_1_proposal_stays_version_1_through_every_decision() {
+async fn a_proposal_migrated_from_version_1_is_read_and_takes_every_decision_in_version_5() {
     let fx = fixture().await;
     let base = hash_of(&fx, "handbook/runbook").await;
-    let approve_me = records::version_1("x", "v1-approve", &base, UPDATED);
-    let reject_me = records::version_1("x", "v1-reject", &base, UPDATED);
-    let withdraw_me = records::version_1("x", "v1-withdraw", &base, UPDATED);
+    let approve_me = records::from_version_1("x", "v1-approve", &base, UPDATED);
+    let reject_me = records::from_version_1("x", "v1-reject", &base, UPDATED);
+    let withdraw_me = records::from_version_1("x", "v1-withdraw", &base, UPDATED);
     for body in [&approve_me, &reject_me, &withdraw_me] {
-        assert_valid("proposal.v1", body);
+        assert_valid("proposal.v5", body);
         records::seed(&fx, body);
     }
     let id = |body: &Value| body["id"].as_str().unwrap().to_owned();
 
-    // Read, listed and retried by key: the same change returns it, another is refused.
+    // Read, listed, previewed and retried by key: the same change returns it, another is refused.
     let shown = fx
         .as_actor(
             member(),
@@ -227,12 +238,15 @@ async fn a_version_1_proposal_stays_version_1_through_every_decision() {
             json!({ "proposal": id(&approve_me) }),
         )
         .await;
-    assert_eq!(data(&shown)["proposal"]["version"], 1, "{shown}");
-    assert!(data(&shown)["proposal"].get("drafter").is_none(), "{shown}");
+    assert_eq!(data(&shown)["proposal"]["version"], 5, "{shown}");
+    assert_eq!(data(&shown)["proposal"]["drafter"], Value::Null, "{shown}");
     let listed = fx
         .as_actor(member(), "knowledge-proposal-list", json!({}))
         .await;
     assert_eq!(data(&listed)["count"], 3, "{listed}");
+    let previewed = preview(&fx, id(&approve_me)).await;
+    let text = data(&previewed)["preview"].as_str().unwrap();
+    assert!(text.contains(&id(&approve_me)), "{text}");
     let retry = fx
         .as_actor(
             agent("x"),
@@ -287,59 +301,99 @@ async fn a_version_1_proposal_stays_version_1_through_every_decision() {
         .await;
     assert_eq!(data(&result)["withdrawn"], true, "{result}");
 
+    // Each stays version 5 and records what version 5 records: the channel and the person's
+    // assurance on a decision, who withdrew on a withdrawal.
     for (body, state) in [
         (&approve_me, "applied"),
         (&reject_me, "rejected"),
         (&withdraw_me, "withdrawn"),
     ] {
         let now = stored(&fx, &id(body));
-        assert_eq!(now["version"], 1, "{now}");
         assert_eq!(now["state"], state);
-        for key in VERSION_2_KEYS {
-            assert!(now.get(key).is_none(), "{key} in a version 1 record: {now}");
+        if state == "withdrawn" {
+            assert_eq!(now["withdrawal"]["by"], "proposer", "{now}");
+            assert_eq!(now["decision"], Value::Null, "{now}");
+        } else {
+            assert_eq!(now["decision"]["channel"], "terminal", "{now}");
+            assert_eq!(now["decision"]["assurance"]["level"], "terminal", "{now}");
+            assert_eq!(now["withdrawal"], Value::Null, "{now}");
         }
-        if state != "withdrawn" {
-            assert!(now["decision"].get("channel").is_none(), "{now}");
-        }
-        assert_eq!(
-            now["provenance"], body["provenance"],
-            "the body's provenance is kept"
-        );
-        assert_eq!(records::read(&fx, &id(body)).envelope.version, 1);
+        assert_eq!(now["drafter"], Value::Null);
+        assert_eq!(now["redacted"], Value::Null);
+        assert_eq!(records::read(&fx, &id(body)).envelope.version, 5);
     }
 }
 
 #[tokio::test]
-async fn a_version_2_proposal_stays_version_2_when_a_person_decides_it_at_a_terminal() {
+async fn a_decision_migrated_from_version_1_or_2_reads_without_its_channel_or_assurance() {
     let fx = fixture().await;
-    let drafted = records::drafted(&Draft {
+    let base = hash_of(&fx, "handbook/runbook").await;
+    // As `umbel workspace migrate` leaves a rejection decided before version 2: no channel, no
+    // assurance, no reason source.
+    let mut from_v1 = records::from_version_1("x", "v1-rejected", &base, UPDATED);
+    from_v1["state"] = json!("rejected");
+    from_v1["decision"] = json!({
+        "by": { "kind": "human", "id": "ada" },
+        "principal": "human:ada",
+        "at": "2026-01-01T01:00:00.000Z",
+        "reason": "Not needed.",
+        "traceId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "proposerKind": "agent",
+    });
+    // And one decided at a terminal before version 3: a channel, no assurance.
+    let mut from_v2 = records::drafted(&Draft {
         candidate: "7d4e5f60718293041526",
         canary: "bilby",
         promoted_by: None,
         conflict_set: None,
     });
-    assert_valid("proposal.v2", &drafted);
-    records::seed(&fx, &drafted);
-    let id = drafted["id"].as_str().unwrap();
-    let result = fx
-        .at_terminal(
-            "knowledge-reject",
-            json!({ "proposal": id, "reason": "Not now." }),
+    from_v2["state"] = json!("rejected");
+    from_v2["decision"] = json!({
+        "by": { "kind": "human", "id": "local" },
+        "principal": "human:local",
+        "at": "2026-01-01T01:00:00.000Z",
+        "reason": "Not now.",
+        "traceId": records::RUN,
+        "proposerKind": "human",
+        "channel": "terminal",
+    });
+    for body in [&from_v1, &from_v2] {
+        assert_valid("proposal.v5", body);
+        records::seed(&fx, body);
+    }
+    for body in [&from_v1, &from_v2] {
+        let shown = fx
+            .as_actor(
+                member(),
+                "knowledge-proposal-show",
+                json!({ "proposal": body["id"] }),
+            )
+            .await;
+        let proposal = &data(&shown)["proposal"];
+        assert_eq!(proposal["state"], "rejected", "{shown}");
+        assert_eq!(proposal["decision"]["reason"], body["decision"]["reason"]);
+        assert!(proposal["decision"].get("assurance").is_none(), "{shown}");
+        assert_eq!(
+            proposal["decision"].get("channel"),
+            body["decision"].get("channel"),
+            "{shown}"
+        );
+        let previewed = preview(&fx, &body["id"]).await;
+        let text = data(&previewed)["preview"].as_str().unwrap();
+        assert!(text.contains(body["id"].as_str().unwrap()), "{text}");
+    }
+    let listed = fx
+        .as_actor(
+            member(),
+            "knowledge-proposal-list",
+            json!({ "state": "rejected" }),
         )
         .await;
-    assert_eq!(data(&result)["rejected"], true, "{result}");
-    // Version 2 cannot hold an assurance: the record keeps its version, a terminal channel and
-    // no assurance (proposal.v2.json refuses one).
-    let now = stored(&fx, id);
-    assert_eq!(now["version"], 2, "{now}");
-    assert_eq!(now["decision"]["channel"], "terminal", "{now}");
-    assert!(now["decision"].get("assurance").is_none(), "{now}");
-    assert_eq!(records::read(&fx, id).envelope.version, 2);
-    assert_eq!(records::read(&fx, id).envelope.delegation_chain, None);
+    assert_eq!(data(&listed)["count"], 2, "{listed}");
 }
 
 #[tokio::test]
-async fn memory_evidence_needs_a_drafter_and_an_unknown_version_is_not_read() {
+async fn memory_evidence_needs_a_drafter_and_a_version_other_than_5_is_not_read() {
     let fx = fixture().await;
     let base = hash_of(&fx, "handbook/runbook").await;
     let refused = fx
@@ -366,15 +420,16 @@ async fn memory_evidence_needs_a_drafter_and_an_unknown_version_is_not_read() {
         .await;
     assert_eq!(data(&listed)["count"], 0, "nothing stored: {listed}");
 
-    // A drafted version 2 record, as step 3b's batch will store, reads with its drafter; a
-    // record of a version this plugin does not read is reported as absent.
+    // A drafted record, as the curator's batch stores, reads with its drafter; a record of any
+    // version but 5, an older one `umbel workspace migrate` did not rewrite or a newer one, is
+    // reported as absent.
     let drafted = records::drafted(&Draft {
         candidate: "4a1b2c3d4e5f60718293",
         canary: "quokka",
         promoted_by: None,
         conflict_set: Some("0123456789abcdef0123"),
     });
-    assert_valid("proposal.v2", &drafted);
+    assert_valid("proposal.v5", &drafted);
     records::seed(&fx, &drafted);
     let shown = fx
         .as_actor(
@@ -388,21 +443,35 @@ async fn memory_evidence_needs_a_drafter_and_an_unknown_version_is_not_read() {
     assert_eq!(proposal["conflictSet"], "k-0123456789abcdef0123");
     assert_eq!(proposal["evidence"], drafted["evidence"]);
 
-    let mut future = records::drafted(&Draft {
-        candidate: "ffffffffffffffffffff",
-        canary: "quokka",
-        promoted_by: None,
-        conflict_set: None,
-    });
-    future["version"] = json!(5);
-    future["id"] = json!("p-ffffffffffffffffffff");
-    records::seed(&fx, &future);
-    let shown = fx
-        .as_actor(
-            member(),
-            "knowledge-proposal-show",
-            json!({ "proposal": "p-ffffffffffffffffffff" }),
-        )
+    // An older version is the migrator's to move; a newer one is not this host's to read.
+    for (version, id, expected) in [
+        (4, "p-eeeeeeeeeeeeeeeeeeee", "WORKSPACE_MIGRATION_REQUIRED"),
+        (6, "p-ffffffffffffffffffff", "PROPOSAL_NOT_FOUND"),
+    ] {
+        let mut other = records::drafted(&Draft {
+            candidate: "ffffffffffffffffffff",
+            canary: "quokka",
+            promoted_by: None,
+            conflict_set: None,
+        });
+        other["version"] = json!(version);
+        other["id"] = json!(id);
+        records::seed(&fx, &other);
+        let shown = fx
+            .as_actor(
+                member(),
+                "knowledge-proposal-show",
+                json!({ "proposal": id }),
+            )
+            .await;
+        assert_eq!(code(&shown), expected, "version {version}: {shown}");
+    }
+    let listed = fx
+        .as_actor(member(), "knowledge-proposal-list", json!({}))
         .await;
-    assert_eq!(code(&shown), "PROPOSAL_NOT_FOUND", "{shown}");
+    assert_eq!(
+        data(&listed)["count"],
+        1,
+        "only version 5 is listed: {listed}"
+    );
 }

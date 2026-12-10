@@ -242,7 +242,7 @@ fn the_gate_proof_is_for_this_command_surface_input_and_caller() {
         assurance,
         umbel_store::Assurance::verified("corp", "2026-11-08T00:00:00.000Z", "phr")
     );
-    assert!(assurance.is_valid(3));
+    assert!(assurance.is_valid());
     // A decision for another command: one the handler runs in process, or a pipeline's
     // step, under the decided call's context.
     assert!(proof("notes-capture", over_mcp, &input(), &good).is_none());
@@ -499,7 +499,7 @@ fn a_local_mark_is_local_for_the_stdio_callers_own_call_only() {
     // Recorded as `local`, never `verified`.
     let proof = gate_proof(&config, "notes-verify", over_mcp, &input(), &marked).unwrap();
     assert_eq!(proof, umbel_store::Assurance::local());
-    assert!(!proof.is_valid(3) && proof.is_valid(4));
+    assert!(proof.is_valid());
     // Another command, another input, the CLI, or no `humanPresent`: nothing.
     assert!(attested(&config, "notes-other", &input(), &marked).is_none());
     let other = serde_json::json!({ "proposal": "p-2" });

@@ -240,8 +240,8 @@ impl MemoryWrite {
             )))
         };
         let e = &self.envelope;
-        if e.version != crate::envelope::MEMORY_ENVELOPE_VERSION {
-            return refuse("a memory write uses envelope version 3");
+        if e.version != crate::envelope::ENVELOPE_VERSION {
+            return refuse("a memory write uses envelope version 5");
         }
         let access = e.check(space)?;
         let Some(authority) = e.authority.as_deref() else {

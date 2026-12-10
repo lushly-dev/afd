@@ -869,6 +869,10 @@ pub(crate) fn host_error(error: StoreError) -> umbel_sdk::HostError {
         StoreError::Unsupported(_) => {
             HostError::Invalid("this store backend does not support this operation".to_owned())
         }
+        other @ StoreError::MigrationRequired(_) => HostError::Io(format!(
+            "{}: {other}",
+            crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED
+        )),
         other => HostError::Io(other.to_string()),
     }
 }
@@ -1021,6 +1025,11 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
         StoreError::Unsupported(_) => (
             afd::error_codes::VALIDATION_ERROR,
             "This operation is not supported by the active store backend.",
+            false,
+        ),
+        StoreError::MigrationRequired(_) => (
+            crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED,
+            crate::workspace::codes::MIGRATE_SUGGESTION,
             false,
         ),
         _ => (

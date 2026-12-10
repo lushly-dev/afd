@@ -117,20 +117,12 @@ pub(crate) fn sealed_cursor_refused(name: &str) -> CommandError {
 /// Whether the caller's reader filter admits `event`: the event log's rule
 /// ([`event_readable`]), so the unsealed page filters as the sealed scan does.
 fn admits(reader: &ReaderFilter, event: &Event) -> bool {
-    event_readable(reader, access_of(event).as_deref())
+    event_readable(reader, Some(access_of(event)))
 }
 
-/// `event` as a line of `event-list`: the stored line, with the envelope's `access` the one the
-/// host reads it by where they differ (an old plugin event's, #3415), so no caller is told an
-/// event the space no longer reads is the space's.
+/// `event` as a line of `event-list`: the stored line.
 fn shown(event: &Event) -> Value {
-    let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
-    if let Some(std::borrow::Cow::Owned(read_as)) = access_of(event)
-        && let Some(provenance) = value.get_mut("provenance").and_then(Value::as_object_mut)
-    {
-        provenance.insert("access".to_owned(), Value::from(read_as));
-    }
-    value
+    serde_json::to_value(event).unwrap_or(Value::Null)
 }
 
 /// Whether a caller with reader filter `reader` wrote `event`: its effective principal is the

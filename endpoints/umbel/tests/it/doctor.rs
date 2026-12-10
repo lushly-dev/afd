@@ -39,7 +39,7 @@ fn status(report: &Report, id: &str) -> CheckStatus {
 fn journal_line(seq: u64, mutation_space: Option<&str>) -> String {
     let metadata = mutation_space.map_or_else(
         || json!({}),
-        |space| json!({ "dev.umbel/mutation": true, "dev.umbel/space": space }),
+        |space| json!({ "dev.umbel/mutation": true, "dev.umbel/space": space, "dev.umbel/event-version": 5 }),
     );
     json!({
         "seq": seq,
@@ -55,7 +55,7 @@ fn journal_line(seq: u64, mutation_space: Option<&str>) -> String {
 
 fn event_line(space: &str, seq: u64, journal_seq: u64) -> String {
     json!({
-        "version": 0, "id": format!("{space}:{seq}"), "space": space, "seq": seq,
+        "version": 5, "id": format!("{space}:{seq}"), "space": space, "seq": seq,
         "cursor": format!("v0:{space}:{seq}"), "journalSeq": journal_seq, "command": "note-add",
         "timestamp": "2026-11-02T10:15:00.000Z", "record": null, "provenance": {}
     })
@@ -525,6 +525,50 @@ fn events_consistent_passes_when_the_streams_hold_every_mutation() {
         CheckStatus::Pass,
         "{}",
         check(&report, "events.consistent").message
+    );
+}
+
+/// A journal entry or stream line of an event version this host no longer reads (D259) fails
+/// the check, and only the migrator answers it: a rebuild would refuse it again.
+#[test]
+fn events_consistent_fails_on_a_retired_event_version_naming_the_migrator() {
+    let (_dir, root) = fresh();
+    let mut old_entry: serde_json::Value =
+        serde_json::from_str(&journal_line(1, Some("main"))).unwrap();
+    old_entry["result"]["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dev.umbel/event-version");
+    let mut old_line: serde_json::Value = serde_json::from_str(&event_line("main", 1, 1)).unwrap();
+    old_line["version"] = json!(4);
+    write_journal(
+        &root,
+        &[old_entry.to_string(), journal_line(2, Some("main"))],
+    );
+    write_events(
+        &root,
+        "main",
+        &format!("{old_line}\n{}\n", event_line("main", 2, 2)),
+    );
+    let report = doctor::run(&root);
+    let events = check(&report, "events.consistent");
+    assert_eq!(events.status, CheckStatus::Fail, "{}", events.message);
+    assert!(
+        events.message.contains("1 journal mutation(s)"),
+        "{}",
+        events.message
+    );
+    assert!(
+        events
+            .message
+            .contains("1 line(s) of state/spaces/main/events.jsonl"),
+        "{}",
+        events.message
+    );
+    let suggestion = events.suggestion.as_deref().unwrap_or_default();
+    assert!(
+        suggestion.contains("umbel workspace migrate"),
+        "{suggestion}"
     );
 }
 

@@ -135,6 +135,10 @@ impl EmbeddedStores {
         Ok(id)
     }
 
+    fn lock_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.workspace.config().store.lock_timeout_ms)
+    }
+
     fn options(&self) -> StoreOptions {
         StoreOptions {
             lock_timeout_ms: self.workspace.config().store.lock_timeout_ms,
@@ -172,6 +176,8 @@ impl EmbeddedStores {
         }
         let dir = self.workspace.layout().space_state_dir(&id);
         self.backend.ensure_space_not_retired(space)?;
+        // A store whose rows predate the collapse to one version (D259) is migrated first.
+        umbel_store_embedded::collapse::check_collapsed(&dir, self.lock_timeout())?;
         let memory = Arc::new(
             SqliteMemoryStore::open_for_move_admin(
                 &dir,
@@ -329,6 +335,11 @@ impl EmbeddedStores {
             caches.opened.remove(space);
             caches.memories.remove(space);
         }
+        // A store whose rows predate the collapse to one version (D259) is migrated first.
+        umbel_store_embedded::collapse::check_collapsed(
+            &self.workspace.layout().space_state_dir(&id),
+            self.lock_timeout(),
+        )?;
         let embedded = self.backend.open_space_concrete(space)?;
         let dir = self.workspace.layout().space_state_dir(&id);
         let opened_doc_sid = embedded

@@ -1224,7 +1224,7 @@ mod tests {
                 "i",
                 Value::Null,
                 umbel_store::Envelope::from_value(serde_json::json!({
-                    "version": 1, "origin": "agent-inferred", "space": "main",
+                    "version": 5, "origin": "agent-inferred", "space": "main",
                     "plugin": "p", "agent": null, "principal": "human:ada", "session": null,
                     "traceId": "t", "observedAt": "2026-01-01T00:00:00.000Z",
                     "validFrom": null, "validUntil": null, "confidence": null,

@@ -194,6 +194,43 @@ fn architecture_surfaces_match_versions_rs() {
     );
 }
 
+/// The store crate's unit, whose `store-traits-<n>` surface is the traits' version.
+const STORE_UNIT: &str = "endpoints/umbel/store/Cargo.toml";
+
+/// `text` with the store unit's `store-traits-<n>` surface naming `version`, or `None` when the
+/// unit holds no such surface.
+fn with_store_traits(text: &str, version: u32) -> Option<String> {
+    let unit = text.find(&format!("\"manifest\": \"{STORE_UNIT}\""))?;
+    let end = unit + text[unit..].find('}')?;
+    let at = unit + text[unit..end].find("\"store-traits-")?;
+    let digits = at + "\"store-traits-".len();
+    let close = digits + text[digits..].find('"')?;
+    Some(format!("{}{version}{}", &text[..digits], &text[close..]))
+}
+
+/// The store traits' surface is generated from [`umbel_store::STORE_TRAITS_VERSION`], as the
+/// schema surfaces are from `SCHEMA_SURFACES`.
+#[test]
+fn the_store_traits_surface_is_the_traits_version() {
+    let path = architecture_path();
+    let text = std::fs::read_to_string(&path).expect("read architecture.json");
+    let expected = with_store_traits(&text, umbel_store::STORE_TRAITS_VERSION)
+        .expect("the store unit's store-traits-<n> surface");
+    if expected == text {
+        return;
+    }
+    if std::env::var_os("UMBEL_UPDATE_SURFACES").is_some_and(|v| v == "1") {
+        std::fs::write(&path, expected).expect("write architecture.json");
+        return;
+    }
+    panic!(
+        "architecture.json's store-traits surface for {STORE_UNIT} is not store-traits-{}: \
+         regenerate with `UMBEL_UPDATE_SURFACES=1 cargo test -p umbel --lib versions::` and \
+         commit architecture.json",
+        umbel_store::STORE_TRAITS_VERSION
+    );
+}
+
 #[test]
 fn rewrite_replaces_only_the_umbel_list() {
     let text = "{\n\t\"units\": [\n\t\t{\n\t\t\t\"manifest\": \"other/Cargo.toml\",\n\t\t\t\

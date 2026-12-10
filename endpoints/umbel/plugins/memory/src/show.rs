@@ -1,4 +1,4 @@
-//! `memory-show` (section 8.5): one record as `memory-record.v1.json`, labeled with its state
+//! `memory-show` (section 8.5): one record as `memory-record.v3.json`, labeled with its state
 //! (section 4.2), and its versions when asked for or when it is not valid at the instant read.
 //! Absent, forgotten and unreadable are one `MEMORY_NOT_FOUND`.
 

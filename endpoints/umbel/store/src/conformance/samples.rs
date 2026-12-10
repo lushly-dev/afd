@@ -21,7 +21,7 @@ use super::SPACE;
 #[must_use]
 pub fn envelope(access: &[&str], trace: &str, at: &str) -> Envelope {
     Envelope {
-        version: 1,
+        version: crate::ENVELOPE_VERSION,
         origin: Origin::DocumentDerived,
         space: SPACE.to_owned(),
         plugin: Some("suite".to_owned()),
@@ -45,7 +45,8 @@ pub fn envelope(access: &[&str], trace: &str, at: &str) -> Envelope {
         redactions: None,
         constraints: None,
         confirmation: None,
-        delegation_chain: None,
+        // Version 5 always holds the chain: empty without a token or assertion.
+        delegation_chain: Some(Vec::new()),
     }
 }
 
@@ -158,7 +159,6 @@ pub fn memory_entry(
     let access_set = AccessSet::new(access.iter().copied())
         .unwrap_or_else(|_| unreachable!("the caller passes valid access tokens"));
     let mut envelope = envelope(access, "suite", &format_instant(MEMORY_AT));
-    envelope.version = crate::MEMORY_ENVELOPE_VERSION;
     envelope.delegation_chain = Some(Vec::new());
     envelope.origin = Origin::AgentInferred;
     envelope.authority = Some(Authority::Agent.as_str().to_owned());

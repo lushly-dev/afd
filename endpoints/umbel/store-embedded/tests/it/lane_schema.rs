@@ -45,6 +45,19 @@ fn version_1(dir: &Path) -> Connection {
     raw
 }
 
+/// What `umbel workspace migrate` does to the fixture before a store of this build opens it: its
+/// rows hold envelopes of a retired version (D259), which only the collapse moves to version 5.
+fn migrate_envelopes(dir: &Path) {
+    let busy = std::time::Duration::from_secs(5);
+    let keep = |_: &str, _: &str, _: &serde_json::Value| Ok(None);
+    let plan = umbel_store_embedded::collapse::plan(dir, &keep, busy).expect("the collapse plan");
+    assert!(
+        plan.envelope_versions.contains_key(&1),
+        "the fixture holds version 1 envelopes"
+    );
+    umbel_store_embedded::collapse::apply(dir, &plan, busy).expect("the collapse");
+}
+
 fn user_version(raw: &Connection) -> u32 {
     raw.query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("user_version")
@@ -232,6 +245,7 @@ fn a_version_1_store_opens_as_the_current_version_with_its_records_intact() {
     let (records_before, documents_before) = (rows(&raw, "records"), rows(&raw, "documents"));
     assert_eq!(records_before.len(), 4);
     drop(raw);
+    migrate_envelopes(dir.path());
 
     let store = open_with(dir.path(), "main", StoreOptions::default()).expect("migrating");
     assert_eq!(store.info().expect("info").schema_version, SCHEMA_VERSION);
@@ -291,6 +305,7 @@ fn a_version_1_store_opens_as_the_current_version_with_its_records_intact() {
         .expect("the note is readable");
     assert_eq!(note.rev, 6);
     assert_eq!(note.body["bed"], "east");
+    assert_eq!(note.envelope.version, umbel_store::ENVELOPE_VERSION);
     assert!(
         store
             .get_record("notes", "note", "n2", &everyone())
@@ -381,6 +396,7 @@ fn a_version_2_store_opens_as_the_current_version_with_its_lane_intact_and_no_do
     assert_eq!(rows_before[0].len(), 2, "two documents");
     assert_eq!(rows_before[2].len(), 2, "two lane rows");
     drop(raw);
+    migrate_envelopes(dir.path());
 
     let store = open_with(dir.path(), "main", StoreOptions::default()).expect("migrating");
     assert_eq!(store.info().expect("info").schema_version, SCHEMA_VERSION);
@@ -761,6 +777,7 @@ fn two_handles_opening_a_version_1_store_migrate_it_once() {
 fn a_kind_declared_after_its_records_exist_is_stale_until_a_rebuild() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     drop(version_1(dir.path()));
+    migrate_envelopes(dir.path());
     let store = open_with(dir.path(), "main", StoreOptions::default()).expect("migrating");
     let decl = note();
     // The fixture's three notes were written before any declaration.

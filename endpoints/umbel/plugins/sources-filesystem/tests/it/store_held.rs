@@ -958,7 +958,7 @@ mod race {
         let hash = ContentHash::of(&bytes);
         let access = AccessSet::new(["space"]).unwrap();
         let envelope = Envelope {
-            version: 1,
+            version: 5,
             origin: Origin::DocumentDerived,
             space: "main".to_owned(),
             plugin: Some("sources".to_owned()),
