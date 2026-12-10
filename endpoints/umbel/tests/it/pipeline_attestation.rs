@@ -31,7 +31,7 @@ const ANY: &str = "{ type = \"object\" }";
 /// The `drafter` plugin: two own commands and two pipelines over its own and `sink`'s commands.
 fn drafter_manifest() -> String {
     format!(
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -75,7 +75,7 @@ steps = [ {{ command = "sink-hold", as = "hold" }} ]
     )
 }
 
-const SINK_MANIFEST: &str = r#"manifest_version = 4
+const SINK_MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

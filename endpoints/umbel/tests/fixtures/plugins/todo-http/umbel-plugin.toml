@@ -2,7 +2,7 @@
 # section 13, exit run 4). The instance supplies `url` and `required = true`; `bearer = "none"`
 # because the backend takes no token. The backend's tool names already start with `todo-`, so the
 # commands keep their names. The effects, prompt and destructive flags are the compiled plugin's.
-manifest_version = 1
+manifest_version = 9
 protocol = 1
 
 [plugin]

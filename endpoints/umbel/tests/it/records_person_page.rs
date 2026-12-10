@@ -56,12 +56,10 @@ impl Page {
             ..Setup::default()
         };
         // The hosted fixture's configuration, at version 6, with the space's one person.
-        let config = support::oauth::config(&kit, &setup)
-            .replace("config_version = 5", "config_version = 6")
-            .replace(
-                "[spaces.main]\n",
-                "[spaces.main]\nperson = \"human:corp/ada\"\n",
-            );
+        let config = support::oauth::config(&kit, &setup).replace(
+            "[spaces.main]\n",
+            "[spaces.main]\nperson = \"human:corp/ada\"\n",
+        );
         assert!(config.contains("person = \"human:corp/ada\""), "{config}");
         let dir = support::workspace(&config);
         let clock = afd::fixed_clock(now_ms());

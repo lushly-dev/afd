@@ -25,7 +25,7 @@ const CALLER: &str = "zoe-the-caller";
 /// at most 200 milliseconds for each other.
 fn hosted() -> tempfile::TempDir {
     workspace(
-        r#"config_version = 5
+        r#"config_version = 10
 
 [principal]
 local_id = "corp/ada"

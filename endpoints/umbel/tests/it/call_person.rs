@@ -16,7 +16,7 @@ struct Probe;
 
 impl Plugin for Probe {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -49,7 +49,7 @@ expose = { mcp = false, agent = false, cli = true }
     }
 }
 
-const CONFIG: &str = r#"config_version = 4
+const CONFIG: &str = r#"config_version = 10
 default_space = "main"
 
 [principal]

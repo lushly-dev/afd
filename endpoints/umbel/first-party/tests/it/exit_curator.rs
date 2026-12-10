@@ -58,7 +58,7 @@ prefix = "learned"
 "#
     };
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]
@@ -291,7 +291,7 @@ struct StandIn;
 
 impl Plugin for StandIn {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

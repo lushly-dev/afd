@@ -44,7 +44,7 @@ fn single_pg_toml(
     alpha_on_pg: bool,
 ) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"alpha\"");
     let _ = writeln!(s, "\n[principal]");
     let _ = writeln!(s, "local_id = \"ada\"");

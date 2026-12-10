@@ -936,7 +936,7 @@ mod tests {
 
     fn config(policy: &str, groups: &str) -> crate::workspace::Config {
         let text = format!(
-            "config_version = 5\ndefault_space = \"main\"\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n{groups}\n[plugins]\nenabled = [\"memory\"]\n[plugins.memory]\nsource = \"compiled:memory\"\n[plugins.memory.grants.memory_write]\nallow = [\"main\"]\n{policy}\n"
+            "config_version = 10\ndefault_space = \"main\"\n[principal]\nlocal_id = \"ada\"\n[spaces.main]\n{groups}\n[plugins]\nenabled = [\"memory\"]\n[plugins.memory]\nsource = \"compiled:memory\"\n[plugins.memory.grants.memory_write]\nallow = [\"main\"]\n{policy}\n"
         );
         crate::workspace::ConfigFile::parse(&text)
             .and_then(|file| file.into_config(std::path::Path::new("/w")))

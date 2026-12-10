@@ -255,7 +255,7 @@ fn pg_record_omits_space_rev0_index_survives_and_retained_embedded_handles_block
     // Tokio runtime without tripping `has_embedded_move_evidence`'s async-runtime guard.
     let ws_clean = write_workspace(
         r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [principal]

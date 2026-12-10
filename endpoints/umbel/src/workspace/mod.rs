@@ -6,6 +6,7 @@ mod auth_profiles;
 mod backends;
 mod call_limits;
 mod config;
+mod config_version;
 mod discovery;
 mod error;
 mod hosted;
@@ -54,7 +55,7 @@ pub use config::{
     AccessConfig, AccessGroup, CONFIG_VERSION, CONFIG_VERSIONS, CollectionConfig, CollectionKind,
     Config, ConfigFile, Confirmations, DEFAULT_LOCAL_ID, DEFAULT_MAX_FILE_BYTES,
     DEFAULT_STORE_LOCK_TIMEOUT_MS, HttpConfig, KeyScan, LogConfig, LogFormat, McpApprovals,
-    McpConfig, Overrides, PrincipalConfig, SpaceConfig, StoreConfig,
+    McpConfig, Overrides, PrincipalConfig, RETIRED_CONFIG_VERSIONS, SpaceConfig, StoreConfig,
 };
 pub(crate) use config::{RootProblem, resolve_root};
 pub use discovery::{FoundBy, Located, WORKSPACE_ENV, discover, discover_from_process};
@@ -188,7 +189,7 @@ impl Workspace {
     /// `WORKSPACE_CONFIG_UNSUPPORTED` for the file; `WORKSPACE_STATE_UNWRITABLE` when `state/`
     /// cannot be created; `WORKSPACE_KEY_INVALID` for a key under 32 bytes.
     pub fn open_located(located: &Located, overrides: &Overrides) -> Result<Self, WorkspaceError> {
-        let workspace = Self::open_located_inner(located, overrides)?;
+        let workspace = Self::open_located_inner(located, overrides, false)?;
         workspace.ensure_state()?;
         Ok(workspace)
     }
@@ -202,12 +203,28 @@ impl Workspace {
         located: &Located,
         overrides: &Overrides,
     ) -> Result<Self, WorkspaceError> {
-        Self::open_located_inner(located, overrides)
+        Self::open_located_inner(located, overrides, false)
+    }
+
+    /// Open a located workspace whose `umbel.toml` may be of a retired version, read as that
+    /// version read before the collapse, without initializing `state/` or keys: only for
+    /// `workspace-migrate`, which backs it up and migrates it (phase 7 specification section 1.4).
+    /// Never seal a host on it.
+    ///
+    /// # Errors
+    /// As [`open_located`](Self::open_located), but a retired version opens.
+    #[cfg_attr(
+        not(all(feature = "cli", feature = "store-embedded")),
+        allow(dead_code)
+    )]
+    pub(crate) fn open_for_migration(located: &Located) -> Result<Self, WorkspaceError> {
+        Self::open_located_inner(located, &Overrides::default(), true)
     }
 
     fn open_located_inner(
         located: &Located,
         overrides: &Overrides,
+        retired: bool,
     ) -> Result<Self, WorkspaceError> {
         let layout = Layout::new(&located.root);
         let text =
@@ -218,7 +235,11 @@ impl Workspace {
                 )),
                 _ => WorkspaceError::unwritable(&layout.config_file(), error),
             })?;
-        let file = ConfigFile::parse(&text)?;
+        let file = if retired {
+            ConfigFile::parse_retired(&text)?
+        } else {
+            ConfigFile::parse(&text)?
+        };
         let calls = file.call_limits()?;
         let config = file.into_config(&located.root)?.with_overrides(overrides)?;
         Ok(Self {
@@ -239,7 +260,7 @@ impl Workspace {
     }
 
     /// Create a workspace in `dir` (made when missing): `umbel.toml` holding only
-    /// `config_version = 9`, when given, `name`, and `[principal] on_behalf_of` equal to the
+    /// `config_version = 10`, when given, `name`, and `[principal] on_behalf_of` equal to the
     /// default `local_id`, so a local agent's records belong to the same person as the CLI's
     /// (phase 3 section 3.2); `spaces/main/`; `state/` with the keys and a `.gitignore` of `*`.
     ///

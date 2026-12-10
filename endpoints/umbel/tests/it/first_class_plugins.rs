@@ -26,7 +26,7 @@ const fn cmd(name: &'static str, first_class: bool) -> Cmd {
 /// A raw plugin `id` with the commands `commands`; each answers `{}`.
 fn suggesting(id: &str, commands: &[Cmd]) -> Raw {
     let mut manifest = format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

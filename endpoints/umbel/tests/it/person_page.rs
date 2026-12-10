@@ -924,7 +924,7 @@ async fn verified_commands_are_served_only_where_a_login_passes() {
 async fn a_verified_command_is_off_mcp_in_mode_none() {
     let seen = support::person::Seen::default();
     let dir = support::workspace(&format!(
-        "config_version = 5\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
+        "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
     ));
     let host = support::plugins::seal(dir.path(), |builder| {
         builder.with_compiled(support::person::plugin(&seen))
@@ -1139,7 +1139,7 @@ async fn the_cli_needs_a_hosted_workspace_and_a_namespaced_operator() {
     // Mode `none`: no person page is served, so nothing is asked.
     let seen = support::person::Seen::default();
     let dir = support::workspace(&format!(
-        "config_version = 5\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
+        "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
     ));
     let console: std::sync::Arc<dyn umbel::cli::Console> = std::sync::Arc::new(Shown::default());
     let run = support::cli_with(
@@ -1392,7 +1392,7 @@ async fn a_preview_the_page_renders_must_keep_no_text_in_the_journal() {
     );
     assert_ne!(manifest, support::person::MANIFEST);
     let dir = support::workspace(&format!(
-        "config_version = 5\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
+        "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
     ));
     let plugin = support::person::plugin_with(&seen, manifest);
     let error = support::plugins::seal(dir.path(), |builder| builder.with_compiled(plugin))

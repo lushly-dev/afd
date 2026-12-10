@@ -462,7 +462,7 @@ pub fn shared_oauth_config(params: &SharedOauthParams<'_>) -> String {
     let backend_table = render_pg_backend_table("main", content, pool_size, 24, 30);
     let keyring_table = render_pg_keyring_table(keyring, hsm, 7);
     format!(
-        r#"config_version = 9
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

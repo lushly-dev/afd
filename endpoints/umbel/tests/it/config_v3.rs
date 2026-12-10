@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use umbel::doctor::{self, CheckStatus};
-use umbel::workspace::{CollectionKind, Workspace, WorkspaceError};
+use umbel::workspace::{CollectionKind, WorkspaceError};
 
 fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -15,9 +15,9 @@ fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
     let (_dir, root) = workspace_with(text);
-    Workspace::open(&root)
+    crate::support::open_any(&root)
 }
 
 fn invalid(text: &str, key: &str) {
@@ -32,7 +32,7 @@ fn invalid(text: &str, key: &str) {
 
 fn with_collection(body: &str) -> String {
     format!(
-        "config_version = 3\n[spaces.main]\n[spaces.main.collections.handbook]\nroot = \"spaces/main/handbook\"\n{body}"
+        "config_version = 10\n[spaces.main]\n[spaces.main.collections.handbook]\nroot = \"spaces/main/handbook\"\n{body}"
     )
 }
 
@@ -264,13 +264,13 @@ fn a_root_may_be_a_symbolic_link_inside_the_workspace_but_not_one_that_leaves_it
     {
         use std::os::unix::fs::symlink;
         symlink(root.join("spaces/real"), root.join("spaces/main/handbook")).unwrap();
-        Workspace::open(&root).expect("a link to a directory inside the workspace");
+        crate::support::open_any(&root).expect("a link to a directory inside the workspace");
         fs::remove_file(root.join("spaces/main/handbook")).unwrap();
 
         let outside = dir.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
         symlink(&outside, root.join("spaces/main/handbook")).unwrap();
-        let error = Workspace::open(&root).unwrap_err();
+        let error = crate::support::open_any(&root).unwrap_err();
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID");
         assert!(
             error.message().contains("collections.handbook.root"),
@@ -287,7 +287,7 @@ fn a_root_may_be_a_symbolic_link_inside_the_workspace_but_not_one_that_leaves_it
         )
         .unwrap();
         fs::create_dir_all(outside.join("inner")).unwrap();
-        assert!(Workspace::open(&root).is_err());
+        assert!(crate::support::open_any(&root).is_err());
     }
     #[cfg(not(unix))]
     let _ = dir;
@@ -302,7 +302,7 @@ fn two_roots_that_resolve_to_one_directory_overlap() {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(root.join("spaces/a"), root.join("spaces/b")).unwrap();
-        let error = Workspace::open(&root).unwrap_err();
+        let error = crate::support::open_any(&root).unwrap_err();
         assert!(error.message().contains("collections.b.root"), "{error}");
         assert!(error.message().contains("overlaps"), "{error}");
     }
@@ -311,7 +311,7 @@ fn two_roots_that_resolve_to_one_directory_overlap() {
 #[test]
 fn a_root_that_does_not_exist_yet_opens_and_the_doctor_reports_it() {
     let (_dir, root) = workspace_with(&with_collection(""));
-    Workspace::open(&root).expect("a missing root is the doctor's to report");
+    crate::support::open_any(&root).expect("a missing root is the doctor's to report");
     let report = doctor::run(&root);
     let check = report
         .checks
@@ -361,7 +361,7 @@ fn a_root_that_does_not_exist_yet_opens_and_the_doctor_reports_it() {
 
 #[test]
 fn the_doctor_passes_collections_roots_without_collections_and_skips_without_a_config() {
-    let (_dir, root) = workspace_with("config_version = 2\n");
+    let (_dir, root) = workspace_with("config_version = 10\n");
     let report = doctor::run(&root);
     let check = report
         .checks
@@ -506,7 +506,7 @@ fn the_profile_stays_team() {
 
 #[test]
 fn unknown_collection_keys_are_found_by_the_key_scan() {
-    let file = umbel::workspace::ConfigFile::parse(
+    let file = umbel::workspace::ConfigFile::parse_retired(
         "config_version = 3\n[spaces.main.collections.a]\nroot = \"r\"\nbogus = 1\n[access.groups.g]\nmembers = []\nbogus = 2\n",
     )
     .unwrap();
@@ -599,17 +599,15 @@ fn versions_1_and_2_still_treat_grants_as_reserved() {
         }
         let workspace = open(&text).unwrap();
         assert!(workspace.config().plugins.instances[0].allow.is_empty());
-        let (_dir, root) = workspace_with(&text);
-        let report = doctor::run(&root);
-        let keys = report
-            .checks
-            .iter()
-            .find(|c| c.id == "config.keys")
-            .unwrap();
+        let keys = umbel::workspace::ConfigFile::parse_retired(&text)
+            .unwrap()
+            .scan_keys();
         assert_eq!(
-            keys.status,
-            CheckStatus::Warn,
+            keys.reserved,
+            ["plugins.notes.grants"],
             "reserved, not unknown: {keys:?}"
         );
+        // Version 10 reads the grants, so the migrator refuses the file until they go
+        // (`migrate_fixtures`).
     }
 }

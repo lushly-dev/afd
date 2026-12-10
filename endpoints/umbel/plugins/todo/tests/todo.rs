@@ -544,7 +544,7 @@ async fn human_cli_caller_runs_todo_clear_without_approval_hold() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("umbel.toml"),
-        "config_version = 2\n\n[plugins]\nenabled = [\"todo\"]\n\n[plugins.todo]\nsource = \"compiled:todo\"\n",
+        "config_version = 10\n\n[plugins]\nenabled = [\"todo\"]\n\n[plugins.todo]\nsource = \"compiled:todo\"\n",
     )
     .unwrap();
     let env = Environment {

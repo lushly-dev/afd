@@ -571,7 +571,7 @@ mod tests {
     fn base_shared_toml(extra: &str) -> String {
         format!(
             r#"
-config_version = 9
+config_version = 10
 default_space = "main"
 
 [principal]
@@ -853,7 +853,7 @@ source = "compiled:assetplug"
             .expect("parse config")
             .into_config(dir.path())
             .expect("into config");
-        let manifest = r#"manifest_version = 5
+        let manifest = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

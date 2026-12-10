@@ -26,7 +26,7 @@ const INPUT: &str = "{ type = \"object\", properties = { space = { type = \"stri
 /// The probe's manifest: version 3, the memory grants and the clock, every command journaled.
 pub fn manifest(extra: &str) -> String {
     format!(
-        r#"manifest_version = 3
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -139,7 +139,7 @@ input = { args = "$input.args" }
 /// probe with `memory_write` allowed in both spaces under `policy`.
 pub fn config(policy: &str, principal: &str) -> String {
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

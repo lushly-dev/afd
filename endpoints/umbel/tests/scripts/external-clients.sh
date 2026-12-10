@@ -27,7 +27,7 @@ trap cleanup EXIT
 port=$(node -e "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")
 mkdir "$work/workspace"
 cat >"$work/workspace/umbel.toml" <<TOML
-config_version = 2
+config_version = 10
 
 [plugins]
 enabled = ["hello", "todo"]

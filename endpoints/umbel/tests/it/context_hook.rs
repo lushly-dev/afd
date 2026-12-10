@@ -23,7 +23,7 @@ fn principal_schema() -> Validator {
 /// A workspace whose `fixture-whoami` is first-class and reports what it sees on its context.
 fn whoami_host(config: &str) -> (tempfile::TempDir, umbel::Host) {
     let dir = workspace(&format!(
-        "config_version = 1\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-whoami\"]\n{config}"
+        "config_version = 10\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-whoami\"]\n{config}"
     ));
     let host = HostBuilder::open(dir.path())
         .unwrap()
@@ -265,7 +265,7 @@ fn journal_so_far(dir: &Path) -> Vec<afd::JournalEntry> {
 #[tokio::test]
 async fn the_journal_keeps_the_expected_actor_and_a_digest_of_the_expected_context() {
     let dir = workspace(
-        "config_version = 9\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-whoami\"]\n\n[journal]\nreads = \"all\"\n",
+        "config_version = 10\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-whoami\"]\n\n[journal]\nreads = \"all\"\n",
     );
     let host = HostBuilder::open(dir.path())
         .unwrap()

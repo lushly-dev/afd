@@ -37,7 +37,7 @@ spaces = ["alpha", "private"]
 /// and its skill, and the `events` grant.
 fn probe() -> Probe {
     Probe::with_manifest(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

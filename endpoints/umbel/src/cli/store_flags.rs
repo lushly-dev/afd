@@ -139,7 +139,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("umbel.toml"),
-            "config_version = 9\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"ada\"\n\n[spaces.main]\n",
+            "config_version = 10\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"ada\"\n\n[spaces.main]\n",
         )
         .expect("write umbel.toml");
         dir

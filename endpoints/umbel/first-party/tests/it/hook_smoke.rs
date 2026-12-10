@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-const CONFIG: &str = r#"config_version = 4
+const CONFIG: &str = r#"config_version = 10
 default_space = "main"
 
 [principal]

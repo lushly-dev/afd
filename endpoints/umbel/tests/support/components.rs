@@ -187,7 +187,7 @@ pub fn fixture_manifest(
         })
         .collect();
     format!(
-        "manifest_version = 1\nprotocol = 1\n\n[plugin]\nid = \"{id}\"\ntitle = \"Fixture\"\nversion = \"0.1.0\"\ndescription = \"A test component.\"\nkind = \"component\"\ndomains = [\"{id}\"]\n\n[component]\npath = \"{wasm_file}\"\n\n{grants}{commands}{extra}"
+        "manifest_version = 9\nprotocol = 1\n\n[plugin]\nid = \"{id}\"\ntitle = \"Fixture\"\nversion = \"0.1.0\"\ndescription = \"A test component.\"\nkind = \"component\"\ndomains = [\"{id}\"]\n\n[component]\npath = \"{wasm_file}\"\n\n{grants}{commands}{extra}"
     )
 }
 

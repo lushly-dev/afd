@@ -31,7 +31,7 @@ impl DecisionLedger for Fake {
 }
 
 fn config() -> Config {
-    crate::workspace::ConfigFile::parse("config_version = 5\n")
+    crate::workspace::ConfigFile::parse("config_version = 10\n")
         .and_then(|file| file.into_config(std::path::Path::new("/w")))
         .expect("a valid configuration")
 }
@@ -429,7 +429,7 @@ fn the_hosts_check_is_named_only_to_the_preview_it_runs() {
 #[cfg(feature = "auth")]
 fn local_config() -> Config {
     crate::workspace::ConfigFile::parse(
-        "config_version = 7\n[principal]\nlocal_id = \"local\"\non_behalf_of = \"ada\"\n[person.local]\nenabled = true\n",
+        "config_version = 10\n[principal]\nlocal_id = \"local\"\non_behalf_of = \"ada\"\n[person.local]\nenabled = true\n",
     )
     .and_then(|file| file.into_config(std::path::Path::new("/w")))
     .expect("a valid configuration")

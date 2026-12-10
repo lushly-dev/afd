@@ -15,7 +15,7 @@ use umbel::cli::Console;
 const HUMAN_CONFIRMED: &str = "dev.umbel/human-confirmed";
 const HUMAN_PRESENT: &str = "dev.umbel/human-present";
 
-const MANIFEST: &str = r#"manifest_version = 4
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

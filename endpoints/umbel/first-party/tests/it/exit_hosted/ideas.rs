@@ -44,7 +44,7 @@ fn readme_hosted_config() -> String {
 /// nothing about spaces, groups, `writers`, `default_space`, `confirmations` or `first_class_tools`.
 fn bound_config(kit: &TestIdp) -> String {
     let raw = readme_hosted_config();
-    assert!(raw.contains("config_version = 9"), "{raw}");
+    assert!(raw.contains("config_version = 10"), "{raw}");
     assert!(raw.contains("writers = \"person\""), "{raw}");
     assert!(raw.contains("default_space = \"team\""), "{raw}");
     let out = raw

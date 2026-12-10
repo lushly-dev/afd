@@ -33,8 +33,7 @@ fn workspace(
     person: Option<&str>,
     idp: &str,
 ) -> tempfile::TempDir {
-    let mut text =
-        support::oauth::config(kit, setup).replace("config_version = 5", "config_version = 9");
+    let mut text = support::oauth::config(kit, setup);
     if let Some(person) = person {
         assert!(text.contains(DEFAULT_PERSON), "{text}");
         text = text.replace(DEFAULT_PERSON, person);

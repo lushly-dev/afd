@@ -46,7 +46,7 @@ const OPS_SCHEMA: &str = "{ type = \"object\", properties = { space = { type = \
 
 fn fixture_manifest(records_section: &str) -> String {
     format!(
-        r#"manifest_version = 6
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -408,7 +408,7 @@ version = "1"
         ""
     };
     let toml = format!(
-        r#"config_version = 6
+        r#"config_version = 10
 default_space = "garden"
 
 [spaces.garden]

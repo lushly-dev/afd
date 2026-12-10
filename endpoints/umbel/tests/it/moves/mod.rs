@@ -75,7 +75,7 @@ pub(super) struct MoveTomlOpts<'a> {
 
 pub(super) fn render_move_toml(opts: &MoveTomlOpts<'_>) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"main\"");
     let _ = writeln!(s, "\n[principal]");
     let _ = writeln!(s, "local_id = \"ada\"");
@@ -1026,7 +1026,7 @@ pub(super) struct EraseProbe;
 
 impl umbel_sdk::Plugin for EraseProbe {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 5
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

@@ -1,12 +1,16 @@
-//! `umbel-plugin.toml`, manifest versions 1 to 8 (specification section 2, D37; phase 2 section
+//! `umbel-plugin.toml`, manifest version 9: version 8 under the number after it (phase 7
+//! specification section 1, D259). [`Manifest::parse`] reads it alone; [`Manifest::parse_retired`]
+//! reads versions 1 to 8 as each read before the collapse, only for `plugin manifest-upgrade`.
+//! What each version added: specification section 2, D37; phase 2 section
 //! 3.4, D54; phase 3 section 2.3; phase 4 section 2.2, in [`v4`]; phase 5 section 2.3, in [`v5`];
 //! the records host specification section 2, in [`v6`]; phase 1 section 8.7, in [`v7`]; D241, in
 //! [`v8`]).
 //!
 //! [`Manifest::parse`] reads and validates the text; [`Manifest::validate_files`] checks what it
 //! names on disk; [`Manifest::load`] does both for a plugin directory. Every failure is a
-//! `PLUGIN_MANIFEST_INVALID` naming the file and the key, except a `manifest_version` or
-//! `protocol` this host does not serve, which is `PLUGIN_PROTOCOL_UNSUPPORTED`.
+//! `PLUGIN_MANIFEST_INVALID` naming the file and the key, except a retired `manifest_version`,
+//! which is `MANIFEST_VERSION_RETIRED`, and a `manifest_version` or `protocol` this host does not
+//! serve, which is `PLUGIN_PROTOCOL_UNSUPPORTED`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -24,8 +28,8 @@ use umbel_store::lane::RecordDecl;
 use super::error::PluginError;
 use super::files::{DirFiles, PluginFiles, lexical_problem};
 use super::{
-    HOST_DOMAINS, MANIFEST_FILE, MANIFEST_VERSIONS, PLUGIN_PROTOCOL_VERSION, domain_problem,
-    is_kebab_id, is_plugin_id, is_semver,
+    HOST_DOMAINS, MANIFEST_FILE, MANIFEST_VERSION, MANIFEST_VERSIONS, PLUGIN_PROTOCOL_VERSION,
+    RETIRED_MANIFEST_VERSIONS, domain_problem, is_kebab_id, is_plugin_id, is_semver,
 };
 
 mod v4;
@@ -763,8 +767,23 @@ impl Manifest {
     /// [`validate_files`](Self::validate_files).
     ///
     /// # Errors
-    /// `PLUGIN_MANIFEST_INVALID` or `PLUGIN_PROTOCOL_UNSUPPORTED`.
+    /// `PLUGIN_MANIFEST_INVALID`, `MANIFEST_VERSION_RETIRED` for a retired version, or
+    /// `PLUGIN_PROTOCOL_UNSUPPORTED`.
     pub fn parse(text: &str, file: &str) -> Result<Self, PluginError> {
+        Self::parse_versions(text, file, false)
+    }
+
+    /// [`parse`](Self::parse), but a retired version, 1 to 8, reads as it read before the
+    /// collapse: for `plugin manifest-upgrade`, which checks that the upgraded manifest reads the
+    /// same, and for the migrator's fixture tests. Nothing that loads a plugin calls it.
+    ///
+    /// # Errors
+    /// `PLUGIN_MANIFEST_INVALID` or `PLUGIN_PROTOCOL_UNSUPPORTED`.
+    pub fn parse_retired(text: &str, file: &str) -> Result<Self, PluginError> {
+        Self::parse_versions(text, file, true)
+    }
+
+    fn parse_versions(text: &str, file: &str, retired: bool) -> Result<Self, PluginError> {
         let table: Table = text.parse().map_err(|error: toml::de::Error| {
             let line = error.span().map(|span| {
                 format!(
@@ -782,8 +801,15 @@ impl Manifest {
                 ),
             )
         })?;
-        let manifest_version =
-            Tbl::root(&table, file, 1).version("manifest_version", MANIFEST_VERSIONS)?;
+        let all: Vec<u32> = RETIRED_MANIFEST_VERSIONS
+            .iter()
+            .chain(MANIFEST_VERSIONS)
+            .copied()
+            .collect();
+        let manifest_version = Tbl::root(&table, file, 1).version("manifest_version", &all)?;
+        if !retired && manifest_version != MANIFEST_VERSION {
+            return Err(PluginError::manifest_retired(file, manifest_version));
+        }
         let root = Tbl::root(&table, file, manifest_version);
         root.version("protocol", &[PLUGIN_PROTOCOL_VERSION])?;
         root.check_versioned_keys(TOP_KEYS, TOP_RESERVED, versioned::TOP_KEYS)?;
@@ -2189,52 +2215,4 @@ pub(crate) fn check_config_schema(schema: &Value) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MINIMAL: &str = r#"
-manifest_version = 1
-protocol = 1
-[plugin]
-id = "hello"
-title = "Hello"
-version = "0.1.0"
-description = "One command."
-kind = "compiled"
-domains = ["hello"]
-"#;
-
-    #[test]
-    fn the_minimal_manifest_parses() {
-        let manifest = Manifest::parse(MINIMAL, "umbel-plugin.toml").unwrap();
-        assert_eq!(manifest.plugin.id, "hello");
-        assert_eq!(manifest.plugin.kind, PluginKind::Compiled);
-        assert!(manifest.commands.is_empty());
-    }
-
-    #[test]
-    fn effects_follow_the_catalog() {
-        let table: Table = "e = [\"inspect\", \"external\"]".parse().unwrap();
-        let tbl = Tbl::root(&table, "f", 1);
-        assert!(tbl.effects("e", true).is_err());
-        let table: Table = "e = [\"external\", \"plugin-state\"]".parse().unwrap();
-        let tbl = Tbl::root(&table, "f", 1);
-        assert_eq!(
-            tbl.effects("e", true).unwrap().unwrap(),
-            [Effect::External, Effect::PluginState]
-        );
-    }
-
-    #[test]
-    fn input_schemas_pass_the_afd_checker() {
-        assert!(
-            check_input_schema(&serde_json::json!({"type": "object", "properties": {}})).is_ok()
-        );
-        assert!(check_input_schema(&serde_json::json!({"type": "string"})).is_err());
-        let with_unsupported = serde_json::json!({
-            "type": "object",
-            "properties": { "a": { "type": "array", "uniqueItems": true } }
-        });
-        assert!(check_input_schema(&with_unsupported).is_err());
-    }
-}
+mod tests;

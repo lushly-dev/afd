@@ -24,7 +24,6 @@ fn store_config() -> String {
     format!(
         "{}\n[principal]\nlocal_id = \"ada\"\n{AREA}",
         CONFIG
-            .replace("config_version = 3", "config_version = 9")
             .replacen(
                 "root = \"spaces/main/handbook\"",
                 "root = \"spaces/main/handbook\"\nsource = \"store\"",

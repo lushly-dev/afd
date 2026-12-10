@@ -9,7 +9,7 @@ use support::*;
 use umbel_store::ContentHash;
 
 const OWN: &str = r#"
-config_version = 6
+config_version = 10
 default_space = "main"
 
 [spaces.main]

@@ -11,16 +11,15 @@ use support::person::{Asked, ORIGIN, Page, asked, call, decide, login};
 use umbel_testkit_idp::ScriptedLogin;
 
 use umbel::workspace::{
-    DEFAULT_DECISION_TTL_S, PERSON_DECISION_TTL_MAX_S, PERSON_DECISION_TTL_MIN_S, Workspace,
-    WorkspaceError,
+    DEFAULT_DECISION_TTL_S, PERSON_DECISION_TTL_MAX_S, PERSON_DECISION_TTL_MIN_S, WorkspaceError,
 };
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("ws");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("umbel.toml"), text).unwrap();
-    Workspace::open(&root)
+    crate::support::open_any(&root)
 }
 
 fn ttl(text: &str) -> u64 {

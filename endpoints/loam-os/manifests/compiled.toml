@@ -1,4 +1,4 @@
-manifest_version = 7
+manifest_version = 9
 protocol = 1
 # The paragraph the host adds after AFD's default instructions (Umbel D211): what the tools'
 # descriptions cannot say, as the proposal's The host lists it.

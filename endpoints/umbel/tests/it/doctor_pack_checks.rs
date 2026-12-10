@@ -12,7 +12,7 @@ use umbel::doctor::{self, CheckStatus};
 use umbel::plugins::sdk;
 use umbel_sdk::{Asset, Cx, Outcome, Plugin, failure, success};
 
-const MANIFEST: &str = r#"manifest_version = 1
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -139,7 +139,7 @@ fn workspace(plugin_config: &str) -> (tempfile::TempDir, PathBuf) {
     fs::write(
         root.join("umbel.toml"),
         format!(
-            "config_version = 2\ndefault_space = \"main\"\n[spaces.main]\n[spaces.beta]\n[spaces.gamma]\n[plugins]\nenabled = [\"checker\"]\n{plugin_config}"
+            "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[spaces.beta]\n[spaces.gamma]\n[plugins]\nenabled = [\"checker\"]\n{plugin_config}"
         ),
     )
     .unwrap();
@@ -346,7 +346,7 @@ fn mixed_workspace(compiled_files: &[&str], unchecked: bool) -> (tempfile::TempD
     crate::components::components_dir(&root.join("plugins"));
     fs::write(
         root.join("umbel.toml"),
-        "config_version = 2\ndefault_space = \"main\"\n[spaces.main]\n[spaces.beta]\n[plugins]\nenabled = [\"checker\", \"components\"]\n[plugins.components]\nsource = \"plugins/components\"\n",
+        "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[spaces.beta]\n[plugins]\nenabled = [\"checker\", \"components\"]\n[plugins.components]\nsource = \"plugins/components\"\n",
     )
     .unwrap();
     override_pack(&root, "main", "voice", compiled_files);

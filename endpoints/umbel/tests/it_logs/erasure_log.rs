@@ -10,7 +10,7 @@ use support::plugins::seal;
 use support::sweeper::Sweeper;
 use umbel::plugins::sdk;
 
-const CONFIG: &str = r#"config_version = 4
+const CONFIG: &str = r#"config_version = 10
 default_space = "main"
 
 [principal]

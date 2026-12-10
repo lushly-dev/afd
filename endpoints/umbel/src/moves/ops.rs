@@ -1408,7 +1408,7 @@ mod tests {
         let td = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             td.path().join("umbel.toml"),
-            "config_version = 9\ndefault_space = \"main\"\n",
+            "config_version = 10\ndefault_space = \"main\"\n",
         )
         .unwrap();
         let ws = Workspace::open(td.path()).expect("open workspace");

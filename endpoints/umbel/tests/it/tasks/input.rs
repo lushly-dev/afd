@@ -30,7 +30,7 @@ fn gated(builder: HostBuilder) -> HostBuilder {
 }
 
 async fn gated_world() -> World {
-    World::start_more("", "config_version = 5", gated).await
+    World::start_more("", "config_version = 10", gated).await
 }
 
 /// A client that declares the tasks extension and form elicitation, so a server may ask it.
@@ -601,7 +601,7 @@ async fn a_task_that_asks_nothing_keeps_no_input() {
 
 // ─── A plugin's gated task (manifest version 8, D241) ────────────────────────────────────────
 
-const ASKER: &str = r#"manifest_version = 8
+const ASKER: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -647,7 +647,7 @@ async fn asker_world() -> World {
     World::start_plugins(
         "[plugins]\nenabled = [\"tasker\", \"piper\", \"asker\"]\n\n[plugins.tasker.grants.index_write]\nallow = [\"main\"]\n",
         "",
-        "config_version = 5",
+        "config_version = 10",
         |builder| builder.with_compiled(umbel::plugins::sdk(Asker)),
     )
     .await

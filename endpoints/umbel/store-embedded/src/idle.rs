@@ -659,6 +659,9 @@ mod tests {
         // Under that lock, an item put back is closed, not kept.
         idle.put(2);
         assert_eq!(kept(&idle), 0);
+        // Unlocked before it is closed: a child another test forks shares the file until it
+        // execs, and closing alone would leave the lock held for that window (#4767).
+        lock.unlock().unwrap();
         drop(lock);
         idle.put(3);
         assert_eq!(kept(&idle), 1);

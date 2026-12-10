@@ -704,7 +704,7 @@ mod tests {
     fn policy(dir: &std::path::Path) -> ScopePolicy {
         policy_with(
             dir,
-            "config_version = 3\ndefault_space = \"main\"\n[spaces.main]\n[spaces.alpha]\n[spaces.beta]\n",
+            "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[spaces.alpha]\n[spaces.beta]\n",
         )
     }
 
@@ -1023,7 +1023,7 @@ mod tests {
         use afd::server::auth::ScopeResolver;
         let head = |mode: &str, auth: &str| {
             format!(
-                "config_version = 5\ndefault_space = \"main\"\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"{mode}\"\n[auth.namespaces.corp]\n{auth}\n[spaces.main]\nreaders = [\"group:eng\"]\n[spaces.alpha]\nreaders = [\"group:eng\"]\n[spaces.beta]\n"
+                "config_version = 10\ndefault_space = \"main\"\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://h.test/mcp\"\nallowed_hosts = [\"h.test\"]\n[auth]\nmode = \"{mode}\"\n[auth.namespaces.corp]\n{auth}\n[spaces.main]\nreaders = [\"group:eng\"]\n[spaces.alpha]\nreaders = [\"group:eng\"]\n[spaces.beta]\n"
             )
         };
         let oauth = head(

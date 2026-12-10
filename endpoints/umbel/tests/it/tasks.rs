@@ -211,7 +211,7 @@ fn note(tag: &str, change: impl FnOnce(&mut Seen)) {
     change(SEEN.lock().unwrap().entry(tag.to_owned()).or_default());
 }
 
-const TASKER: &str = r#"manifest_version = 5
+const TASKER: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -299,7 +299,7 @@ impl Plugin for Tasker {
     }
 }
 
-const PIPER: &str = r#"manifest_version = 5
+const PIPER: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -470,13 +470,13 @@ impl World {
     }
 
     async fn start_with(extra: &str) -> Self {
-        Self::start_on(extra, "config_version = 5").await
+        Self::start_on(extra, "config_version = 10").await
     }
 
     /// [`Self::start_with`] on configuration version 7, whose `[limits]` has the compiled-call
     /// bound and deadline (D204).
     async fn start_v7(extra: &str) -> Self {
-        Self::start_on(extra, "config_version = 7").await
+        Self::start_on(extra, "config_version = 10").await
     }
 
     async fn start_on(extra: &str, version: &str) -> Self {
@@ -509,7 +509,7 @@ impl World {
                 "access_tokens = true\nalgorithms = [\"ES256\", \"RS256\"]",
                 1,
             )
-            .replacen("config_version = 5", version, 1);
+            .replacen("config_version = 10", version, 1);
         let dir = support::workspace(&config);
         let clock = clock_now();
         let gate = Arc::new(Gate::default());
@@ -1805,7 +1805,8 @@ async fn a_gateway_task_never_runs_past_its_assertion() {
 
 #[tokio::test]
 async fn mode_none_over_http_starts_no_task() {
-    let dir = support::workspace("config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let dir =
+        support::workspace("config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n");
     let gate = Arc::new(Gate::default());
     let host = jobs(HostBuilder::open(dir.path()).unwrap(), &gate)
         .seal()

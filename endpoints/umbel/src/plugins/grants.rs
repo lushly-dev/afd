@@ -1406,7 +1406,7 @@ mod task_guard_tests {
         std::fs::write(
             dir.path().join("umbel.toml"),
             format!(
-                "config_version = 3\ndefault_space = \"main\"\n[spaces.main]\n[spaces.alpha]\nreaders = [{readers}]\n"
+                "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[spaces.alpha]\nreaders = [{readers}]\n"
             ),
         )
         .unwrap();

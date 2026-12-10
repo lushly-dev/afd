@@ -80,7 +80,7 @@ fn the_first_class_set_is_validated_at_seal() {
     // An unknown name, and a CLI-only name (not exposed to MCP).
     for (name, setup) in [("nope-missing", false), ("widget-cli", true)] {
         let dir = workspace(&format!(
-            "config_version = 1\n[mcp]\nfirst_class_tools = [\"{name}\"]\n"
+            "config_version = 10\n[mcp]\nfirst_class_tools = [\"{name}\"]\n"
         ));
         let error = seal_error(dir.path(), |b| {
             if setup {
@@ -111,7 +111,7 @@ fn the_default_first_class_set_is_computed_and_an_explicit_one_wins() {
     assert_eq!(host.first_class_tools(), ["workspace-show", "event-list"]);
 
     let dir = workspace(
-        "config_version = 1\n[mcp]\nfirst_class_tools = [\"space-list\", \"widget-open\"]\n",
+        "config_version = 10\n[mcp]\nfirst_class_tools = [\"space-list\", \"widget-open\"]\n",
     );
     let host = HostBuilder::open(dir.path())
         .unwrap()

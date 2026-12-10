@@ -1088,7 +1088,7 @@ async fn completed_embedded_target_with_mismatched_non_mv_store_id_fails_corrupt
 #[tokio::test]
 async fn same_host_retries_memory_after_transient_move_lock_busy() {
     let ws = write_workspace(
-        r#"config_version = 9
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

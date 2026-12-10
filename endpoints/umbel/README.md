@@ -260,10 +260,10 @@ them the workspace loads and an approval is recorded, then stops with `PROPOSAL_
 `knowledge` also declares `memory`, read only and optional, to verify drafted proposals; a read grant
 needs no `allow` entry, so the file below is unchanged by it. A proposal also needs an *area* that says who may approve changes to
 a collection. This `umbel.toml` runs everything (a workspace made with `umbel-knowledge init
-~/umbel-ws` starts with only `config_version = 3`; add the rest):
+~/umbel-ws` starts with only `config_version = 10`; add the rest):
 
 ```toml
-config_version = 3
+config_version = 10
 default_space = "main"
 
 # The person at this machine's command line is human:ada; their agents are agent:ada.
@@ -371,7 +371,7 @@ umbel-first-party init ~/umbel-ws --plugins memory,context
 It writes `~/umbel-ws/umbel.toml`:
 
 ```toml
-config_version = 9
+config_version = 10
 
 [principal]
 on_behalf_of = "local"
@@ -611,10 +611,10 @@ Besides the knowledge plugin's grants above, the curator needs `records_write` a
 reads memory and documents through read grants, which need no `allow` entry. Its target, the
 collection and prefix it drafts into, must be named twice, once for each plugin, and the knowledge
 plugin's entry is the one enforced. This `umbel.toml` runs everything (`umbel-first-party init
-~/umbel-ws` writes only `config_version = 4` and `[principal]`; add the rest):
+~/umbel-ws` writes only `config_version = 10` and `[principal]`; add the rest):
 
 ```toml
-config_version = 4
+config_version = 10
 default_space = "main"
 
 # The person at this machine's command line is human:ada; their agents are agent:ada.
@@ -717,7 +717,7 @@ at a terminal and refuse `--yes`.
 
 ## Run it hosted
 
-A hosted Umbel (`auth.mode = "oauth"`, configuration version 5 or later) checks every caller's
+A hosted Umbel (`auth.mode = "oauth"`, configuration version 10) checks every caller's
 access token from the sign-in providers you list under `[auth.issuers.<alias>]`, and proves a
 person on its person page through each namespace's `person` login. The
 [first hosted install guide](docs/first-hosted-install.md) takes one machine from nothing to a
@@ -759,7 +759,7 @@ surfaces access is a policy, not a boundary, and it protects nothing a local pro
 read from the files. To make one person's CLI and that person's agents line up, set
 `principal.local_id` and `principal.on_behalf_of` to the same id. `workspace-show` reports this as
 `access: { principals: "unverified", exact: ["library"] }` until phase 5 changes it. In a hosted
-`auth.mode` (configuration version 5) it says `principals: "verified"`, and
+`auth.mode` it says `principals: "verified"`, and
 any caller but the operator at the CLI sees no workspace name or path and only the spaces it reads;
 `auth-show` tells any caller who it is to the host, and `umbel workspace doctor` adds the hosted
 profile's `auth.*` checks and answers the operator alone. Every metered MCP HTTP request leaves one
@@ -813,6 +813,23 @@ apart and put them back first: a restore whose backup holds memory is refused, a
 until that space's `memory.keys` is in place ([D251](docs/decisions.md)). Before the host migrates a SQLite store at open (`store.sqlite3`,
 `person.sqlite3`), it copies the store beside itself as `<file>.v<old>.pre-migration`, or a numbered
 name when one is there already. Those copies are yours to delete once the new version has served.
+
+**Upgrading from an older `umbel.toml` or plugin manifest** (CLI only, operator; phase 7 step 1,
+[#1931](https://github.com/lushly-dev/afd/issues/1931)). This host reads configuration version 10
+and manifest version 9 alone, and refuses an older file, naming the command that moves it:
+`WORKSPACE_MIGRATION_REQUIRED` for `umbel.toml`, `MANIFEST_VERSION_RETIRED` for a plugin's manifest.
+Configuration versions 1 to 9 and manifest versions 1 to 8 each read as the new version with no
+change of meaning, so moving one changes its version line alone. One exception: version 9 checks the
+exposure of a manifest version 1 to 3 pipeline at seal, as version 4 began to, so a pipeline exposed
+wider than one of its steps is refused there (`plugin manifest-upgrade` warns of it). With the workspace's servers
+stopped, `umbel workspace migrate backup=<dir>` takes `umbel workspace backup`'s copy into `<dir>`
+first, puts the old `umbel.toml` beside its manifest, and then moves `umbel.toml` to version 10;
+run again, it changes nothing and copies nothing. It refuses, and changes nothing, a version it
+does not know (`WORKSPACE_VERSION_UNKNOWN`), a key reserved at the old version that version 10
+reads (remove it first: it had no effect), and for now a workspace with a PostgreSQL space, which
+`workspace backup` cannot copy yet. Going back to an older umbel needs that backup's `umbel.toml`.
+A plugin's manifest is its author's: `umbel plugin manifest-upgrade path=<dir>` prints the change,
+and writes it only with `write=true`.
 
 ## Documents
 

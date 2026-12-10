@@ -1058,7 +1058,7 @@ mod tests {
             std::fs::write(&ca, "dummy\n").unwrap();
             std::fs::write(
                 td.path().join("umbel.toml"),
-                r#"config_version = 9
+                r#"config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -1123,7 +1123,7 @@ kind = "files"
         std::fs::write(
             td.path().join("umbel.toml"),
             format!(
-                r#"config_version = 9
+                r#"config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -1196,7 +1196,7 @@ kind = "files"
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
             dir.path().join("umbel.toml"),
-            r#"config_version = 9
+            r#"config_version = 10
 default_space = "main"
 
 [principal]

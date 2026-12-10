@@ -193,9 +193,9 @@ fn plan_one(
         }
     }
     check_digest_flow(manifest, index, pipeline, &steps)?;
-    if manifest.manifest_version >= 4 {
-        check_exposure(manifest, index, pipeline, &steps)?;
-    }
+    // Manifest versions 1 to 3 left a pipeline unchecked; the host loads version 9 alone
+    // (phase 7 specification section 1.7), so every pipeline it seals is checked.
+    check_exposure(manifest, index, pipeline, &steps)?;
     check_task_and_person(manifest, index, pipeline, &steps)?;
     let union = |prompt: fn(&Known) -> Option<&String>| {
         let mut prompts: Vec<String> = Vec::new();
@@ -300,7 +300,8 @@ fn check_digest_flow(
     Ok(())
 }
 
-/// Phase 4 section 2.2 (D105): a version 4 pipeline is exposed no wider than its narrowest step.
+/// Phase 4 section 2.2 (D105): a pipeline is exposed no wider than its narrowest step, the rule
+/// of manifest version 4 and every version after it.
 fn check_exposure(
     manifest: &Manifest,
     index: usize,

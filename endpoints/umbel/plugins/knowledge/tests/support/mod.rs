@@ -20,7 +20,7 @@ pub mod records;
 /// Spaces `main` (collections `handbook`, `code`) and `beta` (`notes`); the group `platform` with
 /// `human:ada` in it; both plugins enabled with their write grants allowed for both spaces.
 pub const CONFIG: &str = r#"
-config_version = 3
+config_version = 10
 default_space = "main"
 
 [spaces.main]

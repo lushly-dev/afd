@@ -17,9 +17,9 @@ fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
     let (_dir, root) = workspace_with(text);
-    Workspace::open(&root)
+    crate::support::open_any(&root)
 }
 
 fn invalid(text: &str, key: &str) -> WorkspaceError {
@@ -273,14 +273,13 @@ fn version_4_keys_are_refused_in_versions_1_to_3() {
 }
 
 #[test]
-fn another_version_is_unsupported_and_names_1_to_8() {
-    // Versions 5 (phase 5), 6 (the records host specification), 7 (the Ideas host-review
-    // specification) and 8 (D212) are read beside version 4 and tested in `config_v5.rs`,
-    // `config_v6.rs`, `config_v7.rs` and `config_v8.rs`.
-    let error = open("config_version = 10\n").unwrap_err();
+fn another_version_is_unsupported_and_names_10() {
+    // Versions 5 to 9 are read beside version 4 by the retired reader (D259) and tested in
+    // `config_v5.rs` to `config_v9.rs`; version 10 is the host's one version.
+    let error = open("config_version = 11\n").unwrap_err();
     assert_eq!(error.code(), "WORKSPACE_CONFIG_UNSUPPORTED");
-    assert!(error.message().contains("1 to 9"), "{error}");
-    assert_eq!(umbel::CONFIG_VERSION, 9);
+    assert!(error.message().contains("version 10"), "{error}");
+    assert_eq!(umbel::CONFIG_VERSION, 10);
 }
 
 // ── umbel init ─────────────────────────────────────────────────────────────────────────────────
@@ -292,10 +291,10 @@ fn init_writes_the_current_version_with_on_behalf_of_the_local_id() {
     let workspace = Workspace::init(&target, Some("team")).unwrap();
     assert_eq!(
         fs::read_to_string(target.join("umbel.toml")).unwrap(),
-        "config_version = 9\nname = \"team\"\n\n[principal]\non_behalf_of = \"local\"\n"
+        "config_version = 10\nname = \"team\"\n\n[principal]\non_behalf_of = \"local\"\n"
     );
     let config = workspace.config();
-    assert_eq!(config.version, 9);
+    assert_eq!(config.version, 10);
     assert_eq!(config.principal.local_id, "local");
     assert_eq!(config.principal.on_behalf_of.as_deref(), Some("local"));
     assert!(target.join("spaces/main").is_dir());
@@ -308,6 +307,6 @@ fn init_writes_the_current_version_with_on_behalf_of_the_local_id() {
     Workspace::init(&bare, None).unwrap();
     assert_eq!(
         fs::read_to_string(bare.join("umbel.toml")).unwrap(),
-        "config_version = 9\n\n[principal]\non_behalf_of = \"local\"\n"
+        "config_version = 10\n\n[principal]\non_behalf_of = \"local\"\n"
     );
 }

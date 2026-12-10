@@ -29,7 +29,7 @@ pub const NOW: i64 = AT + 3_600_000;
 /// instance `config` table, a `deny` list).
 pub fn config(extra: &str) -> String {
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

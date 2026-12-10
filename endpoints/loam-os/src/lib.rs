@@ -642,7 +642,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("umbel.toml"),
-            format!("config_version = 7\ndefault_space = \"main\"\n\n[spaces.main]\n\n{plugins}"),
+            format!("config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n{plugins}"),
         )
         .unwrap();
         let builder = HostBuilder::open(dir.path()).unwrap();

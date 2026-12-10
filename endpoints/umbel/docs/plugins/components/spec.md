@@ -7,6 +7,14 @@
 | Read first | [STATUS.md](../../STATUS.md), the [Component Briefs proposal](../../../../../docs/features/complete/component-briefs/component-briefs.proposal.md) (sections 4 to 6, 9 and 10), [the pack format, version 0](../../../../../foundations/specimen/docs/pack-format.md) and its checker, `foundations/specimen/src/pack.ts` and `src/pack-schema.ts`, which are normative for problem codes and pointers (3.3), the [decision log](../../decisions.md) (D46, D48, D57, D64, D67, D112 and D150 to D156), the [phase 1 specification](../../phases/1-plugin-contract/spec.md) (packs, sections 8 and 9; first-class suggestions, section 8.4) and the [context plugin](../../../plugins/context/) as the nearest working example |
 | Elevation | Exact names, shapes, codes, files, tests and pull requests. An implementing agent needs no further design decision; where it finds one, it stops and amends this document by pull request |
 
+> **What the versions named here became (2026-12-09).** The configuration and manifest versions this
+> document names are history: configuration versions 1 to 9 and manifest versions 1 to 8 each read
+> as configuration version 10 or manifest version 9 with no change of meaning, the one version the
+> host reads since phase 7 step 1 (D259, [#1931](https://github.com/lushly-dev/afd/issues/1931)).
+> `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
+> ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
+> to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+
 ## Status
 
 - **State:** approved by the owner 2026-11-10, by merging #964 (step A2 of the Component Briefs plan,

@@ -33,7 +33,7 @@ use support::person::{
 };
 use support::plugins::{Raw, closure};
 
-/// Start a served `oauth` workspace at `config_version = 9` with `person_block` in place of the
+/// Start a served `oauth` workspace at `config_version = 10` with `person_block` in place of the
 /// default `[auth.namespaces.corp]` person line, optional metadata patch on the IdP, and optional
 /// extra TOML appended to the workspace config.
 async fn start_gate_workspace(
@@ -60,9 +60,7 @@ async fn start_gate_workspace(
         ..Setup::default()
     };
     let default_person = "person = { issuer = \"idp\", client_id = \"umbel-person-page\", client_secret_env = \"UMBEL_TEST_PERSON_SECRET\", acr_values = [\"phr\"], uv_amr = [\"pin\"] }";
-    let text = support::oauth::config(&kit, &setup)
-        .replace("config_version = 5", "config_version = 9")
-        .replace(default_person, person_block);
+    let text = support::oauth::config(&kit, &setup).replace(default_person, person_block);
     assert!(text.contains(person_block), "{text}");
     let dir = support::workspace(&text);
     let clock = afd::fixed_clock(now_ms());
@@ -807,7 +805,6 @@ amr_all = ["fido", "mfa"]
             "[spaces.main]\nperson = \"human:corp/ada\"\n"
         };
         let config = support::oauth::config(&kit, &setup)
-            .replace("config_version = 5", "config_version = 9")
             .replace(default_person, declared_person)
             .replace("[spaces.main]\n", space_section);
         let dir = support::workspace(&config);
@@ -946,7 +943,7 @@ amr_all = ["fido", "mfa"]
 
 // ── D237: declared login confirms, edits and erases memory at envelope version 4 ───────────────
 
-const MEMORY_MANIFEST: &str = r#"manifest_version = 5
+const MEMORY_MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -1220,9 +1217,7 @@ amr_all = ["fido", "mfa"]
         rest: mem_rest,
         ..Setup::default()
     };
-    let text = support::oauth::config(&kit, &setup)
-        .replace("config_version = 5", "config_version = 9")
-        .replace(default_person, declared_person);
+    let text = support::oauth::config(&kit, &setup).replace(default_person, declared_person);
     let dir = support::workspace(&text);
     let clock = afd::fixed_clock(now_ms());
     follow(&kit, &clock);

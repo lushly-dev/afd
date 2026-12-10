@@ -144,17 +144,25 @@ async fn the_key_is_version_5_hosted_and_exact() {
             "2001:db8::1".parse().unwrap(),
         ]
     );
-    // Mode none has no per-IP limit to key, and version 4 has no such key.
-    for text in [
-        "config_version = 5\n[http]\ntrusted_proxies = [\"10.0.0.1\"]\n",
-        "config_version = 4\n[http]\ntrusted_proxies = [\"10.0.0.1\"]\n",
-    ] {
-        let dir = support::workspace(text);
-        let error = umbel::Workspace::open(dir.path()).err().unwrap();
-        assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}");
-        assert!(
-            error.message().contains("trusted_proxies"),
-            "{text}: {error}"
-        );
-    }
+    // Mode none has no per-IP limit to key.
+    let text = "config_version = 10\n[http]\ntrusted_proxies = [\"10.0.0.1\"]\n";
+    let dir = support::workspace(text);
+    let error = umbel::Workspace::open(dir.path()).err().unwrap();
+    assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}");
+    assert!(
+        error.message().contains("trusted_proxies"),
+        "{text}: {error}"
+    );
+    // Version 4 has no such key. Since the collapse (D259) only the retired reader, the
+    // migrator's input, reads a version 4 file; the host refuses it whatever it holds.
+    let text = "config_version = 4\n[http]\ntrusted_proxies = [\"10.0.0.1\"]\n";
+    let dir = support::workspace(text);
+    let error = support::open_any(dir.path()).err().unwrap();
+    assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{text}");
+    assert!(
+        error
+            .message()
+            .contains("`http.trusted_proxies` is not a known key"),
+        "{text}: {error}"
+    );
 }

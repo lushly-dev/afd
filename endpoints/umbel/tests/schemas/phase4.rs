@@ -41,7 +41,10 @@ fn the_version_constants_name_schema_files() {
             "{stem}"
         );
     };
-    for version in umbel::MANIFEST_VERSIONS {
+    for version in umbel::MANIFEST_VERSIONS
+        .iter()
+        .chain(umbel::RETIRED_MANIFEST_VERSIONS)
+    {
         exists(format!("plugin-manifest.v{version}"));
     }
     for version in umbel::PROPOSAL_VERSIONS {
@@ -77,7 +80,7 @@ fn the_version_4_manifest_schema_refuses_what_the_host_refuses() {
     assert_refuses(&validator, "plugin-manifest.v4", &cases);
     for (index, case) in cases.iter().enumerate() {
         assert!(
-            Manifest::parse(&as_toml(case), "m").is_err(),
+            Manifest::parse_retired(&as_toml(case), "m").is_err(),
             "case {index}: the host accepted {case}"
         );
     }
@@ -90,13 +93,13 @@ fn the_version_4_manifest_schema_refuses_what_the_host_refuses() {
         m["commands"][0]["confirm_preview"] = json!("greet-hello");
     });
     assert!(!validator.is_valid(&refused));
-    assert!(Manifest::parse(&as_toml(&refused), "c").is_err());
+    assert!(Manifest::parse_retired(&as_toml(&refused), "c").is_err());
     let mut mounted = example("plugin-manifest.v1", "mounted");
     mounted["manifest_version"] = json!(4);
     assert!(validator.is_valid(&mounted));
     mounted["mount"]["tools"] = json!([{ "tool": "a", "confirm_preview": "x-preview" }]);
     assert!(!validator.is_valid(&mounted));
-    assert!(Manifest::parse(&as_toml(&mounted), "m").is_err());
+    assert!(Manifest::parse_retired(&as_toml(&mounted), "m").is_err());
     // What confirm_preview names is the reader's to check: the schema admits these.
     for edit in [
         &(|m: &mut Value| m["commands"][0]["confirm_preview"] = json!("review-missing"))
@@ -110,7 +113,10 @@ fn the_version_4_manifest_schema_refuses_what_the_host_refuses() {
     ] {
         let case = with(edit);
         assert!(validator.is_valid(&case), "{case}");
-        assert!(Manifest::parse(&as_toml(&case), "m").is_err(), "{case}");
+        assert!(
+            Manifest::parse_retired(&as_toml(&case), "m").is_err(),
+            "{case}"
+        );
     }
     // Version 3 files stay version 3: the version 3 schema refuses what version 4 adds.
     let v3 = super::validator("plugin-manifest.v3");
@@ -128,11 +134,12 @@ fn the_version_4_manifest_examples_are_manifests_to_the_host_too() {
     assert_eq!(found.len(), 2, "every key, and none of them");
     for (name, example) in found {
         assert!(validator.is_valid(&example), "{name}");
-        let manifest =
-            Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let manifest = Manifest::parse_retired(&as_toml(&example), &name)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(manifest.manifest_version, 4, "{name}");
     }
-    let manifest = Manifest::parse(&as_toml(&example("plugin-manifest.v4", "")), "x").unwrap();
+    let manifest =
+        Manifest::parse_retired(&as_toml(&example("plugin-manifest.v4", "")), "x").unwrap();
     assert_eq!(
         manifest.commands[0].confirm_preview.as_deref(),
         Some("review-preview")
@@ -140,7 +147,7 @@ fn the_version_4_manifest_examples_are_manifests_to_the_host_too() {
     assert_eq!(manifest.pipelines[0].result.as_str(), "last");
     assert!(!manifest.pipelines[0].expose.mcp);
     let defaults =
-        Manifest::parse(&as_toml(&example("plugin-manifest.v4", "defaults")), "x").unwrap();
+        Manifest::parse_retired(&as_toml(&example("plugin-manifest.v4", "defaults")), "x").unwrap();
     assert!(defaults.pipelines[0].expose.mcp && defaults.pipelines[0].expose.cli);
     assert_eq!(defaults.pipelines[0].result.as_str(), "steps");
 }

@@ -77,7 +77,7 @@ description = "Repository consumer policy."
 
 /** The workspace's configuration: one space, the `components` plugin alone. */
 export const UMBEL_TOML = `# Written by scripts/umbel-components.mjs on every start; edits are overwritten.
-config_version = 4
+config_version = 10
 default_space = "${SPACE}"
 
 [principal]

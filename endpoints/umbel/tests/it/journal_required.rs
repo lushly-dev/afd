@@ -491,7 +491,6 @@ async fn an_intent_keeps_the_input_keys_of_the_commands_digest_mode() {
         "rig",
         "journal = { mode = \"digest\", keep = [\"text\"] }\n",
     )
-    .replace("manifest_version = 1", "manifest_version = 3")
     .replace("effects = [\"inspect\"]", "effects = [\"plugin-state\"]");
     let plugin = Raw::new(manifest, |_| {
         Ok(vec![closure("rig-echo", |input, _| success(input))])
@@ -553,7 +552,6 @@ async fn a_plugin_that_says_a_call_changed_nothing_projects_no_event() {
 #[tokio::test]
 async fn an_instance_that_may_write_a_store_cannot_say_it_changed_nothing() {
     let manifest = echo_manifest("rig", "")
-        .replace("manifest_version = 1", "manifest_version = 2")
         .replace("effects = [\"inspect\"]", "effects = [\"store-write\"]")
         .replace(
             "[[commands]]",
@@ -570,8 +568,7 @@ async fn an_instance_that_may_write_a_store_cannot_say_it_changed_nothing() {
         "[plugins.rig.grants.documents_write]
 allow = [\"main/*\"]
 ",
-    )
-    .replace("config_version = 2", "config_version = 3");
+    );
     let dir = support::workspace(&config);
     let host = support::plugins::seal(dir.path(), |b| b.with_compiled(plugin)).unwrap();
     let ran = support::call(&host, ada(), "rig-echo", json!({})).await;
@@ -780,7 +777,7 @@ async fn direct_cli_store_init_with_default_file_storage_initializes_absent_stat
     let fresh = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         fresh.path().join("umbel.toml"),
-        "config_version = 1\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"local/user\"\n\n[spaces.main]\n",
+        "config_version = 10\ndefault_space = \"main\"\n\n[principal]\nlocal_id = \"local/user\"\n\n[spaces.main]\n",
     )
     .expect("write umbel.toml");
     assert!(

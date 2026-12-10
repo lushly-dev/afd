@@ -30,7 +30,7 @@ const SUBJECT: &str = "Staging rollbacks zebracanary";
 const TEXT: &str = "Use the canary flag, zebracanary.";
 const CONSTRAINT: &str = "staging only zebracanary";
 
-const CONFIG: &str = r#"config_version = 4
+const CONFIG: &str = r#"config_version = 10
 default_space = "alpha"
 
 [principal]
@@ -79,7 +79,7 @@ struct Approver;
 
 impl Plugin for Approver {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

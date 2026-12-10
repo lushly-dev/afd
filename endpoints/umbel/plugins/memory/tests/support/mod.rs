@@ -21,7 +21,7 @@ pub const DAY: i64 = 86_400_000;
 /// with `memory_write` allowed in both, under `policy` (extra keys of the grant's table).
 pub fn config(policy: &str) -> String {
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

@@ -308,7 +308,7 @@ async fn frozen_source_recovery_after_switched_and_no_backends_return_space_move
     // 2. Strip `[backends]` (and `[keyring]`) from `umbel.toml` while `move.json` is still
     //    `retiring` (incomplete with signed `moveRecord`): D144/D238/D240 MUST fail closed with
     //    `STORE_UNAVAILABLE` (refusing unauthenticated key destruction or serving without keyring)!
-    let no_backends_toml = r#"config_version = 9
+    let no_backends_toml = r#"config_version = 10
 default_space = "main"
 
 [principal]

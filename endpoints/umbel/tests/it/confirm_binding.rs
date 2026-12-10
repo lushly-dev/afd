@@ -129,7 +129,7 @@ async fn an_approval_is_bound_to_its_actor_and_spent_once_across_instances() {
     // A hosted workspace: there approvals are spent in the shared nonce store (mode none keeps
     // AFD's store in memory).
     let dir = support::workspace(
-        "config_version = 5\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n[auth]\nmode = \"oauth\"\n[auth.namespaces.corp]\n[auth.issuers.as]\nissuer = \"https://as.example.com\"\nnamespace = \"corp\"\n",
+        "config_version = 10\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n[auth]\nmode = \"oauth\"\n[auth.namespaces.corp]\n[auth.issuers.as]\nissuer = \"https://as.example.com\"\nnamespace = \"corp\"\n",
     );
     let runs = Arc::new(AtomicUsize::new(0));
     let tokens: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));

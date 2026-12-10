@@ -15,7 +15,7 @@ use umbel_store::conformance::samples;
 
 use crate::plugins::{CompiledPlugin, PluginCommand, PluginError, Services};
 
-const MANIFEST: &str = r#"manifest_version = 2
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -43,7 +43,7 @@ effects = ["store-write"]
 input_schema = { type = "object", properties = { space = { type = "string" }, tag = { type = "string" }, wait = { type = "boolean" } }, required = ["tag"], additionalProperties = false }
 "#;
 
-const CONFIG: &str = r#"config_version = 3
+const CONFIG: &str = r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

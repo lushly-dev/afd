@@ -1053,7 +1053,7 @@ spaces = ["alpha", "private"]
 
 fn probe() -> Probe {
     Probe::with_manifest(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

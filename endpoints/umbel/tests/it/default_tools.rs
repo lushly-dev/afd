@@ -110,7 +110,7 @@ impl CompiledPlugin for OnDisk {
     }
 }
 
-const CONFIG: &str = r#"config_version = 4
+const CONFIG: &str = r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

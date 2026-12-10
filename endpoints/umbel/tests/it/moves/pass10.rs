@@ -286,7 +286,7 @@ fn aborted_embedded_target_preserves_signed_record_quiescent_probe_and_unix_back
 }
 
 fn render_hosted_move_toml(main_backend: &str, pg1: &PgCluster, include_probes: bool) -> String {
-    let mut s = String::from("config_version = 9\ndefault_space = \"main\"\n");
+    let mut s = String::from("config_version = 10\ndefault_space = \"main\"\n");
     s.push_str("\n[principal]\nlocal_id = \"corp/ada\"\n");
     s.push_str(
         "\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"oauth\"\n[auth.namespaces.corp]\n[auth.issuers.corp-idp]\nissuer = \"https://idp.example.com\"\naccess_tokens = true\nnamespace = \"corp\"\n",

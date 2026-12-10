@@ -69,7 +69,7 @@ fn recompute_manifest_digests(archive_dir: &Path) {
 }
 
 fn combined_embedded_toml() -> String {
-    r#"config_version = 9
+    r#"config_version = 10
 default_space = "main"
 
 [principal]

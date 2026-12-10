@@ -14,7 +14,7 @@ use umbel_store_postgres::rotation::PgKeyAdmin;
 use umbel_store_postgres::schema::SchemaName;
 use umbel_testkit_pg::PgCluster;
 
-const EMBEDDED_CLI_TOML: &str = "config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n";
+const EMBEDDED_CLI_TOML: &str = "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n";
 
 fn with_embedded_toml(dir: &Path, toml: &str) {
     std::fs::write(dir.join("umbel.toml"), toml).expect("write umbel.toml");

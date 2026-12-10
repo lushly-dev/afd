@@ -124,7 +124,7 @@ const run = (id, line, args) => {
 };
 
 /** The workspace's configuration: which plugins are on, and where each comes from. */
-const config = (withApp) => `config_version = 4
+const config = (withApp) => `config_version = 10
 default_space = "main"
 
 [principal]

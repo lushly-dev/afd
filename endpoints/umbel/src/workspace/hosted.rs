@@ -1491,7 +1491,7 @@ pub(super) fn check_bind(
     Err(WorkspaceError::config_invalid(
         "http.bind",
         format!(
-            "must be a loopback address (127.0.0.0/8 or ::1), not `{value}` (from {source}); a non-loopback bind needs config_version = 5 with auth.mode = \"oauth\" or \"gateway\" and [http.tls]"
+            "must be a loopback address (127.0.0.0/8 or ::1), not `{value}` (from {source}); a non-loopback bind needs auth.mode = \"oauth\" or \"gateway\" and [http.tls]"
         ),
     ))
 }

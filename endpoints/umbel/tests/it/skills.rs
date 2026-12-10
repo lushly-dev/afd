@@ -61,7 +61,7 @@ fn style_plugin(root: &Path, dir: &str, skill_md: &str) {
     write(
         root,
         &format!("plugins/{dir}/umbel-plugin.toml"),
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

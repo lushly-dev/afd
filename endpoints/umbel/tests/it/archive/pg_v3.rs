@@ -24,7 +24,7 @@ use umbel_store_postgres::schema::SchemaName;
 use umbel_store_postgres::space::PgSpaceContext;
 use umbel_testkit_pg::PgCluster;
 
-const EMBEDDED_CLI_TOML: &str = "config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n";
+const EMBEDDED_CLI_TOML: &str = "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n";
 
 const PROBES_TOML: &str = r#"[principal]
 local_id = "ada"

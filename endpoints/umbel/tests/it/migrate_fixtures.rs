@@ -3,10 +3,14 @@
 //! workspace a released preview wrote, under `tests/fixtures/migrate/`. Each test here holds them
 //! to what this host, the last one before the collapse, reads of them:
 //!
-//! - every version `SCHEMA_SURFACES` lists for a collapsing shape has a fixture in `index.json`,
-//!   so a version added before the collapse cannot be left without one;
-//! - each fixture's reads through this host equal its `reads.json`, the oracle the migrator's
-//!   tests compare a migrated workspace against.
+//! - every version `SCHEMA_SURFACES` lists for a shape still to collapse has a fixture in
+//!   `index.json`, so a version added before the collapse cannot be left without one, and each
+//!   shape already collapsed (the configuration and the manifest, D259) has one version, the
+//!   number after its highest retired one, and a fixture of each retired version;
+//! - each fixture's reads equal its `reads.json`, the oracle: through this host for a shape still
+//!   to collapse, and after `workspace-migrate` or `plugin-manifest-upgrade` for one that has
+//!   (the phase 7 specification, sections 1.4 and 1.7; the fixtures' README says what a migrated
+//!   read may differ in).
 //!
 //! `generate_fixtures` (ignored) wrote every fixture but the preview's, which
 //! `make-preview.sh` writes with the released binary; the preview's reads need the compiled
@@ -21,10 +25,13 @@ use std::path::{Path, PathBuf};
 
 use crate::support::{self, cli};
 use serde_json::{Map, Value, json};
-use umbel::SCHEMA_SURFACES;
 use umbel::plugins::Manifest;
 use umbel::positions::{Kind, Positions};
 use umbel::workspace::Workspace;
+use umbel::{
+    CONFIG_VERSION, MANIFEST_VERSION, RETIRED_CONFIG_VERSIONS, RETIRED_MANIFEST_VERSIONS,
+    SCHEMA_SURFACES,
+};
 use umbel_store::conformance::samples;
 use umbel_store::memory::{AsOf, ReadFlags};
 use umbel_store::{
@@ -38,12 +45,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate")
 }
 
-/// The shapes the collapse retires (phase 7 specification section 1.1): every shape with more
-/// than one version a deployment reads. [`every_collapsing_version_has_a_fixture`] holds the
+/// The shapes the collapse still retires (phase 7 specification section 1.1): every shape with
+/// more than one version a deployment reads. [`every_collapsing_version_has_a_fixture`] holds the
 /// list to exactly the shapes `SCHEMA_SURFACES` lists with more than one version.
 const COLLAPSING: &[&str] = &[
-    "workspace-config",
-    "plugin-manifest",
     "principal",
     "provenance-envelope",
     "event",
@@ -51,6 +56,18 @@ const COLLAPSING: &[&str] = &[
     "locator",
     "proposal",
     "memory-record",
+];
+
+/// The shapes already collapsed (phase 7 step 1, its first pull request; D259): each read in one
+/// version, the number after its highest retired one, whose fixtures stay as the migrator's
+/// inputs.
+const COLLAPSED: &[(&str, &[u32], u32)] = &[
+    ("workspace-config", RETIRED_CONFIG_VERSIONS, CONFIG_VERSION),
+    (
+        "plugin-manifest",
+        RETIRED_MANIFEST_VERSIONS,
+        MANIFEST_VERSION,
+    ),
 ];
 
 /// The schema example each configuration fixture is, version 1 first: the one holding the most
@@ -190,11 +207,42 @@ fn every_collapsing_version_has_a_fixture() {
             path.display()
         );
     }
-    // And nothing more: a shape the index names that the host no longer reads side by side is
+    // A collapsed shape reads one version, the number after its highest retired one (D259), and
+    // keeps a fixture of each retired version for the migrator.
+    for (stem, retired, current) in COLLAPSED {
+        let versions = SCHEMA_SURFACES
+            .iter()
+            .find(|(name, _)| name == stem)
+            .unwrap_or_else(|| panic!("{stem} is not in SCHEMA_SURFACES"))
+            .1;
+        assert_eq!(versions, &[*current], "{stem} reads one version");
+        assert_eq!(
+            Some(current - 1),
+            retired.iter().copied().max(),
+            "{stem}'s version is the number after its highest retired one (D259)"
+        );
+        let held = shapes
+            .get(*stem)
+            .unwrap_or_else(|| panic!("index.json names no fixture for {stem}"));
+        for version in retired.iter() {
+            let path = root().join(
+                held[version.to_string()]["fixture"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("index.json names no fixture for {stem} {version}")),
+            );
+            assert!(
+                path.exists(),
+                "{stem} {version}: {} is missing",
+                path.display()
+            );
+        }
+    }
+    // And nothing more: a shape the index names that neither collapses nor has collapsed is
     // stale.
     for stem in shapes.keys() {
         assert!(
-            COLLAPSING.contains(&stem.as_str()),
+            COLLAPSING.contains(&stem.as_str())
+                || COLLAPSED.iter().any(|(name, _, _)| name == stem),
             "index.json names {stem}, which does not collapse"
         );
     }
@@ -307,16 +355,159 @@ fn records(space_dir: &Path, ns: &str, kind: &str) -> Value {
     )
 }
 
+/// `workspace-migrate` on the workspace at `dir`, backing it up into `backup`: its `data`, or the
+/// failed result.
+async fn migrate(dir: &Path, backup: &str) -> Value {
+    let arg = format!("backup={backup}");
+    cli(dir, &["workspace", "migrate", &arg]).await.json()
+}
+
+/// Every file under `dir` but `skip`, by its relative path, with its bytes.
+fn snapshot(dir: &Path, skip: &[&str]) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, skip: &[&str], out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if skip.iter().any(|prefix| relative.starts_with(prefix)) {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                walk(base, &path, skip, out);
+            } else {
+                out.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, skip, &mut out);
+    out
+}
+
+/// Migrate the copy at `dir` from configuration `version`: it succeeds, takes its backup first
+/// into `backup` with the old `umbel.toml` beside it, changes `config_version` alone, and a
+/// second run changes nothing and copies nothing.
+async fn migrate_config(dir: &Path, version: u32) {
+    migrate_config_into(dir, version, "backup").await;
+}
+
+/// [`migrate_config`] backing up into `backup`.
+async fn migrate_config_into(dir: &Path, version: u32, backup: &str) {
+    let before = fs::read_to_string(dir.join("umbel.toml")).unwrap();
+    let migrated = migrate(dir, backup).await;
+    assert_eq!(migrated["success"], true, "version {version}: {migrated}");
+    assert_eq!(
+        migrated["data"]["migrated"],
+        json!([{ "shape": "workspace-config", "file": "umbel.toml", "from": version, "to": CONFIG_VERSION }]),
+        "version {version}"
+    );
+    assert!(
+        dir.join(backup).join("manifest.json").is_file(),
+        "version {version}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join(backup).join("umbel.toml")).unwrap(),
+        before,
+        "version {version}: the backup keeps the old umbel.toml"
+    );
+    // Every key and table as it was, `config_version` alone changed: the plugin instances'
+    // sources, grants and limits too, which the copy the host reads leaves out.
+    let after = fs::read_to_string(dir.join("umbel.toml")).unwrap();
+    let mut old: toml::Table = before.parse().unwrap();
+    old.insert(
+        "config_version".into(),
+        toml::Value::Integer(CONFIG_VERSION.into()),
+    );
+    assert_eq!(
+        old,
+        after.parse::<toml::Table>().unwrap(),
+        "version {version}"
+    );
+    assert_eq!(
+        before.lines().count(),
+        after.lines().count(),
+        "version {version}: one line changed"
+    );
+    // A second run is a no-op: byte for byte, and no backup taken.
+    let first = snapshot(dir, &[]);
+    let again = migrate(dir, "backup-again").await;
+    assert_eq!(again["success"], true, "version {version}: {again}");
+    assert_eq!(again["data"]["migrated"], json!([]), "version {version}");
+    assert_eq!(again["data"]["backup"], Value::Null, "version {version}");
+    assert_eq!(
+        first,
+        snapshot(dir, &[]),
+        "version {version}: the second run changed nothing"
+    );
+    assert!(!dir.join("backup-again").exists(), "version {version}");
+}
+
 #[tokio::test]
-async fn each_configuration_version_reads_as_it_did() {
-    for version in 1..=9 {
+async fn each_configuration_version_migrates_and_reads_as_it_did() {
+    for version in RETIRED_CONFIG_VERSIONS.iter().copied() {
         let fixture = root().join(format!("config/v{version}"));
         let dir = copy_tree(&fixture.join("workspace"));
+        // The host refuses the old version and names the command.
+        let refused = cli(dir.path(), &["call", "workspace-show"]).await.json();
+        assert_eq!(
+            refused["error"]["code"], "WORKSPACE_MIGRATION_REQUIRED",
+            "version {version}: {refused}"
+        );
+        assert!(
+            refused["error"]["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("umbel workspace migrate backup=<dir>"),
+            "{refused}"
+        );
+        if fs::read_to_string(dir.path().join("umbel.toml"))
+            .unwrap()
+            .contains("kind = \"postgres\"")
+        {
+            // `workspace-backup` copies embedded spaces only, so the migrator refuses a workspace
+            // with a PostgreSQL space, naming it, and changes nothing (phase 7 section 1 item 10).
+            // The copy is moved by hand as the migrator would, to hold its reads.
+            let before = snapshot(dir.path(), &[]);
+            let refused = migrate(dir.path(), "backup").await;
+            assert_eq!(refused["success"], false, "version {version}: {refused}");
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("on PostgreSQL"),
+                "{refused}"
+            );
+            assert!(
+                refused["error"]["suggestion"]
+                    .as_str()
+                    .unwrap()
+                    .contains("store-move"),
+                "{refused}"
+            );
+            assert_eq!(
+                before,
+                snapshot(dir.path(), &[]),
+                "version {version}: untouched"
+            );
+            let path = dir.path().join("umbel.toml");
+            let text = fs::read_to_string(&path).unwrap().replacen(
+                &format!("config_version = {version}\n"),
+                &format!("config_version = {CONFIG_VERSION}\n"),
+                1,
+            );
+            fs::write(&path, text).unwrap();
+        } else {
+            migrate_config(dir.path(), version).await;
+        }
         // Versions 2 to 6 enable plugins this test host does not link (`compiled:hello`,
         // `compiled:memory`) or cannot reach (a remote server, a plugin directory), and a host
-        // refuses to open a workspace with a plugin it cannot find. The copy it reads leaves out
-        // the `[plugins]` tables; the fixture keeps them, for the migrator's own parse of each
-        // version. The reads name the instances left out.
+        // refuses to open a workspace with a plugin it cannot find. The migrated copy it reads
+        // leaves out the `[plugins]` tables, which `migrate_config` compared; the reads name the
+        // instances left out.
         let path = dir.path().join("umbel.toml");
         let mut config: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
         let removed: Vec<String> = match config.remove("plugins") {
@@ -337,20 +528,347 @@ async fn each_configuration_version_reads_as_it_did() {
     }
 }
 
-#[test]
-fn each_manifest_version_parses_as_it_did() {
-    for version in 1..=8 {
+#[tokio::test]
+async fn an_unknown_or_newer_version_is_refused_and_nothing_changes() {
+    for config in [
+        "config_version = 11\n",
+        "config_version = 0\n",
+        "config_version = \"nine\"\n",
+        "name = \"no version\"\n",
+    ] {
+        let dir = support::workspace(config);
+        fs::create_dir_all(dir.path().join("state")).unwrap();
+        fs::write(dir.path().join("state/journal.jsonl"), "").unwrap();
+        let before = snapshot(dir.path(), &[]);
+        let refused = migrate(dir.path(), "backup").await;
+        assert_eq!(
+            refused["error"]["code"], "WORKSPACE_VERSION_UNKNOWN",
+            "{config}: {refused}"
+        );
+        assert!(
+            !refused["error"]["suggestion"].as_str().unwrap().is_empty(),
+            "{refused}"
+        );
+        assert_eq!(before, snapshot(dir.path(), &[]), "{config}: untouched");
+    }
+    // An old file its own version refuses is refused with that version's reason, and left too.
+    let dir = support::workspace("config_version = 4\n[auth]\nmode = \"none\"\n");
+    let before = snapshot(dir.path(), &[]);
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(
+        refused["error"]["code"], "WORKSPACE_CONFIG_INVALID",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs config_version = 5"),
+        "{refused}"
+    );
+    assert_eq!(before, snapshot(dir.path(), &[]));
+}
+
+/// A key reserved at the old version has no effect there; version 10 reading it would change
+/// what the file means, so the migrator names it and changes nothing until it goes.
+#[tokio::test]
+async fn a_reserved_key_that_version_10_reads_is_refused_until_it_goes() {
+    let text = "config_version = 2\n[plugins]\nenabled = [\"notes\"]\n[plugins.notes]\n[plugins.notes.grants.documents_write]\nallow = [\"main/*\"]\n";
+    let dir = support::workspace(text);
+    let before = snapshot(dir.path(), &[]);
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(
+        refused["error"]["code"], "WORKSPACE_CONFIG_INVALID",
+        "{refused}"
+    );
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("plugins.notes.grants"), "{message}");
+    assert!(
+        message.contains("reserved at configuration version 2"),
+        "{message}"
+    );
+    assert_eq!(before, snapshot(dir.path(), &[]));
+    assert!(!dir.path().join("backup").exists());
+}
+
+#[tokio::test]
+async fn a_current_workspace_is_left_as_it_is() {
+    let dir = support::minimal();
+    let before = snapshot(dir.path(), &[]);
+    let migrated = migrate(dir.path(), "backup").await;
+    assert_eq!(migrated["success"], true, "{migrated}");
+    assert_eq!(migrated["data"]["migrated"], json!([]));
+    assert_eq!(before, snapshot(dir.path(), &[]));
+    assert!(!dir.path().join("backup").exists());
+    // On the command line only: an agent cannot run it, and a batch refuses it.
+    let listed = cli(dir.path(), &["help", "workspace-migrate"]).await;
+    assert_eq!(listed.code, 0, "{}", listed.stdout);
+}
+
+#[tokio::test]
+async fn a_backup_that_cannot_be_taken_leaves_the_workspace_as_it_was() {
+    let fixture = root().join("config/v4");
+    let dir = copy_tree(&fixture.join("workspace"));
+    fs::create_dir_all(dir.path().join("taken")).unwrap();
+    let before = snapshot(dir.path(), &[]);
+    let refused = migrate(dir.path(), "taken").await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "STORE_BACKUP_EXISTS", "{refused}");
+    assert_eq!(
+        before,
+        without_lock(&before, snapshot(dir.path(), &[])),
+        "nothing migrated without the backup"
+    );
+}
+
+/// `after` without `state/lock` when `before` had none: `workspace-backup` takes the workspace
+/// lock, which leaves its file.
+fn without_lock(
+    before: &BTreeMap<String, Vec<u8>>,
+    mut after: BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, Vec<u8>> {
+    if !before.contains_key("state/lock") {
+        after.remove("state/lock");
+    }
+    after
+}
+
+/// The migrator opens a workspace without the host's checks on `state/`, so it makes them
+/// itself before the backup writes there: a `state` that is not a real directory, and a
+/// host-state move begun or finished, are refused with nothing changed.
+#[tokio::test]
+async fn a_state_the_backup_must_not_write_is_refused_and_nothing_changes() {
+    let fixture = root().join("config/v4");
+    let elsewhere = tempfile::tempdir().unwrap();
+    for case in ["link", "state-move.json", "state-moved.json"] {
+        let dir = copy_tree(&fixture.join("workspace"));
+        if case == "link" {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("state")).unwrap();
+            #[cfg(not(unix))]
+            continue;
+        } else {
+            fs::create_dir_all(dir.path().join("state")).unwrap();
+            fs::write(dir.path().join("state").join(case), "{}").unwrap();
+        }
+        // The link's target is checked below: a snapshot would follow it.
+        let skip: &[&str] = if case == "link" { &["state"] } else { &[] };
+        let before = snapshot(dir.path(), skip);
+        let refused = migrate(dir.path(), "backup").await;
+        assert_eq!(refused["success"], false, "{case}: {refused}");
+        assert!(
+            !refused["error"]["suggestion"].as_str().unwrap().is_empty(),
+            "{refused}"
+        );
+        assert_eq!(before, snapshot(dir.path(), skip), "{case}: untouched");
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0, "{case}");
+    }
+}
+
+/// A rewrite that fails after the copy takes the copy away too, so the same command runs again
+/// once the cause is gone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rewrite_that_fails_after_the_backup_leaves_no_backup_behind() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = root().join("config/v4");
+    let dir = copy_tree(&fixture.join("workspace"));
+    fs::create_dir_all(dir.path().join("state")).unwrap();
+    fs::create_dir_all(dir.path().join("held")).unwrap();
+    let before = fs::read_to_string(dir.path().join("umbel.toml")).unwrap();
+    let mode = |m: u32| fs::set_permissions(dir.path(), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // A user the mode does not hold back (root) cannot see this failure.
+    if fs::write(dir.path().join("probe"), "").is_ok() {
+        mode(0o755);
+        return;
+    }
+    let refused = migrate(dir.path(), "held/backup").await;
+    mode(0o755);
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(
+        refused["error"]["code"], "WORKSPACE_STATE_UNWRITABLE",
+        "{refused}"
+    );
+    assert!(!dir.path().join("held/backup").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("umbel.toml")).unwrap(),
+        before
+    );
+    migrate_config_into(dir.path(), 4, "held/backup").await;
+}
+
+/// `plugin-manifest-upgrade` of the plugin directory `dir`, run in the workspace `ws`.
+async fn upgrade(ws: &Path, dir: &Path, write: bool) -> Value {
+    let path = format!("path={}", dir.display());
+    let mut args = vec!["plugin", "manifest-upgrade", path.as_str()];
+    if write {
+        args.push("write=true");
+    }
+    cli(ws, &args).await.json()
+}
+
+/// The rewrite's temporary file is made new: one already there, even a link, is never followed
+/// or removed, and the migration is refused with its copy taken away.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_temporary_file_already_there_is_never_followed() {
+    let fixture = root().join("config/v4");
+    let dir = copy_tree(&fixture.join("workspace"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("kept");
+    fs::write(&target, "kept").unwrap();
+    let temp = dir.path().join(".umbel.toml.migrating");
+    std::os::unix::fs::symlink(&target, &temp).unwrap();
+    let before = fs::read_to_string(dir.path().join("umbel.toml")).unwrap();
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".umbel.toml.migrating is left from an interrupted run"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+    assert!(
+        fs::symlink_metadata(&temp)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(!dir.path().join("backup").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("umbel.toml")).unwrap(),
+        before
+    );
+}
+
+/// A workspace that enables a plugin with a retired manifest does not open, so the upgrade the
+/// refusal names runs without a host, from that workspace, at the path the migrator printed.
+#[tokio::test]
+async fn a_plugin_the_host_refuses_is_upgraded_from_its_own_workspace() {
+    let dir = support::workspace(
+        "config_version = 3\n[plugins]\nenabled = [\"review\"]\n[plugins.review]\nsource = \"plugins/review\"\n",
+    );
+    let plugin = dir.path().join("plugins/review");
+    copy_into(&root().join("manifest/v4"), &plugin);
+    let migrated = migrate(dir.path(), "backup").await;
+    assert_eq!(migrated["success"], true, "{migrated}");
+    let shown = plugin.display().to_string();
+    let warning = migrated["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["code"] == "MANIFEST_VERSION_RETIRED")
+        .unwrap_or_else(|| panic!("{migrated}"));
+    assert!(
+        warning["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("path={shown}`")),
+        "{warning}"
+    );
+    let refused = cli(dir.path(), &["call", "workspace-show"]).await.json();
+    assert_eq!(
+        refused["error"]["code"], "MANIFEST_VERSION_RETIRED",
+        "{refused}"
+    );
+    // A relative path is the caller's, from where the command runs.
+    let written = cli(
+        dir.path(),
+        &[
+            "plugin",
+            "manifest-upgrade",
+            "path=plugins/review",
+            "write=true",
+        ],
+    )
+    .await
+    .json();
+    assert_eq!(written["data"]["written"], true, "{written}");
+    let text = fs::read_to_string(plugin.join("umbel-plugin.toml")).unwrap();
+    assert!(
+        text.contains(&format!("manifest_version = {MANIFEST_VERSION}\n")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn each_manifest_version_upgrades_and_parses_as_it_did() {
+    let ws = support::minimal();
+    for &version in RETIRED_MANIFEST_VERSIONS {
         let fixture = root().join(format!("manifest/v{version}"));
         let text = fs::read_to_string(fixture.join("umbel-plugin.toml")).unwrap();
-        let manifest = Manifest::parse(&text, "umbel-plugin.toml")
+        // The loader's reader refuses the retired version and names the command.
+        let refused = Manifest::parse(&text, "umbel-plugin.toml").unwrap_err();
+        assert_eq!(
+            refused.code(),
+            "MANIFEST_VERSION_RETIRED",
+            "version {version}"
+        );
+        assert!(
+            refused
+                .suggestion()
+                .contains("umbel plugin manifest-upgrade path=<dir>"),
+            "{}",
+            refused.suggestion()
+        );
+        let dir = copy_tree(&fixture);
+        // Without write=true the difference is shown and nothing is written.
+        let shown = upgrade(ws.path(), dir.path(), false).await;
+        assert_eq!(shown["success"], true, "version {version}: {shown}");
+        assert_eq!(shown["data"]["written"], false);
+        let line = text
+            .lines()
+            .position(|line| line.starts_with("manifest_version"))
+            .unwrap()
+            + 1;
+        assert_eq!(
+            shown["data"]["difference"],
+            format!(
+                "@@ line {line}\n-manifest_version = {version}\n+manifest_version = {MANIFEST_VERSION}"
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("umbel-plugin.toml")).unwrap(),
+            text
+        );
+        let written = upgrade(ws.path(), dir.path(), true).await;
+        assert_eq!(
+            written["data"]["written"], true,
+            "version {version}: {written}"
+        );
+        // Versions 1 to 3 left a pipeline's exposure unchecked; version 9 checks it at seal.
+        let warned = written["warnings"]
+            .as_array()
+            .is_some_and(|warnings| !warnings.is_empty());
+        assert_eq!(
+            warned,
+            version <= 3 && text.contains("[[pipelines]]"),
+            "version {version}: {written}"
+        );
+        let upgraded = fs::read_to_string(dir.path().join("umbel-plugin.toml")).unwrap();
+        let manifest = Manifest::parse(&upgraded, "umbel-plugin.toml")
             .unwrap_or_else(|e| panic!("manifest version {version}: {e}"));
-        assert_eq!(manifest.manifest_version, version);
+        assert_eq!(manifest.manifest_version, MANIFEST_VERSION);
+        // The same manifest as its own version read, the version alone changed.
+        let mut old = Manifest::parse_retired(&text, "umbel-plugin.toml").unwrap();
+        old.manifest_version = MANIFEST_VERSION;
+        assert_eq!(old, manifest, "version {version}");
         let reads = json!({
-            "manifestVersion": manifest.manifest_version,
+            "manifestVersion": version,
             "id": manifest.plugin.id,
             "commands": manifest.commands.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
         });
         hold(&fixture, &reads);
+        // Once current, it is left as it is.
+        let again = upgrade(ws.path(), dir.path(), true).await;
+        assert_eq!(again["data"]["changed"], false, "{again}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("umbel-plugin.toml")).unwrap(),
+            upgraded
+        );
     }
 }
 
@@ -395,7 +913,37 @@ fn memory_reads(space_dir: &Path, ids: &[String]) -> Value {
 async fn the_shapes_workspace_reads_as_it_did() {
     let fixture = root().join("shapes");
     let dir = copy_tree(&fixture.join("workspace"));
+    // Its configuration is version 9: the migrator moves it, and leaves every shape that has
+    // not collapsed yet as it was, so the reads are the fixture's.
     let space_dir = dir.path().join("state/spaces").join(SPACE);
+    let before = snapshot(&dir.path().join("state"), &[]);
+    migrate_config(dir.path(), 9).await;
+    let mut after = snapshot(&dir.path().join("state"), &[]);
+    // `workspace-backup` takes the workspace lock, which leaves its file.
+    if !before.contains_key("lock") {
+        after.remove("lock");
+    }
+    let changed: Vec<&String> = before
+        .keys()
+        .filter(|key| before.get(*key) != after.get(*key))
+        .collect();
+    // Opening the stores for the copy leaves what any open leaves: locks, SQLite's side files and
+    // the search index it builds. Nothing else is new.
+    let added: Vec<&String> = after
+        .keys()
+        .filter(|key| !before.contains_key(*key))
+        .filter(|key| {
+            let name = key.rsplit('/').next().unwrap_or(key);
+            !(name.ends_with(".lock")
+                || name.ends_with("-shm")
+                || name.ends_with("-wal")
+                || key.contains("/index/"))
+        })
+        .collect();
+    assert!(
+        changed.is_empty() && added.is_empty(),
+        "only umbel.toml changed, not {changed:?} (added {added:?})"
+    );
     let mut extra = Map::new();
     extra.insert(
         "proposals".into(),

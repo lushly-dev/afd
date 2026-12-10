@@ -826,7 +826,7 @@ async fn the_child_gets_path_and_the_configured_environment_and_nothing_else() {
 async fn a_mounted_node_server_that_uses_os_randomness_starts_under_the_cleared_environment() {
     let dir = workspace(&config(&[("noderng", "source = \"plugins/noderng\"")], ""));
     let manifest = "\
-manifest_version = 1
+manifest_version = 9
 protocol = 1
 
 [plugin]

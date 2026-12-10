@@ -1,0 +1,32 @@
+{
+	"config_version": 10,
+	"default_space": "main",
+	"principal": {
+		"on_behalf_of": "local"
+	},
+	"backends": {
+		"main": {
+			"kind": "postgres",
+			"socket": "/run/postgresql",
+			"database": "umbel",
+			"user": "umbel_runtime",
+			"admin_user": "umbel_admin",
+			"epochs": {
+				"rotate_hours": 12,
+				"recovery_days": 14
+			}
+		}
+	},
+	"keyring": {
+		"kind": "files"
+	},
+	"store": {
+		"max_freeze_minutes": 30
+	},
+	"spaces": {
+		"main": {},
+		"alpha": {
+			"backend": "main"
+		}
+	}
+}

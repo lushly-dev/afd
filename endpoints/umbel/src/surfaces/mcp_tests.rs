@@ -41,7 +41,7 @@ async fn stdio_connections_on_one_host_isolate_sessions_and_connection_ids() {
     struct CtxPlugin;
     impl crate::plugins::CompiledPlugin for CtxPlugin {
         fn manifest(&self) -> &str {
-            r#"manifest_version = 1
+            r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -1122,7 +1122,7 @@ async fn stdio_on_a_store_that_keeps_no_input_serves_a_plugin_s_gated_task_inlin
     struct GatedPlugin;
     impl crate::plugins::CompiledPlugin for GatedPlugin {
         fn manifest(&self) -> &str {
-            r#"manifest_version = 8
+            r#"manifest_version = 9
 protocol = 1
 
 [plugin]

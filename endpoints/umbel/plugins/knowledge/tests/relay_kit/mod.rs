@@ -149,7 +149,7 @@ approve_over_mcp = true
 /// maps to them, and [`spaces_and_plugins`].
 pub fn oauth_config(kit: &TestIdp, areas: &str) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]
@@ -183,7 +183,6 @@ algorithms = ["ES256", "RS256"]
 /// appended to the handbook collection's table (`sensitivity`, `access`).
 pub fn drafted_config(kit: &TestIdp, handbook_extra: &str) -> String {
     let base = super::support::drafter::config(&["curator"], "corp/local")
-        .replacen("config_version = 3", "config_version = 5", 1)
         .replacen(
             "root = \"spaces/main/handbook\"\n",
             &format!("root = \"spaces/main/handbook\"\n{handbook_extra}"),
@@ -691,13 +690,15 @@ impl Relay {
         Self::serve(kit, &text, false, write_files).await
     }
 
-    /// Start as [`Relay::start`] does, at `config_version = 9` with the person login of
+    /// Start as [`Relay::start`] does, at `config_version = 10` with the person login of
     /// [`declared_login`], so a login [`declared_script`] scripts is proven `declared`.
     pub async fn start_declared() -> Self {
         let kit = TestIdp::start().await.unwrap();
-        let text = oauth_config(&kit, "")
-            .replacen("config_version = 5", "config_version = 9", 1)
-            .replacen(&person_login(&kit, "\"phr\""), &declared_login(&kit), 1);
+        let text = oauth_config(&kit, "").replacen(
+            &person_login(&kit, "\"phr\""),
+            &declared_login(&kit),
+            1,
+        );
         assert!(text.contains("entra-passkey"), "{text}");
         Self::serve(kit, &text, false, write_files).await
     }
@@ -900,7 +901,7 @@ pub fn pinned_jwks(kit: &TestIdp) -> Value {
 /// `https://localhost:<port>`, the login asking for `acr` (TOML list items).
 pub fn gateway_config(kit: &TestIdp, port: u16, acr: &str) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

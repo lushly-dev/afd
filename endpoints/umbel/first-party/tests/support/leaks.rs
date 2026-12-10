@@ -42,9 +42,6 @@ pub async fn start(
         .collect::<Vec<_>>()
         .join(", ");
     let mut text = base.replacen(ENABLED, &format!("enabled = [{list}]"), 1);
-    if plugins.contains(&"ideas") {
-        text = text.replacen("config_version = 5", "config_version = 7", 1);
-    }
     for (from, to) in edits {
         assert!(
             text.contains(from),

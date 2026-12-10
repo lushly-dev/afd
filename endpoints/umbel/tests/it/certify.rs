@@ -652,7 +652,7 @@ fn store_init_certify_scope_tamper_and_exposure_end_to_end() {
                 // Build real, valid embedded workspace & store backup fixtures from a scratch
                 // embedded workspace (with a real document and journal entry).
                 let emb_ws = write_workspace(
-                    r#"config_version = 9
+                    r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

@@ -1,9 +1,11 @@
 //! A pipeline's exposure and result (phase 4 specification, sections 2.2 and 10.1, D105).
 //!
-//! - **Seal refusal:** a manifest version 4 pipeline exposed to an interface that one of its
-//!   steps is not exposed to is `PLUGIN_MANIFEST_INVALID`, naming the step and the interface; an
-//!   optional instance is dropped instead and reported. A pipeline narrower than its steps seals.
-//!   Versions 1 to 3 keep every pipeline exposed to every surface, unchecked.
+//! - **Seal refusal:** a pipeline exposed to an interface that one of its steps is not exposed to
+//!   is `PLUGIN_MANIFEST_INVALID`, naming the step and the interface; an optional instance is
+//!   dropped instead and reported. A pipeline narrower than its steps seals. Manifest versions 1
+//!   to 3 kept every pipeline on every surface, unchecked; they are retired, and such a manifest
+//!   is refused at load until `plugin manifest-upgrade` moves it to version 9, whose seal checks
+//!   it (the phase 7 specification, section 1.7).
 //! - **Listing per surface:** a CLI-only pipeline is neither listed nor callable over MCP (every
 //!   lane), refused to an in-process agent, and listed and callable on the CLI.
 //! - **`result = "last"`:** the result is the last step's data alone, so the earlier steps' data
@@ -110,7 +112,7 @@ fn seal_with(
 fn surfaces() -> String {
     format!(
         "{}{}{}{}{}{}",
-        head(4),
+        head(9),
         commands(),
         pipeline("cli-run", CLI_ONLY, &["cli", "everywhere"]),
         pipeline("last", "result = \"last\"", &["canary", "ids"]),
@@ -137,7 +139,7 @@ fn a_version_4_pipeline_wider_than_a_step_is_refused_at_seal_naming_the_step() {
     refused(
         format!(
             "{}{}{}",
-            head(4),
+            head(9),
             commands(),
             pipeline("wide", "", &["everywhere", "cli"])
         ),
@@ -148,7 +150,7 @@ fn a_version_4_pipeline_wider_than_a_step_is_refused_at_seal_naming_the_step() {
     refused(
         format!(
             "{}{}{}",
-            head(4),
+            head(9),
             commands(),
             pipeline("agentic", "expose = { mcp = false }", &["cli"])
         ),
@@ -159,7 +161,7 @@ fn a_version_4_pipeline_wider_than_a_step_is_refused_at_seal_naming_the_step() {
     refused(
         format!(
             "{}{}{}",
-            head(4),
+            head(9),
             commands(),
             pipeline("terminal", CLI_ONLY, &["everywhere", "mcp"])
         ),
@@ -172,7 +174,7 @@ fn a_version_4_pipeline_wider_than_a_step_is_refused_at_seal_naming_the_step() {
 async fn an_optional_instance_with_a_wide_pipeline_is_dropped_and_reported() {
     let text = format!(
         "{}{}{}",
-        head(4),
+        head(9),
         commands(),
         pipeline("wide", "", &["cli"])
     );
@@ -204,22 +206,27 @@ fn a_pipeline_narrower_than_its_steps_seals_with_its_own_exposure() {
 }
 
 #[test]
-fn versions_1_to_3_keep_every_pipeline_on_every_surface_unchecked() {
+fn a_retired_manifest_is_refused_and_once_upgraded_its_wide_pipeline_is_checked() {
+    let body = format!(
+        "{}{}",
+        commands().replace("journal = { mode = \"digest\" }", ""),
+        pipeline("wide", "", &["everywhere", "cli"])
+    );
     for version in [1, 2, 3] {
-        let text = format!(
-            "{}{}{}",
-            head(version),
-            commands().replace("journal = { mode = \"digest\" }", ""),
-            pipeline("wide", "", &["everywhere", "cli"])
-        );
-        let (_dir, host) = seal_with(text, "");
-        let host = host.unwrap_or_else(|error| panic!("version {version}: {error}"));
-        let wide = host.registry().get("expo-wide").unwrap();
-        assert!(
-            wide.expose.mcp && wide.expose.agent && wide.expose.cli && !wide.expose.palette,
-            "version {version}"
+        let (_dir, host) = seal_with(format!("{}{body}", head(version)), "");
+        let error = host
+            .err()
+            .unwrap_or_else(|| panic!("version {version} sealed"));
+        assert_eq!(
+            error.code(),
+            "MANIFEST_VERSION_RETIRED",
+            "version {version}: {error}"
         );
     }
+    // What versions 1 to 3 left unchecked, version 9 refuses at seal, naming the step.
+    let (_dir, host) = seal_with(format!("{}{body}", head(9)), "");
+    let error = host.err().expect("a pipeline wider than its step");
+    assert_eq!(error.code(), "PLUGIN_MANIFEST_INVALID", "{error}");
 }
 
 // ── Listing per surface ──────────────────────────────────────────────────────────────────────
@@ -302,10 +309,7 @@ fn seal_with_reads_all(
     text: String,
     body: &str,
 ) -> (tempfile::TempDir, Result<umbel::Host, umbel::HostError>) {
-    let raw = config(&[("expo", body)], "")
-        .replace("config_version = 2", "config_version = 9")
-        .replace("config_version = 3", "config_version = 9")
-        .replace("config_version = 4", "config_version = 9");
+    let raw = config(&[("expo", body)], "");
     let dir = support::workspace(&format!("{raw}\n[journal]\nreads = \"all\"\n"));
     let host = seal(dir.path(), |b| b.with_compiled(plugin(text)));
     (dir, host)

@@ -16,7 +16,7 @@ use umbel::{Host, HostBuilder};
 /// The default workspace: spaces `main` (collections `handbook`, `code`) and `beta`
 /// (`notes`), the group `platform` with `human:ada` in it.
 pub const CONFIG: &str = r#"
-config_version = 3
+config_version = 10
 default_space = "main"
 
 [spaces.main]

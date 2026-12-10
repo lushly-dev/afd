@@ -61,7 +61,7 @@ impl Default for Config<'_> {
 /// read by the operator.
 fn config(kit: &TestIdp, config: &Config<'_>) -> String {
     format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "main"
 
 [principal]
@@ -267,7 +267,7 @@ async fn a_hosted_workspace_reports_every_auth_check_in_order_after_http_config(
 #[tokio::test]
 async fn mode_none_has_no_hosted_checks_but_still_checks_its_tls_files() {
     let kit = kit().await;
-    let dir = workspace("config_version = 5\n");
+    let dir = workspace("config_version = 10\n");
     let report = doctor(dir.path(), &kit).await;
     assert!(
         !report.ids().iter().any(|id| id.starts_with("auth.")),
@@ -275,7 +275,7 @@ async fn mode_none_has_no_hosted_checks_but_still_checks_its_tls_files() {
         report.ids()
     );
     // Mode none with [http.tls]: auth.tls alone, and a key others can read fails it.
-    let dir = workspace(&format!("config_version = 5\n{TLS}"));
+    let dir = workspace(&format!("config_version = 10\n{TLS}"));
     let key = write_tls(dir.path(), &year_ca());
     #[cfg(unix)]
     chmod(&dir.path().join("tls/key.pem"), 0o644);
@@ -349,7 +349,7 @@ async fn gateway_mode_is_served_and_its_pinned_key_set_checked_as_the_gateway_la
         chmod(&keys, 0o644);
     }
     let text = format!(
-        r#"config_version = 5
+        r#"config_version = 10
 [principal]
 local_id = "corp/ada"
 [mcp]
@@ -1304,7 +1304,7 @@ async fn trust_files_are_read_only_when_they_are_small_regular_files_no_one_else
 #[tokio::test]
 async fn a_host_sealed_in_mode_none_does_not_report_a_hosted_profile_once_the_file_turns_hosted() {
     let kit = kit().await;
-    let dir = workspace("config_version = 5\n");
+    let dir = workspace("config_version = 10\n");
     let host = umbel::HostBuilder::open(dir.path())
         .unwrap()
         .seal()

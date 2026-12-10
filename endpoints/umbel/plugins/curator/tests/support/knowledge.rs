@@ -23,7 +23,7 @@ use umbel_store::{
     ContentHash, ENVELOPE_VERSION, Envelope, Expect, Origin, Sensitivity, canonical_json,
 };
 
-const MANIFEST: &str = r#"manifest_version = 4
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

@@ -1629,7 +1629,7 @@ mod tests {
 
     fn instance(extra: &str) -> PluginInstance {
         let text = format!(
-            "config_version = 3\n[spaces.main]\n[plugins]\nenabled = [\"notes\"]\n[plugins.notes]\nsource = \"plugins/notes\"\n{extra}"
+            "config_version = 10\n[spaces.main]\n[plugins]\nenabled = [\"notes\"]\n[plugins.notes]\nsource = \"plugins/notes\"\n{extra}"
         );
         ConfigFile::parse(&text)
             .and_then(|file| file.into_config(Path::new("/w")))
@@ -1646,7 +1646,7 @@ mod tests {
             ""
         };
         let text = format!(
-            "manifest_version = 2\nprotocol = 1\n[plugin]\nid = \"notes\"\ntitle = \"Notes\"\nversion = \"0.1.0\"\ndescription = \"d\"\nkind = \"{kind}\"\ndomains = [\"notes\"]\n{component}\n[[grants]]\nname = \"{grant}\"\nrequired = {required}\nreason = \"Needed.\"\n\n[[commands]]\nname = \"notes-find\"\ndescription = \"Find.\"\neffects = [\"inspect\"]\ninput_schema = {{ type = \"object\" }}\n"
+            "manifest_version = 9\nprotocol = 1\n[plugin]\nid = \"notes\"\ntitle = \"Notes\"\nversion = \"0.1.0\"\ndescription = \"d\"\nkind = \"{kind}\"\ndomains = [\"notes\"]\n{component}\n[[grants]]\nname = \"{grant}\"\nrequired = {required}\nreason = \"Needed.\"\n\n[[commands]]\nname = \"notes-find\"\ndescription = \"Find.\"\neffects = [\"inspect\"]\ninput_schema = {{ type = \"object\" }}\n"
         );
         Manifest::parse(&text, "notes").expect("a valid manifest")
     }

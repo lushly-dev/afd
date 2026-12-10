@@ -40,7 +40,7 @@ fn grant(name: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 fn invalid(text: &str, key: &str) -> PluginError {
@@ -73,19 +73,20 @@ fn a_host_reads_manifest_versions_1_and_2_and_version_3_beside_them() {
     assert_eq!(two.manifest_version, 2);
     // Versions 3 (phase 3), 4 (phase 4), 5 (phase 5), 6 (the records host specification), 7
     // (phase 1 section 8.7) and 8 (D241) are tested in `manifest_v3.rs` to `manifest_v8.rs`.
-    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
-    for other in [0, 9] {
+    assert_eq!(umbel::MANIFEST_VERSIONS, [9]);
+    assert_eq!(umbel::RETIRED_MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
+    for other in [0, 10] {
         let error = parse(&head(other, "compiled")).unwrap_err();
         assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED", "{other}");
         assert!(error.message().contains("manifest_version"), "{error}");
-        assert!(error.suggestion().contains("versions 1 to 8"), "{error}");
+        assert!(error.suggestion().contains("manifest version 9"), "{error}");
     }
     let text = head(2, "compiled").replace("manifest_version = 2", "manifest_version = \"2\"");
     invalid(&text, "manifest_version");
     let missing = head(2, "compiled").replace("manifest_version = 2\n", "");
     let error = invalid(&missing, "manifest_version");
     assert!(
-        error.message().contains("set manifest_version = 8"),
+        error.message().contains("set manifest_version = 9"),
         "{error}"
     );
 }
@@ -423,8 +424,9 @@ fn budgeted_plugin() -> Budgeted {
         "{}\n[[commands]]\nname = \"notes-find\"\ndescription = \"Find.\"\neffects = [\"inspect\"]\ninput_schema = {{ type = \"object\", properties = {{ pad = {{ type = \"integer\" }} }}, additionalProperties = false }}\noutput_budget = {{ default_bytes = 200, max_bytes = 1000 }}\n\n[[commands]]\nname = \"notes-plain\"\ndescription = \"Plain.\"\neffects = [\"inspect\"]\ninput_schema = {{ type = \"object\", properties = {{ pad = {{ type = \"integer\" }} }}, additionalProperties = false }}\n",
         head(2, "compiled")
     );
+    // Sealed by a host that loads manifest version 9 alone, upgraded as the author would (D259).
     Budgeted {
-        manifest: leak(text),
+        manifest: leak(support::plugins::upgrade(&text)),
     }
 }
 

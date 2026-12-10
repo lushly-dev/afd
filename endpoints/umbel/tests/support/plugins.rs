@@ -45,7 +45,7 @@ const PLAIN_INPUT: &str = "{ type = \"object\", properties = {}, additionalPrope
 /// The probe plugin's manifest with `grants` (a `[[grants]]` list) and `extra` appended.
 pub fn probe_manifest(grants: &str, extra: &str) -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -215,6 +215,35 @@ impl Raw {
     }
 }
 
+impl Raw {
+    /// [`Raw::new`] with `manifest`, of a retired version, as `umbel plugin manifest-upgrade`
+    /// writes it: the host loads manifest version 9 alone (D259), and the upgrade moves the
+    /// `manifest_version` line alone.
+    pub fn upgraded(
+        manifest: String,
+        build: impl Fn(Services) -> Result<Vec<PluginCommand>, PluginError> + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(upgrade(&manifest), build)
+    }
+}
+
+/// `text` with its top-level `manifest_version = <n>` line moved to the one version the host
+/// loads, as `umbel plugin manifest-upgrade` moves it.
+pub fn upgrade(text: &str) -> String {
+    let mut done = false;
+    text.split_inclusive('\n')
+        .map(|line| {
+            if !done && line.starts_with("manifest_version = ") {
+                done = true;
+                let end = if line.ends_with('\n') { "\n" } else { "" };
+                format!("manifest_version = {}{end}", umbel::MANIFEST_VERSION)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
 impl CompiledPlugin for Raw {
     fn manifest(&self) -> &str {
         &self.manifest
@@ -251,7 +280,7 @@ pub fn closure(
 /// A raw plugin `id` with one command `<id>-echo` that answers its input.
 pub fn echo_manifest(id: &str, extra_command_keys: &str) -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -291,7 +320,7 @@ pub fn config(instances: &[(&str, &str)], extra: &str) -> String {
         .map(|(id, body)| format!("[plugins.{id}]\n{body}\n"))
         .collect();
     format!(
-        "config_version = 2\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\n\n[plugins]\nenabled = [{}]\n{tables}{extra}",
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\n\n[plugins]\nenabled = [{}]\n{tables}{extra}",
         enabled.join(", ")
     )
 }

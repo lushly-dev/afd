@@ -12,8 +12,10 @@ mod event_rebuild;
 mod person_page;
 mod plugin_check;
 mod plugin_list;
+mod plugin_manifest_upgrade;
 mod plugin_new;
 mod plugin_show;
+mod retired;
 mod skill_export;
 mod skill_list;
 mod space_list;
@@ -47,6 +49,8 @@ mod usage_list;
 #[cfg(feature = "store-embedded")]
 mod workspace_backup;
 mod workspace_doctor;
+#[cfg(feature = "store-embedded")]
+mod workspace_migrate;
 mod workspace_show;
 
 use afd::{CommandDefinition, ExposeOptions, JsonSchema, JsonSchemaType};
@@ -59,6 +63,7 @@ pub(crate) use event_rebuild::event_rebuild;
 pub(crate) use person_page::person_page_serve;
 pub(crate) use plugin_check::plugin_check;
 pub(crate) use plugin_list::plugin_list;
+pub(crate) use plugin_manifest_upgrade::plugin_manifest_upgrade;
 pub(crate) use plugin_new::plugin_new;
 pub(crate) use plugin_show::plugin_show;
 pub(crate) use skill_export::skill_export;
@@ -102,6 +107,8 @@ pub(crate) use usage_list::usage_list;
 #[cfg(feature = "store-embedded")]
 pub(crate) use workspace_backup::{workspace_backup, workspace_restore};
 pub(crate) use workspace_doctor::workspace_doctor;
+#[cfg(feature = "store-embedded")]
+pub(crate) use workspace_migrate::workspace_migrate;
 pub(crate) use workspace_show::workspace_show;
 
 /// The commands a host with no plugin exposes to MCP over a local workspace (`auth.mode =
@@ -166,6 +173,15 @@ pub(crate) fn expose_everywhere_but_the_palette() -> ExposeOptions {
         .with_palette(false)
         .with_mcp(true)
         .with_agent(true)
+        .with_cli(true)
+}
+
+/// The CLI alone: for a command that reads or writes files by path, which no remote caller reaches.
+pub(crate) fn cli_only() -> ExposeOptions {
+    ExposeOptions::new()
+        .with_palette(false)
+        .with_mcp(false)
+        .with_agent(false)
         .with_cli(true)
 }
 

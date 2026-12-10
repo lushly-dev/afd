@@ -48,13 +48,13 @@ fn status(report: &Report, id: &str) -> CheckStatus {
 }
 
 fn config(body: &str) -> String {
-    format!("config_version = 2\n{body}")
+    format!("config_version = 10\n{body}")
 }
 
 /// A mounted stdio plugin `id`, with the sections in `extra`.
 fn mounted(id: &str, extra: &str) -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 [plugin]
 id = "{id}"
@@ -73,7 +73,7 @@ command = ["bin/server"]
 
 fn component(id: &str, grants: &str) -> String {
     format!(
-        r#"manifest_version = 1
+        r#"manifest_version = 9
 protocol = 1
 [plugin]
 id = "{id}"
@@ -99,7 +99,7 @@ fn pack_plugin(root: &Path, id: &str) {
         root,
         &format!("{dir}/umbel-plugin.toml"),
         &format!(
-            r#"manifest_version = 1
+            r#"manifest_version = 9
 protocol = 1
 [plugin]
 id = "{id}"
@@ -139,7 +139,7 @@ fn pack_toml(plugin: &str, id: &str) -> String {
 
 #[test]
 fn no_plugins_passes_every_file_check_and_skips_the_sealed_ones() {
-    for text in ["config_version = 1\n", "config_version = 2\n"] {
+    for text in ["config_version = 10\n"] {
         let (_dir, root) = workspace(text);
         let report = doctor::run(&root);
         let ids: Vec<_> = report
@@ -219,31 +219,27 @@ fn plugins_config_passes_a_valid_configuration_and_fails_each_broken_rule() {
 
     for (text, key) in [
         (
-            "config_version = 1\n[plugins]\nenabled = [\"x\"]\n",
+            "config_version = 10\n[plugins]\nenabled = [\"enabled\"]\n",
             "plugins.enabled",
         ),
         (
-            "config_version = 2\n[plugins]\nenabled = [\"enabled\"]\n",
-            "plugins.enabled",
-        ),
-        (
-            "config_version = 2\n[plugins]\nenabled = [\"x\"]\n[plugins.x]\nbogus = 1\n",
+            "config_version = 10\n[plugins]\nenabled = [\"x\"]\n[plugins.x]\nbogus = 1\n",
             "plugins.x.bogus",
         ),
         (
-            "config_version = 2\n[plugins]\nenabled = [\"x\"]\n[plugins.x]\ndeny = [\"teleport\"]\n",
+            "config_version = 10\n[plugins]\nenabled = [\"x\"]\n[plugins.x]\ndeny = [\"teleport\"]\n",
             "plugins.x.deny",
         ),
         (
-            "config_version = 2\n[plugins]\nenabled = [\"x\"]\n[plugins.x]\nspaces = [\"nowhere\"]\n",
+            "config_version = 10\n[plugins]\nenabled = [\"x\"]\n[plugins.x]\nspaces = [\"nowhere\"]\n",
             "plugins.x.spaces",
         ),
         (
-            "config_version = 2\n[plugins]\nenabled = [\"x\"]\n[plugins.x.limits]\nfuel = 99999999999\n",
+            "config_version = 10\n[plugins]\nenabled = [\"x\"]\n[plugins.x.limits]\nfuel = 99999999999\n",
             "plugins.x.limits.fuel",
         ),
         (
-            "config_version = 2\n[plugins]\nenabled = []\n[plugins.x]\n",
+            "config_version = 10\n[plugins]\nenabled = []\n[plugins.x]\n",
             "plugins.x",
         ),
     ] {
@@ -260,22 +256,8 @@ fn plugins_config_passes_a_valid_configuration_and_fails_each_broken_rule() {
     }
 }
 
-#[test]
-fn the_reserved_allow_key_is_a_config_keys_warning_not_a_failure() {
-    let (_dir, root) = workspace(&config(
-        "[plugins]\nenabled = [\"x\"]\n[plugins.x.grants.http]\nallow = [\"example.com\"]\n",
-    ));
-    let report = doctor::run(&root);
-    assert_eq!(status(&report, "config.keys"), CheckStatus::Warn);
-    assert!(
-        check(&report, "config.keys")
-            .message
-            .contains("plugins.x.grants")
-    );
-    assert_eq!(status(&report, "plugins.config"), CheckStatus::Pass);
-}
-
-// ── plugins.sources ────────────────────────────────────────────────────────────────────────────
+// Version 2's reserved `grants` table is the retired reader's, which `workspace.rs` tests: the
+// doctor reads version 10 alone since the collapse (D259), where grants are read.
 
 #[test]
 fn a_directory_source_that_validates_passes() {
@@ -457,7 +439,7 @@ fn an_http_mount_is_optional_by_default_so_its_failure_only_warns() {
 
 // ── Compiled sources and the catalog ───────────────────────────────────────────────────────────
 
-const HELLO: &str = r#"manifest_version = 1
+const HELLO: &str = r#"manifest_version = 9
 protocol = 1
 [plugin]
 id = "hello"
@@ -670,7 +652,7 @@ fn a_denied_grant_fails_the_load_when_required_and_is_withheld_when_optional() {
 fn hosted_records_write_warns_when_person_space_has_extra_readers_without_writers() {
     let make_hosted = |mode: &str, readers: &str, writers_line: &str| {
         format!(
-            r#"config_version = 9
+            r#"config_version = 10
 default_space = "ada"
 
 [principal]
@@ -761,7 +743,7 @@ default_access = "space"
     assert_eq!(status(&report, "plugins.grants"), CheckStatus::Pass);
 
     // Gateway hosted mode also warns when a person space has extra readers and no writers rule.
-    let gateway_config = r#"config_version = 9
+    let gateway_config = r#"config_version = 10
 default_space = "ada"
 
 [principal]
@@ -1125,7 +1107,7 @@ mod sealed {
 
     #[tokio::test]
     async fn plugins_loaded_passes_with_no_plugins() {
-        let (_dir, root) = workspace("config_version = 2\n");
+        let (_dir, root) = workspace("config_version = 10\n");
         let report = sealed_report(&root, |b| b).await;
         let loaded = find(&report, "plugins.loaded");
         assert_eq!(loaded["status"], "pass");

@@ -679,7 +679,7 @@ fn store_rekey_cli_refuses_fifo_symlinked_keys_dir_and_pins_bearer_dir() {
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt as _;
 
-    let embedded_toml = "config_version = 9\n\n[spaces.main]\ntitle = \"Main\"\n";
+    let embedded_toml = "config_version = 10\n\n[spaces.main]\ntitle = \"Main\"\n";
     let ws_fifo = write_workspace(embedded_toml);
     let keys_dir = ws_fifo.path().join("state").join("keys");
     fs::create_dir_all(&keys_dir).expect("create keys dir");

@@ -2,7 +2,7 @@
 	"version": 1,
 	"fixture": {
 		"seed": 20261101,
-		"digest": "sha256:4fbd3143541158319a185103af994dad945dc646ce9f10711589db37477ecadf"
+		"digest": "sha256:a1aa65f0ebca1472392f6d6fcd4618f4a5e9a84a8fdaa15d192666a6327a6cd0"
 	},
 	"k": 10,
 	"metrics": {

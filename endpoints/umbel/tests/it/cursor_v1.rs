@@ -470,7 +470,7 @@ async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
 
     // Mode none: the library reads as before.
     let dir = support::workspace(&format!(
-        "config_version = 5\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
+        "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n{REST}"
     ));
     let plain = umbel::HostBuilder::open(dir.path())
         .unwrap()
@@ -495,7 +495,7 @@ async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
 async fn a_stored_cursor_file_consults_the_equivalents() {
     // Mode none with a declared namespace, so the equivalence is plain to see in version 0.
     let dir = support::workspace(&format!(
-        r#"config_version = 5
+        r#"config_version = 10
 default_space = "main"
 
 [principal]

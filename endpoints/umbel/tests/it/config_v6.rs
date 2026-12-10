@@ -13,7 +13,7 @@ use jsonschema::Validator;
 use serde_json::{Value, json};
 use umbel::doctor::{self, CheckStatus};
 use umbel::workspace::{
-    ConfigFile, DefaultAccess, ModelProvider, Pooling, VerifiedAdmits, Workspace, WorkspaceError,
+    ConfigFile, DefaultAccess, ModelProvider, Pooling, VerifiedAdmits, WorkspaceError,
 };
 
 fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
@@ -24,9 +24,9 @@ fn workspace_with(text: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn open(text: &str) -> Result<Workspace, WorkspaceError> {
+fn open(text: &str) -> Result<crate::support::Opened, WorkspaceError> {
     let (_dir, root) = workspace_with(text);
-    Workspace::open(&root)
+    crate::support::open_any(&root)
 }
 
 /// The refusal of `text`, which must be `WORKSPACE_CONFIG_INVALID` naming exactly `key`.
@@ -66,7 +66,7 @@ fn potion(keys: &str) -> String {
 /// on a static model, and a `notes` instance that writes records there. `rest` is appended.
 fn garden(rest: &str) -> String {
     format!(
-        r#"config_version = 6
+        r#"config_version = 10
 
 [spaces.garden]
 person = "human:local"
@@ -99,7 +99,7 @@ default_access = "private"
 
 /// A version 6 file with one space `garden` whose table holds `space`, and `rest` after it.
 fn space(space: &str, rest: &str) -> String {
-    format!("config_version = 6\n\n[spaces.garden]\n{space}\n{rest}")
+    format!("config_version = 10\n\n[spaces.garden]\n{space}\n{rest}")
 }
 
 /// A version 6 file with one model table `[models.<id>]` holding `keys`.
@@ -124,7 +124,9 @@ fn onnx(keys: &str) -> String {
 
 #[test]
 fn the_specifications_example_opens_with_every_key() {
-    let workspace = open(&garden("")).unwrap();
+    // The specification's example as it printed it, read by the retired reader (D259).
+    let example = garden("").replacen("config_version = 10", "config_version = 6", 1);
+    let workspace = open(&example).unwrap();
     let config = workspace.config();
     assert_eq!(config.version, 6);
     let garden = &config.spaces[0];
@@ -233,10 +235,11 @@ fn every_key_has_a_default_and_earlier_versions_read_with_them() {
         v5.config().plugins.instances[0].records_default_access,
         DefaultAccess::Private
     );
-    // Versions 7 (the Ideas host-review specification), 8 (D212) and 9 (D142) are read beside it,
-    // in `config_v7.rs`, `config_v8.rs` and `config_v9.rs`.
-    assert_eq!(umbel::CONFIG_VERSION, 9);
-    assert_eq!(umbel::CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    // Versions 7 (the Ideas host-review specification), 8 (D212) and 9 (D142) are read beside it
+    // by the retired reader, in `config_v7.rs`, `config_v8.rs` and `config_v9.rs`; the host
+    // reads version 10 alone (D259).
+    assert_eq!(umbel::CONFIG_VERSION, 10);
+    assert_eq!(umbel::CONFIG_VERSIONS, [10]);
 }
 
 #[test]
@@ -285,14 +288,14 @@ fn versions_1_to_5_refuse_the_keys() {
             "plugins.notes.grants.records_write.default_access",
         );
     }
-    for version in [0, 10] {
+    for version in [0, 11] {
         let error = open(&format!("config_version = {version}\n")).unwrap_err();
         assert_eq!(error.code(), "WORKSPACE_CONFIG_UNSUPPORTED");
-        assert!(error.message().contains("1 to 9"), "{error}");
+        assert!(error.message().contains("version 10"), "{error}");
     }
     let error = invalid("name = \"garden\"\n", "config_version");
     assert!(
-        error.message().contains("set config_version = 9"),
+        error.message().contains("set config_version = 10"),
         "{error}"
     );
 }
@@ -904,7 +907,7 @@ fn records_write_takes_a_default_access() {
 /// `content_write` allow is `allow`.
 fn two_spaces(shared_root: &str, allow: &str) -> String {
     format!(
-        r#"config_version = 6
+        r#"config_version = 10
 default_space = "garden"
 
 [spaces.garden]
@@ -1029,13 +1032,13 @@ fn own_is_refused_where_another_spaces_covered_root_overlaps_it_through_a_symbol
         let (_dir, root) = workspace_with(&text);
         // With no link yet, `linked` is a directory of its own that does not exist: the roots
         // overlap neither as written nor where they would be made.
-        let unresolved = Workspace::open(&root).unwrap();
+        let unresolved = crate::support::open_any(&root).unwrap();
         assert!(!unresolved.config().command_writable("garden", "journal"));
 
         fs::create_dir_all(root.join("content/journal/2026")).unwrap();
         symlink(root.join(target), root.join("linked")).unwrap();
         // A link made after a start is seen at the next one.
-        let error = Workspace::open(&root).unwrap_err();
+        let error = crate::support::open_any(&root).unwrap_err();
         refused_at(&error, OWN, target);
         assert!(
             error.message().contains(
@@ -1059,14 +1062,14 @@ fn own_is_refused_where_another_spaces_covered_root_overlaps_it_through_a_symbol
     fs::create_dir_all(root.join("vault/notes")).unwrap();
     fs::create_dir_all(root.join("content")).unwrap();
     symlink(root.join("vault/notes"), root.join("content/journal")).unwrap();
-    let error = Workspace::open(&root).unwrap_err();
+    let error = crate::support::open_any(&root).unwrap_err();
     refused_at(&error, OWN, "the own root is the link");
     // A link to somewhere else shares nothing.
     let (_dir, root) = workspace_with(&two_spaces("linked", "\"orchard/shared\""));
     fs::create_dir_all(root.join("content/journal")).unwrap();
     fs::create_dir_all(root.join("content/talks")).unwrap();
     symlink(root.join("content/talks"), root.join("linked")).unwrap();
-    let workspace = Workspace::open(&root).unwrap();
+    let workspace = crate::support::open_any(&root).unwrap();
     assert!(!workspace.config().command_writable("garden", "journal"));
     assert!(workspace.config().command_writable("orchard", "shared"));
 }
@@ -1081,7 +1084,7 @@ fn a_collection_that_shares_a_covered_directory_is_command_writable_without_bein
     let (_dir, root) = workspace_with(&text);
     fs::create_dir_all(root.join("content/journal")).unwrap();
     symlink(root.join("content"), root.join("linked")).unwrap();
-    let workspace = Workspace::open(&root).unwrap();
+    let workspace = crate::support::open_any(&root).unwrap();
     let config = workspace.config();
     assert!(config.command_writable("garden", "journal"));
     assert!(config.command_writable("orchard", "shared"));
@@ -1102,7 +1105,7 @@ fn own_is_refused_where_its_root_does_not_exist_yet_and_a_covered_root_would_rea
     fs::create_dir_all(root.join("content")).unwrap();
     symlink(root.join("content"), root.join("linked")).unwrap();
     assert!(!root.join("content/journal").exists());
-    let error = Workspace::open(&root).unwrap_err();
+    let error = crate::support::open_any(&root).unwrap_err();
     refused_at(&error, OWN, "a missing own root under a linked directory");
     assert!(
         error.message().contains(
@@ -1112,7 +1115,11 @@ fn own_is_refused_where_its_root_does_not_exist_yet_and_a_covered_root_would_rea
     );
     // The answer is the same once the directory exists: nothing changes at the next start.
     fs::create_dir_all(root.join("content/journal")).unwrap();
-    refused_at(&Workspace::open(&root).unwrap_err(), OWN, "the root made");
+    refused_at(
+        &crate::support::open_any(&root).unwrap_err(),
+        OWN,
+        "the root made",
+    );
 
     // The covered root is the missing one: a directory not yet made, inside a link to the own
     // collection's directory.
@@ -1121,7 +1128,7 @@ fn own_is_refused_where_its_root_does_not_exist_yet_and_a_covered_root_would_rea
     symlink(root.join("content/journal"), root.join("linked")).unwrap();
     assert!(!root.join("linked/2026").exists());
     refused_at(
-        &Workspace::open(&root).unwrap_err(),
+        &crate::support::open_any(&root).unwrap_err(),
         OWN,
         "a missing covered root under a link",
     );
@@ -1132,7 +1139,7 @@ fn own_is_refused_where_its_root_does_not_exist_yet_and_a_covered_root_would_rea
     symlink("content", root.join("linked")).unwrap();
     assert!(!root.join("content").exists());
     refused_at(
-        &Workspace::open(&root).unwrap_err(),
+        &crate::support::open_any(&root).unwrap_err(),
         OWN,
         "a link whose target is missing",
     );
@@ -1141,7 +1148,7 @@ fn own_is_refused_where_its_root_does_not_exist_yet_and_a_covered_root_would_rea
     fs::create_dir_all(root.join("mirror")).unwrap();
     symlink("../content/journal", root.join("mirror/notes")).unwrap();
     refused_at(
-        &Workspace::open(&root).unwrap_err(),
+        &crate::support::open_any(&root).unwrap_err(),
         OWN,
         "a relative link with ..",
     );
@@ -1149,13 +1156,13 @@ fn own_is_refused_where_its_root_does_not_exist_yet_and_a_covered_root_would_rea
     // Missing roots that would be made apart stay apart, linked or not.
     let (_dir, root) = workspace_with(&two_spaces("linked", "\"orchard/shared\""));
     symlink("archive", root.join("linked")).unwrap();
-    let workspace = Workspace::open(&root).unwrap();
+    let workspace = crate::support::open_any(&root).unwrap();
     assert!(!workspace.config().command_writable("garden", "journal"));
     assert!(workspace.config().command_writable("orchard", "shared"));
     // A link that points at itself is no directory; it is taken as written.
     let (_dir, root) = workspace_with(&two_spaces("linked", "\"orchard/shared\""));
     symlink("linked", root.join("linked")).unwrap();
-    let workspace = Workspace::open(&root).unwrap();
+    let workspace = crate::support::open_any(&root).unwrap();
     assert!(!workspace.config().command_writable("garden", "journal"));
 }
 
@@ -1187,7 +1194,7 @@ fn the_doctor_reads_version_6_and_names_an_unknown_key() {
         keys.suggestion
             .as_deref()
             .unwrap()
-            .contains("versions 1 to 9")
+            .contains("configuration version 10")
     );
     // A space's own rules are the spaces check's.
     let (_dir, root) = workspace_with(&garden("").replace("person = \"human:local\"\n", ""));
@@ -1229,7 +1236,7 @@ fn as_toml(instance: &Value) -> String {
 }
 
 fn opens(instance: &Value) -> Result<(), WorkspaceError> {
-    ConfigFile::parse(&as_toml(instance))
+    ConfigFile::parse_retired(&as_toml(instance))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .map(drop)
 }
@@ -1377,7 +1384,7 @@ fn the_schema_refuses_what_the_host_refuses() {
     let refused = [
         // Versions.
         with(&|c| c["config_version"] = json!(5)),
-        json!({ "config_version": 10 }),
+        json!({ "config_version": 11 }),
         // person, verified_admits, meaning.
         garden(&|s| s["person"] = json!("agent:helper")),
         garden(&|s| s["person"] = json!("local")),
@@ -1530,7 +1537,7 @@ fn the_version_6_examples_validate_and_open() {
     assert_eq!(bare, example("workspace-config.v7.json"));
 
     let records = example("workspace-config.v6.records.json");
-    let config = ConfigFile::parse(&as_toml(&records))
+    let config = ConfigFile::parse_retired(&as_toml(&records))
         .and_then(|file| file.into_config(Path::new("/w/example")))
         .unwrap();
     // The example read as JSON keeps no table order, so the models are compared by id.

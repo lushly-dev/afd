@@ -37,7 +37,7 @@ fn day(n: i64) -> i64 {
 /// each; the command line is `human:<local>`.
 fn workspace(local: &str) -> String {
     format!(
-        r#"config_version = 4
+        r#"config_version = 10
 default_space = "alpha"
 
 [principal]

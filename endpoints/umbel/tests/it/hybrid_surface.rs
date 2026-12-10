@@ -221,7 +221,7 @@ mod configuration {
 
     #[test]
     fn zero_or_nine_names_fail_open_naming_the_key() {
-        let error = open_error("config_version = 1\n\n[mcp]\nfirst_class_tools = []\n");
+        let error = open_error("config_version = 10\n\n[mcp]\nfirst_class_tools = []\n");
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID");
         assert!(
             error.message().contains("mcp.first_class_tools"),
@@ -231,7 +231,7 @@ mod configuration {
 
         let nine: Vec<String> = (1..=9).map(|n| format!("\"fixture-tool-{n}\"")).collect();
         let error = open_error(&format!(
-            "config_version = 1\n\n[mcp]\nfirst_class_tools = [{}]\n",
+            "config_version = 10\n\n[mcp]\nfirst_class_tools = [{}]\n",
             nine.join(", ")
         ));
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID");
@@ -245,7 +245,7 @@ mod configuration {
     #[test]
     fn an_unknown_name_fails_seal_with_the_servers_message() {
         let error =
-            seal_error("config_version = 1\n\n[mcp]\nfirst_class_tools = [\"no-such-command\"]\n");
+            seal_error("config_version = 10\n\n[mcp]\nfirst_class_tools = [\"no-such-command\"]\n");
         assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID");
         assert!(
             error.message().contains("mcp.first_class_tools"),
@@ -262,7 +262,7 @@ mod configuration {
     #[test]
     fn a_cli_only_name_fails_seal() {
         let dir =
-            workspace("config_version = 1\n\n[mcp]\nfirst_class_tools = [\"fixture-cli-only\"]\n");
+            workspace("config_version = 10\n\n[mcp]\nfirst_class_tools = [\"fixture-cli-only\"]\n");
         let error = HostBuilder::open(dir.path())
             .unwrap()
             .register(with_exposure(
@@ -285,7 +285,7 @@ mod configuration {
     #[tokio::test]
     async fn an_explicit_set_wins_and_lists_in_its_order() {
         let dir = workspace(
-            "config_version = 1\n\n[mcp]\nfirst_class_tools = [\"space-list\", \"workspace-show\"]\n",
+            "config_version = 10\n\n[mcp]\nfirst_class_tools = [\"space-list\", \"workspace-show\"]\n",
         );
         let host = host(dir.path());
         assert_eq!(host.first_class_tools(), ["space-list", "workspace-show"]);
@@ -312,7 +312,7 @@ mod configuration {
     #[tokio::test]
     async fn a_plugin_style_command_can_be_first_class() {
         let dir = workspace(
-            "config_version = 1\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-hot\"]\n",
+            "config_version = 10\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-hot\"]\n",
         );
         let host = HostBuilder::open(dir.path())
             .unwrap()
@@ -345,7 +345,7 @@ mod configuration {
         );
 
         let dir =
-            workspace("config_version = 1\n\n[mcp]\ninstructions = \"Use Umbel carefully.\"\n");
+            workspace("config_version = 10\n\n[mcp]\ninstructions = \"Use Umbel carefully.\"\n");
         let host = support::host(dir.path());
         let configured = support::mcp::Http::new(&host)
             .modern("server/discover", json!({}))

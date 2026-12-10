@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const MODERN: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
 
 const CONFIG: &str = r#"
-config_version = 3
+config_version = 10
 default_space = "main"
 
 [spaces.main]

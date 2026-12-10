@@ -31,7 +31,7 @@ const DECIDED: &str = "{ type = \"object\", properties = { space = { type = \"st
 /// page over MCP; and a pipeline whose one step is `notes-review`.
 pub fn manifest() -> String {
     format!(
-        r#"manifest_version = 6
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -439,7 +439,7 @@ fn handle(
 /// writes records and documents in both, with `rest` appended to the file.
 pub fn config(garden: &str, orchard: &str, rest: &str) -> String {
     format!(
-        r#"config_version = 6
+        r#"config_version = 10
 default_space = "garden"
 
 [spaces.garden]

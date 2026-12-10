@@ -9,14 +9,11 @@ use support::*;
 
 /// `CONFIG` at version 9 with `handbook` held in the store, and `content_write` allowed for it.
 fn store_config() -> String {
-    CONFIG
-        .replace("config_version = 3", "config_version = 9")
-        .replacen(
-            "root = \"spaces/main/handbook\"",
-            "root = \"spaces/main/handbook\"\nsource = \"store\"",
-            1,
-        )
-        + "[plugins.sources.grants.content_write]\nallow = [\"main/handbook\"]\n"
+    CONFIG.replacen(
+        "root = \"spaces/main/handbook\"",
+        "root = \"spaces/main/handbook\"\nsource = \"store\"",
+        1,
+    ) + "[plugins.sources.grants.content_write]\nallow = [\"main/handbook\"]\n"
 }
 
 fn ok(result: &afd::CommandResult<Value>) -> Value {

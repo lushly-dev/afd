@@ -8,6 +8,14 @@
 | Read first | [STATUS.md](../../STATUS.md), the [phase 1 specification](spec.md) (sections 3 and 4), the [phase 2 specification](../2-knowledge/spec.md) (sections 3.3, 3.4 and 8.6), the [phase 3 specification](../3-memory-context/spec.md) (sections 2.3's `journal`, 6.1, 6.2 and 7.1), the [phase 4 specification](../4-curator/spec.md) (section 2.2's `confirm_preview`), the [components specification](../../plugins/components/spec.md) (W17), and the [decision log](../../decisions.md) (D38, D40, D54, D151, and D189 to D191, made here) |
 | Elevation | Exact names, shapes, codes, files and tests. An implementing agent needs no further design decision; where it finds one, it stops and amends this document by pull request |
 
+> **What the versions named here became (2026-12-09).** The configuration and manifest versions this
+> document names are history: configuration versions 1 to 9 and manifest versions 1 to 8 each read
+> as configuration version 10 or manifest version 9 with no change of meaning, the one version the
+> host reads since phase 7 step 1 (D259, [#1931](https://github.com/lushly-dev/afd/issues/1931)).
+> `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
+> ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
+> to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+
 Code paths are relative to `endpoints/umbel/` unless they start with `packages/`.
 
 ## Status

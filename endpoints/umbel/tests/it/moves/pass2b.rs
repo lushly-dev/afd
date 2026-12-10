@@ -367,7 +367,7 @@ fn unused_pg_without_keyring_and_shared_instances_rules() {
             // --- Part 1: Unused PG backend without [keyring] never breaks a clean embedded space ---
             let ws_emb = write_workspace("");
             let mut no_kr_toml = String::new();
-            let _ = writeln!(no_kr_toml, "config_version = 9");
+            let _ = writeln!(no_kr_toml, "config_version = 10");
             let _ = writeln!(no_kr_toml, "default_space = \"main\"");
             let _ = writeln!(no_kr_toml, "\n[principal]\nlocal_id = \"ada\"");
             let _ = writeln!(
@@ -443,7 +443,7 @@ allow = ["main"]
                                  dead_state_port: bool,
                                  include_probes: bool| {
                 let mut s = String::new();
-                let _ = writeln!(s, "config_version = 9");
+                let _ = writeln!(s, "config_version = 10");
                 let _ = writeln!(s, "default_space = \"main\"");
                 let _ = writeln!(s, "\n[principal]\nlocal_id = \"corp/ada\"");
                 let _ = writeln!(

@@ -17,7 +17,7 @@ use support::*;
 /// The SHA-256 of the tree `generate(20261101, ..)` writes. Changing the generator changes this
 /// in the same pull request, and the baseline in `eval/baseline.json` is re-measured with it.
 const PINNED_DIGEST: &str =
-    "sha256:4fbd3143541158319a185103af994dad945dc646ce9f10711589db37477ecadf";
+    "sha256:a1aa65f0ebca1472392f6d6fcd4618f4a5e9a84a8fdaa15d192666a6327a6cd0";
 
 fn tokens(text: &str) -> Vec<String> {
     let manager = TokenizerManager::default();

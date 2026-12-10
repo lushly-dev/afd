@@ -651,7 +651,7 @@ mod tests {
     #[cfg(feature = "mounted")]
     #[test]
     fn mounted_plugin_digest_distinguishes_raw_oneof_output_schemas() {
-        let manifest_text = r#"manifest_version = 5
+        let manifest_text = r#"manifest_version = 9
 protocol = 1
 
 [plugin]

@@ -184,7 +184,7 @@ mod startup_failures {
     #[test]
     fn an_invalid_umbel_toml_is_one_failure_line_on_stderr_and_exit_1() {
         for flag in ["--stdio", "--http"] {
-            let dir = workspace("config_version = 1\nnonsense = true\n");
+            let dir = workspace("config_version = 10\nnonsense = true\n");
             let result = failure_of(dir.path(), &["serve", flag]);
             assert_eq!(
                 result["error"]["code"], "WORKSPACE_CONFIG_INVALID",
@@ -241,7 +241,7 @@ mod startup_failures {
         assert!(output.stdout.is_empty());
         assert!(String::from_utf8_lossy(&output.stderr).contains("http.bind"));
 
-        let file = workspace("config_version = 1\n\n[http]\nbind = \"0.0.0.0:7410\"\n");
+        let file = workspace("config_version = 10\n\n[http]\nbind = \"0.0.0.0:7410\"\n");
         let result = failure_of(file.path(), &["serve", "--http"]);
         assert_eq!(result["error"]["code"], "WORKSPACE_CONFIG_INVALID");
     }
@@ -431,7 +431,7 @@ mod http {
 
     #[test]
     fn the_bind_flag_overrides_the_file() {
-        let dir = workspace("config_version = 1\n\n[http]\nbind = \"127.0.0.1:1\"\n");
+        let dir = workspace("config_version = 10\n\n[http]\nbind = \"127.0.0.1:1\"\n");
         let served = serve(dir.path());
         assert_ne!(served.port, 1);
         let (status, _) = http(
@@ -446,7 +446,7 @@ mod http {
 
     #[test]
     fn a_configured_path_serves_there() {
-        let dir = workspace("config_version = 1\n\n[http]\npath = \"/rpc\"\n");
+        let dir = workspace("config_version = 10\n\n[http]\npath = \"/rpc\"\n");
         let process = Process::spawn(
             dir.path(),
             &["serve", "--http", "--bind", "127.0.0.1:0", "--print-token"],

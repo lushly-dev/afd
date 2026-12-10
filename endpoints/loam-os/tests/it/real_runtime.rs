@@ -92,7 +92,7 @@ fn trial(size: &str, every: std::time::Duration) -> Trial {
 
     let source_path = source.to_string_lossy().replace('\\', "/");
     let config = format!(
-        r#"config_version = 7
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]
@@ -617,7 +617,7 @@ async fn real_validate() {
     let (dir, root) = workspace("");
     let source = source.replace('\\', "/");
     let config = format!(
-        r#"config_version = 7
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

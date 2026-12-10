@@ -18,7 +18,7 @@ fn plugin(id: &str, instructions: Option<&str>) -> Raw {
         format!("instructions = {}\n", toml::Value::String(text.to_owned()))
     });
     let manifest = format!(
-        r#"manifest_version = 7
+        r#"manifest_version = 9
 protocol = 1
 {line}
 [plugin]
@@ -46,7 +46,7 @@ input_schema = {{ type = "object", properties = {{}}, additionalProperties = fal
 /// plugin with commands collide on their names, and one without may be enabled twice.
 fn quiet(id: &str, instructions: &str) -> Raw {
     let manifest = format!(
-        "manifest_version = 7\nprotocol = 1\ninstructions = {}\n\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"Only a paragraph.\"\nkind = \"compiled\"\ndomains = [\"{id}\"]\n",
+        "manifest_version = 9\nprotocol = 1\ninstructions = {}\n\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"Only a paragraph.\"\nkind = \"compiled\"\ndomains = [\"{id}\"]\n",
         toml::Value::String(instructions.to_owned())
     );
     Raw::new(manifest, |_| Ok(Vec::new()))
@@ -56,7 +56,7 @@ fn quiet(id: &str, instructions: &str) -> Raw {
 /// skipped.
 fn broken(id: &str, instructions: &str) -> Raw {
     let manifest = format!(
-        "manifest_version = 7\nprotocol = 1\ninstructions = {}\n\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"Fails to build.\"\nkind = \"compiled\"\ndomains = [\"{id}\"]\n",
+        "manifest_version = 9\nprotocol = 1\ninstructions = {}\n\n[plugin]\nid = \"{id}\"\ntitle = \"{id}\"\nversion = \"1.0.0\"\ndescription = \"Fails to build.\"\nkind = \"compiled\"\ndomains = [\"{id}\"]\n",
         toml::Value::String(instructions.to_owned())
     );
     Raw::new(manifest, |_| {
@@ -217,7 +217,7 @@ async fn the_deployers_instructions_replace_the_whole_text() {
 /// A compiled plugin `id` with one context and one command in it, and the paragraph `text`.
 fn contextual(id: &str, text: &str) -> Raw {
     let manifest = format!(
-        r#"manifest_version = 7
+        r#"manifest_version = 9
 protocol = 1
 instructions = {}
 
@@ -276,7 +276,7 @@ async fn plugin_check_scans_the_paragraph_with_the_injection_rule() {
     // Only a compiled plugin declares a paragraph, so the check reads a compiled manifest.
     let head = |text: &str| {
         format!(
-            "manifest_version = 7\nprotocol = 1\ninstructions = {}\n\n[plugin]\nid = \"notes\"\ntitle = \"Notes\"\nversion = \"0.1.0\"\ndescription = \"Notes.\"\nkind = \"compiled\"\ndomains = [\"notes\"]\n",
+            "manifest_version = 9\nprotocol = 1\ninstructions = {}\n\n[plugin]\nid = \"notes\"\ntitle = \"Notes\"\nversion = \"0.1.0\"\ndescription = \"Notes.\"\nkind = \"compiled\"\ndomains = [\"notes\"]\n",
             toml::Value::String(text.to_owned())
         )
     };

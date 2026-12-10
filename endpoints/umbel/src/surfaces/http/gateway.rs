@@ -538,7 +538,7 @@ mod tests {
             std::fs::set_permissions(&keys_path, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         let text = format!(
-            "config_version = 5\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"{PUBLIC_URL}\"\nallowed_hosts = [\"127.0.0.1\"]\n[auth]\nmode = \"gateway\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"{}\"\nkeys = \"jwks.json\"\nmax_scopes = [\"umbel:read\"]\n",
+            "config_version = 10\n[principal]\nlocal_id = \"corp/ada\"\n[http]\npublic_url = \"{PUBLIC_URL}\"\nallowed_hosts = [\"127.0.0.1\"]\n[auth]\nmode = \"gateway\"\n[auth.namespaces.corp]\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"{}\"\nkeys = \"jwks.json\"\nmax_scopes = [\"umbel:read\"]\n",
             kit.gateway().issuer()
         );
         let config = ConfigFile::parse(&text)

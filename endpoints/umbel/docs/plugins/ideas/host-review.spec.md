@@ -7,6 +7,14 @@
 | Read first | [STATUS.md](../../STATUS.md), the [phase 5 specification](../../phases/5-auth-hosted/spec.md) (sections 7.1 to 7.5), the [records host specification](host-records.spec.md) (section 6.1), the [decision log](../../decisions.md) (D71, D86, D97, D115, D116, D161, and D180, made here), and the [Ideas plugin specification](spec.md) (sections 8 and 9) |
 | Elevation | Exact names, shapes, codes, files, tests and pull requests. An implementing agent needs no further design decision; where it finds one, it stops and amends this document by pull request |
 
+> **What the versions named here became (2026-12-09).** The configuration and manifest versions this
+> document names are history: configuration versions 1 to 9 and manifest versions 1 to 8 each read
+> as configuration version 10 or manifest version 9 with no change of meaning, the one version the
+> host reads since phase 7 step 1 (D259, [#1931](https://github.com/lushly-dev/afd/issues/1931)).
+> `umbel workspace migrate` and `umbel plugin manifest-upgrade` move an older file
+> ([README](../../../README.md)). One exception: version 9 checks the exposure of a manifest version 1
+> to 3 pipeline at seal, as version 4 began to (D105), so one wider than a step is refused there.
+
 Code paths are relative to `endpoints/umbel/`.
 
 ## Status

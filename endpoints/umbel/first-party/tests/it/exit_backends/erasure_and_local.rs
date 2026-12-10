@@ -1177,13 +1177,7 @@ async fn point7_unchanged_locally_all_embedded_single_workspace() {
     ];
 
     let deployment = Deployment::start_with(
-        |kit| {
-            hosted::config(kit, "\n[deployment]\ninstances = \"single\"\n").replacen(
-                "config_version = 5",
-                "config_version = 9",
-                1,
-            )
-        },
+        |kit| hosted::config(kit, "\n[deployment]\ninstances = \"single\"\n"),
         &docs,
     )
     .await;

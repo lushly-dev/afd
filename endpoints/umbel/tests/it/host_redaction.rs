@@ -18,7 +18,7 @@ use umbel::plugins::sdk;
 const SWEEP: &str = "knowledge-erasure-sweep";
 
 fn config() -> String {
-    r#"config_version = 4
+    r#"config_version = 10
 default_space = "main"
 
 [principal]

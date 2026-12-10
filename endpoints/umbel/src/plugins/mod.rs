@@ -96,12 +96,19 @@ pub use umbel_sdk::{
     RecordWriteServices,
 };
 
-/// The newest manifest version this host reads (`manifest_version`).
-pub const MANIFEST_VERSION: u32 = 8;
-/// Every manifest version this host reads: versions 2 to 8 are additions within protocol 1
+/// The manifest version this host reads and `plugin new` writes (`manifest_version`): version
+/// 8's keys under the number after it (phase 7 specification section 1.2, D259). Versions 1 to 8
+/// are retired: the loader and `plugin check` refuse them with `MANIFEST_VERSION_RETIRED`, and
+/// `plugin manifest-upgrade` moves them here. Versions 2 to 8 were additions within protocol 1
 /// (D54, phase 3 section 2.3, phase 4 section 2.2, phase 5 section 2.3, the records host
-/// specification section 2, phase 1 section 8.7, D241).
-pub const MANIFEST_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+/// specification section 2, phase 1 section 8.7, D241), so each reads as version 9 with no change
+/// of meaning.
+pub const MANIFEST_VERSION: u32 = 9;
+/// Every manifest version this host reads: [`MANIFEST_VERSION`] alone (D200, D259).
+pub const MANIFEST_VERSIONS: &[u32] = &[MANIFEST_VERSION];
+/// The retired manifest versions `plugin manifest-upgrade` reads (phase 7 specification section
+/// 1.7): their schema files stay in `schemas/` as its inputs.
+pub const RETIRED_MANIFEST_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
 /// The plugin protocol version this host serves (`protocol`).
 pub const PLUGIN_PROTOCOL_VERSION: u32 = 1;
 /// The WIT world a component is built against.

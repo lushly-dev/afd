@@ -44,7 +44,7 @@ fn render_shared_toml(
     with_probe: bool,
 ) -> String {
     let mut s = String::new();
-    let _ = writeln!(s, "config_version = 9");
+    let _ = writeln!(s, "config_version = 10");
     let _ = writeln!(s, "default_space = \"main\"");
     let _ = writeln!(s, "\n[principal]");
     let _ = writeln!(s, "local_id = \"corp/ops\"");
@@ -1208,7 +1208,7 @@ fn deployment_guards_http_server_lease_and_shared_edge_cases() {
                 }
                 impl umbel_sdk::Plugin for SlowSdkPlugin {
                     fn manifest(&self) -> &'static str {
-                        r#"manifest_version = 5
+                        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -1715,7 +1715,7 @@ fn shared_http_lifecycle_and_peer_digest_identity_guards() {
                 .expect("start kit_b");
             let gateway_toml = |issuer: &str, db_extra: Option<&str>| -> String {
                 let mut s = String::new();
-                let _ = writeln!(s, "config_version = 9");
+                let _ = writeln!(s, "config_version = 10");
                 let _ = writeln!(s, "default_space = \"main\"");
                 let _ = writeln!(s, "\n[principal]");
                 let _ = writeln!(s, "local_id = \"corp/ops\"");
@@ -2079,7 +2079,7 @@ fn shared_http_lifecycle_and_peer_digest_identity_guards() {
             struct VerPluginA;
             impl umbel_sdk::Plugin for VerPluginA {
                 fn manifest(&self) -> &'static str {
-                    r#"manifest_version = 5
+                    r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -2109,7 +2109,7 @@ input_schema = { type = "object", properties = {}, additionalProperties = false 
             struct VerPluginB;
             impl umbel_sdk::Plugin for VerPluginB {
                 fn manifest(&self) -> &'static str {
-                    r#"manifest_version = 5
+                    r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -2227,7 +2227,7 @@ input_schema = { type = "object", properties = {}, additionalProperties = false 
                 path: "schemas/ping.json",
                 bytes: br#"{"type":"object","properties":{"count":{"type":"integer"}},"additionalProperties":false}"#,
             }];
-            const ASSET_PLUGIN_MANIFEST: &str = r#"manifest_version = 5
+            const ASSET_PLUGIN_MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -2421,7 +2421,7 @@ input_schema = "schemas/ping.json"
             }
             impl umbel_sdk::Plugin for SlowHttpPlugin {
                 fn manifest(&self) -> &'static str {
-                    r#"manifest_version = 5
+                    r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -2938,7 +2938,7 @@ input_schema = { type = "object", properties = {}, additionalProperties = false 
                 .unwrap();
                 std::fs::write(
                     pdir.join("umbel-plugin.toml"),
-                    r#"manifest_version = 5
+                    r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -3046,7 +3046,7 @@ fn shared_deployment_serves_a_plugin_s_gated_task_inline() {
             let now_ms = chrono::Utc::now().timestamp_millis();
             seed_signed_certification(&content, &keyring, &hsm, CertificationScope::Full, now_ms);
 
-            const ASKER: &str = "manifest_version = 8\nprotocol = 1\n\n[plugin]\nid = \"asker\"\ntitle = \"Asker\"\nversion = \"0.1.0\"\ndescription = \"Gated tasks.\"\nkind = \"compiled\"\ndomains = [\"asker\"]\n\n[[commands]]\nname = \"asker-confirm\"\ndescription = \"Echo once confirmed.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\nconfirm_prompt = \"Run it?\"\ntask = \"optional\"\n\n[[commands]]\nname = \"asker-plain\"\ndescription = \"Echo.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\ntask = \"optional\"\n";
+            const ASKER: &str = "manifest_version = 9\nprotocol = 1\n\n[plugin]\nid = \"asker\"\ntitle = \"Asker\"\nversion = \"0.1.0\"\ndescription = \"Gated tasks.\"\nkind = \"compiled\"\ndomains = [\"asker\"]\n\n[[commands]]\nname = \"asker-confirm\"\ndescription = \"Echo once confirmed.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\nconfirm_prompt = \"Run it?\"\ntask = \"optional\"\n\n[[commands]]\nname = \"asker-plain\"\ndescription = \"Echo.\"\neffects = [\"plugin-state\"]\ninput_schema = { type = \"object\" }\ntask = \"optional\"\n";
             let plugin = support::plugins::Raw::new(ASKER.to_owned(), |_| {
                 Ok(["asker-confirm", "asker-plain"]
                     .into_iter()

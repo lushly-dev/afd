@@ -5,10 +5,14 @@
 //! the `endpoints/umbel/Cargo.toml` unit are generated from it (`versions/tests.rs`;
 //! `UMBEL_UPDATE_SURFACES=1 cargo test -p umbel --lib versions::` rewrites them).
 
-/// The plugin manifest this host writes, every version it reads, and the pack manifest version.
-pub use crate::plugins::{MANIFEST_VERSION, MANIFEST_VERSIONS, PACK_VERSION};
-/// The workspace configuration this host writes, and every version it reads.
-pub use crate::workspace::{CONFIG_VERSION, CONFIG_VERSIONS};
+/// The plugin manifest this host reads and writes, the retired versions `plugin manifest-upgrade`
+/// reads, and the pack manifest version.
+pub use crate::plugins::{
+    MANIFEST_VERSION, MANIFEST_VERSIONS, PACK_VERSION, RETIRED_MANIFEST_VERSIONS,
+};
+/// The workspace configuration this host reads and writes, and the retired versions
+/// `workspace-migrate` reads.
+pub use crate::workspace::{CONFIG_VERSION, CONFIG_VERSIONS, RETIRED_CONFIG_VERSIONS};
 
 /// The principal projection, version 0.
 pub use crate::principal::PRINCIPAL_VERSION;
@@ -151,9 +155,30 @@ pub const SCHEMA_SURFACES: &[(&str, &[u32])] = &[
     ("certification", &[CERTIFICATION_VERSION]),
 ];
 
+/// Why a retired configuration or manifest version's schema file stays in `schemas/` (phase 7
+/// specification section 1; D259).
+const RETIRED: &str = "retired by the collapse (D259): an input of umbel workspace migrate or plugin manifest-upgrade, which the host no longer reads";
+
 /// Schema files in `schemas/` that are not the host's surfaces, with the reason. Every other file
 /// there is a version [`SCHEMA_SURFACES`] lists, or the `versions::` tests fail.
 pub const NOT_SURFACES: &[(&str, &str)] = &[
+    ("workspace-config.v1.json", RETIRED),
+    ("workspace-config.v2.json", RETIRED),
+    ("workspace-config.v3.json", RETIRED),
+    ("workspace-config.v4.json", RETIRED),
+    ("workspace-config.v5.json", RETIRED),
+    ("workspace-config.v6.json", RETIRED),
+    ("workspace-config.v7.json", RETIRED),
+    ("workspace-config.v8.json", RETIRED),
+    ("workspace-config.v9.json", RETIRED),
+    ("plugin-manifest.v1.json", RETIRED),
+    ("plugin-manifest.v2.json", RETIRED),
+    ("plugin-manifest.v3.json", RETIRED),
+    ("plugin-manifest.v4.json", RETIRED),
+    ("plugin-manifest.v5.json", RETIRED),
+    ("plugin-manifest.v6.json", RETIRED),
+    ("plugin-manifest.v7.json", RETIRED),
+    ("plugin-manifest.v8.json", RETIRED),
     (
         "person-decision.v1.json",
         "superseded by version 2; the person store migrates its rows at open and serves version 2 alone",

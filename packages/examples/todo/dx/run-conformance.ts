@@ -208,7 +208,7 @@ async function startUmbel(
 		}
 		await writeFile(
 			path.join(workspace, 'umbel.toml'),
-			`config_version = 7\n\n[plugins]\nenabled = ["todo"]\n${plugin}\n[mcp]\nconfirmations = "${confirmations}"\napprovals = "${approvals}"\n\n[http]\nbind = "127.0.0.1:${port}"\n`
+			`config_version = 10\n\n[plugins]\nenabled = ["todo"]\n${plugin}\n[mcp]\nconfirmations = "${confirmations}"\napprovals = "${approvals}"\n\n[http]\nbind = "127.0.0.1:${port}"\n`
 		);
 		const bin = umbelBinary(target === 'umbel' ? 'umbel-todo' : 'umbel');
 		if (useStdio) {

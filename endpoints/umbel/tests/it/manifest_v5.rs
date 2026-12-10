@@ -101,7 +101,7 @@ fn v5(body: &str) -> String {
 }
 
 fn parse(text: &str) -> Result<Manifest, PluginError> {
-    Manifest::parse(text, FILE)
+    Manifest::parse_retired(text, FILE)
 }
 
 #[track_caller]
@@ -601,7 +601,7 @@ fn a_pipelines_task_and_person_parse_with_their_own_refusals() {
 
 /// Seal a version 5 plugin whose commands are `body`, with a handler for each of `commands`.
 fn sealed(body: &str, commands: &'static [&'static str]) -> Result<umbel::Host, umbel::HostError> {
-    let plugin = Raw::new(v5(body), move |_| {
+    let plugin = Raw::upgraded(v5(body), move |_| {
         Ok(commands
             .iter()
             .map(|name| closure(name, |input, _| afd::success(input)))
@@ -738,7 +738,7 @@ async fn a_command_proven_on_the_person_page_is_refused_until_the_person_page_ex
     use std::sync::atomic::{AtomicBool, Ordering};
     let ran = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&ran);
-    let plugin = Raw::new(
+    let plugin = Raw::upgraded(
         v5(&format!(
             "{}{}",
             approve(&format!(
@@ -858,17 +858,15 @@ fn versions_1_to_4_refuse_what_version_5_adds() {
 fn a_host_reads_manifest_versions_1_to_5_and_scopes_stay_reserved() {
     // Versions 6 (the records host specification), 7 (phase 1 section 8.7) and 8 (D241) are read
     // beside them and tested in `manifest_v6.rs` to `manifest_v8.rs`.
-    assert_eq!(umbel::MANIFEST_VERSION, 8);
-    assert_eq!(umbel::MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(umbel::MANIFEST_VERSION, 9);
+    assert_eq!(umbel::MANIFEST_VERSIONS, [9]);
+    assert_eq!(umbel::RETIRED_MANIFEST_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
     let error = invalid(
         &v5(&refresh("scopes = [\"umbel:write\"]")),
         "commands[0].scopes",
     );
     assert!(error.message().contains("reserved"), "{error}");
-    let error = parse(&head(9, "compiled")).unwrap_err();
+    let error = parse(&head(10, "compiled")).unwrap_err();
     assert_eq!(error.code(), "PLUGIN_PROTOCOL_UNSUPPORTED");
-    assert!(
-        error.suggestion().contains("manifest versions 1 to 8"),
-        "{error}"
-    );
+    assert!(error.suggestion().contains("manifest version 9"), "{error}");
 }

@@ -52,7 +52,7 @@ pub fn manifest(grants: &str, extra: &str) -> String {
         "plugin-state"
     };
     format!(
-        r#"manifest_version = 2
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -554,7 +554,7 @@ impl Plugin for StoreProbe {
 /// in each, the group `platform`, and one `sp` instance with `instance` appended to its table.
 pub fn config(spaces_extra: &str, access: &str, instance: &str) -> String {
     format!(
-        r#"config_version = 3
+        r#"config_version = 10
 default_space = "main"
 
 [spaces.main]

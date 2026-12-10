@@ -395,7 +395,7 @@ mod tests {
     use crate::workspace::ConfigFile;
 
     const CONFIG: &str = r#"
-config_version = 5
+config_version = 10
 [principal]
 local_id = "corp/ada"
 [http]
@@ -441,7 +441,7 @@ algorithms = ["ES256"]
     fn token_rules_and_claim_profile_carry_v9_auth_profile_settings() {
         let config = ConfigFile::parse(
             r#"
-config_version = 9
+config_version = 10
 [principal]
 local_id = "work/ada"
 [http]

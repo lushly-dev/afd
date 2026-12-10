@@ -14,7 +14,7 @@ use umbel::doctor::{self, CheckStatus};
 use umbel::plugins::sdk;
 use umbel_sdk::{Asset, Cx, Outcome, Plugin, failure, success};
 
-const MANIFEST: &str = r#"manifest_version = 1
+const MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -137,7 +137,7 @@ fn workspace(plugin_config: &str) -> (tempfile::TempDir, PathBuf) {
     fs::write(
         root.join("umbel.toml"),
         format!(
-            "config_version = 2\ndefault_space = \"main\"\n[spaces.main]\n[plugins]\nenabled = [\"fleet\"]\n{plugin_config}"
+            "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[plugins]\nenabled = [\"fleet\"]\n{plugin_config}"
         ),
     )
     .unwrap();
@@ -303,7 +303,7 @@ async fn the_embedder_names_the_mcp_server() {
     assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
 }
 
-const WHERE_MANIFEST: &str = r#"manifest_version = 1
+const WHERE_MANIFEST: &str = r#"manifest_version = 9
 protocol = 1
 
 [plugin]
@@ -361,7 +361,7 @@ async fn where_report(instance: &str) -> Value {
     fs::write(
         root.join("umbel.toml"),
         format!(
-            "config_version = 2\ndefault_space = \"main\"\n[spaces.main]\n[spaces.beta]\n[plugins]\nenabled = [\"where\"]\n{instance}"
+            "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[spaces.beta]\n[plugins]\nenabled = [\"where\"]\n{instance}"
         ),
     )
     .unwrap();
@@ -463,7 +463,7 @@ async fn a_check_past_the_deadline_warns_naming_its_instance() {
     fs::write(
         root.join("umbel.toml"),
         format!(
-            "config_version = 7\ndefault_space = \"main\"\n[spaces.main]\n[plugins]\nenabled = [\"fleet\"]\n[limits]\ncompiled_timeout_ms = 1000\n{VALID}"
+            "config_version = 10\ndefault_space = \"main\"\n[spaces.main]\n[plugins]\nenabled = [\"fleet\"]\n[limits]\ncompiled_timeout_ms = 1000\n{VALID}"
         ),
     )
     .unwrap();

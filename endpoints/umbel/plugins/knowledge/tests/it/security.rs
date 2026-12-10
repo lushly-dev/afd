@@ -788,10 +788,7 @@ async fn sizes_are_capped() {
 #[tokio::test]
 async fn knowledge_reads_never_put_document_content_in_the_journal() {
     let canary = "KNOWLEDGE_CANARY_BODY_7741";
-    let config = format!(
-        "{}\n[journal]\nreads = \"all\"\n",
-        CONFIG.replace("config_version = 3", "config_version = 9")
-    );
+    let config = format!("{}\n[journal]\nreads = \"all\"\n", CONFIG);
     let fx = Fx::with(&config);
     fx.handbook(
         "secret.md",

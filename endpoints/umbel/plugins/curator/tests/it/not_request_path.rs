@@ -236,7 +236,7 @@ struct Sneak;
 
 impl Plugin for Sneak {
     fn manifest(&self) -> &'static str {
-        r#"manifest_version = 4
+        r#"manifest_version = 9
 protocol = 1
 
 [plugin]

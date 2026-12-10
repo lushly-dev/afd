@@ -253,7 +253,7 @@ async fn workspace_show_hides_a_default_space_the_caller_cannot_read() {
 #[tokio::test]
 async fn in_mode_none_workspace_show_is_unchanged() {
     let dir = support::workspace(&format!(
-        "config_version = 5\ndefault_space = \"main\"\n\n[spaces.main]\n\n{SPACES}"
+        "config_version = 10\ndefault_space = \"main\"\n\n[spaces.main]\n\n{SPACES}"
     ));
     let path = dir.path().display().to_string();
     let run = cli_with(
