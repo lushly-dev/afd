@@ -45,7 +45,7 @@ Ground each finding in something you read or ran, not in memory of how an API us
 |---|---|---|
 | Proposal | The problem is real, the approach solves it, nothing existing already does it, each phase has an exit | Implementation detail |
 | Spec or plan | Implements the approved approach; checkable tasks; concrete test plan; edge and error cases | Whether the feature should exist; other approaches unless this one is broken |
-| Code | Correctness, security, tests for new behaviour, performance, conventions, docs for changed public surface, scope | Untouched code, future features, restyling to taste |
+| Code | Correctness, security, tests for new behaviour that can break, performance, conventions, docs for changed public surface, scope | Untouched code, future features, restyling to taste |
 
 **Tests the change weakened.** A suite made green by checking less looks like a fix. In a code review, list what the branch did to its tests: where the gate-discipline skill is seeded, run its `scripts/report-test-changes.mjs` from the repository root (or read the report the PR body carries). The report counts and quotes; it does not judge, and an assertion rewritten into a weaker one can pass its counts. Read every changed test file's diff as well, and with no report, every deleted or shrunk test file, skip, config and snapshot change.
 
@@ -53,6 +53,8 @@ Ground each finding in something you read or ran, not in memory of how an API us
 - When the report includes an `Added test proof` section (`report-test-changes.mjs --prove-added`), treat each `passed-without-the-change` case the same way: require a stated reason (such as pinning existing behaviour before a refactor) and block an unexplained test that passed without the change.
 - The report's `Added tests` section weighs the lines the branch added to test files against the lines it added to source, and lists each new test file. It is a prompt, never a BLOCKER. For a new test file, or tests well over the source they cover, ask which existing test file or table could hold the cases, and whether each case can fail for a reason the others cannot. Accept a stated reason: a bug that needed its own harness, a first test of untested code, a table of real cases.
 - A bug fix with no test that was seen failing before the fix is an IMPROVEMENT: ask for the test and its red evidence, such as its output against the parent commit. A test never seen red may test nothing.
+
+**Tests worth asking for.** Ask for a missing test only when it would catch a real regression: behaviour that can break (a rule, a guard, parsing, a state change, the logic a fix changed) with no test that fails when it does. Do not ask for a test of what the types or a schema already guarantee, of a message's wording, of wiring that only passes a value through or of a static render, nor for the same behaviour again at a second layer. Where the repository states what to test (often in `CONTRIBUTING.md`), hold your requests to it. A new test with little signal is a finding too, an IMPROVEMENT that names its fix: fold it into the existing case or table, delete it, or keep it at one layer. That covers a test that mirrors a mock's calls, one that repeats a case another layer already has, and one that cannot fail for a reason the others cannot. This paragraph is about tests the branch adds or lacks; a test it deleted, skipped or loosened stays under the rules above.
 
 **Phased delivery is normal.** Don't flag phasing itself; flag a phase that leaves the product broken or a contract half-changed, and deferred work the plan doesn't name.
 
@@ -62,7 +64,7 @@ Ground each finding in something you read or ran, not in memory of how an API us
 
 | Label | Meaning |
 |---|---|
-| BLOCKER | Must fix before merge: a demonstrated bug on a path real use reaches, a security or data-loss hole, broken contract or unmigrated breaking change, untested new behaviour, unmet acceptance criterion. |
+| BLOCKER | Must fix before merge: a demonstrated bug on a path real use reaches, a security or data-loss hole, broken contract or unmigrated breaking change, new behaviour that can break left with no test that would catch the break, unmet acceptance criterion. |
 | IMPROVEMENT | Worth doing, doesn't block: reuse, docs, types, duplication, polish (say when minor). |
 | PRAISE | A specific pattern worth keeping or copying. Optional. |
 

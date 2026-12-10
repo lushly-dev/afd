@@ -161,6 +161,17 @@ pnpm -F @lushly-dev/afd-server test:watch          # Watch mode
 
 Tests use Vitest with explicit imports (`describe`, `it`, `expect` from `'vitest'`). Place tests in `src/**/*.test.ts`.
 
+### What to test
+
+Authors write tests by these rules, and reviewers ask for tests only by them. They hold in all four languages and in every unit here. The gates still apply. Nothing here changes the rules on weakening a test ([maintain-gates](.claude/skills/maintain-gates/SKILL.md)) or on retiring one, which takes the owner's approval each time ([test-effectiveness, decision 2](docs/features/active/test-effectiveness/STATUS.md#the-owners-decisions)).
+
+- Test behaviour that can break: a command's rules and the errors it returns, authorization and approval guards, what each surface exposes, wire formats and parsing, state changes, concurrency fixes, migrations, and the logic a bug fix changed. Leave out what the types or a schema already guarantee, the wording of a message, tests that mirror a mock's calls, wiring that only passes a value through, and static renders (a test that only asserts that markup appears).
+- Extend before you add. When an existing test or table covers the behaviour, add a row or an assertion there; write a new case, and above all a new file, only when none fits.
+- Test at one layer: the lowest one that fails without the change. A command's rule is tested on the command, not again through its CLI, MCP tool and HTTP route. Behaviour the contract defines for every language is tested once where all four run it, as a `spec/` vector or wire fixture or a conformance case; a language's own tests cover what is particular to that implementation.
+- Prefer the real collaborator or a shared fake (`createMockServer` in `@lushly-dev/afd-testing`, a language's injectable clock); mock only at a boundary the test cannot own (the network, another process, a third-party service), and assert on a call only when the call is the behaviour.
+- Write a browser test only for behaviour that needs a real browser: layout, focus, pointer and keyboard input, and accessibility checks such as axe on a story. Logic a component calls gets a unit test.
+- Prove a fix the way its bug needs. A logic, contract or protocol bug gets a test seen failing before the fix: put its output against the parent commit in the pull request, or for a new test case the `Added test proof` section of `node scripts/report-test-changes.mjs --prove-added`. A purely visual bug is shown by before and after captures in the pull request, not by a test of markup or styles.
+
 ### Linting & Formatting
 
 [Biome](https://biomejs.dev/) handles both linting and formatting:
@@ -219,7 +230,7 @@ To propose a change:
 ### PR Guidelines
 
 - Keep PRs focused on a single concern
-- Include tests for new functionality
+- Include tests for new behaviour that can break, by [what to test](#what-to-test)
 - Update documentation if behavior changes — see `AGENTS.md` for the routing table and `.claude/skills/` for deep topic guides
 - All Lefthook hooks must pass
 
