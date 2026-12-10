@@ -789,6 +789,144 @@ Review evidence, `prepare-pr`'s lane mode and who a merge credits.
 
 What a run of the fleet found, with its numbers.
 
+#### Phase 2's measured run at two slots on the Linux lane host, 2026-12-10
+
+[#3457](https://github.com/lushly-dev/afd/issues/3457) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)), on the Linux lane host (`host-0a77e34c`),
+validating in a Loam OS machine (`validate_in = "machine"`, machine memory limit 16 GB), measured
+against [Phase 1's run](#phase-1s-measured-run-on-the-linux-lane-host-the-baseline-for-phase-2-2026-12-04).
+Four cells, #4414, #4359, #4575 and #2881, ran with Opus 5.5 `medium`. The plan assigned
+`antigravity:gemini-weekly`; they started on Claude Code, per
+[#4012](https://github.com/lushly-dev/afd/issues/4012).
+
+- **Setup:** the lane restarted onto [#4777](https://github.com/lushly-dev/afd/pull/4777), the fix
+  for [#4761](https://github.com/lushly-dev/afd/issues/4761) (`57f30f4bc`, machine slots budgeted
+  from the measured host drop), at 2026-12-09T14:48:16Z. The
+  first validation on that code ran alone at one slot: #4414, 130.1 minutes, host drop 6.48 GB,
+  peakAnon 6.25 GB, no OOM kills, giving `suggestedSlots` 3. `lane.slots` was set to 2 at about
+  17:02Z, the hub's instruction, not 3. `cells.max` went from 3 to 4 at 17:04Z for this run only,
+  approved by the Orchestrator. `host.minFreeGb` stayed 12.
+- **Window:** 2026-12-09T14:48:16Z (run-18 starts) to 2026-12-10T22:04:17Z (the last merge), at two
+  slots from about 17:02Z on 12-09. Later restarts moved the lane onto
+  [#4794](https://github.com/lushly-dev/afd/pull/4794), the fix for #4789 (run-19),
+  [#4793](https://github.com/lushly-dev/afd/pull/4793) (run-20) and
+  [#4814](https://github.com/lushly-dev/afd/pull/4814) (`f1482854f`, run-21 and run-22). The gaps
+  were the planned restarts onto those fixes (about 18:04Z–18:22Z, 20:52Z and 21:56Z on 12-09), a
+  pause from 22:18Z to 22:21Z on 12-09 for the gateway deploy (finding 3), and the host's reboot on
+  12-10 (finding 8).
+- **Merged, none dropped:**
+
+  | Issue | PR | Run | First passing validation | Merged | Validated → merged | Merge queue |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | #4359 | [#4821](https://github.com/lushly-dev/afd/pull/4821) | run-21 | 12-09 18:03Z | 12-10 00:03Z | 5.99 h | 12.1 min |
+  | #4575 | [#4831](https://github.com/lushly-dev/afd/pull/4831) | run-21 | 12-09 17:00Z | 12-10 01:13Z | 8.22 h | 63.4 min |
+  | #2881 | [#4835](https://github.com/lushly-dev/afd/pull/4835) | run-21 | 12-09 21:02Z | 12-10 01:42Z | 4.66 h | 18.7 min |
+  | #4414 | [#4881](https://github.com/lushly-dev/afd/pull/4881) | run-22 | 12-09 16:58Z | 12-10 22:04Z | 29.10 h | 63.7 min |
+
+- **`lane-report`, run-18 to run-22 combined:**
+
+  | Measure | Value |
+  | --- | --- |
+  | hours | 30.80 |
+  | merged | 4 |
+  | mergedPerHour | 0.13 |
+  | validationsPerMerge | 5.0 (20 validations, all passed) |
+  | productiveShare | 0.26 (422.1 of 1625.7 validated minutes) |
+  | staleRuns | 0 |
+  | reruns (main moved) | 12 |
+  | baseAdvances | 5, 3 at the rerun limit |
+  | flakyValidations | 1 (loam-web `test:production`, passed on retry) |
+  | flakyRerunsPerMerge | 0.25 |
+  | ejections | 5 |
+  | excusedEjections | 4 |
+  | foreman.wakes | 11 |
+  | foreman.wakesPerMerge | 2.75 |
+  | byRoute | Opus 5.5 `medium` 4 |
+
+  productiveShare is `report.py`'s: the validated minutes of the attempt that merged. The one
+  counted ejection is #4414's MSVC error (finding 6). Run-21's own report gives #4575 and #2881 a
+  null plan and route, because their cells were registered in earlier runs.
+- **Per run:** run-18 3.26 hours and 0 merges, run-19 2.49 and 0, run-20 1.05 and 0, run-21 21.20
+  and 3 (0.14 per hour, 4.33 validations per merge, productiveShare 0.07), run-22 2.80 and 1.
+  Run-21's hours run to its `run-stopped` record at 19:07:57Z on 12-10, about 20 minutes after the
+  power cut (finding 8), so they include time with no lane running.
+- **Compared with Phase 1** ([#3279](https://github.com/lushly-dev/afd/issues/3279), one slot,
+  run-6 to run-8):
+
+  | Measure | Phase 1 | Phase 2 |
+  | --- | --- | --- |
+  | hours | 19.66 | 30.80 |
+  | merged | 3 | 4 |
+  | mergedPerHour | 0.15 | 0.13 |
+  | validationsPerMerge | 7.33 | 5.0 |
+  | productiveShare | 0.36 | 0.26 |
+  | reruns | 10 | 12 |
+  | baseAdvances | 5 | 5 |
+  | ejections / excused | 12 / 9 | 5 / 4 |
+  | foreman.wakesPerMerge | 4.67 | 2.75 |
+
+  Two slots did not raise throughput. No lane validation failed: all 20 passed. The findings say
+  why.
+- **Requests per merge:** not measured. As in Phase 1, reads are not attributed per actor.
+- **`lane.slots`:** stays 2. `suggestedSlots` went from 3 to 2 on #4359's 18.56 GB drop, before
+  #4814, and stayed 2 under it (finding 7).
+
+Findings:
+
+1. **Head-of-line blocking.** `advance_front` (`lane_merge.py`) merges only the front of the queue,
+   and the revalidation after `main` moves (`follow_base`) also happens only at the front. A branch
+   validated in the second slot waits behind a front that is still validating, then pays its own
+   rerun serially. Validated → merged took 8.22 hours for #4575, 5.99 for #4359 and 4.66 for
+   #2881. Validations overlapped for about 89 minutes across the whole run. At about 20:54Z on
+   12-09 the hub moved #4414 to the back (`lane-drop`, then register and enqueue again), because
+   `lane-prioritize` refuses an entry that is under way. Tracked in
+   [#4817](https://github.com/lushly-dev/afd/issues/4817).
+2. **Main's churn forces reruns.** 12 reruns came from `main` moving. #4414 was validated 11 times
+   (1404.9 minutes) for one merge, with 7 reruns, among them changes to `botcore.toml` (#4793, a
+   shared path), the lane's own fixes to its plugin (#4814),
+   `.github/workflows/loam-plugins.yml` (`35e5f3a5f`, the fix for #4870, and
+   [#4837](https://github.com/lushly-dev/afd/pull/4837)) and
+   `architecture.json` (#4869). A change to `architecture.json` voided the verify carry entirely
+   ("nothing carried from …: architecture.json moved"); one cost #4414 a second full pass of 138.1
+   minutes. Carried reruns that survived took 3 to 46 minutes. Tracked in
+   [#4789](https://github.com/lushly-dev/afd/issues/4789) (merged as
+   [#4794](https://github.com/lushly-dev/afd/pull/4794)) and
+   [#4880](https://github.com/lushly-dev/afd/issues/4880), whose scope-aware carry merged as
+   [#4887](https://github.com/lushly-dev/afd/pull/4887) at 2026-12-10T22:04:11Z
+   ([its section](#verify-carry-keeps-unreached-suites-when-architecturejson-changes-outside-lanes-2026-12-10)).
+3. **Lane and gateway skew.** Lane `f1482854f` reads `foreignCloses` and `closesTruncated` from the
+   gateway's `pr-status` ([#4771](https://github.com/lushly-dev/afd/pull/4771)). The deployed
+   gateway lacked them, so the lane failed closed and ejected #4359 as body-invalid ("more than 20
+   linked closing references") with one real reference. The lane paused at 22:18Z, Hardware IT
+   deployed the gateway at `339db7173` (22:19:54Z), and the lane resumed at 22:21Z.
+4. **A stale pull request blocks the push.** #4414's first pull request,
+   [#4795](https://github.com/lushly-dev/afd/pull/4795), stayed open at the old head, and the
+   lane's later push was refused `NOT_FAST_FORWARD` (`ev-71`). The hub closed #4795 (and later
+   [#4867](https://github.com/lushly-dev/afd/pull/4867)); the gateway's abandoned-pull-request path
+   then let the lane replace the tip. Filed as [#4864](https://github.com/lushly-dev/afd/issues/4864)
+   under #1549. #4414 merged as #4881, but its commit on `main` (`d87cab838`) keeps the subject
+   ending "(#4795)".
+5. **A CI flake: the Mail engine timeout.** Loam plugins' "Mail engine (fmt, clippy, test)" job ran
+   34 to 39.5 minutes against `timeout-minutes: 40`, and timed out on #4867 (run 48545650162) and
+   other branches. Filed as [#4870](https://github.com/lushly-dev/afd/issues/4870); the ejection was
+   excused, and the limit was raised to 60 minutes in `35e5f3a5f`.
+6. **An MSVC-only compile error.** #4414's first pull request failed the `windows-msvc-dev` C++ job
+   with C2666, an ambiguous nlohmann json `operator==` in `packages/cpp/tests/vector_harness.hpp`.
+   Validation in the Linux machine cannot see MSVC. This is the run's only counted ejection.
+7. **Memory and slots.** Host drops recorded: 6.48 GB (#4414 alone), 1.62 (#4575), 18.56 (#4359)
+   and 24.54 (#4414, host-wide, with other machines active). #4804, landed as #4814 (`f1482854f`),
+   records no drop while a GitHub runner job runs on the host, discards drops more than 2 GB above
+   the limit, and budgets 1.25 × the largest of the latest 10 usable drops ([its
+   section](#a-host-drop-beside-other-work-no-longer-pins-the-machine-slot-budget-2026-12-09)).
+8. **The host rebooted.** The host lost power at about 18:47Z on 2026-12-10 (reboot at 18:47:39Z).
+   `afd-lane` started before the network was up and stayed failed (`Restart=no`) until it was
+   started again at 19:17Z as run-22. At about 19:31Z Hardware IT added the drop-in
+   `/etc/systemd/system/afd-lane.service.d/restart.conf` (`Restart=on-failure`, `RestartSec=30`,
+   `RestartPreventExitStatus=SIGKILL`, at most 5 starts in 15 minutes).
+9. **Foreman tooling.** Background watchers die after 2 hours and when the T3 server restarts, and
+   the reboot wiped the session's scratchpad. The foreman's lease lapsed once (`FOREMAN_REQUIRED`
+   on an `ejection-excuse`).
+
 #### Phase 1's measured run on the Linux lane host, the baseline for Phase 2, 2026-12-04
 
 [#3279](https://github.com/lushly-dev/afd/issues/3279) (sub-issue of
@@ -1259,7 +1397,7 @@ for the real output and re-check the fixes before shipping the branch.
 | --- | --- | --- |
 | 0. Prerequisites | Done 2026-11-13 | The proposal's [Phases](software-factory.proposal.md#phases): intake (#1100), `ci-ok` (#1123, #1136), the pre-push `pnpm verify` record (#1127), the Windows workstation (#1115, #1121, #1130, #1134) |
 | 1. The plugin, one slot | Done 2026-12-04 | One line per piece under [Phase 1](#phase-1-the-plugin-one-slot); the measured run, [#3279](https://github.com/lushly-dev/afd/issues/3279), is the baseline for Phase 2 |
-| 2. Concurrency | Not started | After Phase 1's measured run |
+| 2. Concurrency | In progress | One line per piece under [Phase 2](#phase-2-concurrency); the measured run at two slots, [#3457](https://github.com/lushly-dev/afd/issues/3457), is under [Fleet runs](#phase-2s-measured-run-at-two-slots-on-the-linux-lane-host-2026-12-10) |
 | 3. Cells on other machines | In progress | One line per piece under [Phase 3](#phase-3-cells-on-other-machines) |
 | 4. Lushly moves on | Not started | A Lushly adapter at parity with Lushly's `scripts/merge-lane.mjs`. Held by the owner's decision of 2026-12-02 until Lushly's new queue runner has a week of baseline, so that its numbers are measured with nothing else changed ([Local Trunk](../local-trunk/STATUS.md#owner-decisions)) |
 | 5. The improvement loop | In progress (guardrail prerequisite) | One line per piece under [Phase 5](#phase-5-the-improvement-loop); loop itself starts after Phase 2 |
@@ -1305,7 +1443,7 @@ same rules as Phase 1's lines. Phase 2 starts after Phase 1's measured run (#327
 
 - The re-validate-on-moved-main rule: on `main`, a branch is validated again only when main moved under files it touches (#1353), and after the rerun limit its pull request's required check stands in (#1369). Not yet run live above one slot.
 
-- One measured AFD fleet run at `lane.slots` 2, its numbers reported beside Phase 1's, and `lane.slots` set to what the result supports (#3457): not done.
+- One measured AFD fleet run at `lane.slots` 2, its numbers reported beside Phase 1's, and `lane.slots` set to what the result supports (#3457): done 2026-12-10 in [#3457](https://github.com/lushly-dev/afd/issues/3457). Run-18 to run-22 on the Linux lane host merged 4 in 30.80 lane-hours (mergedPerHour 0.13, against Phase 1's 0.15), with all 20 validations passing; head-of-line blocking (#4817) and main's churn kept two slots from raising throughput. `lane.slots` stays 2, the host's `suggestedSlots` ([Fleet runs](#phase-2s-measured-run-at-two-slots-on-the-linux-lane-host-2026-12-10)).
 
 ## Phase 3. Cells on other machines
 
