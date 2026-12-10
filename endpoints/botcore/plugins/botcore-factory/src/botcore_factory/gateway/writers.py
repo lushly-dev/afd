@@ -132,6 +132,8 @@ def _public(record: TokenRecord) -> dict[str, Any]:
         "issuedAt": record.issued_at,
         "expiresAt": record.expires_at,
     }
+    if scope.get("instance"):
+        row["instance"] = scope["instance"]
     if record.revoked_at is not None:
         row["revokedAt"] = record.revoked_at
     return row
@@ -146,6 +148,22 @@ def _writers(gw: Gateway, repo: str, branch: str | None = None) -> list[TokenRec
         if branch is None or scope.get("branch") == branch:
             found.append(record)
     return found
+
+
+def _replaces(gw: Gateway, kind: str, theirs: str | None, instance: str | None) -> bool:
+    """Whether a caller of ``instance`` replaces its issuer's active writer of ``theirs`` (#4829).
+
+    One machine's sessions share its token, so the instance tells them apart: the same instance
+    replaces its own writer. A writer with no instance (issued before instances, or by an older
+    client) is replaced by its issuer only while ``writers.required`` is off, as before, so a
+    worktree whose earlier writer named none is not locked out during the rollout. With it on,
+    only the same instance replaces, and a missing one never does. A foreman's cell writers name
+    no instance, and the foreman replaces its own (cell-attach again)."""
+    if kind != "session":
+        return theirs == instance
+    if theirs is not None:
+        return theirs == instance
+    return not gw.config.writers.required
 
 
 def refuse_writer(gw: Gateway, what: str) -> None:
@@ -179,7 +197,9 @@ def _claim_holders(gw: Gateway, repo: str, branch: str) -> set[str]:
     return actors
 
 
-def writer_issue(gw: Gateway, repo: str, branch: str) -> CommandResult[Any]:
+def writer_issue(
+    gw: Gateway, repo: str, branch: str, instance: str | None = None
+) -> CommandResult[Any]:
     from botcore_factory.gateway.secrets import ref_is_well_formed
     from botcore_factory.gateway.service import QUEUE_PREFIX, refuse
 
@@ -215,6 +235,7 @@ def writer_issue(gw: Gateway, repo: str, branch: str) -> CommandResult[Any]:
     active = [record for record in _writers(gw, repo, branch) if record.active]
     replaced = None
     for record in active:
+        theirs = (record.scope or {}).get("instance")
         if (record.scope or {}).get("issuer") != issuer:
             raise refuse(
                 "WRITER_ACTIVE",
@@ -223,6 +244,18 @@ def writer_issue(gw: Gateway, repo: str, branch: str) -> CommandResult[Any]:
                 f"Its issuer or the owner revokes it with writer-revoke {record.id}, or wait "
                 f"until it lapses at {record.expires_at}",
                 writer=record.id,
+                instance=theirs or "",
+            )
+        if not _replaces(gw, kind, theirs, instance):
+            raise refuse(
+                "WRITER_ACTIVE",
+                f"{branch} already has an active writer ({record.actor}, {record.id}) that "
+                f"another session on this machine holds (instance {theirs or 'none'})",
+                "Two sessions are working on one branch: stop this one, or, if the other is "
+                f"gone, revoke its writer with writer-revoke {record.id} and issue again; it "
+                f"lapses at {record.expires_at}",
+                writer=record.id,
+                instance=theirs or "",
             )
     gw.spend("writer-issue")
     tokens = store(gw)
@@ -236,7 +269,13 @@ def writer_issue(gw: Gateway, repo: str, branch: str) -> CommandResult[Any]:
         "agent",
         f"{kind}:{branch}@{machine}",
         f"writer for {branch}",
-        scope={"repo": repo, "branch": branch, "kind": kind, "issuer": issuer},
+        scope={
+            "repo": repo,
+            "branch": branch,
+            "kind": kind,
+            "issuer": issuer,
+            **({"instance": instance} if instance else {}),
+        },
         expires_at=expires,
     )
     data = {**_public(record), "token": secret}
@@ -351,6 +390,8 @@ def check_push(gw: Gateway, repo: str, ref: str) -> None:
             "Push your own branch's queue ref",
             ref=ref,
         )
+    if scope is None and ref.startswith(QUEUE_PREFIX):
+        _require_session_writer(gw, "pushed to the merge lane's queue")
 
 
 def check_inbox(gw: Gateway, repo: str, request: dict[str, Any]) -> None:
@@ -365,6 +406,22 @@ def check_inbox(gw: Gateway, repo: str, request: dict[str, Any]) -> None:
             "WRONG_BRANCH",
             f"This writer hands over only {scope.get('branch')} in {scope.get('repo')}",
             "Publish the inbox request of your own branch",
+        )
+    if scope is None:
+        _require_session_writer(gw, "handed over to the merge lane")
+
+
+def _require_session_writer(gw: Gateway, what: str) -> None:
+    """With ``writers.required``, a session's queue push or inbox hand-off is made with its own
+    writer, so a second session cannot replace the first one's queued head (#4829)."""
+    from botcore_factory.gateway.service import refuse
+
+    if gw.route == "session" and gw.config.writers.required:
+        raise refuse(
+            "WRITER_REQUIRED",
+            f"A session's branch is {what} with a writer token bound to that branch",
+            "Issue your own with writer-issue (factory-cell does so at its first queue push or "
+            "hand-off) and push or hand over with it",
         )
 
 

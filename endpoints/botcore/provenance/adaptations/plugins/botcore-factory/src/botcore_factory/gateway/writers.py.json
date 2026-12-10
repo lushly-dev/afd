@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "8ccad201f38537f78f2d9a053cb18b0618ebfa7aad82ad7289527405efd71c7b",
+  "current_import_sha256": "211461078f54dea3a4a95ee54e09855c8ad3ed8dc801f4ea1d02a8e88ed7a08c",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Writer tokens for the factory gateway, step 1a of #4365; Writer tokens wired into cells, sessions and the lane, step 1b of #4365"
+  "import_reason": "Writer tokens for the factory gateway, step 1a of #4365; Writer tokens wired into cells, sessions and the lane, step 1b of #4365; Session writer instance per worktree so two sessions on one machine cannot share a branch's writer (lushly-dev/afd#4829)"
 }

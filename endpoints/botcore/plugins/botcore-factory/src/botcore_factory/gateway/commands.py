@@ -37,6 +37,7 @@ LaneText = Annotated[
 ]
 #: A machine's name: one word, no spaces or line breaks.
 HostName = Annotated[str, StringConstraints(pattern=r"^\S{1,255}$")]
+Instance = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
 #: An issue's number.
 Number = Annotated[int, Field(ge=1)]
 #: A strictly positive integer (never coercing JSON booleans).
@@ -761,18 +762,23 @@ def _writer_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
     """writer-issue, writer-revoke and writer-list (#4365)."""
     run, write = _run, _writer(get)
 
-    async def writer_issue(repo: Repo, branch: Name) -> CommandResult[Any]:
+    async def writer_issue(
+        repo: Repo, branch: Name, instance: Instance | None = None
+    ) -> CommandResult[Any]:
         """Issue a writer token bound to one branch: a cell's from the foreman, a session's own
         from a session (#4365). Its machine is the one this caller's token names. Shown once.
 
         Only the maker of the branch's live claim issues (or anyone, when nobody claims it);
-        while a writer is active only its issuer issues again, which replaces it.
+        while a writer is active only its issuer issues again, which replaces it. Sessions on
+        one machine share its token, so a session names its instance: another instance's
+        active writer is WRITER_ACTIVE, never replaced (#4829).
 
         Args:
             repo: owner/name of a repository this gateway serves.
             branch: The branch the writer will push to its queue ref and record reviews of.
+            instance: The calling session's own id, one per worktree, kept by its client.
         """
-        return await write(lambda: writers.writer_issue(get(), repo, branch))
+        return await write(lambda: writers.writer_issue(get(), repo, branch, instance))
 
     async def writer_revoke(writer_id: Name) -> CommandResult[Any]:
         """Revoke a writer token: the foreman or a session its own, the lane and the owner any.

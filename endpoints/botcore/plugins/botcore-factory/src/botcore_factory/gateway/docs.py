@@ -115,13 +115,19 @@ session's own (opening /session). Its machine is the one the calling token names
 Only the maker of the branch's live claim issues for it, or anyone when nobody claims it
 (NOT_HOLDER). While a writer is active only its issuer issues again, which replaces it
 (replaced names the old one); anyone else is WRITER_ACTIVE, whose way out is writer-revoke by
-the issuer or the owner. A writer token never calls writer-* (WRITER_CANNOT_ISSUE) or claims.
+the issuer or the owner. One machine's sessions share its token, so a session passes
+instance (8-64 of A-Z a-z 0-9 _ -, one per worktree) and replaces only the writer of its own
+instance (#4829). A session writer naming no instance (issued before instances, or by an older
+client) its issuer replaces only while writers.required is off; with it on, only the same
+instance replaces. Any other pair is WRITER_ACTIVE, whose details name the writer and its
+instance ("" for none). A writer token never calls writer-* (WRITER_CANNOT_ISSUE) or claims.
 A writer's writes are bound to its branch: review-record of that branch, branch-push to its
 own refs/factory/queue/<branch>, ref-publish of an inbox request whose branch is its own,
 evidence-publish for a holder that is its branch, and no ref-delete, else WRONG_BRANCH. For a
 claim it acts as its issuer, so a cell's writer publishes evidence on its foreman's claim for its
 branch. A token carrying any other scope is refused on every command and upload (SCOPE_UNREADABLE),
-never read as an unscoped one.
+never read as an unscoped one. With writers.required, a session token that is no writer cannot
+push a queue ref or publish an inbox request either (WRITER_REQUIRED).
 writer-revoke {writer_id}: the foreman and a session revoke the writers they issued (NOT_YOURS
 otherwise), the lane and the owner any, even of a repository no longer served; changed is false
 when it had already lapsed or been revoked. The operator's own tokens are never revoked here

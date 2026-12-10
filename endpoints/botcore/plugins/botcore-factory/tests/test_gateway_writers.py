@@ -14,6 +14,7 @@ REPO = "o/r"
 BRANCH = "fix/parser"
 OTHER_BRANCH = "fix/lexer"
 HEAD = "a" * 40
+A_SESSION, B_SESSION = "a" * 24, "b" * 24  # Two sessions' instances (#4829).
 LANES = [
     {"lane": "self", "model": "m", "effort": "high", "verdict": "pass"},
     {"lane": "general", "model": "m", "effort": "high", "verdict": "pass"},
@@ -95,6 +96,10 @@ def test_a_branch_another_caller_has_a_writer_for_cannot_be_taken_over(f):
     first = f.writer(f.issue(f.foreman))
     refused = f.issue(f.other_session)
     assert code(refused) == "WRITER_ACTIVE"
+    assert refused["error"]["details"] == {"writer": first.id, "instance": ""}
+    sessions = f.writer(f.call(f.session, "writer-issue", branch=OTHER_BRANCH, instance=A_SESSION))
+    other = f.call(f.other_session, "writer-issue", branch=OTHER_BRANCH, instance=B_SESSION)
+    assert other["error"]["details"] == {"writer": sessions.id, "instance": A_SESSION}
     assert f"writer-revoke {first.id}" in refused["error"]["suggestion"]
     assert any(r.id == first.id and r.active for r in f.store.list())
 
@@ -106,6 +111,57 @@ def test_the_issuer_issuing_again_replaces_its_own_writer(f):
     new = f.writer(again)
     assert again["data"]["replaced"] == old.id and new.id != old.id
     assert f.store.verify(first["data"]["token"]) is None  # One writer stays active.
+
+
+@pytest.mark.parametrize(
+    "first,second,required,taken",
+    [
+        (A_SESSION, B_SESSION, False, False),  # Two sessions on one machine: the second refused.
+        (A_SESSION, A_SESSION, False, True),  # The same session again replaces its own writer.
+        (A_SESSION, None, False, False),  # An older client never replaces an instance's writer.
+        (None, None, False, True),  # Clients older than instances replace it, as before #4829.
+        (None, B_SESSION, False, True),  # A writer issued before instances: not locked out.
+        (A_SESSION, A_SESSION, True, True),
+        (A_SESSION, B_SESSION, True, False),
+        (A_SESSION, None, True, False),
+        (None, None, True, False),  # With writers.required, only the same instance replaces.
+        (None, B_SESSION, True, False),
+    ],
+)
+def test_a_session_replaces_only_its_own_instance_s_writer(
+    tmp_path, first, second, required, taken
+):
+    f = fleet(tmp_path, writers={"required": required})
+
+    def issue(instance):
+        extra = {"instance": instance} if instance else {}
+        return f.call(f.session, "writer-issue", branch=BRANCH, **extra)
+
+    held = f.writer(issue(first))
+    again = issue(second)
+    if taken:
+        assert again["data"]["replaced"] == held.id
+        return
+    assert code(again) == "WRITER_ACTIVE"
+    assert "another session on this machine" in again["error"]["message"]
+    assert again["error"]["details"] == {"writer": held.id, "instance": first or ""}
+    assert f"writer-revoke {held.id}" in again["error"]["suggestion"]
+    assert any(r.id == held.id and r.active for r in f.store.list())
+    f.gw.call("session", "writer-revoke", {"writer_id": held.id}, token=f.session)
+    assert issue(second)["success"]  # Once it is revoked, the second session may issue.
+    listed = f.call(f.session, "writer-list")["data"]["writers"]
+    assert {row.get("instance") for row in listed} == {first, second}
+
+
+def test_a_foreman_with_writers_required_still_replaces_its_own_cell_s_writer(tmp_path):
+    required = fleet(tmp_path, writers={"required": True})
+    held = required.writer(required.issue(required.foreman))
+    assert required.issue(required.foreman)["data"]["replaced"] == held.id
+
+
+def test_an_instance_the_gateway_cannot_read_is_refused(f):
+    refused = f.call(f.session, "writer-issue", branch=BRANCH, instance="a" * 65)
+    assert code(refused) == "VALIDATION_ERROR"
 
 
 def test_only_the_maker_of_the_branch_s_claim_issues_for_it(f):
@@ -236,6 +292,34 @@ def test_a_writer_hands_over_only_its_own_branch(f):
         writer, "ref-publish", ref="refs/factory/hosts/desk-a", files=host, message="host"
     )
     assert code(published) == "WRONG_BRANCH"
+
+
+def test_with_writers_required_a_session_queues_and_hands_over_only_with_its_writer(tmp_path):
+    required = fleet(tmp_path, writers={"required": True})
+    queue = f"refs/factory/queue/{BRANCH}"
+    request = {"request.json": json.dumps({"branch": BRANCH, "head": HEAD})}
+
+    def push(token):
+        return required.call(token, "branch-push", ref=queue, head=HEAD, bundle="b")
+
+    def hand_over(token):
+        return required.call(
+            token, "ref-publish", ref="refs/factory/inbox/req-1", files=request, message="h"
+        )
+
+    refused = push(required.session)
+    assert code(refused) == "WRITER_REQUIRED" and "writer-issue" in refused["error"]["suggestion"]
+    assert code(hand_over(required.session)) == "WRITER_REQUIRED"
+    writer = required.writer(required.issue(required.session))
+    assert code(push(writer)) != "WRITER_REQUIRED"
+    assert code(hand_over(writer)) != "WRITER_REQUIRED"
+
+
+def test_without_writers_required_a_session_still_queues_with_its_machine_token(f):
+    pushed = f.call(
+        f.session, "branch-push", ref=f"refs/factory/queue/{BRANCH}", head=HEAD, bundle="b"
+    )
+    assert code(pushed) != "WRITER_REQUIRED"
 
 
 # ── Acting for a claim as its issuer ────────────────────────────────────

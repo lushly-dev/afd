@@ -221,7 +221,14 @@ The factory issues them for itself:
 - **A session's:** `factory-cell` issues the session's own on the session route at its first
   `review-record`, queue push or inbox hand-off, for the branch it is on then, and keeps it in
   `.factory/session-writer.token` beside `session-writer.json`. It issues again for another
-  branch, near the writer's lapse, or when the gateway no longer accepts it.
+  branch, near the writer's lapse, or when the gateway no longer accepts it. Sessions on one
+  machine share its session token, so each worktree keeps an instance id in
+  `.factory/session-instance` (made once, never removed) and passes it: a second session on a
+  branch another session writes is refused `WRITER_ACTIVE`, and the write fails rather than
+  falling back to the machine's token (#4829). A writer naming no instance, issued before
+  instances, is replaced by its session while `writers.required` is off, so revoke those
+  (`writer-list` shows no `instance`) before turning it on. Lushly's `scripts/review-record.mjs`
+  will read the same file once its change lands (the gateway status's 2026-12-10 entry).
 - **Revoked:** by `lane-drop` and `cell-park` (the foreman's), and by the lane when the branch
   lands. A gateway that issues no writer (one older than `writer-issue`, or a token that names
   no machine) leaves both on their route's own token, and `gateway-audit`'s `withoutWriter`

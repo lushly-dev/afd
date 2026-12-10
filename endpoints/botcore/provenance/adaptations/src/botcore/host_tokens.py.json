@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "11a2d9e158841408c4378af3b57e58037f98601f741e2f9e563a83b7fd3c0b37",
+  "current_import_sha256": "b6f0157b4fe1bc2a08876621bdbaa97f3e23ba59264bd5d29f023288f8fe065e",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; Refuse intermediate reparse points and hold the directory chain open through each token-store operation on Windows; Merge main's factory report plan counts; refuse ancestor write-attributes grants, recheck the held chain for reparse points and poll the Windows store lock; Format Botcore, add mypy type checking and py.typed marker (#1757); Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175); Writer tokens for the factory gateway, step 1a of #4365"
+  "import_reason": "Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; Refuse intermediate reparse points and hold the directory chain open through each token-store operation on Windows; Merge main's factory report plan counts; refuse ancestor write-attributes grants, recheck the held chain for reparse points and poll the Windows store lock; Format Botcore, add mypy type checking and py.typed marker (#1757); Owner token off disk, review fixes: token owner reports by default and hands over only with --issue or --rotate; TokenStore.issue_first and ensure; unlistable token directory is not ready (#4175); Writer tokens for the factory gateway, step 1a of #4365; Session writer instance per worktree so two sessions on one machine cannot share a branch's writer (lushly-dev/afd#4829)"
 }
