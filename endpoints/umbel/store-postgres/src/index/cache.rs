@@ -1225,7 +1225,7 @@ impl CacheDirHandle {
         }
     }
 
-    fn unlink_entry(&self, name: &str) -> Result<(), StoreError> {
+    pub(super) fn unlink_entry(&self, name: &str) -> Result<(), StoreError> {
         match std::fs::remove_file(self.path.join(name)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
