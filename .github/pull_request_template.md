@@ -26,5 +26,5 @@ Describe any manual testing performed to verify these changes.
 - [ ] My code follows the style guidelines of this project.
 - [ ] I have made corresponding changes to the documentation.
 - [ ] My changes generate no new warnings.
-- [ ] I have added tests that prove my fix is effective or that my feature works.
+- [ ] Behaviour that can break is tested, by [what to test](https://github.com/lushly-dev/afd/blob/main/CONTRIBUTING.md#what-to-test); a fix has a test seen failing first, or before and after captures for a purely visual bug.
 - [ ] New and existing unit tests pass locally with my changes.
