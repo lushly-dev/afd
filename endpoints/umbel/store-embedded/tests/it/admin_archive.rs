@@ -920,7 +920,9 @@ fn embedded_v3_refuses_unresolved_pg_wrapped_keys_and_checks_ad_v2_mirrors() {
 
     // Negative validation cases must reject with `StoreError::Invalid` naming the specific cause
     // and leave target empty.
-    let check_rejected = |label: &str, expected_substr: &str, bad: Vec<ArchiveItem>| {
+    let check_rejected = |label: &str, expected_substr: &str, mut bad: Vec<ArchiveItem>| {
+        // In canonical order (D253), so the case meets the check it names, not the order check.
+        bad.sort_by_key(ArchiveItem::sort_key);
         let bad_backend = EmbeddedBackend::new(dir.path().join(format!("bad-{label}")), opts());
         let bad_space = bad_backend.open_space("main").unwrap();
         let mut iter = bad.into_iter().map(Ok);

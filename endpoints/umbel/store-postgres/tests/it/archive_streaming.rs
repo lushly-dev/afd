@@ -8,7 +8,8 @@
 //! - mid-stream import failure after multiple committed batches rolls back the entire transaction
 //!   atomically;
 //! - non-canonical item ordering (`Graph` before `Document`, `MemoryKey` before `Memory`,
-//!   out-of-order `Change` revisions) imports cleanly with identical digests.
+//!   out-of-order `Change` revisions) is refused and writes nothing (D253, #4808 review row 24),
+//!   and the export's canonical order then imports cleanly with identical digests.
 
 use std::sync::Arc;
 
@@ -371,7 +372,8 @@ fn streaming_snapshot_export_digests_mvcc_isolation_and_import_roundtrip() {
     drop(empty_snap);
 
     // 6. Non-canonical import order (Graph before Document, MemoryKey before Memory, reversed
-    //    Change revisions) into that SAME rolled-back space must succeed and match digests.
+    //    Change revisions) into that SAME rolled-back space is refused and writes nothing (D253);
+    //    the canonical export then imports there and matches digests.
     let mut reordered = Vec::with_capacity(exported.len());
     let mut graphs = Vec::new();
     let mut docs = Vec::new();
@@ -404,10 +406,22 @@ fn streaming_snapshot_export_digests_mvcc_isolation_and_import_roundtrip() {
     // keys is refused).
     umbel_store_postgres::carry_memory_keys_between_schemas(&h.src_ctx, &dst_ctx)
         .expect("carry memory keys to target schema");
-    let mut ok_iter = reordered.into_iter().map(Ok);
+    let mut reordered_iter = reordered.into_iter().map(Ok);
+    let refused = dst_admin
+        .import(&mut reordered_iter)
+        .expect_err("a non-canonical import is refused");
+    assert!(
+        matches!(&refused, StoreError::Invalid(m) if m.contains("not in canonical ascending order")),
+        "{refused:?}"
+    );
+    let empty_snap = dst_admin.snapshot().expect("snapshot after refusal");
+    assert_eq!(empty_snap.heads().documents, 0);
+    assert_eq!(empty_snap.heads().memory, 0);
+    drop(empty_snap);
+    let mut ok_iter = exported.iter().cloned().map(Ok);
     dst_admin
         .import(&mut ok_iter)
-        .expect("streaming non-canonical import");
+        .expect("streaming canonical import");
 
     let report = dst_admin.check().expect("check target");
     assert!(
@@ -535,9 +549,8 @@ fn streaming_import_stage_then_bind_late_versions_writer_rollback_and_in_blockin
     drop(snap1);
 
     // B. Interleaved order: `MemoryChange` BEFORE `Memory`, then all `Memory` v1s, then all
-    //    `MemoryKey`s, then all `Memory` v2s. Every v2 arrives after its record was already bound
-    //    and evicted from the 1-entry `last_live_cache`, exercising `load_live_record_key_and_cols_in_tx`
-    //    and `deferred_mem_changes`.
+    //    `MemoryKey`s, then all `Memory` v2s. Out of canonical order, so the import is refused and
+    //    writes nothing (D253, #4808 review row 24).
     let mut mem_changes = Vec::new();
     let mut mem_v1 = Vec::new();
     let mut mem_keys = Vec::new();
@@ -563,26 +576,21 @@ fn streaming_import_stage_then_bind_late_versions_writer_rollback_and_in_blockin
 
     let (_c2, _ctx2, admin2) = h.open_same_keyring_empty_target(SPACE, "stage-interleaved");
     let mut inter_iter = interleaved.into_iter().map(Ok);
-    admin2
+    let refused = admin2
         .import(&mut inter_iter)
-        .expect("interleaved late-version import");
-    let report2 = admin2.check().expect("check interleaved target");
+        .expect_err("an interleaved import is refused");
     assert!(
-        report2
-            .findings
-            .iter()
-            .all(|f| f.severity != CheckSeverity::Fail),
-        "interleaved target check failed: {:?}",
-        report2.findings
+        matches!(&refused, StoreError::Invalid(m) if m.contains("not in canonical ascending order")),
+        "{refused:?}"
     );
-    let snap2 = admin2.snapshot().expect("snap2");
-    assert_eq!(snap2.heads(), snap_heads);
-    assert_eq!(snap2.digests().expect("snap2 digests"), expected_digests);
+    let snap2 = admin2.snapshot().expect("snap2 after refusal");
+    assert_eq!(snap2.heads().documents, 0);
+    assert_eq!(snap2.heads().memory, 0);
     drop(snap2);
 
     // C. Writer-side mid-stream validation error AFTER batch 1 (>32 Documents) has already been
     //    inserted into PostgreSQL: a well-formed `Change` delete targeting a non-existent doc
-    //    passes producer `item.validate()`, fails inside the async write tx (`StreamChangeTracker`),
+    //    passes producer `item.validate()`, fails inside the async write tx (`ChangeLogCheck`),
     //    and rolls back all already-inserted rows atomically.
     let (_ctx3, admin3) = h.open_empty_target("stage-writer-rollback", SPACE);
     let mut bad_stream: Vec<ArchiveItem> = canonical

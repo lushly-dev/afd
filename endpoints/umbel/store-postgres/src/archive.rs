@@ -3,17 +3,18 @@
 //! (phase 6 specification, sections 2.2, 3.1, 6.1 and 6.2; D143).
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::{Arc, mpsc};
 
 use serde_json::{Value, json};
 use umbel_store::archive::{
-    ArchiveHeads, ArchiveItem, ArchiveMemoryKey, ArchiveSortKey, SpaceDigests, base64url_decode,
+    ArchiveHeads, ArchiveItem, ArchiveMemoryKey, ArchiveOrder, ChangeLogCheck, SpaceDigests,
+    base64url_decode,
 };
 use umbel_store::{
-    AccessSet, ChangeKind, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev,
-    SpaceSnapshot, StoreError, canonical_json, check_identifier, check_record, record_target,
+    AccessSet, ContentHash, DocGraph, DocumentWrite, Envelope, GraphBatch, Rev, SpaceSnapshot,
+    StoreError, canonical_json, check_identifier, check_record, record_target,
 };
 
 use crate::archive_keys::{DestroyedMemoryKey, PgImportReport};
@@ -380,161 +381,6 @@ impl SpaceSnapshot for PgSpaceSnapshot {
 }
 
 // ---------------------------------------------------------------------------
-// Streaming change-log density & doc/record consistency tracker
-// ---------------------------------------------------------------------------
-
-struct ChangeSummary {
-    rev: Rev,
-    kind: ChangeKind,
-    target: String,
-    content_hash: Option<String>,
-    access: Vec<String>,
-}
-
-/// Verifies change-log density (`1..=max_change_rev`), delete-change agreement, and two-way
-/// doc/record consistency in O(live docs + live records) memory when changes arrive in canonical
-/// ascending `rev` order (and buffers only out-of-order gaps when non-canonical).
-struct StreamChangeTracker {
-    next_expected_rev: Rev,
-    out_of_order: BTreeMap<Rev, ChangeSummary>,
-    max_change_rev: Rev,
-    expected_docs: HashMap<String, (Rev, Option<String>, Vec<String>)>,
-    expected_records: HashMap<String, (Rev, Option<String>, Vec<String>)>,
-}
-
-impl StreamChangeTracker {
-    fn new() -> Self {
-        Self {
-            next_expected_rev: 1,
-            out_of_order: BTreeMap::new(),
-            max_change_rev: 0,
-            expected_docs: HashMap::new(),
-            expected_records: HashMap::new(),
-        }
-    }
-
-    fn push(&mut self, summary: ChangeSummary) -> Result<(), StoreError> {
-        if summary.rev == 0 {
-            return Err(StoreError::invalid(
-                "archive change log is not dense: expected rev 1, found 0",
-            ));
-        }
-        self.max_change_rev = self.max_change_rev.max(summary.rev);
-        if summary.rev == self.next_expected_rev {
-            self.apply_in_order(summary)?;
-            self.next_expected_rev = self.next_expected_rev.saturating_add(1);
-            while let Some(next) = self.out_of_order.remove(&self.next_expected_rev) {
-                self.apply_in_order(next)?;
-                self.next_expected_rev = self.next_expected_rev.saturating_add(1);
-            }
-        } else {
-            self.out_of_order.insert(summary.rev, summary);
-        }
-        Ok(())
-    }
-
-    fn apply_in_order(&mut self, ch: ChangeSummary) -> Result<(), StoreError> {
-        let ch_access = canonical_access_tokens(&ch.access);
-        match ch.kind {
-            ChangeKind::Put => {
-                self.expected_docs
-                    .insert(ch.target, (ch.rev, ch.content_hash, ch_access));
-            }
-            ChangeKind::Delete => {
-                let Some((_, prev_hash, prev_access)) = self.expected_docs.remove(&ch.target)
-                else {
-                    return Err(StoreError::invalid(format!(
-                        "archive delete change rev {} targets `{}` with no live document",
-                        ch.rev, ch.target
-                    )));
-                };
-                if ch_access != prev_access {
-                    return Err(StoreError::invalid(format!(
-                        "archive delete change rev {} access disagrees with deleted document `{}`",
-                        ch.rev, ch.target
-                    )));
-                }
-                match (&ch.content_hash, &prev_hash) {
-                    (Some(dh), Some(ph)) if dh == ph => {}
-                    _ => {
-                        return Err(StoreError::invalid(format!(
-                            "archive delete change rev {} contentHash is missing or disagrees with deleted document `{}`",
-                            ch.rev, ch.target
-                        )));
-                    }
-                }
-            }
-            ChangeKind::Record => {
-                self.expected_records
-                    .insert(ch.target, (ch.rev, ch.content_hash, ch_access));
-            }
-            ChangeKind::Standing => {}
-        }
-        Ok(())
-    }
-
-    fn verify(
-        &self,
-        seen_docs: &HashMap<String, (Rev, String, Vec<String>)>,
-        seen_records: &HashMap<String, (Rev, String, Vec<String>)>,
-        max_graph_rev: Rev,
-    ) -> Result<(), StoreError> {
-        if let Some((&found, _)) = self.out_of_order.iter().next() {
-            return Err(StoreError::invalid(format!(
-                "archive change log is not dense: expected rev {}, found {found}",
-                self.next_expected_rev
-            )));
-        }
-
-        for (doc_id, (rev, hash, doc_access)) in seen_docs {
-            match self.expected_docs.get(doc_id) {
-                Some((exp_rev, Some(exp_hash), exp_access))
-                    if exp_rev == rev && exp_hash == hash && exp_access == doc_access => {}
-                _ => {
-                    return Err(StoreError::invalid(format!(
-                        "archived document `{doc_id}` (rev {rev}) disagrees with the change log"
-                    )));
-                }
-            }
-        }
-        for exp_id in self.expected_docs.keys() {
-            if !seen_docs.contains_key(exp_id) {
-                return Err(StoreError::invalid(format!(
-                    "archive change log expects live document `{exp_id}`, which is missing"
-                )));
-            }
-        }
-
-        for (target, (rev, hash, rec_access)) in seen_records {
-            match self.expected_records.get(target) {
-                Some((exp_rev, Some(exp_hash), exp_access))
-                    if exp_rev == rev && exp_hash == hash && exp_access == rec_access => {}
-                _ => {
-                    return Err(StoreError::invalid(format!(
-                        "archived record `{target}` (rev {rev}) disagrees with the change log"
-                    )));
-                }
-            }
-        }
-        for exp_target in self.expected_records.keys() {
-            if !seen_records.contains_key(exp_target) {
-                return Err(StoreError::invalid(format!(
-                    "archive change log expects live record `{exp_target}`, which is missing"
-                )));
-            }
-        }
-
-        if max_graph_rev > self.max_change_rev {
-            return Err(StoreError::invalid(format!(
-                "archived graph revision ({max_graph_rev}) is past change log head ({})",
-                self.max_change_rev
-            )));
-        }
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Streaming transactional archive import
 // ---------------------------------------------------------------------------
 
@@ -656,7 +502,8 @@ pub(crate) fn import_items_with_keys(
     // Track epochs already loaded or confirmed missing so each archive wrapping epoch is probed
     // against the keyring at most once on the synchronous caller thread.
     let mut probed_epochs: HashSet<u64> = keys.keys().copied().collect();
-    let mut seen_keys: HashSet<ArchiveSortKey> = HashSet::new();
+    // One canonical item order for every importer (D253, #4808 review row 24).
+    let mut order = ArchiveOrder::new();
     let mut batch: Vec<ArchiveItem> = Vec::with_capacity(IMPORT_BATCH_SIZE);
     let mut extra_epochs: Vec<(u64, (EpochKey, LookupKey))> = Vec::new();
 
@@ -664,12 +511,7 @@ pub(crate) fn import_items_with_keys(
         for next in items {
             let item = next?;
             item.validate()?;
-            if !seen_keys.insert(item.sort_key()) {
-                return Err(StoreError::invalid(format!(
-                    "the archive names one {} item twice",
-                    item.file_name()
-                )));
-            }
+            order.check(&item)?;
             if matches!(item, ArchiveItem::Change { access: None, .. }) {
                 return Err(StoreError::invalid(
                     "a change archive item must carry the access it was recorded with",
@@ -831,7 +673,8 @@ async fn run_streaming_import_tx(
     let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
     let mut kinds_with_missing_standing: HashSet<(String, String)> = HashSet::new();
     let mut graphs_before_doc: HashSet<String> = HashSet::new();
-    let mut change_tracker = StreamChangeTracker::new();
+    // The change log is checked as it streams (D253).
+    let mut change_log = ChangeLogCheck::new();
     let mut max_graph_rev: Rev = 0;
     let mut mem_importer = StreamingMemoryImporter::new(
         s,
@@ -1122,13 +965,7 @@ async fn run_streaming_import_tx(
                             )?;
                             insert_sealed_change(&tx, &schema, &sealed).await?;
 
-                            change_tracker.push(ChangeSummary {
-                                rev,
-                                kind,
-                                target,
-                                content_hash,
-                                access,
-                            })?;
+                            change_log.push(rev, kind, target, content_hash, &access)?;
                         }
                         ArchiveItem::Graph {
                             origin,
@@ -1141,7 +978,7 @@ async fn run_streaming_import_tx(
                                     StoreError::invalid(format!("graph contribution: {e}"))
                                 })?;
                             // Validate per-origin node/edge invariants (duplicates across origins
-                            // are already rejected by `seen_keys` on `ArchiveItem::sort_key()`).
+                            // are already rejected by `ArchiveOrder` on `ArchiveItem::sort_key()`).
                             GraphBatch {
                                 entries: vec![(origin.clone(), Some(graph.clone()))],
                             }
@@ -1272,13 +1109,13 @@ async fn run_streaming_import_tx(
         ));
     }
 
-    change_tracker.verify(&seen_docs, &seen_records, max_graph_rev)?;
+    change_log.finish(&seen_docs, &seen_records, max_graph_rev)?;
 
     for (ns, kind) in &kinds_with_missing_standing {
         crate::lane::mark_kind_stale_on_undeclared_put(&tx, &schema, ns, kind).await?;
     }
 
-    let head_rev_i64 = rev_to_i64(change_tracker.max_change_rev)?;
+    let head_rev_i64 = rev_to_i64(change_log.head())?;
     tx.execute(
         &format!("UPDATE {s}.head SET doc_rev = $1 WHERE id OPERATOR(pg_catalog.=) 1"),
         &[&head_rev_i64],
@@ -1349,128 +1186,3 @@ async fn run_streaming_import_tx(
 }
 
 pub(crate) use crate::tx::is_space_tx_empty;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mk_change(
-        rev: Rev,
-        kind: ChangeKind,
-        target: &str,
-        hash: Option<&str>,
-        access: &[&str],
-    ) -> ChangeSummary {
-        ChangeSummary {
-            rev,
-            kind,
-            target: target.to_owned(),
-            content_hash: hash.map(str::to_owned),
-            access: access.iter().map(|s| (*s).to_owned()).collect(),
-        }
-    }
-
-    #[test]
-    fn stream_change_tracker_accepts_canonical_order_with_zero_out_of_order_buffer() {
-        let mut tracker = StreamChangeTracker::new();
-        tracker
-            .push(mk_change(
-                1,
-                ChangeKind::Put,
-                "notes/a",
-                Some("h1"),
-                &["space"],
-            ))
-            .expect("rev 1");
-        tracker
-            .push(mk_change(
-                2,
-                ChangeKind::Put,
-                "notes/b",
-                Some("h2"),
-                &["space"],
-            ))
-            .expect("rev 2");
-        tracker
-            .push(mk_change(
-                3,
-                ChangeKind::Delete,
-                "notes/a",
-                Some("h1"),
-                &["space"],
-            ))
-            .expect("rev 3");
-        assert!(tracker.out_of_order.is_empty());
-
-        let mut docs = HashMap::new();
-        docs.insert(
-            "notes/b".to_owned(),
-            (2, "h2".to_owned(), vec!["space".to_owned()]),
-        );
-        tracker.verify(&docs, &HashMap::new(), 2).expect("valid");
-    }
-
-    #[test]
-    fn stream_change_tracker_handles_out_of_order_delete_after_put() {
-        let mut tracker = StreamChangeTracker::new();
-        tracker
-            .push(mk_change(
-                2,
-                ChangeKind::Delete,
-                "notes/a",
-                Some("h1"),
-                &["space"],
-            ))
-            .expect("rev 2 buffered");
-        assert_eq!(tracker.out_of_order.len(), 1);
-        tracker
-            .push(mk_change(
-                1,
-                ChangeKind::Put,
-                "notes/a",
-                Some("h1"),
-                &["space"],
-            ))
-            .expect("rev 1 drains rev 2");
-        assert!(tracker.out_of_order.is_empty());
-        tracker
-            .verify(&HashMap::new(), &HashMap::new(), 0)
-            .expect("valid");
-    }
-
-    #[test]
-    fn stream_change_tracker_rejects_gap_and_graph_rev_past_head() {
-        let mut gap = StreamChangeTracker::new();
-        gap.push(mk_change(
-            2,
-            ChangeKind::Put,
-            "notes/a",
-            Some("h1"),
-            &["space"],
-        ))
-        .expect("buffered");
-        let err = gap
-            .verify(&HashMap::new(), &HashMap::new(), 0)
-            .expect_err("gap must fail");
-        assert!(matches!(err, StoreError::Invalid(_)));
-
-        let mut ok = StreamChangeTracker::new();
-        ok.push(mk_change(
-            1,
-            ChangeKind::Put,
-            "notes/a",
-            Some("h1"),
-            &["space"],
-        ))
-        .expect("rev 1");
-        let mut docs = HashMap::new();
-        docs.insert(
-            "notes/a".to_owned(),
-            (1, "h1".to_owned(), vec!["space".to_owned()]),
-        );
-        let err = ok
-            .verify(&docs, &HashMap::new(), 2)
-            .expect_err("graph past head");
-        assert!(matches!(err, StoreError::Invalid(_)));
-    }
-}

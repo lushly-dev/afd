@@ -1514,6 +1514,8 @@ fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
             rev: 99,
             contribution: json!({ "nodes": [], "edges": [] }),
         });
+        // In canonical order (D253), so the case meets the check it names, not the order check.
+        past_head.sort_by_key(ArchiveItem::sort_key);
         let mut past_iter = past_head.into_iter().map(Ok);
         assert!(
             matches!(
@@ -1536,6 +1538,7 @@ fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
             access: Some(vec!["space".to_owned()]),
             principal: None,
         });
+        del_missing_hash.sort_by_key(ArchiveItem::sort_key);
         let mut del_missing_iter = del_missing_hash.into_iter().map(Ok);
         assert!(
             matches!(
@@ -1564,6 +1567,7 @@ fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
             access: Some(vec!["principal:human:ada".to_owned()]),
             principal: None,
         });
+        del_bad_access.sort_by_key(ArchiveItem::sort_key);
         let mut del_bad_access_iter = del_bad_access.into_iter().map(Ok);
         assert!(
             matches!(

@@ -102,7 +102,9 @@ fn wipe_and_reinit_pg_space(
     );
 }
 
-/// Every item of the archive at `dir`, file by file in canonical file order, for a testkit import.
+/// Every item of the archive at `dir` in canonical item order (D253), for a testkit import: read
+/// file by file, then sorted, since `memory.jsonl`'s erasures and receipts sort after
+/// `memory-keys.jsonl`'s keys.
 fn read_archive_items(dir: &Path) -> Vec<umbel_store::archive::ArchiveItem> {
     let mut items = Vec::new();
     for name in ARCHIVE_FILES {
@@ -113,6 +115,7 @@ fn read_archive_items(dir: &Path) -> Vec<umbel_store::archive::ArchiveItem> {
             items.push(serde_json::from_str(line).expect("an archive item"));
         }
     }
+    items.sort_by_key(umbel_store::archive::ArchiveItem::sort_key);
     items
 }
 

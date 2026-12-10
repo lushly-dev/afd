@@ -10,6 +10,7 @@
 //!   whatever their seals.
 
 mod coverage;
+mod order;
 mod validate;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use crate::envelope::{
 use crate::error::{Result, StoreError};
 
 pub use coverage::{CoveredMemoryKeys, KeyDescriptor, KeySupply, MemoryKeyCoverage};
+pub use order::{ArchiveOrder, ArchivedHead, ChangeLogCheck};
 
 /// The space archive format version (`schemas/space-archive.v1.json`).
 pub const ARCHIVE_VERSION: u32 = 1;

@@ -4890,6 +4890,9 @@ fn review_mixed_v1_v2_archive_preserves_native_v2_quota_usage() {
         }
     }
 
+    // In canonical order, which every import requires (D253).
+    mixed.sort_by_key(ArchiveItem::sort_key);
+
     wipe_space_memory_tables(&cc, &schema);
     let mut iter = mixed.into_iter().map(Ok);
     admin
