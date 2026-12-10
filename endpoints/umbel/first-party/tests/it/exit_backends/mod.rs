@@ -17,7 +17,8 @@
 //!   `instances = "shared"`, store-held collections, mode `oauth`: phase 5 points 2/5/6/7 on
 //!   PostgreSQL `@state`, cross-machine approval nonce replay refusal, third-machine startup
 //!   refusals including a real PostgreSQL v3 transaction-pooling proxy, and 64-caller journal
-//!   throughput >= 200 journaled commands/s, warned below the 300 target; D243, #4390).
+//!   throughput >= 200 journaled commands/s on Linux, warned below the 300 target; D243, #4390,
+//!   #4476).
 //! - [`shared_leaks`]: exit point 5 (`hosted_leaks` probe suite re-run with every space on
 //!   PostgreSQL in `instances = "shared"`).
 //! - [`erasure_and_local`]: exit points 6 (end-to-end erasure across `pg_dump`s and keyring copies
