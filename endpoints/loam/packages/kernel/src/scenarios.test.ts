@@ -162,7 +162,7 @@ const RUNS_7_C: Readonly<Record<string, string>> = Object.freeze({
 	'affordance-graded': 'now',
 });
 
-/** Mail F8's scenarios (tasks/spec.md §12.1–§12.2): all 8 non-hosted run in F8c; `another-person-cannot-read` is F8d. */
+/** Mail F8's scenarios (tasks/spec.md §12.1–§12.2): all 8 non-hosted run on `f8-base`; `another-person-cannot-read` runs on `f8-hosted` (F8d). */
 const RUNS_F8: Readonly<Record<string, string>> = Object.freeze({
 	'follow-a-long-sync': 'now',
 	'still-running-after-reload': 'now',
@@ -172,7 +172,7 @@ const RUNS_F8: Readonly<Record<string, string>> = Object.freeze({
 	'only-what-can-be-a-task': 'now',
 	'finished-while-away': 'now',
 	'an-unreadable-task-says-so': 'now',
-	'another-person-cannot-read': 'F8d (hosted relay)',
+	'another-person-cannot-read': 'now',
 });
 /** Phase 7's milestone A slice (P7-A6): the files tagged `slice`. */
 const P7_SLICE_JOBS = [
@@ -235,16 +235,7 @@ async function runFile(
 	});
 	const person = seeded.person?.bind(seeded);
 	const currentSeed = seeded;
-	return runScenario(scenario, {
-		...hostOver(() => currentSeed.kernel),
-		...(person
-			? {
-					person: async (name: string) => {
-						const k = await person(name);
-						return hostOver(() => k);
-					},
-				}
-			: {}),
+	const sharedControls = (): Pick<ScenarioHost, 'reload' | 'restart' | 'setClock'> => ({
 		...(currentSeed.reload ? { reload: () => currentSeed.reload?.() as Promise<void> } : {}),
 		...(currentSeed.restart
 			? { restart: (inst: string) => currentSeed.restart?.(inst) as Promise<void> }
@@ -256,6 +247,18 @@ async function runFile(
 					},
 				}
 			: {}),
+	});
+	return runScenario(scenario, {
+		...hostOver(() => currentSeed.kernel),
+		...(person
+			? {
+					person: async (name: string) => {
+						const k = await person(name);
+						return { ...hostOver(() => k), ...sharedControls() };
+					},
+				}
+			: {}),
+		...sharedControls(),
 		idle: whenAutomationsIdle,
 	});
 }
@@ -602,8 +605,10 @@ describe('Mail F8 scenarios (tasks/spec.md)', () => {
 	});
 	for (const name of files) {
 		if (RUNS_F8[name] !== 'now') continue;
+		const scenario = readScenario(MAIL_F8, `${name}.scenario.yaml`);
+		const fallback = (scenario.tags ?? []).includes('hosted') ? 'f8-hosted' : 'f8-base';
 		it(`runs ${name}`, async () => {
-			const ran = await runFile(MAIL_F8, `${name}.scenario.yaml`, 'f8-base');
+			const ran = await runFile(MAIL_F8, `${name}.scenario.yaml`, fallback);
 			expect(ran.passed, ran.detail).toBe(true);
 		});
 	}

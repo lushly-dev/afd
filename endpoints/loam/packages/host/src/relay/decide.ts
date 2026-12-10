@@ -74,7 +74,11 @@ export type ToolDecision =
 			claimedCaller?: string;
 	  };
 
-export type Decision = { kind: 'workspace' } | { kind: 'cancel'; requestId: RpcId } | ToolDecision;
+export type Decision =
+	| { kind: 'workspace' }
+	| { kind: 'cancel'; requestId: RpcId }
+	| { kind: 'task' }
+	| ToolDecision;
 
 /** A refusal, marked when its cause is a command the catalog does not hold, so the route rediscovers once (8.2). */
 export type DecideRefusal = RelayRefusal & { missing?: true };
@@ -331,6 +335,76 @@ function withoutConfirm(
 }
 
 /**
+ * Shared exposure, scope-access, archived-project, scope-level and listed-project check
+ * used by both {@link decideToolCall} and {@link decideTaskAccess} (Mail F8 §7.3 step 5).
+ *
+ * Archived projects refuse mutations on both `tools/call` and task re-decisions (`tasks/get` /
+ * `tasks/cancel`), matching step 5's rule that a recorded task is re-decided as a `tools/call`
+ * of its command would be decided now.
+ */
+function decideCommandAccess(
+	command: CatalogCommandV1,
+	scope: ScopeV1 | undefined,
+	context: DecideContext
+): { ok: true; slug?: string; claimedCaller?: string } | DecideRefusal {
+	// Exposure, as discovery computed it: never recomputed from annotations (D65). A command the entry
+	// lets apps alone call (`expose.apps`, phase 5's 7.5; #3836) passes only when the server's own records
+	// confirm the calling app instance is enabled, holds the served `calls` grant, and lists this command
+	// under `[[calls]]` for this callee app.
+	const appGranted =
+		command.expose.apps === true &&
+		context.calleeGated !== true &&
+		context.caller?.enabled === true &&
+		context.caller.gated !== true &&
+		appCallGranted(
+			{ app: context.entry.app, instance: context.entry.instance, apps: true },
+			command.name,
+			context.caller.instance,
+			context.caller.grants,
+			context.caller.calls
+		);
+	if (!command.expose.palette && !command.expose.agent && !appGranted) return notExposed();
+	// Step 11: the command at the message's scope, or at workspace level (11.0); no step skipped for want of a scope.
+	const refused = access(context, scope ?? { workspace: context.workspace });
+	if (refused) return refused;
+	const project =
+		scope?.project === undefined
+			? undefined
+			: context.projects.find((candidate) => candidate.id === scope.project);
+	const slug = project?.slug;
+	// The kernel's line 6 (phase 2's 3.4): no mutation under an archived project, read from the server's record (the
+	// trust review, Opus).
+	if (project?.status === 'archived' && command.mutation)
+		return refusal('PROJECT_ARCHIVED', 'This project is archived, so nothing in it changes');
+	// Callee scope levels (`opensIn` parity, #3836): a project-only mount without an explicit `projects` list
+	// still refuses workspace-level calls, and an unreadable manifest (`[]`) fails closed.
+	if (
+		context.calleeScopeLevels !== undefined &&
+		(context.calleeScopeLevels.length === 0 ||
+			(slug === undefined && !context.calleeScopeLevels.includes('workspace')))
+	)
+		return refusal(
+			'MOUNT_PROJECT_NOT_LISTED',
+			'This instance is available only inside a project',
+			'Run scope-set to open a project first'
+		);
+	const unlisted = unlistedProject(context.entry, slug, (listed) => visible(context, listed));
+	if (unlisted)
+		return refusal(
+			'MOUNT_PROJECT_NOT_LISTED',
+			unlisted.error?.message ?? 'This instance does not serve this project',
+			unlisted.error?.suggestion
+		);
+	return {
+		ok: true,
+		...(slug !== undefined ? { slug } : {}),
+		...(appGranted && !command.expose.palette && !command.expose.agent && context.caller
+			? { claimedCaller: context.caller.instance }
+			: {}),
+	};
+}
+
+/**
  * Steps 9 to 11 for a `tools/call`: the effective command (the meta-tools and the `grouped` strategy closed), its
  * exposure from the catalog, access, the instance's projects and the pinned space, each on the server's records.
  */
@@ -374,55 +448,10 @@ function decideToolCall(
 		input = args;
 		via = 'first-class';
 	}
-	// Exposure, as discovery computed it: never recomputed from annotations (D65). A command the entry
-	// lets apps alone call (`expose.apps`, phase 5's 7.5; #3836) passes only when the server's own records
-	// confirm the calling app instance is enabled, holds the served `calls` grant, and lists this command
-	// under `[[calls]]` for this callee app.
-	const appGranted =
-		command.expose.apps === true &&
-		context.calleeGated !== true &&
-		context.caller?.enabled === true &&
-		context.caller.gated !== true &&
-		appCallGranted(
-			{ app: context.entry.app, instance: context.entry.instance, apps: true },
-			command.name,
-			context.caller.instance,
-			context.caller.grants,
-			context.caller.calls
-		);
-	if (!command.expose.palette && !command.expose.agent && !appGranted) return notExposed();
-	// Step 11: the command at the message's scope, or at workspace level (11.0); no step skipped for want of a scope.
 	const scope = message.scope;
-	const refused = access(context, scope ?? { workspace: context.workspace });
-	if (refused) return refused;
-	const project =
-		scope?.project === undefined
-			? undefined
-			: context.projects.find((candidate) => candidate.id === scope.project);
-	const slug = project?.slug;
-	// The kernel's line 6 (phase 2's 3.4): no mutation under an archived project, read from the server's record (the
-	// trust review, Opus).
-	if (project?.status === 'archived' && command.mutation)
-		return refusal('PROJECT_ARCHIVED', 'This project is archived, so nothing in it changes');
-	// Callee scope levels (`opensIn` parity, #3836): a project-only mount without an explicit `projects` list
-	// still refuses workspace-level calls, and an unreadable manifest (`[]`) fails closed.
-	if (
-		context.calleeScopeLevels !== undefined &&
-		(context.calleeScopeLevels.length === 0 ||
-			(slug === undefined && !context.calleeScopeLevels.includes('workspace')))
-	)
-		return refusal(
-			'MOUNT_PROJECT_NOT_LISTED',
-			'This instance is available only inside a project',
-			'Run scope-set to open a project first'
-		);
-	const unlisted = unlistedProject(context.entry, slug, (listed) => visible(context, listed));
-	if (unlisted)
-		return refusal(
-			'MOUNT_PROJECT_NOT_LISTED',
-			unlisted.error?.message ?? 'This instance does not serve this project',
-			unlisted.error?.suggestion
-		);
+	const checked = decideCommandAccess(command, scope, context);
+	if (isRefusal(checked)) return checked;
+	const { slug, claimedCaller } = checked;
 	const decided = pinned(context, command, slug, input);
 	if (isRefusal(decided)) return decided;
 	return {
@@ -432,9 +461,30 @@ function decideToolCall(
 		via,
 		...(scope ? { scope } : {}),
 		...(slug ? { slug } : {}),
-		...(appGranted && !command.expose.palette && !command.expose.agent && context.caller
-			? { claimedCaller: context.caller.instance }
-			: {}),
+		...(claimedCaller ? { claimedCaller } : {}),
+	};
+}
+
+/**
+ * Re-decides access for a recorded task on `tasks/get` and `tasks/cancel` (Mail F8 §7.3 step 5, R-T3):
+ * membership and `decideAccess` for the row's scope, archived-project check for mutations, the instance's
+ * project listing and scope levels, and the command's current exposure (checking `calls` grant only when
+ * exposed to `apps` alone).
+ */
+export function decideTaskAccess(
+	row: { command: string; scope?: ScopeV1; caller?: string },
+	context: DecideContext
+): { ok: true; command: CatalogCommandV1; claimedCaller?: string } | DecideRefusal {
+	const member = access(context, { workspace: context.workspace });
+	if (member) return member;
+	const command = commandOf(context.catalog, row.command);
+	if (!command) return notExposed(true);
+	const checked = decideCommandAccess(command, row.scope, context);
+	if (isRefusal(checked)) return checked;
+	return {
+		ok: true,
+		command,
+		...(checked.claimedCaller ? { claimedCaller: checked.claimedCaller } : {}),
 	};
 }
 
@@ -449,6 +499,7 @@ export function decideMessage(
 	const member = access(context, { workspace: context.workspace });
 	if (member) return member;
 	if (message.method === 'tools/call') return decideToolCall(message, context);
+	if (message.method === 'tasks/get' || message.method === 'tasks/cancel') return { kind: 'task' };
 	const refused = decideWorkspaceLevel(context, message.scope, message.caller);
 	if (refused) return refused;
 	if (message.method === 'notifications/cancelled')

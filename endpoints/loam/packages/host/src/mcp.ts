@@ -835,6 +835,7 @@ function openRelay(options: {
 		},
 		workspaceApp: (instance) => store.get<WorkspaceAppV1>('workspace-app', instance),
 		projects: async () => (await store.list<ProjectV1>('project')).data,
+		taskStore: store,
 		journal: (record) => options.journal.append(record),
 		...(options.log
 			? {

@@ -32,11 +32,12 @@ import {
 } from '@lushly-dev/loam-kernel/mounted';
 import type { ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
+import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/client';
 import { readBody, tooLarge } from '../body.js';
 import { INERT_POLICY } from '../headers.js';
 import { recordRequestActor } from '../log.js';
-import { type ReadAnswer, readAnswer, StreamCut } from './answer.js';
+import { type ReadAnswer, type RpcResponse, readAnswer, StreamCut } from './answer.js';
 import { type ApprovedCall, createApprovals } from './approvals.js';
 import type { CatalogInstance, Catalogs } from './catalogs.js';
 import { createCatalogs } from './catalogs.js';
@@ -45,9 +46,18 @@ import {
 	type DecideRefusal,
 	type Decision,
 	decideMessage,
+	decideTaskAccess,
 	decideWorkspaceLevel,
 } from './decide.js';
-import { type ParsedMessage, parseMessage } from './message.js';
+import {
+	CLIENT_CAPABILITIES_KEY,
+	CLIENT_INFO_KEY,
+	type ParsedMessage,
+	PROTOCOL_VERSION_KEY,
+	parseMessage,
+	type RpcId,
+	TASKS_EXTENSION_ID,
+} from './message.js';
 import { rebuildMessage, requestHeaders } from './rebuild.js';
 import {
 	isRefusal,
@@ -58,6 +68,13 @@ import {
 } from './refusals.js';
 import { type Rewrite, templateList, viewList, viewRead, withoutApprovals } from './rewrite.js';
 import { type Binding, createRelayState, type RelayState } from './sessions.js';
+import {
+	checkCreateTaskResult,
+	createRelayTasks,
+	hasDeclaredPreview,
+	isValidTaskId,
+	type RelayTaskSlot,
+} from './tasks.js';
 
 /** The relay's route below `<base>`: one instance's name, as the CLI writes `mounts/<instance>/mcp`. */
 const ROUTE = /^mounts\/([a-z][a-z0-9]{0,31})\/mcp$/;
@@ -104,6 +121,8 @@ export interface RelayOptions {
 	calleeGated?: (instance: string) => Promise<boolean>;
 	/** Appends to the server's journal (8.4). */
 	journal(record: JournalRecord): Promise<unknown>;
+	/** Hosted server store holding hashed relay task rows (Mail F8 §7.3); defaults to in-memory for units. */
+	taskStore?: DataAdapter;
 	/** The upstream `fetch`, for a test. */
 	fetch?: typeof fetch;
 	clock?: () => number;
@@ -159,6 +178,18 @@ function writeEmpty(
 	if (outgoing.headersSent) return void outgoing.destroy();
 	outgoing.writeHead(status, { ...ANSWER_HEADERS, ...extra });
 	outgoing.end();
+}
+
+/** Unknown, foreign, expired or re-decision-refused task: JSON-RPC `-32602` without `Loam-Relay-Refusal` (§7.3 step 5). */
+function writeUnknownTask(outgoing: ServerResponse, id: RpcId): void {
+	if (outgoing.headersSent) return void outgoing.destroy();
+	const body = `${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Task not found' } })}\n`;
+	outgoing.writeHead(200, {
+		...ANSWER_HEADERS,
+		'content-type': 'application/json',
+		'content-length': Buffer.byteLength(body),
+	});
+	outgoing.end(body);
 }
 
 /** A header the request sent exactly once, or undefined; twice is never one value. */
@@ -327,12 +358,56 @@ export function createRelay(options: RelayOptions): Relay {
 		await response?.body?.cancel().catch(() => {});
 	}
 	const approvals = createApprovals(clock);
+	const relayTasks = createRelayTasks(options.taskStore ?? new MemoryAdapter(), clock);
 	const state = createRelayState({
 		concurrency: limits.relay_concurrency_per_person,
 		idleMs: limits.relay_session_idle_ms,
 		end: endUpstream,
 		clock,
 	});
+
+	/** Best-effort upstream `tasks/cancel` when a created task is malformed or cannot be persisted (§7.3 step 4, R-T4). */
+	async function cancelUpstream(
+		instance: RelayInstance,
+		taskId: string,
+		timeoutMs: number
+	): Promise<void> {
+		if (timeoutMs <= 0 || !isValidTaskId(taskId)) return;
+		const body = JSON.stringify({
+			jsonrpc: '2.0',
+			id: 'relay-cancel',
+			method: 'tasks/cancel',
+			params: {
+				taskId,
+				_meta: {
+					[PROTOCOL_VERSION_KEY]: APPROVER_PROTOCOL,
+					[CLIENT_INFO_KEY]: { name: 'loam-host', version: '1' },
+					[CLIENT_CAPABILITIES_KEY]: { extensions: { [TASKS_EXTENSION_ID]: {} } },
+				},
+			},
+		});
+		const headers: Record<string, string> = {
+			'content-type': 'application/json',
+			accept: 'application/json, text/event-stream',
+			'accept-encoding': 'identity',
+			'mcp-method': 'tasks/cancel',
+			'mcp-name': taskId,
+			'mcp-protocol-version': APPROVER_PROTOCOL,
+			...(instance.bearer !== undefined ? { authorization: `Bearer ${instance.bearer}` } : {}),
+		};
+		try {
+			const response = await fetcher(instance.url, {
+				method: 'POST',
+				headers,
+				body,
+				redirect: 'manual',
+				signal: AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))),
+			});
+			await response.body?.cancel().catch(() => {});
+		} catch {
+			// Best-effort cleanup cancel: never masks the 502 MOUNT_RESULT_INVALID refusal.
+		}
+	}
 
 	/**
 	 * The call a person's approval would be for, when the shell may release it (phase 5, 7.2): a command whose entry says
@@ -421,6 +496,15 @@ export function createRelay(options: RelayOptions): Relay {
 		binding: Binding | undefined;
 		/** The server's own token, for the call a person approved (phase 5, 7.2). */
 		approval?: string;
+		/** Whether to forward the MCP Tasks extension on the rebuilt request (Mail F8 §7.3 step 2, R-T2). */
+		forwardTasks?: boolean;
+		/**
+		 * Set for a task-declaring `tools/call`: buffers JSON and SSE streams up to the single response and
+		 * validates/persists the hashed task row before any HTTP status is written (§7.3 step 4, R-T4).
+		 */
+		onTaskCreate?: (response: RpcResponse) => Promise<boolean>;
+		/** Updates the stored relay task row after an upstream `tasks/get` or `tasks/cancel` answer (§7.3 step 6). */
+		onTaskResponse?: (response: RpcResponse) => Promise<void>;
 		/** What passes back of the instance's response (step 15). */
 		rewrite: Rewrite;
 		/** False for a call the shell may release: no notification passes back before its answer is known. */
@@ -437,7 +521,12 @@ export function createRelay(options: RelayOptions): Relay {
 			writeRefusal(outgoing, refused);
 			return { status: refused.status, code };
 		};
-		const rebuilt = rebuildMessage(message, decision, request.approval);
+		const rebuilt = rebuildMessage(
+			message,
+			decision,
+			request.approval,
+			request.forwardTasks === true
+		);
 		const pageVersion = single(incoming, 'mcp-protocol-version');
 		const headers = requestHeaders({
 			rebuilt,
@@ -548,7 +637,16 @@ export function createRelay(options: RelayOptions): Relay {
 				return { status: answer.status };
 			}
 			if (answer.kind === 'body') {
-				if (answer.response) version(answer.response.result);
+				if (answer.response) {
+					version(answer.response.result);
+					if (request.onTaskCreate && answer.status === 200) {
+						const ok = await request.onTaskCreate(answer.response);
+						if (!ok) return fail('MOUNT_RESULT_INVALID', 'The instance returned an invalid task');
+					}
+					if (request.onTaskResponse) {
+						await request.onTaskResponse(answer.response);
+					}
+				}
 				if (outgoing.headersSent) {
 					outgoing.destroy();
 					return { status: 499 };
@@ -567,6 +665,56 @@ export function createRelay(options: RelayOptions): Relay {
 				outgoing.end(body);
 				return { status: answer.status };
 			}
+			// A task-declaring `tools/call` buffers the SSE stream up to its single response so the hashed task
+			// row is validated and written before any HTTP status leaves the relay (§7.3 step 4, R-T4).
+			if (request.onTaskCreate) {
+				const buffered: string[] = [];
+				let finalResponse: RpcResponse | undefined;
+				try {
+					try {
+						for await (const event of answer.events) {
+							buffered.push(event.text);
+							if (event.response) {
+								version(event.response.result);
+								finalResponse = event.response;
+							}
+						}
+					} catch {
+						if (outgoing.destroyed) return { status: 499 };
+						return fail(
+							timedOut ? 'MOUNT_TIMEOUT' : 'MOUNT_RESULT_INVALID',
+							timedOut
+								? 'The instance did not answer in time'
+								: 'The instance answered outside the protocol'
+						);
+					}
+					if (!finalResponse) {
+						return fail('MOUNT_RESULT_INVALID', 'The instance answered outside the protocol');
+					}
+					const ok = await request.onTaskCreate(finalResponse);
+					if (!ok) return fail('MOUNT_RESULT_INVALID', 'The instance returned an invalid task');
+					if (outgoing.headersSent || outgoing.destroyed) {
+						outgoing.destroy();
+						return { status: 499 };
+					}
+					outgoing.writeHead(200, {
+						...ANSWER_HEADERS,
+						...back,
+						'content-type': 'text/event-stream',
+					});
+					for (const chunk of buffered) {
+						if (!outgoing.write(chunk)) await drained(outgoing, controller.signal);
+						if (outgoing.destroyed || controller.signal.aborted) {
+							outgoing.destroy();
+							return timedOut ? { status: 200, code: 'MOUNT_TIMEOUT' } : { status: 499 };
+						}
+					}
+					outgoing.end();
+					return { status: 200 };
+				} finally {
+					controller.abort(new Error('The stream ended'));
+				}
+			}
 			// A stream: the status now, then each event the allow-list keeps, ended after the one response.
 			outgoing.writeHead(200, { ...ANSWER_HEADERS, ...back, 'content-type': 'text/event-stream' });
 			let answered = false;
@@ -574,6 +722,7 @@ export function createRelay(options: RelayOptions): Relay {
 				for await (const event of answer.events) {
 					if (event.response) {
 						version(event.response.result);
+						if (request.onTaskResponse) await request.onTaskResponse(event.response);
 						answered = true;
 					}
 					if (!outgoing.write(event.text)) await drained(outgoing, controller.signal);
@@ -767,19 +916,75 @@ export function createRelay(options: RelayOptions): Relay {
 			const body = await readText(incoming, maxBodyBytes);
 			if (body === undefined)
 				return refuse(refusal('REQUEST_TOO_LARGE', 'The message is over the body limit'));
+			const tasksEnabled = (instance.entry as { tasks?: unknown }).tasks === true;
 			const message = parseMessage(body, {
 				depth: DISCOVERY_LIMITS.depth,
 				workspace,
 				views: (instance.entry as { views?: unknown }).views === true,
+				tasks: tasksEnabled,
 			});
 			if (isRefusal(message)) return refuse(message);
+			const taskMethod = message.method === 'tasks/get' || message.method === 'tasks/cancel';
 			// The page's own name, bounded, until the decision names the catalog's (8.4): a refusal records no more.
 			outcome.command =
 				message.method === 'tools/call'
 					? (message.name as string).slice(0, RECORDED_NAME_MAX)
 					: message.method;
-			outcome.call = message.method === 'tools/call' || message.method === 'resources/read';
+			outcome.call =
+				message.method === 'tools/call' || message.method === 'resources/read' || taskMethod;
 			if (message.scope) outcome.scope = message.scope;
+			// Mail F8 §7.3 step 5 (R-T3): `tasks/get` and `tasks/cancel` look up the hashed row and re-decide
+			// the row's command, scope and caller now; any missing/expired/foreign/refused case is `-32602`.
+			if (taskMethod) {
+				if (!(await enabled(name))) return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
+				const row = await relayTasks.lookup(name, message.taskId as string, person);
+				if (!row) {
+					outcome.status = 200;
+					outcome.code = 'MOUNT_TASK_UNKNOWN';
+					return writeUnknownTask(outgoing, message.id as RpcId);
+				}
+				let redecided = decideTaskAccess(row, await contextNow(row.caller));
+				if ('missing' in redecided && redecided.missing === true) {
+					await catalogs.rediscover(name);
+					if (!(await enabled(name)))
+						return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
+					redecided = decideTaskAccess(row, await contextNow(row.caller));
+				}
+				if (isRefusal(redecided)) {
+					outcome.status = 200;
+					outcome.code = 'MOUNT_TASK_UNKNOWN';
+					return writeUnknownTask(outgoing, message.id as RpcId);
+				}
+				if (row.scope) outcome.scope = row.scope;
+				if (redecided.claimedCaller) outcome.claimedCaller = redecided.claimedCaller;
+				if (closed) return refuse(refusal('SERVER_UNAVAILABLE', 'The hosted server is stopping'));
+				const release = state.acquire(person);
+				if (!release)
+					return refuse(refusal('MOUNT_LIMIT', 'Too many requests in flight'), {
+						'retry-after': '1',
+					});
+				try {
+					const forwarded = await forward({
+						incoming,
+						outgoing,
+						instance,
+						person,
+						message,
+						decision: { kind: 'task' },
+						binding: undefined,
+						forwardTasks: message.tasksExtension === true,
+						onTaskResponse: (rpcResponse) => relayTasks.updateAfterAnswer(row, rpcResponse),
+						rewrite: withoutApprovals(),
+						notifications: true,
+						timeoutMs: Math.max(1, limits.relay_timeout_ms),
+					});
+					outcome.status = forwarded.status;
+					if (forwarded.code !== undefined) outcome.code = forwarded.code;
+				} finally {
+					release();
+				}
+				return;
+			}
 			// Steps 9 to 11; a command the catalog does not hold is discovered again once (8.2).
 			if (!(await enabled(name))) return refuse(refusal('INSTANCE_UNKNOWN', 'No such instance'));
 			let decision = decideMessage(message, await contextNow(message.caller));
@@ -805,6 +1010,22 @@ export function createRelay(options: RelayOptions): Relay {
 				else delete outcome.scope;
 				if (decision.claimedCaller) outcome.claimedCaller = decision.claimedCaller;
 				else delete outcome.claimedCaller;
+			}
+			// Mail F8 §7.3 step 2 (R-T2, R-T6): a task-declaring `tools/call` is allowed only for an
+			// eligible command (`tasks = true`, command decision, no `preview`, `task: optional|required`,
+			// no `approval: 'required'`, no approval handle).
+			const taskCreate = message.method === 'tools/call' && message.tasksExtension === true;
+			if (taskCreate) {
+				if (
+					!tasksEnabled ||
+					decision.kind !== 'command' ||
+					hasDeclaredPreview(instance.entry, decision.command.name) ||
+					(decision.command.task !== 'optional' && decision.command.task !== 'required') ||
+					decision.command.approval === 'required' ||
+					message.approval !== undefined
+				) {
+					return refuse(refusal('REQUEST_INVALID', 'This command cannot run as a task'));
+				}
 			}
 			// Step 16: the page's session id must be its own binding at this instance; an `initialize` starts a new one.
 			let binding: Binding | undefined;
@@ -841,10 +1062,18 @@ export function createRelay(options: RelayOptions): Relay {
 				}
 			}
 			const using = binding ? state.use(binding) : () => {};
+			let taskSlot: RelayTaskSlot | undefined;
 			try {
+				// Mail F8 §7.3 step 3 (R-T8): at most 8 unexpired running tasks per person on one instance.
+				if (taskCreate) {
+					taskSlot = await relayTasks.reserveSlot(person, name);
+					if (!taskSlot) {
+						return refuse(refusal('RATE_LIMITED', 'Too many tasks are held on this instance'));
+					}
+				}
 				// A person's approval (phase 5, 7.2), read last, so no refusal above spends it: the token the handle stands for
 				// goes to the instance on this call alone, or nothing does.
-				const released = approvable(instance, person, message, decision);
+				const released = taskCreate ? undefined : approvable(instance, person, message, decision);
 				let approval: string | undefined;
 				if (message.approval !== undefined && released) {
 					approval = approvals.take(released, message.approval);
@@ -870,6 +1099,8 @@ export function createRelay(options: RelayOptions): Relay {
 										...(released ? { hold: (token) => approvals.hold(released, token) } : {}),
 										carried: approval,
 									});
+				const commandDecision = decision.kind === 'command' ? decision : undefined;
+				const activeTaskSlot = taskSlot;
 				const forwarded = await forward({
 					incoming,
 					outgoing,
@@ -879,6 +1110,37 @@ export function createRelay(options: RelayOptions): Relay {
 					decision,
 					binding,
 					...(approval !== undefined ? { approval } : {}),
+					...(taskCreate && commandDecision && activeTaskSlot
+						? {
+								forwardTasks: true,
+								onTaskCreate: async (rpcResponse) => {
+									if (rpcResponse.error) return true;
+									const checked = checkCreateTaskResult(rpcResponse.result);
+									if (checked === null) return true;
+									const remainingMs = () =>
+										Math.max(0, Math.floor(limits.relay_timeout_ms - (performance.now() - began)));
+									if (!checked.ok) {
+										if (checked.cancelId !== undefined) {
+											await cancelUpstream(instance, checked.cancelId, remainingMs());
+										}
+										return false;
+									}
+									try {
+										await activeTaskSlot.commit({
+											taskId: checked.taskId,
+											...(commandDecision.scope ? { scope: commandDecision.scope } : {}),
+											command: commandDecision.command.tool,
+											...(message.caller !== undefined ? { caller: message.caller } : {}),
+											ttlMs: checked.ttlMs,
+										});
+										return true;
+									} catch {
+										await cancelUpstream(instance, checked.taskId, remainingMs());
+										return false;
+									}
+								},
+							}
+						: {}),
 					rewrite,
 					notifications: released === undefined,
 					timeoutMs: Math.max(1, left()),
@@ -887,6 +1149,7 @@ export function createRelay(options: RelayOptions): Relay {
 				outcome.status = forwarded.status;
 				if (forwarded.code !== undefined) outcome.code = forwarded.code;
 			} finally {
+				taskSlot?.release();
 				reservation?.();
 				using();
 				release();

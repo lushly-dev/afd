@@ -12,6 +12,7 @@ import {
 	type ParsedMessage,
 	PROTOCOL_VERSION_KEY,
 	SCOPE_KEY,
+	TASKS_EXTENSION_ID,
 } from './message.js';
 
 export interface RebuiltMessage {
@@ -28,7 +29,8 @@ export interface RebuiltMessage {
 function metaOf(
 	message: ParsedMessage,
 	scope: object | undefined,
-	approval?: string
+	approval?: string,
+	forwardTasks = false
 ): Record<string, unknown> | undefined {
 	const meta: Record<string, unknown> = {};
 	if (scope) meta[SCOPE_KEY] = scope;
@@ -37,8 +39,10 @@ function metaOf(
 	if (message.modern) {
 		meta[PROTOCOL_VERSION_KEY] = message.modern.protocolVersion;
 		if (message.modern.clientInfo) meta[CLIENT_INFO_KEY] = { ...message.modern.clientInfo };
-		// The page declares no capability (phase 1), and the relay answers no server request (step 15).
-		meta[CLIENT_CAPABILITIES_KEY] = {};
+		// Only the Tasks extension may be forwarded, and only when step 2 admitted it; never elicitation (R-T2).
+		meta[CLIENT_CAPABILITIES_KEY] = forwardTasks
+			? { extensions: { [TASKS_EXTENSION_ID]: {} } }
+			: {};
 	}
 	return Object.keys(meta).length > 0 ? meta : undefined;
 }
@@ -77,10 +81,21 @@ function toolParams(
 export function rebuildMessage(
 	message: ParsedMessage,
 	decision: Decision,
-	approval?: string
+	approval?: string,
+	forwardTasks = false
 ): RebuiltMessage {
 	const scope = decision.kind === 'command' ? decision.scope : undefined;
-	const meta = metaOf(message, scope, decision.kind === 'command' ? approval : undefined);
+	const allowTasks =
+		forwardTasks &&
+		((message.method === 'tools/call' && decision.kind === 'command') ||
+			message.method === 'tasks/get' ||
+			message.method === 'tasks/cancel');
+	const meta = metaOf(
+		message,
+		scope,
+		decision.kind === 'command' ? approval : undefined,
+		allowTasks
+	);
 	const envelope = (params: Record<string, unknown> | undefined): string =>
 		JSON.stringify({
 			jsonrpc: '2.0',
@@ -120,6 +135,16 @@ export function rebuildMessage(
 				method: message.method,
 				body: envelope({ uri, ...(meta ? { _meta: meta } : {}) }),
 				name: uri,
+				...shared,
+			};
+		}
+		case 'tasks/get':
+		case 'tasks/cancel': {
+			const taskId = message.taskId as string;
+			return {
+				method: message.method,
+				body: envelope({ taskId, ...(meta ? { _meta: meta } : {}) }),
+				name: taskId,
 				...shared,
 			};
 		}
