@@ -57,6 +57,10 @@ not, so an agent never has to scan the code to learn what is current. It follows
     [#4450](https://github.com/lushly-dev/afd/pull/4450) as worded, and held M1's exit until the
     idle-lane disk reading completed
     ([M1 exit](#2026-12-07-m1-exit-idle-lane-disk-reading-and-g4-acceptance)).
+  - **2026-12-10:** for M2's lane (step 6): raise the lane host's `capacity.machines` to 3, with
+    one checkpoint build at a time, once a build's free-memory readings show the headroom; a
+    checkpoint runs `pnpm install` then `pnpm verify --all`, revisited if step 1's measurements
+    warrant it ([the M2 plan](m2.plan.md#decided-by-the-owner)).
 - **Built:** see [Steps](#steps); what has been measured is in
   [M0 measurements](#m0-measurements) (the Windows machine) and
   [M0 measurements on the lane host](#m0-measurements-on-the-lane-host).
@@ -98,7 +102,7 @@ not, so an agent never has to scan the code to learn what is current. It follows
 | M2 step 3: `checkpoint-create` ([#4875](https://github.com/lushly-dev/afd/issues/4875)) | Open | [M2 plan](m2.plan.md#steps) |
 | M2 step 4: a machine from a checkpoint, and the shared `downloads` volume retired ([#4876](https://github.com/lushly-dev/afd/issues/4876)) | Open | [M2 plan](m2.plan.md#steps) |
 | M2 step 5: checkpoint retention and the lane host's disk ([#4877](https://github.com/lushly-dev/afd/issues/4877)) | Open | [M2 plan](m2.plan.md#steps) |
-| M2 step 6: the lane makes checkpoints and starts machines from them ([#4878](https://github.com/lushly-dev/afd/issues/4878)) | Open; waits for the owner's answers to [the plan's questions](m2.plan.md#questions-for-the-owner) | [M2 plan](m2.plan.md#steps) |
+| M2 step 6: the lane makes checkpoints and starts machines from them ([#4878](https://github.com/lushly-dev/afd/issues/4878)) | Open. The owner answered the plan's questions on 2026-12-10 ([Decided by the owner](m2.plan.md#decided-by-the-owner)) | [M2 plan](m2.plan.md#steps) |
 | M2 step 7: exit ([#4879](https://github.com/lushly-dev/afd/issues/4879)) | Open; waits for the session image's re-pin ([#4477](https://github.com/lushly-dev/afd/issues/4477)) | [M2 plan](m2.plan.md#steps) |
 | M3 to M5 | Direction only, with no scenarios and no exit. M3 is specified when M1 exits (due since 2026-12-07, when M1 exited), M4 when M3 exits and M5 when M4 exits. Waiting for M3: remote sources for the host's mirror ([#4277](https://github.com/lushly-dev/afd/issues/4277), split from [#3167](https://github.com/lushly-dev/afd/issues/3167) on 2026-12-05) | Proposal, [Milestones](loam-os.proposal.md#milestones) |
 
