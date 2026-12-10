@@ -200,7 +200,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   the gateway host on 2026-11-23 by the runbook's code update to `main` at `36aed322`, configuration
   kept: `claim-list` for AFD took 9.6 s, and again within the window 0.2 s.
 - **Writes re-read what they change ([#4844](https://github.com/lushly-dev/afd/issues/4844)):
-  in progress on 2026-12-09, not merged or deployed.** Supersedes the read cache's "dropped by any
+  merged in [#4850](https://github.com/lushly-dev/afd/pull/4850) on 2026-12-10, not deployed.**
+  Supersedes the read cache's "dropped by any
   write" above. A write that names one issue or pull request (a label, an assignee, a comment, a
   claim, a pull request's update or enqueueing) no longer drops the scan: the next cached read
   re-reads only the numbers written, through `issue` or `pull`, so a burst of claims or label
