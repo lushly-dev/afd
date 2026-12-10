@@ -730,6 +730,8 @@ describe('V9: reads applied in order, and a send locked until a read settles it 
 		);
 		const { view } = await sent({
 			'mail-replyset-show': [ok(failedBefore)],
+			// Mail's preview names the recipient reply 3 went to (#4451).
+			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(2), ['person3@example.com']))],
 			'mail-replyset-part-send': [
 				failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n1' } }),
 			],

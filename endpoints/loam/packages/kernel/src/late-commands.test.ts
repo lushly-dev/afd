@@ -63,7 +63,9 @@ describe('stage A and stage B', () => {
 					!(COPILOT_QUERIES as readonly string[]).includes(name) &&
 					!SHELL_KEY_ACTIONS.some((action) => action === name) &&
 					name !== 'auth-sign-in' &&
-					name !== 'event-ack'
+					name !== 'event-ack' &&
+					// An app's port alone lists its waiting confirmations (D237, #4358).
+					name !== 'confirmation-list'
 			)
 		);
 		expect(kernel.lateFailure).toBeUndefined();

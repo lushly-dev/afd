@@ -204,7 +204,7 @@ describe('V9: one fence per set (F7k re-check 21, replacing re-check 18’s mark
 					expect(undated(row.facts[0]), state).toBe('Sent');
 					expect(row.text, state).toMatch(/^Sent: its body is shown once the set is read again/);
 					// Which went the list does not say: each reply's state is the set's older read's, dated by it (re-check 40).
-				} else expect(row.facts[0], state).toMatch(/^Sent$| · as of /);
+				} else expect(row.facts[0], state).toMatch(/^Sent$| · read started at /);
 			}
 		}
 	});

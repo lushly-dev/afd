@@ -158,6 +158,7 @@ export const SHELL_COMMAND_NAMES = [
 	'palette-run',
 	'confirmation-get',
 	'confirmation-withdraw',
+	'confirmation-list',
 	// Phase 5's step 11a (9.5): confirmation groups (plan approval).
 	'confirmation-group-act',
 	// Phase 4's step 10 (its section 11): the limits' usage, owners only.

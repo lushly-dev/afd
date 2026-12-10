@@ -124,6 +124,7 @@ const LATE_WRAPPED_COMMANDS: readonly string[] = [
 	'notification-push',
 	'notification-list',
 	'notification-act',
+	'confirmation-list',
 	'confirmation-group-act',
 	'overlay-list',
 	'popover-open',

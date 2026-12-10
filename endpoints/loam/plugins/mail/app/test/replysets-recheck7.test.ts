@@ -206,6 +206,8 @@ describe('V9: one unsettled send per set, and reads applied in order (F7k re-che
 		);
 		const { view } = await sent({
 			'mail-replyset-show': [ok(before), ok(before), ok(before), ok(edited)],
+			// Mail's preview names the recipient reply 4 went to (#4451).
+			'mail-replyset-part-preview': [ok(partPreview(1, 4, written(2), ['person4@example.com']))],
 			'mail-replyset-part-send': [pending],
 		});
 		expect(view.waiting).toBe(true);

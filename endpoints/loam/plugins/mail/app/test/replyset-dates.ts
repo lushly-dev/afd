@@ -1,6 +1,6 @@
 /**
  * What V9's dated facts claim, apart from when (the contract at the top of `replyset-sending.ts`, 1): each fact's date,
- * "· as of 10:42" or "at 10:42", is left out, and a sent count is said as its number, so a test from before the dated
+ * "· read started at 10:42" or "at 10:42", is left out, and a sent count is said as its number, so a test from before the dated
  * reads checks the claim itself. That each fact carries its read's date is checked once, in `replysets-dated.test.ts`.
  */
 
@@ -8,14 +8,14 @@ import { WAITING_TEXT } from '../src/replyset-outcome.js';
 
 /** A time V9 says, `clockOf` in `replyset-words.ts`: the local time, with the date before it when not today. */
 const CLOCK = String.raw`(?:[A-Z][a-z]{2} \d{1,2}, \d{4}, )?\d{1,2}:\d{2}(?:\s?[AP]M)?`;
-const AS_OF = new RegExp(` · as of ${CLOCK}`, 'g');
+const READ_STARTED = new RegExp(` · read started at ${CLOCK}`, 'g');
 const AT = new RegExp(` at ${CLOCK}(?=[:.]| that |$)`, 'g');
 
 /** `text` with each date left out, and "1 of 3 sent" said "1 sent". */
 export function undated<T extends string | null | undefined>(text: T): T {
 	if (typeof text !== 'string') return text;
 	return text
-		.replace(AS_OF, '')
+		.replace(READ_STARTED, '')
 		.replace(AT, '')
 		.replace(/\b(\d+) of \d+ sent\b/g, '$1 sent') as T;
 }
@@ -47,7 +47,7 @@ interface Shown {
 	rows: ReadonlyArray<{ about: string }>;
 }
 
-const DATED = new RegExp(`(?: · as of | at )${CLOCK}`);
+const DATED = new RegExp(`(?: · read started at | at )${CLOCK}`);
 const DELIVERY = /\b(?:sent|sending|send)\b/i;
 
 /**

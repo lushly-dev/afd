@@ -76,7 +76,7 @@ describe('V9: the list (E1)', () => {
 	});
 
 	it('a row holds no content: its words are the engine facts', () => {
-		expect(replySetRowOf(listed(3), 'as of 10:42').about).not.toMatch(/@/);
+		expect(replySetRowOf(listed(3), 'read started at 10:42').about).not.toMatch(/@/);
 	});
 });
 

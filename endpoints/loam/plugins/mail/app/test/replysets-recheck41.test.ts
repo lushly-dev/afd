@@ -142,7 +142,7 @@ describe('V9: a read of the earlier copy that arrives late (F7k re-check 41)', (
 		anew.replyset.createdAt += DAY;
 		mail.now = ok(anew);
 		await view.refresh();
-		expect(view.replies[0]?.facts[0]).toMatch(/^Not sent · as of /);
+		expect(view.replies[0]?.facts[0]).toMatch(/^Not sent · read started at /);
 		// The held read, of the earlier copy at a higher revision with reply 1 sent, answers last.
 		reads.held[0]?.(
 			ok(
@@ -153,7 +153,7 @@ describe('V9: a read of the earlier copy that arrives late (F7k re-check 41)', (
 		);
 		await late;
 		await settle();
-		expect(view.replies[0]?.facts[0]).toMatch(/^Not sent · as of /);
+		expect(view.replies[0]?.facts[0]).toMatch(/^Not sent · read started at /);
 		expect(view.set?.createdAt).toBe(anew.replyset.createdAt);
 	});
 });
@@ -220,7 +220,7 @@ describe('V9: a read dated past midnight (F7k re-check 41)', () => {
 		);
 		view = shown.view;
 		await view.openSet(1);
-		expect(host.replysetReplies[0]?.facts[0]).toMatch(/^Not sent · as of \d{1,2}:58/);
+		expect(host.replysetReplies[0]?.facts[0]).toMatch(/^Not sent · read started at \d{1,2}:58/);
 		const updates = new Updates({
 			client: shown.client,
 			environment: { every: () => () => {}, visible: () => true },
@@ -235,8 +235,10 @@ describe('V9: a read dated past midnight (F7k re-check 41)', () => {
 		shown.clock.now = new Date(2026, 11, 7, 0, 1).getTime();
 		await updates.tick();
 		expect(shown.named('mail-replyset-show')).toHaveLength(reads);
-		expect(host.replysetReplies[0]?.facts[0]).toMatch(/^Not sent · as of .*2026, \d{1,2}:58/);
-		expect(host.replysetAbout[0]).toMatch(/sent · as of .*2026, /);
+		expect(host.replysetReplies[0]?.facts[0]).toMatch(
+			/^Not sent · read started at .*2026, \d{1,2}:58/
+		);
+		expect(host.replysetAbout[0]).toMatch(/sent · read started at .*2026, /);
 	});
 });
 

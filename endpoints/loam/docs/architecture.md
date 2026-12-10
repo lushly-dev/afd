@@ -386,7 +386,7 @@ sequenceDiagram
   (phase 4's 8.5); `experiment-list`,
   `experiment-enable`, `experiment-disable`, `experiment-check`;
   `notification-list`, `notification-push`, `notification-read`, `notification-archive`,
-  `notification-act`; `confirmation-get`, `confirmation-withdraw`;
+  `notification-act`; `confirmation-get`, `confirmation-withdraw`, `confirmation-list` (D237, an app's port alone);
   phase 3's identity commands (its [specification](phases/3-identity/spec.md), sections 4 to 8:
   `auth-sign-in` with passkeys; `session-list`, `session-revoke`; `account-get`, `account-update`,
   `account-passkey-*`, `account-invitation-*`, `account-agent-list`, `account-agent-disconnect`, `account-agent-update`;

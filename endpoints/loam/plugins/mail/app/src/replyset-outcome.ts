@@ -18,6 +18,12 @@ export const WAITING_TEXT =
 	'A send is waiting for your answer in Loam. It goes only if this set hasn’t changed';
 /** Said beside Save while a question waits: a save raises the revision the question was asked at. */
 export const SAVE_CANCELS = 'Saving now cancels the send waiting for your answer in Loam';
+/**
+ * Said beside Save while Loam has not yet said which of its questions V9's app raised still wait, as after a reload
+ * (#4358): a Save then may cancel one, so the person is told before, never after.
+ */
+export const SAVE_MAY_CANCEL =
+	'Loam hasn’t said yet whether a send of this set waits for your answer. Saving now cancels one that does';
 /** A command Loam got no usable answer to at `clock` (the contract, 4 and 6; finding 303). */
 export const lostText = (clock: string): string =>
 	`Loam didn’t get a usable answer from Mail at ${clock}. Check again to see the set`;
@@ -61,9 +67,15 @@ export function repliesNamed(replies: readonly number[]): string {
 export const namedIn = (questions: ReadonlyArray<{ replies: readonly number[] }>): string =>
 	repliesNamed([...new Set(questions.flatMap((each) => each.replies))].sort((a, b) => a - b));
 
-/** Said beside Save while the `waiting` questions V9 raised wait, naming their replies (findings 97 and 116). */
-export function saveNoteFor(waiting: ReadonlyArray<{ replies: readonly number[] }>): string {
-	if (waiting.length === 0) return '';
+/**
+ * Said beside Save while the `waiting` questions V9 raised wait, naming their replies (findings 97 and 116); with none,
+ * `SAVE_MAY_CANCEL` when the set `mayWait` hold one Loam has not yet listed (#4358).
+ */
+export function saveNoteFor(
+	waiting: ReadonlyArray<{ replies: readonly number[] }>,
+	mayWait = false
+): string {
+	if (waiting.length === 0) return mayWait ? SAVE_MAY_CANCEL : '';
 	const sends = waiting.length > 1 ? 'the sends' : 'the send';
 	return `${SAVE_CANCELS.replace('the send', sends)}, for ${namedIn(waiting)}`;
 }

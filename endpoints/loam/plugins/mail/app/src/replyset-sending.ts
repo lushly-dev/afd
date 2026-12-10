@@ -9,9 +9,11 @@
  *
  * 1. Every delivery fact is dated by its read. A reply's state, the set's state words, its sent and total counts, the
  *    outcome line and the list's rows are each said from one accepted read of the set or the list, with when that read
- *    began: "Not sent · as of 10:42", "1 of 3 sent · as of 10:42" (`asOf` in `replyset-words.ts`: the local time, and
- *    the date when the read is not from today). The start is the safe time because delivery only grows: a read that
- *    shows a reply not sent proves it was not sent when the read began. "Sent" on a reply needs no date, since Mail
+ *    began: "Not sent · read started at 10:42", "1 of 3 sent · read started at 10:42" (`readStarted` in
+ *    `replyset-words.ts`: the local time, and the date when the read is not from today). The words say when the read
+ *    started, not "as of", because a count can include a delivery Mail made while the read ran (#4451). The start is
+ *    the safe time because delivery only grows: a read that shows a reply not sent proves it was not sent when the
+ *    read began. "Sent" on a reply needs no date, since Mail
  *    never moves a reply out of `sent`: its settlement changes only a reply `unknown` (`UNKNOWN_REPLY_OF_ATTEMPT`,
  *    `engine/src/store/settle.rs:32-33`), and every other write of a reply's send state in
  *    `engine/src/store/replysets_send.rs` is guarded on `sending`, `none` or `failed`. Nothing of delivery is said
@@ -31,7 +33,10 @@
  * 5. A waiting question is said only as `WAITING_TEXT`. V9 does not look its state up: it keeps each question it raised
  *    until Loam's answer event names it, a read shows its set past the revision it was asked at or another copy of it
  *    (the held send names its `createdAt`, #4453), or the expiry Loam gave it passes, since Loam expires a question
- *    without an answer event.
+ *    without an answer event. A V9 that starts anew, as after a reload, asks Loam for the inbox questions it raised that
+ *    still wait (`confirmation-list`, #4358), when it first opens a set and on each refresh until an answer it can use
+ *    comes back, and keeps each part send's as its own, unless a read or a refusal already showed its set past that
+ *    revision or on another copy. Until Loam has answered, Save says it may cancel a send.
  * 6. Cancel this send is offered only while V9 holds such a question, the newest read shows the set at its revision,
  *    and no reply in that read is `sending` or `unknown`. It submits the saved shared text, raising the revision with
  *    no edit; the engine stays the guard. A Cancel Loam got no usable answer to is said in the info tone: "Loam didn't
@@ -129,6 +134,8 @@ export class ReplySetSending {
 	 * higher revision begun earlier would otherwise replace (#4453, finding 282).
 	 */
 	readonly #copies = new Map<number, { createdAt?: number; at: number }>();
+	/** Each set's highest revision a read or a refusal showed it moved past: its questions there send nothing (5). */
+	readonly #movedPast = new Map<number, number>();
 	/** The notifications Loam's answer events named: a send's late answer naming one raises no question (finding 162). */
 	readonly #answered = new Set<string>();
 
@@ -181,12 +188,15 @@ export class ReplySetSending {
 	}
 
 	/**
-	 * V9 raised `question` (the contract, 5), unless an answer event V9 saw already named it (6), Mail's newest read or
-	 * refusal shows another copy of its set than the one it was asked on, whose held send Mail refuses (#4453, 26), or
+	 * V9 raised `question` (the contract, 5), unless an answer event V9 saw already named it (6), V9 holds its
+	 * notification already (Loam gives the same one again for the same send while it waits, #4358), Mail's newest read
+	 * or refusal shows another copy of its set than the one it was asked on, whose held send Mail refuses (#4453, 26), or
 	 * the newest read of that copy, the set's or the list's, shows it past the revision it was asked at (finding 63).
 	 */
 	ask(question: Question): void {
-		if (question.notification !== null && this.#answered.has(question.notification)) return;
+		const { notification } = question;
+		if (notification !== null && (this.#answered.has(notification) || this.#holds(notification)))
+			return;
 		const copy = this.#copies.get(question.replyset);
 		if (copy && !sameSet(copy, question)) return;
 		const reads = [this.#latest.get(question.replyset), this.#listed.get(question.replyset)];
@@ -194,6 +204,28 @@ export class ReplySetSending {
 			!!read && sameSet(read.data, question) && read.data.revision > question.revision;
 		if (reads.some(passed)) return;
 		this.#questions.set(question.replyset, [...this.questions(question.replyset), question]);
+	}
+
+	/**
+	 * Loam listed `question` as one this app raised that still waits (#4358): kept as V9's own, as `ask` keeps it, unless
+	 * a read or a refusal V9 already took shows its set past the revision it was asked at, whichever answered first, so
+	 * it can send nothing (5). True when it was kept. Its copy is the `createdAt` the held send's input names (#4453), so
+	 * `ask` lets go one asked on another copy than the one V9 holds.
+	 */
+	recover(question: Question): boolean {
+		const { notification, replyset, revision } = question;
+		if (notification === null || this.#holds(notification)) return false;
+		if (revision <= (this.#movedPast.get(replyset) ?? Number.NEGATIVE_INFINITY)) return false;
+		const before = this.questions(replyset).length;
+		this.ask(question);
+		return this.questions(replyset).length > before;
+	}
+
+	/** Whether V9 holds a question with `notification`, for any set. */
+	#holds(notification: string): boolean {
+		for (const held of this.#questions.values())
+			if (held.some((each) => each.notification === notification)) return true;
+		return false;
 	}
 
 	/** The questions V9 raised for `replyset` and still holds: none past the expiry Loam gave it (finding 270). */
@@ -238,6 +270,8 @@ export class ReplySetSending {
 
 	/** `replyset` moved past `revision`, as a change refused as stale says: its questions asked there send nothing. */
 	moved(replyset: number, revision: number): void {
+		// Kept, so a question Loam lists later for that revision is not taken back (#4358).
+		this.#movedPast.set(replyset, Math.max(this.#movedPast.get(replyset) ?? revision, revision));
 		this.#questions.set(
 			replyset,
 			this.questions(replyset).filter((question) => question.revision > revision)
@@ -343,7 +377,11 @@ export class ReplySetSending {
 				createdAt: copy.createdAt ?? read.createdAt,
 				at: Math.max(copy.at, at),
 			});
-		else this.#copies.set(replyset, { createdAt: read.createdAt, at });
+		else {
+			// Another copy's revisions say nothing of this one's (finding 269; #4358).
+			if (copy) this.#movedPast.delete(replyset);
+			this.#copies.set(replyset, { createdAt: read.createdAt, at });
+		}
 	}
 
 	/**

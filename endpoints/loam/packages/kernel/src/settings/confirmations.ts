@@ -1114,9 +1114,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		});
 	}
 
-	// ─── confirmation-get, confirmation-withdraw ───────────────────────────────────
+	// ─── confirmation-get, confirmation-withdraw, confirmation-list ───────────────
 
-	const [get, withdrawOne] = createConfirmationReadCommands(deps, {
+	const [get, withdrawOne, listOwn] = createConfirmationReadCommands(deps, {
 		personOf,
 		rowsOf,
 		readOrder,
@@ -1416,7 +1416,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			{ name: 'skippedClaims', meta: 'dev.loam/skipped-claims', schema: ids, journal: true },
 		] as ContextField[],
 		settle: settle as unknown as ZodCommandDefinition,
-		commands: [paletteRun, get, withdrawOne, groupAct] as unknown as ZodCommandDefinition[],
+		commands: [
+			paletteRun,
+			get,
+			withdrawOne,
+			listOwn,
+			groupAct,
+		] as unknown as ZodCommandDefinition[],
 		answer,
 		ask,
 		recorded(confirmation, command, result, origin, preDispatchRefusal) {

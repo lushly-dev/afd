@@ -58,10 +58,11 @@ export function replyStateWords(state: string): string {
 }
 
 /**
- * When a read began, as its facts are dated (the contract at the top of `replyset-sending.ts`, 1): "as of 10:42", the
- * local time, with the date when the read is not from the day `now` is in.
+ * When a read began, as its facts are dated (the contract at the top of `replyset-sending.ts`, 1): "read started at
+ * 10:42", the local time, with the date when the read is not from the day `now` is in (#4451).
  */
-export const asOf = (time: number, now: number): string => `as of ${clockOf(time, now)}`;
+export const readStarted = (time: number, now: number): string =>
+	`read started at ${clockOf(time, now)}`;
 
 /** A time V9 says: the local time, with the date when it is not in the day `now` is in (the contract, 1 and 4). */
 export function clockOf(time: number, now: number): string {

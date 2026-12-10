@@ -103,13 +103,13 @@ describe('V9: a read of the list newer than the set’s own (F7k re-check 40)', 
 		expect(undated(view.rows[0]?.about)).toMatch(
 			/^Partly sent: the rest can be sent later · (.* · )?1 sent ·/
 		);
-		expect(view.rows[0]?.about).toContain(`1 of 3 sent · as of ${clockAt(listedAt)}`);
+		expect(view.rows[0]?.about).toContain(`1 of 3 sent · read started at ${clockAt(listedAt)}`);
 		expect(undatedClaims(view)).toEqual([]);
 		// Reopened, its read failing, the draft keeping it shown: its count and state are the list's, dated by it.
 		mail.now = failed('MOUNT_TIMEOUT');
 		await view.openSet(1);
 		expect(undated(view.about[0])).toMatch(/· 1 sent( ·|$)/);
-		expect(view.about[0]).toContain(`1 of 3 sent · as of ${clockAt(listedAt)}`);
+		expect(view.about[0]).toContain(`1 of 3 sent · read started at ${clockAt(listedAt)}`);
 		expect(undated(view.outcome)).toMatch(/^Partly sent: the rest can be sent later/);
 		expect(undatedClaims(view)).toEqual([]);
 	});

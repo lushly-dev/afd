@@ -8,6 +8,7 @@
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
 import type { ListedReplySet, PartPreview, ReplySetData } from './replyset-data.js';
+import type { Question } from './replyset-sending.js';
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -202,23 +203,28 @@ const previewReply = (value: unknown): boolean =>
 export const sameReplies = (a: readonly number[], b: readonly number[]): boolean =>
 	a.length === b.length && a.every((reply, index) => reply === b[index]);
 
+/** Whether `a` and `b` hold the same addresses, each as many times, in any order. */
+const sameList = (a: readonly string[], b: readonly string[]): boolean => {
+	if (a.length !== b.length) return false;
+	const left = [...a].sort();
+	const right = [...b].sort();
+	return left.every((each, at) => each === right[at]);
+};
+
 /**
  * Whether `preview` agrees with `set`, Mail's fresh read of it at the preview's revision: each reply it names is one of
  * the set's, with the same recipient's address, subject and body (F7k re-check 36, finding 239); it sends from the
- * set's account's address, and each recipient it says was sent to is one a reply the read shows sent goes to (re-check
- * 38, finding 250).
+ * set's account's address, and the recipients it says were sent to are exactly those of the replies the read shows
+ * sent, repeated addresses included (re-check 38, finding 250; re-check 41, finding 276, #4451).
  */
 export function previewAgrees(preview: PartPreview, set: ReplySetData): boolean {
 	if (preview.replyset.id !== set.id || preview.replyset.revision !== set.revision) return false;
 	const from = set.account?.address;
 	if (!from || preview.replyset.from !== from) return false;
-	const sentTo = new Set(
-		set.replies
-			.filter((reply) => reply.state === 'sent')
-			.map((reply) => reply.content.recipient?.address)
-	);
-	if (!(preview.replyset.content.alreadySent ?? []).every((address) => sentTo.has(address)))
-		return false;
+	const sentTo = set.replies
+		.filter((reply) => reply.state === 'sent')
+		.map((reply) => reply.content.recipient?.address ?? '');
+	if (!sameList(preview.replyset.content.alreadySent ?? [], sentTo)) return false;
 	return preview.replyset.replies.every((each) => {
 		const reply = set.replies.find((one) => one.reply === each.reply);
 		return (
@@ -250,4 +256,30 @@ export function previewIn(
 		new Set(named).size === named.length &&
 		named.every((reply) => asked.replies.includes(reply));
 	return same ? (data as PartPreview) : null;
+}
+
+/**
+ * The part sends' questions in `confirmation-list`'s answer (#4358): each waiting confirmation of
+ * `mail-replyset-part-send` whose input names a set, a revision and its replies, as V9 asked it. Anything else Loam
+ * lists, another command's or one whose shape V9 cannot read, is left out; an answer V9 cannot read gives null.
+ */
+export function waitingIn(data: unknown): Question[] | null {
+	if (!isRecord(data) || !Array.isArray(data.confirmations)) return null;
+	const found: Question[] = [];
+	for (const each of data.confirmations) {
+		if (!isRecord(each) || each.command !== 'mail-replyset-part-send') continue;
+		const input = each.input;
+		if (typeof each.notification !== 'string' || !isRecord(input)) continue;
+		if (!whole(input.replyset) || !whole(input.revision)) continue;
+		if (!arrayOf(input.replies, whole)) continue;
+		found.push({
+			replyset: input.replyset,
+			revision: input.revision,
+			...(whole(input.createdAt) ? { createdAt: input.createdAt } : {}), // Its copy (#4453).
+			replies: [...(input.replies as number[])],
+			notification: each.notification,
+			expiresAt: whole(each.expiresAt) ? each.expiresAt : null,
+		});
+	}
+	return found;
 }

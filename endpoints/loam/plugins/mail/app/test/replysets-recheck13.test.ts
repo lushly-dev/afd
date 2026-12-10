@@ -211,7 +211,11 @@ describe('V9: Cancel names what it cancels (F7k re-check 13)', () => {
 				ok(partPreview(1, 4, written(1))),
 				ok(partPreview(1, 4, written(1, 2))),
 			],
-			'mail-replyset-part-send': [inbox, inbox],
+			// Two sends, two questions: Loam gives each its own notification (#4358).
+			'mail-replyset-part-send': [
+				inbox,
+				failed('CONFIRMATION_PENDING', 'waits', { details: { notification: 'n2' } }),
+			],
 		});
 		view.choose(2, true);
 		await view.review();

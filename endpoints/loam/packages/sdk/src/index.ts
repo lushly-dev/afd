@@ -283,19 +283,30 @@ export interface ConfirmationV1 {
 	expiresAt: number;
 }
 
+/** One confirmation `confirmation-list` gives its caller (#4358): one it raised that still waits for the person. */
+export interface ConfirmationListedV1 {
+	notification: string;
+	command: string;
+	/** The input the command was asked with, as the caller gave it. */
+	input?: unknown;
+	expiresAt: number;
+}
+
 /**
  * The confirmations an app raised, as it reads them (phase 4 specification, 12): `get` reads one's state and outcome,
- * `withdraw` ends one still pending, which never opens the decline window. An app reads only its own.
+ * `withdraw` ends one still pending, which never opens the decline window, and `list` gives those still waiting for
+ * the person, so an app finds them again after a reload (#4358). An app reads only its own.
  */
 export interface ConfirmationsV1 {
 	get(notification: string): Promise<ConfirmationV1>;
 	withdraw(notification: string): Promise<{ state: 'withdrawn' }>;
+	list(): Promise<ConfirmationListedV1[]>;
 }
 
-/** {@link ConfirmationsV1} over a caller that may call `confirmation-get` and `confirmation-withdraw`, as every app may. */
+/** {@link ConfirmationsV1} over a caller that may call `confirmation-get`, `-withdraw` and `-list`, as every app may. */
 export function confirmationsOver(client: LoamClientV1): ConfirmationsV1 {
-	const read = async <T>(name: string, notification: string): Promise<T> => {
-		const result = await client.call<T>(name, { notification });
+	const read = async <T>(name: string, notification?: string): Promise<T> => {
+		const result = await client.call<T>(name, notification === undefined ? {} : { notification });
 		if (!result.success || !result.data) {
 			const error = result.error;
 			throw Object.assign(new Error(error?.message ?? 'The confirmation could not be read'), {
@@ -308,6 +319,8 @@ export function confirmationsOver(client: LoamClientV1): ConfirmationsV1 {
 	return {
 		get: (notification) => read<ConfirmationV1>('confirmation-get', notification),
 		withdraw: (notification) => read<{ state: 'withdrawn' }>('confirmation-withdraw', notification),
+		list: async () =>
+			(await read<{ confirmations: ConfirmationListedV1[] }>('confirmation-list')).confirmations,
 	};
 }
 

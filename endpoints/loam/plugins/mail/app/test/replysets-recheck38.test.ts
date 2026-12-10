@@ -166,6 +166,36 @@ describe('V9: a preview’s sender and recipients already sent (F7k re-check 38)
 		});
 });
 
+describe('V9: a preview’s whole list of recipients already sent (#4451, F7k re-check 41)', () => {
+	// Replies 1 and 2 went to the same address; reply 3 is the one to send.
+	const partly = replysetData(1, 4, [
+		{ reply: 1, text: 'Yes.', state: 'sent', address: 'same@example.com' },
+		{ reply: 2, text: 'Yes.', state: 'sent', address: 'same@example.com' },
+		{ reply: 3, text: 'Yes.', differs: true },
+	]);
+	const cases: Array<[string, string[], boolean]> = [
+		[
+			'naming every recipient sent to, repeats included',
+			['same@example.com', 'same@example.com'],
+			true,
+		],
+		['leaving out a repeat of a recipient sent to', ['same@example.com'], false],
+		['leaving out every recipient sent to', [], false],
+	];
+	for (const [what, alreadySent, agrees] of cases)
+		it(`recheck 276: a preview ${what} ${agrees ? 'lets Send on' : 'leaves Send off'}`, async () => {
+			const { view, mail } = viewOf({
+				'mail-replyset-part-preview': [ok(partPreview(1, 4, written(1, 3), alreadySent))],
+			});
+			mail.now = ok(partly);
+			await view.openSet(1);
+			view.choose(3, true);
+			await view.review();
+			expect(view.canSend).toBe(agrees);
+			expect(view.preview === null).toBe(!agrees);
+		});
+});
+
 describe('V9: an empty page of events with more to read (F7k re-check 38)', () => {
 	it('recheck 251: is a gap: paging stops at once, and a later tick reads once more', async () => {
 		const shown = viewOf();

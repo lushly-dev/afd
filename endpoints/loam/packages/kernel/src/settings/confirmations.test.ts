@@ -496,6 +496,57 @@ describe('P4-E8: the pending path (R9)', () => {
 		expect(await count(kernel)).toBe(0);
 	});
 
+	it('#4358: confirmation-list gives the caller its own waiting ones alone, with their input, until each ends', async () => {
+		const { kernel, advance } = await boot();
+		await kernel.call('app-open', { instance: 'dual' });
+		const keeper = kernel.appPort('keeper');
+		const listed = async (caller: { call: typeof kernel.call }) =>
+			(
+				(await caller.call('confirmation-list', {})).data as {
+					confirmations: Array<{ notification: string; command: string; input?: unknown }>;
+				}
+			).confirmations;
+		const first = await keeper.call('keeper-set', { value: 3 });
+		advance(1_000);
+		const second = await keeper.call('keeper-set', { value: 4 });
+		const agents = await kernel.agent.call('keeper-bump');
+		expect(first.error?.code).toBe('CONFIRMATION_PENDING');
+		// Its own, oldest first, with what each was asked with; never the agent's.
+		expect(await listed(keeper)).toEqual([
+			{
+				notification: idOf(first),
+				command: 'keeper-set',
+				input: { value: 3 },
+				expiresAt: expect.any(Number),
+			},
+			{
+				notification: idOf(second),
+				command: 'keeper-set',
+				input: { value: 4 },
+				expiresAt: expect.any(Number),
+			},
+		]);
+		// An app's port alone (D237): never the agent interface, whose bucket every agent of the person shares, nor the
+		// person's own calls; and an input is refused.
+		expect(agents.error?.code).toBe('CONFIRMATION_PENDING');
+		expect((await kernel.agent.call('confirmation-list', {})).success).toBe(false);
+		const person = await kernel.call('confirmation-list', {});
+		expect(person.error?.code).toBe('CALL_NOT_GRANTED');
+		expect(person.error?.suggestion).toMatch(/confirmation-get/);
+		expect((await keeper.call('confirmation-list', { all: true })).error?.code).toBe(
+			'VALIDATION_ERROR'
+		);
+		// One withdrawn, one confirmed: neither waits any more.
+		await keeper.call('confirmation-withdraw', { notification: idOf(first) });
+		await kernel.call('notification-act', { notification: idOf(second), answer: 'confirm' });
+		expect(await listed(keeper)).toEqual([]);
+		// One past its expiry no longer waits either.
+		const third = await keeper.call('keeper-set', { value: 5 });
+		expect((await listed(keeper)).map((each) => each.notification)).toEqual([idOf(third)]);
+		advance(CONFIRMATION_TTL_MS);
+		expect(await listed(keeper)).toEqual([]);
+	});
+
 	it('expires after 10 minutes on the clock: CONFIRMATION_EXPIRED in its result, then a new one', async () => {
 		const { kernel, advance } = await boot();
 		const asked = await kernel.agent.call('keeper-bump');
@@ -1814,6 +1865,19 @@ describe('the third round', () => {
 				command: 'prompt-settle',
 				input: { open: { id: 'cnf_1', command: 'auth-sign-in', input: sign } },
 				result: { success: true },
+			},
+			{
+				// #4358: each confirmation an app lists, by its own command's rule.
+				command: 'confirmation-list',
+				input: {},
+				result: {
+					success: true,
+					data: {
+						confirmations: [
+							{ notification: 'ntf_1', command: 'auth-sign-in', input: sign, expiresAt: 1 },
+						],
+					},
+				},
 			},
 		];
 		for (const shape of shapes) {
