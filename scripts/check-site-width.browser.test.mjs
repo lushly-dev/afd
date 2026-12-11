@@ -219,3 +219,39 @@ test('a page that keeps polling neither fails itself nor the page measured after
 	assert.deepEqual(problems, []);
 	assert.equal(measurements.length, 8);
 });
+
+test('cached Google Fonts requests load locally without network, and uncached ones fail (#4900)', async () => {
+	const cached =
+		'https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600&display=swap';
+	const uncached = 'https://fonts.googleapis.com/css2?family=Unknown+Font';
+	// Default cached mode blocks DNS for both Google Fonts hosts (`--host-resolver-rules`) and
+	// disables proxies, so the positive page can only reach `status === 'loaded'` from the local
+	// cache; if it did not load Archivo Black, the script widens the page to fail the test.
+	const { problems } = await check({
+		'index.html': `<!doctype html><html><head><meta name="viewport" content="width=device-width"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="${cached}"><style>body{margin:0;font-family:"Archivo Black",sans-serif}</style></head><body><p>fits</p><script>
+			document.fonts.ready.then(() => {
+				const loaded = [...document.fonts].some((f) => f.family.replace(/['"]/g, '') === 'Archivo Black' && f.status === 'loaded');
+				if (!loaded) document.body.style.width = '600px';
+			});
+		</script></body></html>`,
+		'uncached/index.html': `<!doctype html><html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${uncached}"></head><body><p>uncached</p></body></html>`,
+	});
+	assert.equal(problems.length, 4, problems.join('\n'));
+	for (const problem of problems) {
+		assert.match(problem, /^site\/uncached\/index\.html at /);
+		assert.match(problem, /font family "Unknown Font" is not cached/);
+	}
+});
+
+test('a malformed percent-encoded cached font URL fails cleanly as unmeasured', async () => {
+	const { problems } = await check({
+		'index.html': page(
+			'<p>bad font url</p>',
+			"@font-face { font-family: Bad; src: url(https://fonts.gstatic.com/afd-local/%E0%A4%A.woff2) format('woff2') } p { font-family: Bad }"
+		),
+	});
+	assert.equal(problems.length, 4, problems.join('\n'));
+	for (const problem of problems) {
+		assert.match(problem, /not in local font cache/);
+	}
+});

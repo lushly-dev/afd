@@ -155,6 +155,8 @@ impl Imap {
         )
         .await
         .map_err(|_| ProviderError::Unavailable("the server could not be reached"))?;
+        // IMAP is a line-oriented request-response protocol; disable Nagle to avoid delayed-ACK stalls (#4870).
+        let _ = tcp.set_nodelay(true);
         let too_deep = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stream = if endpoint.tls {
             Stream::new(

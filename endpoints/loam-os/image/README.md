@@ -37,7 +37,7 @@ whose Chromium build may differ from the npm one above; install it from `endpoin
 
 ## What the host adds to it
 
-Three things, in the container file's last section, owned by root:
+Four things, in the container file's last section, owned by root:
 
 - **The relay** (M1 step 6, [#2918](https://github.com/lushly-dev/afd/issues/2918)), [`relay.mjs`](relay.mjs) at `/usr/local/lib/loam-os/relay.mjs`. A machine has no
   network of its own; for each step the host starts this script through the runtime's `exec`, as
@@ -62,6 +62,15 @@ Three things, in the container file's last section, owned by root:
   from there and reaches no GitHub host, so the `registries` policy stays the package registries.
   A test in the unit (`tests/it/network.rs`) fails when the pins here and in that file differ;
   change both in one pull request and rebuild the image.
+- **The ONNX Runtime static library** for `umbel-embed --features onnx` (`#4900`), the prebuilt
+  archive `ort-sys` (`endpoints/umbel/Cargo.lock`) downloads from `cdn.pyke.io`, extracted into
+  `/opt/ort-cache/dfbin/<target>/<sha256>/libonnxruntime.a` alongside ONNX Runtime's `LICENSE` and
+  `ThirdPartyNotices.txt` under `/opt/ort-cache/licenses/`, with `ORT_CACHE_DIR=/opt/ort-cache`.
+  `ort-sys`'s build script finds the matching hash directory there and links without reaching
+  `cdn.pyke.io`, so the `registries` policy stays the package registries and offline validation
+  passes. A test in the unit (`tests/it/network.rs`) fails when `ORT_SYS_VERSION` and
+  `endpoints/umbel/Cargo.lock` differ; update the URLs, hashes and license pins from `ort-sys`'s
+  `build/download/dist.tsv` and rebuild the image when `ort-sys` moves.
 
 ## What it does not hold
 
@@ -87,6 +96,7 @@ volume mounted over one of the image's own paths hides what it holds:
 - `/usr/local` (Node and pnpm, and the relay in `/usr/local/lib/loam-os`). pnpm's store, under
   `~/.local/share/pnpm`, may be a volume.
 - `/opt/afd-dependencies` (the C++ build's dependencies).
+- `/opt/ort-cache` (the prebuilt ONNX Runtime static library for `ort-sys`).
 
 The host mounts a machine's volumes at `/loam/work`, `/loam/build` and `/loam/downloads` (its
 `machine.mounts` defaults). The image makes those three directories, owned by `agent`: a new
@@ -102,7 +112,8 @@ SHA-256 sums. Debian packages come from Ubuntu's signed archive. pnpm and Playwr
 at exact versions, Rust's components from rustup's channel for 1.100.0, Python from uv's managed
 builds at 3.12.16, and the browsers from Playwright's own download, each over HTTPS without a
 sum pinned here. The C++ build's two dependency files are checked against the SHA-256 sums
-`AfdDependencies.cmake` pins. The built image is then pinned by digest and checked before use, so what the
+`AfdDependencies.cmake` pins, and the ONNX Runtime archive against the per-architecture SHA-256
+sum from `ort-sys`'s `build/download/dist.tsv`. The built image is then pinned by digest and checked before use, so what the
 lane runs does not change after that check.
 
 ## Platforms

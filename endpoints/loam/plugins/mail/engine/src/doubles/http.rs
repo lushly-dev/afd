@@ -108,6 +108,8 @@ impl HttpServer {
 }
 
 async fn serve(stream: TcpStream, world: Arc<Mutex<HttpWorld>>) {
+    // Avoid Linux Nagle + 40 ms delayed-ACK stalls on loopback HTTP exchanges (#4870).
+    let _ = stream.set_nodelay(true);
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
 
