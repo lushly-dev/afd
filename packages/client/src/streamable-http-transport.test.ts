@@ -143,7 +143,7 @@ describe('streamable-http transport', () => {
 		expect(result.success).toBe(false);
 	});
 
-	it('passes resources/list, resources/read, skills/list and skills/get through, in both eras', async () => {
+	it('passes resources/list, resources/templates/list, resources/read, skills/list and skills/get through, in both eras', async () => {
 		const resourceServer = () => {
 			const server = new Server(
 				{ name: 'resource-server', version: '1.0.0' },
@@ -152,6 +152,11 @@ describe('streamable-http transport', () => {
 			server.setRequestHandler('resources/list', async () => ({
 				resources: [
 					{ uri: 'ui://probe/view', name: 'view', mimeType: 'text/html;profile=mcp-app' },
+				],
+			}));
+			server.setRequestHandler('resources/templates/list', async () => ({
+				resourceTemplates: [
+					{ uriTemplate: 'img://probe/{id}', name: 'image', mimeType: 'image/png' },
 				],
 			}));
 			server.setRequestHandler('resources/read', async (request) => ({
@@ -200,6 +205,18 @@ describe('streamable-http transport', () => {
 			expect((listed.result as { resources: Array<{ uri: string }> }).resources[0]?.uri).toBe(
 				'ui://probe/view'
 			);
+			const templates = await transport.send({
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'resources/templates/list',
+				params: {},
+			} as never);
+			expect(templates.error, mode).toBeUndefined();
+			expect(
+				(templates.result as { resourceTemplates: Array<{ uriTemplate: string }> })
+					.resourceTemplates[0]?.uriTemplate,
+				mode
+			).toBe('img://probe/{id}');
 			const read = await transport.send({
 				jsonrpc: '2.0',
 				id: 2,

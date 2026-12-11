@@ -1,7 +1,11 @@
-import { MOUNTED_VIEW_LIMITS, MOUNTED_VIEWS_MAX } from '@lushly-dev/loam-kernel/mounted';
+import {
+	MOUNTED_ASSET_LIMITS,
+	MOUNTED_VIEW_LIMITS,
+	MOUNTED_VIEWS_MAX,
+} from '@lushly-dev/loam-kernel/mounted';
 import { describe, expect, it } from 'vitest';
 import type { RpcResponse } from './answer.js';
-import { viewList, viewRead, withoutApprovals } from './rewrite.js';
+import { templateList, viewList, viewRead, withoutApprovals } from './rewrite.js';
 
 const TOKEN = 'afdap1.secret.token';
 const answer = (result: unknown): RpcResponse => ({ jsonrpc: '2.0', id: 1, result });
@@ -195,5 +199,42 @@ describe("#3571: a resource's answer, by allow-list (phase 5, 9.3)", () => {
 		['no contents', undefined],
 	])('passes back nothing of %s', (_what, contents) => {
 		expect(viewRead('ui://notes/board', true)(answer({ contents }))).toBeUndefined();
+	});
+});
+
+describe("#4859: a resource template list's answer, by allow-list (phase 5, 9.3's amendment)", () => {
+	it('passes back the templates the kernel counts alone, each once, with three fields and no cursor, at most fifty', () => {
+		const listed = templateList(true)(
+			answer({
+				nextCursor: 'more',
+				_meta: { secret: 1 },
+				resourceTemplates: [
+					{ uriTemplate: 'img://a/{id}', name: 'A', mimeType: 'image/png', _meta: { x: 1 } },
+					{ uriTemplate: 'img://a/{id}', name: 'again' },
+					{ uriTemplate: 'img://b/{id}' },
+					{ uriTemplate: 'ui://a/{id}', name: 'a view' },
+					{ uriTemplate: 'img://c/{+path}' },
+					{ uriTemplate: 'img://d/{id,other}' },
+					{ uriTemplate: 7 },
+					null,
+				],
+			})
+		);
+		expect(listed?.result).toEqual({
+			resultType: 'complete',
+			ttlMs: 0,
+			cacheScope: 'private',
+			resourceTemplates: [
+				{ uriTemplate: 'img://a/{id}', name: 'A', mimeType: 'image/png' },
+				{ uriTemplate: 'img://b/{id}', name: 'img://b/{id}' },
+			],
+		});
+		const many = Array.from({ length: 80 }, (_, index) => ({ uriTemplate: `img://${index}/{id}` }));
+		const bounded = templateList(false)(answer({ resourceTemplates: many }))?.result as {
+			resourceTemplates: unknown[];
+		};
+		expect(bounded.resourceTemplates).toHaveLength(MOUNTED_ASSET_LIMITS.templates);
+		expect(Object.keys(bounded)).toEqual(['resourceTemplates']);
+		expect(templateList(true)(answer({}))).toBeUndefined();
 	});
 });

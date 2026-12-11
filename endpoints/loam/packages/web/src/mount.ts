@@ -26,11 +26,19 @@ import {
 import type { DesktopInvoke } from './desktop-ipc.js';
 import { createDesktopMountTransport } from './mount-desktop.js';
 import { collectListedTools, PLAIN_MCP_TRANSPORT_LIMITS } from './mount-list-tools.js';
+import { listedResources, listedTemplates, readContents } from './mount-resources.js';
 
 export { createDesktopMountTransport, PLAIN_MCP_TRANSPORT_LIMITS };
 
 /** More than a `CommandResult` needs, and the journal keeps 256 KiB of one (7.6). */
 export const RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * A `resources/read` answer's limit on the local lane alone (phase 5 specification, 9.3's amendment for #4859): an 8 MiB
+ * image as base64, with room for its envelope. Every other method, and every answer on the hosted lane, keeps
+ * {@link RESPONSE_MAX_BYTES}.
+ */
+export const RESOURCE_RESPONSE_MAX_BYTES = 12 * 1024 * 1024;
 
 /** The relay's mark on its own refusals (8.1), which an instance can never set: the relay never passes it back. */
 export const RELAY_REFUSAL = 'loam-relay-refusal';
@@ -129,14 +137,22 @@ const CUT_NONCE_MS = 60_000;
  * JSON-RPC error to `server/discover` or `initialize` as the era's answer, and a connection has its own deadline.
  */
 function callIdOf(body: unknown): string | number | undefined {
-	if (typeof body !== 'string') return undefined;
+	const { id, method } = requestOf(body);
+	return method === 'tools/call' && (typeof id === 'string' || typeof id === 'number')
+		? id
+		: undefined;
+}
+
+/** A request body's `id` and `method`, when it is one JSON-RPC message; nothing otherwise. */
+function requestOf(body: unknown): { id?: unknown; method?: unknown } {
+	if (typeof body !== 'string') return {};
 	try {
-		const { id, method } = JSON.parse(body) as { id?: unknown; method?: unknown };
-		return method === 'tools/call' && (typeof id === 'string' || typeof id === 'number')
-			? id
-			: undefined;
+		const message = JSON.parse(body) as unknown;
+		return typeof message === 'object' && message !== null && !Array.isArray(message)
+			? (message as { id?: unknown; method?: unknown })
+			: {};
 	} catch {
-		return undefined;
+		return {};
 	}
 }
 
@@ -177,7 +193,8 @@ function responseOf(
  */
 function watchStream(
 	body: ReadableStream<Uint8Array>,
-	id: string | number
+	id: string | number,
+	limit = RESPONSE_MAX_BYTES
 ): ReadableStream<Uint8Array> {
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
@@ -277,7 +294,7 @@ function watchStream(
 					return finish(controller, 'MOUNT_UNREACHABLE');
 				}
 				read += chunk.value.byteLength;
-				if (read > RESPONSE_MAX_BYTES) {
+				if (read > limit) {
 					await reader.cancel().catch(() => {});
 					return finish(controller, 'MOUNT_RESULT_INVALID');
 				}
@@ -338,11 +355,28 @@ async function fetchBounded(
 	if (!response.body) return response;
 	const id = callIdOf(init?.body);
 	const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
-	if (id !== undefined && response.ok && response.status !== 202 && type === 'text/event-stream')
+	const answered = response.ok && response.status !== 202;
+	if (id !== undefined && answered && type === 'text/event-stream')
 		return new Response(watchStream(response.body, id), {
 			status: response.status,
 			headers: response.headers,
 		});
+	// An image's read may be larger, on the local lane alone (9.3's amendment): the hosted relay refuses one. Its larger
+	// allowance is bound to its own id, so another id's response, which the SDK would settle as another call's, never
+	// rides it past that call's limit (#4859's review).
+	const request = requestOf(init?.body);
+	if (
+		!relay &&
+		request.method === 'resources/read' &&
+		(typeof request.id === 'string' || typeof request.id === 'number')
+	) {
+		if (answered && type === 'text/event-stream')
+			return new Response(watchStream(response.body, request.id, RESOURCE_RESPONSE_MAX_BYTES), {
+				status: response.status,
+				headers: response.headers,
+			});
+		return ownResponse(response, request.id);
+	}
 	let read = 0;
 	const limited = response.body.pipeThrough(
 		new TransformStream<Uint8Array, Uint8Array>({
@@ -355,6 +389,41 @@ async function fetchBounded(
 		})
 	);
 	return new Response(limited, { status: response.status, headers: response.headers });
+}
+
+/**
+ * A `resources/read` answer that is not an event stream, read whole up to {@link RESOURCE_RESPONSE_MAX_BYTES}: when it
+ * is an answer at all (2xx, not 202), it must be one JSON-RPC response for `id`, or it is refused.
+ */
+async function ownResponse(response: Response, id: string | number): Promise<Response> {
+	const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+	const chunks: Uint8Array[] = [];
+	let read = 0;
+	for (;;) {
+		const chunk = await reader.read();
+		if (chunk.done) break;
+		read += chunk.value.byteLength;
+		if (read > RESOURCE_RESPONSE_MAX_BYTES) {
+			await reader.cancel().catch(() => {});
+			throw new MountRefusal('MOUNT_RESULT_INVALID');
+		}
+		chunks.push(chunk.value);
+	}
+	const body = await new Blob(chunks as BlobPart[]).arrayBuffer();
+	if (response.ok && response.status !== 202) {
+		let message: unknown;
+		try {
+			message = parseJSONRPCMessage(JSON.parse(new TextDecoder().decode(body)));
+		} catch {
+			throw new MountRefusal('MOUNT_RESULT_INVALID');
+		}
+		if (
+			(!isJSONRPCResultResponse(message) && !isJSONRPCErrorResponse(message)) ||
+			(message as { id?: unknown }).id !== id
+		)
+			throw new MountRefusal('MOUNT_RESULT_INVALID');
+	}
+	return new Response(body, { status: response.status, headers: response.headers });
 }
 
 const CLIENT = {
@@ -503,31 +572,15 @@ export function createMountTransport(
 		 * kernel bounds. The hosted relay forwards both only for an instance whose entry says `views = true` (phase 6's 8.1).
 		 */
 		async listResources(signal) {
-			const listed = (await request('resources/list', {}, signal)) as {
-				resources?: Array<{ uri?: unknown; mimeType?: unknown }>;
-			} | null;
-			return (Array.isArray(listed?.resources) ? listed.resources : []).flatMap((resource) =>
-				typeof resource?.uri === 'string'
-					? [
-							{
-								uri: resource.uri,
-								...(typeof resource.mimeType === 'string' ? { mimeType: resource.mimeType } : {}),
-							},
-						]
-					: []
-			);
+			return listedResources(await request('resources/list', {}, signal));
 		},
+		/** The templates a mounted view reads its instance's images by (9.3's amendment for #4859), which the kernel bounds. */
+		async listResourceTemplates(signal) {
+			return listedTemplates(await request('resources/templates/list', {}, signal));
+		},
+		/** A view's `text`, or an image's base64 `blob`, read up to {@link RESOURCE_RESPONSE_MAX_BYTES} on this lane. */
 		async readResource(uri, signal) {
-			const read = (await request('resources/read', { uri }, signal)) as {
-				contents?: unknown;
-			} | null;
-			return {
-				contents: (Array.isArray(read?.contents) ? read.contents : []) as Array<{
-					uri: string;
-					mimeType?: string;
-					text?: string;
-				}>,
-			};
+			return readContents(await request('resources/read', { uri }, signal));
 		},
 		/**
 		 * `disconnect()` is synchronous, and sends nothing: the SDK 2.4.0 client's `close()` does not call

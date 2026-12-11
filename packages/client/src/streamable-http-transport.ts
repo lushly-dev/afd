@@ -7,8 +7,8 @@
  * an official MCP SDK.
  *
  * `McpClient` speaks JSON-RPC to its transports, so `send()` maps the requests it makes
- * (`initialize`, `tools/list`, `tools/call`, `tasks/*`, `resources/list`, `resources/read`,
- * `skills/list`, `skills/get`) onto the SDK client. `initialize` is answered locally from what
+ * (`initialize`, `tools/list`, `tools/call`, `tasks/*`, `resources/list`,
+ * `resources/templates/list`, `resources/read`, `skills/list`, `skills/get`) onto the SDK client. `initialize` is answered locally from what
  * negotiation learned: there is no handshake on the modern protocol.
  */
 
@@ -508,8 +508,10 @@ export class StreamableHttpTransport implements Transport {
 				case 'tasks/get':
 				case 'tasks/update':
 				case 'tasks/cancel':
-				// Resources (spec/mcp-resources.md, R3 and R4), such as an MCP Apps `ui://` view.
+				// Resources (spec/mcp-resources.md, R3 and R4), such as an MCP Apps `ui://` view, and the
+				// templates a server reads others by.
 				case 'resources/list':
+				case 'resources/templates/list':
 				case 'resources/read':
 				// The Skills extension (spec/mcp-resources.md, S3 and S4).
 				case 'skills/list':

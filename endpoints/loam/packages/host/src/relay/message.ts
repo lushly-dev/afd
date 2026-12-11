@@ -24,8 +24,15 @@ export const ACCEPTED_METHODS = Object.freeze([
 	'tools/call',
 ] as const);
 
-/** The two more it accepts for an instance whose entry says `views = true` (phase 5 specification, 9.3; #3571). */
-export const VIEW_METHODS = Object.freeze(['resources/list', 'resources/read'] as const);
+/**
+ * The three more it accepts for an instance whose entry says `views = true` (phase 5 specification, 9.3; #3571), the
+ * templates a view reads its images by among them (9.3's amendment for #4859).
+ */
+export const VIEW_METHODS = Object.freeze([
+	'resources/list',
+	'resources/read',
+	'resources/templates/list',
+] as const);
 
 export type AcceptedMethod = (typeof ACCEPTED_METHODS)[number] | (typeof VIEW_METHODS)[number];
 
@@ -65,6 +72,11 @@ export interface ParsedMessage {
 	arguments?: Readonly<Record<string, unknown>>;
 	/** `resources/read`'s `params.uri`, a `ui://` view's. */
 	uri?: string;
+	/**
+	 * Set for a `resources/read` of any other URI, which is a view's read of one of its instance's images (9.3's amendment
+	 * for #4859): decided as one this relay does not carry, and never forwarded.
+	 */
+	asset?: true;
 	/** The handle of a person's approval, from `tools/call`'s `params._meta` (phase 5, 7.2). */
 	approval?: string;
 	/** `initialize`'s `params.protocolVersion` and `params.clientInfo`. */
@@ -212,9 +224,11 @@ export function parseMessage(
 		}
 		case 'resources/read': {
 			const uri = params?.uri;
-			if (typeof uri !== 'string' || !UI_VIEW_URI.test(uri))
-				return invalid('`params.uri` is not a `ui://` view');
-			message.uri = uri;
+			if (typeof uri !== 'string') return invalid('`params.uri` is not a string');
+			// A URI of any other scheme is an image's read, which `decideMessage` refuses: its value is never kept.
+			if (!/^ui:/i.test(uri)) message.asset = true;
+			else if (UI_VIEW_URI.test(uri)) message.uri = uri;
+			else return invalid('`params.uri` is not a `ui://` view');
 			break;
 		}
 		case 'initialize': {

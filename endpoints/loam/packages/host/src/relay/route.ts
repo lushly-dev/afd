@@ -56,7 +56,7 @@ import {
 	type RelayRefusal,
 	refusal,
 } from './refusals.js';
-import { type Rewrite, viewList, viewRead, withoutApprovals } from './rewrite.js';
+import { type Rewrite, templateList, viewList, viewRead, withoutApprovals } from './rewrite.js';
 import { type Binding, createRelayState, type RelayState } from './sessions.js';
 
 /** The relay's route below `<base>`: one instance's name, as the CLI writes `mounts/<instance>/mcp`. */
@@ -862,12 +862,14 @@ export function createRelay(options: RelayOptions): Relay {
 				const rewrite =
 					message.method === 'resources/list'
 						? viewList(modern)
-						: message.method === 'resources/read'
-							? viewRead(message.uri as string, modern)
-							: withoutApprovals({
-									...(released ? { hold: (token) => approvals.hold(released, token) } : {}),
-									carried: approval,
-								});
+						: message.method === 'resources/templates/list'
+							? templateList(modern)
+							: message.method === 'resources/read'
+								? viewRead(message.uri as string, modern)
+								: withoutApprovals({
+										...(released ? { hold: (token) => approvals.hold(released, token) } : {}),
+										carried: approval,
+									});
 				const forwarded = await forward({
 					incoming,
 					outgoing,

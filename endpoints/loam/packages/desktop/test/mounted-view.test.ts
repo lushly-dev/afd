@@ -303,10 +303,16 @@ describe('P5-B3: the mounted-ui slot on the desktop (T32)', () => {
 		expect(listed.result?.contents).toEqual([
 			{ uri: 'ui://probe/other', mimeType: 'text/html;profile=mcp-app', text: OTHER },
 		]);
-		for (const uri of ['ui://probe/secret', 'https://example.com/x', `${ORIGINS.shell}/x`, 7]) {
+		for (const uri of ['ui://probe/secret', 7]) {
 			const refused = await ask('resources/read', { uri });
 			expect(refused.result, String(uri)).toBeUndefined();
 			expect(refused.error?.data?.code, String(uri)).toBe('VIEW_CALL_REFUSED');
+		}
+		// Any other scheme is read as one of its instance's images, by a template it advertises: these match none (#4859).
+		for (const uri of ['https://example.com/x', `${ORIGINS.shell}/x`]) {
+			const refused = await ask('resources/read', { uri });
+			expect(refused.result, uri).toBeUndefined();
+			expect(refused.error?.data?.code, uri).toBe('VIEW_RESOURCE_UNAVAILABLE');
 		}
 		expect(fixture.reads).not.toContain('ui://probe/secret');
 		// What a mounted view logs stays out of the app's stderr, as nothing of its HTML does.

@@ -414,19 +414,70 @@ describe('#3571: a mounted view over the relay (phase 5, 9.3)', () => {
 		for (const uri of ['notes://private', 'ui://notes/none'])
 			await expect(bea.request('resources/read', { uri })).rejects.toThrow();
 		expect(sent.filter(({ body }) => body.includes('resources/read'))).toEqual([]);
+		// An image's read is not carried here (#4859), and a view the instance does not list is not one.
 		expect(
 			journal.map((each) => (each.result as { error?: { code: string } }).error?.code)
-		).toEqual(['REQUEST_INVALID', 'MOUNT_COMMAND_NOT_EXPOSED']);
+		).toEqual(['MOUNT_COMMAND_NOT_EXPOSED', 'MOUNT_COMMAND_NOT_EXPOSED']);
 	});
 
-	it('refuses both methods for an instance whose entry does not say `views = true`', async () => {
+	it('#4859: forwards `resources/templates/list`, passing back only templates the kernel counts', async () => {
+		await open({ views: true });
+		const bea = await shell();
+		instead = (body) =>
+			body.includes('resources/templates/list')
+				? Promise.resolve(
+						Response.json({
+							jsonrpc: '2.0',
+							id: JSON.parse(body).id,
+							result: {
+								nextCursor: 'more',
+								resourceTemplates: [
+									{
+										uriTemplate: 'notes://images/{id}',
+										name: 'Image',
+										mimeType: 'image/png',
+										_meta: { x: 1 },
+									},
+									{ uriTemplate: 'notes://images/{id}', name: 'again' },
+									{ uriTemplate: 'ui://notes/{id}', name: 'view' },
+									{ uriTemplate: 'notes://raw/{+path}', name: 'reserved' },
+									{ uriTemplate: 7 },
+								],
+							},
+						})
+					)
+				: undefined;
+		const listed = await bea.request('resources/templates/list', {});
+		expect(listed.error).toBeUndefined();
+		expect((listed.result as { resourceTemplates: unknown[] }).resourceTemplates).toEqual([
+			{ uriTemplate: 'notes://images/{id}', name: 'Image', mimeType: 'image/png' },
+		]);
+		expect(sent.at(-1)?.body).toContain('"method":"resources/templates/list"');
+	});
+
+	it('#4859: refuses an image’s read without forwarding it, suggesting the desktop or a local relay', async () => {
+		await open({ views: true });
+		const bea = await shell();
+		sent.length = 0;
+		await expect(bea.request('resources/read', { uri: 'notes://images/a' })).rejects.toThrow();
+		const refused = JSON.parse(read.at(-1) ?? '');
+		expect(refused).toMatchObject({
+			code: 'MOUNT_COMMAND_NOT_EXPOSED',
+			suggestion: 'Open this app on the desktop or through a local relay to see its images',
+		});
+		expect(sent.filter(({ body }) => body.includes('resources/read'))).toEqual([]);
+	});
+
+	it('refuses all three methods for an instance whose entry does not say `views = true`', async () => {
 		await open();
 		const bea = await shell();
 		sent.length = 0;
 		await expect(bea.request('resources/list', {})).rejects.toThrow();
 		await expect(bea.request('resources/read', { uri: VIEW })).rejects.toThrow();
+		await expect(bea.request('resources/templates/list', {})).rejects.toThrow();
 		expect(sent).toEqual([]);
-		expect(read.slice(-2).map((text) => JSON.parse(text).code)).toEqual([
+		expect(read.slice(-3).map((text) => JSON.parse(text).code)).toEqual([
+			'MOUNT_METHOD_REFUSED',
 			'MOUNT_METHOD_REFUSED',
 			'MOUNT_METHOD_REFUSED',
 		]);

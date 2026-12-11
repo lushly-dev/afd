@@ -111,13 +111,19 @@ export function mailfixTransport(
 		textOnly?: boolean;
 		approver?: boolean;
 		held?: ApprovalRequest[];
-		/** A scripted resource lane (`MountTransportV3`, phase 5's 9.3): what it lists, and how it reads one. */
+		/**
+		 * A scripted resource lane (`MountTransportV3`, phase 5's 9.3): what it lists, the templates it advertises (9.3's
+		 * amendment for #4859; none listed: the lane lists none), and how it reads one.
+		 */
 		resources?: {
 			list: Array<{ uri: string; mimeType?: string }>;
+			templates?(signal?: AbortSignal): Promise<Array<{ uriTemplate: string; mimeType?: string }>>;
 			read(
 				uri: string,
 				signal?: AbortSignal
-			): Promise<{ contents: Array<{ uri: string; mimeType?: string; text?: string }> }>;
+			): Promise<{
+				contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }>;
+			}>;
 		};
 	} = {}
 ): MountTransport & {
@@ -166,6 +172,14 @@ export function mailfixTransport(
 		...(options.resources
 			? {
 					listResources: async () => structuredClone(options.resources?.list ?? []),
+					...(options.resources.templates
+						? {
+								listResourceTemplates: (signal?: AbortSignal) =>
+									(options.resources as NonNullable<typeof options.resources>).templates?.(
+										signal
+									) ?? Promise.resolve([]),
+							}
+						: {}),
 					readResource: (uri: string, signal?: AbortSignal) =>
 						(options.resources as NonNullable<typeof options.resources>).read(uri, signal),
 				}

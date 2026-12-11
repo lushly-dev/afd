@@ -31,6 +31,7 @@ import {
 
 export { MOUNT_FAILURE_CODES, type MountFailureCode };
 
+import { createAssetReader } from './mounted-asset.js';
 import {
 	APPROVAL_META_KEY,
 	createInstanceHold,
@@ -709,6 +710,8 @@ export interface MountedHost {
 	approvalOf(command: string): 'required' | undefined;
 	/** A `ui://` view for `shell-open` (phase 5 specification, 9.3), read within its bounds; never a tool call. */
 	view(uri: string): Promise<CommandResult>;
+	/** An image of this instance for its open view, by a template it advertises (9.3's amendment for #4859); never a tool call. */
+	asset(uri: string): Promise<CommandResult>;
 	/** MCP Tasks bridge for `task-*` commands (Mail F8, spec §6.3–§6.5). */
 	readonly tasks: MountedTaskHostV1;
 	dispose(): Promise<void>;
@@ -1250,16 +1253,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		}
 	}
 
-	/** A view of this instance (9.3): the deployer's opt-in, the sandbox origin, a listed URI and the fetch's bounds. */
-	async function view(uri: string): Promise<CommandResult> {
-		// One refusal whatever failed (not listed, not HTML, too large, unreadable), so no caller probes a server's
-		// resources by the words: `why` stays in this function.
-		const unavailable = (_why: string) =>
-			kernelFailure(
-				'VIEW_RESOURCE_UNAVAILABLE',
-				`'${instance}' serves no such view`,
-				'Open a ui:// resource this instance lists'
-			);
+	/** The deployer's opt-in and the sandbox origin, which a view and its assets both need (9.3). */
+	function viewsRefused(): CommandResult<never> | undefined {
 		if ((entry as { views?: unknown }).views !== true)
 			return kernelFailure(
 				'MOUNT_VIEWS_DISABLED',
@@ -1272,6 +1267,36 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				'This deployment has no sandbox origin, so no view can render',
 				'Set [sandbox] origin in loam.deployment.toml and run deployment write; a managed desktop writes its own'
 			);
+		return undefined;
+	}
+
+	const readAsset = createAssetReader({ instance, relayed });
+
+	/** An image of this instance (9.3's amendment for #4859): a view's gates, then the asset read's template and bounds. */
+	async function asset(uri: string): Promise<CommandResult> {
+		const refused = viewsRefused();
+		if (refused) return refused;
+		if (record.state !== 'ready' || !transport)
+			return kernelFailure(
+				'VIEW_RESOURCE_UNAVAILABLE',
+				`'${instance}' serves no such image: it is not connected`,
+				'Wait until the instance is ready, then read it again'
+			);
+		return readAsset(transport, uri);
+	}
+
+	/** A view of this instance (9.3): the deployer's opt-in, the sandbox origin, a listed URI and the fetch's bounds. */
+	async function view(uri: string): Promise<CommandResult> {
+		// One refusal whatever failed (not listed, not HTML, too large, unreadable), so no caller probes a server's
+		// resources by the words: `why` stays in this function.
+		const unavailable = (_why: string) =>
+			kernelFailure(
+				'VIEW_RESOURCE_UNAVAILABLE',
+				`'${instance}' serves no such view`,
+				'Open a ui:// resource this instance lists'
+			);
+		const refused = viewsRefused();
+		if (refused) return refused;
 		if (record.state !== 'ready' || !transport?.listResources || !transport.readResource)
 			return unavailable('it is not connected, or its lane reads no resources');
 		const signal = AbortSignal.timeout(MOUNTED_VIEW_LIMITS.ms);
@@ -1329,6 +1354,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	return {
 		reading,
 		view,
+		asset,
 		tasks,
 		async refresh(caller?: string) {
 			const key = host.person ? caller : undefined;

@@ -221,6 +221,11 @@ export interface AppsRuntime {
 	 * sandbox origin, the advertised URI and the fetch's bounds, read through its transport. Absent: none is served.
 	 */
 	mountedView?(instance: string, uri: string, scope: ScopeV1): Promise<CommandResult>;
+	/**
+	 * An image of that instance for its open view (9.3's amendment for #4859): the same instance checks, then its host's
+	 * asset read, by a template the instance advertises and within its bounds. Absent: none is served.
+	 */
+	mountedAsset?(instance: string, uri: string, scope: ScopeV1): Promise<CommandResult>;
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];
 	/** Task operations for a mounted instance (F8, spec §6.3–§6.5). Absent before `apps/` loads or for non-mounted apps. */

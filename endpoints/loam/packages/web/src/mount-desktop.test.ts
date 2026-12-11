@@ -344,6 +344,38 @@ describe('P5-B3: MountTransportV3 on the desktop lane (phase 5 specification, 9.
 			params: { uri: 'ui://mail/thread' },
 		});
 	});
+
+	it('#4859: lists resource templates and passes an image’s blob through mount_send', async () => {
+		const calls = fakeHost((message) =>
+			message.method === 'initialize'
+				? respond(message, { protocolVersion: '2025-06-18', capabilities: {} })
+				: message.method === 'resources/templates/list'
+					? respond(message, {
+							resourceTemplates: [
+								{ uriTemplate: 'img://canvas/{id}', mimeType: 'image/png' },
+								{ name: 'no template' },
+							],
+						})
+					: respond(message, {
+							contents: [{ uri: 'img://canvas/a', mimeType: 'image/png', blob: 'iVBORw0KGgo=' }],
+						})
+		);
+		const transport = createDesktopMountTransport('mail');
+		await transport.connect();
+		expect(await transport.listResourceTemplates?.()).toEqual([
+			{ uriTemplate: 'img://canvas/{id}', mimeType: 'image/png' },
+		]);
+		expect(await transport.readResource?.('img://canvas/a')).toEqual({
+			contents: [{ uri: 'img://canvas/a', mimeType: 'image/png', blob: 'iVBORw0KGgo=' }],
+		});
+		const sent = calls.flatMap(({ args }) => (args.message ? [args.message] : []));
+		expect(sent.map((message) => (message as { method: string }).method)).toEqual([
+			'initialize',
+			'notifications/initialized',
+			'resources/templates/list',
+			'resources/read',
+		]);
+	});
 });
 
 describe('Mail F8: MountTransportV4 on the desktop lane (T-K10, T-D4)', () => {

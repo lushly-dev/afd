@@ -14,6 +14,7 @@ import type {
 } from '@lushly-dev/loam-kernel';
 import { captureDesktopInvoke, type DesktopInvoke } from './desktop-ipc.js';
 import { collectListedTools } from './mount-list-tools.js';
+import { listedResources, listedTemplates, readContents } from './mount-resources.js';
 
 /** The version the handshake offers; the server answers with the one it speaks. */
 export const DESKTOP_PROTOCOL_VERSION = '2025-06-18';
@@ -284,31 +285,15 @@ export function createDesktopMountTransport(
 		 * kernel bounds; a lane that refuses them (the hosted relay's) refuses the view.
 		 */
 		async listResources(signal) {
-			const listed = (await request('resources/list', {}, signal)) as {
-				resources?: Array<{ uri?: unknown; mimeType?: unknown }>;
-			} | null;
-			return (Array.isArray(listed?.resources) ? listed.resources : []).flatMap((resource) =>
-				typeof resource?.uri === 'string'
-					? [
-							{
-								uri: resource.uri,
-								...(typeof resource.mimeType === 'string' ? { mimeType: resource.mimeType } : {}),
-							},
-						]
-					: []
-			);
+			return listedResources(await request('resources/list', {}, signal));
 		},
+		/** The templates a mounted view reads its instance's images by (9.3's amendment for #4859), which the kernel bounds. */
+		async listResourceTemplates(signal) {
+			return listedTemplates(await request('resources/templates/list', {}, signal));
+		},
+		/** A view's `text`, or an image's base64 `blob`; the Rust host reads this answer up to its `RESOURCE_RESPONSE_MAX`. */
 		async readResource(uri, signal) {
-			const read = (await request('resources/read', { uri }, signal)) as {
-				contents?: unknown;
-			} | null;
-			return {
-				contents: (Array.isArray(read?.contents) ? read.contents : []) as Array<{
-					uri: string;
-					mimeType?: string;
-					text?: string;
-				}>,
-			};
+			return readContents(await request('resources/read', { uri }, signal));
 		},
 		async close() {
 			const held = handle;

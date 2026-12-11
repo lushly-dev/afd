@@ -13,7 +13,13 @@ import { join } from 'node:path';
 import { type Browser, chromium, type Frame, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { packUmbel, untilInstance } from '../../mounted/support';
-import { OTHER, startViewServer, type ViewServer } from '../../mounted/view-server';
+import {
+	IMAGE,
+	IMAGE_RGBA,
+	OTHER,
+	startViewServer,
+	type ViewServer,
+} from '../../mounted/view-server';
 import {
 	type DeploymentSite,
 	kernelCall,
@@ -257,16 +263,21 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 			{ uri: 'ui://probe/other', mimeType: 'text/html;profile=mcp-app', text: OTHER },
 		]);
 		await untilInstance(page, 'other', 'ready');
-		for (const uri of [
-			'ui://other/thread',
-			'ui://probe/secret',
-			'https://example.com/x',
-			`${site.origin}/deployment.json`,
-			7,
-		]) {
+		for (const uri of ['ui://other/thread', 'ui://probe/secret', 7]) {
 			const refused = await ask(inner, 'resources/read', { uri });
 			expect(refused.result, String(uri)).toBeUndefined();
 			expect(refused.error?.data?.code, String(uri)).toBe('VIEW_CALL_REFUSED');
+		}
+		// Any other scheme is read as one of its instance's images, by a template it advertises: these match none, and
+		// another instance's images are not its own (#4859).
+		for (const uri of [
+			'https://example.com/x',
+			`${site.origin}/deployment.json`,
+			'other://images/dot',
+		]) {
+			const refused = await ask(inner, 'resources/read', { uri });
+			expect(refused.result, uri).toBeUndefined();
+			expect(refused.error?.data?.code, uri).toBe('VIEW_RESOURCE_UNAVAILABLE');
 		}
 		expect(fixture.reads).not.toContain('ui://probe/secret');
 		expect(another.reads).toEqual([]);
@@ -283,6 +294,75 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		);
 		expect(await ask(inner, 'ping', {})).toMatchObject({ result: {} });
 		await page.waitForTimeout(200);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#4859: reads an image its instance serves by an advertised template, and draws it on a canvas', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const { inner } = await slotFrames(page);
+		const toolCalls = () =>
+			(site.relay?.log ?? []).filter(({ rpc }) => rpc?.method === 'tools/call').length;
+		const before = toolCalls();
+		// Inside the view: read the image by its id, then draw it twice, as a `data:` URL and through `createImageBitmap`,
+		// reading back a pixel of each. The view's frame allows `img-src data:` and a canvas (9.3's amendment, item 5).
+		const drawn = await inner.evaluate(async () => {
+			const rpc = (
+				window as unknown as {
+					rpc(
+						method: string,
+						params: unknown
+					): Promise<{
+						result?: { contents: Array<{ uri: string; mimeType: string; blob?: string }> };
+						error?: unknown;
+					}>;
+				}
+			).rpc;
+			const answer = await rpc('resources/read', { uri: 'probe://images/dot' });
+			const content = answer.result?.contents[0];
+			if (!content?.blob) return { answer };
+			const pixel = (source: CanvasImageSource, width: number, height: number) => {
+				const canvas = document.createElement('canvas');
+				canvas.width = width;
+				canvas.height = height;
+				const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+				context.drawImage(source, 0, 0);
+				return Array.from(context.getImageData(1, 1, 1, 1).data);
+			};
+			const image = new Image();
+			image.src = `data:${content.mimeType};base64,${content.blob}`;
+			await image.decode();
+			const bytes = Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0));
+			const bitmap = await createImageBitmap(new Blob([bytes], { type: content.mimeType }));
+			return {
+				uri: content.uri,
+				mimeType: content.mimeType,
+				length: bytes.length,
+				size: [image.naturalWidth, image.naturalHeight],
+				fromUrl: pixel(image, image.naturalWidth, image.naturalHeight),
+				fromBitmap: pixel(bitmap, bitmap.width, bitmap.height),
+			};
+		});
+		expect(drawn).toEqual({
+			uri: 'probe://images/dot',
+			mimeType: 'image/png',
+			length: IMAGE.length,
+			size: [4, 4],
+			fromUrl: [...IMAGE_RGBA],
+			fromBitmap: [...IMAGE_RGBA],
+		});
+		// It reached the instance through the local relay by its template, and called no tool.
+		const methods = (site.relay?.log ?? []).map(({ rpc }) => rpc?.method);
+		expect(methods).toContain('resources/templates/list');
+		expect(fixture.reads).toContain('probe://images/dot');
+		expect(toolCalls()).toBe(before);
+		// An id that is a path, or no image it serves, is refused, saying why.
+		const path = await ask(inner, 'resources/read', { uri: 'probe://images/a/b' });
+		expect(path.error?.data?.code).toBe('VIEW_RESOURCE_UNAVAILABLE');
+		expect(fixture.reads).not.toContain('probe://images/a/b');
+		const missing = await ask(inner, 'resources/read', { uri: 'probe://images/none' });
+		expect(missing.error?.data?.code).toBe('VIEW_RESOURCE_UNAVAILABLE');
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});

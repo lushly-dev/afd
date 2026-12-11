@@ -863,3 +863,133 @@ if ($line) {
         "grandchild process {grandchild_pid} must terminate on mount close even after parent exited"
     );
 }
+
+/// A `resources/read` answer of `blob` base64 characters, as an instance sends an image (#4859).
+fn image_answer(id: u64, blob: usize) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"contents":[{{"uri":"img://a","mimeType":"image/png","blob":"{}"}}]}}}}"#,
+        "A".repeat(blob)
+    )
+}
+
+/// #4859 (phase 5 specification, 9.3's amendment): over `http`, a `resources/read` answer may be up to
+/// `RESOURCE_RESPONSE_MAX`; any other method's past `RESPONSE_MAX` is refused as before, and so is a read's past 12 MiB.
+#[tokio::test]
+async fn a_resource_read_answer_may_be_twelve_mebibytes_and_no_other_more_than_four() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let answers = [
+        image_answer(1, 6 * REQUEST_MAX),
+        image_answer(2, 6 * REQUEST_MAX),
+        image_answer(3, RESOURCE_RESPONSE_MAX),
+    ];
+    let server = tokio::spawn(async move {
+        for body in answers {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let _ = stream.read(&mut buf).await.unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            // A refused answer is dropped part way: the client stops reading.
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(body.as_bytes()).await;
+        }
+    });
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "images",
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("images", notify.clone()).await.unwrap();
+    let request = |id: u64, method: &str| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "uri": "img://a" } });
+    let read = mounts
+        .send(handle, request(1, "resources/read"), notify.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        read["result"]["contents"][0]["blob"].as_str().map(str::len),
+        Some(6 * REQUEST_MAX)
+    );
+    assert_eq!(
+        mounts
+            .send(handle, request(2, "tools/call"), notify.clone())
+            .await
+            .err(),
+        Some(RESULT_INVALID)
+    );
+    assert_eq!(
+        mounts
+            .send(handle, request(3, "resources/read"), notify)
+            .await
+            .err(),
+        Some(RESULT_INVALID)
+    );
+    mounts.close(handle).await.unwrap();
+    server.await.unwrap();
+}
+
+/// #4859 over `stdio`: a line past `RESPONSE_MAX` is read only as the answer to a `resources/read`; another method's
+/// breaks the connection as before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stdio_resource_read_answer_may_pass_four_mebibytes_and_no_other() {
+    let script = r#"
+big() { printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[{"uri":"img://a","blob":"' "$1"; head -c 6291456 /dev/zero | tr '\000' A; printf '"}]}}\n'; }
+read -r line; big 1
+read -r line; big 2
+read -r line
+"#;
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "images",
+        "transport": "stdio",
+        "command": ["sh", "-c", script],
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("images", notify.clone()).await.unwrap();
+    let request = |id: u64, method: &str| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "uri": "img://a" } });
+    let read = mounts
+        .send(handle, request(1, "resources/read"), notify.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        read["result"]["contents"][0]["blob"].as_str().map(str::len),
+        Some(6 * REQUEST_MAX)
+    );
+    assert_eq!(
+        mounts
+            .send(handle, request(2, "tools/call"), notify)
+            .await
+            .err(),
+        Some(UNREACHABLE)
+    );
+    mounts.close(handle).await.unwrap();
+}
+
+#[test]
+fn only_a_resource_read_may_be_answered_past_four_mebibytes() {
+    assert_eq!(RESOURCE_RESPONSE_MAX, 12 * 1024 * 1024);
+    assert_eq!(
+        response_max(&json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read" })),
+        RESOURCE_RESPONSE_MAX
+    );
+    for method in [
+        "tools/call",
+        "resources/list",
+        "resources/templates/list",
+        "initialize",
+    ] {
+        assert_eq!(
+            response_max(&json!({ "jsonrpc": "2.0", "id": 1, "method": method })),
+            RESPONSE_MAX,
+            "{method}"
+        );
+    }
+}
