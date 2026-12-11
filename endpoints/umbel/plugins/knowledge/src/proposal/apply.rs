@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use umbel_okf::frontmatter::split;
 use umbel_okf::rewrite_keys;
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
-use umbel_store::{ContentHash, Expect, Origin, Record, canonical_json};
+use umbel_store::{ContentHash, DerivedFrom, Document, Expect, Origin, Record, canonical_json};
 
 use super::area::{self, Area};
 use super::checks;
@@ -696,6 +696,14 @@ fn apply(
         (meta_hash, last_rev) = (meta.content_hash.to_string(), meta.rev);
     }
 
+    let approved_record = Record {
+        content_hash: ContentHash::parse(&meta_hash)
+            .map_err(|e| fail::host(&HostError::Corrupt(e.to_string())))?,
+        rev: last_rev,
+        ..record
+    };
+    let final_hash = ContentHash::of(&target);
+
     // Step 2: the file, for a collection read from its files.
     if !already && !store_held {
         let expect = match change.op {
@@ -712,11 +720,24 @@ fn apply(
         };
         match cx.content_replace(space, &collection, &file, &target, expect) {
             Ok(_) => {}
-            Err(HostError::Conflict { .. }) => {
+            Err(HostError::Conflict { current }) => {
+                // Another concurrent apply of this proposal already wrote `target`: do not mutate
+                // the `approved` record with `result.error`, which would break the winner's Step 4
+                // compare-and-set on `meta_hash`.
+                if file_already_target(
+                    cx,
+                    space,
+                    &collection,
+                    &file,
+                    current.as_deref(),
+                    &final_hash,
+                ) {
+                    return Err(concurrent_conflict());
+                }
                 return Err(apply_failed(
                     caller,
                     &mut proposal,
-                    &meta_hash,
+                    &approved_record,
                     "the file changed while the proposal was applied",
                 ));
             }
@@ -724,7 +745,6 @@ fn apply(
             Err(error) => return Err(host(&error)),
         }
     }
-    let final_hash = ContentHash::of(&target);
 
     // Step 3: the document.
     let default_type = info
@@ -804,10 +824,19 @@ fn apply(
         }
     }
     let Some((doc_rev, doc_access, doc_sensitivity)) = written else {
+        // Another concurrent apply of this exact decision already wrote the target document, or
+        // this caller can no longer read the document to verify what changed (for example, the
+        // winning apply narrowed its `access` set): leave the `approved` record intact so the
+        // winning caller can finish Step 4.
+        match cx.doc_get(space, &proposal.change.doc) {
+            Ok(Some(stored))
+                if !applied_by_this_decision(&stored, &proposal.id, &meta_hash, &final_hash) => {}
+            _ => return Err(concurrent_conflict()),
+        }
         return Err(apply_failed(
             caller,
             &mut proposal,
-            &meta_hash,
+            &approved_record,
             if store_held {
                 "the document changed while the proposal was applied"
             } else {
@@ -824,14 +853,8 @@ fn apply(
         "path": file,
     }));
     proposal.updated_at = caller.now.clone();
-    let applied_record = Record {
-        content_hash: ContentHash::parse(&meta_hash)
-            .map_err(|e| fail::host(&HostError::Corrupt(e.to_string())))?,
-        rev: last_rev,
-        ..record
-    };
-    let meta = save_next(caller, &proposal, &applied_record)?;
-    let mut envelope = applied_record.envelope.clone();
+    let meta = save_next(caller, &proposal, &approved_record)?;
+    let mut envelope = approved_record.envelope.clone();
     envelope.origin = Origin::UserStated;
     envelope.access.clone_from(&doc_access);
     envelope.sensitivity = Some(doc_sensitivity);
@@ -893,32 +916,72 @@ fn save_next(
         Expect::Hash(record.content_hash.clone()),
     )
     .map_err(|error| match error {
-        HostError::Conflict { .. } => failure(
-            "PROPOSAL_CONFLICT",
-            "another process decided or changed the proposal at the same time; nothing more was done",
-            "Look at the proposal with knowledge-proposal-show and run the command again if it is still pending.",
-        ),
+        HostError::Conflict { .. } => concurrent_conflict(),
         other => host(&other),
     })
 }
 
+/// `PROPOSAL_CONFLICT` when another caller already decided or applied this proposal.
+fn concurrent_conflict() -> Outcome {
+    failure(
+        "PROPOSAL_CONFLICT",
+        "another process decided or changed the proposal at the same time; nothing more was done",
+        "Look at the proposal with knowledge-proposal-show and run the command again if it is still pending.",
+    )
+}
+
+/// Whether a `content_replace` conflict observed the exact bytes this proposal is writing.
+fn file_already_target(
+    cx: &Cx,
+    space: &str,
+    collection: &str,
+    file: &str,
+    current: Option<&str>,
+    final_hash: &ContentHash,
+) -> bool {
+    if let Some(hash) = current {
+        return hash == final_hash.as_str();
+    }
+    cx.content_read(space, collection, file)
+        .is_ok_and(|bytes| ContentHash::of(&bytes) == *final_hash)
+}
+
+/// Whether `stored` was already written by this exact proposal decision (`meta_hash`).
+fn applied_by_this_decision(
+    stored: &Document,
+    proposal_id: &str,
+    meta_hash: &str,
+    final_hash: &ContentHash,
+) -> bool {
+    stored.write.content_hash == *final_hash
+        && stored.write.envelope.derived_from.as_deref()
+            == Some(&[DerivedFrom {
+                kind: "proposal".to_owned(),
+                id: proposal_id.to_owned(),
+                content_hash: meta_hash.to_owned(),
+            }])
+}
+
 /// Note that an apply failed on the proposal (state `approved`, so approve can resume) and answer.
+/// Compare-and-sets against `approved_record` so a stale failure never overwrites an `applied`,
+/// redacted, or later revision of the proposal.
 fn apply_failed(
     caller: &Caller<'_>,
     proposal: &mut Proposal,
-    meta_hash: &str,
+    approved_record: &Record,
     why: &str,
 ) -> Outcome {
     proposal.result = Some(json!({ "error": why }));
     proposal.updated_at.clone_from(&caller.now);
-    if let Ok(Some((_, record))) = common::get(caller, &proposal.id) {
-        let _ = save_next(caller, proposal, &record);
+    if let Err(conflict) = save_next(caller, proposal, approved_record)
+        && conflict.as_value()["error"]["code"] == "PROPOSAL_CONFLICT"
+    {
+        return conflict;
     }
-    let _ = meta_hash;
     failure(
         "PROPOSAL_CONFLICT",
         &format!("{why}; the proposal stays approved and can be applied again"),
-        "Check the document, then run knowledge-approve again to resume, or reject the proposal.",
+        "Check the document, then run knowledge-approve again to resume.",
     )
 }
 

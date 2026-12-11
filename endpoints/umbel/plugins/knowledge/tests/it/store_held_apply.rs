@@ -161,7 +161,32 @@ mod race {
         put_attempts: Arc<AtomicUsize>,
         put_expects: Arc<Mutex<Vec<Expect>>>,
         on_after_approve_saved: Mutex<Option<Hook>>,
+        on_before_content_replace: Mutex<Option<Hook>>,
+        on_after_content_replace: Mutex<Option<Hook>>,
         on_before_put: Mutex<Option<Hook>>,
+        on_after_put: Mutex<Option<Hook>>,
+    }
+
+    impl RacingServices {
+        fn new(
+            store: Arc<SqliteStore>,
+            source: &str,
+            file_bytes: Arc<Mutex<Option<Vec<u8>>>>,
+        ) -> Self {
+            Self {
+                store,
+                reader: ReaderFilter::tokens(["space", "group:platform"]).unwrap(),
+                collection_source: source.to_owned(),
+                file_bytes,
+                put_attempts: Arc::new(AtomicUsize::new(0)),
+                put_expects: Arc::new(Mutex::new(Vec::new())),
+                on_after_approve_saved: Mutex::new(None),
+                on_before_content_replace: Mutex::new(None),
+                on_after_content_replace: Mutex::new(None),
+                on_before_put: Mutex::new(None),
+                on_after_put: Mutex::new(None),
+            }
+        }
     }
 
     fn map_err(err: StoreError) -> HostError {
@@ -234,10 +259,38 @@ mod race {
             _collection: &str,
             _path: &str,
             bytes: &[u8],
-            _expect: Expect,
+            expect: Expect,
         ) -> Result<ContentHash, HostError> {
-            *self.file_bytes.lock().unwrap() = Some(bytes.to_vec());
-            Ok(ContentHash::of(bytes))
+            if let Some(hook) = self.on_before_content_replace.lock().unwrap().take() {
+                hook(&self.store);
+            }
+            let hash = {
+                let mut guard = self.file_bytes.lock().unwrap();
+                let current = guard.as_deref().map(ContentHash::of);
+                let conflict = || HostError::Conflict {
+                    current: current.as_ref().map(ToString::to_string),
+                };
+                match &expect {
+                    Expect::Any => {}
+                    Expect::Absent if current.is_some() => return Err(conflict()),
+                    Expect::Absent => {}
+                    Expect::Hash(expected) if current.as_ref() != Some(expected) => {
+                        return Err(conflict());
+                    }
+                    Expect::Hash(_) => {}
+                    Expect::Rev(_) => {
+                        return Err(HostError::Invalid(
+                            "content_replace does not support Expect::Rev".to_owned(),
+                        ));
+                    }
+                }
+                *guard = Some(bytes.to_vec());
+                ContentHash::of(bytes)
+            };
+            if let Some(hook) = self.on_after_content_replace.lock().unwrap().take() {
+                hook(&self.store);
+            }
+            Ok(hash)
         }
     }
     impl DocumentServices for RacingServices {
@@ -268,7 +321,11 @@ mod race {
             if doc.envelope.version >= 3 && doc.envelope.delegation_chain.is_none() {
                 doc.envelope.delegation_chain = Some(Vec::new());
             }
-            self.store.put_document(doc, expect).map_err(map_err)
+            let meta = self.store.put_document(doc, expect).map_err(map_err)?;
+            if let Some(hook) = self.on_after_put.lock().unwrap().take() {
+                hook(&self.store);
+            }
+            Ok(meta)
         }
     }
     impl RecordServices for RacingServices {
@@ -379,18 +436,13 @@ mod race {
         }
     }
 
-    fn seed_proposal(store: &Arc<SqliteStore>, source: &str) -> String {
+    fn seed_proposal_with_content(store: &Arc<SqliteStore>, source: &str, content: &str) -> String {
         let base = ContentHash::of(RUNBOOK.as_bytes()).to_string();
-        let services = RacingServices {
-            store: Arc::clone(store),
-            reader: ReaderFilter::tokens(["space", "group:platform"]).unwrap(),
-            collection_source: source.to_owned(),
-            file_bytes: Arc::new(Mutex::new(Some(RUNBOOK.as_bytes().to_vec()))),
-            put_attempts: Arc::new(AtomicUsize::new(0)),
-            put_expects: Arc::new(Mutex::new(Vec::new())),
-            on_after_approve_saved: Mutex::new(None),
-            on_before_put: Mutex::new(None),
-        };
+        let services = RacingServices::new(
+            Arc::clone(store),
+            source,
+            Arc::new(Mutex::new(Some(RUNBOOK.as_bytes().to_vec()))),
+        );
         let call = CallContext {
             command: "knowledge-propose".to_owned(),
             trace_id: "trace-propose".to_owned(),
@@ -411,7 +463,7 @@ mod race {
                     "op": "update",
                     "doc": "handbook/runbook",
                     "baseHash": base,
-                    "content": UPDATED,
+                    "content": content,
                 },
                 "rationale": "Procedure update.",
                 "evidence": [{ "kind": "text", "ref": "release notes" }],
@@ -421,6 +473,10 @@ mod race {
         let val = outcome.as_value().clone();
         assert_eq!(val["success"], true, "{val}");
         val["data"]["proposal"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn seed_proposal(store: &Arc<SqliteStore>, source: &str) -> String {
+        seed_proposal_with_content(store, source, UPDATED)
     }
 
     fn run_racing_approve(competing: DocumentWrite) -> (Value, usize, Document, Record) {
@@ -433,16 +489,11 @@ mod race {
 
         let put_attempts = Arc::new(AtomicUsize::new(0));
         let services = RacingServices {
-            store: Arc::clone(&store),
-            reader: ReaderFilter::tokens(["space", "group:platform"]).unwrap(),
-            collection_source: "store".to_owned(),
-            file_bytes: Arc::new(Mutex::new(None)),
             put_attempts: Arc::clone(&put_attempts),
-            put_expects: Arc::new(Mutex::new(Vec::new())),
-            on_after_approve_saved: Mutex::new(None),
             on_before_put: Mutex::new(Some(Box::new(move |s: &SqliteStore| {
                 s.put_document(competing, Expect::Any).unwrap();
             }))),
+            ..RacingServices::new(Arc::clone(&store), "store", Arc::new(Mutex::new(None)))
         };
         let call = CallContext {
             command: "knowledge-approve".to_owned(),
@@ -490,6 +541,13 @@ mod race {
 
         assert_eq!(outcome["success"], false, "{outcome}");
         assert_eq!(outcome["error"]["code"], "PROPOSAL_CONFLICT", "{outcome}");
+        assert!(
+            !outcome["error"]["suggestion"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("reject"),
+            "approved proposals cannot be rejected: {outcome}"
+        );
         assert_eq!(
             attempts, 1,
             "store-held apply must not retry after a lost compare-and-set race"
@@ -517,6 +575,13 @@ mod race {
 
         assert_eq!(outcome["success"], false, "{outcome}");
         assert_eq!(outcome["error"]["code"], "PROPOSAL_CONFLICT", "{outcome}");
+        assert!(
+            !outcome["error"]["suggestion"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("reject"),
+            "approved proposals cannot be rejected: {outcome}"
+        );
         assert_eq!(
             attempts, 1,
             "store-held apply must not retry after an access-only race"
@@ -549,16 +614,11 @@ mod race {
         let competing = make_doc(UPDATED, &["group:platform"], Sensitivity::Restricted);
         let put_attempts = Arc::new(AtomicUsize::new(0));
         let services = RacingServices {
-            store: Arc::clone(&store),
-            reader: ReaderFilter::tokens(["space", "group:platform"]).unwrap(),
-            collection_source: "store".to_owned(),
-            file_bytes: Arc::new(Mutex::new(None)),
             put_attempts: Arc::clone(&put_attempts),
-            put_expects: Arc::new(Mutex::new(Vec::new())),
             on_after_approve_saved: Mutex::new(Some(Box::new(move |s: &SqliteStore| {
                 s.put_document(competing, Expect::Any).unwrap();
             }))),
-            on_before_put: Mutex::new(None),
+            ..RacingServices::new(Arc::clone(&store), "store", Arc::new(Mutex::new(None)))
         };
         let call = CallContext {
             command: "knowledge-approve".to_owned(),
@@ -615,16 +675,16 @@ mod race {
         let put_attempts = Arc::new(AtomicUsize::new(0));
         let put_expects = Arc::new(Mutex::new(Vec::new()));
         let services = RacingServices {
-            store: Arc::clone(&store),
-            reader: ReaderFilter::tokens(["space", "group:platform"]).unwrap(),
-            collection_source: "files".to_owned(),
-            file_bytes: Arc::new(Mutex::new(Some(RUNBOOK.as_bytes().to_vec()))),
             put_attempts: Arc::clone(&put_attempts),
             put_expects: Arc::clone(&put_expects),
-            on_after_approve_saved: Mutex::new(None),
             on_before_put: Mutex::new(Some(Box::new(move |s: &SqliteStore| {
                 s.put_document(metadata_only, Expect::Any).unwrap();
             }))),
+            ..RacingServices::new(
+                Arc::clone(&store),
+                "files",
+                Arc::new(Mutex::new(Some(RUNBOOK.as_bytes().to_vec()))),
+            )
         };
         let call = CallContext {
             command: "knowledge-approve".to_owned(),
@@ -650,6 +710,389 @@ mod race {
         assert!(
             matches!(expects.as_slice(), [Expect::Hash(_)]),
             "file-backed apply must retain Expect::Hash for existing documents, got {expects:?}"
+        );
+    }
+
+    fn approve_call(trace_id: &str) -> CallContext {
+        CallContext {
+            command: "knowledge-approve".to_owned(),
+            trace_id: trace_id.to_owned(),
+            space: Some("main".to_owned()),
+            spaces: vec!["main".to_owned()],
+            actor_kind: "human".to_owned(),
+            actor_id: Some("ada".to_owned()),
+            interface: "cli".to_owned(),
+            person: true,
+            ..CallContext::default()
+        }
+    }
+
+    #[test]
+    fn concurrent_file_backed_apply_applies_once_when_second_caller_loses_content_replace() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let timeout = Duration::from_secs(5);
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(SqliteStore::open(dir.path(), "main", StoreOptions::default()).unwrap());
+        let initial = make_doc(RUNBOOK, &["space"], Sensitivity::Internal);
+        store.put_document(initial, Expect::Absent).unwrap();
+        let proposal_id = seed_proposal(&store, "files");
+        let file_bytes = Arc::new(Mutex::new(Some(RUNBOOK.as_bytes().to_vec())));
+
+        let (approved_tx, approved_rx) = mpsc::channel();
+        let (file_read_tx, file_read_rx) = mpsc::channel();
+        let (replaced_tx, replaced_rx) = mpsc::channel();
+        let (call2_done_tx, call2_done_rx) = mpsc::channel();
+
+        let store2 = Arc::clone(&store);
+        let file_bytes2 = Arc::clone(&file_bytes);
+        let proposal_id2 = proposal_id.clone();
+        let handle2 = std::thread::spawn(move || {
+            approved_rx.recv_timeout(timeout).unwrap();
+            let services2 = RacingServices {
+                on_before_content_replace: Mutex::new(Some(Box::new(move |_| {
+                    file_read_tx.send(()).unwrap();
+                    replaced_rx.recv_timeout(timeout).unwrap();
+                }))),
+                ..RacingServices::new(store2, "files", file_bytes2)
+            };
+            let mut cx2 = Cx::new(approve_call("trace-approve-2"), services2);
+            let outcome = umbel_plugin_knowledge::plugin().handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id2 }),
+                &mut cx2,
+            );
+            let val = outcome.as_value().clone();
+            call2_done_tx.send(()).unwrap();
+            val
+        });
+
+        let services1 = RacingServices {
+            on_after_approve_saved: Mutex::new(Some(Box::new(move |_| {
+                approved_tx.send(()).unwrap();
+                file_read_rx.recv_timeout(timeout).unwrap();
+            }))),
+            on_after_content_replace: Mutex::new(Some(Box::new(move |_| {
+                replaced_tx.send(()).unwrap();
+                call2_done_rx.recv_timeout(timeout).unwrap();
+            }))),
+            ..RacingServices::new(Arc::clone(&store), "files", Arc::clone(&file_bytes))
+        };
+        let mut cx1 = Cx::new(approve_call("trace-approve-1"), services1);
+        let outcome1 = umbel_plugin_knowledge::plugin()
+            .handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id }),
+                &mut cx1,
+            )
+            .as_value()
+            .clone();
+        let outcome2 = handle2.join().unwrap();
+
+        assert_eq!(
+            outcome1["success"], true,
+            "call 1: {outcome1}\ncall 2: {outcome2}"
+        );
+        assert_eq!(outcome1["data"]["applied"], true, "{outcome1}");
+        assert_eq!(outcome2["success"], false, "{outcome2}");
+        assert_eq!(outcome2["error"]["code"], "PROPOSAL_CONFLICT", "{outcome2}");
+        let final_proposal = store
+            .get_record(
+                "knowledge",
+                "proposal",
+                &proposal_id,
+                &ReaderFilter::derivation(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_proposal.body["state"], "applied",
+            "{}",
+            final_proposal.body
+        );
+        assert_eq!(
+            file_bytes.lock().unwrap().as_deref(),
+            Some(UPDATED.as_bytes())
+        );
+    }
+
+    #[test]
+    fn concurrent_store_held_apply_applies_once_when_second_caller_loses_doc_put() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let timeout = Duration::from_secs(5);
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(SqliteStore::open(dir.path(), "main", StoreOptions::default()).unwrap());
+        let initial = make_doc(RUNBOOK, &["space"], Sensitivity::Internal);
+        store.put_document(initial, Expect::Absent).unwrap();
+        let proposal_id = seed_proposal(&store, "store");
+
+        let (approved_tx, approved_rx) = mpsc::channel();
+        let (doc_read_tx, doc_read_rx) = mpsc::channel();
+        let (put_done_tx, put_done_rx) = mpsc::channel();
+        let (call2_done_tx, call2_done_rx) = mpsc::channel();
+
+        let store2 = Arc::clone(&store);
+        let proposal_id2 = proposal_id.clone();
+        let handle2 = std::thread::spawn(move || {
+            approved_rx.recv_timeout(timeout).unwrap();
+            let services2 = RacingServices {
+                on_before_put: Mutex::new(Some(Box::new(move |_| {
+                    doc_read_tx.send(()).unwrap();
+                    put_done_rx.recv_timeout(timeout).unwrap();
+                }))),
+                ..RacingServices::new(store2, "store", Arc::new(Mutex::new(None)))
+            };
+            let mut cx2 = Cx::new(approve_call("trace-store-2"), services2);
+            let outcome = umbel_plugin_knowledge::plugin().handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id2 }),
+                &mut cx2,
+            );
+            let val = outcome.as_value().clone();
+            call2_done_tx.send(()).unwrap();
+            val
+        });
+
+        let services1 = RacingServices {
+            on_after_approve_saved: Mutex::new(Some(Box::new(move |_| {
+                approved_tx.send(()).unwrap();
+                doc_read_rx.recv_timeout(timeout).unwrap();
+            }))),
+            on_after_put: Mutex::new(Some(Box::new(move |_| {
+                put_done_tx.send(()).unwrap();
+                call2_done_rx.recv_timeout(timeout).unwrap();
+            }))),
+            ..RacingServices::new(Arc::clone(&store), "store", Arc::new(Mutex::new(None)))
+        };
+        let mut cx1 = Cx::new(approve_call("trace-store-1"), services1);
+        let outcome1 = umbel_plugin_knowledge::plugin()
+            .handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id }),
+                &mut cx1,
+            )
+            .as_value()
+            .clone();
+        let outcome2 = handle2.join().unwrap();
+
+        assert_eq!(
+            outcome1["success"], true,
+            "call 1: {outcome1}\ncall 2: {outcome2}"
+        );
+        assert_eq!(outcome1["data"]["applied"], true, "{outcome1}");
+        assert_eq!(outcome2["success"], false, "{outcome2}");
+        assert_eq!(outcome2["error"]["code"], "PROPOSAL_CONFLICT", "{outcome2}");
+        let final_proposal = store
+            .get_record(
+                "knowledge",
+                "proposal",
+                &proposal_id,
+                &ReaderFilter::derivation(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_proposal.body["state"], "applied",
+            "{}",
+            final_proposal.body
+        );
+        let final_doc = store
+            .get_document("handbook/runbook", &ReaderFilter::derivation())
+            .unwrap()
+            .unwrap();
+        assert_eq!(final_doc.write.bytes, UPDATED.as_bytes());
+    }
+
+    #[test]
+    fn concurrent_store_held_apply_with_narrowed_access_applies_once() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // Proposal narrows `access` to `group:security`, which excludes the racing caller's
+        // reader filter (`["space", "group:platform"]`). After Call 1 wins `doc_put`, Call 2's
+        // post-conflict `doc_get` returns `None`; Call 2 must leave the `approved` record intact
+        // so Call 1 can complete Step 4 (`applied`).
+        const NARROWED: &str = "---\ntitle: Rolling back\ntype: runbook\naccess:\n  - group:security\n---\n# Rolling back\n\nUse the previous release tag, then verify.\n";
+        let timeout = Duration::from_secs(5);
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(SqliteStore::open(dir.path(), "main", StoreOptions::default()).unwrap());
+        let initial = make_doc(RUNBOOK, &["space"], Sensitivity::Internal);
+        store.put_document(initial, Expect::Absent).unwrap();
+        let proposal_id = seed_proposal_with_content(&store, "store", NARROWED);
+
+        let (approved_tx, approved_rx) = mpsc::channel();
+        let (doc_read_tx, doc_read_rx) = mpsc::channel();
+        let (put_done_tx, put_done_rx) = mpsc::channel();
+        let (call2_done_tx, call2_done_rx) = mpsc::channel();
+
+        let store2 = Arc::clone(&store);
+        let proposal_id2 = proposal_id.clone();
+        let handle2 = std::thread::spawn(move || {
+            approved_rx.recv_timeout(timeout).unwrap();
+            let services2 = RacingServices {
+                on_before_put: Mutex::new(Some(Box::new(move |_| {
+                    doc_read_tx.send(()).unwrap();
+                    put_done_rx.recv_timeout(timeout).unwrap();
+                }))),
+                ..RacingServices::new(store2, "store", Arc::new(Mutex::new(None)))
+            };
+            let mut cx2 = Cx::new(approve_call("trace-narrow-2"), services2);
+            let outcome = umbel_plugin_knowledge::plugin().handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id2 }),
+                &mut cx2,
+            );
+            let val = outcome.as_value().clone();
+            call2_done_tx.send(()).unwrap();
+            val
+        });
+
+        let services1 = RacingServices {
+            on_after_approve_saved: Mutex::new(Some(Box::new(move |_| {
+                approved_tx.send(()).unwrap();
+                doc_read_rx.recv_timeout(timeout).unwrap();
+            }))),
+            on_after_put: Mutex::new(Some(Box::new(move |_| {
+                put_done_tx.send(()).unwrap();
+                call2_done_rx.recv_timeout(timeout).unwrap();
+            }))),
+            ..RacingServices::new(Arc::clone(&store), "store", Arc::new(Mutex::new(None)))
+        };
+        let mut cx1 = Cx::new(approve_call("trace-narrow-1"), services1);
+        let outcome1 = umbel_plugin_knowledge::plugin()
+            .handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id }),
+                &mut cx1,
+            )
+            .as_value()
+            .clone();
+        let outcome2 = handle2.join().unwrap();
+
+        assert_eq!(
+            outcome1["success"], true,
+            "call 1: {outcome1}\ncall 2: {outcome2}"
+        );
+        assert_eq!(outcome1["data"]["applied"], true, "{outcome1}");
+        assert_eq!(outcome2["success"], false, "{outcome2}");
+        assert_eq!(outcome2["error"]["code"], "PROPOSAL_CONFLICT", "{outcome2}");
+        let final_proposal = store
+            .get_record(
+                "knowledge",
+                "proposal",
+                &proposal_id,
+                &ReaderFilter::derivation(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_proposal.body["state"], "applied",
+            "{}",
+            final_proposal.body
+        );
+        let final_doc = store
+            .get_document("handbook/runbook", &ReaderFilter::derivation())
+            .unwrap()
+            .unwrap();
+        assert_eq!(final_doc.write.bytes, NARROWED.as_bytes());
+        assert_eq!(
+            final_doc.write.access.tokens(),
+            &["group:security".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_stale_apply_failure_does_not_overwrite_an_already_applied_proposal() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let timeout = Duration::from_secs(5);
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(SqliteStore::open(dir.path(), "main", StoreOptions::default()).unwrap());
+        let initial = make_doc(RUNBOOK, &["space"], Sensitivity::Internal);
+        store.put_document(initial, Expect::Absent).unwrap();
+        let proposal_id = seed_proposal(&store, "files");
+        let file_bytes = Arc::new(Mutex::new(Some(RUNBOOK.as_bytes().to_vec())));
+
+        let (approved_tx, approved_rx) = mpsc::channel();
+        let (file_read_tx, file_read_rx) = mpsc::channel();
+        let (applied_tx, applied_rx) = mpsc::channel();
+
+        let store2 = Arc::clone(&store);
+        let file_bytes2 = Arc::clone(&file_bytes);
+        let proposal_id2 = proposal_id.clone();
+        let handle2 = std::thread::spawn(move || {
+            approved_rx.recv_timeout(timeout).unwrap();
+            let services2 = RacingServices {
+                on_before_content_replace: Mutex::new(Some(Box::new(move |_| {
+                    file_read_tx.send(()).unwrap();
+                    applied_rx.recv_timeout(timeout).unwrap();
+                }))),
+                ..RacingServices::new(store2, "files", file_bytes2)
+            };
+            let mut cx2 = Cx::new(approve_call("trace-stale-2"), services2);
+            umbel_plugin_knowledge::plugin()
+                .handle(
+                    "knowledge-approve",
+                    json!({ "proposal": proposal_id2 }),
+                    &mut cx2,
+                )
+                .as_value()
+                .clone()
+        });
+
+        let services1 = RacingServices {
+            on_after_approve_saved: Mutex::new(Some(Box::new(move |_| {
+                approved_tx.send(()).unwrap();
+                file_read_rx.recv_timeout(timeout).unwrap();
+            }))),
+            ..RacingServices::new(Arc::clone(&store), "files", Arc::clone(&file_bytes))
+        };
+        let mut cx1 = Cx::new(approve_call("trace-stale-1"), services1);
+        let outcome1 = umbel_plugin_knowledge::plugin()
+            .handle(
+                "knowledge-approve",
+                json!({ "proposal": proposal_id }),
+                &mut cx1,
+            )
+            .as_value()
+            .clone();
+        // After Call 1 finishes `applied`, an external writer modifies the file to `OTHER` so Call 2's
+        // `content_replace` fails with a non-target hash and enters `apply_failed`.
+        *file_bytes.lock().unwrap() = Some(OTHER.as_bytes().to_vec());
+        applied_tx.send(()).unwrap();
+        let outcome2 = handle2.join().unwrap();
+
+        assert_eq!(outcome1["success"], true, "{outcome1}");
+        assert_eq!(outcome2["success"], false, "{outcome2}");
+        assert_eq!(outcome2["error"]["code"], "PROPOSAL_CONFLICT", "{outcome2}");
+        assert!(
+            outcome2["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("another process decided or changed the proposal"),
+            "stale apply_failed must report concurrent conflict, not stays approved: {outcome2}"
+        );
+        let final_proposal = store
+            .get_record(
+                "knowledge",
+                "proposal",
+                &proposal_id,
+                &ReaderFilter::derivation(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_proposal.body["state"], "applied",
+            "stale apply_failed must never overwrite an applied proposal: {}",
+            final_proposal.body
         );
     }
 }
