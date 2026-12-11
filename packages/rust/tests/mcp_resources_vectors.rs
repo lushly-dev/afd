@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use afd::server::{
-    McpServer, ResourceContents, ResourceEntry, ResourceProvider, ResourceReadError, Skill,
-    SkillCatalog, MCP_APP_MIME_TYPE,
+    McpServer, ResourceContents, ResourceEntry, ResourceProvider, ResourceReadError,
+    ResourceTemplate, Skill, SkillCatalog, MCP_APP_MIME_TYPE,
 };
 use afd::CommandRegistry;
 use async_trait::async_trait;
@@ -899,4 +899,172 @@ fn skill_catalog_does_not_misclassify_invalid_paths_containing_more_than() {
         matches!(err, afd::server::SkillError::InvalidSkill(_)),
         "expected InvalidSkill for invalid path containing 'more than ', got {err:?}"
     );
+}
+
+fn template_from_case(raw: &Value) -> ResourceTemplate {
+    let mut tmpl = ResourceTemplate::new(
+        raw["uriTemplate"].as_str().unwrap(),
+        raw["name"].as_str().unwrap(),
+    );
+    if let Some(title) = raw["title"].as_str() {
+        tmpl = tmpl.with_title(title);
+    }
+    if let Some(description) = raw["description"].as_str() {
+        tmpl = tmpl.with_description(description);
+    }
+    if let Some(icons) = raw.get("icons") {
+        tmpl = tmpl.with_icons(icons.clone());
+    }
+    if let Some(annotations) = raw.get("annotations") {
+        tmpl = tmpl.with_annotations(annotations.clone());
+    }
+    if let Some(mime_type) = raw["mimeType"].as_str() {
+        tmpl = tmpl.with_mime_type(mime_type);
+    }
+    if let Some(meta) = raw["_meta"].as_object() {
+        for (key, value) in meta {
+            tmpl = tmpl.with_meta(key, value.clone());
+        }
+    }
+    tmpl
+}
+
+struct TemplateProvider {
+    templates: Arc<std::sync::Mutex<Vec<ResourceTemplate>>>,
+}
+
+impl TemplateProvider {
+    fn new(templates: Vec<ResourceTemplate>) -> Self {
+        Self {
+            templates: Arc::new(std::sync::Mutex::new(templates)),
+        }
+    }
+}
+
+#[async_trait]
+impl ResourceProvider for TemplateProvider {
+    fn list(&self) -> Vec<ResourceEntry> {
+        Vec::new()
+    }
+
+    fn templates(&self) -> Vec<ResourceTemplate> {
+        self.templates.lock().unwrap().clone()
+    }
+
+    async fn read(&self, uri: &str) -> Result<ResourceContents, ResourceReadError> {
+        match uri {
+            "notes://image/7" => Ok(ResourceContents::new(vec![0xff, 0x00, 0xfe])),
+            _ => Err(ResourceReadError::NotFound),
+        }
+    }
+}
+
+#[test]
+fn resource_template_cases_are_checked_at_start() {
+    let cases = cases();
+    let templates = cases["resourceTemplates"].as_array().unwrap();
+    assert!(!templates.is_empty());
+
+    for case in templates {
+        let tmpl = template_from_case(&case["template"]);
+        let server = McpServer::new(empty_registry(), "templates", "1.0.0")
+            .with_resources(TemplateProvider::new(vec![tmpl]));
+        if case["allowed"] == true {
+            assert_eq!(server.validate(), Ok(()), "{case}");
+        } else {
+            let error = server
+                .validate()
+                .expect_err(&format!("expected failure: {case}"))
+                .to_string();
+            let uri_template = case["template"]["uriTemplate"].as_str().unwrap();
+            assert!(
+                error.contains(uri_template),
+                "{}: expected {uri_template:?} in {error:?}",
+                case["name"]
+            );
+        }
+    }
+
+    // Two templates sharing one uriTemplate must fail naming it.
+    let first = &templates[0]["template"];
+    let dup = McpServer::new(empty_registry(), "dup-templates", "1.0.0").with_resources(
+        TemplateProvider::new(vec![template_from_case(first), template_from_case(first)]),
+    );
+    let error = dup.validate().unwrap_err().to_string();
+    let uri_template = first["uriTemplate"].as_str().unwrap();
+    assert!(error.contains(uri_template), "{error}");
+}
+
+#[test]
+fn resource_templates_with_malformed_mcp_fields_fail_at_validate() {
+    for bad in [
+        ResourceTemplate::new("notes://image/{id}", "Image").with_icons(json!("bad")),
+        ResourceTemplate::new("notes://image/{id}", "Image")
+            .with_annotations(json!({ "priority": "high" })),
+    ] {
+        let server = McpServer::new(empty_registry(), "bad-mcp-fields", "1.0.0")
+            .with_resources(TemplateProvider::new(vec![bad]));
+        let error = server.validate().unwrap_err().to_string();
+        assert!(error.contains("notes://image/{id}"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn resource_templates_are_listed_in_order_frozen_and_described_uris_are_read() {
+    let cases = cases();
+    let allowed_raw: Vec<Value> = cases["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["allowed"] == true)
+        .map(|case| case["template"].clone())
+        .collect();
+    let built_templates: Vec<ResourceTemplate> =
+        allowed_raw.iter().map(template_from_case).collect();
+
+    let provider = TemplateProvider::new(built_templates);
+    let mutate = Arc::clone(&provider.templates);
+    let server = McpServer::new(empty_registry(), "templates", "1.0.0")
+        .with_tools_list_ttl_ms(12_345)
+        .with_resources(provider);
+    assert_eq!(server.validate(), Ok(()));
+
+    // Fixed when the server is built: mutating the provider's templates afterward has no effect.
+    mutate.lock().unwrap().clear();
+
+    for lane in LANES {
+        let mut client = Client::connect(server.clone(), lane).await;
+        let listed = client.call("resources/templates/list", json!({})).await;
+        assert_eq!(
+            listed["result"]["resourceTemplates"],
+            Value::Array(allowed_raw.clone()),
+            "{lane:?}"
+        );
+        if lane.modern() {
+            assert_eq!(listed["result"]["ttlMs"], 12_345, "{lane:?}");
+            assert_eq!(listed["result"]["cacheScope"], "public", "{lane:?}");
+        }
+
+        let resources = client.call("resources/list", json!({})).await;
+        assert_eq!(resources["result"]["resources"], json!([]), "{lane:?}");
+
+        let hit = client
+            .call("resources/read", json!({ "uri": "notes://image/7" }))
+            .await;
+        assert_eq!(
+            hit["result"]["contents"],
+            json!([{ "uri": "notes://image/7", "blob": "/wD+" }]),
+            "{lane:?}"
+        );
+
+        let miss = client
+            .call("resources/read", json!({ "uri": "notes://image/8" }))
+            .await;
+        assert_eq!(error_of(&miss).0, -32602, "{lane:?}");
+
+        let bad_cursor = client
+            .call("resources/templates/list", json!({ "cursor": "x" }))
+            .await;
+        assert_eq!(error_of(&bad_cursor).0, -32602, "{lane:?}");
+    }
 }

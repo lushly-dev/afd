@@ -198,6 +198,114 @@ impl ResourceEntry {
     }
 }
 
+/// One item of `resources/templates/list` (`spec/mcp-resources.md`, R5): the form of URIs a
+/// [`ResourceProvider`] reads without listing each one.
+#[derive(Debug, Clone)]
+pub struct ResourceTemplate {
+    uri_template: String,
+    name: String,
+    title: Option<String>,
+    description: Option<String>,
+    icons: Option<Value>,
+    annotations: Option<Value>,
+    mime_type: Option<String>,
+    meta: Map<String, Value>,
+}
+
+impl ResourceTemplate {
+    /// A template with the two required fields: an RFC 6570 `uri_template` starting with a literal
+    /// scheme, unique in the server, and a non-empty `name`.
+    pub fn new(uri_template: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            uri_template: uri_template.into(),
+            name: name.into(),
+            title: None,
+            description: None,
+            icons: None,
+            annotations: None,
+            mime_type: None,
+            meta: Map::new(),
+        }
+    }
+
+    /// The template's `title`.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// The template's `description`.
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The template's `icons`, passed through as MCP defines them.
+    #[must_use]
+    pub fn with_icons(mut self, icons: Value) -> Self {
+        self.icons = Some(icons);
+        self
+    }
+
+    /// The template's `annotations`, passed through as MCP defines them.
+    #[must_use]
+    pub fn with_annotations(mut self, annotations: Value) -> Self {
+        self.annotations = Some(annotations);
+        self
+    }
+
+    /// The template's `mimeType`, set only when every URI of this form has that type. A `ui://`
+    /// template must use [`MCP_APP_MIME_TYPE`].
+    #[must_use]
+    pub fn with_mime_type(mut self, mime_type: impl Into<String>) -> Self {
+        self.mime_type = Some(mime_type.into());
+        self
+    }
+
+    /// Add an extra `_meta` entry under the key rule (`spec/mcp-resources.md`, T2), where `ui` is
+    /// not allowed on a resource template.
+    #[must_use]
+    pub fn with_meta(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.meta.insert(key.into(), value);
+        self
+    }
+
+    /// The template's `uriTemplate`.
+    pub fn uri_template(&self) -> &str {
+        &self.uri_template
+    }
+
+    /// The `resources/templates/list` item, `_meta` included.
+    fn to_json(&self) -> Value {
+        let mut item = Map::new();
+        item.insert("uriTemplate".into(), json!(self.uri_template));
+        item.insert("name".into(), json!(self.name));
+        for (key, value) in [
+            ("title", self.title.as_ref().map(|value| json!(value))),
+            (
+                "description",
+                self.description.as_ref().map(|value| json!(value)),
+            ),
+            ("icons", self.icons.clone()),
+            ("annotations", self.annotations.clone()),
+            (
+                "mimeType",
+                self.mime_type.as_ref().map(|value| json!(value)),
+            ),
+        ] {
+            if let Some(value) = value {
+                item.insert(key.into(), value);
+            }
+        }
+        if !self.meta.is_empty() {
+            item.insert("_meta".into(), Value::Object(self.meta.clone()));
+        }
+        Value::Object(item)
+    }
+}
+
 /// What [`ResourceProvider::read`] returns: the bytes of one resource.
 ///
 /// The server sends them as `text` when they are valid UTF-8 and as `blob` (standard base64)
@@ -261,6 +369,14 @@ pub enum ResourceReadError {
 pub trait ResourceProvider: Send + Sync {
     /// The entries, in the order `resources/list` returns them.
     fn list(&self) -> Vec<ResourceEntry>;
+
+    /// The resource templates `resources/templates/list` answers, in this order
+    /// (`spec/mcp-resources.md`, R5). Read and checked once when the provider is attached to
+    /// [`McpServer::with_resources`], and the same for every caller: name nothing in them that a
+    /// caller may not know. Default: empty.
+    fn templates(&self) -> Vec<ResourceTemplate> {
+        Vec::new()
+    }
 
     /// The content at `uri`. A server MAY serve a URI it does not list, so this is called for
     /// every URI that is not a skill file and not an entry with its bytes up front. Default:
@@ -326,6 +442,174 @@ fn scheme_of(uri: &str) -> Option<&str> {
     (valid && !rest.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(scheme)
 }
 
+/// Parse one RFC 6570 `varchar` (`ALPHA / DIGIT / "_" / pct-encoded`) at `bytes[i]`.
+fn parse_varchar(bytes: &[u8], i: usize) -> Option<usize> {
+    let b = *bytes.get(i)?;
+    if b.is_ascii_alphanumeric() || b == b'_' {
+        return Some(i + 1);
+    }
+    if b == b'%'
+        && i + 2 < bytes.len()
+        && bytes[i + 1].is_ascii_hexdigit()
+        && bytes[i + 2].is_ascii_hexdigit()
+    {
+        return Some(i + 3);
+    }
+    None
+}
+
+/// Parse one RFC 6570 expression `{ [operator] variable-list }` starting at `bytes[start] == b'{'`.
+fn parse_template_expression(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    if i < bytes.len() && matches!(bytes[i], b'+' | b'#' | b'.' | b'/' | b';' | b'?' | b'&') {
+        i += 1;
+    }
+    loop {
+        // varname = varchar *( ["."] varchar )
+        i = parse_varchar(bytes, i)?;
+        while i < bytes.len() {
+            if bytes[i] == b'.' {
+                i = parse_varchar(bytes, i + 1)?;
+            } else if let Some(next) = parse_varchar(bytes, i) {
+                i = next;
+            } else {
+                break;
+            }
+        }
+        // modifier-level4 = ":" %x31-39 0*3DIGIT / "*"
+        if i < bytes.len() && bytes[i] == b'*' {
+            i += 1;
+        } else if i < bytes.len() && bytes[i] == b':' {
+            i += 1;
+            if i >= bytes.len() || !matches!(bytes[i], b'1'..=b'9') {
+                return None;
+            }
+            i += 1;
+            let mut extra = 0;
+            while extra < 3 && i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+                extra += 1;
+            }
+        }
+        match bytes.get(i).copied() {
+            Some(b',') => i += 1,
+            Some(b'}') => return Some(i + 1),
+            _ => return None,
+        }
+    }
+}
+
+/// Validate RFC 6570 URI template grammar with erratum 6937 (allowing `'` in literals).
+fn is_valid_uri_template(template: &str) -> bool {
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'{' {
+            let Some(next) = parse_template_expression(bytes, i) else {
+                return false;
+            };
+            i = next;
+        } else if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+        } else if b < 0x80 {
+            if b <= 0x20
+                || b == 0x7F
+                || matches!(
+                    b,
+                    b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}'
+                )
+            {
+                return false;
+            }
+            i += 1;
+        } else {
+            let Some(ch) = template[i..].chars().next() else {
+                return false;
+            };
+            if ch.is_control() || ch.is_whitespace() {
+                return false;
+            }
+            i += ch.len_utf8();
+        }
+    }
+    true
+}
+
+/// Check the fields shared by a resource entry (R2) and a resource template (R5).
+fn check_description(
+    name: &str,
+    mime_type: Option<&str>,
+    meta: &Map<String, Value>,
+    scheme: &str,
+    fail: impl Fn(&str) -> String,
+) -> Result<(), String> {
+    if name.is_empty() {
+        return Err(fail("the name must not be empty"));
+    }
+    if scheme.eq_ignore_ascii_case("skill") {
+        return Err(fail(
+            "the skill:// scheme belongs to the skill catalog (McpServer::with_skills)",
+        ));
+    }
+    if scheme.eq_ignore_ascii_case("ui") && mime_type != Some(MCP_APP_MIME_TYPE) {
+        return Err(fail(&format!(
+            "a ui:// resource must have the mimeType {MCP_APP_MIME_TYPE}"
+        )));
+    }
+    for (key, value) in meta {
+        check_meta_entry(key, value, false).map_err(|reason| fail(&reason.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Check a provider's resource templates against R5.
+///
+/// # Errors
+/// A message naming the template.
+pub(super) fn check_templates(templates: &[ResourceTemplate]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for template in templates {
+        let fail = |rule: &str| format!("resource template \"{}\": {rule}", template.uri_template);
+        if !is_valid_uri_template(&template.uri_template) {
+            return Err(fail("the uriTemplate must be an RFC 6570 URI template"));
+        }
+        let Some(scheme) = scheme_of(&template.uri_template) else {
+            return Err(fail("the uriTemplate must start with a literal scheme"));
+        };
+        if !seen.insert(template.uri_template.as_str()) {
+            return Err(fail("the uriTemplate is used by another template"));
+        }
+        check_description(
+            &template.name,
+            template.mime_type.as_deref(),
+            &template.meta,
+            scheme,
+            fail,
+        )?;
+    }
+    Ok(())
+}
+
+/// Validate and snapshot a provider's resource templates when the server is built (R5).
+pub(super) fn prepare_templates(templates: &[ResourceTemplate]) -> Result<Vec<Value>, String> {
+    check_templates(templates)?;
+    let mut items = Vec::with_capacity(templates.len());
+    for template in templates {
+        let item = template.to_json();
+        serde_json::from_value::<rmcp::model::ResourceTemplate>(item.clone())
+            .map_err(|err| format!("resource template \"{}\": {err}", template.uri_template))?;
+        items.push(item);
+    }
+    Ok(items)
+}
+
 /// Check a provider's entries against R2.
 ///
 /// # Errors
@@ -340,24 +624,13 @@ pub(super) fn check_entries(entries: &[ResourceEntry]) -> Result<(), String> {
         if !seen.insert(entry.uri.as_str()) {
             return Err(fail("the uri is used by another entry"));
         }
-        if entry.name.is_empty() {
-            return Err(fail("the name must not be empty"));
-        }
-        if scheme.eq_ignore_ascii_case("skill") {
-            return Err(fail(
-                "the skill:// scheme belongs to the skill catalog (McpServer::with_skills)",
-            ));
-        }
-        if scheme.eq_ignore_ascii_case("ui")
-            && entry.mime_type.as_deref() != Some(MCP_APP_MIME_TYPE)
-        {
-            return Err(fail(&format!(
-                "a ui:// entry must have the mimeType {MCP_APP_MIME_TYPE}"
-            )));
-        }
-        for (key, value) in &entry.meta {
-            check_meta_entry(key, value, false).map_err(|reason| fail(&reason.to_string()))?;
-        }
+        check_description(
+            &entry.name,
+            entry.mime_type.as_deref(),
+            &entry.meta,
+            scheme,
+            fail,
+        )?;
         if let Some(content) = &entry.content {
             if entry.size != Some(content.bytes.len() as u64) {
                 return Err(fail(
@@ -447,8 +720,11 @@ impl McpServer {
             .unwrap_or(super::DEFAULT_TOOLS_LIST_TTL_MS)
     }
 
-    /// Check the provider's entries (R2). The catalog was checked when it was built.
+    /// Check the provider's entries (R2) and templates (R5). The catalog was checked when built.
     pub(super) fn validate_resources(&self) -> Result<(), String> {
+        if let Some(templates) = &self.inner.resource_templates {
+            templates.as_ref().as_ref().map_err(Clone::clone)?;
+        }
         match &self.inner.resources {
             Some(provider) => check_entries(&provider.list()),
             None => Ok(()),
@@ -508,14 +784,21 @@ impl McpServer {
         if !self.serves_resources() {
             return Ok(ListResourceTemplatesResult::default());
         }
-        refuse_cursor(request.as_ref().and_then(|request| request.cursor.as_ref()))?;
-        serde_json::from_value(with_hints(
-            json!({ "resourceTemplates": [] }),
-            confirmations::is_modern(context),
-            self.resources_ttl_ms(),
-            "public",
-        ))
-        .map_err(internal)
+        panic_guard::guard_request(async {
+            refuse_cursor(request.as_ref().and_then(|request| request.cursor.as_ref()))?;
+            let templates = match &self.inner.resource_templates {
+                Some(prepared) => prepared.as_ref().as_ref().map_err(internal)?.clone(),
+                None => Vec::new(),
+            };
+            serde_json::from_value(with_hints(
+                json!({ "resourceTemplates": templates }),
+                confirmations::is_modern(context),
+                self.resources_ttl_ms(),
+                "public",
+            ))
+            .map_err(internal)
+        })
+        .await
     }
 
     pub(super) async fn serve_read_resource(

@@ -21,6 +21,7 @@ from afd.server import (  # noqa: E402
     McpAuthOptions,
     ResourceContents,
     ResourceEntry,
+    ResourceTemplate,
     Skill,
     SkillCatalog,
     TokenRefused,
@@ -677,3 +678,163 @@ async def test_auth_fails_closed_and_admits_verified_tokens_on_resources_and_ski
             resp = await send(method, params, req_id=1)
             assert resp["error"]["code"] == -32600
             assert resp["error"]["data"]["code"] == "UNAUTHORIZED"
+
+
+# ── R5: resource templates (spec/vectors/mcp-resources.json) ─────────────────────────
+
+
+def _template_from_spec(raw: dict[str, Any]) -> ResourceTemplate:
+    return ResourceTemplate(
+        uri_template=raw["uriTemplate"],
+        name=raw["name"],
+        title=raw.get("title"),
+        description=raw.get("description"),
+        icons=raw.get("icons"),
+        annotations=raw.get("annotations"),
+        mime_type=raw.get("mimeType"),
+        meta=raw.get("_meta"),
+    )
+
+
+def test_spec_resource_template_validation_vectors():
+    vectors = load("mcp-resources.json")
+    cases = vectors["resourceTemplates"]
+    assert len(cases) > 0
+
+    class _Provider:
+        def __init__(self, templates: Any) -> None:
+            self.templates = templates
+
+        def list(self) -> Sequence[ResourceEntry]:
+            return []
+
+    for case in cases:
+        tmpl = _template_from_spec(case["template"])
+        if case["allowed"]:
+            create_server("tmpl-ok", resources=_Provider([tmpl]))
+        else:
+            with pytest.raises(ValueError) as exc_info:
+                create_server("tmpl-bad", resources=_Provider([tmpl]))
+            assert case["template"]["uriTemplate"] in str(exc_info.value), (
+                f"case {case['name']!r}: expected {case['template']['uriTemplate']!r} "
+                f"in {str(exc_info.value)!r}"
+            )
+
+    # Duplicate uriTemplate fails naming it.
+    dup = _template_from_spec(cases[0]["template"])
+    with pytest.raises(ValueError, match=r"notes://image/\{id\}"):
+        create_server("tmpl-dup", resources=_Provider([dup, dup]))
+
+    # Unpaired surrogate in uriTemplate is refused.
+    with pytest.raises(ValueError, match="RFC 6570"):
+        create_server(
+            "tmpl-surrogate",
+            resources=_Provider([ResourceTemplate(uri_template="notes://a\ud800/{id}", name="x")]),
+        )
+
+    # Non-sequence templates attribute is refused.
+    with pytest.raises(ValueError, match="sequence"):
+        create_server("tmpl-not-seq", resources=_Provider("notes://image/{id}"))
+
+
+async def test_spec_resource_templates_listed_in_order_and_uri_read_both_eras():
+    vectors = load("mcp-resources.json")
+    allowed_raw = [case["template"] for case in vectors["resourceTemplates"] if case["allowed"]]
+    binary = b"\xff\x00\xfe"
+
+    class _TemplateProvider:
+        def __init__(self, templates: list[ResourceTemplate]) -> None:
+            self.templates = templates
+
+        def list(self) -> Sequence[ResourceEntry]:
+            return []
+
+        def read(self, uri: str) -> ResourceContents | None:
+            if uri == "notes://image/7":
+                return ResourceContents(content=binary)
+            return None
+
+    mutable_meta = {"com.example/tag": "x"}
+    given = [
+        ResourceTemplate(
+            uri_template=raw["uriTemplate"],
+            name=raw["name"],
+            title=raw.get("title"),
+            description=raw.get("description"),
+            icons=raw.get("icons"),
+            annotations=raw.get("annotations"),
+            mime_type=raw.get("mimeType"),
+            meta=mutable_meta if idx == 0 else raw.get("_meta"),
+        )
+        for idx, raw in enumerate(allowed_raw)
+    ]
+    provider = _TemplateProvider(given)
+    server = create_server("tmpl-server", resources=provider, tools_list_ttl_ms=12_345)
+
+    # Templates are fixed when the server is built: mutating the list or nested metadata has no effect.
+    given.pop()
+    mutable_meta["ui"] = {}
+    provider.templates = []
+
+    # Modern HTTP
+    async with http_client(server, stateless=True) as http:
+        _, listed = await post_modern(http, "resources/templates/list")
+        assert listed["result"]["resourceTemplates"] == allowed_raw
+        assert listed["result"]["ttlMs"] == 12_345
+        assert listed["result"]["cacheScope"] == "public"
+
+        _, resources = await post_modern(http, "resources/list")
+        assert resources["result"]["resources"] == []
+
+        _, hit = await post_modern(http, "resources/read", {"uri": "notes://image/7"})
+        assert hit["result"]["contents"] == [
+            {"uri": "notes://image/7", "blob": base64.b64encode(binary).decode("ascii")}
+        ]
+
+        _, miss = await post_modern(
+            http, "resources/read", {"uri": "notes://image/8"}, expected_status=None
+        )
+        assert miss["error"]["code"] == -32602
+
+        _, bad_cursor = await post_modern(
+            http, "resources/templates/list", {"cursor": "x"}, expected_status=None
+        )
+        assert bad_cursor["error"]["code"] == -32602
+
+    # Legacy HTTP
+    async with http_client(server, stateless=False) as http:
+        session_id, _ = await legacy_session(http)
+        listed = await post_legacy(http, session_id, "resources/templates/list")
+        assert listed["result"]["resourceTemplates"] == allowed_raw
+        assert "ttlMs" not in listed["result"]
+
+        hit = await post_legacy(http, session_id, "resources/read", {"uri": "notes://image/7"})
+        assert hit["result"]["contents"] == [
+            {"uri": "notes://image/7", "blob": base64.b64encode(binary).decode("ascii")}
+        ]
+
+        bad_cursor = await post_legacy(
+            http, session_id, "resources/templates/list", {"cursor": "x"}
+        )
+        assert bad_cursor["error"]["code"] == -32602
+
+    # Modern and legacy stdio streams
+    async with stream_session(server) as (send, _notify):
+        listed = await send("resources/templates/list", {"_meta": modern_meta()}, req_id=1)
+        assert listed["result"]["resourceTemplates"] == allowed_raw
+        assert listed["result"]["ttlMs"] == 12_345
+        assert listed["result"]["cacheScope"] == "public"
+
+    async with stream_session(server) as (send, notify):
+        await send(
+            "initialize",
+            {
+                "protocolVersion": LEGACY,
+                "capabilities": {},
+                "clientInfo": {"name": "stdio-legacy", "version": "0"},
+            },
+            req_id=1,
+        )
+        await notify("notifications/initialized")
+        listed = await send("resources/templates/list", req_id=2)
+        assert listed["result"]["resourceTemplates"] == allowed_raw

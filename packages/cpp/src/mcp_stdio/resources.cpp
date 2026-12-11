@@ -17,6 +17,7 @@
 #include "detail/sha256.hpp"
 #include "detail/utf8.hpp"
 #include "mcp_stdio/frontmatter.hpp"
+#include "mcp_stdio/uri_template.hpp"
 
 #if defined(_WIN32)
 // Guard macro-hygiene prelude collisions around Windows SDK headers.
@@ -490,6 +491,84 @@ std::optional<std::string> validate_annotations(std::string_view label, const Js
     return std::nullopt;
 }
 
+/// Validates the shared description fields of a resource entry (R2) or resource template (R5).
+std::optional<std::string> validate_shared_description(
+    std::string_view label, std::string_view scheme, std::string_view name,
+    const std::optional<std::string>& title, const std::optional<std::string>& description,
+    const std::optional<std::string>& mime_type, const std::optional<Json>& icons,
+    const std::optional<Json>& annotations, const std::optional<Json>& meta) {
+    if (scheme == "skill") {
+        return std::string(label) + ": provider entries must not use the 'skill://' scheme";
+    }
+    if (scheme == "ui" && (!mime_type || *mime_type != mcp_app_mime_type)) {
+        return std::string(label) + ": 'ui://' resources must have mimeType '" +
+               std::string(mcp_app_mime_type) + "'";
+    }
+    if (name.empty() || !afd::detail::is_valid_utf8(name)) {
+        return std::string(label) + ": name must be a non-empty UTF-8 string";
+    }
+    if (title && !afd::detail::is_valid_utf8(*title)) {
+        return std::string(label) + ": title must be valid UTF-8";
+    }
+    if (description && !afd::detail::is_valid_utf8(*description)) {
+        return std::string(label) + ": description must be valid UTF-8";
+    }
+    if (mime_type && !afd::detail::is_valid_utf8(*mime_type)) {
+        return std::string(label) + ": mimeType must be valid UTF-8";
+    }
+    if (icons) {
+        if (auto problem = validate_icons(label, *icons)) {
+            return problem;
+        }
+    }
+    if (annotations) {
+        if (auto problem = validate_annotations(label, *annotations)) {
+            return problem;
+        }
+    }
+    if (meta) {
+        if (auto problem = afd::detail::validate_meta_object(label, *meta, false)) {
+            return problem;
+        }
+    }
+    return std::nullopt;
+}
+
+/// Validates one provider `ResourceTemplate` against R5 and serializes it to JSON.
+Expected<Json> validate_and_serialize_template(const ResourceTemplate& tmpl) {
+    const std::string label = "Resource template '" + tmpl.uri_template + "'";
+    auto scheme = surface::validate_uri_template(tmpl.uri_template);
+    if (!scheme) {
+        return unexpected(label + ": " + scheme.error());
+    }
+    if (auto problem =
+            validate_shared_description(label, *scheme, tmpl.name, tmpl.title, tmpl.description,
+                                        tmpl.mime_type, tmpl.icons, tmpl.annotations, tmpl.meta)) {
+        return unexpected(std::move(*problem));
+    }
+
+    Json out{{"uriTemplate", tmpl.uri_template}, {"name", tmpl.name}};
+    if (tmpl.title) {
+        out["title"] = *tmpl.title;
+    }
+    if (tmpl.description) {
+        out["description"] = *tmpl.description;
+    }
+    if (tmpl.mime_type) {
+        out["mimeType"] = *tmpl.mime_type;
+    }
+    if (tmpl.icons) {
+        out["icons"] = *tmpl.icons;
+    }
+    if (tmpl.annotations) {
+        out["annotations"] = *tmpl.annotations;
+    }
+    if (tmpl.meta && tmpl.meta->is_object() && !tmpl.meta->empty()) {
+        out["_meta"] = *tmpl.meta;
+    }
+    return out;
+}
+
 /// Validates one provider `ResourceEntry` against R2 and serializes it to JSON.
 /// When `computed_digest` is provided, sets `size` and `_meta["dev.afd/digest"]`.
 Expected<Json> validate_and_serialize_entry(const ResourceEntry& entry,
@@ -501,39 +580,10 @@ Expected<Json> validate_and_serialize_entry(const ResourceEntry& entry,
     if (!scheme) {
         return unexpected(label + ": " + scheme.error());
     }
-    if (*scheme == "skill") {
-        return unexpected(label + ": provider entries must not use the 'skill://' scheme");
-    }
-    if (*scheme == "ui" && (!entry.mime_type || *entry.mime_type != mcp_app_mime_type)) {
-        return unexpected(label + ": 'ui://' entries must have mimeType '" +
-                          std::string(mcp_app_mime_type) + "'");
-    }
-    if (entry.name.empty() || !afd::detail::is_valid_utf8(entry.name)) {
-        return unexpected(label + ": name must be a non-empty UTF-8 string");
-    }
-    if (entry.title && !afd::detail::is_valid_utf8(*entry.title)) {
-        return unexpected(label + ": title must be valid UTF-8");
-    }
-    if (entry.description && !afd::detail::is_valid_utf8(*entry.description)) {
-        return unexpected(label + ": description must be valid UTF-8");
-    }
-    if (entry.mime_type && !afd::detail::is_valid_utf8(*entry.mime_type)) {
-        return unexpected(label + ": mimeType must be valid UTF-8");
-    }
-    if (entry.icons) {
-        if (auto problem = validate_icons(label, *entry.icons)) {
-            return unexpected(std::move(*problem));
-        }
-    }
-    if (entry.annotations) {
-        if (auto problem = validate_annotations(label, *entry.annotations)) {
-            return unexpected(std::move(*problem));
-        }
-    }
-    if (entry.meta) {
-        if (auto problem = afd::detail::validate_meta_object(label, *entry.meta, false)) {
-            return unexpected(std::move(*problem));
-        }
+    if (auto problem = validate_shared_description(label, *scheme, entry.name, entry.title,
+                                                   entry.description, entry.mime_type, entry.icons,
+                                                   entry.annotations, entry.meta)) {
+        return unexpected(std::move(*problem));
     }
     if (known_size && entry.size && *entry.size != *known_size) {
         return unexpected(label + ": declared size (" + std::to_string(*entry.size) +
@@ -926,6 +976,18 @@ Expected<ResourceService> ResourceService::create(std::optional<ResourceProvider
                 }
             }
         }
+        // Validate and freeze resource templates (R5).
+        std::set<std::string> seen_templates;
+        for (const auto& tmpl : resources->templates) {
+            auto tmpl_json = validate_and_serialize_template(tmpl);
+            if (!tmpl_json) {
+                return unexpected(tmpl_json.error());
+            }
+            if (!seen_templates.insert(tmpl.uri_template).second) {
+                return unexpected("Duplicate resource template '" + tmpl.uri_template + "'");
+            }
+            svc.templates_json_.push_back(std::move(*tmpl_json));
+        }
     }
 
     // 2. Validate and freeze the SkillCatalog (S2, S3, S5, S6).
@@ -1281,7 +1343,7 @@ RpcOutcome ResourceService::read_resource(std::string_view uri) const {
 }
 
 RpcOutcome ResourceService::list_templates() const {
-    return RpcOutcome::value(Json{{"resourceTemplates", Json::array()}});
+    return RpcOutcome::value(Json{{"resourceTemplates", templates_json_}});
 }
 
 RpcOutcome ResourceService::list_skills() const {

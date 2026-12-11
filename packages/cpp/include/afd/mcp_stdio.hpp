@@ -140,6 +140,26 @@ struct ResourceEntry {
     std::optional<Json> meta;
 };
 
+/// One item of `resources/templates/list` (spec/mcp-resources.md, R5): the form of URIs a
+/// `ResourceProvider` reads without listing each one.
+struct ResourceTemplate {
+    /// Required RFC 6570 URI template starting with a literal scheme, unique among templates.
+    std::string uri_template;
+    /// Required non-empty display name.
+    std::string name;
+    std::optional<std::string> title;
+    std::optional<std::string> description;
+    /// Optional MIME type, set only when every URI of this form has that type. A `ui://` template
+    /// must use `text/html;profile=mcp-app`.
+    std::optional<std::string> mime_type;
+    /// Optional MCP `icons` array, passed through unchanged.
+    std::optional<Json> icons;
+    /// Optional MCP `annotations` object, passed through unchanged.
+    std::optional<Json> annotations;
+    /// Optional extra `_meta` entries (T2 key rule; `ui` is not allowed on resource templates).
+    std::optional<Json> meta;
+};
+
 /// Content returned by a `ResourceProvider::read` callback (spec/mcp-resources.md, R4).
 struct ResourceContents {
     /// Raw bytes; emitted as `text` if valid UTF-8, otherwise padded RFC 4648 base64 `blob`.
@@ -167,6 +187,8 @@ struct ResourceProvider {
     std::function<Expected<std::vector<ResourceEntry>>()> list;
     /// Optional dynamic read callback; returns `std::nullopt` when the URI is not found.
     std::function<Expected<std::optional<ResourceContents>>(std::string_view uri)> read;
+    /// Fixed RFC 6570 resource templates answered by `resources/templates/list` (R5).
+    std::vector<ResourceTemplate> templates;
 };
 
 /// One file inside a skill (spec/mcp-resources.md, S2).

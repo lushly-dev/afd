@@ -77,6 +77,7 @@ private:
     std::map<std::string, std::size_t, std::less<>> static_index_;
     std::function<Expected<std::vector<ResourceEntry>>()> dynamic_list_;
     std::function<Expected<std::optional<ResourceContents>>(std::string_view)> dynamic_read_;
+    Json templates_json_ = Json::array();
 
     Json skills_list_json_ = Json::array();
     std::map<std::string, std::size_t, std::less<>> skill_by_uri_;

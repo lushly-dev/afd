@@ -181,7 +181,7 @@ if(AFD_BUILD_MCP_STDIO)
     endif()
     add_library(afd_mcp_stdio STATIC src/mcp_stdio/frontmatter.cpp src/mcp_stdio/frontmatter_scalar.cpp
                                      src/mcp_stdio/resources.cpp src/mcp_stdio/server.cpp
-                                     src/mcp_stdio/tools.cpp)
+                                     src/mcp_stdio/tools.cpp src/mcp_stdio/uri_template.cpp)
     add_library(afd::mcp_stdio ALIAS afd_mcp_stdio)
     set_target_properties(afd_mcp_stdio PROPERTIES EXPORT_NAME mcp_stdio
                                                    POSITION_INDEPENDENT_CODE ON)

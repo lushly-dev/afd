@@ -702,9 +702,12 @@
 			]
 		},
 		"mcp.resource-templates": {
-			"status": "planned",
-			"note": "(#4940; answers an empty list)",
-			"evidence": []
+			"status": "yes",
+			"note": "(`templates` on a `ResourceProvider`, `ResourceTemplate`, #4940)",
+			"evidence": [
+				"python/src/afd/server/resources.py",
+				"python/tests/test_mcp_resources_vectors.py"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",

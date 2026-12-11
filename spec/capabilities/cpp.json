@@ -678,9 +678,13 @@
 			]
 		},
 		"mcp.resource-templates": {
-			"status": "planned",
-			"note": "(#4942; answers an empty list)",
-			"evidence": []
+			"status": "yes",
+			"note": "(`ResourceProvider::templates`, `ResourceTemplate` on `afd::mcp_stdio`, #4942)",
+			"evidence": [
+				"packages/cpp/include/afd/mcp_stdio.hpp",
+				"packages/cpp/src/mcp_stdio/resources.cpp",
+				"packages/cpp/tests/mcp_resources_vectors_test.cpp"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",

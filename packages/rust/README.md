@@ -668,9 +668,10 @@ let server = McpServer::new(registry, "todo", "1.0.0")
 ```
 
 `with_resources(provider)` and `with_skills(catalog)` serve MCP resources and the Skills extension
-(`spec/mcp-resources.md`). A provider lists `ResourceEntry` values and reads their content; a
-`SkillCatalog` is a checked, fixed set of Agent Skills whose files are served as `skill://`
-resources and through `skills/list` and `skills/get`:
+(`spec/mcp-resources.md`). A provider lists `ResourceEntry` values, reads their content, and may
+declare fixed RFC 6570 `ResourceTemplate` values through `ResourceProvider::templates` (frozen when
+attached and checked by `McpServer::validate`); a `SkillCatalog` is a checked, fixed set of Agent
+Skills whose files are served as `skill://` resources and through `skills/list` and `skills/get`:
 
 ```rust,no_run
 # #[cfg(feature = "server")]

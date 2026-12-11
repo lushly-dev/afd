@@ -61,7 +61,7 @@ advertises the core version and the profiles it has with `_meta["dev.afd/contrac
 | `output-budgets` | 1.0 | A command that declares a budget, or a call that asks for one | [`output-budgets.md`](./output-budgets.md) | `OUTPUT_BUDGET_EXCEEDED` |
 | `approvals` | 1.0 | A server that runs an approval step for commands with an approval policy | [`approvals.md`](./approvals.md) | `APPROVAL_REQUIRED`, `APPROVAL_UNAVAILABLE` |
 | `app-calls` | 1.0 | A registry given a callGrant for the apps interface | [`app-calls.md`](./app-calls.md) | `CALL_NOT_GRANTED` |
-| `resources-and-skills` | 1.0 | A server given a resource provider or a skill catalog | [`mcp-resources.md`](./mcp-resources.md) | None |
+| `resources-and-skills` | 1.1 | A server given a resource provider or a skill catalog | [`mcp-resources.md`](./mcp-resources.md) | None |
 | `plugin-manifest` | 1.0 | A host that reads or checks the shared plugin manifest | [`plugin-manifest.md`](./plugin-manifest.md) | None |
 | `contexts` | 1.0 | A server configured with contexts | [`contexts.md`](./contexts.md) | `COMMAND_NOT_IN_CONTEXT`, `SESSION_REQUIRED`, `CONTEXT_NOT_FOUND`, `CONTEXT_DEPTH_EXCEEDED` |
 | `streaming` | 1.0 | A command run as a stream of chunks | [`streaming.md`](./streaming.md) | `STREAM_ABORTED`, `STREAM_TIMEOUT`, `STREAM_ERROR`, `STREAM_ENDED_UNEXPECTEDLY`, `COMMAND_FAILED` |

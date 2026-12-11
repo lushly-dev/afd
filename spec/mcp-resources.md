@@ -49,8 +49,8 @@ both.
 | Skills | `skills: SkillCatalog` | `skills=SkillCatalog` | `with_skills(SkillCatalog)` | `StdioServerOptions::skills` (`SkillCatalog`, `skill_from_directory`) |
 | Directory reads | A catalog option, off by default | Same | `SkillCatalog::with_directory_read(true)` | `SkillCatalog::directory_read = true` |
 
-All four languages implement these options. Resource templates (R5) are the provider's `templates`,
-in TypeScript alone so far.
+All four languages implement these options, including resource templates (R5) via each provider's
+`templates`.
 
 ## Resources
 
@@ -166,11 +166,11 @@ them each time it lists them and answers `-32603` for a list that breaks a rule.
   `text/html;profile=mcp-app`. A template is a hint to the client and grants nothing: the server does
   not match a read against it, and the provider decides every URI it is asked for (R4).
 
-  This rule is the capability `mcp.resource-templates`. It joins the profile at 1.1, once every
-  language has it (Python [#4940](https://github.com/lushly-dev/afd/issues/4940), Rust
+  This rule is the capability `mcp.resource-templates`, part of the `resources-and-skills` profile
+  from version 1.1 (TypeScript [#4892](https://github.com/lushly-dev/afd/issues/4892), Python
+  [#4940](https://github.com/lushly-dev/afd/issues/4940), Rust
   [#4941](https://github.com/lushly-dev/afd/issues/4941), C++
-  [#4942](https://github.com/lushly-dev/afd/issues/4942)). Until then a server in one that has not
-  answers the empty list.
+  [#4942](https://github.com/lushly-dev/afd/issues/4942)).
 - **Subscriptions.** None. `resources/subscribe` answers `-32601`, and a modern
   `subscriptions/listen` asking for `resourceSubscriptions` gets no resource notifications.
 
@@ -347,7 +347,7 @@ Cache hints and `resultType` are not part of the expected results; R3 and S3 sta
 | Rule | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
 | Resources (R1 to R6) | Yes (`resources` option; `/mcp` and stdio; per-caller `ResourceCaller` and `"private"` `cacheScope` under `auth`, #2265; not the deprecated `/sse` lane) | Yes (`resources` option; Streamable HTTP, SSE and stdio, both eras; per-caller `ResourceCaller` and `"private"` `cacheScope` under `auth`, #2266; #1981) | Yes (Umbel phase 1 step 0b; per-caller `list_for`/`read_for` and `"private"` `cacheScope` under `server-auth`, #1880) | Yes (`StdioServerOptions::resources` on `afd::mcp_stdio`, both eras; #1983) |
-| Resource templates (R5) | Yes (`templates` on a `ResourceProvider`, #4892) | Planned (#4940; answers an empty list) | Planned (#4941; answers an empty list) | Planned (#4942; answers an empty list) |
+| Resource templates (R5) | Yes (`templates` on a `ResourceProvider`, #4892) | Yes (`templates` on a `ResourceProvider`, `ResourceTemplate`, #4940) | Yes (`ResourceProvider::templates`, `ResourceTemplate`, #4941) | Yes (`ResourceProvider::templates`, `ResourceTemplate` on `afd::mcp_stdio`, #4942) |
 | Skills extension (S1 to S6) | Yes (`skills: SkillCatalog`) | Yes (`skills=SkillCatalog`, `skill_from_directory`, optional `directory_read`; #1981) | Yes (step 0b) | Yes (`StdioServerOptions::skills`, `skill_from_directory`, optional `directory_read`; #1983) |
 | Loads [`vectors/mcp-resources.json`](./vectors/mcp-resources.json) | Yes (`mcp-resources-vectors.test.ts`, over Streamable HTTP and stdio) | Yes (`tests/test_mcp_resources_vectors.py` and `test_tool_meta.py`, over Streamable HTTP and stdio; #1981) | Yes (step 0b: `tests/mcp_resources_vectors.rs`) | Yes (`tests/mcp_resources_vectors_test.cpp` and `tests/tool_meta_test.cpp`, over stdio in both eras; #1983) |
 <!-- generated:capabilities:spec.mcp-resources.status:end -->
@@ -375,6 +375,5 @@ and C++ send
 in `packages/server/src/skills.ts`), Python (`SkillCatalog` in `python/src/afd/server/skills.py`),
 and C++ (`ResourceService` in `packages/cpp/src/mcp_stdio/resources.cpp`) — enforce the S2 RFC 3986
 manifest boundary when the catalog is built, and all four run every case in
-[`vectors/mcp-resources.json`](./vectors/mcp-resources.json) except its `resourceTemplates` cases,
-which each language runs once it has R5's templates. Progress is recorded in the
+[`vectors/mcp-resources.json`](./vectors/mcp-resources.json), `resourceTemplates` included. Progress is recorded in the
 [status](../docs/features/complete/mcp-resources-skills/STATUS.md).

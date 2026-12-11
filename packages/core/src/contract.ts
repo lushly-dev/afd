@@ -46,7 +46,7 @@ export const TS_SUPPORTED_PROFILES: Readonly<Record<string, string>> = /*#__PURE
 	idempotency: '1.0',
 	journal: '1.0',
 	'output-budgets': '1.0',
-	'resources-and-skills': '1.0',
+	'resources-and-skills': '1.1',
 	streaming: '1.0',
 	tasks: '1.1',
 });
