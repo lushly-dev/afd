@@ -132,6 +132,7 @@ describe('webPorts', () => {
 		bomPayload.set([0xef, 0xbb, 0xbf], 0);
 		bomPayload.set(payload, 3);
 
+		const released = vi.spyOn(ReadableStreamDefaultReader.prototype, 'releaseLock');
 		const fetched = globalThis.fetch;
 		globalThis.fetch = (async (input: RequestInfo | URL) => {
 			const url = String(input);
@@ -153,7 +154,10 @@ describe('webPorts', () => {
 			await expect(
 				ports.fetchText('https://shell.example/bad-utf8.json', { maxBytes: 32 })
 			).rejects.toThrow();
+			// WebKit before 2.55.1 can hang in `releaseLock()` (#4432), so bounded reads keep the lock held.
+			expect(released).not.toHaveBeenCalled();
 		} finally {
+			released.mockRestore();
 			globalThis.fetch = fetched;
 		}
 	});

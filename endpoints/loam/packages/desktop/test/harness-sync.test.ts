@@ -5,9 +5,14 @@
  * and keep `__loamJobs` clean even when a job completes after timeout or abort (#2656, #2811).
  */
 import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as harness from './harness';
 import {
 	type LeftExecutor,
+	mainThreadFrames,
 	mainWait,
 	type PageJobState,
 	pollPageJob,
@@ -16,6 +21,7 @@ import {
 	reloadLeaving,
 	reloadPage,
 	type ScriptExecutor,
+	stackNote,
 	stallNote,
 	untilPageLeft,
 	WebDriverStallError,
@@ -370,6 +376,109 @@ describe('pollPageJob (sync WebDriver polling)', () => {
 		}
 		expect(mainWait('0')).toBeUndefined();
 	});
+
+	it("names the main thread's frames in eu-stack's text, by module and offset where there is no symbol (#4432)", () => {
+		const library = '/usr/lib/x86_64-linux-gnu';
+		const stack = [
+			'PID 910 - process',
+			'TID 910:',
+			`#0  0x00007f9d59c64d4e __poll - ${library}/libc.so.6`,
+			'    [bafde70e]@0x7f9d59b3d000+0x127d4d',
+			`#1  0x00007f9d5e14acd8 - ${library}/libjavascriptcoregtk-4.1.so.0.10.14`,
+			'    [1a2a91b2]@0x7f9d5c7e5000+0x1965cd7',
+			`#2  0x00007f9d5e14b0fa WTF::RunLoop::run() - ${library}/libjavascriptcoregtk-4.1.so.0.10.14`,
+			'    [1a2a91b2]@0x7f9d5c7e5000+0x19660f9',
+			// A module without an ELF build ID (`[-]`): `[vdso]` or a build-ID-less DSO.
+			`#3  0x00007f9d5f001234 - ${library}/libnobuildid.so`,
+			'    [-]@0x7f9d5f000000+0x1234',
+			'#4  0x00007fffe0123456 __vdso_clock_gettime - [vdso]',
+			'    [-]@0x7fffe0123000+0x456',
+			// A frame of compiled JavaScript belongs to no module.
+			'#5  0x00007f9d10000010',
+			'TID 918:',
+			`#0  0x00007f9d59be0462 pthread_cond_timedwait - ${library}/libc.so.6`,
+			'    [bafde70e]@0x7f9d59b3d000+0xa3461',
+		].join('\n');
+		const main = [
+			'__poll',
+			'libjavascriptcoregtk-4.1.so.0.10.14+0x1965cd7',
+			'WTF::RunLoop::run()',
+			'libnobuildid.so+0x1234',
+			'__vdso_clock_gettime',
+			'0x00007f9d10000010',
+		];
+		expect(mainThreadFrames(stack)).toEqual(main);
+		expect(mainThreadFrames(stack, 2)).toEqual(main.slice(0, 2));
+		expect(mainThreadFrames('')).toEqual([]);
+	});
+
+	it('scopes stall diagnostics to tracked desktop sessions and excludes unrelated host processes (#4432)', () => {
+		const stats = new Map([
+			['100', { comm: 'tauri-driver', ppid: 50, pgrp: 100 }],
+			['101', { comm: 'WebKitWebDriver', ppid: 100, pgrp: 100 }],
+			['102', { comm: 'loam-desktop', ppid: 101, pgrp: 100 }],
+			// A child that left the driver process group (`setsid`) still traces back through `ppid`.
+			['103', { comm: 'WebKitWebProces', ppid: 102, pgrp: 103 }],
+			// An unrelated process outside the driver's process group and parent chain.
+			['900', { comm: 'WebKitWebProces', ppid: 1, pgrp: 900 }],
+			['901', { comm: 'loam-desktop', ppid: 1, pgrp: 901 }],
+		]);
+		expect(typeof harness.sessionProcessIds).toBe('function');
+		expect(
+			[...harness.sessionProcessIds(stats, [{ pid: 100, detached: true, appPid: 102 }])].sort()
+		).toEqual(['100', '101', '102', '103']);
+		// With no active tracked driver, never scan host-wide processes.
+		expect(harness.sessionProcessIds(stats, []).size).toBe(0);
+	});
+
+	it('reports the destination and error code when writing the stall stack artifact fails (#4432)', async () => {
+		if (process.platform !== 'linux') return;
+		const directory = await mkdtemp(join(tmpdir(), 'loam-stall-write-fail-'));
+		const blockerFile = join(directory, 'not-a-directory');
+		await writeFile(blockerFile, 'occupied');
+		try {
+			const fakeStack = [
+				'PID 910 - process',
+				'TID 910:',
+				'#0  0x00007f9d59c64d4e __poll - /usr/lib/x86_64-linux-gnu/libc.so.6',
+				'    [bafde70e]@0x7f9d59b3d000+0x127d4d',
+			].join('\n');
+			const note = await stackNote(
+				new Map([['910', { comm: 'WebKitWebProces' }]]),
+				blockerFile,
+				1_000,
+				async () => ({ out: fakeStack, why: '' })
+			);
+			expect(note).toContain('WebKitWebProces[910] main thread: __poll');
+			expect(note).toContain(`stack file write failed (${blockerFile}/webdriver-stall-`);
+			expect(note).toMatch(/EEXIST|ENOTDIR/);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("reads a live process's stack where the stalled run would, or says why it cannot (#4432)", async () => {
+		const directory = await mkdtemp(join(tmpdir(), 'loam-stall-stacks-'));
+		const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], {
+			stdio: 'ignore',
+		});
+		try {
+			const note = await stackNote(new Map([[String(child.pid), { comm: 'node' }]]), directory);
+			if (process.platform !== 'linux') {
+				expect(note).toBe('');
+			} else if (process.env.GITHUB_ACTIONS === 'true' || !note.includes('no stack (')) {
+				// CI installs `eu-stack` and lets it run as root. If it cannot read a stack here, it cannot in a stall.
+				const file = /every thread's stack: (\S+)$/.exec(note)?.[1];
+				expect(note).not.toContain('no stack (');
+				expect(await readFile(file ?? '', 'utf8')).toMatch(/^TID \d+:\n#0 /m);
+			} else {
+				expect(note).toMatch(/^node\[\d+\] main thread: no stack \(.+\)$/);
+			}
+		} finally {
+			child.kill('SIGKILL');
+			await rm(directory, { recursive: true, force: true });
+		}
+	}, 20_000);
 
 	it('bounds a start that is never answered by answerMs too, and refuses an answerMs that is not positive (#4432)', async () => {
 		const { browser } = createFakeBrowser();

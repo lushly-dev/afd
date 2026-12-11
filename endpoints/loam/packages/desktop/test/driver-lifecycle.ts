@@ -74,6 +74,12 @@ export interface TrackedDriver {
 	getAppPid?: () => number | undefined;
 }
 
+export interface DriverRoot {
+	pid: number;
+	detached: boolean;
+	appPid?: number;
+}
+
 /**
  * Thrown when `stopDriverProcess` could not confirm that `tauri-driver` and its descendants exited within its
  * timeout. Non-retryable: starting another single-instance `loam-desktop` while a prior one is alive would fail.
@@ -218,6 +224,15 @@ export function trackDriverProcess(entry: TrackedDriver): () => void {
 	return () => {
 		activeDrivers.delete(entry);
 	};
+}
+
+/** Snapshot of active drivers started by this test process, so stall diagnostics stay inside our own sessions (#4432). */
+export function activeDriverRoots(): DriverRoot[] {
+	return [...activeDrivers].map((entry) => ({
+		pid: entry.pid,
+		detached: entry.detached,
+		appPid: entry.getAppPid?.(),
+	}));
 }
 
 function sleep(ms: number): Promise<void> {

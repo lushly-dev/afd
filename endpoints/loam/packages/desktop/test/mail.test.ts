@@ -35,7 +35,7 @@ import {
 	openDesktop,
 	packApp,
 	pageText,
-	processNote,
+	stallSample,
 	storedText,
 	untilInstance,
 	WebDriverStallError,
@@ -196,7 +196,7 @@ interface Turn {
  * 120 s: on Linux a call once never answered, WebKitWebDriver queued every later command behind it, and five tests
  * each waited out their timeout with nothing said of what was pending.
  */
-const COMMAND_MS = 45_000;
+const COMMAND_MS = 55_000;
 /** How long a turn may stay `running`: the scripted model answers at once, so a turn is quick or stuck. */
 const TURN_MS = 60_000;
 /** The command the session stopped answering at, once one did not answer. */
@@ -224,28 +224,32 @@ function pendingNote(): string {
  * through the harness has a budget of its own, `CALL_MS`, and raises `WebDriverStallError` when WebDriver left its
  * start or a poll unanswered: that marks the session hung too. The outer timer was meant to and never could, since the
  * inner budget, then 2 s shorter, always ran out first (#4461); `CALL_MS` leaves room for the harness's grace on a
- * late poll (5 s) and its process note (0.5 s), so the stall, with its stage, is what is reported.
+ * late poll (5 s) and its note of the processes and their stacks (about 9 s at most), so the stall, with its stage, is what is reported.
  */
+const TIMED_OUT = Symbol('bounded-timeout');
+
 async function bounded<T>(what: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
 	if (hung !== undefined)
 		throw new Error(`the WebDriver session stopped answering at ${hung}; ${what} was not sent`);
 	const controller = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const deadline = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => {
-			hung = what;
-			controller.abort();
-			void processNote().then((processes) =>
-				reject(
-					new Error(
-						`WebDriver did not answer ${what} in ${COMMAND_MS} ms: ${pendingNote()}${processes ? `; ${processes}` : ''}`
-					)
-				)
-			);
-		}, COMMAND_MS);
+	const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+		timer = setTimeout(() => resolve(TIMED_OUT), COMMAND_MS);
 	});
 	try {
-		return await Promise.race([run(controller.signal), deadline]);
+		const work = run(controller.signal);
+		const outcome = await Promise.race([work, deadline]);
+		if (outcome === TIMED_OUT) {
+			hung = what;
+			controller.abort();
+			// Absorb a late rejection after abort so Node never sees an unhandled rejection while stacks are read.
+			work.catch(() => {});
+			const processes = await stallSample().catch(() => '');
+			throw new Error(
+				`WebDriver did not answer ${what} in ${COMMAND_MS} ms: ${pendingNote()}${processes ? `; ${processes}` : ''}`
+			);
+		}
+		return outcome;
 	} catch (cause) {
 		if (cause instanceof WebDriverStallError && hung === undefined) {
 			hung = what;
@@ -257,8 +261,8 @@ async function bounded<T>(what: string, run: (signal: AbortSignal) => Promise<T>
 	}
 }
 
-/** A harness call's own budget, under `COMMAND_MS` by more than the harness's grace and process note. */
-const CALL_MS = COMMAND_MS - 7_000;
+/** A harness call's own budget, under `COMMAND_MS` by more than the harness's grace and stall note. */
+const CALL_MS = COMMAND_MS - 16_000;
 const call = (name: string, input?: unknown) =>
 	bounded(name, (signal) => desktop.call(name, input, { timeoutMs: CALL_MS, signal }));
 const agentCall = (name: string, input?: unknown) =>
