@@ -15,20 +15,31 @@
  * @module @lushly-dev/local-db
  */
 
-// Errors shared by every adapter
-export { DataAdapterError } from './adapter-support.js';
+// Errors and batch helpers shared by every adapter
+export { DataAdapterError, runBatch } from './adapter-support.js';
 // HTTP adapter
 export type { HttpAdapterOptions } from './http-adapter.js';
 export { createHttpAdapter, HttpAdapter } from './http-adapter.js';
 // Memory adapter
+export type { MemoryAdapterOptions } from './memory-adapter.js';
 export { createMemoryAdapter, MemoryAdapter } from './memory-adapter.js';
 // Types
 export type {
+	AdapterOptions,
+	BatchCreateOperation,
+	BatchGetOperation,
+	BatchInput,
+	BatchListOperation,
 	BatchOperation,
 	BatchOperationResult,
+	BatchPutOperation,
+	BatchRemoveOperation,
 	BatchResult,
+	BatchUpdateOperation,
 	DataAdapter,
 	HealthStatus,
+	IndexDefinition,
 	ListResult,
 	QueryParams,
+	TypedBatchOperation,
 } from './types.js';

@@ -20,6 +20,7 @@ import {
 } from '@lushly-dev/afd-core';
 import type { LoamKernel, LocalWorkspaceBackup } from '@lushly-dev/loam-kernel';
 import {
+	type BatchInput,
 	type BatchOperation,
 	type BatchOperationResult,
 	type BatchResult,
@@ -28,17 +29,17 @@ import {
 	type HealthStatus,
 	type ListResult,
 	type QueryParams,
+	type TypedBatchOperation,
 } from '@lushly-dev/local-db';
 import {
 	asRow,
 	assertValidName,
-	isCreateOnly,
-	parseBatchPath,
+	isReadMiss,
+	normalizeBatchOperation,
 	queryRows,
 	type Row,
 	recordExists,
 	recordId,
-	requireId,
 	rolledBack,
 	UPSERT_TABLES,
 } from '@lushly-dev/local-db/support';
@@ -352,12 +353,21 @@ export class DesktopStoreAdapter implements DataAdapter {
 	 * `424`s; one the host refuses rejects with `STORAGE_ERROR` and no `BatchResult`.
 	 */
 	batch(operations: BatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	/** Runs typed batch operations in order over the batch's own earlier writes, all or nothing. */
+	batchTyped(operations: readonly TypedBatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	private executeBatch(operations: readonly BatchInput[]): Promise<BatchResult> {
 		return this.serial(async () => {
 			const writes: Writes = new Map();
 			const results: BatchOperationResult[] = [];
 			for (const [index, operation] of operations.entries()) {
 				const result = await this.operation(writes, operation);
-				const readMiss = operation?.method === 'GET' && result.status === 404;
+				const readMiss = isReadMiss(operation, result.status);
 				if (result.status >= 400 && !readMiss) {
 					return {
 						results: operations.map((_, other) => (other === index ? result : rolledBack(index))),
@@ -389,62 +399,45 @@ export class DesktopStoreAdapter implements DataAdapter {
 	}
 
 	/** `SqliteAdapter`'s `runOperation`, over the batch's writes. A refusal from the host rejects the batch. */
-	private async operation(
-		writes: Writes,
-		operation: BatchOperation
-	): Promise<BatchOperationResult> {
+	private async operation(writes: Writes, operation: BatchInput): Promise<BatchOperationResult> {
 		try {
-			if (typeof operation !== 'object' || operation === null) {
-				throw new DataAdapterError(
-					400,
-					'Batch operation must be an object',
-					'INVALID_BATCH_OPERATION'
-				);
-			}
-			const { table, id } = parseBatchPath(operation.path);
-			assertValidName('table', table);
-			const createOnly = isCreateOnly(operation);
-			switch (operation.method) {
-				case 'GET': {
-					if (id === undefined) {
-						const rows = await this.tableRows(writes, table);
-						return { status: 200, data: { data: rows, total: rows.length } };
-					}
-					assertValidName('record id', id);
-					const row = await this.batchRow(writes, table, id);
+			const op = normalizeBatchOperation(operation);
+			switch (op.op) {
+				case 'list': {
+					const rows = await this.tableRows(writes, op.table);
+					const { rows: data, total } = queryRows(rows, op.params);
+					return { status: 200, data: { data, total } };
+				}
+				case 'get': {
+					const row = await this.batchRow(writes, op.table, op.id);
 					return row ? { status: 200, data: row } : { status: 404, data: null };
 				}
-				case 'POST': {
-					const record = asRow(operation.body);
+				case 'create': {
+					const record = asRow(op.data);
 					const row = { ...record, id: recordId(record) };
-					if (createOnly && (await this.batchRow(writes, table, row.id)))
-						throw recordExists(table, row.id);
-					this.stage(writes, table, row.id, row);
+					if (op.createOnly && (await this.batchRow(writes, op.table, row.id)))
+						throw recordExists(op.table, row.id);
+					this.stage(writes, op.table, row.id, row);
 					return { status: 201, data: row };
 				}
-				case 'PUT':
-				case 'PATCH': {
-					const targetId = requireId(operation.method, id);
-					assertValidName('record id', targetId);
-					const existing = await this.batchRow(writes, table, targetId);
-					if (!existing && operation.method === 'PATCH') {
+				case 'put':
+				case 'update': {
+					const existing = await this.batchRow(writes, op.table, op.id);
+					if (!existing && op.op === 'update') {
 						throw new DataAdapterError(
 							404,
-							`Record ${JSON.stringify(targetId)} not found in table ${JSON.stringify(table)}`
+							`Record ${JSON.stringify(op.id)} not found in table ${JSON.stringify(op.table)}`
 						);
 					}
-					const row = { ...existing, ...asRow(operation.body), id: targetId };
-					this.stage(writes, table, targetId, row);
+					const changes = op.op === 'put' ? op.data : op.patch;
+					const row = { ...existing, ...asRow(changes), id: op.id };
+					this.stage(writes, op.table, op.id, row);
 					return { status: 200, data: row };
 				}
-				case 'DELETE': {
-					const targetId = requireId('DELETE', id);
-					assertValidName('record id', targetId);
-					this.stage(writes, table, targetId, null);
+				case 'remove': {
+					this.stage(writes, op.table, op.id, null);
 					return { status: 204 };
 				}
-				default:
-					return { status: 400, error: `Unknown method: ${String(operation.method)}` };
 			}
 		} catch (error) {
 			if (!(error instanceof DataAdapterError)) {

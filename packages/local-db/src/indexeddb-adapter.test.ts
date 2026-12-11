@@ -3,7 +3,7 @@
  * database it owns, connection handling and storage failures. Runs over fake-indexeddb.
  */
 
-import { IDBFactory, IDBObjectStore, IDBTransaction } from 'fake-indexeddb';
+import { IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore, IDBTransaction } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import { DataAdapterError } from './adapter-support.js';
 import { createIndexedDbAdapter, IndexedDbAdapter } from './indexeddb-adapter.js';
@@ -311,5 +311,193 @@ describe('IndexedDbAdapter', () => {
 	it('needs a database name', () => {
 		expect(() => new IndexedDbAdapter({ name: '' })).toThrow(DataAdapterError);
 		expect(() => new IndexedDbAdapter(undefined as never)).toThrow(/nonempty database name/);
+	});
+
+	it('uses constructor upsertTables instead of hardcoded defaults', async () => {
+		const adapter = new IndexedDbAdapter({
+			name: 'upsert-custom',
+			indexedDB: new IDBFactory(),
+			upsertTables: ['prefs'],
+		});
+
+		expect(await adapter.update('prefs', 'p1', { value: 1 })).toEqual({ id: 'p1', value: 1 });
+		await expect(adapter.update('settings', 'theme', { value: 'dark' })).rejects.toMatchObject({
+			status: 404,
+			code: 'NOT_FOUND',
+		});
+	});
+
+	it('pushes filter, sort and limit to IndexedDB compound indexes without scanning the table', async () => {
+		const factory = new IDBFactory();
+		const adapter = new IndexedDbAdapter({
+			name: 'indexed-queries',
+			indexedDB: factory,
+			keyRange: IDBKeyRange,
+			indexes: {
+				documents: [
+					['workspace', 'status', 'updatedAt'],
+					['workspace', 'status'],
+				],
+			},
+		});
+
+		await adapter.batchTyped([
+			{
+				op: 'create',
+				table: 'documents',
+				data: { id: 'd1', workspace: 'w1', status: 'active', updatedAt: 100 },
+			},
+			{
+				op: 'create',
+				table: 'documents',
+				data: { id: 'd2', workspace: 'w1', status: 'active', updatedAt: 300 },
+			},
+			{
+				op: 'create',
+				table: 'documents',
+				data: { id: 'd3', workspace: 'w1', status: 'active', updatedAt: 200 },
+			},
+			{
+				op: 'create',
+				table: 'documents',
+				data: { id: 'd4', workspace: 'w1', status: 'archived', updatedAt: 400 },
+			},
+		]);
+
+		const getAllSpy = vi.spyOn(IDBIndex.prototype, 'getAll');
+		try {
+			const page = await adapter.list<{ id: string }>('documents', {
+				workspace: 'w1',
+				status: 'active',
+				sort: 'updatedAt',
+				order: 'desc',
+				limit: 2,
+				offset: 1,
+			});
+			expect(page.total).toBe(3);
+			expect(page.data.map((r) => r.id)).toEqual(['d3', 'd1']);
+			expect(getAllSpy).not.toHaveBeenCalled();
+		} finally {
+			vi.restoreAllMocks();
+		}
+	});
+
+	it('never drops rows missing trailing compound-index fields, and ignores order without sort', async () => {
+		const adapter = new IndexedDbAdapter({
+			name: 'partial-compound',
+			indexedDB: new IDBFactory(),
+			keyRange: IDBKeyRange,
+			indexes: {
+				documents: [
+					['workspace', 'status'],
+					['workspace', 'status', 'updatedAt'],
+				],
+			},
+		});
+
+		await adapter.batchTyped([
+			{
+				op: 'create',
+				table: 'documents',
+				data: { id: 'a', workspace: 'w1', status: 'active', updatedAt: 100 },
+			},
+			{ op: 'create', table: 'documents', data: { id: 'b', workspace: 'w1', status: 'active' } },
+			{
+				op: 'create',
+				table: 'documents',
+				data: { id: 'c', workspace: 'w1', status: 'active', updatedAt: null },
+			},
+			{ op: 'create', table: 'documents', data: { id: 'd', workspace: 'w1' } },
+		]);
+
+		expect(
+			(await adapter.list<{ id: string }>('documents', { workspace: 'w1' })).data.map((r) => r.id)
+		).toEqual(['a', 'b', 'c', 'd']);
+		expect(
+			(
+				await adapter.list<{ id: string }>('documents', { workspace: 'w1', status: 'active' })
+			).data.map((r) => r.id)
+		).toEqual(['a', 'b', 'c']);
+		expect(
+			(
+				await adapter.list<{ id: string }>('documents', {
+					workspace: 'w1',
+					status: 'active',
+					sort: 'updatedAt',
+					order: 'desc',
+				})
+			).total
+		).toBe(3);
+		// `order: 'desc'` without `sort` does not reverse ID order.
+		expect(
+			(await adapter.list<{ id: string }>('documents', { order: 'desc' })).data.map((r) => r.id)
+		).toEqual(['a', 'b', 'c', 'd']);
+	});
+
+	it('refuses a foreign database even with version > 1, validates index fields, and supports version upgrades', async () => {
+		const factory = new IDBFactory();
+		await new Promise<void>((resolve, reject) => {
+			const req = factory.open('foreign-v1', 1);
+			req.onupgradeneeded = () => {
+				req.result.createObjectStore('other');
+			};
+			req.onsuccess = () => {
+				req.result.close();
+				resolve();
+			};
+			req.onerror = () => reject(req.error);
+		});
+
+		const foreign = new IndexedDbAdapter({ name: 'foreign-v1', indexedDB: factory, version: 2 });
+		await expect(foreign.list('items')).rejects.toMatchObject({
+			status: 500,
+			code: 'STORAGE_ERROR',
+		});
+		const check = await openRaw(factory, 'foreign-v1');
+		expect(check.version).toBe(1);
+		expect(Array.from(check.objectStoreNames)).toEqual(['other']);
+		check.close();
+
+		expect(() => new IndexedDbAdapter({ name: 'bad-index', indexes: ['foo-bar'] })).toThrow(
+			expect.objectContaining({ status: 400, code: 'INVALID_NAME' })
+		);
+
+		// Schema version upgrade adds new indexes to an existing database.
+		const v1 = new IndexedDbAdapter({ name: 'upgrade-db', indexedDB: factory, version: 1 });
+		await v1.create('items', { id: 'i1', category: 'books' });
+		await v1.close();
+		const v2 = new IndexedDbAdapter({
+			name: 'upgrade-db',
+			indexedDB: factory,
+			version: 2,
+			indexes: ['category'],
+		});
+		expect(await v2.list('items', { category: 'books' })).toEqual({
+			data: [{ id: 'i1', category: 'books' }],
+			total: 1,
+		});
+		await v2.close();
+	});
+
+	it('commits typed blind-write batches synchronously before any IndexedDB event (#660)', async () => {
+		const factory = new IDBFactory();
+		const adapter = new IndexedDbAdapter({ name: 'typed-unload', indexedDB: factory });
+		await adapter.create('settings', { id: 'gone', value: 0 });
+		const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+		const remove = vi.spyOn(IDBObjectStore.prototype, 'delete');
+		const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+		try {
+			const done = adapter.batchTyped([
+				{ op: 'create', table: 'settings', data: { id: 'a', value: 1 } },
+				{ op: 'remove', table: 'settings', id: 'gone' },
+			]);
+			for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+			expect(put).toHaveBeenCalledTimes(1);
+			expect(remove).toHaveBeenCalledTimes(1);
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect((await done).summary).toEqual({ total: 2, success: 2, failed: 0 });
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 });

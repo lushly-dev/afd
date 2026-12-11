@@ -270,6 +270,56 @@ describe('HttpAdapter', () => {
 		await adapter.list('my_table');
 		expect(fetch.mock.calls[0]?.[0] as string).toContain('/custom-path');
 	});
+
+	it('respects includeDefaultPaths: false and custom upsertTables', async () => {
+		const fetch = mockFetch({
+			'/api/v1/keyboard_shortcuts/s1': { status: 200, body: { id: 's1' } },
+			'/api/v1/prefs/p1': { status: 200, body: { id: 'p1' } },
+		});
+		const adapter = new HttpAdapter('/api/v1', {
+			fetch,
+			includeDefaultPaths: false,
+			upsertTables: ['prefs'],
+		});
+
+		await adapter.update('keyboard_shortcuts', 's1', { key: 'k' });
+		expect(fetch.mock.calls[0]?.[0]).toBe('/api/v1/keyboard_shortcuts/s1');
+		expect(fetch.mock.calls[0]?.[1]?.method).toBe('PATCH');
+
+		await adapter.update('prefs', 'p1', { value: 1 });
+		expect(fetch.mock.calls[1]?.[0]).toBe('/api/v1/prefs/p1');
+		expect(fetch.mock.calls[1]?.[1]?.method).toBe('PUT');
+	});
+
+	it('serializes typed batch operations using pathMap', async () => {
+		const fetch = mockFetch({
+			'/api/v1/batch': {
+				status: 200,
+				body: {
+					results: [{ status: 201, data: { id: '1' } }, { status: 204 }],
+					summary: { total: 2, success: 2, failed: 0 },
+				},
+			},
+		});
+		const adapter = new HttpAdapter('/api/v1', {
+			fetch,
+			includeDefaultPaths: false,
+			pathMap: { docs: '/documents' },
+		});
+
+		await adapter.batchTyped([
+			{ op: 'create', table: 'docs', data: { id: '1' }, createOnly: true },
+			{ op: 'remove', table: 'docs', id: '2' },
+		]);
+
+		const sent = JSON.parse(fetch.mock.calls[0]?.[1]?.body as string) as {
+			operations: unknown[];
+		};
+		expect(sent.operations).toEqual([
+			{ method: 'POST', path: '/documents', body: { id: '1' }, createOnly: true },
+			{ method: 'DELETE', path: '/documents/2' },
+		]);
+	});
 });
 
 describe('createHttpAdapter', () => {

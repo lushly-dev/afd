@@ -9,24 +9,26 @@ import {
 	asRow,
 	assertValidName,
 	DataAdapterError,
-	isCreateOnly,
-	parseBatchPath,
+	isReadMiss,
+	normalizeBatchOperation,
 	queryRows,
 	type Row,
 	recordExists,
 	recordId,
-	requireId,
+	resolveUpsertTables,
 	rolledBack,
-	UPSERT_TABLES,
 } from './adapter-support.js';
 import type {
+	BatchInput,
 	BatchOperation,
 	BatchOperationResult,
 	BatchResult,
 	DataAdapter,
 	HealthStatus,
+	IndexDefinition,
 	ListResult,
 	QueryParams,
+	TypedBatchOperation,
 } from './types.js';
 
 /** Options for {@link IndexedDbAdapter}. */
@@ -35,6 +37,30 @@ export interface IndexedDbAdapterOptions {
 	name: string;
 	/** The factory to open the database with. Default: `globalThis.indexedDB`. */
 	indexedDB?: IDBFactory;
+	/**
+	 * Tables whose `update()` creates a missing record (upsert) instead of rejecting with a 404
+	 * `DataAdapterError`. When omitted, falls back to the deprecated legacy default set
+	 * (`UPSERT_TABLES`). Pass `[]` for strict non-upsert behaviour on every table.
+	 */
+	upsertTables?: Iterable<string>;
+	/**
+	 * Optional `IDBKeyRange` constructor (for Node.js environments using `fake-indexeddb` without
+	 * setting `globalThis.IDBKeyRange`). Default: `globalThis.IDBKeyRange`.
+	 */
+	keyRange?: typeof IDBKeyRange;
+	/**
+	 * Field indexes created on the `records` object store so `list()` can filter, sort and
+	 * paginate through IndexedDB index cursors instead of scanning the whole table.
+	 *
+	 * Accepts either an array of field specs (`['status', ['workspace', 'status', 'updatedAt']]`)
+	 * or a per-table map (`{ documents: ['status', ['workspace', 'status', 'updatedAt']] }`).
+	 */
+	indexes?: readonly IndexDefinition[] | Record<string, readonly IndexDefinition[]>;
+	/**
+	 * Database schema version (default `1`). Increment when adding new `indexes` to an existing
+	 * database so IndexedDB runs `onupgradeneeded`.
+	 */
+	version?: number;
 }
 
 /** What the `records` object store holds: one value per record, keyed by `[table, id]`. */
@@ -96,6 +122,10 @@ export class IndexedDbAdapter implements DataAdapter {
 	/** The database name. */
 	readonly name: string;
 	private readonly factory: IDBFactory | undefined;
+	private readonly keyRange: typeof IDBKeyRange | undefined;
+	private readonly upsertTables: ReadonlySet<string>;
+	private readonly indexSpecs: readonly IndexedDbIndexSpec[];
+	private readonly dbVersion: number;
 	private connection: Promise<IDBDatabase> | undefined;
 	/** The open database, so once open a blind-write batch starts and commits synchronously in `pagehide`. */
 	private db: IDBDatabase | undefined;
@@ -108,8 +138,20 @@ export class IndexedDbAdapter implements DataAdapter {
 				'INVALID_NAME'
 			);
 		}
+		const version = options.version ?? DB_VERSION;
+		if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+			throw new DataAdapterError(
+				400,
+				'IndexedDbAdapter needs version to be a positive integer',
+				'INVALID_NAME'
+			);
+		}
 		this.name = options.name;
 		this.factory = options.indexedDB;
+		this.keyRange = options.keyRange;
+		this.upsertTables = resolveUpsertTables(options.upsertTables);
+		this.indexSpecs = normalizeIndexedDbIndexes(options.indexes);
+		this.dbVersion = version;
 	}
 
 	async get<T>(table: string, id: string): Promise<T | null> {
@@ -123,9 +165,10 @@ export class IndexedDbAdapter implements DataAdapter {
 
 	async list<T>(table: string, params?: QueryParams): Promise<ListResult<T>> {
 		assertValidName('table', table);
-		const rows = await this.transact('readonly', (store) => readTable(store, table));
-		const { rows: data, total } = queryRows(rows, params);
-		return { data: data as T[], total };
+		const result = await this.transact('readonly', (store) =>
+			queryStore(store, table, params, this.indexSpecs, this.keyRange ?? globalThis.IDBKeyRange)
+		);
+		return { data: result.data as T[], total: result.total };
 	}
 
 	async create<T>(table: string, data: Partial<T>): Promise<T> {
@@ -139,7 +182,7 @@ export class IndexedDbAdapter implements DataAdapter {
 	async update<T>(table: string, id: string, patch: Partial<T>): Promise<T> {
 		assertValidName('table', table);
 		assertValidName('record id', id);
-		const upsert = UPSERT_TABLES.has(table);
+		const upsert = this.upsertTables.has(table);
 		return (await this.transact('readwrite', (store) =>
 			updateRow(store, table, id, patch, upsert)
 		)) as T;
@@ -156,12 +199,22 @@ export class IndexedDbAdapter implements DataAdapter {
 	/**
 	 * Run the operations in order in one transaction, all or nothing (see `DataAdapter.batch()`).
 	 *
-	 * Writes that read nothing, a `POST` without `createOnly` and a `DELETE`, are all requested at
-	 * once, before any IndexedDB event, and a batch of only those commits without waiting for one.
-	 * So a batch called in `pagehide` lands although no event reaches the page once it unloads
-	 * (#660). A `GET`, `PUT`, `PATCH` or `createOnly` `POST` waits for its read.
+	 * Writes that read nothing, a `create`/`POST` without `createOnly` and a `remove`/`DELETE`,
+	 * are all requested at once, before any IndexedDB event, and a batch of only those commits
+	 * without waiting for one. So a batch called in `pagehide` lands although no event reaches
+	 * the page once it unloads (#660). A `get`/`list`/`GET`, `put`/`PUT`, `update`/`PATCH` or
+	 * `createOnly` `create`/`POST` waits for its read.
 	 */
 	async batch(operations: BatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	/** Run typed batch operations in order in one transaction, all or nothing. */
+	async batchTyped(operations: readonly TypedBatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	private executeBatch(operations: readonly BatchInput[]): Promise<BatchResult> {
 		return this.transact('readwrite', async (store, rollback, commit) => {
 			// Once the batch is rolled back, a request that then fails reports `undefined`: its error is the abort's.
 			let aborted = false;
@@ -177,7 +230,12 @@ export class IndexedDbAdapter implements DataAdapter {
 					result = requestWrite(store, operation, abort, () => aborted);
 				} else {
 					reads = true;
-					result = await runOperation(store, operation);
+					result = await runOperation(
+						store,
+						operation,
+						this.indexSpecs,
+						this.keyRange ?? globalThis.IDBKeyRange
+					);
 				}
 				pending.push(Promise.resolve(result));
 				if (!(result instanceof Promise) && failed(operation, result)) {
@@ -216,7 +274,7 @@ export class IndexedDbAdapter implements DataAdapter {
 	/** `status: 'ok'`, the database schema version, and the number of nonempty tables. */
 	async health(): Promise<HealthStatus> {
 		const tables = await this.transact('readonly', countTables);
-		return { status: 'ok', version: DB_VERSION, tables, uptime: 0 };
+		return { status: 'ok', version: this.dbVersion, tables, uptime: 0 };
 	}
 
 	/** Close the connection. The next call opens it again. */
@@ -253,15 +311,31 @@ export class IndexedDbAdapter implements DataAdapter {
 		const opening = new Promise<IDBDatabase>((resolve, reject) => {
 			let request: IDBOpenDBRequest;
 			try {
-				request = this.indexedDB().open(this.name, DB_VERSION);
+				request = this.indexedDB().open(this.name, this.dbVersion);
 			} catch (error) {
 				// STORAGE_UNAVAILABLE, or for example a SecurityError in an opaque origin.
 				reject(storageError(error, 'open the database'));
 				return;
 			}
-			request.onupgradeneeded = () => {
-				const store = request.result.createObjectStore(STORE, { keyPath: ['table', 'id'] });
-				store.createIndex(TABLE_INDEX, 'table');
+			let foreignDatabase = false;
+			request.onupgradeneeded = (event) => {
+				const db = request.result;
+				if (event.oldVersion > 0 && !db.objectStoreNames.contains(STORE)) {
+					foreignDatabase = true;
+					request.transaction?.abort();
+					return;
+				}
+				const store = db.objectStoreNames.contains(STORE)
+					? (request.transaction as IDBTransaction).objectStore(STORE)
+					: db.createObjectStore(STORE, { keyPath: ['table', 'id'] });
+				if (!store.indexNames.contains(TABLE_INDEX)) {
+					store.createIndex(TABLE_INDEX, 'table');
+				}
+				for (const spec of this.indexSpecs) {
+					if (!store.indexNames.contains(spec.name)) {
+						store.createIndex(spec.name, spec.keyPath);
+					}
+				}
 			};
 			request.onsuccess = () => {
 				const db = request.result;
@@ -290,7 +364,19 @@ export class IndexedDbAdapter implements DataAdapter {
 				if (this.connection === opening) this.db = db;
 				resolve(db);
 			};
-			request.onerror = () => reject(storageError(request.error, 'open the database'));
+			request.onerror = () => {
+				if (foreignDatabase) {
+					reject(
+						new DataAdapterError(
+							500,
+							`IndexedDB database ${JSON.stringify(this.name)} was not created by IndexedDbAdapter (it has no "${STORE}" store). Use another name.`,
+							'STORAGE_ERROR'
+						)
+					);
+					return;
+				}
+				reject(storageError(request.error, 'open the database'));
+			};
 		});
 		this.connection = opening;
 		// A failed open is retried by the next call.
@@ -406,14 +492,19 @@ function countTables(store: IDBObjectStore): Promise<number> {
 	});
 }
 
-/** Whether a batch operation failed: a status of 400 or above, except a `GET` of a missing record. */
-function failed(operation: BatchOperation | undefined, result: BatchOperationResult): boolean {
-	return result.status >= 400 && !(operation?.method === 'GET' && result.status === 404);
+/** Whether a batch operation failed: a status of 400 or above, except a `get`/`GET` of a missing record. */
+function failed(operation: BatchInput | undefined, result: BatchOperationResult): boolean {
+	return result.status >= 400 && !isReadMiss(operation, result.status);
 }
 
-/** Whether `operation` writes without reading first: a `POST` that may replace, or a `DELETE`. */
-function isBlindWrite(operation: BatchOperation): boolean {
+/** Whether `operation` writes without reading first: a `create`/`POST` that may replace, or a `remove`/`DELETE`. */
+function isBlindWrite(operation: BatchInput): boolean {
 	if (typeof operation !== 'object' || operation === null) return false;
+	if ('op' in operation) {
+		return (
+			operation.op === 'remove' || (operation.op === 'create' && operation.createOnly !== true)
+		);
+	}
 	return (
 		operation.method === 'DELETE' || (operation.method === 'POST' && operation.createOnly !== true)
 	);
@@ -427,31 +518,35 @@ function isBlindWrite(operation: BatchOperation): boolean {
  */
 function requestWrite(
 	store: IDBObjectStore,
-	operation: BatchOperation,
+	operation: BatchInput,
 	rollback: () => void,
 	aborted: () => boolean
 ): BatchOperationResult | Promise<BatchOperationResult | undefined> {
 	let request: IDBRequest;
 	let result: BatchOperationResult;
+	let action: string;
 	try {
-		const { table, id } = parseBatchPath(operation.path);
-		assertValidName('table', table);
-		isCreateOnly(operation);
-		if (operation.method === 'DELETE') {
-			const targetId = requireId('DELETE', id);
-			assertValidName('record id', targetId);
-			request = store.delete([table, targetId]);
+		const op = normalizeBatchOperation(operation);
+		if (op.op === 'remove') {
+			request = store.delete([op.table, op.id]);
 			result = { status: 204 };
-		} else {
-			const record = asRow(operation.body);
+			action = 'delete a record';
+		} else if (op.op === 'create') {
+			const record = asRow(op.data);
 			const row = { ...record, id: recordId(record) };
-			request = store.put({ table, id: row.id, row } satisfies StoredRecord);
+			request = store.put({ table: op.table, id: row.id, row } satisfies StoredRecord);
 			result = { status: 201, data: row };
+			action = 'write a record';
+		} else {
+			throw new DataAdapterError(
+				400,
+				'Expected a blind write operation',
+				'INVALID_BATCH_OPERATION'
+			);
 		}
 	} catch (err) {
 		return errorResult(err);
 	}
-	const action = operation.method === 'DELETE' ? 'delete a record' : 'write a record';
 	return new Promise((resolve) => {
 		request.onsuccess = () => resolve(result);
 		request.onerror = () => {
@@ -467,62 +562,370 @@ function errorResult(err: unknown): BatchOperationResult {
 	return { status: 500, error: err instanceof Error ? err.message : String(err) };
 }
 
-/** Run an operation that reads first; {@link requestWrite} runs a `POST` that may replace, and a `DELETE`. */
+/** Run an operation that reads first; {@link requestWrite} runs a `create`/`POST` that may replace, and a `remove`/`DELETE`. */
 async function runOperation(
 	store: IDBObjectStore,
-	operation: BatchOperation
+	operation: BatchInput,
+	indexSpecs: readonly IndexedDbIndexSpec[],
+	keyRange: typeof IDBKeyRange | undefined
 ): Promise<BatchOperationResult> {
 	try {
-		if (typeof operation !== 'object' || operation === null) {
-			throw new DataAdapterError(
-				400,
-				'Batch operation must be an object',
-				'INVALID_BATCH_OPERATION'
-			);
-		}
-		const { table, id } = parseBatchPath(operation.path);
-		assertValidName('table', table);
-		const createOnly = isCreateOnly(operation);
-		switch (operation.method) {
-			case 'GET': {
-				if (id === undefined) {
-					const rows = await readTable(store, table);
-					return { status: 200, data: { data: rows, total: rows.length } };
-				}
-				assertValidName('record id', id);
+		const op = normalizeBatchOperation(operation);
+		switch (op.op) {
+			case 'list': {
+				const listed = await queryStore(store, op.table, op.params, indexSpecs, keyRange);
+				return { status: 200, data: listed };
+			}
+			case 'get': {
 				const stored = await settle<StoredRecord | undefined>(
-					store.get([table, id]),
+					store.get([op.table, op.id]),
 					'read a record'
 				);
 				return stored ? { status: 200, data: stored.row } : { status: 404, data: null };
 			}
-			case 'POST': {
-				const record = asRow(operation.body);
+			case 'create': {
+				const record = asRow(op.data);
 				const row = { ...record, id: recordId(record) };
-				if (createOnly) {
+				if (op.createOnly) {
 					const existing = await settle<StoredRecord | undefined>(
-						store.get([table, row.id]),
+						store.get([op.table, row.id]),
 						'read a record'
 					);
-					if (existing) throw recordExists(table, row.id);
+					if (existing) throw recordExists(op.table, row.id);
 				}
-				await put(store, table, row);
+				await put(store, op.table, row);
 				return { status: 201, data: row };
 			}
-			case 'PUT':
-			case 'PATCH': {
-				const targetId = requireId(operation.method, id);
-				assertValidName('record id', targetId);
-				const upsert = operation.method === 'PUT';
+			case 'put':
 				return {
 					status: 200,
-					data: await updateRow(store, table, targetId, operation.body, upsert),
+					data: await updateRow(store, op.table, op.id, op.data, true),
 				};
-			}
-			default:
-				return { status: 400, error: `Unknown method: ${String(operation.method)}` };
+			case 'update':
+				return {
+					status: 200,
+					data: await updateRow(store, op.table, op.id, op.patch, false),
+				};
+			case 'remove':
+				await settle(store.delete([op.table, op.id]), 'delete a record');
+				return { status: 204 };
 		}
 	} catch (err) {
 		return errorResult(err);
 	}
+}
+
+// ─── IndexedDB index management and query pushdown ─────────────────────────────
+
+interface IndexedDbIndexSpec {
+	name: string;
+	fields: readonly string[];
+	keyPath: string[];
+}
+
+const RESERVED_QUERY_KEYS = new Set(['limit', 'offset', 'sort', 'order']);
+const IDB_IDENTIFIER_RE = /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u;
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Whether a filter value can be matched directly on an IndexedDB index without breaking `queryRows`
+ * string-form parity. Ambiguous values (`'true'`, `'false'`, `'null'`, `'undefined'`, numbers and
+ * canonical number strings) can match multiple JSON types and therefore stay on the fallback path.
+ */
+function isUnambiguousIdbFilterValue(value: unknown): value is string {
+	if (typeof value !== 'string') return false;
+	if (value === 'true' || value === 'false' || value === 'null' || value === 'undefined') {
+		return false;
+	}
+	if (value !== '') {
+		const num = Number(value);
+		if (Number.isFinite(num) && String(num) === value) return false;
+	}
+	return true;
+}
+
+function normalizeIndexedDbIndexes(
+	indexes: IndexedDbAdapterOptions['indexes']
+): readonly IndexedDbIndexSpec[] {
+	if (indexes === undefined) return [];
+	const rawDefs: IndexDefinition[] = [];
+	if (Array.isArray(indexes)) {
+		rawDefs.push(...indexes);
+	} else if (typeof indexes === 'object' && indexes !== null) {
+		for (const [table, defs] of Object.entries(indexes)) {
+			assertValidName('table', table);
+			if (!Array.isArray(defs)) {
+				throw new DataAdapterError(
+					400,
+					`IndexedDbAdapter indexes for table ${JSON.stringify(table)} must be an array`,
+					'INVALID_NAME'
+				);
+			}
+			rawDefs.push(...defs);
+		}
+	} else {
+		throw new DataAdapterError(
+			400,
+			'IndexedDbAdapter indexes must be an array or an object',
+			'INVALID_NAME'
+		);
+	}
+
+	const seen = new Set<string>();
+	const specs: IndexedDbIndexSpec[] = [];
+	for (const def of rawDefs) {
+		const fields = typeof def === 'string' ? [def] : Array.isArray(def) ? def : null;
+		if (!fields || fields.length === 0) {
+			throw new DataAdapterError(
+				400,
+				'IndexedDbAdapter index definition must be a nonempty field name or tuple',
+				'INVALID_NAME'
+			);
+		}
+		for (const field of fields) {
+			if (typeof field !== 'string' || !IDB_IDENTIFIER_RE.test(field)) {
+				throw new DataAdapterError(
+					400,
+					`Invalid IndexedDB index field ${JSON.stringify(field)}: use a valid JS identifier name`,
+					'INVALID_NAME'
+				);
+			}
+		}
+		const name = `by:${fields.join(',')}`;
+		if (!seen.has(name)) {
+			seen.add(name);
+			specs.push({
+				name,
+				fields: [...fields],
+				keyPath: ['table', ...fields.map((field) => `row.${field}`)],
+			});
+		}
+	}
+	return specs;
+}
+
+/** Collect a page of records from an IndexedDB index cursor without reading the whole table. */
+function readCursorPage(
+	index: IDBIndex,
+	query: IDBValidKey | IDBKeyRange,
+	direction: IDBCursorDirection,
+	offset: number,
+	limit: number | undefined
+): Promise<Row[]> {
+	if (limit === 0) return Promise.resolve([]);
+	return new Promise((resolve, reject) => {
+		const rows: Row[] = [];
+		let skipped = false;
+		const request = index.openCursor(query, direction);
+		request.onsuccess = () => {
+			const cursor = request.result;
+			if (!cursor) return resolve(rows);
+			if (!skipped && offset > 0) {
+				skipped = true;
+				cursor.advance(offset);
+				return;
+			}
+			rows.push((cursor.value as StoredRecord).row);
+			if (limit !== undefined && rows.length >= limit) {
+				return resolve(rows);
+			}
+			cursor.continue();
+		};
+		request.onerror = () => reject(storageError(request.error, 'list records'));
+	});
+}
+
+/**
+ * Push filter, sort, limit and offset to IndexedDB indexes when a matching index covers the query.
+ * Falls back to narrowing via the best matching prefix index, or `readTable` + `queryRows`.
+ */
+async function queryStore(
+	store: IDBObjectStore,
+	table: string,
+	params: QueryParams | undefined,
+	indexSpecs: readonly IndexedDbIndexSpec[],
+	keyRange: typeof IDBKeyRange | undefined
+): Promise<{ data: Row[]; total: number }> {
+	if (!params || Object.keys(params).length === 0) {
+		const rows = await readTable(store, table);
+		return { data: rows, total: rows.length };
+	}
+
+	const limit = params.limit;
+	const offset = params.offset;
+	if (
+		(limit !== undefined && !isSafeNonNegativeInt(limit)) ||
+		(offset !== undefined && !isSafeNonNegativeInt(offset))
+	) {
+		const rows = await readTable(store, table);
+		const { rows: data, total } = queryRows(rows, params);
+		return { data, total };
+	}
+
+	const allFilters: Array<[string, string | number | boolean]> = [];
+	const keyableFilters = new Map<string, string>();
+	for (const [key, value] of Object.entries(params)) {
+		if (RESERVED_QUERY_KEYS.has(key) || value === undefined) continue;
+		allFilters.push([key, value]);
+		if (isUnambiguousIdbFilterValue(value) && !(key in Object.prototype)) {
+			keyableFilters.set(key, value);
+		}
+	}
+
+	const sort = params.sort;
+	const direction: IDBCursorDirection = params.order === 'desc' ? 'prev' : 'next';
+	const tableDirection: IDBCursorDirection = sort === 'id' ? direction : 'next';
+	const effectiveOffset = offset ?? 0;
+
+	// Fast path 1: no filters and no sort (or sort by primary key `id`) → use the `table` index cursor.
+	if (allFilters.length === 0 && (sort === undefined || sort === 'id')) {
+		const tableIndex = store.index(TABLE_INDEX);
+		if (limit === undefined && effectiveOffset === 0 && tableDirection === 'next') {
+			const rows = await readTable(store, table);
+			return { data: rows, total: rows.length };
+		}
+		const total = await settle(tableIndex.count(table), 'count records');
+		const data = await readCursorPage(tableIndex, table, tableDirection, effectiveOffset, limit);
+		return { data, total };
+	}
+
+	// Build a lookup of exact-field-tuple indexes present on the store so compound sort ranges
+	// can verify completeness against an exact equality index before trusting the compound index.
+	const exactIndexByKey = new Map<string, IndexedDbIndexSpec>();
+	for (const spec of indexSpecs) {
+		if (store.indexNames.contains(spec.name)) {
+			exactIndexByKey.set(spec.fields.join(','), spec);
+		}
+	}
+
+	let bestComplete:
+		| {
+				spec: IndexedDbIndexSpec;
+				prefixValues: string[];
+				coversSort: boolean;
+				prefixSpec?: IndexedDbIndexSpec;
+				score: number;
+		  }
+		| undefined;
+	let bestNarrow:
+		| {
+				spec: IndexedDbIndexSpec;
+				prefixValues: string[];
+		  }
+		| undefined;
+
+	for (const spec of indexSpecs) {
+		if (!store.indexNames.contains(spec.name)) continue;
+		const prefixValues: string[] = [];
+		for (const field of spec.fields) {
+			const val = keyableFilters.get(field);
+			if (val === undefined) break;
+			prefixValues.push(val);
+		}
+		const matchedCount = prefixValues.length;
+		const allFiltersCovered = matchedCount === allFilters.length;
+		const coversSort =
+			sort !== undefined &&
+			matchedCount === spec.fields.length - 1 &&
+			spec.fields[matchedCount] === sort;
+
+		// Full equality + numeric sort pushdown via compound range: only eligible when we can prove
+		// completeness (against `TABLE_INDEX` when `matchedCount === 0`, or an exact-prefix index).
+		if (allFiltersCovered && coversSort && keyRange) {
+			const prefixSpec =
+				matchedCount > 0
+					? exactIndexByKey.get(spec.fields.slice(0, matchedCount).join(','))
+					: undefined;
+			if (matchedCount === 0 || prefixSpec) {
+				const score = 100 + matchedCount;
+				if (!bestComplete || score > bestComplete.score) {
+					bestComplete = { spec, prefixValues, coversSort: true, prefixSpec, score };
+				}
+			}
+		} else if (
+			allFiltersCovered &&
+			matchedCount === spec.fields.length &&
+			(sort === undefined || sort === 'id')
+		) {
+			// Full equality match on exact index key (every matching row is guaranteed in the index).
+			const score = 50 + matchedCount;
+			if (!bestComplete || score > bestComplete.score) {
+				bestComplete = { spec, prefixValues, coversSort: false, score };
+			}
+		} else if (matchedCount > 0 && matchedCount === spec.fields.length) {
+			// Exact full-key equality index that narrows the candidate set without dropping any row.
+			if (!bestNarrow || matchedCount > bestNarrow.prefixValues.length) {
+				bestNarrow = { spec, prefixValues };
+			}
+		}
+	}
+
+	if (bestComplete) {
+		const index = store.index(bestComplete.spec.name);
+		if (bestComplete.coversSort && keyRange) {
+			// `[-Infinity, Infinity]` covers every finite number and nothing else in IDB key order,
+			// so matching counts prove both (1) no row is missing the sort field and (2) every sort
+			// value is numeric (matching `queryRows`'s `compareSortValues` identically).
+			const numericRange = keyRange.bound(
+				[table, ...bestComplete.prefixValues, -Infinity],
+				[table, ...bestComplete.prefixValues, Number.POSITIVE_INFINITY]
+			);
+			const indexedCount = await settle(index.count(numericRange), 'count indexed records');
+			const expectedCount =
+				bestComplete.prefixValues.length === 0
+					? await settle(store.index(TABLE_INDEX).count(table), 'count records')
+					: await settle(
+							store
+								.index((bestComplete.prefixSpec as IndexedDbIndexSpec).name)
+								.count([table, ...bestComplete.prefixValues]),
+							'count prefix records'
+						);
+			if (indexedCount === expectedCount) {
+				const data = await readCursorPage(index, numericRange, direction, effectiveOffset, limit);
+				return { data, total: indexedCount };
+			}
+			// Some matching row lacks the sort field or has a non-numeric sort value: narrow via the
+			// exact-prefix index when available, otherwise fall back to reading the table.
+			if (bestComplete.prefixSpec) {
+				const stored = await settle<StoredRecord[]>(
+					store.index(bestComplete.prefixSpec.name).getAll([table, ...bestComplete.prefixValues]),
+					'list indexed records'
+				);
+				const { rows: data, total } = queryRows(
+					stored.map((entry) => entry.row),
+					params
+				);
+				return { data, total };
+			}
+			const rows = await readTable(store, table);
+			const { rows: data, total } = queryRows(rows, params);
+			return { data, total };
+		}
+		// Exact equality key lookup (no sort, or sort === 'id').
+		const key: IDBValidKey = [table, ...bestComplete.prefixValues];
+		const total = await settle(index.count(key), 'count indexed records');
+		const data = await readCursorPage(index, key, tableDirection, effectiveOffset, limit);
+		return { data, total };
+	}
+
+	// Exact full-key index narrowing: read only the matching slice (in ID order) instead of the whole table.
+	if (bestNarrow) {
+		const index = store.index(bestNarrow.spec.name);
+		const stored = await settle<StoredRecord[]>(
+			index.getAll([table, ...bestNarrow.prefixValues]),
+			'list indexed records'
+		);
+		const { rows: data, total } = queryRows(
+			stored.map((entry) => entry.row),
+			params
+		);
+		return { data, total };
+	}
+
+	const rows = await readTable(store, table);
+	const { rows: data, total } = queryRows(rows, params);
+	return { data, total };
 }

@@ -60,10 +60,10 @@ await db.remove('users', 'u1');
 
 | Import | Contents | Runs in |
 |--------|----------|---------|
-| `@lushly-dev/local-db` | `DataAdapter` and its types, `MemoryAdapter`, `HttpAdapter`, `DataAdapterError` | Node.js and browsers |
+| `@lushly-dev/local-db` | `DataAdapter` and its types (`TypedBatchOperation`, `BatchOperation`, `QueryParams`, …), `MemoryAdapter`, `HttpAdapter`, `DataAdapterError`, `runBatch` | Node.js and browsers |
 | `@lushly-dev/local-db/indexeddb` | `IndexedDbAdapter`, `createIndexedDbAdapter` | Browsers, workers and webviews (or Node.js with `fake-indexeddb`) |
 | `@lushly-dev/local-db/sqlite` | `SqliteAdapter`, `createSqliteAdapter` | Node.js 22.13 or later (`node:sqlite`) |
-| `@lushly-dev/local-db/support` | The rules the adapters share, for an adapter written elsewhere: `queryRows`, `asRow`, `recordId`, `requireId`, `UPSERT_TABLES`, `parseBatchPath`, `isCreateOnly`, `recordExists`, `rolledBack`, `assertValidName`, `jsonCopy`, and the `Row` type | Node.js and browsers; loads no adapter |
+| `@lushly-dev/local-db/support` | The rules the adapters share, for an adapter written elsewhere: `queryRows`, `asRow`, `recordId`, `requireId`, `UPSERT_TABLES`, `resolveUpsertTables`, `parseBatchPath`, `normalizeBatchOperation`, `toLegacyBatchOperation`, `isCreateOnly`, `isReadBatchOperation`, `isReadMiss`, `recordExists`, `rolledBack`, `assertValidName`, `jsonCopy`, and the `Row` type | Node.js and browsers; loads no adapter |
 | `@lushly-dev/local-db/testing` | `runDataAdapterContract`, the contract suite | Vitest, in Node.js or browser mode |
 
 ### Contract
@@ -75,25 +75,29 @@ tests written against the memory adapter describe production behavior:
   changes stored data. Values are stored as JSON, so a `Date` comes back as an ISO string and
   `undefined` properties are dropped, exactly as over HTTP.
 - **`update()` of a missing record rejects** with a `DataAdapterError` whose `status` is 404, and
-  creates nothing. The upsert tables (`settings`, `flags`, `feature_flags`, `feature_data`,
-  `keyboard_shortcuts`) are the exception: there `update()` creates the record (`HttpAdapter`
-  sends `PUT`).
+  creates nothing, unless the table is listed in the adapter's `upsertTables` constructor option
+  (when omitted, adapters fall back to the deprecated legacy set `UPSERT_TABLES` in 3.x; pass `[]`
+  for strict non-upsert behaviour on every table).
 - **`remove()` of a missing record succeeds.**
 - **Order without `sort` is the backend's:** insertion order in `MemoryAdapter`, ID order in
-  `IndexedDbAdapter`, the server's in `HttpAdapter`. Pass `sort` when order matters.
+  `IndexedDbAdapter` and `SqliteAdapter`, the server's in `HttpAdapter`. Pass `sort` when order matters.
 - **Table and record names** can be any string except `''`, `.` and `..`, which reject with a
   400 `DataAdapterError` (`code: 'INVALID_NAME'`). `HttpAdapter` sends an unmapped table as one
   percent-encoded path segment, so names like `constructor` or `../admin` stay inside the base
   URL.
-- **`batch()` is all or nothing.** Operations run in order (`POST` replaces a record with the
-  same ID, `PUT` upserts, `PATCH` needs an existing record). A `POST` with `createOnly: true`
-  fails with a 409 (`CONFLICT`) when the record exists, so a writer that picks the next free ID
-  can retry when another took it; `createOnly: true` on another method is a 400 (`false` is the
-  same as leaving it out). If one fails (any status of 400 or more, except a `GET` of a missing
-  record, which reports 404 with `data: null`), no write is applied: the failed operation keeps
-  its status and error, every other operation reports `424`, and the summary counts all of them as
-  failed. `HttpAdapter` sends the batch as one `POST /batch`, so the server must implement the
-  same semantics.
+- **`batch()` and `batchTyped()` are all or nothing.** Prefer typed operations
+  (`TypedBatchOperation`: `get`, `list`, `create`, `put`, `update`, `remove`) via `batchTyped()`
+  or `runBatch(adapter, ops)`; legacy REST-shaped `{ method, path, body }` operations remain
+  supported in `batch()` in 3.x. A `create` (or `POST`)
+  with `createOnly: true` fails with a 409 (`CONFLICT`) when the record exists; `createOnly: true`
+  on another operation is a 400. If one fails (status >= 400, except a `get`/`GET` miss, which
+  reports 404 with `data: null`), no write is applied: the failed operation keeps its status and
+  error, every other operation reports `424`, and the summary counts all of them as failed.
+- **Pushed queries (`SqliteAdapter` and `IndexedDbAdapter`).** `SqliteAdapter` pushes `list()`
+  filters, sorting, `limit` and `offset` to SQLite (`json_extract`), using expression indexes
+  declared via `indexes: { table: ['field', ['f1', 'f2']] }`. `IndexedDbAdapter` pushes `list()`
+  filtering, sorting, `limit` and `offset` to IndexedDB index cursors using `indexes` (and
+  `version` when upgrading an existing database).
 - **`IndexedDbAdapter` lands a batch of blind writes on unload.** It requests every `POST`
   without `createOnly` and every `DELETE` at once, caches its open `IDBDatabase` handle so the
   transaction starts without awaiting a microtask, and commits a batch of only blind writes

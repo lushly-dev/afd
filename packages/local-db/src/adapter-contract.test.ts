@@ -97,14 +97,18 @@ function createRestServer() {
 		const snapshot = structuredClone(store);
 		const results: Row[] = [];
 		for (const [index, operation] of operations.entries()) {
-			const segments = operation.path.replace(/^\/+/, '').split('/').map(decodeURIComponent);
+			const qIndex = operation.path.indexOf('?');
+			const pathname = qIndex >= 0 ? operation.path.slice(0, qIndex) : operation.path;
+			const search =
+				qIndex >= 0 ? new URLSearchParams(operation.path.slice(qIndex + 1)) : new URLSearchParams();
+			const segments = pathname.replace(/^\/+/, '').split('/').map(decodeURIComponent);
 			const { createOnly } = operation;
 			const reply =
 				createOnly !== undefined &&
 				createOnly !== false &&
 				(createOnly !== true || operation.method !== 'POST')
 					? { status: 400, body: { error: 'createOnly: true needs a POST' } }
-					: execute(operation.method, segments, operation.body, new URLSearchParams(), createOnly);
+					: execute(operation.method, segments, operation.body, search, createOnly);
 			const readMiss = operation.method === 'GET' && reply.status === 404;
 			if (reply.status >= 400 && !readMiss) {
 				store = snapshot;
