@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "1ec17155e9fd62a9be32ea65f012fc74c774adc48a0b379c5dd44806a322ac89",
+  "current_import_sha256": "22009ed514d361c5aea1ba07147825793b163b02a19f6776f699e3cfc7e8fe14",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "reviewed change: trust authors by account id, from the base (#4584)"
+  "import_reason": "reviewed change: trust authors by account id, from the base (#4584); Record waits and drop missing issues on same-head hand-offs (lushly-dev/afd#4865)"
 }

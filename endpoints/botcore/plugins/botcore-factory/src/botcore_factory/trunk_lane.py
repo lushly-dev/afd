@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from botcore_factory.cells import threads
 from botcore_factory.changes import ChangeSubmission
+from botcore_factory.handoff_intake import waiting_branches
 from botcore_factory.trunk_commands import format_conflict_list
 from botcore_factory.trunk_git import land_candidate
 from botcore_factory.world import Trunk, WorldError
@@ -44,6 +45,9 @@ def step_trunk(step: Step) -> None:
         return
     entry = step.state["queue"][0]
     branch = entry["branch"]
+    state = entry.get("state", "queued")
+    if state == "queued" and branch in waiting_branches(step.state):
+        return
     change_id = entry.get("change")
     if not change_id:
         record = step.factory.changes.create_or_reuse_for_branch(
@@ -67,7 +71,6 @@ def step_trunk(step: Step) -> None:
 
     base_ref = f"refs/heads/{step.config.base_branch}"
     tip = trunk.tip(base_ref)
-    state = entry.get("state", "queued")
 
     if state == "queued":
         _step_queued(step, trunk, entry, cell, change_id, tip)

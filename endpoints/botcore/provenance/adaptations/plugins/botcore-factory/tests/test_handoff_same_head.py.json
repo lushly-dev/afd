@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_handoff_same_head.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "85dbc4a908951ed08eabfdf38fbf40ae9ce3bfe6c340c716f0143fee17caab36",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Record waits and drop missing issues on same-head hand-offs (lushly-dev/afd#4865)"
+}

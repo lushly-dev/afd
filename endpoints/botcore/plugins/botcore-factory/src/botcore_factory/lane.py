@@ -55,6 +55,7 @@ from botcore_factory import capacity, change_report, handoff, job, lane_machine,
 from botcore_factory.adapter import matches
 from botcore_factory.cells import disk_short, threads
 from botcore_factory.events import is_open
+from botcore_factory.handoff_intake import waiting_branches
 from botcore_factory.lane_base import (
     BAD_REVISION,
     INFRASTRUCTURE,
@@ -565,9 +566,11 @@ class Step(Merging, Coverage):
         queue = self.state["queue"]
         merging = self.in_merge_step()
         found: list[dict[str, Any]] = []
+        waiting_intake = waiting_branches(self.state)
         for entry in queue:
             if entry.get("state") == "queued":
-                found.append(entry)
+                if entry.get("branch") not in waiting_intake:
+                    found.append(entry)
                 continue
             if entry.get("state") != "validated" or not entry.get("mainMoved"):
                 continue
