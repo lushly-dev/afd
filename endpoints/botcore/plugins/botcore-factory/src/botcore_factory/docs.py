@@ -191,7 +191,10 @@ that are still queued, validating or waiting to refresh and recording `mergedPas
 once an entry ahead has reached `lane.maxBaseReruns`, an entry touching `revalidate_paths` waits
 behind it so the front cannot be starved. The base is read again before the push and just before
 the merge; when it moved, the branch advances to it without a new validation, a `base-advanced`
-record, only if main's changes touch no `shared_paths` or `gate_paths`, merge cleanly with the
+record, only if main's changes touch no `shared_paths` or `gate_paths` (except paths listed in
+`unshared_gate_paths` that are not also in `shared_paths`, where a waiting branch whose own diff
+touches `shared_paths` or `gate_paths` still validates again, lushly-dev/afd#4906), merge cleanly
+with the
 validated head, and share no unit with the branch's, as the adapter's `units` command names them,
 run in a clean `units` slot checked out at the new base; otherwise it is validated again, `rerun`
 `main-moved`; waiting validated entries behind the front whose base moved past them are marked
@@ -669,7 +672,13 @@ lane's later keys: `validate`, `revalidate` (Loam OS machines only: the rerun af
 with `{carry_from}` as one argument and `{moved}` as the last), `coverage`, `install`,
 `required_check`, `base_branch` (default `main`), `units` (an argument list the lane runs with
 changed paths appended; it prints a JSON list of unit names, `"*"` for all), `shared_paths` (globs
-every unit reads), `revalidate_paths` (lockfiles, dependency manifests and toolchain pins main
+every unit reads), `unshared_gate_paths` (globs of `gate_paths` that remain repair-protected but go
+through `units` rather than invalidating every branch when main moves; `shared_paths` still wins,
+and a waiting branch whose own diff touches `shared_paths` or `gate_paths` still validates again;
+in AFD this lets disjoint branches such as Loam and Specimen advance past lane-package merges while
+branches touching a published npm package still rerun because they share `dir:.changeset` and
+`workflow:alfred.yml`, lushly-dev/afd#4906), `revalidate_paths` (lockfiles, dependency manifests
+and toolchain pins main
 may not change for the required check to stand in past `lane.maxBaseReruns`; unset,
 `gate_paths`), `main_checks` (check-run names on main, globs, `!` excludes; empty: all),
 `receipt`, `ui_paths`, `screens`, `preview`,

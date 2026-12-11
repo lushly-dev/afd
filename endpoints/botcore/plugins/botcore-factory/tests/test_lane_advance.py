@@ -3,10 +3,15 @@ validate again otherwise, and watch main after a merge that was not checked agai
 
 from __future__ import annotations
 
+import dataclasses
+from datetime import timedelta
+
 import pytest
-from test_lane import entry_of, events, kinds, prs, run_steps
+from test_lane import entry_of, events, kinds, prs, reviewed, run_steps
 
 from botcore_factory.adapter import check_selected
+from botcore_factory.claims import format_time, parse_time
+from botcore_factory.lane import step
 from botcore_factory.report import lane_report
 
 ADAPTER = {"units": ["units"], "shared_paths": ["pnpm-lock.yaml", ".nvmrc"]}
@@ -473,3 +478,225 @@ def test_past_the_limit_a_move_touching_a_lockfile_or_toolchain_pin_validates_ag
     assert "rerun feat/export-csv (main-moved)" in run_steps(starving, **REVALIDATE)
     assert "base-advanced" not in kinds(starving)
     assert entry_of(starving, BRANCH)["baseReruns"] == 3
+
+
+LANE_PKG = "endpoints/botcore/plugins/botcore-factory/**"
+LANE_FILE = "endpoints/botcore/plugins/botcore-factory/src/botcore_factory/lane_advance.py"
+LANE_LOCK = "endpoints/botcore/plugins/botcore-factory/uv.lock"
+UNSHARED_GATE_ADAPTER = {
+    "units": ["units"],
+    "shared_paths": ["pnpm-lock.yaml", ".nvmrc", "**/uv.lock"],
+    "gate_paths": ["lefthook.yml", "scripts/policy/**", LANE_PKG],
+    "unshared_gate_paths": [LANE_PKG],
+}
+UNSHARED_UNITS = {
+    **UNITS,
+    "endpoints/botcore/plugins/botcore-factory/": ["workflow:botcore.yml", "workflow:factory.yml"],
+    "endpoints/botcore/src/": ["workflow:botcore.yml"],
+    "scripts/policy/": ["dir:scripts/policy"],
+    "pnpm-lock.yaml": ["dir:root-lock"],
+}
+
+
+def _validated_branch(
+    make_run,
+    branch_files: list[str],
+    adapter: dict[str, object] = UNSHARED_GATE_ADAPTER,
+    steps: int = 2,
+):
+    run = make_run("running")
+    run.change_world(
+        units=UNSHARED_UNITS,
+        main={"changes": {HEAD: branch_files}},
+        outcomes={
+            "checks": {BRANCH: "pending"},
+            "changed": {BRANCH: branch_files},
+            "validate": {"fix/retry-backoff": "running"},
+        },
+    )
+    run_steps(run, steps, **adapter)
+    return run
+
+
+@pytest.mark.parametrize("opt_in", [True, False], ids=["opt-in", "default"])
+def test_unshared_gate_path_move_advances_disjoint_branch_and_reruns_without_opt_in(
+    make_run, opt_in
+):
+    """A move confined to unshared_gate_paths advances a branch sharing no unit with it, while an
+    adapter that does not list the path keeps today's rerun behavior (#4906)."""
+    adapter = (
+        UNSHARED_GATE_ADAPTER
+        if opt_in
+        else {k: v for k, v in UNSHARED_GATE_ADAPTER.items() if k != "unshared_gate_paths"}
+    )
+    run = _validated_branch(make_run, ["packages/a/x.ts"], adapter=adapter)
+    run.change_world(
+        main={"head": "main-human", "changes": {"main-human": [LANE_FILE]}},
+        outcomes={"checks": {BRANCH: "success"}},
+    )
+    actions = run_steps(run, **adapter)
+    if opt_in:
+        assert "advanced feat/export-csv to main-human" in actions
+        assert "merged feat/export-csv (PR 600)" in actions
+        assert "rerun" not in kinds(run)
+    else:
+        assert "rerun feat/export-csv (main-moved)" in actions
+        assert f"shared input: {LANE_FILE}" in rerun_detail(run)
+
+
+def test_unshared_gate_path_move_still_reruns_branch_sharing_a_unit(make_run):
+    """A branch whose units overlap the lane's package still validates again (#4906)."""
+    run = _validated_branch(make_run, ["endpoints/botcore/src/botcore/host.py"])
+    run.change_world(
+        main={"head": "main-human", "changes": {"main-human": [LANE_FILE]}},
+        outcomes={"checks": {BRANCH: "success"}},
+    )
+    actions = run_steps(run, **UNSHARED_GATE_ADAPTER)
+    assert "rerun feat/export-csv (main-moved)" in actions
+    assert "workflow:botcore.yml" in rerun_detail(run)
+    assert "merged" not in kinds(run)
+
+
+@pytest.mark.parametrize("other_shared", [LANE_LOCK, "pnpm-lock.yaml", "lefthook.yml"])
+def test_unshared_gate_path_with_any_other_shared_input_still_reruns(make_run, other_shared):
+    """Touching the lane's package alongside any shared_paths (including its own uv.lock) or any
+    other gate_paths entry still forces a rerun (#4906)."""
+    run = _validated_branch(make_run, ["packages/a/x.ts"])
+    run.change_world(
+        main={"head": "main-human", "changes": {"main-human": [LANE_FILE, other_shared]}},
+        outcomes={"checks": {BRANCH: "success"}},
+    )
+    actions = run_steps(run, **UNSHARED_GATE_ADAPTER)
+    assert "rerun feat/export-csv (main-moved)" in actions
+    assert f"shared input: {other_shared}" in rerun_detail(run)
+    assert "merged" not in kinds(run)
+
+
+def test_gate_editing_branch_advances_on_unrelated_move_then_reruns_on_unshared_gate_move(make_run):
+    """Two moves in a row on a branch editing scripts/policy/**: an unrelated move advances it and
+    caches its units, and a following move in unshared_gate_paths still reads its diff against
+    validatedBase (not the cached units) and validates it again (#4906)."""
+    policy_file = "scripts/policy/test-discovery.json"
+    run = _validated_branch(make_run, [policy_file], steps=1)
+    # Move 1: before push, main moves to main-1 touching an unrelated package.
+    run.change_world(main={"head": "main-1", "changes": {"main-1": ["packages/b/y.ts"]}})
+    actions1 = run_steps(run, 1, **UNSHARED_GATE_ADAPTER)
+    assert "advanced feat/export-csv to main-1" in actions1
+    entry = entry_of(run, BRANCH)
+    assert entry["validatedBase"] == "main-0"
+    assert entry["base"] == "main-1"
+    assert entry["units"] == ["dir:scripts/policy"]
+
+    # Move 2: main moves to main-2 inside unshared_gate_paths. Spy on diff_names to confirm the
+    # branch's diff is read against validatedBase ("main-0"), not the advanced base ("main-1").
+    run.change_world(
+        main={"head": "main-2", "changes": {"main-2": [LANE_FILE]}},
+        outcomes={"checks": {BRANCH: "success"}},
+    )
+    factory = run.factory()
+    factory.config = factory.config.model_copy(update=UNSHARED_GATE_ADAPTER)
+    real_git = factory.world.git
+    diff_calls: list[tuple[str, str]] = []
+
+    class SpyGit:
+        def __getattr__(self, name: str):
+            return getattr(real_git, name)
+
+        def diff_names(self, old: str, new: str) -> list[str]:
+            diff_calls.append((old, new))
+            return real_git.diff_names(old, new)
+
+    factory.world = dataclasses.replace(factory.world, git=SpyGit())
+    actions2 = step(factory)
+    assert "rerun feat/export-csv (main-moved)" in actions2
+    assert f"the branch changed a shared input: {policy_file}" in rerun_detail(run)
+    assert ("main-0", HEAD) in diff_calls
+    assert ("main-1", HEAD) not in diff_calls
+    assert "merged" not in kinds(run)
+
+
+@pytest.mark.parametrize(
+    ("branch_file", "cached_units"),
+    [
+        ("scripts/policy/test-discovery.json", ["dir:scripts/policy"]),
+        ("pnpm-lock.yaml", ["dir:root-lock"]),
+    ],
+    ids=["gate-path", "shared-path"],
+)
+def test_older_lane_entry_with_cached_units_still_checked_on_unshared_gate_move(
+    make_run, branch_file, cached_units
+):
+    """An entry saved by older lane code with cached units (and no extra flag) still has its diff
+    checked against both gate_paths and shared_paths when main moves in unshared_gate_paths
+    (#4906)."""
+    run = _validated_branch(make_run, [branch_file])
+    with run.store.update("older lane code cached units only") as state:
+        entry = next(e for e in state["queue"] if e["branch"] == BRANCH)
+        entry["units"] = cached_units
+    run.change_world(
+        main={"head": "main-human", "changes": {"main-human": [LANE_FILE]}},
+        outcomes={"checks": {BRANCH: "success"}},
+    )
+    actions = run_steps(run, **UNSHARED_GATE_ADAPTER)
+    assert "rerun feat/export-csv (main-moved)" in actions
+    assert f"the branch changed a shared input: {branch_file}" in rerun_detail(run)
+    assert "merged" not in kinds(run)
+
+
+def test_would_wait_for_merge_respects_unshared_gate_paths_for_disjoint_and_gate_editing_branches(
+    make_run,
+):
+    """While a lane-package PR holds the merge step, a disjoint waiting branch still refreshes on
+    an external move (not falsely deferred), while a gate-editing waiting branch defers (#4906)."""
+    second = "fix/retry-backoff"
+    third = "fix/parser-empty-input"
+    policy_file = "scripts/policy/test-discovery.json"
+    run = make_run("running")
+    with run.store.update("two slots and third branch") as state:
+        state["dials"]["lane.slots"] = 2
+        state["queue"].append({"branch": third, "head": "a1b2c3d"})
+        reviewed(run, state, third, "a1b2c3d", "wt/policy")
+    run.change_world(
+        units=UNSHARED_UNITS,
+        main={
+            "changes": {
+                HEAD: [LANE_FILE],
+                "c3d4e5f+main-0": ["packages/b/y.ts"],
+                "a1b2c3d+main-0": [policy_file],
+            }
+        },
+        outcomes={
+            "checks": {BRANCH: "pending"},
+            "changed": {
+                BRANCH: [LANE_FILE],
+                second: ["packages/b/y.ts"],
+                third: [policy_file],
+            },
+        },
+    )
+    # Step 1: front & second validate. Step 2: front merging, second validated, third validates.
+    # Step 3: third validated; front still merging (changes only LANE_FILE).
+    run_steps(run, 3, **UNSHARED_GATE_ADAPTER)
+    assert [(e["branch"], e["state"]) for e in run.state()["queue"]] == [
+        (BRANCH, "merging"),
+        (second, "validated"),
+        (third, "validated"),
+    ]
+
+    # Advance past WAITING_READ_MINUTES; external move touches both packages/b and scripts/policy.
+    now = parse_time(run.world_data().get("now") or "2030-01-01T00:00:00Z")
+    run.change_world(
+        now=format_time(now + timedelta(minutes=2)),
+        main={
+            "head": "main-1",
+            "changes": {"main-1": ["packages/b/ext.ts", "scripts/policy/other.json"]},
+        },
+        outcomes={"validate": {second: "running", third: "running"}},
+    )
+    actions = run_steps(run, 1, **UNSHARED_GATE_ADAPTER)
+    # Disjoint branch (second) refreshes; gate-editing branch (third) waits for front's merge.
+    assert f"rerun {second} (main-moved)" in actions
+    assert f"rerun {third} (main-moved)" not in actions
+    assert entry_of(run, second)["state"] == "validating"
+    assert entry_of(run, third)["state"] == "validated"
+    assert not entry_of(run, third).get("mainMoved")

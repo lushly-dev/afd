@@ -181,8 +181,10 @@ required_check = "ci-ok"
 # the entry is ejected as ci-failed (#4661). It is in gate_paths, so a branch cannot rewrite it.
 attribution = ["node", "scripts/merge-lane-attribution.mjs"]
 # When main moves under a validated branch, the lane advances it without validating it again only
-# if main's changes touch none of shared_paths or gate_paths, merge cleanly, and share no unit with
-# the branch's (scripts/factory-units.mjs: packages with their dependents, workflows, directories).
+# if main's changes touch none of shared_paths or gate_paths (other than unshared_gate_paths,
+# which still require the branch itself to touch no shared_paths or gate_paths), merge cleanly,
+# and share no unit with the branch's (scripts/factory-units.mjs: packages with their dependents,
+# workflows, directories).
 units = ["node", "scripts/factory-units.mjs"]
 shared_paths = [
     "pnpm-lock.yaml",
@@ -328,11 +330,25 @@ gate_paths = [
     "scripts/release/inventory.json",
     # From 1.0 a track's breaking entry must be major, and below it major needs a window for 1 (#4292).
     "scripts/release/tracks.mjs",
+    # Checks every inventory manifest (including botcore-factory/pyproject.toml) against the
+    # maturity ladder (#4906).
+    "scripts/maturity.mjs",
     "docs/features/active/factory-gateway/process.json",
     "biome.json",
     "package.json",
     "botcore.toml",
     # The lane's own code: its gate check, holds and review binding.
+    "endpoints/botcore/plugins/botcore-factory/**",
+]
+# Gate paths that remain repair-protected above (a repair still needs gate-allow to edit them),
+# but are not shared inputs read by unrelated branches: a move confined to them goes through the
+# ordinary units comparison instead of sending every validated branch back for a rerun (#4906).
+# shared_paths still wins (so endpoints/botcore/plugins/botcore-factory/uv.lock still forces a
+# rerun via **/uv.lock), and a waiting branch whose own diff touches shared_paths or gate_paths
+# still validates again. On real merges this lets disjoint branches such as Loam and Specimen
+# advance; branches that change a published npm package still rerun because they share
+# dir:.changeset and workflow:alfred.yml with the lane's package.
+unshared_gate_paths = [
     "endpoints/botcore/plugins/botcore-factory/**",
 ]
 

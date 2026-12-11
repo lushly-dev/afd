@@ -80,6 +80,13 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
     assert matches("scripts/provenance-merge.mjs", adapter.gate_paths)
     assert matches("scripts/generated-tables-merge.mjs", adapter.gate_paths)
     assert matches("scripts/release/provenance.mjs", adapter.gate_paths)
+    assert matches("scripts/maturity.mjs", adapter.gate_paths)
+    assert not matches("scripts/maturity.mjs", adapter.unshared_gate_paths)
+    lane_pkg = "endpoints/botcore/plugins/botcore-factory/src/botcore_factory/lane_advance.py"
+    assert matches(lane_pkg, adapter.gate_paths)
+    assert matches(lane_pkg, adapter.unshared_gate_paths)
+    assert not matches(lane_pkg, adapter.shared_paths)
+    assert matches("endpoints/botcore/plugins/botcore-factory/uv.lock", adapter.shared_paths)
     assert adapter.slot_clean_paths == ["foundations/specimen/host/target"]
 
 
@@ -175,6 +182,7 @@ def test_every_key_of_the_proposal_parses():
         ({"labels": "C:/labels.json"}, "inside the repository"),
         ({"major_windows": "../major-windows.json"}, "inside the repository"),
         ({"gate_paths": [" "]}, "non-empty"),
+        ({"unshared_gate_paths": [" "]}, "non-empty"),
         ({"slot_clean_paths": [""]}, "non-empty"),
         ({"slot_clean_paths": ["/etc/target"]}, "inside the repository"),
         ({"slot_clean_paths": ["../target"]}, "inside the repository"),
@@ -225,3 +233,9 @@ def test_afd_names_its_trusted_authors_and_a_repair_may_not_change_them():
     ):
         assert matches(path, adapter.gate_paths), path
     assert FactoryConfig().trusted_authors is None
+
+
+def test_matches_double_star_with_newline_in_path():
+    """``**`` matches raw NUL-delimited Git paths containing literal newlines."""
+    assert matches("scripts/policy/a\nb.json", ["scripts/policy/**"])
+    assert matches("a\nb/uv.lock", ["**/uv.lock"])

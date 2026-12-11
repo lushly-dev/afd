@@ -173,3 +173,29 @@ def test_a_repair_is_held_before_main_is_merged_in(make_run):
     actions = run_steps(run)
     assert f"held {BRANCH} (gate-change)" in actions
     assert not any(action.startswith(f"ejected {BRANCH}") for action in actions)
+
+
+def test_repair_still_cannot_edit_unshared_gate_path_without_gate_allow(make_run):
+    """Listing a gate path in unshared_gate_paths only affects base-advance invalidation; a
+    repair still cannot edit it without gate-allow (#4906)."""
+    lane_glob = "endpoints/botcore/plugins/botcore-factory/**"
+    lane_file = "endpoints/botcore/plugins/botcore-factory/src/botcore_factory/lane_advance.py"
+    adapter = {
+        "gate_paths": ["lefthook.yml", lane_glob],
+        "unshared_gate_paths": [lane_glob],
+    }
+    run = make_run("running")
+    as_repair(run)
+    run.change_world(outcomes={"changed": {BRANCH: [lane_file]}})
+    actions = run_steps(run, **adapter)
+    assert f"held {BRANCH} (gate-change)" in actions
+    assert not any(action.startswith(f"validating {BRANCH}") for action in actions)
+    assert held(run)["holdReasons"] == [f"its repair after ci-failed edits gate path {lane_file}"]
+
+    run2 = make_run("running")
+    as_repair(run2)
+    with run2.store.update("foreman grants gate-allow") as state:
+        cell = next(c for c in state["cells"] if c["branch"] == BRANCH)
+        cell["gateAllowed"] = {"reason": "lane fix", "head": HEAD}
+    run2.change_world(outcomes={"changed": {BRANCH: [lane_file]}})
+    assert f"validating {BRANCH} in slot 1" in run_steps(run2, **adapter)

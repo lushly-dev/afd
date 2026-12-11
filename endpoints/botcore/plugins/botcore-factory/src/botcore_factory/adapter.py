@@ -10,7 +10,8 @@ base before each validation, and that run binds; with ``review_source = "gateway
 read the factory gateway's ``review-get`` for the head instead), ``body_check``
 (``{body_file}`` for the pull request body; the lane runs it again before it posts the body,
 ``body_check.py``) and ``gate_paths``. When the base moves under a
-validated branch, the lane reads ``units``, ``shared_paths`` and ``gate_paths`` to decide whether
+validated branch, the lane reads ``units``, ``shared_paths``, ``gate_paths`` and
+``unshared_gate_paths`` to decide whether
 it may advance the branch without validating it again (``revalidate_paths`` past
 ``lane.maxBaseReruns``), and ``main_checks`` to watch main after such a merge. When the merge
 queue removes the lane's entry with a failed check, the lane runs ``attribution``
@@ -126,7 +127,7 @@ def _pattern(glob: str) -> re.Pattern[str]:
     """``**`` crosses directories, ``*`` and ``?`` stay within one."""
     parts = re.split(r"(\*\*/?|\*|\?)", glob)
     table = {"**": ".*", "**/": "(?:.*/)?", "*": "[^/]*", "?": "[^/]"}
-    return re.compile("".join(table.get(part, re.escape(part)) for part in parts))
+    return re.compile("".join(table.get(part, re.escape(part)) for part in parts), re.DOTALL)
 
 
 def matches(path: str, globs: list[str]) -> bool:
@@ -217,6 +218,16 @@ class FactoryConfig(BaseModel):
     shared_paths: list[str] = Field(
         default_factory=list,
         description="Globs of inputs every unit reads; main changing one means validating again",
+    )
+    unshared_gate_paths: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Globs of gate_paths that stay repair-protected but are not shared inputs when main"
+            " moves: a move confined to them goes through the ordinary units comparison instead"
+            " of invalidating every validated branch (shared_paths still wins, and a waiting"
+            " branch whose own diff touches shared_paths or gate_paths still validates again;"
+            " lushly-dev/afd#4906)"
+        ),
     )
     revalidate_paths: list[str] | None = Field(
         default=None,
@@ -550,6 +561,7 @@ class FactoryConfig(BaseModel):
     @field_validator(
         "gate_paths",
         "shared_paths",
+        "unshared_gate_paths",
         "revalidate_paths",
         "main_checks",
         "ui_paths",

@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "1798f501b0ea5c18bd95d86b964030a0dd814ce0b86e9d930fca945797370cb7",
+  "current_import_sha256": "b70e669c68d55bd043af71cfcc4bbb6949606ab61329579b555930faca2d32ca",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Cap running lane admissions at min(lane.slots, suggestedSlots) and budget slot memory from starting available memory (#3595, #3596); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964)"
+  "import_reason": "Cap running lane admissions at min(lane.slots, suggestedSlots) and budget slot memory from starting available memory (#3595, #3596); botcore-factory bug sweep review fixes: pin every lane node command (#4009), targeted foreman-handoff needs the holder (#4004), stranded-branch PR identity (#4003), marker-based audit claim spans (#3964); Add unshared_gate_paths so lane-package gate paths use units on base advance (lushly-dev/afd#4906); Use -z in CliGit.diff_names and extend unshared_gate_paths tests (#4906); Use pnpm-lock.yaml as shared_paths-only branch-side test case (#4906)"
 }
