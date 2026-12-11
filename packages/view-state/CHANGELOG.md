@@ -1,5 +1,12 @@
 # @lushly-dev/afd-view-state
 
+## 3.2.0
+
+### Patch Changes
+
+- Updated dependencies [[`24dd4e7`](https://github.com/lushly-dev/afd/commit/24dd4e74090096b199633eda4c740c3c4248d2c1), [`82c23f1`](https://github.com/lushly-dev/afd/commit/82c23f1f83de1290c4fbbbc72480868d57a224e0), [`224e5f2`](https://github.com/lushly-dev/afd/commit/224e5f2a1cbfd300490d454ad18558d74956560b), [`df2b754`](https://github.com/lushly-dev/afd/commit/df2b754aaaf2106615fd4fdcbc4967d35fbe96d7), [`0dfa26f`](https://github.com/lushly-dev/afd/commit/0dfa26f97cf6b1577fcf6741e396c3ed66cc1b5c), [`3e069d5`](https://github.com/lushly-dev/afd/commit/3e069d520bb07a0e928a4874923c3ba625ef37b9)]:
+  - @lushly-dev/afd-server@3.2.0
+
 ## 3.1.1
 
 ### Patch Changes

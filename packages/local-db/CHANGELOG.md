@@ -1,5 +1,13 @@
 # @lushly-dev/local-db
 
+## 3.2.0
+
+### Minor Changes
+
+- [#4897](https://github.com/lushly-dev/afd/pull/4897) [`ef46da1`](https://github.com/lushly-dev/afd/commit/ef46da18d972a31e4493fea55096c3e3cdee5559) Thanks [@lushly-factory-gateway](https://github.com/apps/lushly-factory-gateway)! - - Add `upsertTables` constructor option to `MemoryAdapter`, `HttpAdapter`, `IndexedDbAdapter`, and `SqliteAdapter`, and `includeDefaultPaths` to `HttpAdapter`, so applications configure their own upsert tables and path maps instead of relying on deprecated built-in defaults ([#1753](https://github.com/lushly-dev/afd/issues/1753)).
+  - Add typed batch operations (`TypedBatchOperation`, `batchTyped`, `runBatch`) across all built-in adapters so callers do not build or parse REST path strings ([#1753](https://github.com/lushly-dev/afd/issues/1753)).
+  - Push `list()` filtering, sorting, and pagination into SQLite (`json_extract` with optional `indexes` expression indexes) and IndexedDB (table and compound `indexes` cursors) with a 10,000-record benchmark ([#1753](https://github.com/lushly-dev/afd/issues/1753)).
+
 ## 3.1.1
 
 No changes in this release.
