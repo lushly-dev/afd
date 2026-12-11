@@ -121,7 +121,7 @@ type SignInOutcome =
 
 - `new SessionSync(options?)` never touches the adapter: the app calls `notifySessionChanged(message)` on its own changes and refetches provider state in `onSessionChanged(callback)`. BroadcastChannel first, localStorage `storage` events as fallback; SSR-safe. Call `dispose()` when done.
 - Messages: `signed-in` and `profile-updated` (optional `userId`), `signed-out`, `session-refreshed`, and `visibility-refresh` (also raised locally after `visibilityRefreshMs` hidden, default 5 min). Received payloads are validated and stripped; an invalid outgoing one throws `TypeError`. `signed-out` is delivered at once and cancels older pending messages; other types are debounced per type.
-- The refresh lock is best effort: `acquireRefreshLockAsync()` writes, waits `lockCheckDelayMs` and reads back (`acquireRefreshLock()` is the synchronous form), and only the owner can `releaseRefreshLock()`. localStorage has no compare-and-swap, so a simultaneous race can still let two tabs in.
+- The refresh lock uses the Web Locks API (`navigator.locks.request` with `ifAvailable: true`) in `acquireRefreshLockAsync()` where available, releasing on `releaseRefreshLock()`, `dispose()`, `lockTimeoutMs`, or tab close. Where Web Locks is unavailable or denied, it falls back to `localStorage` (writing, waiting `lockCheckDelayMs` and reading back). `acquireRefreshLock()` is `localStorage`-only and does not mutually exclude a Web Locks holder (do not mix sync and async calls on the same `lockKey`), and only the owner can `releaseRefreshLock()`.
 
 ## Layout and verification
 

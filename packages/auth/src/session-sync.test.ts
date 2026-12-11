@@ -488,7 +488,12 @@ describe('SessionSync', () => {
 		});
 	});
 
-	describe('acquireRefreshLockAsync', () => {
+	describe('acquireRefreshLockAsync (localStorage fallback)', () => {
+		beforeEach(() => {
+			// Exercise the localStorage fallback even on runtimes with Web Locks (Node 26+).
+			vi.stubGlobal('navigator', {});
+		});
+
 		it('confirms the lock after lockCheckDelayMs', async () => {
 			vi.useFakeTimers();
 			const sync = new SessionSync({ lockCheckDelayMs: 50 });
@@ -560,6 +565,186 @@ describe('SessionSync', () => {
 
 			await expect(sync.acquireRefreshLockAsync()).resolves.toBe(true);
 			sync.dispose();
+		});
+	});
+
+	describe('Web Locks API', () => {
+		function createMockLockManager() {
+			const held = new Set<string>();
+			const request = vi.fn(
+				async (
+					name: string,
+					options: LockOptions,
+					callback: (lock: Lock | null) => unknown
+				): Promise<unknown> => {
+					await Promise.resolve();
+					if (held.has(name)) {
+						if (options.ifAvailable) return callback(null);
+						throw new Error('Only ifAvailable mode is mocked');
+					}
+					held.add(name);
+					try {
+						return await callback({ name, mode: options.mode ?? 'exclusive' });
+					} finally {
+						held.delete(name);
+					}
+				}
+			);
+			return {
+				held,
+				locks: { request } as unknown as LockManager,
+				request,
+			};
+		}
+
+		it('acquires and releases an exclusive lock via navigator.locks without touching localStorage', async () => {
+			const { held, locks, request } = createMockLockManager();
+			vi.stubGlobal('navigator', { locks });
+			const sync = new SessionSync({ lockKey: 'custom-refresh-lock' });
+
+			await expect(sync.acquireRefreshLockAsync()).resolves.toBe(true);
+			expect(request).toHaveBeenCalledWith(
+				'custom-refresh-lock',
+				{ ifAvailable: true },
+				expect.any(Function)
+			);
+			expect(held.has('custom-refresh-lock')).toBe(true);
+			expect(mockLocalStorage.setItem).not.toHaveBeenCalled();
+
+			sync.releaseRefreshLock();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(held.has('custom-refresh-lock')).toBe(false);
+			sync.dispose();
+		});
+
+		it('blocks a second instance while held and prevents non-owner release', async () => {
+			const { locks, request } = createMockLockManager();
+			vi.stubGlobal('navigator', { locks });
+			const owner = new SessionSync();
+			const other = new SessionSync();
+
+			await expect(owner.acquireRefreshLockAsync()).resolves.toBe(true);
+			await expect(other.acquireRefreshLockAsync()).resolves.toBe(false);
+
+			other.releaseRefreshLock();
+			await expect(other.acquireRefreshLockAsync()).resolves.toBe(false);
+
+			owner.releaseRefreshLock();
+			await expect(other.acquireRefreshLockAsync()).resolves.toBe(true);
+			expect(request).toHaveBeenCalledTimes(4);
+			expect(mockLocalStorage.setItem).not.toHaveBeenCalled();
+
+			other.releaseRefreshLock();
+			owner.dispose();
+			other.dispose();
+		});
+
+		it('waits for a pending release before re-acquiring on the same instance', async () => {
+			const { locks, request } = createMockLockManager();
+			vi.stubGlobal('navigator', { locks });
+			const sync = new SessionSync();
+
+			await expect(sync.acquireRefreshLockAsync()).resolves.toBe(true);
+			sync.releaseRefreshLock();
+			// Call immediately in the same turn, before microtasks flush the release.
+			await expect(sync.acquireRefreshLockAsync()).resolves.toBe(true);
+			expect(request).toHaveBeenCalledTimes(2);
+			expect(mockLocalStorage.setItem).not.toHaveBeenCalled();
+
+			sync.dispose();
+		});
+
+		it('releases the lock on dispose and declines if disposed while request is pending', async () => {
+			const { held, locks } = createMockLockManager();
+			vi.stubGlobal('navigator', { locks });
+			const sync = new SessionSync();
+
+			await expect(sync.acquireRefreshLockAsync()).resolves.toBe(true);
+			expect(held.has('afd-auth-refresh-lock')).toBe(true);
+			sync.dispose();
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(held.has('afd-auth-refresh-lock')).toBe(false);
+
+			const pending = new SessionSync();
+			const attempt = pending.acquireRefreshLockAsync();
+			pending.dispose();
+			await expect(attempt).resolves.toBe(false);
+			expect(held.has('afd-auth-refresh-lock')).toBe(false);
+		});
+
+		it('releases the lock after lockTimeoutMs without letting the expired owner release a successor', async () => {
+			vi.useFakeTimers();
+			const { held, locks } = createMockLockManager();
+			vi.stubGlobal('navigator', { locks });
+			const oldOwner = new SessionSync({ lockTimeoutMs: 1_000 });
+			const newOwner = new SessionSync({ lockTimeoutMs: 1_000 });
+
+			await expect(oldOwner.acquireRefreshLockAsync()).resolves.toBe(true);
+			await expect(newOwner.acquireRefreshLockAsync()).resolves.toBe(false);
+
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(held.has('afd-auth-refresh-lock')).toBe(false);
+
+			await expect(newOwner.acquireRefreshLockAsync()).resolves.toBe(true);
+			oldOwner.releaseRefreshLock();
+			expect(held.has('afd-auth-refresh-lock')).toBe(true);
+
+			newOwner.dispose();
+			oldOwner.dispose();
+		});
+
+		it('falls back to localStorage when navigator.locks.request rejects or throws', async () => {
+			const rejectingRequest = vi.fn(() =>
+				Promise.reject(new DOMException('Opaque origin', 'SecurityError'))
+			);
+			vi.stubGlobal('navigator', { locks: { request: rejectingRequest } });
+			const sync = new SessionSync({ lockCheckDelayMs: 0 });
+
+			await expect(sync.acquireRefreshLockAsync()).resolves.toBe(true);
+			expect(rejectingRequest).toHaveBeenCalledTimes(1);
+			expect(mockLocalStorage.setItem).toHaveBeenCalled();
+			sync.releaseRefreshLock();
+			expect(mockStorage.has('afd-auth-refresh-lock')).toBe(false);
+			sync.dispose();
+
+			const throwingRequest = vi.fn(() => {
+				throw new DOMException('Denied', 'SecurityError');
+			});
+			vi.stubGlobal('navigator', { locks: { request: throwingRequest } });
+			const sync2 = new SessionSync({ lockCheckDelayMs: 0 });
+			await expect(sync2.acquireRefreshLockAsync()).resolves.toBe(true);
+			expect(throwingRequest).toHaveBeenCalledTimes(1);
+			sync2.dispose();
+		});
+
+		it('coordinates through the runtime Web Locks API', async () => {
+			if (typeof navigator === 'undefined' || !navigator.locks) {
+				vi.stubGlobal('navigator', { locks: createMockLockManager().locks });
+			}
+			const lockKey = `afd-auth-real-weblock-${Date.now()}`;
+			const first = new SessionSync({ lockKey });
+			const second = new SessionSync({ lockKey });
+
+			try {
+				const race = await Promise.all([
+					first.acquireRefreshLockAsync(),
+					second.acquireRefreshLockAsync(),
+				]);
+				expect(race.filter(Boolean)).toHaveLength(1);
+				const [winner, loser] = race[0] ? [first, second] : [second, first];
+				await expect(loser.acquireRefreshLockAsync()).resolves.toBe(false);
+				winner.releaseRefreshLock();
+				await expect(loser.acquireRefreshLockAsync()).resolves.toBe(true);
+				loser.releaseRefreshLock();
+				// Immediate re-acquire on the same instance after releaseRefreshLock().
+				await expect(loser.acquireRefreshLockAsync()).resolves.toBe(true);
+				expect(mockLocalStorage.setItem).not.toHaveBeenCalled();
+			} finally {
+				first.dispose();
+				second.dispose();
+			}
 		});
 	});
 });

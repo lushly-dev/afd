@@ -23,7 +23,8 @@ export interface SessionSyncOptions {
 	lockTimeoutMs?: number;
 	/**
 	 * How long `acquireRefreshLockAsync()` waits after writing the lock before
-	 * reading it back to confirm ownership, in ms (default: 50)
+	 * reading it back to confirm ownership when using the `localStorage` fallback,
+	 * in ms (default: 50)
 	 */
 	lockCheckDelayMs?: number;
 	/**
@@ -69,6 +70,7 @@ type LockAttempt =
 	| { kind: 'written'; lockId: string };
 
 let ownerSequence = 0;
+const pendingWebLockReleases = new Map<string, Promise<void>>();
 
 export class SessionSync {
 	private readonly options: Required<SessionSyncOptions>;
@@ -81,6 +83,7 @@ export class SessionSync {
 	private disposed = false;
 	private readonly ownerId = createOwnerId();
 	private heldLockId: string | null = null;
+	private webLock: { release: () => void; done: Promise<void> } | null = null;
 
 	constructor(options: SessionSyncOptions = {}) {
 		this.options = { ...DEFAULTS, ...options };
@@ -122,8 +125,12 @@ export class SessionSync {
 	}
 
 	/**
-	 * Attempt to acquire a refresh lock to coordinate token refresh across tabs.
-	 * Returns true if lock was acquired, false if another tab holds it.
+	 * Attempt to acquire a refresh lock synchronously using `localStorage` only.
+	 * Returns true if the lock was acquired, false if another tab holds it.
+	 * Prefer {@link acquireRefreshLockAsync} for atomic cross-tab locking via
+	 * the Web Locks API. Because this method uses `localStorage` directly, it
+	 * does not mutually exclude a Web Locks holder; do not mix sync and async
+	 * lock calls for the same `lockKey`.
 	 */
 	acquireRefreshLock(): boolean {
 		const attempt = this.writeRefreshLock();
@@ -136,27 +143,34 @@ export class SessionSync {
 	}
 
 	/**
-	 * Like {@link acquireRefreshLock}, but waits `lockCheckDelayMs` after
-	 * writing the lock and reads it back before claiming it. A tab whose write
-	 * raced another tab's then sees the other owner and declines. This narrows
-	 * the race the synchronous check cannot see, but is still not atomic.
+	 * Attempt to acquire an exclusive refresh lock across tabs.
+	 *
+	 * Uses the Web Locks API (`navigator.locks.request` with `ifAvailable: true`)
+	 * where available for atomic mutual exclusion, automatically releasing on
+	 * {@link releaseRefreshLock}, {@link dispose}, `lockTimeoutMs`, or tab close.
+	 * Falls back to `localStorage` (writing, waiting `lockCheckDelayMs`, and
+	 * reading back) when Web Locks is unavailable or denied.
 	 */
 	async acquireRefreshLockAsync(): Promise<boolean> {
-		const attempt = this.writeRefreshLock();
-		if (attempt.kind !== 'written') return attempt.kind === 'uncoordinated';
+		if (this.disposed) return false;
 
-		await new Promise((resolve) => setTimeout(resolve, this.options.lockCheckDelayMs));
-		if (this.disposed) {
-			this.removeRefreshLock(attempt.lockId);
-			return false;
+		const locks = this.getWebLocks();
+		if (locks) {
+			const acquired = await this.acquireWebLock(locks);
+			if (acquired !== null) return acquired;
+			if (this.disposed) return false;
 		}
-		return this.confirmRefreshLock(attempt.lockId);
+
+		return this.acquireStorageLockAsync();
 	}
 
 	/**
-	 * Release the refresh lock.
+	 * Release the refresh lock held by this instance.
 	 */
 	releaseRefreshLock(): void {
+		if (this.webLock) {
+			this.webLock.release();
+		}
 		const heldLockId = this.heldLockId;
 		this.heldLockId = null;
 		// A stale owner must never retain permission to release a later owner's
@@ -270,6 +284,126 @@ export class SessionSync {
 		} catch {
 			// localStorage full or unavailable
 		}
+	}
+
+	private getWebLocks(): LockManager | null {
+		try {
+			if (typeof navigator === 'undefined') return null;
+			const locks = navigator.locks;
+			return locks && typeof locks.request === 'function' ? locks : null;
+		} catch {
+			return null;
+		}
+	}
+
+	private async acquireWebLock(locks: LockManager): Promise<boolean | null> {
+		const pendingRelease = pendingWebLockReleases.get(this.options.lockKey);
+		if (pendingRelease) {
+			await pendingRelease;
+			if (this.disposed) return false;
+		}
+
+		return new Promise<boolean | null>((resolveAttempt) => {
+			let settled = false;
+			const settle = (value: boolean | null) => {
+				if (settled) return;
+				settled = true;
+				resolveAttempt(value);
+			};
+
+			let resolveDone!: () => void;
+			const done = new Promise<void>((resolve) => {
+				resolveDone = resolve;
+			});
+
+			let releaseHold: (() => void) | null = null;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let holdEntry: { release: () => void; done: Promise<void> } | null = null;
+
+			const finishHold = () => {
+				if (timer !== undefined) {
+					clearTimeout(timer);
+					timer = undefined;
+				}
+				const resolveHold = releaseHold;
+				releaseHold = null;
+				if (holdEntry && this.webLock === holdEntry) {
+					this.webLock = null;
+					this.trackPendingWebLockRelease(holdEntry.done);
+				}
+				resolveHold?.();
+			};
+
+			let requestPromise: Promise<unknown>;
+			try {
+				requestPromise = locks.request(this.options.lockKey, { ifAvailable: true }, (lock) => {
+					if (!lock || this.disposed) {
+						settle(false);
+						return;
+					}
+
+					const hold = new Promise<void>((resolve) => {
+						releaseHold = resolve;
+					});
+
+					const entry = { release: finishHold, done };
+					holdEntry = entry;
+					this.webLock = entry;
+
+					if (Number.isFinite(this.options.lockTimeoutMs)) {
+						timer = setTimeout(finishHold, Math.max(0, this.options.lockTimeoutMs));
+					}
+
+					settle(true);
+					return hold;
+				});
+			} catch {
+				resolveDone();
+				settle(null);
+				return;
+			}
+
+			Promise.resolve(requestPromise)
+				.then(
+					() => {
+						settle(false);
+					},
+					() => {
+						if (timer !== undefined) {
+							clearTimeout(timer);
+							timer = undefined;
+						}
+						releaseHold = null;
+						if (holdEntry && this.webLock === holdEntry) {
+							this.webLock = null;
+						}
+						settle(null);
+					}
+				)
+				.finally(resolveDone);
+		});
+	}
+
+	private trackPendingWebLockRelease(done: Promise<void>): void {
+		const key = this.options.lockKey;
+		pendingWebLockReleases.set(key, done);
+		void done.finally(() => {
+			if (pendingWebLockReleases.get(key) === done) {
+				pendingWebLockReleases.delete(key);
+			}
+		});
+	}
+
+	private async acquireStorageLockAsync(): Promise<boolean> {
+		const attempt = this.writeRefreshLock();
+		if (attempt.kind !== 'written') return attempt.kind === 'uncoordinated';
+
+		await new Promise((resolve) => setTimeout(resolve, this.options.lockCheckDelayMs));
+		if (this.disposed) {
+			this.removeRefreshLock(attempt.lockId);
+			return false;
+		}
+		return this.confirmRefreshLock(attempt.lockId);
 	}
 
 	private writeRefreshLock(): LockAttempt {

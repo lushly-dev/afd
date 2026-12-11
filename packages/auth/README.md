@@ -312,15 +312,21 @@ Received messages are debounced per type by `debounceMs`. `signed-out` is
 delivered at once and cancels older messages still waiting, so it is never
 coalesced away.
 
-`SessionSync.acquireRefreshLock()` and `releaseRefreshLock()` provide a
-synchronous best-effort fallback for coordinating refreshes between tabs. The
-fallback records an instance owner and only that owner can release its current
-lock. `acquireRefreshLockAsync()` waits `lockCheckDelayMs` after writing the
-lock and reads it back before claiming it, which catches most write races. A
-lock timestamp more than one second in the future counts as stale.
-`localStorage` does not provide compare-and-swap, so acquisition remains
-non-atomic under a simultaneous cross-tab race; applications that require
-stronger serialization should use a provider-level refresh mechanism.
+`SessionSync.acquireRefreshLockAsync()` uses the Web Locks API
+(`navigator.locks.request` with `ifAvailable: true`) where available for atomic
+cross-tab mutual exclusion, releasing automatically on `releaseRefreshLock()`,
+`dispose()`, `lockTimeoutMs`, or tab close. When Web Locks is unavailable or
+denied (for example in an opaque origin or older runtime without Web Locks;
+Node 24+ exposes `navigator.locks`), it falls back to `localStorage`, waiting
+`lockCheckDelayMs` after writing the lock and reading it back before claiming
+it. `SessionSync.acquireRefreshLock()` always uses `localStorage` as a
+synchronous best-effort fallback, recording an instance owner so only that
+owner can release its current lock; a lock timestamp more than one second in
+the future counts as stale. Because `acquireRefreshLock()` uses `localStorage`
+only, it does not mutually exclude a Web Locks holder — do not mix sync and
+async lock calls for the same `lockKey`. Because `localStorage` has no
+compare-and-swap, the fallback remains non-atomic under a simultaneous
+cross-tab race.
 
 ## Integration evidence
 
