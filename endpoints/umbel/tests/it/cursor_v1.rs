@@ -142,7 +142,7 @@ async fn events(host: &Host, actor: Actor, input: Value) -> Value {
 fn is_cursor_v1(value: &Value) -> bool {
     value
         .as_str()
-        .is_some_and(|text| text.starts_with("v1.") && text.len() >= 58)
+        .is_some_and(|text| text.starts_with("v2.") && text.len() >= 58)
 }
 
 /// What a caller is shown of `main`: every page of `event-list` at `limit`, then `space-list`.
@@ -236,7 +236,7 @@ async fn hidden_events_change_no_byte_of_what_a_sealed_caller_is_shown() {
 }
 
 #[tokio::test]
-async fn a_cursor_opens_only_for_its_caller_its_space_and_never_as_version_0() {
+async fn a_cursor_opens_only_for_its_caller_its_space_and_never_in_its_plain_form() {
     let h = hosted("local_id = \"corp/ada\"").await;
     write(&h.host, bo(), "notes/b1", &["space"]).await;
     write(&h.host, bo(), "notes/b2", &["space"]).await;
@@ -246,8 +246,8 @@ async fn a_cursor_opens_only_for_its_caller_its_space_and_never_as_version_0() {
     let next = events(&h.host, bo(), json!({ "after": cursor })).await;
     assert_eq!(next["events"].as_array().unwrap().len(), 1, "{next}");
 
-    // Another caller's cursor, another space's, a version 0 string, an altered token and a
-    // malformed one are one refusal, alike byte for byte.
+    // Another caller's cursor, another space's, a plain one, an altered token and a malformed one
+    // are one refusal, alike byte for byte.
     let refusal = |error: Value| {
         assert_eq!(error["code"], json!("INVALID_CURSOR"), "{error}");
         error
@@ -262,7 +262,8 @@ async fn a_cursor_opens_only_for_its_caller_its_space_and_never_as_version_0() {
         )
         .await,
     );
-    let v0 = refusal(refused(&h.host, bo(), "event-list", json!({ "after": "v0:main:1" })).await);
+    let plain =
+        refusal(refused(&h.host, bo(), "event-list", json!({ "after": "v2:main:1" })).await);
     let mut altered = cursor.as_str().unwrap().to_owned();
     altered.pop();
     altered.push(if cursor.as_str().unwrap().ends_with('A') {
@@ -272,14 +273,40 @@ async fn a_cursor_opens_only_for_its_caller_its_space_and_never_as_version_0() {
     });
     let altered = refusal(refused(&h.host, bo(), "event-list", json!({ "after": altered })).await);
     let malformed =
-        refusal(refused(&h.host, bo(), "event-list", json!({ "after": "v1.nope" })).await);
-    for other in [&elsewhere, &v0, &altered, &malformed] {
+        refusal(refused(&h.host, bo(), "event-list", json!({ "after": "v2.nope" })).await);
+    for other in [&elsewhere, &plain, &altered, &malformed] {
         assert_eq!(other, &theirs);
     }
-    assert!(!theirs.to_string().contains("v0:"), "{theirs}");
+    assert!(!theirs.to_string().contains("v2:"), "{theirs}");
     // event-ack refuses them the same way.
-    let ack = refusal(refused(&h.host, bo(), "event-ack", json!({ "cursor": "v0:main:1" })).await);
+    let ack = refusal(refused(&h.host, bo(), "event-ack", json!({ "cursor": "v2:main:1" })).await);
     assert_eq!(ack["code"], json!("INVALID_CURSOR"));
+
+    // A cursor of a retired version (the phase 7 specification, section 1 item 6): either old
+    // form, its own token relabelled `v1.` included, is refused as predating the upgrade, by its
+    // prefix alone, so it says nothing of the stream; event-ack the same.
+    let relabelled = format!("v1.{}", &cursor.as_str().unwrap()[3..]);
+    let retired =
+        refusal(refused(&h.host, bo(), "event-list", json!({ "after": "v0:main:1" })).await);
+    assert!(
+        retired["suggestion"]
+            .as_str()
+            .is_some_and(|text| text.contains("predates") && text.contains("without a cursor")),
+        "{retired}"
+    );
+    assert_ne!(retired, theirs);
+    for old in [relabelled.as_str(), "v1.nope"] {
+        assert_eq!(
+            refusal(refused(&h.host, bo(), "event-list", json!({ "after": old })).await),
+            retired,
+            "{old}"
+        );
+        assert_eq!(
+            refusal(refused(&h.host, bo(), "event-ack", json!({ "cursor": old })).await),
+            retired,
+            "{old}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -314,12 +341,88 @@ async fn event_ack_stores_a_position_and_answers_in_sealed_cursors() {
     assert_eq!(files.len(), 1);
     let file: Value = serde_json::from_slice(&std::fs::read(files[0].path()).unwrap()).unwrap();
     assert!(
-        file["cursor"].as_str().unwrap().starts_with("v0:main:"),
+        file["cursor"].as_str().unwrap().starts_with("v2:main:"),
         "{file}"
     );
     // A hidden event after it moves nothing bo is shown.
     write(&h.host, ada(), "notes/hidden-2", &[P_ADA]).await;
     assert_eq!(events(&h.host, bo(), json!({})).await, resumed);
+}
+
+/// A sealed caller whose cursor file still holds a version 0 cursor (one put back from before the
+/// upgrade) is told it needs the migrator, but never the file's path or the raw position, which
+/// would count events it cannot read.
+#[tokio::test]
+async fn a_sealed_callers_unmigrated_cursor_names_neither_its_path_nor_its_position() {
+    let h = hosted("local_id = \"corp/ada\"").await;
+    write(&h.host, bo(), "notes/b1", &[P_BO]).await;
+    write(&h.host, ada(), "notes/hidden", &[P_ADA]).await;
+    let first = events(&h.host, bo(), json!({ "limit": 1 })).await;
+    data(
+        &h.host,
+        bo(),
+        "event-ack",
+        json!({ "cursor": first["cursor"] }),
+    )
+    .await;
+    let cursors = h.dir.path().join("state/spaces/main/cursors");
+    let file = std::fs::read_dir(&cursors)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["version"] = json!(0);
+    record["cursor"] = json!("v0:main:1");
+    std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    for (command, input) in [
+        ("event-list", json!({})),
+        ("event-ack", json!({ "cursor": first["cursor"] })),
+    ] {
+        let error = refused(&h.host, bo(), command, input).await;
+        assert_eq!(
+            error["code"],
+            json!("WORKSPACE_MIGRATION_REQUIRED"),
+            "{command}: {error}"
+        );
+        assert!(error["suggestion"].is_string(), "{command}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(!message.contains("v0:"), "{command}: {error}");
+        assert!(!message.contains("cursors"), "{command}: {error}");
+    }
+}
+
+/// A sealed caller whose stored cursor is damaged is told so, but not the file's path or what it
+/// holds.
+#[tokio::test]
+async fn a_sealed_callers_damaged_cursor_names_neither_its_path_nor_its_contents() {
+    let h = hosted("local_id = \"corp/ada\"").await;
+    write(&h.host, bo(), "notes/b1", &[P_BO]).await;
+    let first = events(&h.host, bo(), json!({ "limit": 1 })).await;
+    data(
+        &h.host,
+        bo(),
+        "event-ack",
+        json!({ "cursor": first["cursor"] }),
+    )
+    .await;
+    let cursors = h.dir.path().join("state/spaces/main/cursors");
+    let file = std::fs::read_dir(&cursors)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["cursor"] = json!("v2:other:7");
+    std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+    let error = refused(&h.host, bo(), "event-list", json!({})).await;
+    assert_eq!(error["code"], json!("INVALID_CURSOR"), "{error}");
+    let message = error["message"].as_str().unwrap();
+    for leak in ["cursors", "other", "v2:"] {
+        assert!(!message.contains(leak), "{leak}: {error}");
+    }
 }
 
 #[tokio::test]
@@ -423,7 +526,7 @@ async fn revisions_are_the_sealed_last_readable_ones_and_the_journal_keeps_them_
 }
 
 #[tokio::test]
-async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
+async fn the_operator_stdio_and_mode_none_keep_plain_positions() {
     let h = hosted("local_id = \"corp/ada\"").await;
     write(&h.host, bo(), "notes/b1", &[P_BO]).await;
     write(&h.host, ada(), "notes/hidden", &[P_ADA]).await;
@@ -438,7 +541,7 @@ async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
     .await;
     assert_eq!(run.code, 0, "{}", run.stdout);
     let listed = run.json()["data"].clone();
-    assert_eq!(listed["cursor"], json!("v0:main:2"), "{listed}");
+    assert_eq!(listed["cursor"], json!("v2:main:2"), "{listed}");
     assert_eq!(listed["events"].as_array().unwrap().len(), 1, "{listed}");
     assert_eq!(listed["events"][0]["seq"], json!(2));
     let run = support::cli_with(
@@ -451,7 +554,7 @@ async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
     let main = run.json()["data"]["spaces"][0].clone();
     assert_eq!(
         (main["events"].clone(), main["head"].clone()),
-        (json!(2), json!("v0:main:2"))
+        (json!(2), json!("v2:main:2"))
     );
 
     // stdio: `process`, so version 0, and a version 0 string is accepted back.
@@ -459,12 +562,12 @@ async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
     let reply = stdio
         .request(
             "tools/call",
-            json!({ "name": "event-list", "arguments": { "after": "v0:main:0" } }),
+            json!({ "name": "event-list", "arguments": { "after": "v2:main:0" } }),
         )
         .await;
     let page = &reply["result"]["structuredContent"]["data"];
     assert!(
-        page["cursor"].as_str().unwrap().starts_with("v0:main:"),
+        page["cursor"].as_str().unwrap().starts_with("v2:main:"),
         "{reply}"
     );
 
@@ -479,7 +582,7 @@ async fn the_operator_stdio_and_mode_none_keep_version_0_and_plain_positions() {
         .unwrap();
     write(&plain, bo(), "notes/b1", &["space"]).await;
     let page = events(&plain, bo(), json!({})).await;
-    assert_eq!(page["cursor"], json!("v0:main:1"), "{page}");
+    assert_eq!(page["cursor"], json!("v2:main:1"), "{page}");
     assert_eq!(page["events"][0]["seq"], json!(1));
     let position = data(
         &plain,
@@ -523,33 +626,33 @@ local_id = "corp/ada"
         &host,
         legacy.clone(),
         "event-ack",
-        json!({ "cursor": "v0:main:2" }),
+        json!({ "cursor": "v2:main:2" }),
     )
     .await;
     // Its namespaced self reads from there, without a file of its own.
     let page = events(&host, ada(), json!({})).await;
-    assert_eq!(page["acknowledged"], json!("v0:main:2"), "{page}");
+    assert_eq!(page["acknowledged"], json!("v2:main:2"), "{page}");
     assert_eq!(page["events"].as_array().unwrap().len(), 1, "{page}");
     // Its first acknowledgement is its own; the legacy file is never changed.
-    let acked = data(&host, ada(), "event-ack", json!({ "cursor": "v0:main:3" })).await;
-    assert_eq!(acked["previous"], json!("v0:main:2"), "{acked}");
+    let acked = data(&host, ada(), "event-ack", json!({ "cursor": "v2:main:3" })).await;
+    assert_eq!(acked["previous"], json!("v2:main:2"), "{acked}");
     assert_eq!(
         events(&host, ada(), json!({})).await["acknowledged"],
-        json!("v0:main:3")
+        json!("v2:main:3")
     );
     assert_eq!(
         events(&host, legacy, json!({})).await["acknowledged"],
-        json!("v0:main:2")
+        json!("v2:main:2")
     );
     // Nobody else reads the legacy cursor.
     assert_eq!(
         events(&host, bo(), json!({})).await["acknowledged"],
-        json!("v0:main:0")
+        json!("v2:main:0")
     );
 }
 
 #[tokio::test]
-async fn a_verified_caller_over_http_is_handed_cursor_version_1() {
+async fn a_verified_caller_over_http_is_handed_sealed_cursors() {
     let running = Running::start(Setup::default()).await;
     let token = running.token().sign();
     let result = running.result(&token, "event-list", json!({})).await;
@@ -557,9 +660,9 @@ async fn a_verified_caller_over_http_is_handed_cursor_version_1() {
     for field in ["cursor", "acknowledged", "head"] {
         assert!(is_cursor_v1(&result["data"][field]), "{field}: {result}");
     }
-    // A version 0 string over HTTP is refused, as from any caller that is not `process`.
+    // A plain cursor over HTTP is refused, as from any caller that is not `process`.
     let refused = running
-        .result(&token, "event-list", json!({ "after": "v0:main:0" }))
+        .result(&token, "event-list", json!({ "after": "v2:main:0" }))
         .await;
     assert_eq!(
         refused["error"]["code"],
@@ -764,7 +867,7 @@ fn synthesize(dir: &std::path::Path, count: u64, every: u64) {
         event["seq"] = json!(seq);
         event["journalSeq"] = json!(0);
         event["id"] = json!(format!("main:{seq}"));
-        event["cursor"] = json!(format!("v0:main:{seq}"));
+        event["cursor"] = json!(format!("v2:main:{seq}"));
         serde_json::to_writer(&mut out, &event).unwrap();
         out.write_all(b"\n").unwrap();
     }

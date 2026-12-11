@@ -1,16 +1,19 @@
 //! Sealed positions (phase 5 section 9.3, D125).
 //!
 //! In a hosted mode a caller that is neither the operator nor a `process` caller (stdio) sees
-//! positions only sealed: an `event-list` cursor or head as cursor version 1 (`v1.<token>`), a
-//! store revision as `r1.<token>`, and an index version as locator version 2's
-//! `<space>@r1.<token>/<schema>`. Each seals the last position the caller can read at or below
-//! the true one, so it moves only when something the caller can read changes.
+//! positions only sealed: an `event-list` cursor or head as cursor version 2's sealed form
+//! (`v2.<token>`; version 1's `v1.<token>` until the collapse, D259), a store revision as
+//! `r1.<token>`, and an index version as locator version 3's sealed form,
+//! `<space>@r1.<token>/<schema>` (locator version 2's until the collapse). Each seals the last
+//! position the caller can read at or below the true one, so it moves only when something the
+//! caller can read changes.
 //!
 //! **Sealing is deterministic** (an SIV construction): XChaCha20-Poly1305 under
 //! `state/keys/cursor.key`, the 24-byte nonce the first 24 bytes of HMAC-SHA256, under a key
 //! derived from the cursor key, over the associated data and the plaintext. Equal positions seal
 //! equal for one caller, and nothing else about them can be told apart. The plaintext is the
-//! position as eight big-endian bytes; the associated data binds the kind (cursor or revision),
+//! position as eight big-endian bytes; the associated data binds the kind (cursor or revision,
+//! a cursor with its version, so a version 1 token given the version 2 prefix opens nothing),
 //! the space and the caller's identity, so a token opens only for the caller, the space and the
 //! kind it was sealed for. A token is the unpadded base64url of the nonce, the ciphertext and the
 //! tag: 48 bytes, 64 characters.
@@ -18,9 +21,10 @@
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 
-/// A cursor version 1's prefix.
-pub const CURSOR_PREFIX: &str = "v1.";
-/// A sealed revision's prefix (`r1.`), also inside a locator version 2's `indexVersion`.
+/// The prefix of a cursor version 2's sealed form (version 1's was `v1.`).
+pub const CURSOR_PREFIX: &str = "v2.";
+/// A sealed revision's prefix (`r1.`), also inside a locator version 3's sealed `indexVersion`.
+/// Not a versioned shape of its own: the collapse of locators 1 and 2 into 3 left it as it was.
 pub const REVISION_PREFIX: &str = "r1.";
 /// A `usage-list` cursor's prefix (`u1.`, phase 5 section 12.1).
 pub const USAGE_PREFIX: &str = "u1.";
@@ -43,7 +47,10 @@ pub enum Kind {
 impl Kind {
     fn label(self) -> &'static [u8] {
         match self {
-            Self::Cursor => b"cursor",
+            // Cursor version 1 sealed under `cursor`; version 2 binds its number, so an old
+            // token relabelled `v2.` is refused like any other (the phase 7 specification,
+            // section 1 item 6).
+            Self::Cursor => b"cursor/2",
             Self::Revision => b"revision",
             Self::Usage => b"usage",
         }
@@ -219,7 +226,7 @@ impl Presenter {
         self.sealer.is_some()
     }
 
-    /// The cursor after event `seq` of `space`: version 1 sealed, or version 0.
+    /// The cursor after event `seq` of `space`: version 2, sealed or plain.
     pub(crate) fn cursor(&self, space: &crate::workspace::SpaceId, seq: u64) -> String {
         match &self.sealer {
             Some((positions, identity)) => {
@@ -368,7 +375,7 @@ mod tests {
             a,
             p.seal(Kind::Cursor, "main", "agent:corp/c|human:corp/ada", 42)
         );
-        assert!(a.starts_with("v1.") && a.len() == 3 + 64, "{a}");
+        assert!(a.starts_with("v2.") && a.len() == 3 + 64, "{a}");
         assert_eq!(
             p.open(Kind::Cursor, "main", "agent:corp/c|human:corp/ada", &a),
             Some(42)
@@ -389,7 +396,7 @@ mod tests {
         let r = p.seal(Kind::Revision, "main", "x", 9);
         assert!(r.starts_with("r1."));
         assert_eq!(
-            p.open(Kind::Cursor, "main", "x", &format!("v1.{}", &r[3..])),
+            p.open(Kind::Cursor, "main", "x", &format!("v2.{}", &r[3..])),
             None
         );
         assert_eq!(p.open(Kind::Revision, "main", "x", &r), Some(9));
@@ -410,7 +417,7 @@ mod tests {
             let altered = String::from_utf8(bytes).unwrap();
             assert_eq!(p.open(Kind::Revision, "main", "x", &altered), None, "{at}");
         }
-        for bad in ["", "r1.", "r1.=", "r1.AAAA", "v0:main:1", "r1.!!!!"] {
+        for bad in ["", "r1.", "r1.=", "r1.AAAA", "v2:main:1", "r1.!!!!"] {
             assert_eq!(p.open(Kind::Revision, "main", "x", bad), None, "{bad}");
         }
     }

@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/umbel/schemas/event-view.v1.json",
 	"title": "Umbel event as a sealed caller sees it, version 1",
-	"description": "An event as event-list presents it to a caller whose positions are sealed (phase 5 section 9.3, D125: a hosted caller that is neither the operator nor stdio). It is the stored line (event version 5; the lines of versions 0 to 4 became version 5 when umbel workspace migrate rewrote them, D259) with every field that counts events or store revisions left out or sealed, so nothing the caller is shown moves with an event or a write it cannot read: no seq, journalSeq or changes; no record version; id and cursor both the event's cursor version 1, sealed for this caller, which only equality may compare and event-list and event-ack take back; and, on an event another principal wrote, no top-level traceId and a null provenance traceId and session (#3297, #3406). Every other field is the line's. A version 3 plugin event stored as readable by the space, which before the collapse was shown with its writer's access (#3415), was rewritten to that access by the migrator (D233).",
+	"description": "An event as event-list presents it to a caller whose positions are sealed (phase 5 section 9.3, D125: a hosted caller that is neither the operator nor stdio). It is the stored line (event version 5; the lines of versions 0 to 4 became version 5 when umbel workspace migrate rewrote them, D259) with every field that counts events or store revisions left out or sealed, so nothing the caller is shown moves with an event or a write it cannot read: no seq, journalSeq or changes; no record version; id and cursor both the event's cursor in version 2's sealed form (version 1's until the collapse, D259), sealed for this caller, which only equality may compare and event-list and event-ack take back; and, on an event another principal wrote, no top-level traceId and a null provenance traceId and session (#3297, #3406). Every other field is the line's. A version 3 plugin event stored as readable by the space, which before the collapse was shown with its writer's access (#3415), was rewritten to that access by the migrator (D233).",
 	"type": "object",
 	"required": ["version", "id", "space", "cursor", "command", "timestamp", "record", "provenance"],
 	"additionalProperties": false,
@@ -12,16 +12,16 @@
 			"const": 5
 		},
 		"id": {
-			"description": "The event's cursor version 1: unique for this caller, and equal on every read of the event.",
-			"$ref": "cursor.v1.json"
+			"description": "The event's cursor, version 2's sealed form: unique for this caller, and equal on every read of the event.",
+			"$ref": "cursor.v2.json#/$defs/sealed"
 		},
 		"space": {
 			"type": "string",
 			"pattern": "^[a-z][a-z0-9-]{0,62}$"
 		},
 		"cursor": {
-			"description": "The cursor version 1 that resumes after this event.",
-			"$ref": "cursor.v1.json"
+			"description": "The cursor, version 2's sealed form, that resumes after this event.",
+			"$ref": "cursor.v2.json#/$defs/sealed"
 		},
 		"command": {
 			"type": "string",

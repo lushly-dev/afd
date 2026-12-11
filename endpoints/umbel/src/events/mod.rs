@@ -17,7 +17,7 @@ pub use error::INVALID_CURSOR;
 pub use event::{Changes, ChangesStore, EVENT_VERSION, Event, RECORD_KEY, RecordRef};
 pub use projector::{RepairReport, RepairedSpace};
 
-pub(crate) use error::{EventsError, invalid_cursor};
+pub(crate) use error::{EventsError, invalid_cursor, retired_cursor};
 pub(crate) use event::{CHANGES_KEY, candidate_space};
 #[cfg(feature = "store-postgres")]
 pub(crate) use projection::event_of;

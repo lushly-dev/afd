@@ -37,13 +37,14 @@ a field a newer version added, only on an envelope or a version 1 proposal and o
 value the collapse gives it (`null`, `[]`, or version 0's `["space"]` and `internal`).
 `umbel::testkit::migrated::differences` holds the rule for both fixture tests; any other
 `version`, value or extra key must read the same. The cursor strings are the exception: a client holds them, so the migrator
-cannot rewrite them, and the collapsed host refuses both with `INVALID_CURSOR` and a suggestion
-that the cursor predates the upgrade (the specification's section 1.6); the workspace's own
-cursor files are migrated and read as before. The same goes for the version 0 cursors inside
-the reads (`event-list`'s `cursor`, `acknowledged` and each event's `cursor`, `space-list`'s
-`head`) and for the `after=v0:main:0` the reads pass: the migrator's tests ask the collapsed host
-with its own cursor for the same position and compare the events and sequence numbers, not the
-cursor strings. The reads also leave out each backend's `certification`, which depends on the
+cannot rewrite them, and the collapsed host refuses both forms (`v0:` and `v1.`) with
+`INVALID_CURSOR` and a suggestion that the cursor predates the upgrade (the specification's
+section 1.6). The workspace's own cursors are migrated: version 0 cursor files become version 1
+holding cursor version 2, and each event line's version 0 cursor becomes version 2 at the same
+position (`v0:main:2` becomes `v2:main:2`). So a version 0
+cursor inside the reads (`event-list`'s `cursor`, `acknowledged` and each event's `cursor`,
+`space-list`'s `head`) may read as the version 2 cursor at the same position, and the reads ask
+`after=v2:main:0` where `reads.json` recorded `v0:main:0`. The reads also leave out each backend's `certification`, which depends on the
 build and the server. The reads already leave out what describes
 the host rather than the workspace: `host`, `versions` and each plugin's `version`.
 
@@ -55,8 +56,10 @@ of `shapes/workspace`, and `umbel plugin manifest-upgrade` on each `manifest/v<n
 `first-party/tests/it/migrate_preview.rs` migrates a copy of the preview. `config/v9` declares a
 PostgreSQL space, which the migrator refuses (`workspace backup` copies embedded spaces only), so
 its test checks that refusal and moves the copy's version line by hand to hold its reads.
-Cursors, locators and principals follow in the third pull request; until then `COLLAPSING` in that
-test still lists them.
+Principals (version 2), cursors (version 2), cursor files (version 1; D234) and locators
+(version 3) moved in the third, which completed the step: `migrate_fixtures.rs` fails if any shape
+gains a second version. Principals and locators are wire-only, so their fixtures are the schema
+examples (owner, 2026-12-09).
 
 A migrated read may also hold a field its old version lacked: a version 0 event's `plugin`
 (the one the gate stamped), `access` (`["space"]`, which version 0's missing access meant) and

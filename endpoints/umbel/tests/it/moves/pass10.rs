@@ -10,7 +10,7 @@
 //!   literal `\` still detect `move.json` retirement and read `store.sqlite3` cleanly.
 //! - `#187`: Hosted (`[auth] mode = "oauth"`) move exit-criterion check with operator and
 //!   non-operator readers comparing complete `event-list`, `space-list`, document, graph, lexical,
-//!   and memory results across `embedded -> pg1`, verifying sealed `v1.` cursors are issued before
+//!   and memory results across `embedded -> pg1`, verifying sealed `v2.` cursors are issued before
 //!   switch and accepted seamlessly after switch.
 
 use std::collections::BTreeSet;
@@ -406,7 +406,7 @@ async fn snapshot_hosted_reader(host: &Host, actor: Actor) -> Value {
 /// Capture the genuine operator CLI view (`Transport::Cli` + `AuthMethod::Process`):
 /// - `space-list` (MUST include operator-only `private` space hidden from non-operator readers),
 /// - `event-list` full list (MUST include ALL events across both `corp/bob` and `corp/ada`),
-/// - `event-list limit=1` cursor (MUST be unsealed, unlike non-operator `v1.` sealed cursors).
+/// - `event-list limit=1` cursor (MUST be unsealed, unlike non-operator `v2.` sealed cursors).
 fn snapshot_operator_cli(ws: &std::path::Path, now_ms: i64) -> (Value, Value, String) {
     let (sp_out, sp_json) = run_umbel_json_at(ws, &["call", "space-list"], Some(now_ms));
     assert!(
@@ -445,7 +445,7 @@ fn snapshot_operator_cli(ws: &std::path::Path, now_ms: i64) -> (Value, Value, St
         .expect("operator event-list page1 cursor")
         .to_owned();
     assert!(
-        !cursor.starts_with("v1."),
+        !cursor.starts_with("v2."),
         "CLI operator cursor MUST be unsealed (not `v1.`), got: {cursor:?}"
     );
     (spaces, events, cursor)
@@ -601,7 +601,7 @@ async fn hosted_sealed_positions_non_operator_readers_and_pre_move_cursor_across
             .expect("bob page1 cursor")
             .to_owned();
         assert!(
-            cursor.starts_with("v1.") && cursor.len() >= 58,
+            cursor.starts_with("v2.") && cursor.len() >= 58,
             "hosted non-operator cursor MUST be sealed (v1.), got: {cursor:?}"
         );
         // Verify non-operator `corp/bob` does NOT see operator-only `private` space in `space-list`.
@@ -633,21 +633,21 @@ async fn hosted_sealed_positions_non_operator_readers_and_pre_move_cursor_across
     };
 
     // Capture genuine CLI operator view BEFORE move (sees operator-only `private` space and
-    // unsealed `v0:` event-list cursors, `#203`), then execute `store-move main --to pg1` via CLI,
+    // unsealed `v2:` event-list cursors, `#203`), then execute `store-move main --to pg1` via CLI,
     // switch config to `pg1`, capture CLI operator view AFTER move, and reopen hosted Host for
     // OAuth readers.
     write_toml(ws.path(), &render_hosted_move_toml("embedded", &pg1, false));
     let (op_spaces_before, op_events_before, op_cursor_before) =
         snapshot_operator_cli(ws.path(), T0 + 50);
     assert!(
-        op_cursor_before.starts_with("v0:main:"),
-        "CLI operator event-list cursor must be unsealed `v0:main:...`, got: {op_cursor_before:?}"
+        op_cursor_before.starts_with("v2:main:"),
+        "CLI operator event-list cursor must be unsealed `v2:main:...`, got: {op_cursor_before:?}"
     );
     let cy_cursor = before_cy["events"]["cursor"]
         .as_str()
         .expect("cy event-list cursor");
     assert!(
-        cy_cursor.starts_with("v1."),
+        cy_cursor.starts_with("v2."),
         "non-operator cy event-list cursor must be sealed `v1.`, got: {cy_cursor:?}"
     );
 

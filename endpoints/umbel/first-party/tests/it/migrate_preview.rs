@@ -103,9 +103,10 @@ fn the_preview_workspace_reads_as_it_did() {
         moved[0],
         json!({ "shape": "workspace-config", "file": "umbel.toml", "from": 9, "to": 10 })
     );
-    // The collapse (D259) moves the preview's events and envelopes to version 5 and its
-    // proposals with them: every entry after the configuration's names a collapsed shape and ends
-    // at that shape's one version.
+    // The collapse (D259) moves the preview's events and envelopes to version 5, its proposals
+    // with them, its event stream's cursors to version 2 and its cursor file to version 1 (D234):
+    // every entry after the configuration's names a collapsed shape and ends at that shape's one
+    // version.
     let collapsed: Vec<(&str, u64)> = moved[1..]
         .iter()
         .map(|entry| {
@@ -119,11 +120,20 @@ fn the_preview_workspace_reads_as_it_did() {
         let current = match *shape {
             "event" | "provenance-envelope" | "proposal" | "store-traits" => 5,
             "memory-record" => 3,
+            "cursor" => 2,
+            "cursor-file" => 1,
             other => panic!("the migrator moved {other}, which this collapse does not"),
         };
         assert_eq!(*to, current, "{shape}: {migrated}");
     }
-    for shape in ["event", "provenance-envelope", "proposal", "store-traits"] {
+    for shape in [
+        "event",
+        "provenance-envelope",
+        "proposal",
+        "store-traits",
+        "cursor",
+        "cursor-file",
+    ] {
         assert!(
             collapsed.iter().any(|(moved, _)| *moved == shape),
             "the preview holds an old {shape}: {migrated}"
@@ -162,7 +172,7 @@ fn the_preview_workspace_reads_as_it_did() {
     reads.insert("space-list".into(), call(&ws, &["space-list"]));
     reads.insert(
         "event-list".into(),
-        call(&ws, &["event-list", "after=v0:main:0"]),
+        call(&ws, &["event-list", "after=v2:main:0"]),
     );
     // Without `after`, the default consumer resumes after its acknowledged cursor.
     reads.insert("event-list-acknowledged".into(), call(&ws, &["event-list"]));

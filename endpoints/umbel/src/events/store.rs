@@ -2,7 +2,7 @@
 //!
 //! `state/spaces/<space>/cursors/<cursor-key>.json`, where `<cursor-key>` is the lowercase hex
 //! SHA-256 of `<actor kind>:<actor id>:<consumer>`, so no caller-chosen string becomes a path
-//! (`schemas/cursor-file.v0.json`). For a caller whose positions are sealed (phase 5 section 9.3)
+//! (`schemas/cursor-file.v1.json`, holding cursor version 2's plain form). For a caller whose positions are sealed (phase 5 section 9.3)
 //! the person the actor acts for is part of the key too (`<kind>:<id>`, a NUL byte, the person,
 //! `:<consumer>`): every person using one OAuth client is that client acting for them, and each
 //! keeps a cursor of their own. No lock: the last writer wins, and a reader sees the old file or
@@ -11,7 +11,7 @@
 
 use super::cursor::Cursor;
 use super::error::EventsError;
-use crate::versions::CURSOR_FILE_VERSION;
+use crate::versions::{CURSOR_FILE_VERSION, CURSOR_VERSION, RETIRED_CURSOR_FILE_VERSIONS};
 use crate::workspace::{Layout, SpaceId};
 use afd::Actor;
 use sha2::{Digest, Sha256};
@@ -170,9 +170,39 @@ fn read_keys_in(
         return Ok(None);
     };
     let path = layout.cursor_file(space, &key);
+    // A newer umbel's file or cursor is for that umbel to read: not damage a caller may replace.
+    // Checked before retired file versions so a file carrying a newer cursor version is classified
+    // the same way here and in `collapse::cursors::moved`.
+    if let Some(version) = Cursor::newer_version(&record.cursor) {
+        return Err(EventsError::Damaged(format!(
+            "{} holds a cursor of version {version}; this umbel reads cursor version {CURSOR_VERSION}; upgrade umbel to read it.",
+            path.display()
+        )));
+    }
+    // A cursor file written before the collapse (D234, D259) is version 0 holding cursor version
+    // 0's plain form, which the migrator moves to version 1; anything else in a retired version is
+    // damaged, as before.
+    if RETIRED_CURSOR_FILE_VERSIONS.contains(&record.version) {
+        if Cursor::parse_retired(&record.cursor).is_ok() {
+            return Err(EventsError::Damaged(format!(
+                "{} is cursor file version {} holding cursor {}, which this umbel no longer reads; it reads cursor file version {CURSOR_FILE_VERSION} and cursor version {CURSOR_VERSION}. Run `umbel workspace migrate backup=<dir>` to move it.",
+                path.display(),
+                record.version,
+                record.cursor.chars().take(64).collect::<String>()
+            )));
+        }
+        return Err(EventsError::damaged(
+            &path,
+            format!(
+                "cursor file version {} holds `{}`, not a version 0 cursor",
+                record.version,
+                record.cursor.chars().take(64).collect::<String>()
+            ),
+        ));
+    }
     if record.version != CURSOR_FILE_VERSION {
         return Err(EventsError::Damaged(format!(
-            "{} is cursor file version {}; this umbel reads version {CURSOR_FILE_VERSION}. Upgrade umbel to read it.",
+            "{} is cursor file version {}; this umbel reads version {CURSOR_FILE_VERSION}; upgrade umbel to read it.",
             path.display(),
             record.version
         )));
@@ -329,6 +359,56 @@ mod tests {
             )),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_cursor_file_holding_version_0_needs_the_migrator() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path());
+        let main = SpaceId::parse("main").unwrap();
+        let actor = Actor::new(ActorKind::Agent).with_id("local");
+        let path = layout.cursor_file(&main, &cursor_key(&actor, "local", "default"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":0,"actor":{"kind":"agent","id":"local"},"consumer":"default","cursor":"v0:main:2","updatedAt":"t"}"#,
+        )
+        .unwrap();
+        let error = read(&layout, &main, &actor, "local", "default").unwrap_err();
+        let refused = error.to_command_error();
+        assert_eq!(refused.code, "WORKSPACE_MIGRATION_REQUIRED", "{refused:?}");
+        assert!(refused.message.contains("v0:main:2"), "{refused:?}");
+        // A sealed caller is told neither the path nor the position.
+        let sealed = error.to_sealed_command_error();
+        assert_eq!(sealed.code, "WORKSPACE_MIGRATION_REQUIRED", "{sealed:?}");
+        assert!(sealed.suggestion.is_some(), "{sealed:?}");
+        assert!(
+            !sealed.message.contains("v0:")
+                && !sealed.message.contains(dir.path().to_str().unwrap()),
+            "{sealed:?}"
+        );
+        // What the migrator cannot move is damaged, which a local event-ack replaces, as before:
+        // a malformed version 0 cursor, or a mismatched file/cursor version pair.
+        for damaged in [
+            r#"{"version":0,"actor":{"kind":"agent","id":"local"},"consumer":"default","cursor":"v0:main:02","updatedAt":"t"}"#,
+            r#"{"version":0,"actor":{"kind":"agent","id":"local"},"consumer":"default","cursor":"v2:main:2","updatedAt":"t"}"#,
+            r#"{"version":1,"actor":{"kind":"agent","id":"local"},"consumer":"default","cursor":"v0:main:2","updatedAt":"t"}"#,
+        ] {
+            fs::write(&path, damaged).unwrap();
+            let error = read(&layout, &main, &actor, "local", "default").unwrap_err();
+            assert!(!error.is_the_operators(), "{damaged}: {error}");
+        }
+        // A newer cursor file version or newer cursor version asks for an upgrade and is not
+        // replaceable damage.
+        for newer in [
+            r#"{"version":2,"actor":{"kind":"agent","id":"local"},"consumer":"default","cursor":"v2:main:2","updatedAt":"t"}"#,
+            r#"{"version":0,"actor":{"kind":"agent","id":"local"},"consumer":"default","cursor":"v3:main:2","updatedAt":"t"}"#,
+        ] {
+            fs::write(&path, newer).unwrap();
+            let error = read(&layout, &main, &actor, "local", "default").unwrap_err();
+            assert!(error.needs_upgrade(), "{newer}: {error}");
+            assert!(error.is_the_operators(), "{newer}: {error}");
+        }
     }
 
     #[test]

@@ -8,9 +8,12 @@ use serde_json::{Value, json};
 
 pub(crate) use umbel_okf::locator::{parse, short, string};
 
-/// The locator object: version 1 (`schemas/locator.v1.json`) with the applied revision as a
-/// number, or, when the host gave `applied` sealed (phase 5 section 9.3), version 2
-/// (`schemas/locator.v2.json`), `<space>@r1.<token>/<schema>`.
+/// The locator object's version (`schemas/locator.v3.json`), the host's `LOCATOR_VERSION`.
+pub(crate) const LOCATOR_VERSION: u32 = 3;
+
+/// The locator object, version 3 (`schemas/locator.v3.json`; versions 1 and 2 collapsed into it,
+/// D259): `indexVersion` holds the applied revision as a number, or, when the host gave `applied`
+/// sealed (phase 5 section 9.3), `<space>@r1.<token>/<schema>`, as versions 1 and 2 did.
 pub(crate) fn object(
     space: &str,
     doc: &str,
@@ -20,12 +23,12 @@ pub(crate) fn object(
     hash: &str,
     applied: &Value,
 ) -> Value {
-    let (version, applied) = match applied {
-        Value::String(sealed) => (2, sealed.clone()),
-        other => (1, other.as_u64().unwrap_or(0).to_string()),
+    let applied = match applied {
+        Value::String(sealed) => sealed.clone(),
+        other => other.as_u64().unwrap_or(0).to_string(),
     };
     json!({
-        "version": version,
+        "version": LOCATOR_VERSION,
         "space": space,
         "doc": doc,
         "chunk": chunk,

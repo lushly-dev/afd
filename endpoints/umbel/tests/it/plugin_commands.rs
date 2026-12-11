@@ -134,14 +134,14 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
     // Phase 7 step 1 (D259): store traits version 5.
     assert_eq!(shown["versions"]["store"], 5);
     for (shape, versions) in [
-        ("principal", json!([0, 1])),
         // Phase 7 step 1 (D259): one version of each wire shape; `umbel workspace migrate`
-        // moves the older ones.
+        // moves the older ones it keeps.
+        ("principal", json!([2])),
         ("envelope", json!([5])),
         ("event", json!([5])),
         ("proposal", json!([5])),
-        ("cursor", json!([0, 1])),
-        ("locator", json!([1, 2])),
+        ("cursor", json!([2])),
+        ("locator", json!([3])),
         ("memory", json!([3])),
     ] {
         assert_eq!(shown["versions"][shape], versions, "{shape}");

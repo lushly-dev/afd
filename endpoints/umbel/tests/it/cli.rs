@@ -260,7 +260,7 @@ fn space_list_names_the_default_space() {
     let spaces = &stdout_json(&output)["data"]["spaces"];
     assert_eq!(spaces[0]["id"], "main");
     assert_eq!(spaces[0]["default"], true);
-    assert_eq!(spaces[0]["head"], "v0:main:0");
+    assert_eq!(spaces[0]["head"], "v2:main:0");
     assert_eq!(spaces[1]["id"], "second");
     assert_eq!(spaces[1]["title"], "Second");
     assert_eq!(spaces[1]["default"], false);
@@ -648,18 +648,18 @@ fn event_commands_run_from_the_command_line_and_rebuild_is_cli_only() {
     let listed = umbel(dir.path(), &["event", "list"]);
     assert_eq!(listed.status.code(), Some(0));
     let data = &stdout_json(&listed)["data"];
-    assert_eq!(data["cursor"], "v0:main:0");
-    assert_eq!(data["acknowledged"], "v0:main:0");
+    assert_eq!(data["cursor"], "v2:main:0");
+    assert_eq!(data["acknowledged"], "v2:main:0");
     assert_eq!(data["events"], json!([]));
 
     let acked = umbel(
         dir.path(),
-        &["event", "ack", "cursor=v0:main:0", "consumer=hook"],
+        &["event", "ack", "cursor=v2:main:0", "consumer=hook"],
     );
     assert_eq!(acked.status.code(), Some(0));
     assert_eq!(stdout_json(&acked)["data"]["consumer"], "hook");
 
-    let bad = umbel(dir.path(), &["event", "ack", "cursor=v0:main:9"]);
+    let bad = umbel(dir.path(), &["event", "ack", "cursor=v2:main:9"]);
     assert_eq!(bad.status.code(), Some(1));
     assert_eq!(stdout_json(&bad)["error"]["code"], "INVALID_CURSOR");
 
@@ -667,6 +667,6 @@ fn event_commands_run_from_the_command_line_and_rebuild_is_cli_only() {
     assert_eq!(rebuilt.status.code(), Some(0));
     assert_eq!(
         stdout_json(&rebuilt)["data"]["rebuilt"][0]["head"],
-        "v0:main:0"
+        "v2:main:0"
     );
 }

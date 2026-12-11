@@ -3,14 +3,14 @@
 //! workspace a released preview wrote, under `tests/fixtures/migrate/`. Each test here holds them
 //! to what this host, the last one before the collapse, reads of them:
 //!
-//! - every version `SCHEMA_SURFACES` lists for a shape still to collapse has a fixture in
-//!   `index.json`, so a version added before the collapse cannot be left without one, and each
-//!   shape already collapsed (the configuration and the manifest, D259) has one version, the
-//!   number after its highest retired one, and a fixture of each retired version;
-//! - each fixture's reads equal its `reads.json`, the oracle: through this host for a shape still
-//!   to collapse, and after `workspace-migrate` or `plugin-manifest-upgrade` for one that has
-//!   (the phase 7 specification, sections 1.4 and 1.7; the fixtures' README says what a migrated
-//!   read may differ in).
+//! - every shape `SCHEMA_SURFACES` lists has one version: step 1's collapse is complete (D259),
+//!   and a shape that gains a second version fails here. Each collapsed shape's version is the
+//!   number after its highest retired one, and `index.json` names a fixture of each retired
+//!   version;
+//! - each fixture's reads equal its `reads.json`, the oracle, after `workspace-migrate` or
+//!   `plugin-manifest-upgrade` (the phase 7 specification, sections 1.4 and 1.7; the fixtures'
+//!   README says what a migrated read may differ in), and a cursor a client held from before the
+//!   collapse is refused (section 1.6).
 //!
 //! `generate_fixtures` (ignored) wrote every fixture but the preview's, which
 //! `make-preview.sh` writes with the released binary; the preview's reads need the compiled
@@ -29,9 +29,12 @@ use umbel::plugins::Manifest;
 use umbel::positions::{Kind, Positions};
 use umbel::workspace::Workspace;
 use umbel::{
-    CONFIG_VERSION, EVENT_VERSION, MANIFEST_VERSION, MEMORY_VERSION, PROPOSAL_VERSION,
-    PROVENANCE_VERSION, RETIRED_CONFIG_VERSIONS, RETIRED_ENVELOPE_VERSIONS, RETIRED_EVENT_VERSIONS,
-    RETIRED_MANIFEST_VERSIONS, RETIRED_MEMORY_VERSIONS, RETIRED_PROPOSAL_VERSIONS, SCHEMA_SURFACES,
+    CONFIG_VERSION, CURSOR_FILE_VERSION, CURSOR_VERSION, EVENT_VERSION, LOCATOR_VERSION,
+    MANIFEST_VERSION, MEMORY_VERSION, PRINCIPAL_VERSION, PROPOSAL_VERSION, PROVENANCE_VERSION,
+    RETIRED_CONFIG_VERSIONS, RETIRED_CURSOR_FILE_VERSIONS, RETIRED_CURSOR_VERSIONS,
+    RETIRED_ENVELOPE_VERSIONS, RETIRED_EVENT_VERSIONS, RETIRED_LOCATOR_VERSIONS,
+    RETIRED_MANIFEST_VERSIONS, RETIRED_MEMORY_VERSIONS, RETIRED_PRINCIPAL_VERSIONS,
+    RETIRED_PROPOSAL_VERSIONS, SCHEMA_SURFACES,
 };
 use umbel_store::conformance::samples;
 use umbel_store::memory::{AsOf, ReadFlags};
@@ -46,14 +49,9 @@ pub(crate) fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/migrate")
 }
 
-/// The shapes the collapse still retires (phase 7 specification section 1.1): every shape with
-/// more than one version a deployment reads. [`every_collapsing_version_has_a_fixture`] holds the
-/// list to exactly the shapes `SCHEMA_SURFACES` lists with more than one version.
-const COLLAPSING: &[&str] = &["principal", "cursor", "locator"];
-
-/// The shapes already collapsed (phase 7 step 1, its first two pull requests; D259): each read in
+/// The shapes the collapse retired (phase 7 step 1, its three pull requests; D259): each read in
 /// one version, the number after its highest retired one, whose fixtures stay as the migrator's
-/// inputs.
+/// inputs (principals and locators, on the wire only, as schema examples).
 const COLLAPSED: &[(&str, &[u32], u32)] = &[
     ("workspace-config", RETIRED_CONFIG_VERSIONS, CONFIG_VERSION),
     (
@@ -69,6 +67,14 @@ const COLLAPSED: &[(&str, &[u32], u32)] = &[
     ("event", RETIRED_EVENT_VERSIONS, EVENT_VERSION),
     ("proposal", RETIRED_PROPOSAL_VERSIONS, PROPOSAL_VERSION),
     ("memory-record", RETIRED_MEMORY_VERSIONS, MEMORY_VERSION),
+    ("principal", RETIRED_PRINCIPAL_VERSIONS, PRINCIPAL_VERSION),
+    ("cursor", RETIRED_CURSOR_VERSIONS, CURSOR_VERSION),
+    (
+        "cursor-file",
+        RETIRED_CURSOR_FILE_VERSIONS,
+        CURSOR_FILE_VERSION,
+    ),
+    ("locator", RETIRED_LOCATOR_VERSIONS, LOCATOR_VERSION),
 ];
 
 /// The schema example each configuration fixture is, version 1 first: the one holding the most
@@ -157,48 +163,20 @@ pub(crate) fn copy_into(from: &Path, to: &Path) {
 // ── Coverage ────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn every_collapsing_version_has_a_fixture() {
+fn every_shape_has_one_version_and_each_retired_one_a_fixture() {
     let index = read_json(&root().join("index.json"));
     let shapes = index["shapes"].as_object().expect("index.json's shapes");
-    for stem in COLLAPSING {
-        let versions = SCHEMA_SURFACES
-            .iter()
-            .find(|(name, _)| name == stem)
-            .unwrap_or_else(|| panic!("{stem} is not in SCHEMA_SURFACES"))
-            .1;
-        assert!(
-            versions.len() > 1,
-            "{stem} has one version left; take it out of COLLAPSING"
-        );
-        let held = shapes
-            .get(*stem)
-            .unwrap_or_else(|| panic!("index.json names no fixture for {stem}"));
-        for version in versions.iter() {
-            let entry = &held[version.to_string()];
-            assert!(
-                entry["fixture"].is_string(),
-                "index.json names no fixture for {stem} version {version}"
-            );
-            let path = root().join(entry["fixture"].as_str().unwrap());
-            assert!(
-                path.exists(),
-                "{stem} {version}: {} is missing",
-                path.display()
-            );
-        }
-    }
-    // Exactly those: a shape that gains a second version collapses too, and needs fixtures.
-    let mut multiple: Vec<&str> = SCHEMA_SURFACES
+    // Step 1's collapse is complete: no shape is read in more than one version. A shape that gains
+    // a second version collapses too, with fixtures and the migrator (phase 7 specification,
+    // section 1.1).
+    let multiple: Vec<&str> = SCHEMA_SURFACES
         .iter()
         .filter(|(_, versions)| versions.len() > 1)
         .map(|(stem, _)| *stem)
         .collect();
-    let mut listed = COLLAPSING.to_vec();
-    multiple.sort_unstable();
-    listed.sort_unstable();
-    assert_eq!(
-        multiple, listed,
-        "COLLAPSING must name every shape SCHEMA_SURFACES lists with more than one version"
+    assert!(
+        multiple.is_empty(),
+        "{multiple:?} read more than one version: collapse each to the number after its highest (D259), keeping a fixture of each old version"
     );
     for preview in index["previews"].as_array().expect("index.json's previews") {
         let path = root().join(preview["fixture"].as_str().unwrap());
@@ -238,13 +216,11 @@ fn every_collapsing_version_has_a_fixture() {
             );
         }
     }
-    // And nothing more: a shape the index names that neither collapses nor has collapsed is
-    // stale.
+    // And nothing more: a shape the index names that has not collapsed is stale.
     for stem in shapes.keys() {
         assert!(
-            COLLAPSING.contains(&stem.as_str())
-                || COLLAPSED.iter().any(|(name, _, _)| name == stem),
-            "index.json names {stem}, which does not collapse"
+            COLLAPSED.iter().any(|(name, _, _)| name == stem),
+            "index.json names {stem}, which did not collapse"
         );
     }
 }
@@ -255,7 +231,12 @@ fn every_collapsing_version_has_a_fixture() {
 /// by design ([`umbel::testkit::migrated::differences`]).
 #[track_caller]
 fn hold_migrated(fixture: &Path, reads: &Value) {
-    let held = read_json(&fixture.join("reads.json"));
+    let mut held = read_json(&fixture.join("reads.json"));
+    // The cursor strings a client held, which the collapsed host refuses rather than reads
+    // (section 1.6; [`old_cursors_are_refused`]).
+    if let Some(held) = held.as_object_mut() {
+        held.remove("cursors");
+    }
     let out = umbel::testkit::migrated::differences(&held, reads);
     assert!(
         out.is_empty(),
@@ -539,7 +520,8 @@ async fn each_configuration_version_migrates_and_reads_as_it_did() {
             "workspace-show": workspace_show(dir.path()).await,
             "space-list": call(dir.path(), &["space-list"]).await,
         });
-        hold(&fixture, &reads);
+        // A space's `head` is cursor version 2's now (D259), at the same position.
+        hold_migrated(&fixture, &reads);
     }
 }
 
@@ -894,7 +876,7 @@ async fn space_reads(dir: &Path, extra: Map<String, Value>) -> Value {
     let mut reads = Map::new();
     reads.insert(
         "event-list".into(),
-        call(dir, &["event-list", "after=v0:main:0"]).await,
+        call(dir, &["event-list", "after=v2:main:0"]).await,
     );
     // Without `after`, the default consumer resumes after its acknowledged cursor.
     reads.insert(
@@ -926,7 +908,9 @@ fn memory_reads(space_dir: &Path, ids: &[String]) -> Value {
     )
 }
 
-/// The reads of the shapes workspace at `dir`: events, proposals, memory, D233's writer, cursors.
+/// The reads of the shapes workspace at `dir`: events, proposals, memory and D233's writer. The
+/// cursor strings a client held (`reads.json`'s `cursors`) are refused after the collapse instead
+/// ([`old_cursors_are_refused`]).
 async fn shapes_reads(dir: &Path) -> Value {
     let space_dir = dir.join("state/spaces").join(SPACE);
     let mut extra = Map::new();
@@ -942,9 +926,8 @@ async fn shapes_reads(dir: &Path) -> Value {
     // nobody reads the one with no principal.
     extra.insert(
         "event-list-bob".into(),
-        call_as(dir, "bob", "event-list", json!({ "after": "v0:main:0" })).await,
+        call_as(dir, "bob", "event-list", json!({ "after": "v2:main:0" })).await,
     );
-    extra.insert("cursors".into(), cursor_reads(dir));
     space_reads(dir, extra).await
 }
 
@@ -995,6 +978,17 @@ async fn the_shapes_workspace_migrates_and_reads_as_it_did() {
         moved.iter().any(|m| m["shape"] == "memory-record"),
         "{migrated}"
     );
+    // The host's own cursors: every stream line's (0 -> 2) and the cursor file's (0 -> 1).
+    assert_eq!(
+        from("cursor", "state/spaces/main/events.jsonl"),
+        [0],
+        "{migrated}"
+    );
+    assert_eq!(
+        from("cursor-file", "state/spaces/main/cursors"),
+        [0],
+        "{migrated}"
+    );
     // The backup holds the workspace as it was: its journal and stream byte for byte.
     for file in ["state/journal.jsonl", "state/spaces/main/events.jsonl"] {
         assert_eq!(
@@ -1034,6 +1028,11 @@ async fn the_shapes_workspace_migrates_and_reads_as_it_did() {
         let event: Value = serde_json::from_str(line).unwrap();
         assert_eq!(event["version"], json!(EVENT_VERSION), "{line}");
         assert_eq!(
+            event["cursor"],
+            json!(format!("v2:{SPACE}:{}", event["seq"])),
+            "{line}"
+        );
+        assert_eq!(
             event["provenance"]["version"],
             json!(PROVENANCE_VERSION),
             "{line}"
@@ -1051,7 +1050,22 @@ async fn the_shapes_workspace_migrates_and_reads_as_it_did() {
         .collect();
     assert!(d233.contains(&json!(["principal:human:bob"])), "{d233:?}");
     assert!(d233.contains(&json!([])), "{d233:?}");
+    let cursor_files: Vec<Value> = fs::read_dir(dir.path().join("state/spaces/main/cursors"))
+        .unwrap()
+        .map(|entry| read_json(&entry.unwrap().path()))
+        .collect();
+    assert_eq!(cursor_files.len(), 1);
+    assert_eq!(cursor_files[0]["cursor"], "v2:main:2", "{cursor_files:?}");
+    assert_eq!(
+        cursor_files[0]["version"], CURSOR_FILE_VERSION,
+        "the cursor file moved to version 1"
+    );
+    assert!(
+        support::schema_validator("cursor-file.v1").is_valid(&cursor_files[0]),
+        "{cursor_files:?}"
+    );
     hold_migrated(&fixture, &shapes_reads(dir.path()).await);
+    old_cursors_are_refused(dir.path()).await;
     // The stream the migrator wrote is the one the journal projects: a rebuild leaves it as it is.
     let rebuilt = call(dir.path(), &["event-rebuild", "space=main"]).await;
     assert!(rebuilt.get("error").is_none(), "{rebuilt}");
@@ -1133,6 +1147,189 @@ async fn an_unknown_event_or_envelope_version_is_refused_and_nothing_changes() {
     );
     assert_eq!(before, snapshot(dir.path(), &[]), "untouched");
     assert!(!dir.path().join("backup").exists());
+    // A cursor file of a version this umbel does not know.
+    let dir = copy_tree(&fixture);
+    let cursors = dir.path().join("state/spaces/main/cursors");
+    let file = fs::read_dir(&cursors)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut record = read_json(&file);
+    record["version"] = json!(CURSOR_FILE_VERSION + 1);
+    write_json(&file, &record);
+    let before = snapshot(dir.path(), &[]);
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(
+        refused["error"]["code"], "WORKSPACE_VERSION_UNKNOWN",
+        "{refused}"
+    );
+    assert_eq!(before, snapshot(dir.path(), &[]), "untouched");
+    assert!(!dir.path().join("backup").exists());
+    // A cursor a newer umbel wrote, in a cursor file and on an event line.
+    for newer in ["cursor file", "event line"] {
+        let dir = copy_tree(&fixture);
+        if newer == "cursor file" {
+            let cursors = dir.path().join("state/spaces/main/cursors");
+            let file = fs::read_dir(&cursors)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let mut record = read_json(&file);
+            record["cursor"] = json!("v3:main:2");
+            write_json(&file, &record);
+        } else {
+            let path = dir.path().join("state/spaces/main/events.jsonl");
+            let stream = fs::read_to_string(&path).unwrap();
+            let (first, rest) = stream.split_once('\n').unwrap();
+            let mut line: Value = serde_json::from_str(first).unwrap();
+            line["cursor"] = json!(format!("v3:main:{}", line["seq"]));
+            fs::write(
+                &path,
+                format!("{}\n{rest}", serde_json::to_string(&line).unwrap()),
+            )
+            .unwrap();
+        }
+        let before = snapshot(dir.path(), &[]);
+        let refused = migrate(dir.path(), "backup").await;
+        assert_eq!(
+            refused["error"]["code"], "WORKSPACE_VERSION_UNKNOWN",
+            "{newer}: {refused}"
+        );
+        assert_eq!(before, snapshot(dir.path(), &[]), "{newer}: untouched");
+        assert!(!dir.path().join("backup").exists());
+    }
+}
+
+/// A spaces directory, or a space's directory, that is a symbolic link is refused before the
+/// backup, which does not follow one, so nothing in it is rewritten without a copy.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_space_directory_is_refused_and_nothing_changes() {
+    for linked in ["state/spaces", "state/spaces/main"] {
+        let dir = copy_tree(&root().join("shapes/workspace"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = dir.path().join(linked);
+        let outside = elsewhere.path().join("moved");
+        fs::rename(&path, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        let before = snapshot(elsewhere.path(), &[]);
+        let refused = migrate(dir.path(), "backup").await;
+        assert_eq!(
+            refused["error"]["code"], "WORKSPACE_UNHEALTHY",
+            "{linked}: {refused}"
+        );
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("symbolic link"),
+            "{linked}: {refused}"
+        );
+        assert_eq!(
+            before,
+            snapshot(elsewhere.path(), &[]),
+            "{linked}: untouched"
+        );
+        assert!(!dir.path().join("backup").exists());
+    }
+}
+
+/// A space's cursors directory that is a symbolic link is refused before the backup: the backup
+/// does not follow a link, so the migrator would write through one with no copy taken.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_cursors_directory_is_refused_and_nothing_changes() {
+    let dir = copy_tree(&root().join("shapes/workspace"));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let cursors = dir.path().join("state/spaces/main/cursors");
+    let outside = elsewhere.path().join("cursors");
+    fs::rename(&cursors, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &cursors).unwrap();
+    let before = snapshot(elsewhere.path(), &[]);
+    let refused = migrate(dir.path(), "backup").await;
+    assert_eq!(refused["error"]["code"], "WORKSPACE_UNHEALTHY", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("symbolic link"),
+        "{refused}"
+    );
+    assert_eq!(before, snapshot(elsewhere.path(), &[]), "untouched");
+    assert!(!dir.path().join("backup").exists());
+}
+
+/// A cursor the host keeps that is still version 0 after the rest moved (a cursor file put back
+/// from before, or a version 5 stream line an earlier umbel wrote) is refused naming the
+/// migrator, which then moves it alone; once moved, a second run is a no-op.
+#[tokio::test]
+async fn a_cursor_the_host_keeps_at_version_0_needs_the_migrator() {
+    let fixture = root().join("shapes/workspace");
+    let dir = copy_tree(&fixture);
+    assert_eq!(migrate(dir.path(), "backup").await["success"], true);
+    let relative = fs::read_dir(fixture.join("state/spaces/main/cursors"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let file = dir.path().join("state/spaces/main/cursors").join(&relative);
+    fs::copy(
+        fixture.join("state/spaces/main/cursors").join(&relative),
+        &file,
+    )
+    .unwrap();
+    let stream_path = dir.path().join("state/spaces/main/events.jsonl");
+    let stream = fs::read_to_string(&stream_path).unwrap();
+    let mut lines: Vec<Value> = stream
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    lines[0]["cursor"] = json!(format!("v0:{SPACE}:{}", lines[0]["seq"]));
+    let old_line: String = lines
+        .iter()
+        .map(|line| {
+            format!(
+                "{}\n",
+                serde_json::from_value::<umbel::events::Event>(line.clone())
+                    .unwrap()
+                    .to_line()
+            )
+        })
+        .collect();
+    fs::write(&stream_path, &old_line).unwrap();
+    // The host refuses both, naming the migrator.
+    let listed = cli(dir.path(), &["call", "event-list"]).await.json();
+    assert_eq!(
+        listed["error"]["code"], "WORKSPACE_MIGRATION_REQUIRED",
+        "{listed}"
+    );
+    assert!(
+        listed.to_string().contains("umbel workspace migrate"),
+        "{listed}"
+    );
+    let moved = migrate(dir.path(), "backup-cursors").await;
+    assert_eq!(moved["success"], true, "{moved}");
+    assert_eq!(
+        moved["data"]["migrated"],
+        json!([
+            { "shape": "cursor", "file": "state/spaces/main/events.jsonl", "from": 0, "to": CURSOR_VERSION, "count": 1 },
+            { "shape": "cursor-file", "file": "state/spaces/main/cursors", "from": 0, "to": CURSOR_FILE_VERSION, "count": 1 },
+        ]),
+        "{moved}"
+    );
+    assert_eq!(fs::read_to_string(&stream_path).unwrap(), stream);
+    let migrated_cursor = read_json(&file);
+    assert_eq!(migrated_cursor["version"], CURSOR_FILE_VERSION);
+    assert_eq!(migrated_cursor["cursor"], "v2:main:2");
+    let listed = call(dir.path(), &["event-list"]).await;
+    assert_eq!(listed["acknowledged"], "v2:main:2", "{listed}");
+    let again = migrate(dir.path(), "backup-again").await;
+    assert_eq!(again["data"]["migrated"], json!([]), "{again}");
 }
 
 /// `sha256:<hex>` of `bytes`, as a backup manifest records a file.
@@ -1234,6 +1431,7 @@ async fn a_pre_collapse_workspace_backup_is_restored_then_migrated() {
         "proposal",
         "memory-record",
         "store-traits",
+        "cursor",
     ] {
         assert!(shapes.contains(&shape), "{shape}: {migrated}");
     }
@@ -1253,7 +1451,7 @@ async fn the_collapsed_host_refuses_what_is_not_migrated_naming_the_migrator() {
         1,
     );
     fs::write(&path, text).unwrap();
-    let listed = cli(dir.path(), &["call", "event-list", "after=v0:main:0"])
+    let listed = cli(dir.path(), &["call", "event-list", "after=v2:main:0"])
         .await
         .json();
     assert_eq!(listed["success"], false, "{listed}");
@@ -1271,20 +1469,69 @@ async fn the_collapsed_host_refuses_what_is_not_migrated_naming_the_migrator() {
     );
 }
 
-/// The cursor strings a client holds, and the position this host reads each as: version 0 by
-/// its text, version 1 opened under the workspace's cursor key for `human:local`.
-fn cursor_reads(dir: &Path) -> Value {
+/// The cursor strings a client held before the collapse (`shapes/cursors.json`, and the positions
+/// `reads.json`'s `cursors` read them as) are refused by the collapsed host, not translated (the
+/// phase 7 specification, section 1.6): version 0 by its prefix, with `INVALID_CURSOR` saying it
+/// predates the upgrade; version 1's token opens under neither prefix, the version 2 sealing binds
+/// its version. The host's own cursor for each position reads what the old one did.
+async fn old_cursors_are_refused(dir: &Path) {
+    let held = read_json(&root().join("shapes/reads.json"))["cursors"].clone();
     let cursors = read_json(&root().join("shapes/cursors.json"));
-    let v0 = cursors["0"].as_str().unwrap();
-    let v1 = cursors["1"].as_str().unwrap();
+    let (v0, v1) = (
+        cursors["0"].as_str().unwrap(),
+        cursors["1"].as_str().unwrap(),
+    );
+    for old in [v0, v1] {
+        let refused = cli(dir, &["call", "event-list", &format!("after={old}")])
+            .await
+            .json();
+        assert_eq!(
+            refused["error"]["code"], "INVALID_CURSOR",
+            "{old}: {refused}"
+        );
+        assert!(
+            refused["error"]["suggestion"]
+                .as_str()
+                .is_some_and(|text| text.contains("predates")),
+            "{old}: {refused}"
+        );
+    }
     let key = Workspace::open(dir).unwrap().cursor_key().unwrap();
-    json!({
-        "0": { "cursor": v0, "seq": v0.rsplit(':').next().unwrap().parse::<u64>().unwrap() },
-        "1": {
-            "cursor": v1,
-            "seq": Positions::new(&key).open(Kind::Cursor, SPACE, LOCAL_IDENTITY, v1),
-        },
-    })
+    let positions = Positions::new(&key);
+    assert_eq!(
+        positions.open(Kind::Cursor, SPACE, LOCAL_IDENTITY, v1),
+        None
+    );
+    let relabelled = format!("v2.{}", &v1[3..]);
+    assert_eq!(
+        positions.open(Kind::Cursor, SPACE, LOCAL_IDENTITY, &relabelled),
+        None,
+        "a version 1 token relabelled v2. opens nothing"
+    );
+    // The position each held cursor named, asked with this host's own cursor: version 2's plain
+    // form, and its sealed form opening to the same position.
+    let acknowledged =
+        read_json(&root().join("shapes/reads.json"))["event-list-acknowledged"].clone();
+    for version in ["0", "1"] {
+        let seq = held[version]["seq"].as_u64().unwrap();
+        let sealed = positions.seal(Kind::Cursor, SPACE, LOCAL_IDENTITY, seq);
+        assert!(sealed.starts_with("v2."), "{sealed}");
+        assert_eq!(
+            positions.open(Kind::Cursor, SPACE, LOCAL_IDENTITY, &sealed),
+            Some(seq)
+        );
+        let after = call(dir, &["event-list", &format!("after=v2:{SPACE}:{seq}")]).await;
+        if seq == 2 {
+            // The default consumer's acknowledged cursor is 2 too: the same read.
+            let out = umbel::testkit::migrated::differences(&acknowledged, &after);
+            assert!(out.is_empty(), "{}", out.join("\n"));
+        }
+        assert_eq!(
+            after["events"][0]["seq"],
+            json!(seq + 1),
+            "{version}: {after}"
+        );
+    }
 }
 
 #[test]

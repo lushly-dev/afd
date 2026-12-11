@@ -828,6 +828,8 @@ run again, it changes nothing and copies nothing. It refuses, and changes nothin
 does not know (`WORKSPACE_VERSION_UNKNOWN`), a key reserved at the old version that version 10
 reads (remove it first: it had no effect), and for now a workspace with a PostgreSQL space, which
 `workspace backup` cannot copy yet. Going back to an older umbel needs that backup's `umbel.toml`.
+It also moves the workspace's cursor files to version 1 and its stored cursors to version 2 (`v2:`); a cursor string a
+client kept from before the upgrade is refused with `INVALID_CURSOR`, so the client lists again without one.
 A plugin's manifest is its author's: `umbel plugin manifest-upgrade path=<dir>` prints the change,
 and writes it only with `write=true`.
 

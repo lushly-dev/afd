@@ -1158,7 +1158,8 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 	// Keep in step with NOT_SURFACES's superseded and retired versions in
 	// endpoints/umbel/src/versions.rs: the configuration's and the manifest's versions before the
 	// collapse (Umbel's D259), and the events', envelopes', proposals' and memory records', are the
-	// migrator's inputs, which the host no longer reads.
+	// migrator's inputs, which the host no longer reads; the principals', cursors' and locators' are
+	// wire shapes no host writes any more.
 	const superseded = new Set([
 		'person-decision.v1.json',
 		'task-record.v1.json',
@@ -1168,6 +1169,10 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		...[0, 1, 2, 3, 4].map((version) => `provenance-envelope.v${version}.json`),
 		...[1, 2, 3, 4].map((version) => `proposal.v${version}.json`),
 		...[1, 2].map((version) => `memory-record.v${version}.json`),
+		...[0, 1].map((version) => `principal.v${version}.json`),
+		...[0, 1].map((version) => `cursor.v${version}.json`),
+		'cursor-file.v0.json',
+		...[1, 2].map((version) => `locator.v${version}.json`),
 	]);
 	for (const surface of generated) {
 		const [, stem, version] = surface.match(/^([a-z][a-z-]*)-(\d+)$/) ?? [];

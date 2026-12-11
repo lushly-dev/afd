@@ -4,6 +4,10 @@
 //! the gate stamped on its journal entry. When the journal still holds that entry, the moved event
 //! must be the event version 5 projects from the moved entry, or the stream is refused: a rebuild
 //! gives the stream the migrator wrote.
+//!
+//! Every line's `cursor`, whatever its event version, of version 0's plain form becomes version
+//! 2's with the same space and position (`v0:<space>:<seq>` to `v2:<space>:<seq>`, D259), and
+//! nothing else of a version 5 line changes; a cursor of neither form is refused.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +20,7 @@ use umbel_store::collapse::{Collapsed, Refusal, stored_envelope};
 
 use super::retired::{self, LineRefusal};
 use super::{journal_files, journal_line, rewrite_lines, unknown, unplaceable};
-use crate::events::Event;
+use crate::events::{Cursor, Event};
 use crate::versions::EVENT_VERSION;
 use crate::workspace::{SpaceId, Workspace};
 
@@ -191,27 +195,79 @@ fn current_provenance(value: &Value, at: &str) -> Result<(), CommandError> {
     }
 }
 
+/// The cursor version 2 gives the line `value` (`at` names it) when it holds version 0's, the same
+/// space and position; `None` when it holds version 2's.
+fn moved_cursor(value: &Value, at: &str) -> Result<Option<String>, CommandError> {
+    let text = value.get("cursor").and_then(Value::as_str).unwrap_or("");
+    if Cursor::parse(text).is_ok() {
+        return Ok(None);
+    }
+    if let Some(version) = Cursor::newer_version(text) {
+        return Err(unknown(format!(
+            "{at} holds a cursor of version {version}, which this umbel does not know"
+        )));
+    }
+    Cursor::parse_retired(text)
+        .map(|cursor| Some(cursor.to_string()))
+        .map_err(|_| {
+            unplaceable(format!(
+                "{at} holds `{}`, not a cursor",
+                text.chars().take(64).collect::<String>()
+            ))
+        })
+}
+
+/// `value`, a version 5 line, with its version 0 cursor moved to `cursor`: the same line in every
+/// other field, or refused when the host's event does not hold every field it does.
+fn with_cursor(value: &Value, cursor: String, at: &str) -> Result<Vec<u8>, CommandError> {
+    let mut event: Event = serde_json::from_value(value.clone())
+        .map_err(|error| unplaceable(format!("{at} is not an event ({error})")))?;
+    if serde_json::to_value(&event).ok().as_ref() != Some(value) {
+        return Err(unplaceable(format!(
+            "{at} holds a field an event version {EVENT_VERSION} does not"
+        )));
+    }
+    event.cursor = cursor;
+    Ok(event.to_line().into_bytes())
+}
+
+/// What moving one stream moves: its lines by the event version each held, and how many lines'
+/// cursors move from version 0 to 2.
+#[derive(Default)]
+pub(super) struct Moved {
+    pub(super) events: BTreeMap<u32, usize>,
+    pub(super) cursors: usize,
+}
+
 /// Move (or, without `write`, count) `space`'s event stream, by the version each line held.
 pub(super) fn stream(
     workspace: &Workspace,
     space: &SpaceId,
     write: bool,
-) -> Result<BTreeMap<u32, usize>, CommandError> {
+) -> Result<Moved, CommandError> {
     let path = workspace.layout().events_file(space);
     if !path.is_file() {
-        return Ok(BTreeMap::new());
+        return Ok(Moved::default());
     }
     let mut walk = JournalWalk::new(workspace, space)?;
     let mut held = None;
     let mut versions: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut cursors = 0;
     let changed = rewrite_lines(&path, write, |number, body| {
         let at = || format!("{} line {number}", path.display());
-        let value: Value = serde_json::from_slice(body)
+        let mut value: Value = serde_json::from_slice(body)
             .map_err(|error| unplaceable(format!("{} is not JSON ({error})", at())))?;
+        let cursor = match value.get("version").and_then(Value::as_u64) {
+            Some(version) if version <= u64::from(EVENT_VERSION) => moved_cursor(&value, &at())?,
+            _ => None,
+        };
+        cursors += usize::from(cursor.is_some());
         let version = match value.get("version").and_then(Value::as_u64) {
             Some(version) if version == u64::from(EVENT_VERSION) => {
                 current_provenance(&value, &at())?;
-                return Ok(None);
+                return cursor
+                    .map(|cursor| with_cursor(&value, cursor, &at()))
+                    .transpose();
             }
             Some(version) if version < u64::from(EVENT_VERSION) => version,
             Some(version) => {
@@ -229,6 +285,9 @@ pub(super) fn stream(
             .and_then(Value::as_u64)
             .ok_or_else(|| unplaceable(format!("{} names no journal entry", at())))?;
         let entry = walk.find(journal_seq, &mut held)?;
+        if let Some(cursor) = cursor {
+            value["cursor"] = Value::String(cursor);
+        }
         let event = migrate_event(space, &value, version, entry.as_ref(), &at())?;
         *versions
             .entry(u32::try_from(version).unwrap_or(EVENT_VERSION))
@@ -252,7 +311,10 @@ pub(super) fn stream(
             }
         }
     }
-    Ok(versions)
+    Ok(Moved {
+        events: versions,
+        cursors,
+    })
 }
 
 #[cfg(test)]
@@ -279,6 +341,54 @@ mod tests {
         assert_eq!(moved["version"], json!(EVENT_VERSION));
         assert_eq!(moved["provenance"]["version"], json!(5));
         assert_eq!(moved["provenance"]["erasure"], old["provenance"]["erasure"]);
+    }
+
+    #[test]
+    fn a_lines_version_0_cursor_becomes_version_2_at_the_same_position() {
+        let code = |error: CommandError| error.code;
+        let mut line = example("event.v5");
+        assert_eq!(moved_cursor(&line, "l").map_err(code), Ok(None));
+        line["cursor"] = json!("v0:main:88");
+        assert_eq!(
+            moved_cursor(&line, "l").map_err(code),
+            Ok(Some("v2:main:88".to_owned()))
+        );
+        // The same space and position, whatever they are: only the prefix changes.
+        line["cursor"] = json!("v0:other:87");
+        assert_eq!(
+            moved_cursor(&line, "l").map_err(code),
+            Ok(Some("v2:other:87".to_owned()))
+        );
+        line["cursor"] = json!("v0:main:88");
+        let moved: Value =
+            serde_json::from_slice(&with_cursor(&line, "v2:main:88".to_owned(), "l").unwrap())
+                .unwrap();
+        assert_eq!(
+            moved,
+            example("event.v5"),
+            "nothing else of the line changes"
+        );
+        for wrong in ["v0:main:01", "v1.AAAA", "v2.AAAA", ""] {
+            line["cursor"] = json!(wrong);
+            assert_eq!(
+                moved_cursor(&line, "l").map_err(code),
+                Err("WORKSPACE_UNHEALTHY".to_owned()),
+                "{wrong}"
+            );
+        }
+        line["cursor"] = json!("v3:main:88");
+        assert_eq!(
+            moved_cursor(&line, "l").map_err(code),
+            Err("WORKSPACE_VERSION_UNKNOWN".to_owned())
+        );
+        // A field the host's event does not hold is not dropped by the move.
+        let mut extra = example("event.v5");
+        extra["cursor"] = json!("v0:main:88");
+        extra["extra"] = json!(1);
+        assert_eq!(
+            with_cursor(&extra, "v2:main:88".to_owned(), "l").map_err(code),
+            Err("WORKSPACE_UNHEALTHY".to_owned())
+        );
     }
 
     #[test]

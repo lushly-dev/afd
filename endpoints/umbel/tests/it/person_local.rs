@@ -116,8 +116,8 @@ async fn a_stdio_call_is_refused_with_the_page_then_runs_once_as_local() {
     assert_eq!(present["level"], "local");
     assert_eq!(present["method"], "local-page");
     assert!(present.get("authTime").is_none() && present.get("acr").is_none());
-    // The principal the handler saw is still a valid version 1 principal.
-    let validator = support::schema_validator("principal.v1");
+    // The principal the handler saw is still a valid principal, version 2 since the collapse.
+    let validator = support::schema_validator("principal.v2");
     let errors: Vec<String> = validator
         .iter_errors(&runs[0]["principal"])
         .map(|error| format!("{error} at {}", error.instance_path()))

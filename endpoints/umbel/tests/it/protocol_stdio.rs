@@ -80,7 +80,7 @@ async fn event_list_runs_in_both_eras() {
         let result = client.call("event-list", json!({})).await;
         assert_eq!(result["success"], true, "{era:?}: {result}");
         assert_eq!(result["data"]["space"], "main");
-        assert_eq!(result["data"]["cursor"], "v0:main:0");
+        assert_eq!(result["data"]["cursor"], "v2:main:0");
         assert_eq!(result["data"]["events"], json!([]));
     }
 }

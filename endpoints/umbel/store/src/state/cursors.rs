@@ -33,7 +33,7 @@ pub fn check_cursor_keys(key: &str, legacy_keys: &[String]) -> StateResult<()> {
     legacy_keys.iter().try_for_each(|k| check_cursor_key(k))
 }
 
-/// Actor metadata stored inside a cursor record (`schemas/cursor-file.v0.json`).
+/// Actor metadata stored inside a cursor record (`schemas/cursor-file.v1.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CursorActor {
@@ -47,13 +47,14 @@ pub struct CursorActor {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CursorRecord {
-    /// Cursor file schema version (`0`).
+    /// Cursor file schema version (`1`; `0` before the collapse, D234/D259).
     pub version: u32,
     /// Writing actor.
     pub actor: CursorActor,
     /// Consumer name (`^[a-z0-9][a-z0-9._-]{0,63}$`).
     pub consumer: String,
-    /// Opaque cursor string (`v0:<space>:<seq>` or `v1:<sealed>`).
+    /// Opaque cursor string: the host writes cursor version 2's plain form, `v2:<space>:<seq>`
+    /// (version 0's `v0:<space>:<seq>` before the collapse, D259).
     pub cursor: String,
     /// UTC timestamp when acknowledged.
     pub updated_at: String,
@@ -72,7 +73,7 @@ pub struct StoredCursor {
 /// Per-space, per-principal, per-consumer event cursor store (section 3.1).
 ///
 /// A key is the lowercase hex SHA-256 the host derives from the principal and the consumer
-/// (`schemas/cursor-file.v0.json`), so no caller-chosen string reaches the store. Last writer
+/// (`schemas/cursor-file.v1.json`), so no caller-chosen string reaches the store. Last writer
 /// wins; there is no lock.
 pub trait CursorStore: Send + Sync {
     /// Read the cursor stored under `(space, key)`, falling back in order to `legacy_keys` when

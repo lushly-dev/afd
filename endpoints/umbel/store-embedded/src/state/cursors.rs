@@ -1,6 +1,6 @@
 //! Embedded [`CursorStore`] over `state/spaces/<space>/cursors/<cursor-key>.json` (phase 0
 //! specification, section 6; phase 6, section 3.1): one file per space, principal and consumer,
-//! as `schemas/cursor-file.v0.json` gives it, written by atomic rename.
+//! as `schemas/cursor-file.v1.json` gives it, written by atomic rename.
 //!
 //! `<cursor-key>` is the lowercase hex SHA-256 the host derives from the principal and the
 //! consumer, so no caller-chosen string becomes a path; this store refuses any other key, and

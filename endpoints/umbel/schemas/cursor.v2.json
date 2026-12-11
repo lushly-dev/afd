@@ -1,0 +1,26 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/umbel/schemas/cursor.v2.json",
+	"title": "Umbel cursor, version 2",
+	"description": "A position in one space's event stream (the phase 7 specification, section 1; D259): versions 0 and 1 collapsed into version 2, each form under a new prefix, so who gets which is unchanged. The plain form, v2:<space>:<seq> (version 0's v0:), is handed to the operator and process callers (stdio and the CLI) and is what the host's cursor files and event lines hold; v2:<space>:0 is the cursor before the first event. The sealed form, v2.<token> (version 1's v1., phase 5 section 9.3, D125), is handed to every other hosted caller: the unpadded base64url of an XChaCha20-Poly1305 seal of the position under state/keys/cursor.key, with the kind and version (cursor/2), the space and the caller's identity as associated data and the 24-byte nonce the first 24 bytes of HMAC-SHA256 under a key derived from it over the associated data and the plaintext (an SIV construction: equal positions seal equal for one caller), refused for another caller with INVALID_CURSOR as a malformed one is. A cursor of version 0 or 1 a client still holds is refused with INVALID_CURSOR, whose suggestion says it predates the upgrade and to list again without one; it is not translated. umbel workspace migrate moves the host's own cursor files and event streams.",
+	"oneOf": [
+		{
+			"$ref": "#/$defs/plain"
+		},
+		{
+			"$ref": "#/$defs/sealed"
+		}
+	],
+	"$defs": {
+		"plain": {
+			"description": "The plain form: v2:<space>:<seq>.",
+			"type": "string",
+			"pattern": "^v2:[a-z][a-z0-9-]{0,62}:(0|[1-9][0-9]*)$"
+		},
+		"sealed": {
+			"description": "The sealed form: v2. and the token; the nonce and the 16-byte tag make at least 41 bytes, so at least 55 characters, and 256 bound any position.",
+			"type": "string",
+			"pattern": "^v2\\.[A-Za-z0-9_-]{55,256}$"
+		}
+	}
+}

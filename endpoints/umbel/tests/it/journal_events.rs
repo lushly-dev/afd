@@ -44,7 +44,7 @@ async fn events_only_for_successful_mutations_in_the_right_stream() {
         &host,
         actor.clone(),
         "event-ack",
-        json!({"cursor": "v0:main:1"}),
+        json!({"cursor": "v2:main:1"}),
     )
     .await;
     // Under default `journal.reads = "off"` (D230), mutations (and failed mutations) are
@@ -74,7 +74,7 @@ async fn events_only_for_successful_mutations_in_the_right_stream() {
         assert_event_valid(&validator, event);
     }
     assert_eq!(main[0]["id"], "main:1");
-    assert_eq!(main[0]["cursor"], "v0:main:1");
+    assert_eq!(main[0]["cursor"], "v2:main:1");
     assert_eq!(main[0]["journalSeq"], 1);
     assert_eq!(main[0]["command"], "note-remember");
     assert_eq!(main[0]["actor"], json!({"kind": "agent", "id": "local"}));
@@ -399,7 +399,7 @@ async fn event_rebuild_is_byte_identical_to_the_live_streams_and_keeps_cursors()
         &host,
         actor.clone(),
         "event-ack",
-        json!({"cursor": "v0:main:2"}),
+        json!({"cursor": "v2:main:2"}),
     )
     .await;
     assert!(acked.success);
@@ -412,7 +412,7 @@ async fn event_rebuild_is_byte_identical_to_the_live_streams_and_keeps_cursors()
         .call("event-rebuild", json!({"space": "main"}), None)
         .await;
     assert!(rebuilt.success, "{rebuilt:?}");
-    assert_eq!(rebuilt.data.unwrap()["rebuilt"][0]["head"], "v0:main:2");
+    assert_eq!(rebuilt.data.unwrap()["rebuilt"][0]["head"], "v2:main:2");
     assert_eq!(stream_bytes(dir.path(), "main"), live.0);
     let all = one.call("event-rebuild", json!({}), None).await;
     assert_eq!(all.data.unwrap()["rebuilt"].as_array().unwrap().len(), 2);
@@ -421,7 +421,7 @@ async fn event_rebuild_is_byte_identical_to_the_live_streams_and_keeps_cursors()
 
     let next = call(&host, actor, "event-list", json!({})).await;
     let data = next.data.unwrap();
-    assert_eq!(data["acknowledged"], "v0:main:2");
+    assert_eq!(data["acknowledged"], "v2:main:2");
     assert_eq!(data["events"].as_array().unwrap().len(), 0);
 }
 

@@ -43,6 +43,7 @@ fn every_version_constant_names_a_schema_file() {
     }
     for (stem, versions) in [
         ("principal", umbel::PRINCIPAL_VERSIONS),
+        ("principal", umbel::RETIRED_PRINCIPAL_VERSIONS),
         ("provenance-envelope", umbel::ENVELOPE_VERSIONS),
         ("provenance-envelope", umbel::RETIRED_ENVELOPE_VERSIONS),
         ("event", umbel::EVENT_VERSIONS),
@@ -52,7 +53,11 @@ fn every_version_constant_names_a_schema_file() {
         ("memory-record", umbel::MEMORY_VERSIONS),
         ("memory-record", umbel::RETIRED_MEMORY_VERSIONS),
         ("cursor", umbel::CURSOR_VERSIONS),
+        ("cursor", umbel::RETIRED_CURSOR_VERSIONS),
+        ("cursor-file", &[umbel::CURSOR_FILE_VERSION]),
+        ("cursor-file", umbel::RETIRED_CURSOR_FILE_VERSIONS),
         ("locator", umbel::LOCATOR_VERSIONS),
+        ("locator", umbel::RETIRED_LOCATOR_VERSIONS),
     ] {
         for version in versions {
             exists(format!("{stem}.v{version}"));
@@ -68,9 +73,10 @@ fn every_version_constant_names_a_schema_file() {
     // configuration version 8 (`config_v8.rs`) and D142 version 9 (`config_v9.rs`).
     assert_eq!(umbel::CONFIG_VERSIONS, [10]);
     assert_eq!(umbel::RETIRED_CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    assert_eq!(umbel::PRINCIPAL_VERSIONS, [0, 1]);
-    // Phase 7 step 1 (D259): the envelope, the event, the proposal and the memory record each
-    // collapsed to the number after its highest.
+    // Phase 7 step 1 (D259): every shape read in more than one version collapsed to the number
+    // after its highest.
+    assert_eq!(umbel::PRINCIPAL_VERSIONS, [2]);
+    assert_eq!(umbel::RETIRED_PRINCIPAL_VERSIONS, [0, 1]);
     assert_eq!(umbel::ENVELOPE_VERSIONS, [5]);
     assert_eq!(umbel::EVENT_VERSIONS, [5]);
     assert_eq!(umbel::PROPOSAL_VERSIONS, [5]);
@@ -78,15 +84,20 @@ fn every_version_constant_names_a_schema_file() {
     assert_eq!(umbel::RETIRED_ENVELOPE_VERSIONS, [0, 1, 2, 3, 4]);
     assert_eq!(umbel::RETIRED_EVENT_VERSIONS, [0, 1, 2, 3, 4]);
     assert_eq!(umbel::RETIRED_MEMORY_VERSIONS, [1, 2]);
-    assert_eq!(umbel::CURSOR_VERSIONS, [0, 1]);
-    assert_eq!(umbel::LOCATOR_VERSIONS, [1, 2]);
+    assert_eq!(umbel::CURSOR_VERSIONS, [2]);
+    assert_eq!(umbel::RETIRED_CURSOR_VERSIONS, [0, 1]);
+    assert_eq!(umbel::RETIRED_CURSOR_FILE_VERSIONS, [0]);
+    assert_eq!(umbel::LOCATOR_VERSIONS, [3]);
+    assert_eq!(umbel::RETIRED_LOCATOR_VERSIONS, [1, 2]);
     // The versions this host reads and writes.
-    assert_eq!(umbel::PRINCIPAL_VERSION, 1);
+    assert_eq!(umbel::PRINCIPAL_VERSION, 2);
     assert_eq!(umbel::PROVENANCE_VERSION, 5);
     assert_eq!(umbel::EVENT_VERSION, 5);
     assert_eq!(umbel::MEMORY_VERSION, 3);
     assert_eq!(umbel::PROPOSAL_VERSION, 5);
-    assert_eq!(umbel::CURSOR_VERSION, 0);
+    assert_eq!(umbel::CURSOR_VERSION, 2);
+    assert_eq!(umbel::CURSOR_FILE_VERSION, 1);
+    assert_eq!(umbel::LOCATOR_VERSION, 3);
 }
 
 // ── Workspace configuration, version 5 (section 2.2) ───────────────────────────────────────────

@@ -31,7 +31,7 @@ use umbel::plugins::{Manifest, PackManifest};
 use umbel::provenance::Envelope;
 use umbel::workspace::ConfigFile;
 
-const STEMS: [&str; 69] = [
+const STEMS: [&str; 73] = [
     "workspace-config.v1",
     "workspace-config.v2",
     "workspace-config.v3",
@@ -101,6 +101,10 @@ const STEMS: [&str; 69] = [
     "proposal.v5",
     "workspace-config.v10",
     "plugin-manifest.v9",
+    "principal.v2",
+    "cursor.v2",
+    "cursor-file.v1",
+    "locator.v3",
 ];
 
 fn schemas_dir() -> PathBuf {
@@ -298,6 +302,45 @@ fn the_cursor_pattern_accepts_and_refuses() {
         assert!(!validator.is_valid(&json!(bad)), "{bad}");
     }
     assert!(!validator.is_valid(&json!(3)));
+}
+
+/// Cursor version 2 (D259) holds both forms under new prefixes, and neither old one.
+#[test]
+fn the_version_2_cursor_holds_both_forms_and_neither_old_prefix() {
+    let cursor = validator("cursor.v2");
+    let token = "A".repeat(64);
+    for ok in [
+        "v2:main:0".to_owned(),
+        "v2:a-b2:100".to_owned(),
+        format!("v2.{token}"),
+    ] {
+        assert!(cursor.is_valid(&json!(ok)), "{ok}");
+    }
+    for bad in [
+        "v0:main:0".to_owned(),
+        format!("v1.{token}"),
+        "v2:main:01".to_owned(),
+        "v2.short".to_owned(),
+        format!("v2:{token}"),
+        format!("v2.main:{token}"),
+    ] {
+        assert!(!cursor.is_valid(&json!(bad)), "{bad}");
+    }
+    // A version 1 cursor file holds cursor version 2's plain form; version 0 stays frozen on
+    // version 0's plain form (D234). An event view holds the sealed form.
+    let (_, mut file) = examples("cursor-file.v1").remove(0);
+    assert!(validator("cursor-file.v1").is_valid(&file));
+    file["cursor"] = json!(format!("v2.{token}"));
+    assert!(!validator("cursor-file.v1").is_valid(&file));
+    file["cursor"] = json!("v0:main:40");
+    assert!(!validator("cursor-file.v1").is_valid(&file));
+    let (_, mut old_file) = examples("cursor-file.v0").remove(0);
+    assert!(validator("cursor-file.v0").is_valid(&old_file));
+    old_file["cursor"] = json!("v2:main:40");
+    assert!(!validator("cursor-file.v0").is_valid(&old_file));
+    let (_, mut view) = examples("event-view.v1").remove(0);
+    view["cursor"] = json!("v2:main:40");
+    assert!(!validator("event-view.v1").is_valid(&view));
 }
 
 #[test]
@@ -1073,6 +1116,22 @@ fn the_document_locator_and_proposal_schemas_refuse_what_the_specification_refus
                 l.as_object_mut().unwrap().remove("headingPath");
             }),
             edited(&base, |l| l["bogus"] = json!(1)),
+        ],
+    );
+    // Version 3 (D259) holds both forms of indexVersion, as versions 1 and 2 did, and only 3.
+    let locator = validator("locator.v3");
+    let plain = example("locator.v3", "");
+    let sealed = example("locator.v3", "sealed");
+    assert!(locator.is_valid(&plain) && locator.is_valid(&sealed));
+    assert_refuses(
+        &locator,
+        "locator.v3",
+        &[
+            edited(&plain, |l| l["version"] = json!(1)),
+            edited(&sealed, |l| l["version"] = json!(2)),
+            edited(&plain, |l| l["indexVersion"] = json!("main@r1.short/1")),
+            edited(&plain, |l| l["indexVersion"] = json!("main@1842")),
+            edited(&plain, |l| l["bogus"] = json!(1)),
         ],
     );
 
@@ -1966,13 +2025,13 @@ fn a_version_4_and_5_envelope_holds_a_declared_assurance_with_its_evidence() {
 
 #[test]
 fn a_principal_may_be_present_as_declared_with_the_fields_verified_requires() {
-    let validator = validator("principal.v1");
-    let page = example("principal.v1", "person-page");
+    let validator = validator("principal.v2");
+    let page = example("principal.v2", "person-page");
     let declared = set(&page, "/humanPresent/level", json!("declared"));
     assert!(validator.is_valid(&declared));
     assert_refuses(
         &validator,
-        "principal.v1",
+        "principal.v2",
         &[
             unset(&declared, "/humanPresent/acr"),
             unset(&declared, "/humanPresent/authTime"),

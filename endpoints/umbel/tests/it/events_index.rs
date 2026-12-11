@@ -38,7 +38,7 @@ async fn page(host: &umbel::Host, after: u64) -> (Vec<u64>, Value) {
         host,
         agent("reader"),
         "event-list",
-        json!({"after": format!("v0:main:{after}"), "limit": 5}),
+        json!({"after": format!("v2:main:{after}"), "limit": 5}),
     )
     .await;
     assert!(result.success, "{result:?}");

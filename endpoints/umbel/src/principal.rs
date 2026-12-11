@@ -1,4 +1,6 @@
-//! The principal behind a call, version 1 (phase 5 specification, section 2.1).
+//! The principal behind a call, version 2 (phase 5 specification, section 2.1; the phase 7
+//! specification, section 1, D259: versions 0 and 1 collapsed into it, version 1's fields as
+//! they were).
 //!
 //! A surface sets the principal on every call, always overwriting
 //! `CommandContext.extra["dev.umbel/principal"]`: the CLI, [`Host::context`](crate::Host::context)
@@ -8,8 +10,9 @@
 //! its verified assertion (section 4.4), beside the credentials AFD's server admitted (section
 //! 4.2). A
 //! command takes the caller's identity **only** from this key, through
-//! [`Principal::from_context`], never from `context.actor` alone. Version 0 principals are read
-//! only from journal entries already written; every surface writes version 1.
+//! [`Principal::from_context`], never from `context.actor` alone. Every surface writes version 2,
+//! and the host reads no other: a principal is on the wire only, never stored, so nothing
+//! migrates one.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +27,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 /// The version of the principal projection this crate writes.
-pub const PRINCIPAL_VERSION: u32 = 1;
+pub const PRINCIPAL_VERSION: u32 = 2;
 
 /// The `CommandContext.extra` key the host owns; no caller can set it.
 pub const PRINCIPAL_KEY: &str = "dev.umbel/principal";
@@ -110,7 +113,7 @@ impl PolicyDecision {
     }
 }
 
-/// The principal projection, version 1 (`schemas/principal.v1.json`).
+/// The principal projection, version 2 (`schemas/principal.v2.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Principal {
@@ -188,7 +191,7 @@ fn canonical(value: &Value) -> String {
 }
 
 impl Principal {
-    /// A version 1 principal with no token: `namespace`, `issuer`, `tokenBinding`, `scopes`,
+    /// A version 2 principal with no token: `namespace`, `issuer`, `tokenBinding`, `scopes`,
     /// `spaces` and `humanPresent` `null`, an empty chain, the `auth` policy's `allow`, and the
     /// policy version of an empty policy until [`Self::with_policy_version`] sets the
     /// workspace's.
@@ -554,7 +557,7 @@ mod tests {
         assert_eq!(
             principal.to_value(),
             json!({
-                "version": 1,
+                "version": 2,
                 "actor": {"kind": "agent", "id": "local", "onBehalfOf": "ada"},
                 "transport": "stdio",
                 "authentication": "process",

@@ -608,13 +608,13 @@ namespace = "corp"
             let cursor_store = PgCursorStore::new(state_ctx);
             let cursor_key = "a".repeat(64);
             let cursor_rec = CursorRecord {
-                version: 0,
+                version: umbel::CURSOR_FILE_VERSION,
                 actor: CursorActor {
                     kind: "service".to_owned(),
                     id: "rekey-test".to_owned(),
                 },
                 consumer: "rekey-consumer".to_owned(),
-                cursor: "v0:main:1".to_owned(),
+                cursor: "v2:main:1".to_owned(),
                 updated_at: "2026-12-03T00:00:00Z".to_owned(),
             };
             cursor_store
@@ -815,7 +815,7 @@ namespace = "corp"
                 .read("main", &cursor_key, &[])
                 .expect("read cursor after @state rekey")
                 .expect("cursor row still present");
-            assert_eq!(read_back.record.cursor, "v0:main:1");
+            assert_eq!(read_back.record.cursor, "v2:main:1");
             assert_eq!(read_back.record.consumer, "rekey-consumer");
 
             // 5. `store-rekey hostKeys=true` in `instances = "shared"` rotates BOTH 32-byte AND

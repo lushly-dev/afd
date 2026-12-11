@@ -297,7 +297,7 @@ async fn event_ack_in_a_batch_with_a_forged_principal_stores_under_the_real_one(
 
     let mut request = BatchRequest::new(vec![BatchCommand::new(
         "event-ack",
-        json!({"cursor": "v0:main:1"}),
+        json!({"cursor": "v2:main:1"}),
     )]);
     request.context = Some(HashMap::from([(
         PRINCIPAL_KEY.to_owned(),
@@ -311,9 +311,9 @@ async fn event_ack_in_a_batch_with_a_forged_principal_stores_under_the_real_one(
         .await;
     assert!(batch.results[0].result.success, "{batch:?}");
 
-    assert_eq!(acknowledged(&host, real).await, "v0:main:1");
+    assert_eq!(acknowledged(&host, real).await, "v2:main:1");
     let forger = Actor::new(ActorKind::Agent).with_id("forger");
-    assert_eq!(acknowledged(&host, forger).await, "v0:main:0");
+    assert_eq!(acknowledged(&host, forger).await, "v2:main:0");
 }
 
 #[tokio::test]
@@ -329,7 +329,7 @@ async fn umbel_batch_stores_the_cursor_under_the_cli_principal_not_a_forged_one(
     .await;
     assert_eq!(remembered.code, 0, "{}", remembered.stdout);
     let request = json!({
-        "commands": [{"command": "event-ack", "input": {"cursor": "v0:main:1"}}],
+        "commands": [{"command": "event-ack", "input": {"cursor": "v2:main:1"}}],
         "context": {PRINCIPAL_KEY: forged_principal()},
     })
     .to_string();
@@ -349,7 +349,7 @@ async fn umbel_batch_stores_the_cursor_under_the_cli_principal_not_a_forged_one(
         configure,
     )
     .await;
-    assert_eq!(listed.json()["data"]["acknowledged"], "v0:main:1");
+    assert_eq!(listed.json()["data"]["acknowledged"], "v2:main:1");
 }
 
 #[tokio::test]
@@ -401,7 +401,7 @@ async fn a_bare_execute_of_event_ack_is_unauthorized_and_stores_nothing() {
     let host = HostBuilder::open(dir.path()).unwrap().seal().unwrap();
     let result = host
         .registry()
-        .execute("event-ack", json!({"cursor": "v0:main:0"}), None)
+        .execute("event-ack", json!({"cursor": "v2:main:0"}), None)
         .await;
     assert_eq!(result.error.unwrap().code, "UNAUTHORIZED");
     let stored = std::fs::read_dir(dir.path().join("state/spaces/main/cursors"))
@@ -496,7 +496,7 @@ mod over_mcp {
                 .await;
             assert_eq!(written["success"], true, "{label}: {written}");
             remembered += 1;
-            let cursor = format!("v0:main:{remembered}");
+            let cursor = format!("v2:main:{remembered}");
 
             let batch = client
                 .call(
@@ -518,6 +518,6 @@ mod over_mcp {
         }
         // Nothing was stored under the forged principal.
         let forger = Actor::new(ActorKind::Agent).with_id("forger");
-        assert_eq!(acknowledged(&host, forger).await, "v0:main:0");
+        assert_eq!(acknowledged(&host, forger).await, "v2:main:0");
     }
 }

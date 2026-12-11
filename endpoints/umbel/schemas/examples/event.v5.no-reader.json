@@ -3,7 +3,7 @@
 	"id": "main:88",
 	"space": "main",
 	"seq": 88,
-	"cursor": "v0:main:88",
+	"cursor": "v2:main:88",
 	"journalSeq": 512,
 	"command": "memory-remember",
 	"timestamp": "2026-11-01T10:00:00.000Z",

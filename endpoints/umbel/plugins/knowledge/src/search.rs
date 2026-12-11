@@ -21,7 +21,7 @@
 //! The index scores with statistics over what the caller may read (phase 5 section 9.1), and
 //! every revision the result shows (a stale index's `applied` and `head`, a locator's
 //! `indexVersion`) goes through the host, which seals it for a caller whose positions are sealed
-//! (section 9.3): a detailed hit's locator object is then version 2.
+//! (section 9.3): a detailed hit's locator object, version 3, then holds the sealed form.
 
 use std::collections::BTreeMap;
 

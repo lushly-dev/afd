@@ -25,11 +25,11 @@ async fn stdio_and_the_command_line_are_unchanged_beside_the_hosted_processes() 
     let mut stdio = Mcp::in_workspace(deployment.dir.path());
     let page = stdio.call(
         "event-list",
-        &json!({ "space": "alpha", "after": "v0:alpha:0" }),
+        &json!({ "space": "alpha", "after": "v2:alpha:0" }),
     );
     assert_eq!(page["success"], json!(true), "{page}");
     let cursor = page["data"]["cursor"].as_str().unwrap().to_owned();
-    assert!(cursor.starts_with("v0:alpha:"), "{page}");
+    assert!(cursor.starts_with("v2:alpha:"), "{page}");
     let events = page["data"]["events"].as_array().unwrap();
     assert!(!events.is_empty(), "{page}");
     assert!(
@@ -39,7 +39,7 @@ async fn stdio_and_the_command_line_are_unchanged_beside_the_hosted_processes() 
     let total = events.len();
     assert!(total >= 2, "{page}");
     // It acknowledges the first event alone, so later ones remain.
-    let first = "v0:alpha:1";
+    let first = "v2:alpha:1";
     let acked = stdio.call("event-ack", &json!({ "space": "alpha", "cursor": first }));
     assert_eq!(acked["success"], json!(true), "{acked}");
     drop(stdio);
@@ -61,7 +61,7 @@ async fn stdio_and_the_command_line_are_unchanged_beside_the_hosted_processes() 
         next["data"]["cursor"]
             .as_str()
             .unwrap()
-            .starts_with("v0:alpha:"),
+            .starts_with("v2:alpha:"),
         "{next}"
     );
 
@@ -82,7 +82,7 @@ async fn stdio_and_the_command_line_are_unchanged_beside_the_hosted_processes() 
         listed["data"]["cursor"]
             .as_str()
             .unwrap()
-            .starts_with("v0:alpha:"),
+            .starts_with("v2:alpha:"),
         "{listed}"
     );
 }
