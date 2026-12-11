@@ -61,6 +61,9 @@ UNITS_TIMEOUT_SECONDS = 120
 ANCHOR_MAX_MINUTES = 16 * 60
 #: The lane slot the units command runs in, checked out at the base being compared.
 UNITS_SLOT = "units"
+#: How often main is read for validated entries that wait while another holds the merge step: the
+#: lane steps every few seconds, and each read is a fetch.
+WAITING_READ_MINUTES = 1.0
 #: Main's checks are read as settled only this long after the merge, so a workflow GitHub
 #: registers late is not missed.
 SETTLE_MINUTES = 2.0
@@ -68,19 +71,89 @@ SETTLE_MINUTES = 2.0
 
 class Advancing(StepBase):
     def follow_base(self, entry: dict[str, Any]) -> bool:
-        """Whether the entry may go on at the base's head: it is where the entry was validated,
-        or the entry advanced to it. Otherwise the entry is requeued and this is False."""
-        new = self.base_head(fresh=True)
+        """Whether the entry in the merge step may go on at the base's head (``settle_base``).
+        Otherwise it is requeued at the front and this is False."""
+        reason = self.settle_base(entry)
+        if reason is None:
+            return True
+        self.refresh(entry, reason, front=True)
+        return False
+
+    def refresh(self, entry: dict[str, Any], reason: str, *, front: bool) -> None:
+        """Requeue a pass main moved past: a ``main-moved`` rerun, counted toward
+        ``lane.maxBaseReruns`` wherever in the queue the entry is."""
+        entry["baseReruns"] = int(entry.get("baseReruns", 0)) + 1  # Kept across the rerun.
+        self.keep_anchor(entry)
+        self.requeue(entry, "main-moved", front=front, detail=reason)
+
+    def note_moved(self, merging: dict[str, Any] | None) -> None:
+        """Mark the validated entries main moved past (``mainMoved``, why) while something else
+        holds the merge step, so ``start_validations`` refreshes each once it has a slot for it
+        (lushly-dev/afd#4817). Nothing advances here: that is decided when an entry merges.
+
+        Main is read at most every ``WAITING_READ_MINUTES``, and an entry once per head of it. An
+        entry whose pull request's check would stand in needs no rerun, and one that ``merging``'s
+        own changes would send back again waits for that merge instead of running for nothing.
+        """
+        waiting = [
+            entry
+            for entry in self.state["queue"]
+            if entry.get("state") == "validated" and not entry.get("mainMoved")
+        ]
+        read = self.lane.get("waitingReadAt")
+        if not waiting or (read and self.minutes(read) < WAITING_READ_MINUTES):
+            return
+        self.lane["waitingReadAt"] = self.at
+        try:
+            new = self.base_head(fresh=True)
+        except LaneTrouble as trouble:
+            # Nothing here needs main now, so a failed read is tried again, never a pause.
+            self.actions.append(f"could not read main for the waiting branches: {trouble}")
+            return
+        for entry in waiting:
+            old = entry["base"]
+            if new in (old, entry.get("baseSeen")):
+                continue
+            if merging is not None and self.would_wait_for_merge(entry, merging, old, new):
+                continue
+            self.check_stale(entry, new)
+
+    def check_stale(self, entry: dict[str, Any], new: str) -> None:
+        """Mark ``entry`` with ``mainMoved`` when ``new`` invalidates its pass and no required
+        check stands in, without advancing or pushing it."""
+        old = entry["base"]
+        if new in (old, entry.get("baseSeen")):
+            return
+        reason = self.why_validate_again(entry, old, new)
+        entry["baseSeen"] = new
+        if reason is None or self.check_stands_in(entry, old, new):
+            return
+        entry["mainMoved"] = reason
+
+    def would_wait_for_merge(
+        self, entry: dict[str, Any], merging: dict[str, Any], old: str, new: str
+    ) -> bool:
+        """Whether ``merging``'s own merge would send ``entry`` back for another validation after
+        this refresh finishes, making a refresh now wasted work until ``merging`` lands or
+        leaves."""
+        changed = list(merging.get("changed") or [])
+        if int(entry.get("baseReruns", 0)) + 1 >= self.dial("lane.maxBaseReruns"):
+            return self.needs_local_rerun(changed)
+        if not self.config.units or len(changed) > MAIN_CHANGES_LIMIT:
+            return True
+        return bool(self.why_reached(entry, old, changed, new, other=merging))
+
+    def settle_base(self, entry: dict[str, Any], *, fresh: bool = True) -> str | None:
+        """None when the entry may go on at the base's head: it is where the entry was validated,
+        or the entry advanced to it. Otherwise why it must be validated again."""
+        new = self.base_head(fresh=fresh)
         old = entry["base"]
         if new == old:
-            return True
+            return None
         reason = self.why_validate_again(entry, old, new)
         guarded = reason is not None and self.check_stands_in(entry, old, new)
         if reason is not None and not guarded:
-            entry["baseReruns"] = int(entry.get("baseReruns", 0)) + 1  # Kept across the rerun.
-            self.keep_anchor(entry)
-            self.requeue(entry, "main-moved", detail=reason)
-            return False
+            return reason
         entry.setdefault("validatedBase", old)
         entry["base"] = new
         entry["advanced"] = int(entry.get("advanced", 0)) + 1
@@ -100,7 +173,7 @@ class Advancing(StepBase):
         )
         why = f" ({entry['baseReruns']} reruns; its required check stands in)" if guarded else ""
         self.actions.append(f"advanced {entry['branch']} to {new}{why}")
-        return True
+        return None
 
     def keep_anchor(self, entry: dict[str, Any]) -> None:
         """Keep the pass a main-moved rerun may carry steps from: this validation's, when it ran
@@ -179,19 +252,26 @@ class Advancing(StepBase):
         pull request's merge ref, so it runs main's new workflows and gates on the merged code.
         Without ``revalidate_paths``, every ``gate_paths`` change validates again, as before.
         """
-        if int(entry.get("baseReruns", 0)) < self.dial("lane.maxBaseReruns"):
+        if not self.reruns_spent(entry):
             return False
         try:
             changed = self.world.git.diff_names(old, new)
             merged = self.world.git.merges_cleanly(entry["validatedHead"], new)
         except WorldError:
             return False
+        return merged.clean and not self.needs_local_rerun(changed)
+
+    def needs_local_rerun(self, changed: list[str]) -> bool:
+        """Whether ``changed`` touches a path no required check stands in for: the adapter's
+        ``revalidate_paths``, or its ``gate_paths`` without them."""
         refused = self.config.revalidate_paths
         if refused is None:
             refused = self.config.gate_paths
-        if any(matches(path, refused) for path in changed):
-            return False
-        return merged.clean
+        return any(matches(path, refused) for path in changed)
+
+    def reruns_spent(self, entry: dict[str, Any]) -> bool:
+        """Whether the attempt reached ``lane.maxBaseReruns``."""
+        return bool(int(entry.get("baseReruns", 0)) >= self.dial("lane.maxBaseReruns"))
 
     def why_validate_again(self, entry: dict[str, Any], old: str, new: str) -> str | None:
         """Why the move from ``old`` to ``new`` needs a new validation, or None when it does not."""
@@ -203,11 +283,7 @@ class Advancing(StepBase):
             return f"main's changes could not be read: {exc}"
         if len(changed) > MAIN_CHANGES_LIMIT:
             return f"main changed {len(changed)} files"
-        shared = [
-            path
-            for path in changed
-            if matches(path, [*self.config.shared_paths, *self.config.gate_paths])
-        ]
+        shared = self.shared_inputs(changed)
         if shared:
             return f"main changed a shared input: {', '.join(shared[:5])}"
         try:
@@ -216,16 +292,48 @@ class Advancing(StepBase):
             return f"the merge onto {new} could not be computed: {exc}"
         if not merged.clean:
             return f"conflicts with {new}: {', '.join(merged.conflicts[:5])}"
+        return self.why_reached(entry, old, changed, new)
+
+    def shared_inputs(self, changed: list[str]) -> list[str]:
+        paths = [*self.config.shared_paths, *self.config.gate_paths]
+        return [path for path in changed if matches(path, paths)]
+
+    def why_reached(
+        self,
+        entry: dict[str, Any],
+        old: str,
+        changed: list[str],
+        new: str,
+        *,
+        other: dict[str, Any] | None = None,
+    ) -> str | None:
+        """Why ``changed`` (main's move, or a merge about to land) reaches what the entry
+        validated on ``old``, by shared inputs and units read at ``new``; None when it cannot."""
         if not changed:
             return None
+        if not self.config.units:
+            return "the adapter names no units command"
+        shared = self.shared_inputs(changed)
+        if shared:
+            return f"a shared input changed: {', '.join(shared[:5])}"
+        need_mine = "units" not in entry
+        cached = other.get("units") if other is not None else None
         try:
-            checkout = self.world.git.prepare_slot(UNITS_SLOT, "", new)
-            if "units" not in entry:
-                # Both sides of a rename, from the base it was validated on (still ``old`` on
-                # the first advance; the units are kept for the next).
-                mine = self.world.git.diff_names(old, entry["validatedHead"])
-                entry["units"] = self.units(mine, checkout)
-            theirs = self.units(changed, checkout)
+            if need_mine or cached is None:
+                checkout = self.world.git.prepare_slot(UNITS_SLOT, "", new)
+                if need_mine:
+                    # Both sides of a rename, from the base it was validated on (still ``old`` on
+                    # the first advance; the units are kept for the next).
+                    mine = self.world.git.diff_names(old, entry["validatedHead"])
+                    entry["units"] = self.units(mine, checkout)
+                if cached is None:
+                    theirs = self.units(changed, checkout)
+                    if other is not None:
+                        other["units"] = theirs
+                else:
+                    theirs = list(cached)
+            else:
+                theirs = list(cached)
         except WorldError as exc:
             return f"the units could not be read: {exc}"
         mine_units = set(entry["units"])

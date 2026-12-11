@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "e45fc7675555493ca7893944f9e110dca331bd43dd443eb9858c74448e5a3035",
+  "current_import_sha256": "4b2829dd43a75321f65e47df3831a04c652e1e9f54cabae43d7ac41bfadb6026",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006)"
+  "import_reason": "Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006); Refresh waiting validated lane entries in parallel and merge past a validating front (lushly-dev/afd#4817)"
 }

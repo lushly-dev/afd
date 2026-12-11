@@ -917,6 +917,7 @@ def test_reserved_slot_eviction_stays_within_effective_slots(make_run):
             state="validated", slot="2", base="main-0", validatedHead="d4e5f6a+main-0"
         )
     run.change_world(
+        main={"head": "main-human"},
         checkouts={
             "1": {"branch": "fix/retry-backoff", "head": "c3d4e5f+main-0"},
             "2": {"branch": "feat/third", "head": "d4e5f6a+main-0"},

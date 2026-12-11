@@ -29,6 +29,26 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Validated entries refresh in parallel and merge past a validating front, 2026-12-11
+
+Issue [#4817](https://github.com/lushly-dev/afd/issues/4817): `advance_front` in `lane_merge.py`
+previously checked only `queue[0]`, so validated entries behind a validating front waited for it to
+finish and then ran their own `main-moved` reruns one at a time. `advance_queue` now checks every
+validated entry against `main`: when nothing holds the merge step, `merge_next` pushes the first
+validated entry in queue order whose pass holds on the current base, moving it to `queue[0]` as
+`merging` (recording `mergedPast` on `merged`), while marking stale passes `mainMoved` without
+giving up their pass until a slot opens. While another entry holds the merge step (or `gateOwed` is
+set), `note_moved` checks waiting validated entries at most every `WAITING_READ_MINUTES` and skips
+refreshes that the merging entry's own changes would invalidate again. `start_validations`
+refreshes `mainMoved` entries in free slots (preferring each entry's warm slot/machine), counts
+every refresh toward `lane.maxBaseReruns`, puts non-front `mainMoved` entries behind queued first
+validations once they spend their reruns (allowing slot borrowing while keeping the pass), and
+`would_strand` keeps `revalidate_paths` entries from passing an earlier entry that spent its reruns.
+Merging remains serial, with the same base checks before push and before merge. Narrowing the
+lane's own package out of shared inputs was split to follow-up
+[#4906](https://github.com/lushly-dev/afd/issues/4906). Takes effect once the foreman restarts the
+lane on a checkout with this change; no config change or state migration is needed.
+
 #### Verify carry keeps unreached suites when architecture.json changes outside lanes, 2026-12-10
 
 Issue [#4880](https://github.com/lushly-dev/afd/issues/4880): a move on `main` that edited

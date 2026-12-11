@@ -323,13 +323,33 @@ def test_a_restart_never_puts_a_branch_ahead_of_one_merging(lane):
     assert merged == ["feat/export-csv", "fix/retry-backoff"]
 
 
-def test_merges_stay_in_queue_order(lane):
-    lane.change_world(outcomes={"validate": {"feat/export-csv": "running"}})
-    with lane.store.update("two slots") as state:
+def test_validated_branch_merges_past_validating_front_serially(lane):
+    with lane.store.update("two slots and a third branch") as state:
         state["dials"]["lane.slots"] = 2
-    run_steps(lane, 2)
-    assert queue(lane) == [("feat/export-csv", "validating"), ("fix/retry-backoff", "validated")]
-    assert prs(lane) == {}  # The second waits for the first.
+        state["queue"].append({"branch": "fix/parser-empty-input", "head": "a1b2c3d"})
+        reviewed(lane, state, "fix/parser-empty-input", "a1b2c3d", "wt/parser")
+    lane.change_world(
+        outcomes={
+            "validate": {"feat/export-csv": "running"},
+            "checks": {"fix/retry-backoff": "pending"},
+        }
+    )
+    actions = run_steps(lane, 2)
+    assert "fix/retry-backoff merges past feat/export-csv" in actions
+    assert queue(lane) == [
+        ("fix/retry-backoff", "merging"),
+        ("feat/export-csv", "validating"),
+        ("fix/parser-empty-input", "validating"),
+    ]
+    assert list(prs(lane)) == ["600"]
+    # Serial merging: the third finishes validating, but waits while retry-backoff is merging.
+    run_steps(lane)
+    assert queue(lane) == [
+        ("fix/retry-backoff", "merging"),
+        ("feat/export-csv", "validating"),
+        ("fix/parser-empty-input", "validated"),
+    ]
+    assert list(prs(lane)) == ["600"]
 
 
 def test_two_slots_validate_two_branches_at_once(lane):
@@ -464,8 +484,8 @@ def test_a_repair_pushes_over_the_lane_s_own_merge_commit_with_a_lease(lane):
         reviewed(lane, state, "feat/export-csv", "b2c3d4f", "wt/export-csv")
         next(c for c in state["cells"] if c["branch"] == "feat/export-csv")["state"] = "queued"
     lane.change_world(outcomes={"checks": {"feat/export-csv": "success"}})
-    run_steps(lane, 3)
-    assert lane.world_data()["pushed"]["feat/export-csv"] == "b2c3d4f+main-0"
+    run_steps(lane, 5)
+    assert lane.world_data()["pushed"]["feat/export-csv"] == "b2c3d4f+main@601"
     assert len(events(lane, "ejected")) == 1  # Only the ci failure.
 
 
@@ -476,7 +496,7 @@ def test_a_branch_someone_else_pushed_to_is_not_overwritten(lane):
     with lane.store.update("repaired") as state:
         state["queue"].insert(0, {"branch": "feat/export-csv", "head": "b2c3d4f", "attempt": 2})
         reviewed(lane, state, "feat/export-csv", "b2c3d4f", "wt/export-csv")
-    run_steps(lane, 2)
+    run_steps(lane, 4)
     assert events(lane, "ejected")[-1]["reason"] == "push-failed"
     assert lane.world_data()["pushed"]["feat/export-csv"] == "someone-else"
 
@@ -941,6 +961,7 @@ def test_a_repair_without_a_review_keeps_a_validated_branch_s_slot(lane):
                 "base": "main-0",
             },
         ]
+        state["lane"]["gateOwed"] = [599]
         reviewed(lane, state, "fix/parser-empty-input", "a1b2c3d", "wt/parser")
     lane.change_world(worktrees={"wt/parser": {"review": None}})
     actions = run_steps(lane)
