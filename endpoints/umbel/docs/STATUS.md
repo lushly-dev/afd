@@ -245,15 +245,15 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
 - **Epic:** [#4914](https://github.com/lushly-dev/afd/issues/4914) (specification approved 2026-12-10 in [#4519](https://github.com/lushly-dev/afd/pull/4519), [spec](phases/7-distribution-guides/spec.md), decisions [D254 to D269](decisions.md)).
 - **Steps** ([plan](phases/7-distribution-guides/spec.md#11-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
-  - 1, collapse and migrator ([#1931](https://github.com/lushly-dev/afd/issues/1931), under [#1732](https://github.com/lushly-dev/afd/issues/1732)): in progress — fixtures ([#4650](https://github.com/lushly-dev/afd/pull/4650)) and PRs 1–2 ([#4836](https://github.com/lushly-dev/afd/pull/4836), [#4869](https://github.com/lushly-dev/afd/pull/4869)) merged; PR 3 open as [#4885](https://github.com/lushly-dev/afd/pull/4885).
+  - 1, collapse and migrator ([#1931](https://github.com/lushly-dev/afd/issues/1931), under [#1732](https://github.com/lushly-dev/afd/issues/1732)): merged 2026-12-11 — fixtures ([#4650](https://github.com/lushly-dev/afd/pull/4650)) and PRs 1–3 ([#4836](https://github.com/lushly-dev/afd/pull/4836), [#4869](https://github.com/lushly-dev/afd/pull/4869), [#4885](https://github.com/lushly-dev/afd/pull/4885) as `9613704fc`).
 
-  - 2, release binary loaders, `umbel-hook --version`, `serve --init-if-empty`, crate inventory ([#4916](https://github.com/lushly-dev/afd/issues/4916)): not started (blocked on step 1).
+  - 2, release binary loaders, `umbel-hook --version`, `serve --init-if-empty`, crate inventory ([#4916](https://github.com/lushly-dev/afd/issues/4916)): not started (unblocked).
 
   - 3, release matrix, archives, two-platform image and attestations ([#4917](https://github.com/lushly-dev/afd/issues/4917)): not started (blocked on step 2).
 
   - 4, Windows readiness ([#4918](https://github.com/lushly-dev/afd/issues/4918)): not started.
 
-  - 5a, SDK packaging and `umbel_sdk::testing` ([#4919](https://github.com/lushly-dev/afd/issues/4919)): not started (blocked on step 1).
+  - 5a, SDK packaging and `umbel_sdk::testing` ([#4919](https://github.com/lushly-dev/afd/issues/4919)): not started (unblocked).
 
   - 5b, scaffold dependencies, compiled host binary, `plugin new`/`check` fixes and `hello` ([#4920](https://github.com/lushly-dev/afd/issues/4920)): not started (blocked on step 5a).
 
@@ -263,11 +263,11 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 7, newcomer guide, generated references and guide-walk CI job ([#4923](https://github.com/lushly-dev/afd/issues/4923)): not started (blocked on steps 3, 5b, 6).
 
-  - 8a, AFD first — `spec/server-card.md` and Rust `ServerCard` ([#4924](https://github.com/lushly-dev/afd/issues/4924)): not started.
+  - 8a, AFD first — `spec/server-card.md` and Rust `ServerCard` ([#4924](https://github.com/lushly-dev/afd/issues/4924)): merged 2026-12-11 in [#4936](https://github.com/lushly-dev/afd/pull/4936) as `5f54ae694` (`spec/server-card.md`, vendored SEP-2127 schema, `spec/vectors/server-card.json`, and Rust `McpServer::with_server_card` across `server` and `server-auth`).
 
-  - 8b, Umbel server card, `ai-catalog.json`, `server.json`, bundle build and non-preview publish path ([#4925](https://github.com/lushly-dev/afd/issues/4925)): not started (blocked on steps 3, 7, 8a).
+  - 8b, Umbel server card, `ai-catalog.json`, `server.json`, bundle build and non-preview publish path ([#4925](https://github.com/lushly-dev/afd/issues/4925)): not started (blocked on steps 3, 7).
 
-  - 9, phase 7 exit ([#4926](https://github.com/lushly-dev/afd/issues/4926)): not started (blocked on steps 1–3, 5a–8b, plus step 4 or Windows exclusion; owner tags preview).
+  - 9, phase 7 exit ([#4926](https://github.com/lushly-dev/afd/issues/4926)): not started (blocked on steps 2–3, 5a–7, 8b, plus step 4 or Windows exclusion; owner tags preview).
 
   - 10, leave preview as `0.1.0` beta ([#4927](https://github.com/lushly-dev/afd/issues/4927)): not started (blocked on step 9; owner decision and tag).
 - **Follow-ups:** the [specification's list](phases/7-distribution-guides/spec.md#13-follow-ups).
