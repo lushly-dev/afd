@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import tomllib
+from pathlib import Path
+
 import pytest
+from afd import Recovery
 from botcore.context import ExecutionContext
 from botcore.host import build_host
+from botcore.host_tokens import SCOPE_KEYS
 from botcore.plugin import BotCorePlugin, PluginRegistry, discover_plugins
 from conftest import REPO_ROOT
+from packaging.requirements import Requirement
+from packaging.version import Version
 
 from botcore_factory import CELL_COMMANDS, FactoryPlugin
 from botcore_factory.commands import POLICIES
 from botcore_factory.lane_commands import LANE_POLICIES
+from botcore_factory.runtime import Refusal, call
 
 EVERY = sorted(
     [
@@ -62,6 +71,24 @@ def test_the_plugin_is_installed_under_factory_and_admitted_to_hosts():
     plugin = discover_plugins(("factory",))["factory"]
     assert isinstance(plugin, FactoryPlugin) and isinstance(plugin, BotCorePlugin)
     assert plugin.host_context_safe is True
+
+    # Guard the declared dependency floors against silent regressions (#4952, #2607):
+    # botcore 0.25.0 adds "instance" to SCOPE_KEYS (#4829) on top of 0.24.0's imports;
+    # afd 0.14.0 adds afd.Recovery / CommandError.recovery.
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    reqs = {Requirement(dep).name: Requirement(dep) for dep in pyproject["project"]["dependencies"]}
+    for package, minimum in (("lushly-botcore", "0.25.0"), ("afd", "0.14.0")):
+        floors = [
+            Version(spec.version) for spec in reqs[package].specifier if spec.operator == ">="
+        ]
+        assert len(floors) == 1
+        assert Version(minimum) <= floors[0] <= Version(importlib.metadata.version(package))
+    assert "instance" in SCOPE_KEYS
+    refusal = Refusal("TEST", "msg", "Run lane-status", recovery=call("lane-status")).result()
+    assert refusal.error is not None
+    assert refusal.error.recovery == Recovery(kind="call", command="lane-status")
 
 
 def test_the_plugin_registers_commands_policies_and_a_docs_topic():
