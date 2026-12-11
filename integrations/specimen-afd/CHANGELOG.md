@@ -1,5 +1,17 @@
 # @lushly-dev/specimen-afd
 
+## 2.2.0-preview.9
+
+### Minor Changes
+
+- [#4784](https://github.com/lushly-dev/afd/pull/4784) [`77155b7`](https://github.com/lushly-dev/afd/commit/77155b7933cc2eb2e6864b0fb426c0851880d1fd) Thanks [@Falkicon](https://github.com/Falkicon)! - Accept `keepPackPass` on `specimen-contract` (returning `packPass`) and `reusePass` on `specimen-pack` and `specimen-pack-check` (returning `firstPass`), documenting that a kept pass lives in one bench (an MCP session or the library, never across separate CLI calls) ([#4645](https://github.com/lushly-dev/afd/issues/4645)).
+
+### Patch Changes
+
+- [#4288](https://github.com/lushly-dev/afd/pull/4288) [`766a414`](https://github.com/lushly-dev/afd/commit/766a414805b4bfd891031986198b888e58d3c033) Thanks [@Falkicon](https://github.com/Falkicon)! - `specimen-contract`'s description says that a project with guide files is also held to `component-state@1`, and its output schema takes the contract's `rules` as a list with each finding's `property` and `story` ([#4222](https://github.com/lushly-dev/afd/issues/4222)).
+
+  Breaking for a reader of the output: `rules` is now a list of rule sets, `['fastbot-parity@1']` or `['fastbot-parity@1', 'component-state@1']`, where it was the string `'fastbot-parity@1'`.
+
 ## 2.2.0-preview.8
 
 ### Minor Changes
