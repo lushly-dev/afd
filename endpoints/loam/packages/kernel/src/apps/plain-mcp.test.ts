@@ -13,7 +13,13 @@ import { MemoryAdapter } from '@lushly-dev/local-db';
 import { describe, expect, it } from 'vitest';
 import { createKernel } from '../index.js';
 import { createFixedEnvironment, replayKernel } from '../testing.js';
-import type { AppInstance, McpTool, McpToolCallResult, MountTransport } from '../types.js';
+import type {
+	AppInstance,
+	McpTool,
+	McpToolCallResult,
+	MountedUiSlotV1,
+	MountTransport,
+} from '../types.js';
 import { discoverInstance, PLAIN_MCP_DISCOVERY_LIMITS } from './mounted.js';
 
 const BASE = 'http://loam.test/';
@@ -77,7 +83,14 @@ function makePlainTransport(options: {
 				],
 			};
 		},
-		...(options.resources ? { listResources: async () => options.resources ?? [] } : {}),
+		...(options.resources
+			? {
+					listResources: async () => options.resources ?? [],
+					readResource: async (uri: string) => ({
+						contents: [{ uri, mimeType: 'text/html', text: '<p>Prism</p>' }],
+					}),
+				}
+			: {}),
 		close: async () => {},
 	};
 	return { transport, calls };
@@ -90,13 +103,14 @@ async function bootPlain(options: {
 		views?: boolean;
 	};
 	transport: () => MountTransport;
+	sandbox?: string;
 }) {
 	const manifest = options.manifest ?? plainManifest();
 	const deployment: ProjectionV4 = {
 		deployment_version: 4,
 		generation: 'gen-1',
 		workspace: { id: 'personal', name: 'Personal' },
-		sandbox_origin: null,
+		sandbox_origin: options.sandbox ?? null,
 		apps: [
 			{
 				instance: 'prism',
@@ -394,6 +408,7 @@ describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 				if (name === 'plain.ok') {
 					return {
 						content: [{ type: 'text', text: 'Plain text output' }],
+						structuredContent: { id: 'img_1' },
 					};
 				}
 				return {
@@ -467,6 +482,44 @@ describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 			message: 'Upstream tool crashed',
 		});
 		expect(plainErr.metadata?.['dev.loam/trust']).toBe('untrusted');
+		await kernel.dispose();
+	});
+
+	it('P5-B3: answers a mounted view the tool’s own content and structured answer, and any other caller the content alone (#4860)', async () => {
+		const own = { content: [{ type: 'text' as const, text: 'Added' }] };
+		const { transport } = makePlainTransport({
+			tools: [{ name: 'image.add', inputSchema: { type: 'object' } }],
+			resources: [{ uri: 'ui://prism/canvas', mimeType: 'text/html' }],
+			call: () => ({ ...own, structuredContent: { id: 'img_1', approvalToken: 'secret-tok' } }),
+		});
+		const { kernel } = await bootPlain({
+			entry: {
+				views: true,
+				commands: { 'prism-image-add': { expose: { palette: true } } },
+			} as never,
+			sandbox: 'https://sandbox.loam.test',
+			transport: () => transport,
+		});
+		await kernel.startInstances();
+		const slots: MountedUiSlotV1[] = [];
+		kernel.subscribe((event) => {
+			if (event.mountedUi) slots.push(event.mountedUi);
+		});
+		const opened = await kernel.call('shell-open', {
+			target: {
+				kind: 'mounted-ui',
+				instance: 'prism',
+				uri: 'ui://prism/canvas',
+				scope: { workspace: 'personal' },
+			},
+		});
+		expect(opened.success, JSON.stringify(opened.error)).toBe(true);
+		expect(await slots[0]?.view.toolsCall({ name: 'image.add', arguments: {} })).toEqual({
+			...own,
+			structuredContent: { id: 'img_1' },
+			isError: false,
+		});
+		expect((await kernel.call('prism-image-add', {})).data).toEqual(own);
 		await kernel.dispose();
 	});
 

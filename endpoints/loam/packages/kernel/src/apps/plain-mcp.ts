@@ -312,11 +312,15 @@ export async function discoverPlainMcp(
  *   a `CommandResult` (stripping any `approvalToken` and forcing `'dev.loam/structured': false`).
  * - Otherwise wrap `content[]` blocks into `success({ content })`, or `failure({ code: 'MOUNT_TOOL_ERROR', ... })`
  *   when `isError === true`, still whole-tainted.
+ *
+ * `structured` keeps the tool's own `structuredContent` beside `content`, for a mounted view's call alone: its page reads
+ * it (9.3's amendment for #4860), and every other caller has the same facts in `content`.
  */
 export function parsePlainMcpResult(
 	result: McpToolCallResult,
 	instance: string,
-	parseAfdResult: (result: McpToolCallResult, instance: string) => CommandResult
+	parseAfdResult: (result: McpToolCallResult, instance: string) => CommandResult,
+	structured = false
 ): CommandResult {
 	const candidate = parseAfdResult(result, instance);
 	const parsedServerResult = candidate.metadata?.['dev.loam/trust'] === 'untrusted';
@@ -335,7 +339,11 @@ export function parsePlainMcpResult(
 
 	const rawContent = Array.isArray(result.content) ? result.content : [];
 	const content = withoutTokens(rawContent);
-	if (jsonDeeperThan(content, RESULT_DEPTH_MAX)) {
+	const kept =
+		structured && result.structuredContent !== undefined
+			? { structuredContent: withoutTokens(result.structuredContent) }
+			: {};
+	if (jsonDeeperThan([content, kept], RESULT_DEPTH_MAX + 1)) {
 		return kernelFailure(
 			'MOUNT_RESULT_INVALID',
 			'The server returned a result that nests too deeply',
@@ -372,7 +380,7 @@ export function parsePlainMcpResult(
 
 	return {
 		success: true,
-		data: { content },
+		data: { content, ...kept },
 		metadata,
 	};
 }

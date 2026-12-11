@@ -98,8 +98,8 @@ let turn = 0;
 /**
  * `shell-open`'s mounted-ui slot (phase 5 specification, 9.3, T32): the view a kernel event names, or none for `null`. It
  * renders only in a `loam-view-frame`, so in `ProxyChannel`'s two frames on the sandbox origin, the inner one opaque,
- * under the view CSP with `form-action 'none'` and no permission, and its broker is the slot's, which calls no tool. The
- * frame is the page's alone, never persisted, so a reload shows none and fetches nothing.
+ * under the view CSP with `form-action 'none'` and no permission, and its broker is the slot's, which calls its own
+ * instance's tools alone. The frame is the page's alone, never persisted, so a reload shows none and fetches nothing.
  */
 export async function showMountedView(
 	shell: HTMLElement & { appearance: { resolved: string } },

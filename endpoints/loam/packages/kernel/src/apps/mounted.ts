@@ -21,6 +21,7 @@ import { z } from 'zod';
 import type { CommandOwner, MountedTaskHostV1 } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
+import type { ScopeV1 } from '../scope/records.js';
 import type { KernelPorts, McpToolCallResult, MountTransport } from '../types.js';
 import {
 	MOUNT_FAILURE_CODES,
@@ -32,6 +33,7 @@ import {
 export { MOUNT_FAILURE_CODES, type MountFailureCode };
 
 import { createAssetReader } from './mounted-asset.js';
+import { createViewCaller, withFiles } from './mounted-call.js';
 import {
 	APPROVAL_META_KEY,
 	createInstanceHold,
@@ -712,6 +714,8 @@ export interface MountedHost {
 	view(uri: string): Promise<CommandResult>;
 	/** An image of this instance for its open view, by a template it advertises (9.3's amendment for #4859); never a tool call. */
 	asset(uri: string): Promise<CommandResult>;
+	/** A `tools/call` from this instance's open view to the instance itself (9.3's amendment for #4860), as the person's. */
+	viewCall(params: unknown, scope: ScopeV1): Promise<McpToolCallResult>;
 	/** MCP Tasks bridge for `task-*` commands (Mail F8, spec §6.3–§6.5). */
 	readonly tasks: MountedTaskHostV1;
 	dispose(): Promise<void>;
@@ -885,7 +889,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		holder?: string
 	): Promise<CommandResult> {
 		// The effective scope, after the middleware's lines 1 to 6: ids, never a name (9.2).
-		const { scope, caller } = context as KernelFieldContext;
+		const { scope, caller, surface } = context as KernelFieldContext;
 		const slug = scope?.project && host.scope.projects.get(scope.project)?.slug;
 		// Through the runtime, so this chunk imports nothing of first paint's and the bundler parts its
 		// shared chunks as before. The call's whole actor: the person it is for, and its agent member (3.3).
@@ -911,6 +915,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		}
 		const pinned = pinnedFor(command, input, context);
 		if (!pinned.ok) return pinned.result;
+		// A view's files, which the input, the gates and the journal hold no bytes of (9.3's amendment for #4860).
+		const sentInput = withFiles(pinned.input, context);
 		const deadline = AbortSignal.timeout(MOUNTED_CALL_DEADLINE_MS);
 		// A confirmed run's hold ends every call of it at the hold's deadline (7.2).
 		const releasing = (context as unknown as Record<symbol, unknown>)[RELEASING] as
@@ -947,8 +953,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			const sent = extra ? { ...meta, ...extra } : meta;
 			return raced(
 				command.firstClass
-					? live.callTool(command.tool, pinned.input, signal, sent)
-					: live.callTool('afd-call', { command: command.tool, input: pinned.input }, signal, sent),
+					? live.callTool(command.tool, sentInput, signal, sent)
+					: live.callTool('afd-call', { command: command.tool, input: sentInput }, signal, sent),
 				signal
 			);
 		};
@@ -990,7 +996,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			const token = takeToken(resultBody(answer));
 			const parseAnswer = (raw: McpToolCallResult) =>
 				plainMcp
-					? parsePlainMcpResult(raw, instance, parseMountedResult)
+					? parsePlainMcpResult(raw, instance, parseMountedResult, surface === 'view')
 					: parseMountedResult(raw, instance);
 			result = parseAnswer(answer);
 			if (result.error?.code === 'APPROVAL_REQUIRED') {
@@ -1271,6 +1277,13 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	}
 
 	const readAsset = createAssetReader({ instance, relayed });
+	const viewCall = createViewCaller({
+		instance,
+		host,
+		catalog: () => catalogCommands,
+		refusal: viewsRefused,
+		plain: () => plainMcp,
+	});
 
 	/** An image of this instance (9.3's amendment for #4859): a view's gates, then the asset read's template and bounds. */
 	async function asset(uri: string): Promise<CommandResult> {
@@ -1355,6 +1368,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		reading,
 		view,
 		asset,
+		viewCall,
 		tasks,
 		async refresh(caller?: string) {
 			const key = host.person ? caller : undefined;

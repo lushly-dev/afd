@@ -1,0 +1,214 @@
+/**
+ * @fileoverview A mounted view's `tools/call` to its own instance (phase 5 specification, 9.3's amendment for #4860,
+ * D239). The view names a tool as its server does; the kernel finds the command discovery registered for it and runs
+ * it as the person's own call, so exposure, scope, approvals and the journal hold as they do for any call. Nothing but
+ * this instance's catalog is looked in, so the view reaches no other app and no shell command.
+ *
+ * A picture travels inside the call, as a file argument the tool declares with `x-mcp-file` (MCP's draft for file
+ * inputs). Its bytes are checked here and set apart from the input, so the limits, the journal and the gates see the
+ * file's facts alone; `mounted.ts` puts the bytes back as it sends the call.
+ */
+
+import type { CommandResult } from '@lushly-dev/afd-core';
+import type { ScopeV1 } from '@lushly-dev/loam-sdk';
+import type { CommandOwner } from '../apps-runtime.js';
+import type { KernelCallFields } from '../context-fields.js';
+import type { LoamKernelErrorCode } from '../errors.js';
+import { measureJson } from '../limits.js';
+import type { McpToolCallResult } from '../types.js';
+import { takeCall } from './call-rate.js';
+import { toolCallResult } from './handler-frame.js';
+import { createLimitGuard } from './limit-guard.js';
+import type { CatalogCommandV1 } from './mounted.js';
+import { imageOf, MOUNTED_ASSET_LIMITS } from './mounted-asset.js';
+import { refuseRequest } from './support.js';
+import type { AppsHost } from './types.js';
+
+/** The bytes a view's call carries, base64 by the argument each belongs to: never journaled, and never input. */
+export const VIEW_FILES = Symbol('dev.loam/view-files');
+type FilesV1 = ReadonlyMap<string, string>;
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A mark MCP's draft puts on an argument that is a file, at the top of a tool's input schema. */
+const FILE_MARK = 'x-mcp-file';
+
+const LOCAL_REF = /^#\/(\$defs|definitions)\/([^/]+)$/;
+
+/**
+ * The arguments `schema` declares as files: its own top-level properties marked `x-mcp-file`, themselves or through a
+ * local `$ref` or a branch, as a shared or a nullable one is. Each definition is read once, so a schema that refers to
+ * itself many times over costs no more than its size.
+ */
+export function fileArgumentsOf(schema: unknown): string[] {
+	if (!isRecord(schema) || !isRecord(schema.properties)) return [];
+	const read = new Map<string, boolean>();
+	const definition = (ref: string): unknown => {
+		const [, group = '', key = ''] = LOCAL_REF.exec(ref) ?? [];
+		const shared = schema[group];
+		return isRecord(shared) && Object.hasOwn(shared, key) ? shared[key] : undefined;
+	};
+	const marked = (property: unknown): boolean => {
+		if (!isRecord(property)) return false;
+		if (isRecord(property[FILE_MARK])) return true;
+		const { $ref } = property;
+		if (typeof $ref === 'string') {
+			if (!read.has($ref)) {
+				read.set($ref, false);
+				read.set($ref, marked(definition($ref)));
+			}
+			if (read.get($ref)) return true;
+		}
+		return [property.anyOf, property.oneOf, property.allOf].some(
+			(branches) => Array.isArray(branches) && branches.some(marked)
+		);
+	};
+	const { properties } = schema;
+	return Object.keys(properties).filter((name) => marked(properties[name]));
+}
+
+const refused = (
+	message: string,
+	suggestion: string,
+	code: LoamKernelErrorCode = 'VIEW_CALL_REFUSED'
+) => refuseRequest({ code, rpcCode: -32602, message, suggestion });
+
+/**
+ * A call's arguments with each declared file's bytes set apart. What stays is the file as the kernel describes it: an
+ * id and a name of its own making, so a name or path the view gives never reaches the app, and the type and size it
+ * read from the bytes.
+ *
+ * @throws LoamKernelError `VIEW_CALL_REFUSED`, or `INPUT_TOO_LARGE` when the files are over the limit
+ */
+export function takeFiles(
+	schema: unknown,
+	given: Readonly<Record<string, unknown>>
+): { input: Record<string, unknown>; files: FilesV1 } {
+	const input: Record<string, unknown> = { ...given };
+	const files = new Map<string, string>();
+	let total = 0;
+	for (const name of fileArgumentsOf(schema)) {
+		const file = Object.hasOwn(given, name) ? given[name] : undefined;
+		// No file: the server's schema says whether the argument may be left out, null or the id of one it holds.
+		if (typeof file !== 'object' || file === null) continue;
+		if (!isRecord(file) || typeof file.data !== 'string')
+			throw refused(
+				`'${name}' is a file, and it holds no bytes`,
+				"Pass { mimeType, data } with the file's bytes as base64 in `data`"
+			);
+		const image = imageOf(file.mimeType, file.data);
+		if ('why' in image) throw refused(`'${name}' was not sent: ${image.why}`, image.suggestion);
+		total += image.bytes;
+		if (total > MOUNTED_ASSET_LIMITS.bytes)
+			throw refused(
+				'The files of one call are over 8 MiB together',
+				'Send them in separate calls',
+				'INPUT_TOO_LARGE'
+			);
+		files.set(name, image.blob);
+		const id = `file-${files.size}`;
+		input[name] = {
+			id,
+			name: `${id}.${image.mimeType.slice('image/'.length)}`,
+			mimeType: image.mimeType,
+			size: image.bytes,
+		};
+	}
+	return { input, files };
+}
+
+/** `input` with the bytes its call carries, for the one message sent to the instance. */
+export function withFiles(input: unknown, context: object): unknown {
+	const files = (context as { [VIEW_FILES]?: FilesV1 })[VIEW_FILES];
+	if (!files || files.size === 0 || !isRecord(input)) return input;
+	const sent: Record<string, unknown> = { ...input };
+	for (const [name, data] of files) sent[name] = { ...(input[name] as object), data };
+	return sent;
+}
+
+export interface ViewCallerOptions {
+	instance: string;
+	host: Pick<AppsHost, 'limits' | 'runAs' | 'clock' | 'owners'>;
+	/** The commands discovery admitted, read live. */
+	catalog(): readonly CatalogCommandV1[];
+	/** The deployer's opt-in and the sandbox origin, which every route of a view needs (9.3). */
+	refusal(): CommandResult<never> | undefined;
+	/** A plain MCP server's, whose view reads its tool's own content (9.7). */
+	plain(): boolean;
+}
+
+/** A view's `tools/call` in `scope`, its slot's: `{ name, arguments }`, as MCP Apps sends it. */
+export function createViewCaller(options: ViewCallerOptions) {
+	const { instance, host } = options;
+	const guard = createLimitGuard(host, instance);
+	return async function call(params: unknown, scope: ScopeV1): Promise<McpToolCallResult> {
+		const blocked = options.refusal();
+		if (blocked) return toolCallResult(blocked);
+		const { name, arguments: given = {} } = isRecord(params) ? params : {};
+		const command =
+			typeof name === 'string' ? options.catalog().find((each) => each.tool === name) : undefined;
+		// The call's place in the instance's rate, whatever answers it, as a view app's (phase 4's section 11).
+		const label = command?.name ?? (typeof name === 'string' ? name.slice(0, 256) : 'tools/call');
+		const { callsPerSecond, inputBytes } = host.limits?.values() ?? {};
+		const wait = host.limits && takeCall(host.limits, instance, host.clock());
+		if (wait !== undefined && callsPerSecond !== undefined)
+			return toolCallResult(
+				await guard.refuse(label, 'callsPerSecond', callsPerSecond, { retryAfterMs: wait })
+			);
+		if (!command)
+			throw refused(
+				"A mounted view calls only its own instance's tools",
+				"Name a tool as the instance's server lists it"
+			);
+		if (!command.expose.palette)
+			throw refused(
+				`This deployment does not offer '${command.tool}' to a person`,
+				`Ask the deployer to set expose.palette = true for "${command.name}" under the instance's commands`
+			);
+		if (!isRecord(given))
+			throw refused("A tool's arguments are an object", 'Pass `arguments` as {}');
+		const { input, files } = takeFiles(command.inputSchema, given);
+		const owner: CommandOwner | undefined = host.owners().get(command.name);
+		// An approval is answered later, by a run that holds the stored input alone: the bytes would be gone.
+		if (files.size > 0 && (owner?.approval === 'required' || owner?.release))
+			throw refused(
+				`'${command.tool}' waits for a person's approval, which cannot carry a file`,
+				'Add the file with a tool that needs no approval, then name it by its id in this one'
+			);
+		if (inputBytes !== undefined) {
+			const measured = measureJson(input, inputBytes);
+			if (measured.over)
+				return toolCallResult(
+					await guard.refuse(
+						label,
+						'inputBytes',
+						inputBytes,
+						measured.unserializable ? { reason: 'json' } : {}
+					)
+				);
+		}
+		const result = await host.runAs(command.name, JSON.parse(JSON.stringify(input)), undefined, {
+			caller: instance,
+			surface: 'view',
+			scope,
+			...(files.size > 0 ? { [VIEW_FILES]: files } : {}),
+		} as KernelCallFields);
+		return (options.plain() && ownAnswer(result)) || toolCallResult(result);
+	};
+}
+
+/**
+ * A plain MCP tool's own answer, which its page expects, out of the `CommandResult` the kernel wrapped it in
+ * (`parsePlainMcpResult`). Undefined for one the server itself answered as a `CommandResult`, which has other fields.
+ */
+function ownAnswer(result: CommandResult): McpToolCallResult | undefined {
+	if (!result.success || !isRecord(result.data)) return undefined;
+	const { content, structuredContent, ...others } = result.data;
+	if (!Array.isArray(content) || Object.keys(others).length > 0) return undefined;
+	return {
+		content,
+		...(structuredContent !== undefined ? { structuredContent } : {}),
+		isError: false,
+	};
+}

@@ -5,6 +5,8 @@
 #[cfg(windows)]
 #[path = "mounts_job.rs"]
 mod job;
+#[path = "mounts_limits.rs"]
+mod limits;
 #[path = "mounts_proof.rs"]
 mod proof;
 
@@ -23,6 +25,9 @@ pub(crate) use proof::{
     verify_proof,
 };
 
+pub use limits::{CALL_REQUEST_MAX, REQUEST_MAX, RESOURCE_RESPONSE_MAX, RESPONSE_MAX};
+pub(crate) use limits::{request_max, response_max};
+
 use crate::desktop_state::hex64;
 use crate::models::{KeychainRef, key_shaped, keychain_name};
 use futures_util::StreamExt;
@@ -38,14 +43,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
-/// One JSON-RPC message from the webview, at most 1 MiB, as the web host's.
-pub const REQUEST_MAX: usize = 1024 * 1024;
-/// A reply, at most 4 MiB, as the web host's `RESPONSE_MAX_BYTES`.
-pub const RESPONSE_MAX: usize = 4 * REQUEST_MAX;
-/// A `resources/read` reply, at most 12 MiB, as the web host's `RESOURCE_RESPONSE_MAX_BYTES`: an 8 MiB image as
-/// base64, with room for its envelope (phase 5 specification, 9.3's amendment for #4859). Every other method keeps
-/// [`RESPONSE_MAX`].
-pub const RESOURCE_RESPONSE_MAX: usize = 12 * REQUEST_MAX;
 /// Open handles per instance: enough for the kernel's reconnects, too few to spawn without bound.
 pub const HANDLES_PER_INSTANCE: usize = 4;
 /// How long a request waits for its answer.
@@ -68,14 +65,6 @@ type Reply = Result<Value, &'static str>;
 /// Each request awaiting its answer: where the answer goes, and the most bytes it may be ([`response_max`]).
 type Pending = Arc<Mutex<HashMap<String, (oneshot::Sender<Reply>, usize)>>>;
 
-/// The most bytes `message`'s reply may be: [`RESOURCE_RESPONSE_MAX`] for `resources/read`, [`RESPONSE_MAX`] otherwise.
-pub(crate) fn response_max(message: &Value) -> usize {
-    if message.get("method").and_then(Value::as_str) == Some("resources/read") {
-        RESOURCE_RESPONSE_MAX
-    } else {
-        RESPONSE_MAX
-    }
-}
 pub(super) type ToolHeaders = Mutex<HashMap<String, Vec<crate::era::ParamHeaderDecl>>>;
 /// Where a server's notification goes: `notify::script` and the main webview.
 pub type Notify = Arc<dyn Fn(u64, Value) + Send + Sync>;
@@ -904,7 +893,7 @@ impl Mounts {
         notify: Notify,
     ) -> Result<Value, &'static str> {
         let encoded = serde_json::to_vec(&message).map_err(|_| RESULT_INVALID)?;
-        if encoded.len() > REQUEST_MAX {
+        if encoded.len() > request_max(&message) {
             return Err(TOO_LARGE);
         }
         let connection = {
@@ -1273,6 +1262,9 @@ async fn send_http(
     let status = response.status();
     if status == 401 || status == 403 {
         return Err(UNAUTHORIZED);
+    }
+    if status == 413 {
+        return Err(TOO_LARGE);
     }
     if status == 404 && held.is_some() {
         // The server forgot the session: the kernel's recovery reopens on its next discovery.

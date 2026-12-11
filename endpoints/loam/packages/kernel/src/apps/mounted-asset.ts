@@ -113,12 +113,49 @@ export function imageSignatureMatches(mime: string, head: Uint8Array): boolean {
 }
 
 /** Why a read is refused, and what to do about it. */
-interface Refused {
+export interface Refused {
 	why: string;
 	suggestion: string;
 }
 
 const READ_AGAIN = 'Read it again; if it keeps failing, check the instance';
+
+/**
+ * A base64 image within {@link MOUNTED_ASSET_LIMITS}, or why not: one of its types, at most its bytes decoded, whose
+ * first bytes are its type's signature. An asset an instance serves and a file a view hands it (`mounted-call.ts`)
+ * are held to the same rule.
+ */
+export function imageOf(
+	mimeType: unknown,
+	blob: string
+): { mimeType: string; blob: string; bytes: number } | Refused {
+	const mime = typeof mimeType === 'string' ? mimeType.replace(/\s+/g, '').toLowerCase() : '';
+	if (!MOUNTED_ASSET_LIMITS.mime.includes(mime))
+		return {
+			why: 'its type is not PNG, JPEG, WebP, GIF or AVIF',
+			suggestion: `Use one of ${MOUNTED_ASSET_LIMITS.mime.join(', ')}`,
+		};
+	const tooLarge = {
+		why: 'it is larger than 8 MiB',
+		suggestion: 'Use an image of at most 8 MiB',
+	};
+	if (blob.length > BASE64_MAX) return tooLarge;
+	if (blob.length % 4 !== 0 || !BASE64.test(blob))
+		return {
+			why: 'its blob is not base64',
+			suggestion: "Encode the image's bytes as standard base64, with no whitespace",
+		};
+	const padding = blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0;
+	const bytes = (blob.length / 4) * 3 - padding;
+	if (bytes > MOUNTED_ASSET_LIMITS.bytes) return tooLarge;
+	const head = Uint8Array.from(atob(blob.slice(0, 16)), (char) => char.charCodeAt(0));
+	if (!imageSignatureMatches(mime, head))
+		return {
+			why: `its bytes do not start as ${mime} does`,
+			suggestion: "Use the image's own bytes, under its own type",
+		};
+	return { mimeType: mime, blob, bytes };
+}
 
 /** One image blob for `uri` within the bounds, or why not. */
 export function assetContentOf(
@@ -137,34 +174,7 @@ export function assetContentOf(
 			why: 'its answer is not an image blob',
 			suggestion: 'Have the instance answer resources/read with one base64 blob for this URI',
 		};
-	const mime =
-		typeof content.mimeType === 'string' ? content.mimeType.replace(/\s+/g, '').toLowerCase() : '';
-	if (!MOUNTED_ASSET_LIMITS.mime.includes(mime))
-		return {
-			why: 'its type is not PNG, JPEG, WebP, GIF or AVIF',
-			suggestion: `Serve the image as one of ${MOUNTED_ASSET_LIMITS.mime.join(', ')}`,
-		};
-	const { blob } = content;
-	const tooLarge = {
-		why: 'it is larger than 8 MiB',
-		suggestion: 'Serve an image of at most 8 MiB',
-	};
-	if (blob.length > BASE64_MAX) return tooLarge;
-	if (blob.length % 4 !== 0 || !BASE64.test(blob))
-		return {
-			why: 'its blob is not base64',
-			suggestion: "Encode the image's bytes as standard base64, with no whitespace",
-		};
-	const padding = blob.endsWith('==') ? 2 : blob.endsWith('=') ? 1 : 0;
-	const bytes = (blob.length / 4) * 3 - padding;
-	if (bytes > MOUNTED_ASSET_LIMITS.bytes) return tooLarge;
-	const head = Uint8Array.from(atob(blob.slice(0, 16)), (char) => char.charCodeAt(0));
-	if (!imageSignatureMatches(mime, head))
-		return {
-			why: `its bytes do not start as ${mime} does`,
-			suggestion: "Serve the image's own bytes, under its own type",
-		};
-	return { mimeType: mime, blob, bytes };
+	return imageOf(content.mimeType, content.blob);
 }
 
 /**

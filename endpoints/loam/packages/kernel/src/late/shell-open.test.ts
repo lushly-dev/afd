@@ -555,7 +555,7 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 		}
 	});
 
-	it('P5-B3: hands the opened view to the page alone, transiently, with a broker that calls no tool (T32)', async () => {
+	it('P5-B3: hands the opened view to the page alone, transiently, with a broker that calls none but its own instance’s exposed tools (T32)', async () => {
 		const { mountedMailfix } = await import('../../scenarios/mailfix-mount.js');
 		const resources = lane();
 		const read = vi.spyOn(resources, 'read');
@@ -576,7 +576,7 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 		expect(slot).toMatchObject({ instance: 'mailfix', uri: 'ui://mailfix/thread' });
 		expect(await slot.source.read(slot.uri)).toEqual({ html: PAGE });
 		expect(slot.view.sandboxOrigin).toBe(seeded.deployment?.sandbox_origin);
-		// Zero tools: none of its own instance, none of another, and no bound command.
+		// None the deployer's entry leaves unexposed, none of another instance or the shell, and no bound command.
 		for (const name of ['mailfix-thread-list', 'mailfix-draft-send', 'app-list', 'shell-open']) {
 			await expect(slot.view.toolsCall({ name, arguments: {} })).rejects.toMatchObject({
 				code: 'VIEW_CALL_REFUSED',

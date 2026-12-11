@@ -44,7 +44,7 @@ import {
 	refusalError,
 	transportOf,
 } from './entry.js';
-import { createFrameHost, type FrameHost, visibleToApp } from './handler-frame.js';
+import { createFrameHost, type FrameHost, toolCallResult, visibleToApp } from './handler-frame.js';
 import { createLimitGuard } from './limit-guard.js';
 import { createMountedHost, type MountedHost } from './mounted.js';
 import { createNativeHost, type NativeHost } from './native.js';
@@ -967,6 +967,10 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		async mountedAsset(instance, uri, scope) {
 			const mounted = mountedIn(instance, scope);
 			return 'success' in mounted ? mounted : mounted.asset(uri);
+		},
+		async mountedCall(instance, params, scope) {
+			const mounted = mountedIn(instance, scope);
+			return 'success' in mounted ? toolCallResult(mounted) : mounted.viewCall(params, scope);
 		},
 		async dispose() {
 			await Promise.allSettled(hosts.map((held) => held.dispose()));

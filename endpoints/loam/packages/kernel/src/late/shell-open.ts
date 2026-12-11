@@ -14,13 +14,13 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
 import { LIMIT_DEFAULTS, measureJson } from '../limits.js';
-import type { AccessActorV1 } from '../scope/access.js';
+import { type AccessActorV1, personKey } from '../scope/access.js';
 import { canOpenInboxTarget } from '../scope/inbox-target.js';
 import { canOpen } from '../scope/main-state.js';
-import { projectNotFound } from '../scope/middleware.js';
+import { projectNotFound, sessionActor } from '../scope/middleware.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
-import type { MountedUiSlotV1, ResourceLinkV2, ViewBroker } from '../types.js';
+import type { McpToolCallResult, MountedUiSlotV1, ResourceLinkV2, ViewBroker } from '../types.js';
 
 /** A `ui://` URI: 1 to 256 characters, printable ASCII with no space or control character, and that scheme alone. */
 const UI_URI = /^ui:\/\/[!-~]{1,251}$/;
@@ -124,6 +124,8 @@ export interface ShellOpenDeps {
 	/** The kernel's limits, whose `messageBytes` gates the slot's frame, and its clock, for the slot's read window. */
 	limits?: { values(): { messageBytes: number } };
 	clock?: { now(): number };
+	/** The session, whose person the slot is bound to (T32). Absent only in a test: no one signs in or out. */
+	auth?: Parameters<typeof sessionActor>[0];
 	/** A replay's: a `shell-open` entry's result, which answers a `mounted-ui` open's `mountedView` (9.3). */
 	internals?: { recordedResult?(traceId: string | undefined): CommandResult | undefined };
 }
@@ -178,6 +180,7 @@ export function createShellOpen(
 	let slot: MountedUiSlotV1 | undefined;
 	/** Revokes the slot's broker, so a read the dropped frame still has in flight is never delivered (T32). */
 	let revokeSlot: (() => void) | undefined;
+	const personNow = () => deps.auth && personKey(sessionActor(deps.auth, deps.clock));
 	/** Empty the slot, revoking its broker. */
 	const clearSlot = () => {
 		revokeSlot?.();
@@ -281,6 +284,8 @@ export function createShellOpen(
 		let opened: CommandResult;
 		/** A replay's answer for a `mounted-ui` open, which holds no HTML and so makes no slot. */
 		let recorded: CommandResult | undefined;
+		/** Whether the person who asked for a mounted view is still the one signed in. */
+		let stayed = () => true;
 		switch (target.kind) {
 			case 'document': {
 				opened = await run('document-open', { document: target.document }, context);
@@ -368,6 +373,18 @@ export function createShellOpen(
 				// replay never contacts a mounted server (9.3, as the step 10 record amends it).
 				recorded = deps.internals?.recordedResult?.(context.traceId);
 				const view = deps.apps().mountedView;
+				// The slot is the person's who asked: once another is signed in, or none, it answers nothing, from that moment
+				// and not from when `settled` drops it (#4893). Read before the fetch, which may outlast their session.
+				const opener = personNow();
+				stayed = () => personNow() === opener;
+				const left = () =>
+					!recorded && !stayed()
+						? (kernelFailure(
+								'SESSION_CHANGED',
+								'Who is signed in changed before the view opened',
+								'Open the view again'
+							) as CommandResult<never>)
+						: undefined;
 				opened = recorded
 					? recorded.success
 						? success({})
@@ -381,7 +398,7 @@ export function createShellOpen(
 							);
 				// Into the target's scope, as every other kind moves, once the view is known to open (9.3).
 				if (opened.success) {
-					const moved = await into(target.scope, context);
+					const moved = left() ?? (await into(target.scope, context)) ?? left();
 					if (moved) return moved as CommandResult<never>;
 				}
 				break;
@@ -405,9 +422,9 @@ export function createShellOpen(
 			if (!sameView) {
 				const { instance, scope: at } = target;
 				clearSlot();
-				let live = true;
+				let open = true;
 				revokeSlot = () => {
-					live = false;
+					open = false;
 				};
 				slot = {
 					instance,
@@ -419,10 +436,11 @@ export function createShellOpen(
 						{
 							view: (uri) => deps.apps().mountedView?.(instance, uri, at),
 							asset: (uri) => deps.apps().mountedAsset?.(instance, uri, at),
+							call: (params) => deps.apps().mountedCall?.(instance, params, at),
 						},
 						deps.limits,
 						() => (deps.clock ?? Date).now(),
-						() => live
+						() => open && stayed()
 					),
 				};
 				deps.scope.note(context.traceId, { mountedUi: slot });
@@ -462,14 +480,21 @@ export const SLOT_ASSET_READS = 60;
 export const SLOT_READ_WINDOW_MS = 10_000;
 /** The reads of either kind in flight at once, as a view app's (phase 4's section 11). */
 const SLOT_IN_FLIGHT = 4;
+/** The calls in flight at once (9.3's amendment for #4860): each may run for its whole minute. */
+export const SLOT_CALLS_IN_FLIGHT = 8;
+/** The largest `tools/call` message: 8 MiB of files as base64, with room for the rest of the call. */
+export const SLOT_CALL_BYTES = 12 * 1024 * 1024;
+/** How many calls over `messageBytes`, so with a file, a slot makes in {@link SLOT_READ_WINDOW_MS}. */
+export const SLOT_LARGE_CALLS = 10;
 
 /** A `ui:` URI of any case, which the slot reads only as a listed view, never as an image. */
 const UI_SCHEME = /^ui:/i;
 
 /**
- * The mounted-ui slot's broker (9.3, T32): read-only. It answers no `tools/call`, of any instance, its own included. It
- * reads a `ui://` view its instance lists, through `mountedView`'s checks and bounds, and any other URI as one of its
- * instance's images, through `mountedAsset`'s template and bounds (9.3's amendment for #4859), a few at a time. `limits`
+ * The mounted-ui slot's broker (9.3, T32). It answers a `tools/call` of its own instance alone, through `mountedCall`,
+ * as the person's own call (9.3's amendment for #4860): no other instance's tool, and no shell command. It reads a
+ * `ui://` view its instance lists, through `mountedView`'s checks and bounds, and any other URI as one of its instance's
+ * images, through `mountedAsset`'s template and bounds (9.3's amendment for #4859), a few at a time. `limits`
  * and `clock` are the kernel's, as a view app's guard reads them.
  */
 function slotBroker(
@@ -477,10 +502,11 @@ function slotBroker(
 	read: {
 		view: (uri: string) => Promise<CommandResult> | undefined;
 		asset: (uri: string) => Promise<CommandResult> | undefined;
+		call: (params: unknown) => Promise<McpToolCallResult> | undefined;
 	},
 	limits: ShellOpenDeps['limits'],
 	clock: () => number,
-	/** False once the slot drops this broker: it then reads nothing, and delivers no read still in flight. */
+	/** False once the slot drops this broker, or its person left: it then starts nothing, and delivers nothing in flight. */
 	live: () => boolean
 ): ViewBroker {
 	const refused = (message: string, suggestion: string, code = 'VIEW_CALL_REFUSED') => ({
@@ -489,14 +515,39 @@ function slotBroker(
 		suggestion,
 		details: { rpcCode: -32602 },
 	});
-	const none = async (): Promise<never> => {
-		throw refused('A mounted view calls no tools', 'Open its instance as an app to run them');
-	};
 	let reading = 0;
-	/** Each kind's read window, by when it opened and the reads in it, so a view cannot loop on them. */
+	let calling = 0;
+	/** Each kind's window, by when it opened and what it counted, so a view cannot loop on them. */
 	const windows = {
-		view: { limit: SLOT_READS, noun: 'views', opened: 0, reads: 0 },
-		asset: { limit: SLOT_ASSET_READS, noun: 'images', opened: 0, reads: 0 },
+		view: { limit: SLOT_READS, what: `reads at most ${SLOT_READS} views`, opened: 0, count: 0 },
+		asset: {
+			limit: SLOT_ASSET_READS,
+			what: `reads at most ${SLOT_ASSET_READS} images`,
+			opened: 0,
+			count: 0,
+		},
+		large: {
+			limit: SLOT_LARGE_CALLS,
+			what: `sends at most ${SLOT_LARGE_CALLS} files`,
+			opened: 0,
+			count: 0,
+		},
+	};
+	/** Count one in `kind`'s window; over its limit, the refusal that says when to try again. */
+	const counted = (kind: keyof typeof windows) => {
+		const window = windows[kind];
+		const now = clock();
+		if (now - window.opened >= SLOT_READ_WINDOW_MS) {
+			window.opened = now;
+			window.count = 0;
+		}
+		if (++window.count <= window.limit) return undefined;
+		return {
+			code: 'RATE_LIMITED',
+			message: `A mounted view ${window.what} in ${SLOT_READ_WINDOW_MS / 1000} seconds`,
+			suggestion: 'Wait, then try again',
+			details: { limit: window.limit, retryAfterMs: window.opened + SLOT_READ_WINDOW_MS - now },
+		};
 	};
 	const gone = () =>
 		refused('This mounted view was closed', 'Open the view again', 'VIEW_RESOURCE_UNAVAILABLE');
@@ -532,18 +583,48 @@ function slotBroker(
 		admit(message) {
 			// The owner's `loam.limits.messageBytes`, read live, as `createLimitGuard` reads it.
 			const limit = (limits?.values() ?? LIMIT_DEFAULTS).messageBytes;
-			return measureJson(message, limit).over
-				? {
-						code: 'INPUT_TOO_LARGE',
-						rpcCode: -32602,
-						message: `A message over ${limit} bytes of JSON was dropped`,
-						suggestion: 'Send less, or ask an owner to raise loam.limits.messageBytes',
-						details: { limit },
-					}
-				: undefined;
+			if (!measureJson(message, limit).over) return undefined;
+			// A `tools/call` may be larger, for the file it carries; its other arguments keep `inputBytes` (9.3's amendment).
+			const call = (message as { method?: unknown } | null)?.method === 'tools/call';
+			if (call && !measureJson(message, SLOT_CALL_BYTES).over) {
+				const many = counted('large');
+				return many && { ...many, rpcCode: -32602 };
+			}
+			return {
+				code: 'INPUT_TOO_LARGE',
+				rpcCode: -32602,
+				message: `A message over ${call ? SLOT_CALL_BYTES : limit} bytes of JSON was dropped`,
+				suggestion: call
+					? 'Send a smaller file'
+					: 'Send less, or ask an owner to raise loam.limits.messageBytes',
+				details: { limit: call ? SLOT_CALL_BYTES : limit },
+			};
 		},
-		toolsCall: none,
-		runBound: none,
+		async toolsCall(params) {
+			if (!live()) throw gone();
+			if (calling >= SLOT_CALLS_IN_FLIGHT)
+				throw refused(
+					`A mounted view makes at most ${SLOT_CALLS_IN_FLIGHT} calls at a time`,
+					'Wait for a call to end, then call again'
+				);
+			calling++;
+			let answer: McpToolCallResult | undefined;
+			try {
+				answer = await read.call(params);
+			} catch (refusal) {
+				throw live() ? refusal : gone();
+			} finally {
+				calling--;
+			}
+			// The call ran, and its result is its person's: a dropped view is not told it.
+			if (!live()) throw gone();
+			if (!answer)
+				throw refused('This shell runs no mounted view’s calls', 'Open its instance as an app');
+			return answer;
+		},
+		async runBound() {
+			throw refused('A mounted view has no bound command', 'Call its instance’s own tools');
+		},
 		onLinkedCall: () => () => {},
 		async resourcesRead(params) {
 			const uri = (params as { uri?: unknown } | null)?.uri;
@@ -555,28 +636,13 @@ function slotBroker(
 			if (!live()) throw gone();
 			// A `ui:` URI is a view, listed or refused as one; anything else is an image by a template.
 			const kind = UI_SCHEME.test(uri) ? 'view' : 'asset';
-			const window = windows[kind];
-			const now = clock();
-			if (now - window.opened >= SLOT_READ_WINDOW_MS) {
-				window.opened = now;
-				window.reads = 0;
-			}
 			if (reading >= SLOT_IN_FLIGHT)
 				throw refused(
 					`A mounted view reads at most ${SLOT_IN_FLIGHT} resources at a time`,
 					'Wait for a read to end, then read again'
 				);
-			if (++window.reads > window.limit)
-				throw {
-					code: 'RATE_LIMITED',
-					message: `A mounted view reads at most ${window.limit} ${window.noun} in ${SLOT_READ_WINDOW_MS / 1000} seconds`,
-					suggestion: 'Wait, then read again',
-					details: {
-						rpcCode: -32602,
-						limit: window.limit,
-						retryAfterMs: window.opened + SLOT_READ_WINDOW_MS - now,
-					},
-				};
+			const many = counted(kind);
+			if (many) throw { ...many, details: { ...many.details, rpcCode: -32602 } };
 			reading++;
 			let answer: Awaited<ReturnType<ViewBroker['resourcesRead']>>;
 			try {

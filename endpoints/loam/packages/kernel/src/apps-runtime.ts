@@ -30,6 +30,7 @@ import type {
 	AppSelection,
 	AppSummary,
 	CommandSummary,
+	McpToolCallResult,
 } from './types.js';
 
 /**
@@ -226,6 +227,11 @@ export interface AppsRuntime {
 	 * asset read, by a template the instance advertises and within its bounds. Absent: none is served.
 	 */
 	mountedAsset?(instance: string, uri: string, scope: ScopeV1): Promise<CommandResult>;
+	/**
+	 * A `tools/call` from that instance's open view to the instance itself (9.3's amendment for #4860): the same instance
+	 * checks, then the person's own call of its command. A call the view may not make rejects; absent, none is served.
+	 */
+	mountedCall?(instance: string, params: unknown, scope: ScopeV1): Promise<McpToolCallResult>;
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];
 	/** Task operations for a mounted instance (F8, spec §6.3–§6.5). Absent before `apps/` loads or for non-mounted apps. */
