@@ -1,6 +1,7 @@
-//! The collapse of events, provenance envelopes, proposals and memory records to one version each
-//! (the phase 7 specification, section 1; D259; [#1931](https://github.com/lushly-dev/afd/issues/1931)):
-//! what `umbel workspace migrate` rewrites under `state/` after its backup.
+//! The collapse of events, provenance envelopes, proposals, memory records and cursors to one
+//! version each (the phase 7 specification, section 1; D259;
+//! [#1931](https://github.com/lushly-dev/afd/issues/1931)): what `umbel workspace migrate`
+//! rewrites under `state/` after its backup.
 //!
 //! - The journal (`state/journal.jsonl` and its closed segments): each line that becomes an event and was stamped with event version 0 to 4 has its `dev.umbel/` envelope
 //!   keys rewritten so version 5 reads the envelope its own version read (`retired`), and
@@ -9,8 +10,13 @@
 //!   them a journal entry or a versioned shape, and is left as it is.
 //! - Each space's event stream: each line of version 0 to 4 becomes version 5, its envelope as
 //!   every stored envelope moves, D233's writer-only access made explicit, and checked against
-//!   what the moved journal entry projects, when the journal still holds it. The derived
-//!   `events.idx` and `events.vis.sqlite3` are removed; they are rebuilt from the stream.
+//!   what the moved journal entry projects, when the journal still holds it. Every line's cursor
+//!   of version 0 becomes version 2's (`streams`). The derived `events.idx` and
+//!   `events.vis.sqlite3` are removed; they are rebuilt from the stream.
+//! - Each space's cursor files (`cursors`): version 0 holding a version 0 cursor becomes version 1
+//!   holding cursor version 2, at the same position. A cursor a client holds is not the
+//!   workspace's: the host refuses it (section 1 item 6). Principals and locators are on the wire
+//!   only, so nothing here moves them.
 //! - Each embedded space's stores (`umbel_store_embedded::collapse`): every envelope a row holds,
 //!   the knowledge plugin's proposals (`proposal`), and store traits version 5.
 //!
@@ -20,6 +26,7 @@
 //! when a line of it changed, so a second run finds nothing to do and an interrupted one can run
 //! again.
 
+mod cursors;
 mod proposal;
 mod retired;
 mod streams;
@@ -34,7 +41,7 @@ use afd::CommandError;
 use serde_json::{Value, json};
 use umbel_store_embedded::collapse::{CollapseError, SpacePlan};
 
-use crate::versions::{EVENT_VERSION, PROVENANCE_VERSION};
+use crate::versions::{CURSOR_FILE_VERSION, CURSOR_VERSION, EVENT_VERSION, PROVENANCE_VERSION};
 use crate::workspace::{SpaceId, Workspace, codes};
 
 use retired::LineRefusal;
@@ -50,6 +57,10 @@ pub(super) struct Collapse {
     stores: Vec<(String, SpacePlan)>,
     /// Proposals to move, by space and version.
     proposals: BTreeMap<(String, u64), usize>,
+    /// Version 0 cursors on event lines to move, by the stream file that holds them.
+    cursors: BTreeMap<String, usize>,
+    /// Version 0 cursor files to move to version 1, by the cursors directory that holds them.
+    cursor_files: BTreeMap<String, usize>,
 }
 
 impl Collapse {
@@ -59,6 +70,8 @@ impl Collapse {
             && self.events.is_empty()
             && self.stores.is_empty()
             && self.proposals.is_empty()
+            && self.cursors.is_empty()
+            && self.cursor_files.is_empty()
     }
 
     /// The `migrated` entries of the command's result.
@@ -101,6 +114,16 @@ impl Collapse {
         for ((space, from), count) in &self.proposals {
             out.push(json!({
                 "shape": "proposal", "file": format!("state/spaces/{space}/store/store.sqlite3"), "from": from, "to": 5, "count": count,
+            }));
+        }
+        for (file, count) in &self.cursors {
+            out.push(json!({
+                "shape": "cursor", "file": file, "from": 0, "to": CURSOR_VERSION, "count": count,
+            }));
+        }
+        for (file, count) in &self.cursor_files {
+            out.push(json!({
+                "shape": "cursor-file", "file": file, "from": 0, "to": CURSOR_FILE_VERSION, "count": count,
             }));
         }
         out
@@ -167,11 +190,29 @@ fn journal_files(workspace: &Workspace) -> Result<Vec<PathBuf>, CommandError> {
 /// The spaces with a directory under `state/spaces/`, sorted.
 fn space_dirs(workspace: &Workspace) -> Result<Vec<SpaceId>, CommandError> {
     let dir = workspace.layout().space_states_dir();
+    // `workspace backup` copies what is under `state/` without following a link, so a linked
+    // directory here would be rewritten without its backup.
+    let linked = |path: &Path| {
+        unplaceable(format!(
+            "{} is a symbolic link, which the backup does not copy",
+            path.display()
+        ))
+    };
+    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(linked(&dir));
+    }
     let mut spaces = Vec::new();
     match fs::read_dir(&dir) {
         Ok(entries) => {
             for entry in entries {
                 let entry = entry.map_err(|error| io(&dir, error))?;
+                let named_space = entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| SpaceId::parse(name).is_ok());
+                if named_space && entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                    return Err(linked(&entry.path()));
+                }
                 if entry.file_type().is_ok_and(|kind| kind.is_dir())
                     && let Some(space) = entry
                         .file_name()
@@ -415,9 +456,20 @@ pub(super) fn plan(workspace: &Workspace) -> Result<Collapse, CommandError> {
     let mut events = BTreeMap::new();
     let mut stores = Vec::new();
     let mut proposals = BTreeMap::new();
+    let mut cursors = BTreeMap::new();
+    let mut cursor_files = BTreeMap::new();
     for space in space_dirs(workspace)? {
-        for (from, count) in streams::stream(workspace, &space, false)? {
+        let moved = streams::stream(workspace, &space, false)?;
+        for (from, count) in moved.events {
             events.insert((space.to_string(), from), count);
+        }
+        if moved.cursors > 0 {
+            cursors.insert(format!("state/spaces/{space}/events.jsonl"), moved.cursors);
+        }
+        // Every space's, declared or not: the backup copies every space's events and cursors.
+        let files = cursors::files(workspace, &space, false)?;
+        if files > 0 {
+            cursor_files.insert(format!("state/spaces/{space}/cursors"), files);
         }
         if !workspace.has_space(space.as_str()) {
             continue;
@@ -433,6 +485,8 @@ pub(super) fn plan(workspace: &Workspace) -> Result<Collapse, CommandError> {
         events,
         stores,
         proposals,
+        cursors,
+        cursor_files,
     })
 }
 
@@ -460,6 +514,7 @@ pub(super) fn apply(workspace: &Workspace) -> Result<(), CommandError> {
         journal(workspace, true)?;
         for space in &spaces {
             streams::stream(workspace, space, true)?;
+            cursors::files(workspace, space, true)?;
         }
     }
     let mut proposals = BTreeMap::new();

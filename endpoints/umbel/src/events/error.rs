@@ -41,6 +41,23 @@ impl EventsError {
         ))
     }
 
+    /// Whether this is a line or file of a version the collapse retired, which the migrator moves
+    /// (D259): `WORKSPACE_MIGRATION_REQUIRED` as a command error, whoever reports it.
+    pub(crate) fn needs_migration(&self) -> bool {
+        matches!(self, Self::Damaged(message) if message.contains(MIGRATE))
+    }
+
+    /// Whether this is something a newer umbel wrote, which an upgrade reads.
+    pub(crate) fn needs_upgrade(&self) -> bool {
+        matches!(self, Self::Damaged(message) if message.contains(UPGRADE))
+    }
+
+    /// Whether this is state the operator moves (a migration or an upgrade), not damage a caller
+    /// may replace by storing a cursor of its own.
+    pub(crate) fn is_the_operators(&self) -> bool {
+        self.needs_migration() || self.needs_upgrade()
+    }
+
     pub(crate) fn damaged(path: &Path, problem: impl std::fmt::Display) -> Self {
         Self::Damaged(format!("{} is damaged: {problem}", path.display()))
     }
@@ -102,6 +119,12 @@ impl EventsError {
         let error = self.to_command_error();
         let message = match self {
             Self::Lock(_) => return error,
+            _ if self.needs_migration() => {
+                "this space's state predates this umbel's upgrade; the operator migrates it"
+            }
+            _ if self.needs_upgrade() => {
+                "a newer umbel wrote this space's state; the operator upgrades umbel"
+            }
             Self::Damaged(_) => "this space's event stream is damaged; the operator repairs it",
             Self::Io(_) | Self::Internal(_) => "this space's event stream could not be read",
         };
@@ -152,6 +175,22 @@ pub(crate) fn invalid_cursor(message: String) -> CommandError {
     CommandError::new(INVALID_CURSOR, message)
         .with_suggestion("Use a cursor returned by event-list for this space, or omit it to start after your acknowledged cursor.")
         .with_retryable(false)
+}
+
+/// The `INVALID_CURSOR` failure for a cursor of a version the collapse retired (`v0:` or `v1.`;
+/// the phase 7 specification, section 1 item 6): a client held it from before the upgrade, and the
+/// host does not translate it. It names nothing of the stream, so a caller whose positions are
+/// sealed is told the same.
+pub(crate) fn retired_cursor() -> CommandError {
+    CommandError::new(
+        INVALID_CURSOR,
+        format!(
+            "This cursor predates the upgrade to cursor version {}, and umbel no longer reads it",
+            crate::versions::CURSOR_VERSION
+        ),
+    )
+    .with_suggestion("The cursor predates this umbel's upgrade: list again without a cursor (leave out after, or acknowledge a cursor event-list returns now), then use the cursors it returns.")
+    .with_retryable(false)
 }
 
 #[cfg(test)]

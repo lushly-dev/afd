@@ -450,7 +450,7 @@ async fn a_gateway_caller_starts_and_the_person_decides_on_the_direct_listener()
     assert_eq!(principal["humanPresent"]["level"], "verified");
     assert_eq!(principal["humanPresent"]["method"], "person-page");
     assert_eq!(principal["humanPresent"]["acr"], "phr");
-    let validator = support::schema_validator("principal.v1");
+    let validator = support::schema_validator("principal.v2");
     assert!(validator.is_valid(principal), "{principal}");
     assert_eq!(runs[0]["mark"]["surface"], "mcp");
     assert_eq!(runs[0]["mark"]["namespace"], "corp");

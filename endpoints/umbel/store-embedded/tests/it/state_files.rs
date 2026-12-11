@@ -119,7 +119,7 @@ fn a_key_name_is_never_a_path() {
 
 fn record(cursor: &str, at: &str) -> CursorRecord {
     CursorRecord {
-        version: 0,
+        version: 1,
         actor: CursorActor {
             kind: "agent".into(),
             id: "local".into(),
@@ -141,15 +141,15 @@ fn a_cursor_file_is_the_hosts_format_and_the_last_write_wins() {
     assert_eq!(cursors.read("main", OWN, &[]).unwrap(), None);
     assert!(names(dir.path()).is_empty(), "a read creates nothing");
     cursors
-        .write("main", OWN, &record("v0:main:3", "t1"))
+        .write("main", OWN, &record("v2:main:3", "t1"))
         .unwrap();
     cursors
-        .write("main", OWN, &record("v0:main:1", "t2"))
+        .write("main", OWN, &record("v2:main:1", "t2"))
         .unwrap();
     let file = dir.path().join("main/cursors").join(format!("{OWN}.json"));
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
-        "{\n  \"version\": 0,\n  \"actor\": {\n    \"kind\": \"agent\",\n    \"id\": \"local\"\n  },\n  \"consumer\": \"default\",\n  \"cursor\": \"v0:main:1\",\n  \"updatedAt\": \"t2\"\n}\n"
+        "{\n  \"version\": 1,\n  \"actor\": {\n    \"kind\": \"agent\",\n    \"id\": \"local\"\n  },\n  \"consumer\": \"default\",\n  \"cursor\": \"v2:main:1\",\n  \"updatedAt\": \"t2\"\n}\n"
     );
     assert_eq!(
         names(&dir.path().join("main/cursors")),
@@ -160,7 +160,7 @@ fn a_cursor_file_is_the_hosts_format_and_the_last_write_wins() {
         cursors.read("main", OWN, &[]).unwrap(),
         Some(StoredCursor {
             key: OWN.into(),
-            record: record("v0:main:1", "t2")
+            record: record("v2:main:1", "t2")
         })
     );
 }
@@ -171,19 +171,19 @@ fn a_cursor_falls_back_to_legacy_keys_in_order_and_never_past_a_damaged_file() {
     let cursors = FileCursors::new(dir.path());
     let legacy = [LEGACY_A.to_owned(), LEGACY_B.to_owned()];
     cursors
-        .write("main", LEGACY_B, &record("v0:main:2", "b"))
+        .write("main", LEGACY_B, &record("v2:main:2", "b"))
         .unwrap();
     let found = cursors.read("main", OWN, &legacy).unwrap().unwrap();
     assert_eq!(found.key, LEGACY_B);
     cursors
-        .write("main", LEGACY_A, &record("v0:main:4", "a"))
+        .write("main", LEGACY_A, &record("v2:main:4", "a"))
         .unwrap();
     assert_eq!(
         cursors.read("main", OWN, &legacy).unwrap().unwrap().key,
         LEGACY_A
     );
     cursors
-        .write("main", OWN, &record("v0:main:5", "own"))
+        .write("main", OWN, &record("v2:main:5", "own"))
         .unwrap();
     assert_eq!(
         cursors.read("main", OWN, &legacy).unwrap().unwrap().key,
@@ -215,7 +215,7 @@ fn a_cursor_space_and_key_are_never_paths() {
     ] {
         assert!(
             matches!(
-                cursors.write(space, key, &record("v0:main:1", "t")),
+                cursors.write(space, key, &record("v2:main:1", "t")),
                 Err(StateError::Invalid(_))
             ),
             "{space} {key}"

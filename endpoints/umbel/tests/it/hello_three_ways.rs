@@ -75,7 +75,7 @@ async fn assert_no_events(host: &TestHost, build: &str) {
     assert!(listed.success, "{build}: {listed:?}");
     let listed = listed.data.unwrap();
     assert_eq!(listed["events"], json!([]), "{build}: an event was written");
-    assert_eq!(listed["head"], "v0:main:0", "{build}");
+    assert_eq!(listed["head"], "v2:main:0", "{build}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

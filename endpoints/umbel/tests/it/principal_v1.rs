@@ -1,5 +1,6 @@
 //! Who a verified caller is (phase 5 specification, sections 2.1, 4.1 to 4.3, 4.5 and 4.6; step
-//! 2b), end to end over HTTP with `umbel-testkit-idp`'s tokens: the version 1 projection,
+//! 2b), end to end over HTTP with `umbel-testkit-idp`'s tokens: the projection (version 2 since
+//! the collapse, D259, with version 1's fields),
 //! namespaces and subject claims, services three ways, the `~` form of long and unusual ids,
 //! `act` kept only from an `act` issuer, groups from claims, equivalents one way, the operator's
 //! join. Step 3's scope rules are `scope_gate.rs`'s.
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use support::oauth::{Running, Setup};
 
 fn principal_schema() -> Validator {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/principal.v1.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/principal.v2.json");
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     jsonschema::validator_for(&schema).unwrap()
 }
@@ -26,7 +27,7 @@ fn expect_valid(principal: &Value) {
 }
 
 #[tokio::test]
-async fn a_persons_client_is_projected_as_version_1() {
+async fn a_persons_client_is_projected_as_version_2() {
     let running = Running::start(Setup {
         rest: "[spaces.alpha]\n[spaces.hidden]\nreaders = [\"human:corp/bo\"]",
         ..Setup::default()
@@ -42,7 +43,7 @@ async fn a_persons_client_is_projected_as_version_1() {
     assert_eq!(
         *principal,
         json!({
-            "version": 1,
+            "version": 2,
             "actor": { "kind": "agent", "id": "corp/cli-app", "onBehalfOf": "corp/ada" },
             "transport": "http",
             "authentication": "verified",

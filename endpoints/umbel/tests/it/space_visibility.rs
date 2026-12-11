@@ -214,7 +214,7 @@ async fn an_absent_and_an_unreadable_space_answer_alike_on_every_route() {
         ("event-list", Box::new(|space| json!({ "space": space }))),
         (
             "event-ack",
-            Box::new(|space| json!({ "space": space, "cursor": format!("v0:{space}:0") })),
+            Box::new(|space| json!({ "space": space, "cursor": format!("v2:{space}:0") })),
         ),
         (
             "fixture-spaced",
@@ -275,7 +275,7 @@ async fn a_token_granting_a_verb_in_an_unreadable_space_is_deferred_never_403() 
         "ada",
         &["umbel:read:private", "umbel:read:ghost", "umbel:read:alpha"],
     );
-    let ack = |space: &str| json!({ "space": space, "cursor": format!("v0:{space}:0") });
+    let ack = |space: &str| json!({ "space": space, "cursor": format!("v2:{space}:0") });
     let unreadable = call(&running, &ada, "event-ack", ack("private")).await;
     let absent = call(&running, &ada, "event-ack", ack("ghost")).await;
     one_answer(&unreadable, &absent, &["private", "ghost"], "qualified");
@@ -361,7 +361,7 @@ async fn the_library_gets_the_one_answer_and_the_operator_keeps_names() {
     assert_eq!(unreadable.code, "SPACE_NOT_READABLE");
     // A built-in that reads no store (event-ack writes the caller's cursor) is refused alike,
     // before its handler could compare the cursor with the space's head.
-    let ack = |space: &str| json!({ "space": space, "cursor": format!("v0:{space}:0") });
+    let ack = |space: &str| json!({ "space": space, "cursor": format!("v2:{space}:0") });
     let bo_agent = || {
         Actor::new(ActorKind::Agent)
             .with_id("corp/app")

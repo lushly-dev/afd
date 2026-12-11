@@ -703,8 +703,8 @@ material, from loosest to strongest:
   the task record, the usage event and the person decision; phase 6
   adds workspace configuration version 6 (version 9 under D170, amended
   2026-11-29), the space archive, the move record and the certification
-  report, with store traits version 3. Phase 7's first step collapses each
-  shape to one version numbered after its highest (D259, 2026-12-09): so far
+  report, with store traits version 3. Phase 7's first step collapsed each
+  shape to one version numbered after its highest (D259, 2026-12-09):
   workspace configuration version 10 and manifest version 9, which earlier
   versions read as with no change of meaning (save that a manifest version 1
   to 3 pipeline's exposure is checked at seal); `umbel workspace migrate` and
@@ -713,7 +713,12 @@ material, from loosest to strongest:
   provenance envelopes and proposals version 5, memory records version 3 and
   store traits version 5, each holding every old value as written;
   `umbel workspace migrate` moves the journal, the event streams and the
-  stores.
+  stores. Last, principals version 2 (version 1's shape), cursors version
+  2 and locators version 3, each holding both of its old forms (a cursor `v2:`
+  in the clear or `v2.` sealed), and cursor files version 1 (D234: version 0
+  shipped in the preview); a cursor string a client kept from before is refused
+  with `INVALID_CURSOR`, and the migrator moves the cursor files and event-line
+  cursors a workspace keeps.
 - **Repository placement.** Umbel lives in `endpoints/umbel/`, following
   Botcore's layout: the host runtime, plugin SDK, first-party plugins and
   binary are endpoint units, beside these documents. An engine with no AFD

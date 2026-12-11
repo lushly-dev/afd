@@ -15,7 +15,7 @@ use support::*;
 use umbel::HostBuilder;
 
 fn principal_schema() -> Validator {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/principal.v1.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/principal.v2.json");
     let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     jsonschema::validator_for(&schema).unwrap()
 }
@@ -45,7 +45,7 @@ fn whoami_host(config: &str) -> (tempfile::TempDir, umbel::Host) {
 fn expect_valid(validator: &Validator, principal: &Value) {
     assert!(
         validator.is_valid(principal),
-        "principal.v1.json refuses {principal}"
+        "principal.v2.json refuses {principal}"
     );
 }
 
@@ -62,7 +62,7 @@ async fn stdio_calls_are_the_local_agent_with_process_authentication() {
         assert_eq!(
             data["principal"],
             json!({
-                "version": 1,
+                "version": 2,
                 "actor": { "kind": "agent", "id": "local" },
                 "transport": "stdio",
                 "authentication": "process",
@@ -127,7 +127,7 @@ async fn http_calls_are_the_loopback_agent_with_no_authentication() {
         assert_eq!(
             data["principal"],
             json!({
-                "version": 1,
+                "version": 2,
                 "actor": { "kind": "agent", "id": "loopback" },
                 "transport": "http",
                 "authentication": "none",
@@ -312,7 +312,7 @@ async fn the_journal_keeps_the_expected_actor_and_a_digest_of_the_expected_conte
         // context keys that have a value: here the defaults the server fills, the principal key
         // and the request id. A key holding `null` has no value and is not named.
         let principal = json!({
-            "version": 1,
+            "version": 2,
             "actor": serde_json::to_value(&actor).unwrap(),
             "transport": principal_transport,
             "authentication": authentication,

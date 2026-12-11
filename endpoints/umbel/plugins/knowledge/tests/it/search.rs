@@ -67,7 +67,7 @@ async fn the_hits_are_documents_each_with_its_best_chunk_and_locator() {
         "{locator}"
     );
     assert_eq!(guide["locatorObject"]["chunk"], chunks[0]["ordinal"]);
-    assert_eq!(guide["locatorObject"]["version"], 1);
+    assert_eq!(guide["locatorObject"]["version"], 3);
     assert!(
         guide["contentHash"]
             .as_str()

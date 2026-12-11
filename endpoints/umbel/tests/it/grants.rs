@@ -192,7 +192,7 @@ async fn events_read_under_the_callers_principal_and_with_no_space_the_calls_spa
         &host,
         agent("a"),
         "event-ack",
-        json!({"cursor": "v0:main:1"}),
+        json!({"cursor": "v2:main:1"}),
     )
     .await;
     assert!(acked.success, "{acked:?}");
@@ -216,7 +216,7 @@ async fn events_read_under_the_callers_principal_and_with_no_space_the_calls_spa
 
     // The read did not acknowledge anything: `a`'s cursor is where it was.
     let again = seen_by("a", json!({})).await;
-    assert_eq!(again["acknowledged"], "v0:main:1");
+    assert_eq!(again["acknowledged"], "v2:main:1");
 }
 
 #[tokio::test]

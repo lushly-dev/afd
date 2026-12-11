@@ -445,6 +445,10 @@ pub fn schema_validator(stem: &str) -> Validator {
         "cursor.v1",
         "provenance-envelope.v5",
         "event.v5",
+        "principal.v2",
+        "cursor.v2",
+        "cursor-file.v1",
+        "locator.v3",
     ]
     .iter()
     .map(|stem| {

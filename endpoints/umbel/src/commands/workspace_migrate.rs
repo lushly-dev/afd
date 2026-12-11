@@ -5,7 +5,9 @@
 //! and the old `umbel.toml` beside its manifest (a downgrade puts it back), then rewrites what it
 //! migrates.
 //!
-//! The shapes it migrates so far: the configuration, versions 1 to 9 to version 10. Each retired
+//! The shapes it migrates: the configuration, versions 1 to 9 to version 10, and what
+//! `super::collapse` moves under `state/` (events, envelopes, proposals, memory records and the
+//! host's cursors). Each retired
 //! version reads as version 10 with no change of meaning, so the migration changes
 //! `config_version` alone, in place, keeping every other byte of `umbel.toml`; before it writes,
 //! it reads the new file as version 10 and the old one as its own version and refuses unless the
@@ -376,13 +378,13 @@ impl CommandHandler for Migrate {
 pub(crate) fn workspace_migrate(root: PathBuf, workspace: Option<Arc<Workspace>>) -> Builtin {
     let definition = CommandDefinition::new(
         "workspace-migrate",
-        "Move a workspace holding a retired version of a shape to the one version this umbel reads: check everything first, back it up into a new directory with workspace-backup, then rewrite umbel.toml's config_version (1 to 9 become 10), the journal's envelope and event-version stamps, each space's event stream (events 0 to 4 become 5) and each declared embedded space's stores (provenance envelopes 0 to 4 become 5, proposals 1 to 4 become 5, memory records 1 and 2 become 3, store traits 5), each read the same. Changes nothing when the workspace is current, refuses a version it does not know, and refuses a workspace with a PostgreSQL space while anything needs moving",
+        "Move a workspace holding a retired version of a shape to the one version this umbel reads: check everything first, back it up into a new directory with workspace-backup, then rewrite umbel.toml's config_version (1 to 9 become 10), the journal's envelope and event-version stamps, each space's event stream (events 0 to 4 become 5, cursors 0 become 2) and cursor files (version 0 becomes version 1 holding cursor version 2 at the same position) and each declared embedded space's stores (provenance envelopes 0 to 4 become 5, proposals 1 to 4 become 5, memory records 1 and 2 become 3, store traits 5), each read the same. Changes nothing when the workspace is current, refuses a version it does not know, and refuses a workspace with a PostgreSQL space while anything needs moving",
         vec![],
         Migrate { root, workspace },
     )
     .with_category("workspace")
     .with_returns(returns_object(
-        "migrated (each shape, file, from and to, with count for the shapes counted by line or row: event, provenance-envelope, proposal and memory-record), backup (what workspace-backup returned, or null when nothing was migrated) and configVersion",
+        "migrated (each shape, file, from and to, with count for the shapes counted by line, row or file: event, provenance-envelope, proposal, memory-record, cursor and cursor-file), backup (what workspace-backup returned, or null when nothing was migrated) and configVersion",
     ))
     .as_mutation()
     .with_expose(super::cli_only());

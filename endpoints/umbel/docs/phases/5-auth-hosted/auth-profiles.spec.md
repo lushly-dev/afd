@@ -21,6 +21,15 @@
 > the host writes from then on (owner, 2026-12-09). `umbel workspace migrate` moves a workspace's
 > journal, event streams and stores; D233's version 3 plugin event at `["space"]` becomes its
 > writer's alone.
+>
+> Principals (versions 0 and 1) became version 2, cursors (0 and 1) version 2, cursor files (0)
+> version 1 (D234) and locators (1 and 2) version 3, in the step's third pull request. A principal
+> version 2 is version 1's shape, which the host writes alone; a cursor and a locator each hold both
+> of their old forms: a cursor is `v2:<space>:<seq>` in the clear or `v2.<token>` sealed, and a
+> locator's `indexVersion` is `<space>@<rev>/<schema>` or a sealed `r1.` revision. A cursor string a
+> client still holds from before is refused with `INVALID_CURSOR`, whose suggestion says it predates
+> the upgrade, and is not translated; `umbel workspace migrate` moves a workspace's cursor files to
+> version 1 and its event-line cursors to version 2 (owner, 2026-12-09 and 2026-12-10).
 
 Code paths are relative to `endpoints/umbel/` unless they start with `packages/` or `spec/`.
 

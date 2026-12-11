@@ -124,13 +124,13 @@ async fn a_valid_assertion_is_a_gateway_caller_mapped_in_its_namespace() {
         )
         .await;
     let principal = &seen["principal"];
-    // The projection is principal version 1 as the schema defines a gateway's (step 1).
-    let schema = support::schema_validator("principal.v1");
+    // The projection is principal version 2 as the schema defines a gateway's (step 1).
+    let schema = support::schema_validator("principal.v2");
     assert!(
         schema.is_valid(principal),
-        "principal.v1.json refuses {principal}"
+        "principal.v2.json refuses {principal}"
     );
-    assert_eq!(principal["version"], json!(1));
+    assert_eq!(principal["version"], json!(2));
     assert_eq!(
         principal["actor"],
         json!({ "kind": "agent", "id": "corp/gateway-client", "onBehalfOf": "corp/ada" })
@@ -1260,13 +1260,13 @@ async fn scopes_one_answer_hidden_commands_and_exact_filtering_hold_for_gateway_
     assert_eq!(events["success"], json!(true), "{events}");
     for field in ["cursor", "acknowledged", "head"] {
         let value = events["data"][field].as_str().unwrap_or_default();
-        assert!(value.starts_with("v1."), "{field}: {events}");
+        assert!(value.starts_with("v2."), "{field}: {events}");
     }
     let old = running
         .result(
             running.assertion(),
             "event-list",
-            json!({ "after": "v0:main:0" }),
+            json!({ "after": "v2:main:0" }),
         )
         .await;
     assert_eq!(old["error"]["code"], json!("INVALID_CURSOR"), "{old}");

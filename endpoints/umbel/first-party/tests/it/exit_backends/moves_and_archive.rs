@@ -83,7 +83,7 @@ fn move_workspace_toml(
 }
 
 /// Hosted (`auth.mode = "oauth"`) single-machine workspace config for point 3 so non-operator
-/// library callers exercise real sealed `v1.` positions and cursors across backend switches.
+/// library callers exercise real sealed `v2.` positions and cursors across backend switches.
 fn hosted_move_workspace_toml(
     kit: &TestIdp,
     content: &PgCluster,
@@ -570,7 +570,7 @@ fn point3_one_space_moves_by_configuration_another_stays() {
                 )
                 .await;
 
-                // Capture hosted sealed `v1.` cursors per reader (limit=1 so cursor sits before
+                // Capture hosted sealed `v2.` cursors per reader (limit=1 so cursor sits before
                 // tail) and persist each reader's cursor with `event-ack` so `cursors/` exists.
                 let mut cursors = Vec::new();
                 for who in ["idp/ada", "idp/bo", "idp/cy"] {
@@ -586,8 +586,8 @@ fn point3_one_space_moves_by_configuration_another_stays() {
                         .unwrap_or_else(|| panic!("expected cursor for {who}: {ev}"))
                         .to_owned();
                     assert!(
-                        cur.starts_with("v1."),
-                        "point 3 must exercise sealed v1. cursors for {who}, got {cur:?} ({ev})"
+                        cur.starts_with("v2."),
+                        "point 3 must exercise sealed v2. cursors for {who}, got {cur:?} ({ev})"
                     );
                     let consumer = format!("reader-{}", who.replace('/', "-"));
                     call_ok(
@@ -671,7 +671,7 @@ fn point3_one_space_moves_by_configuration_another_stays() {
             );
 
             // 2. Complete `store-move alpha --to main`, switch config, verify byte-identical reads
-            //    for 3 readers (including sealed `v1.` cursor replay, `knowledge-open`,
+            //    for 3 readers (including sealed `v2.` cursor replay, `knowledge-open`,
             //    `knowledge-changes`, and `memory-show` history), `beta` still on embedded, D240
             //    retained files, and zero canaries.
             let (mv_out, mv_json) = run_first_party_json(

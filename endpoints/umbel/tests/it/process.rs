@@ -137,8 +137,8 @@ mod stdio {
         let names = parse(&server.stdout_line());
         assert!(tool_names(&names).contains(&"event-list"), "{names}");
         for args in [
-            vec!["event", "ack", "cursor=v0:main:0", "consumer=c1"],
-            vec!["event", "ack", "cursor=v0:main:0", "consumer=c2"],
+            vec!["event", "ack", "cursor=v2:main:0", "consumer=c1"],
+            vec!["event", "ack", "cursor=v2:main:0", "consumer=c2"],
             vec!["event", "list"],
         ] {
             let output = run_once(dir.path(), &args);

@@ -106,7 +106,7 @@ fn forbidden(reply: &Reply) -> Vec<String> {
 }
 
 fn cursor(space: &str) -> Value {
-    json!({ "space": space, "cursor": format!("v0:{space}:0") })
+    json!({ "space": space, "cursor": format!("v2:{space}:0") })
 }
 
 /// `event-ack`'s input with the cursor `event-list` gives `token`'s caller in `space`: a verified

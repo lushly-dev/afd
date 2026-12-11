@@ -36,8 +36,8 @@
 			"minimum": 1
 		},
 		"cursor": {
-			"description": "The cursor that resumes after this event.",
-			"$ref": "cursor.v0.json"
+			"description": "The cursor that resumes after this event: cursor version 2's plain form (version 0's before the collapse, which umbel workspace migrate rewrote, D259).",
+			"$ref": "cursor.v2.json#/$defs/plain"
 		},
 		"journalSeq": {
 			"description": "The journal entry's seq.",

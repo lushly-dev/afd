@@ -1,8 +1,8 @@
 {
 	"version": 5,
-	"id": "v1.Qm9fc2VhbGVkX2N1cnNvcl9leGFtcGxlX3RoYXRfb25seV9lcXVhbGl0eV9tYXkxMjM0",
+	"id": "v2.Qm9fc2VhbGVkX2N1cnNvcl9leGFtcGxlX3RoYXRfb25seV9lcXVhbGl0eV9tYXkxMjM0",
 	"space": "main",
-	"cursor": "v1.Qm9fc2VhbGVkX2N1cnNvcl9leGFtcGxlX3RoYXRfb25seV9lcXVhbGl0eV9tYXkxMjM0",
+	"cursor": "v2.Qm9fc2VhbGVkX2N1cnNvcl9leGFtcGxlX3RoYXRfb25seV9lcXVhbGl0eV9tYXkxMjM0",
 	"command": "memory-remember",
 	"timestamp": "2026-11-01T10:00:00.000Z",
 	"traceId": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",

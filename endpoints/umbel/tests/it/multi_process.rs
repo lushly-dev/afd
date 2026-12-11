@@ -262,7 +262,7 @@ fn many_umbel_processes_append_to_one_journal_with_contiguous_seq() {
         children.push(run(vec![
             "event".into(),
             "ack".into(),
-            "cursor=v0:main:0".into(),
+            "cursor=v2:main:0".into(),
             format!("consumer=c{index}"),
         ]));
         children.push(run(vec!["event".into(), "list".into()]));

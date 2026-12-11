@@ -373,7 +373,7 @@ async fn event_list_skips_version_1_events_the_caller_cannot_read() {
     let outsider = as_actor(&host, agent("loopback"), "event-list", json!({})).await;
     assert_eq!(seqs(&outsider), [1]);
     let data = outsider.data.unwrap();
-    assert_eq!(data["cursor"], "v0:main:3");
+    assert_eq!(data["cursor"], "v2:main:3");
     assert_eq!(data["hasMore"], false);
     let text = data.to_string();
     assert!(

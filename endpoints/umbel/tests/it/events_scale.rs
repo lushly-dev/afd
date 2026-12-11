@@ -70,7 +70,7 @@ async fn run(count: u64) {
             event["seq"] = json!(seq);
             event["journalSeq"] = json!(0);
             event["id"] = json!(format!("main:{seq}"));
-            event["cursor"] = json!(format!("v0:main:{seq}"));
+            event["cursor"] = json!(format!("v2:main:{seq}"));
             serde_json::to_writer(&mut out, &event).unwrap();
             out.write_all(b"\n").unwrap();
         }
@@ -85,7 +85,7 @@ async fn run(count: u64) {
     let index = path.with_file_name("events.idx");
     let _ = std::fs::remove_file(&index);
 
-    let after = format!("v0:main:{}", count - 10);
+    let after = format!("v2:main:{}", count - 10);
     let linear = time_reads(&host, &after, 10).await;
     println!("  event-list after head-10, no index (linear):   {linear:.2?}");
 

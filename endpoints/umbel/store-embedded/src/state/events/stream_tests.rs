@@ -9,7 +9,7 @@ fn line(seq: u64, journal_seq: u64) -> String {
         "id": format!("main:{seq}"),
         "space": "main",
         "seq": seq,
-        "cursor": format!("v0:main:{seq}"),
+        "cursor": format!("v2:main:{seq}"),
         "journalSeq": journal_seq,
         "command": "x-y",
         "timestamp": "2026-11-02T10:15:00.000Z",

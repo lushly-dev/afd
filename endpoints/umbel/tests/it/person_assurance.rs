@@ -311,7 +311,7 @@ uv_amr = ["pin", "mfa"]
             r#"{{"acr":"phr","at":"<at>","authTime":"<authTime>","command":"gate-approve","id":"<id>","inputDigest":"{expected_digest}","level":"verified","method":"person-page","namespace":"corp","surface":"mcp"}}"#
         ),
     );
-    assert!(support::schema_validator("principal.v1").is_valid(&run["principal"]));
+    assert!(support::schema_validator("principal.v2").is_valid(&run["principal"]));
 
     // A standard `verified` confirmation envelope serializes to exactly these bytes (version 5,
     // no `evidence` key in a verified assurance).
@@ -499,7 +499,7 @@ amr_all = ["mfa"]
     assert_eq!(run2["principal"]["humanPresent"]["method"], "person-page");
     assert_eq!(run2["principal"]["humanPresent"]["acr"], "c1");
     assert!(run2["principal"]["humanPresent"].get("evidence").is_none());
-    assert!(support::schema_validator("principal.v1").is_valid(&run2["principal"]));
+    assert!(support::schema_validator("principal.v2").is_valid(&run2["principal"]));
     assert_eq!(run2["mark"]["level"], "declared");
     assert_eq!(
         run2["mark"]["evidence"],

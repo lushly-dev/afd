@@ -17,6 +17,12 @@
 				"made": "a string of each version for `human:local` after event 2, sealed under the shapes workspace's key for version 1"
 			}
 		},
+		"cursor-file": {
+			"0": {
+				"fixture": "shapes/workspace/state/spaces/main/cursors/deeba53d53e4766ad764b53c572b95121ab1b890e76d8654569861b38fdab896.json",
+				"made": "written by event-ack in the shapes workspace, holding cursor version 0"
+			}
+		},
 		"event": {
 			"0": {
 				"fixture": "shapes/workspace/state/spaces/main/events.jsonl",

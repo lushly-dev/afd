@@ -56,7 +56,7 @@ fn journal_line(seq: u64, mutation_space: Option<&str>) -> String {
 fn event_line(space: &str, seq: u64, journal_seq: u64) -> String {
     json!({
         "version": 5, "id": format!("{space}:{seq}"), "space": space, "seq": seq,
-        "cursor": format!("v0:{space}:{seq}"), "journalSeq": journal_seq, "command": "note-add",
+        "cursor": format!("v2:{space}:{seq}"), "journalSeq": journal_seq, "command": "note-add",
         "timestamp": "2026-11-02T10:15:00.000Z", "record": null, "provenance": {}
     })
     .to_string()

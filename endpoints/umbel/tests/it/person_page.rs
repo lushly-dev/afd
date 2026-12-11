@@ -72,7 +72,7 @@ async fn a_verified_decision_runs_the_call_once_with_human_present() {
     assert_eq!(principal["humanPresent"]["acr"], "phr");
     assert!(principal["humanPresent"]["authTime"].is_string());
     // The principal still validates as version 1.
-    let validator = support::schema_validator("principal.v1");
+    let validator = support::schema_validator("principal.v2");
     assert!(validator.is_valid(principal), "{principal}");
     let mark = &runs[0]["mark"];
     assert_eq!(mark["id"], json!(prompt.id()));

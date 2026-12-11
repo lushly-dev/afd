@@ -772,13 +772,13 @@ namespace = "corp"
             );
             let cursors = PgCursorStore::new(state_ctx);
             let cursor_rec = CursorRecord {
-                version: 0,
+                version: umbel::CURSOR_FILE_VERSION,
                 actor: CursorActor {
                     kind: "service".to_owned(),
                     id: "sched-test".to_owned(),
                 },
                 consumer: "sched-consumer".to_owned(),
-                cursor: "v0:main:42".to_owned(),
+                cursor: "v2:main:42".to_owned(),
                 updated_at: "2026-12-03T00:00:00Z".to_owned(),
             };
             let cursor_key = "a".repeat(64);
@@ -949,7 +949,7 @@ namespace = "corp"
                 .read("main", &cursor_key, &[])
                 .expect("read cursor on epoch 2")
                 .expect("cursor present");
-            assert_eq!(reopened_cursor.record.cursor, "v0:main:42");
+            assert_eq!(reopened_cursor.record.cursor, "v2:main:42");
         },
     );
 }

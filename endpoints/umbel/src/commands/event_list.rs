@@ -15,6 +15,7 @@ use super::{
 use crate::access::{Caller, identities, reader_filter};
 use crate::events::{
     Cursor, Event, EventsError, Projector, access_of, invalid_cursor, read_cursor_as,
+    retired_cursor,
 };
 use crate::positions::{Kind, Presenter};
 use crate::workspace::{SpaceId, Workspace};
@@ -61,14 +62,31 @@ fn limit_arg(input: &Value) -> Result<usize, CommandError> {
     Ok(usize::try_from(limit).unwrap_or(usize::MAX))
 }
 
-fn stored_cursor_problem(error: EventsError) -> CommandError {
+fn stored_cursor_problem(error: EventsError, seals: bool) -> CommandError {
     match error {
-        EventsError::Damaged(message) => invalid_cursor(message).with_suggestion(
-            "Store a valid cursor with event-ack, for example the head from space-list.",
-        ),
+        // A stored cursor of a retired or newer version is the operator's, not the caller's to
+        // replace; a caller whose positions are sealed is told no path or position (D125).
+        error if error.is_the_operators() => {
+            if seals {
+                error.to_sealed_command_error()
+            } else {
+                error.to_command_error()
+            }
+        }
+        EventsError::Damaged(_) if seals => sealed_stored_cursor_damaged(),
+        EventsError::Damaged(message) => invalid_cursor(message).with_suggestion(STORE_ANOTHER),
         other => other.to_command_error(),
     }
 }
+
+/// What a caller whose positions are sealed is told of its damaged stored cursor: no path, cursor
+/// or space (D125).
+pub(crate) fn sealed_stored_cursor_damaged() -> CommandError {
+    invalid_cursor("The cursor stored for you is damaged".to_owned()).with_suggestion(STORE_ANOTHER)
+}
+
+const STORE_ANOTHER: &str =
+    "Store a valid cursor with event-ack, for example the head from space-list.";
 
 /// The legacy principals whose stored cursors `actor` reads until it stores its own (phase 5
 /// section 4.6): those its own principal string stands for, then those the person it reads as
@@ -104,10 +122,15 @@ pub(crate) fn person_of<'a>(actor: &'a afd::Actor, presenter: &Presenter) -> Opt
     actor.on_behalf_of.as_deref().filter(|_| presenter.seals())
 }
 
-/// `after` or `cursor` refused for a caller whose positions are sealed: malformed, another
-/// caller's, another space's, a version 0 string and a position past the stream alike, with
-/// nothing about the stream in the message.
-pub(crate) fn sealed_cursor_refused(name: &str) -> CommandError {
+/// `after` or `cursor` (`text`) refused for a caller whose positions are sealed: malformed,
+/// another caller's, another space's, a plain one and a position past the stream alike, with
+/// nothing about the stream in the message. A cursor of a version the collapse retired, which
+/// only its prefix tells, is refused as predating the upgrade (the phase 7 specification, section
+/// 1 item 6), as it is for every caller.
+pub(crate) fn sealed_cursor_refused(name: &str, text: &str) -> CommandError {
+    if Cursor::is_retired(text) {
+        return retired_cursor();
+    }
     invalid_cursor(format!(
         "{name} is not a cursor event-list gave you for this space"
     ))
@@ -198,7 +221,7 @@ fn list_sealed(
         Some(text) => presenter
             .open(Kind::Cursor, space.as_str(), &text)
             .filter(|seq| *seq <= head)
-            .ok_or_else(|| sealed_cursor_refused("after"))?,
+            .ok_or_else(|| sealed_cursor_refused("after", &text))?,
         None => acknowledged,
     };
     let range = ReadableRange {
@@ -260,7 +283,7 @@ fn list(
                 &consumer,
                 &legacy_of(workspace, actor, id, effective.as_deref()),
             )
-            .map_err(stored_cursor_problem)?,
+            .map_err(|error| stored_cursor_problem(error, presenter.seals()))?,
             None => None,
         };
         if presenter.seals() {
@@ -279,7 +302,8 @@ fn list(
         let acknowledged = acknowledged.unwrap_or_else(|| Cursor::zero(space.clone()));
         if acknowledged.seq() > head {
             return Err(invalid_cursor(format!(
-                "The cursor you acknowledged, {acknowledged}, is past the head of space {space}, v0:{space}:{head}"
+                "The cursor you acknowledged, {acknowledged}, is past the head of space {space}, {}",
+                Cursor::new(space.clone(), head)
             ))
             .with_suggestion(
                 "Store a valid cursor with event-ack, for example the head from space-list.",

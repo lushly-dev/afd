@@ -2,8 +2,10 @@
 //! phase 7 specification, section 1.4; the migrate fixtures' README, "Comparing after the
 //! collapse"; #1931), so the host's `migrate_fixtures` and `umbel-first-party`'s `migrate_preview`
 //! hold one rule: a collapsed shape's own version, at the paths below and only to its one
-//! version, and a field a newer version added, at its envelope or proposal, as the value the
-//! collapse gives it. Everything else must read exactly the same, extra keys included.
+//! version, a field a newer version added, at its envelope or proposal, as the value the
+//! collapse gives it, and a version 0 cursor the host handed out (`cursor`, `acknowledged`,
+//! `head`), only to version 2's plain form with the same space and position. Everything else must
+//! read exactly the same, extra keys included.
 
 use serde_json::Value;
 
@@ -39,6 +41,18 @@ fn envelope_default(key: &str, version_0: bool) -> Option<Value> {
         | "confirmation" => Value::Null,
         _ => return None,
     })
+}
+
+/// The keys whose value is a cursor the host hands out: `event-list`'s `cursor`, `acknowledged`
+/// and `head`, each event's `cursor`, and `space-list`'s `head`.
+const CURSOR_KEYS: &[&str] = &["cursor", "acknowledged", "head"];
+
+/// Whether `new` is the version 2 cursor the collapse gives the version 0 cursor `old`, at `at`.
+fn moved_cursor(at: &str, old: &str, new: &str) -> bool {
+    at.rsplit('/')
+        .next()
+        .is_some_and(|key| CURSOR_KEYS.contains(&key))
+        && crate::events::Cursor::parse_retired(old).is_ok_and(|cursor| cursor.to_string() == new)
 }
 
 /// The keys proposal version 2 added, which a version 1 proposal gains as `null`.
@@ -101,6 +115,7 @@ fn walk(held: &Value, migrated: &Value, at: &str, out: &mut Vec<String>) {
             }
         }
         (held, migrated) if held == migrated => {}
+        (Value::String(old), Value::String(new)) if moved_cursor(at, old, new) => {}
         (Value::Number(old), Value::Number(new))
             if {
                 let shape = shape_of(at);
@@ -151,6 +166,15 @@ mod tests {
             "{:?}",
             differences(&held, &gained)
         );
+        // A version 0 cursor becomes version 2's at the same position, at a cursor's key alone.
+        let listed = json!({ "cursor": "v0:main:3", "head": "v0:main:9", "events": [{ "cursor": "v0:main:1" }], "id": "v0:main:1" });
+        let moved_list = json!({ "cursor": "v2:main:3", "head": "v2:main:9", "events": [{ "cursor": "v2:main:1" }], "id": "v0:main:1" });
+        assert_eq!(differences(&listed, &moved_list), Vec::<String>::new());
+        let mut elsewhere = moved_list.clone();
+        elsewhere["cursor"] = json!("v2:main:4");
+        elsewhere["head"] = json!("v2:other:9");
+        elsewhere["id"] = json!("v2:main:1");
+        assert_eq!(differences(&listed, &elsewhere).len(), 3);
         let mut zero = held.clone();
         zero["event-list"]["events"][0]["provenance"]["version"] = json!(0);
         let mut space = moved.clone();

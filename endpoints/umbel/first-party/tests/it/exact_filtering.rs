@@ -247,11 +247,11 @@ async fn a_sealed_callers_answers_do_not_move_with_records_it_cannot_read() {
     );
     assert_ne!(shown(&ws, ada()).await, ada_before, "ada reads them");
 
-    // Bo's positions are sealed: a revision is `r1.`, a locator object version 2, and
+    // Bo's positions are sealed: a revision is `r1.`, a locator object version 3 in its sealed form, and
     // `dev.umbel/index` holds sealed revisions.
     let search = &before[0];
     let hit = &search["data"]["hits"][0];
-    assert_eq!(hit["locatorObject"]["version"], json!(2), "{hit}");
+    assert_eq!(hit["locatorObject"]["version"], json!(3), "{hit}");
     let index_version = hit["locatorObject"]["indexVersion"].as_str().unwrap();
     assert!(index_version.starts_with("alpha@r1."), "{index_version}");
     assert!(index_version.ends_with("/2"), "{index_version}");

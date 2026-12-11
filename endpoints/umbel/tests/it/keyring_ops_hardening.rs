@@ -317,13 +317,13 @@ fn store_rekey_blocks_stale_state_authority_scopes_pg_recovery_and_tracks_partia
                     "main",
                     &"b".repeat(64),
                     &CursorRecord {
-                        version: 0,
+                        version: umbel::CURSOR_FILE_VERSION,
                         actor: CursorActor {
                             kind: "service".to_owned(),
                             id: "b4-b5".to_owned(),
                         },
                         consumer: "b4-b5".to_owned(),
-                        cursor: "v0:main:1".to_owned(),
+                        cursor: "v2:main:1".to_owned(),
                         updated_at: "2026-12-03T00:00:00Z".to_owned(),
                     },
                 )

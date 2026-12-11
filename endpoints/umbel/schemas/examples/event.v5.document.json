@@ -3,7 +3,7 @@
 	"id": "main:12",
 	"space": "main",
 	"seq": 12,
-	"cursor": "v0:main:12",
+	"cursor": "v2:main:12",
 	"journalSeq": 341,
 	"command": "sources-sync",
 	"timestamp": "2026-11-02T10:15:00.000Z",

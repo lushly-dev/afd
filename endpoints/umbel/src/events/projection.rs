@@ -6,7 +6,7 @@
 //! workspace migrate` gave each such event its writer's access when it moved it to version 5.
 
 use super::event::{Event, candidate_space};
-use crate::versions::EVENT_VERSION;
+use crate::versions::{CURSOR_VERSION, EVENT_VERSION};
 use crate::workspace::SpaceId;
 use afd::JournalEntry;
 use serde_json::Value;
@@ -126,6 +126,26 @@ impl Projection for HostProjection {
                 )));
             }
         }
+        // A version 5 line written before the cursor's collapse (D259) holds version 0's cursor:
+        // the migrator moves it, as it moves an older line.
+        // Any other cursor is refused too: a newer umbel's as unreadable, naming the upgrade, and
+        // what is not a cursor at all as damaged.
+        if let Some(cursor) = value.get("cursor").and_then(Value::as_str)
+            && super::Cursor::parse(cursor).is_err()
+        {
+            let shown = cursor.chars().take(64).collect::<String>();
+            return Err(if super::Cursor::parse_retired(cursor).is_ok() {
+                LineError::Unreadable(format!(
+                    "holds cursor `{shown}`, of a cursor version this umbel no longer reads; it reads cursor version {CURSOR_VERSION}. Run `umbel workspace migrate backup=<dir>` to move it."
+                ))
+            } else if let Some(version) = super::Cursor::newer_version(cursor) {
+                LineError::Unreadable(format!(
+                    "holds a cursor of version {version}; this umbel reads cursor version {CURSOR_VERSION}; upgrade umbel to read it."
+                ))
+            } else {
+                LineError::Damaged(format!("holds `{shown}`, which is not a cursor"))
+            });
+        }
         serde_json::from_value(value)
             .map(|event| Box::new(HostEvent::new(event)) as Box<dyn EventView>)
             .map_err(|error| LineError::Damaged(format!("is not an event: {error}")))
@@ -168,6 +188,30 @@ mod tests {
         };
         assert!(problem.starts_with("is event version 7;"), "{problem}");
         assert!(problem.contains("upgrade umbel"), "{problem}");
+    }
+
+    #[test]
+    fn a_version_5_line_reads_only_a_version_2_cursor() {
+        let example: Value =
+            serde_json::from_str(include_str!("../../schemas/examples/event.v5.json")).unwrap();
+        let with = |cursor: &str| {
+            let mut line = example.clone();
+            line["cursor"] = Value::from(cursor);
+            serde_json::to_vec(&line).unwrap()
+        };
+        assert!(HostProjection.event(&with("v2:main:88")).is_ok());
+        let unreadable = |cursor: &str| match HostProjection.event(&with(cursor)) {
+            Err(LineError::Unreadable(problem)) => problem,
+            _ => panic!("{cursor} was read"),
+        };
+        assert!(unreadable("v0:main:88").contains("umbel workspace migrate"));
+        assert!(unreadable("v3:main:88").contains("upgrade umbel"));
+        for damaged in ["v0:main:088", "v1.AAAA", "v2.AAAA", "main:88"] {
+            let Err(LineError::Damaged(problem)) = HostProjection.event(&with(damaged)) else {
+                panic!("{damaged} was read");
+            };
+            assert!(problem.contains("not a cursor"), "{problem}");
+        }
     }
 
     #[test]

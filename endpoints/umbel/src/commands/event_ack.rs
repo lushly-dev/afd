@@ -5,13 +5,15 @@
 //! file stores the position, as every cursor file does. A version 0 string from such a caller is
 //! refused as a malformed one is.
 
-use super::event_list::{legacy_of, person_of, sealed_cursor_refused};
+use super::event_list::{
+    legacy_of, person_of, sealed_cursor_refused, sealed_stored_cursor_damaged,
+};
 use super::{
     Builtin, blocking, caller, consumer_arg, consumer_property, expose_everywhere_but_the_palette,
     returns_object,
 };
 use crate::access::{Caller, reader_filter};
-use crate::events::{Cursor, Projector, read_cursor_as, write_cursor};
+use crate::events::{Cursor, EventsError, Projector, read_cursor_as, write_cursor};
 use crate::positions::{Kind, Presenter};
 use crate::workspace::Workspace;
 use afd::{CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult};
@@ -66,7 +68,7 @@ impl CommandHandler for Handler {
                 let seq = presenter
                     .open(Kind::Cursor, space.as_str(), &text)
                     .filter(|seq| *seq <= head)
-                    .ok_or_else(|| sealed_cursor_refused("cursor"))?;
+                    .ok_or_else(|| sealed_cursor_refused("cursor", &text))?;
                 Cursor::new(space.clone(), seq)
             } else {
                 Cursor::within(&text, &space, head)?
@@ -83,10 +85,23 @@ impl CommandHandler for Handler {
             ) {
                 Ok(Some(found)) => found,
                 Ok(None) => Cursor::zero(space.clone()),
+                // A stored cursor of a retired version is the migrator's to move, not one to
+                // replace (D259).
+                // A caller whose positions are sealed is told no path or position (D125).
+                Err(error) if presenter.seals() && error.is_the_operators() => {
+                    return Err(error.to_sealed_command_error());
+                }
+                // A stored cursor of a retired or newer version is the operator's to move, not
+                // one to replace (D259).
+                Err(error) if error.is_the_operators() => return Err(error.to_command_error()),
                 Err(_) if !workspace.is_shared_deployment() => {
                     // Local file cursor: a damaged previous file is replaced so it does not block ack.
                     Cursor::zero(space.clone())
                 }
+                Err(EventsError::Damaged(_)) if presenter.seals() => {
+                    return Err(sealed_stored_cursor_damaged());
+                }
+                Err(error) if presenter.seals() => return Err(error.to_sealed_command_error()),
                 Err(error) => return Err(error.to_command_error()),
             };
             let updated_at =
