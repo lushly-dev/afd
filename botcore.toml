@@ -285,6 +285,7 @@ gate_paths = [
     "scripts/report-test-changes.mjs",
     "scripts/merge-lane-attribution.mjs",
     "scripts/report-test-changes-proof.mjs",
+    "scripts/prove-added-js.mjs",
     # The coverage ratchet reads its reports through this one's parsers.
     "scripts/report-coverage-measures.mjs",
     "scripts/policy/**",

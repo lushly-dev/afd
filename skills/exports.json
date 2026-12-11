@@ -58,6 +58,10 @@
 			"targets": [
 				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/report-test-changes-proof.mjs"
 			]
+		},
+		{
+			"source": "scripts/prove-added-js.mjs",
+			"targets": ["endpoints/botcore/src/botcore/skills/gate-discipline/scripts/prove-added-js.mjs"]
 		}
 	],
 	"canonical": {

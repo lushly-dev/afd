@@ -130,6 +130,7 @@ def audit(artifacts: Path) -> list[dict]:
                     "report-coverage-measures.mjs",
                     "report-test-changes.mjs",
                     "report-test-changes-proof.mjs",
+                    "prove-added-js.mjs",
                     "report-test-counts.mjs",
                 ):
                     assert f"botcore/skills/gate-discipline/scripts/{script}" in names
