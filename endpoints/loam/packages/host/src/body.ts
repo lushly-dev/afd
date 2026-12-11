@@ -15,11 +15,27 @@ export const LINGER_BYTES = 4 * 1024 * 1024;
 /** Sockets a `413` is closing (`tooLarge`), each with what it had read at its first: one wait, one budget, no more served. */
 const CLOSING = new WeakMap<Socket, number>();
 
+/** Why `tooLarge` or `unlessClosing` destroyed a closing socket, when it did rather than the client closing its side. */
+export type LingerEnd = 'bytes' | 'requests' | 'timeout';
+/** The first reason `body.ts` destroyed each closing socket. */
+const ENDED = new WeakMap<Socket, LingerEnd>();
+
+/** Records the first reason `body.ts` destroyed `socket` and destroys it. */
+function cut(socket: Socket, reason: LingerEnd): void {
+	if (!ENDED.has(socket)) ENDED.set(socket, reason);
+	socket.destroy();
+}
+
+/** Why `body.ts` destroyed `socket`, or `undefined` when `body.ts` did not destroy it. */
+export function lingerEnd(socket: Socket): LingerEnd | undefined {
+	return ENDED.get(socket);
+}
+
 /** Destroys `socket` once it has read `LINGER_BYTES` more than at its first `413`: the whole connection's budget. */
 function charge(socket: Socket): () => void {
 	return () => {
 		if (socket.bytesRead - (CLOSING.get(socket) ?? socket.bytesRead) > LINGER_BYTES)
-			socket.destroy();
+			cut(socket, 'bytes');
 	};
 }
 
@@ -44,7 +60,7 @@ export function unlessClosing<
 		if (!CLOSING.has(socket)) return void listener(incoming, outgoing);
 		const unserved = (UNSERVED.get(socket) ?? 0) + 1;
 		UNSERVED.set(socket, unserved);
-		if (unserved > UNSERVED_MAX) return void socket.destroy();
+		if (unserved > UNSERVED_MAX) return void cut(socket, 'requests');
 		const spend = charge(socket);
 		spend();
 		incoming.on('data', spend);
@@ -81,7 +97,7 @@ export function tooLarge(outgoing: ServerResponse): { connection: 'close' } {
 	// for such an answer (`resOnFinish`, `res._last`); `too-large.test.ts`'s half-open cases fail if that changes.
 	socket.destroySoon = () => {
 		socket.end();
-		timer = setTimeout(() => socket.destroy(), LINGER_MS);
+		timer = setTimeout(() => cut(socket, 'timeout'), LINGER_MS);
 		timer.unref();
 	};
 	socket.once('close', () => {

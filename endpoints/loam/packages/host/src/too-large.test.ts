@@ -10,7 +10,15 @@
 import { createServer, request, type Server } from 'node:http';
 import { type AddressInfo, connect, type Socket } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { LINGER_BYTES, LINGER_MS, readBody, tooLarge, unlessClosing } from './body.js';
+import {
+	LINGER_BYTES,
+	LINGER_MS,
+	type LingerEnd,
+	lingerEnd,
+	readBody,
+	tooLarge,
+	unlessClosing,
+} from './body.js';
 
 const LIMIT = 64 * 1024;
 const ANSWER = '{"code":"REQUEST_TOO_LARGE"}\n';
@@ -26,6 +34,8 @@ interface Linger {
 	/** What the socket had read when the answer was flushed, and when it closed. */
 	readAtAnswer: number;
 	readAtClose: number;
+	/** Why `body.ts` destroyed the socket, or `undefined` when `body.ts` did not destroy it. */
+	ended: LingerEnd | undefined;
 }
 /** Each oversized request's linger, in the host, in order. */
 const lingers: Promise<Linger>[] = [];
@@ -49,7 +59,12 @@ beforeAll(async () => {
 						linger.readAtAnswer = socket.bytesRead;
 					});
 					socket.once('close', () =>
-						done({ ...linger, closed: Date.now(), readAtClose: socket.bytesRead })
+						done({
+							...linger,
+							closed: Date.now(),
+							readAtClose: socket.bytesRead,
+							ended: lingerEnd(socket),
+						})
 					);
 				})
 			);
@@ -145,9 +160,10 @@ describe("a 413's close waits for its client, within bounds", () => {
 		);
 		try {
 			await expect.poll(() => lingers.length > at).toBe(true);
-			const { flushed, closed } = (await lingers[at]) as Linger;
+			const { flushed, closed, ended } = (await lingers[at]) as Linger;
 			expect(read.text).toMatch(/^HTTP\/1\.1 413 /);
 			expect(read.text.toLowerCase()).toContain('connection: close');
+			expect(ended).toBe('timeout');
 			expect(closed - flushed).toBeGreaterThanOrEqual(LINGER_MS - 250);
 			expect(closed - flushed).toBeLessThan(LINGER_MS + 3_000);
 		} finally {
@@ -183,9 +199,10 @@ describe("a 413's close waits for its client, within bounds", () => {
 			flood();
 			try {
 				await expect.poll(() => lingers.length > at).toBe(true);
-				const { flushed, closed, readAtAnswer, readAtClose } = (await lingers[at]) as Linger;
+				const { flushed, closed, readAtAnswer, readAtClose, ended } = (await lingers[at]) as Linger;
 				const kind = declare ? 'declared' : 'chunked';
 				expect(text, kind).toMatch(/^HTTP\/1\.1 413 /);
+				expect(ended, kind).toBe('bytes');
 				expect(readAtClose - readAtAnswer, kind).toBeLessThanOrEqual(LINGER_BYTES + 1024 * 1024);
 				expect(closed - flushed, kind).toBeLessThan(LINGER_MS + 3_000);
 			} finally {
@@ -202,8 +219,9 @@ describe("a 413's close waits for its client, within bounds", () => {
 		);
 		try {
 			await expect.poll(() => lingers.length > at).toBe(true);
-			const { flushed, closed } = (await lingers[at]) as Linger;
+			const { flushed, closed, ended } = (await lingers[at]) as Linger;
 			expect(read.text).toMatch(/^HTTP\/1\.1 200 [\s\S]*HTTP\/1\.1 413 /);
+			expect(ended).toBe('timeout');
 			expect(closed - flushed).toBeGreaterThanOrEqual(LINGER_MS - 250);
 		} finally {
 			socket.destroy();
@@ -236,11 +254,12 @@ describe("a 413's close waits for its client, within bounds", () => {
 		flood();
 		try {
 			await expect.poll(() => lingers.length > at).toBe(true);
-			const { readAtAnswer, readAtClose } = (await lingers[at]) as Linger;
+			const { readAtAnswer, readAtClose, ended } = (await lingers[at]) as Linger;
 			// Past the connection's budget its socket is destroyed, so a client flooding this fast may lose the 413 to the
 			// reset, as an abusive client may: what matters is that nothing more ran or was answered.
 			expect((text.match(/HTTP\/1\.1 /g) ?? []).length).toBeLessThanOrEqual(1);
 			expect(handled - before).toBe(1);
+			expect(ended).toBe('bytes');
 			expect(readAtClose - readAtAnswer).toBeLessThanOrEqual(LINGER_BYTES + 1024 * 1024);
 		} finally {
 			socket.destroy();
@@ -269,11 +288,13 @@ describe("a 413's close waits for its client, within bounds", () => {
 			flood();
 			try {
 				await expect.poll(() => lingers.length > at).toBe(true);
-				const { readAtAnswer, readAtClose, flushed, closed } = (await lingers[at]) as Linger;
-				expect(handled - before).toBe(1);
-				expect(readAtClose - readAtAnswer).toBeLessThanOrEqual(LINGER_BYTES + 1024 * 1024);
-				// Cut at the cap, long before `LINGER_MS`.
-				expect(closed - flushed).toBeLessThan(LINGER_MS / 2);
+				const { readAtAnswer, readAtClose, ended } = (await lingers[at]) as Linger;
+				const kind = next.includes('x-pad') ? 'padded' : 'small';
+				expect(handled - before, kind).toBe(1);
+				expect(readAtClose - readAtAnswer, kind).toBeLessThanOrEqual(LINGER_BYTES + 1024 * 1024);
+				// Cut at once by the unserved-request cap rather than the `LINGER_MS` timer; only the socket's
+				// `close` event is late under load while Node finishes parsing requests already in the buffer (#4963).
+				expect(ended, kind).toBe('requests');
 			} finally {
 				socket.destroy();
 			}
