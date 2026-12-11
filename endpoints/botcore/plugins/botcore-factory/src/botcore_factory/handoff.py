@@ -636,6 +636,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
     queue_heads = (
         _queue_heads(factory, actions) if any(r.get("session") is True for r, _ in eligible) else {}
     )
+    blocked_heads: set[tuple[str, str]] = set()
     for req, req_issues in eligible:
         req_id = str(req["id"])
         branch = str(req["branch"])
@@ -645,47 +646,35 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         waiting = next(
             (e for e in [*state["queue"], *state["held"]] if e.get("branch") == branch), None
         )
-        if waiting is not None and waiting.get("state") == MERGE_QUEUED:
-            continue
-        if _kept_refused(state, branch, head):
-            # A recovery refused this head and could not take its ref out: the request waits
-            # with it for lane-host-set recover to retry (#4673).
-            actions.append(
-                f"held handoff {req_id}: a recovery refused {branch} at {head} and kept its ref; "
-                "lane-host-set recover on this host judges it again"
-            )
+        if _kept_or_blocked(state, waiting, blocked_heads, req_id, branch, head, actions):
             continue
         cell = next((c for c in state["cells"] if c.get("branch") == branch), None)
         if is_session and queue_heads is None:
             continue
-        stale = _stale(req, cell, queue_heads or {})
-        if stale is not None:
-            _record_ingested_id(state, req_id)
-            _drop_inbox_ref(factory, req_id)
-            actions.append(f"dropped handoff {req_id} ({stale})")
+        if _drop_if_stale(factory, state, req, cell, queue_heads or {}, at, actions):
             continue
         if waiting is not None and waiting.get("head") == head:
-            if (
-                _settle_same_head(
-                    factory,
-                    state,
-                    waiting,
-                    cell,
-                    req_issues if is_session else None,
-                    req_id,
-                    actions,
-                    at,
-                    trust_once,
-                )
-                and cell is not None
-                and isinstance(req.get("requestedAt"), str)
+            if _settle_same_head(
+                factory,
+                state,
+                waiting,
+                cell,
+                req_issues if is_session else None,
+                req,
+                actions,
+                at,
+                trust_once,
             ):
-                cell["handoffAt"] = req["requestedAt"]
+                if cell is not None and isinstance(req.get("requestedAt"), str):
+                    cell["handoffAt"] = req["requestedAt"]
+            else:
+                _note_unadmitted_head(state, queue_heads, blocked_heads, branch, head, req_id)
             continue
         judged = req_issues if is_session and req_issues is not None else None
         if judged is None:
             judged = list((cell or {}).get("issues", []))
         if not _admits_its_issues(factory, req, head, judged, state, at, actions, trust_once):
+            _note_unadmitted_head(state, queue_heads, blocked_heads, branch, head, req_id)
             continue
         if is_session:
             req_title = req.get("title") if isinstance(req.get("title"), str) else None
@@ -750,6 +739,67 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         actions.append(f"ingested handoff {branch} from {machine}")
         ingested += 1
     return ingested
+
+
+def _kept_or_blocked(
+    state: dict[str, Any],
+    waiting: dict[str, Any] | None,
+    blocked_heads: set[tuple[str, str]],
+    req_id: str,
+    branch: str,
+    head: str,
+    actions: list[str],
+) -> bool:
+    if (branch, head.lower()) in blocked_heads:
+        return True
+    if waiting is not None and waiting.get("state") == MERGE_QUEUED:
+        return True
+    if _kept_refused(state, branch, head):
+        # A recovery refused this head and could not take its ref out: the request waits
+        # with it for lane-host-set recover to retry (#4673).
+        actions.append(
+            f"held handoff {req_id}: a recovery refused {branch} at {head} and kept its ref; "
+            "lane-host-set recover on this host judges it again"
+        )
+        return True
+    return False
+
+
+def _drop_if_stale(
+    factory: Factory,
+    state: dict[str, Any],
+    req: dict[str, Any],
+    cell: dict[str, Any] | None,
+    heads: dict[str, str],
+    at: str,
+    actions: list[str],
+) -> bool:
+    stale = _stale(req, cell, heads)
+    if stale is None:
+        return False
+    req_id = str(req["id"])
+    _record_ingested_id(state, req_id)
+    _drop_inbox_ref(factory, req_id)
+    _forget_waiting(state, req_id, at, "inbox")
+    actions.append(f"dropped handoff {req_id} ({stale})")
+    return True
+
+
+def _note_unadmitted_head(
+    state: dict[str, Any],
+    queue_heads: dict[str, str] | None,
+    blocked_heads: set[tuple[str, str]],
+    branch: str,
+    head: str,
+    req_id: str,
+) -> None:
+    """After a request is refused, dropped or left waiting, keep later same-tick requests for the
+    same branch/head from bypassing it: drop the cached ref when deleted, else block this head."""
+    if req_id in state["lane"].get("ingestedHandoffs", []):
+        if queue_heads:
+            queue_heads.pop(branch, None)
+    else:
+        blocked_heads.add((branch, head.lower()))
 
 
 def _queue_heads(factory: Factory, actions: list[str]) -> dict[str, str] | None:

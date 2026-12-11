@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from botcore_factory import queue
@@ -45,6 +46,18 @@ def _waiting_map(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     if not isinstance(waiting, dict):
         waiting = state["lane"]["handoffsWaiting"] = {}
     return cast("dict[str, dict[str, Any]]", waiting)
+
+
+def waiting_branches(state: dict[str, Any]) -> set[str]:
+    """Branches with a hand-off waiting on a failed read: their queued entries wait too."""
+    waiting = state["lane"].get("handoffsWaiting")
+    if not isinstance(waiting, dict):
+        return set()
+    return {
+        str(row["branch"])
+        for row in waiting.values()
+        if isinstance(row, dict) and isinstance(row.get("branch"), str)
+    }
 
 
 def _forget_waiting(state: dict[str, Any], req_id: str, at: str, by: str) -> None:
@@ -106,51 +119,111 @@ def _note_waiting(
         actions.append(f"handoff {req_id} still waits on reading {what}")
 
 
+@dataclass(frozen=True, slots=True)
+class _Admitted:
+    """Issues passed the author rule (or there is no rule or no issues)."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Wait:
+    """A transient read failure (``issue`` is ``None`` when the base's list failed)."""
+
+    issue: int | None
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class _MissingIssue:
+    """An issue does not exist on GitHub (``IssueNotFound``): no later read will pass."""
+
+    number: int
+    why: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Refused:
+    """The author rule refused the issues as unaccepted outside work."""
+
+    refusal: Refusal
+
+
+_Judgement = _Admitted | _Wait | _MissingIssue | _Refused
+
+
+def _dequeue_same_head(
+    state: dict[str, Any],
+    waiting: dict[str, Any],
+    cell: dict[str, Any] | None,
+    req_id: str,
+    why: str,
+    at: str,
+    actions: list[str],
+) -> bool:
+    """Remove a queued or held entry whose same-head request failed judgement; returns ``False``
+    when the lane has already started it, leaving the request for a later tick."""
+    branch, head = str(waiting["branch"]), str(waiting["head"])
+    if waiting.get("state") not in ("queued", "held"):
+        _forget_waiting(state, req_id, at, "refused")
+        actions.append(f"kept the refused hand-off {req_id} while {branch} runs")
+        return False
+    for key in ("queue", "held"):
+        state[key] = [e for e in state[key] if e is not waiting]
+    if cell is not None and cell.get("state") in ("queued", "held"):
+        cell["state"] = "working"
+    # A gate-change hold on the attempt now gone waits for no one.
+    answer(state, "lane-drop", at, branch=branch)
+    actions.append(f"dequeued {branch} at {head}: {why}")
+    return True
+
+
 def _settle_same_head(  # noqa: PLR0913 - the ingest tick's state, read once per tick
     factory: Factory,
     state: dict[str, Any],
     waiting: dict[str, Any],
     cell: dict[str, Any] | None,
     issues: list[int] | None,
-    req_id: str,
+    req: dict[str, Any],
     actions: list[str],
     at: str,
     base_trust: Callable[[], Trust | None],
 ) -> bool:
     """A request for the head already waiting (#4673): a recovery between the sender's ref and
     its request queued the head without the request's issues. Those it adds are judged with
-    the entry's: accepted, they join the entry and its cell; refused, the hand-off is refused
-    as ingest refuses any, the entry going if the lane has not started it. A failed read, or
-    an entry the lane has started, leaves the request for a later tick; whether it was taken."""
+    the entry's: accepted, they join the entry and its cell; refused or closing a missing
+    issue, the hand-off is dropped as ingest drops any, the entry going if the lane has not
+    started it. A failed read (recorded as waiting, #4865), or an entry the lane has started,
+    leaves the request for a later tick; returns whether the request was taken in."""
+    req_id = str(req["id"])
     branch, head = str(waiting["branch"]), str(waiting["head"])
     have = _int_issues(waiting.get("issues"))
     added = [n for n in issues or [] if n not in have]
     if added:
         union = [*have, *added]
-        refusal = _judge_issues(factory, branch, union, base_trust)
-        if refusal is None:
+        verdict = _judge_issues(factory, branch, union, base_trust)
+        if isinstance(verdict, _Wait):
+            _note_waiting(state, req, verdict.issue, verdict.reason, at, actions)
             return False
-        if refusal:
-            if waiting.get("state") not in ("queued", "held"):
-                actions.append(f"kept the refused hand-off {req_id} while {branch} runs")
-                return False
-            for key in ("queue", "held"):
-                state[key] = [e for e in state[key] if e is not waiting]
-            if cell is not None and cell.get("state") in ("queued", "held"):
-                cell["state"] = "working"
-            # A gate-change hold on the attempt now gone waits for no one.
-            answer(state, "lane-drop", at, branch=branch)
-            actions.append(f"dequeued {branch} at {head}: {refusal}")
-            if not _forget_refused_head(factory, state, branch, head, actions):
-                return False
-            actions.append(f"dropped handoff {req_id}: {refusal}")
-        else:
-            waiting["issues"] = union
-            if cell is not None:
-                cell["issues"] = sorted({*_int_issues(cell.get("issues")), *added})
-            actions.append(f"added issues {added} to {branch} from hand-off {req_id}")
+        if isinstance(verdict, _MissingIssue):
+            if _dequeue_same_head(
+                state, waiting, cell, req_id, f"issue #{verdict.number} not found", at, actions
+            ):
+                _drop_for_missing_issue(
+                    factory, req, head, verdict.number, verdict.why, state, at, actions
+                )
+            return False
+        if isinstance(verdict, _Refused):
+            if _dequeue_same_head(
+                state, waiting, cell, req_id, verdict.refusal.message, at, actions
+            ):
+                _drop_for_refusal(factory, req, head, verdict.refusal, state, at, actions)
+            return False
+        waiting["issues"] = union
+        if cell is not None:
+            cell["issues"] = sorted({*_int_issues(cell.get("issues")), *added})
+        actions.append(f"added issues {added} to {branch} from hand-off {req_id}")
     _record_ingested_id(state, req_id)
     _drop_inbox_ref(factory, req_id)
+    _forget_waiting(state, req_id, at, "lane-handoff")
     return True
 
 
@@ -160,26 +233,37 @@ def _int_issues(value: Any) -> list[int]:
 
 def _judge_issues(
     factory: Factory, branch: str, issues: list[int], base_trust: Callable[[], Trust | None]
-) -> str | None:
-    """The author rule's refusal of ``issues`` for ``branch``, ``""`` when it admits them, or
-    ``None`` when they cannot be read, or when the base's trusted-author list cannot: judged by
-    it, the owner's own work would be refused."""
+) -> _Judgement:
+    """Judge ``issues`` for ``branch`` by the base's trusted-author list (#4164, #4166, #4865).
+
+    Returns ``_Admitted`` when admitted, ``_Wait`` when the base's list or an issue read failed
+    in a way that may pass, ``_MissingIssue`` when an issue does not exist on GitHub (reading
+    the rest after a transient error so a missing issue drops the request now), or ``_Refused``
+    when the author rule refuses them as unaccepted outside work."""
     if not issues:
-        return ""
+        return _Admitted()
     trust = base_trust()  # The base's list, not this checkout's (#4164).
     if trust is None:
-        return ""
+        return _Admitted()
     if trust.problem:
-        return None
-    try:
-        rows = [factory.world.github.get_issue(number) for number in issues]
-    except WorldError:
-        return None
+        return _Wait(None, trust.problem)
+    rows = []
+    failed: tuple[int, str] | None = None
+    for number in issues:
+        try:
+            rows.append(factory.world.github.get_issue(number))
+        except IssueNotFound as gone:
+            return _MissingIssue(number, str(gone))
+        except WorldError as exc:
+            # Read the rest: a missing issue among them drops the request now.
+            failed = failed or (number, str(exc) or type(exc).__name__)
+    if failed is not None:
+        return _Wait(failed[0], failed[1])
     try:
         queue._check_outside_work(factory, branch, {"issues": issues}, rows, trust)
     except Refusal as refused:
-        return refused.message
-    return ""
+        return _Refused(refused)
+    return _Admitted()
 
 
 def _admits_its_issues(
@@ -198,53 +282,48 @@ def _admits_its_issues(
     issue that does not exist, or outside work the owner has not accepted, drops it (#4166), once
     its head is secured. A list that cannot be read or used trusts no one, so it judges nothing:
     the request waits, as a failed read's does, rather than lose the owner's own work (#4813)."""
-    if not issues:
+    verdict = _judge_issues(factory, str(req["branch"]), issues, base_trust)
+    if isinstance(verdict, _Admitted):
         return True
-    trust = base_trust()  # The base's list, not this checkout's (#4164).
-    if trust is None:
-        return True
-    if trust.problem:
-        _note_waiting(state, req, None, trust.problem, at, actions)
+    if isinstance(verdict, _Wait):
+        _note_waiting(state, req, verdict.issue, verdict.reason, at, actions)
         return False
+    if isinstance(verdict, _MissingIssue):
+        _drop_for_missing_issue(factory, req, head, verdict.number, verdict.why, state, at, actions)
+        return False
+    _drop_for_refusal(factory, req, head, verdict.refusal, state, at, actions)
+    return False
+
+
+def _drop_for_refusal(
+    factory: Factory,
+    req: dict[str, Any],
+    head: str,
+    refused: Refusal,
+    state: dict[str, Any],
+    at: str,
+    actions: list[str],
+) -> None:
+    """Drop a request whose issues the author rule refused, once its head is secured (#4673)."""
     req_id = str(req["id"])
     branch = str(req["branch"])
-    rows = []
-    failed: tuple[int, str] | None = None
-    for number in issues:
-        try:
-            rows.append(factory.world.github.get_issue(number))
-        except IssueNotFound as gone:
-            _drop_for_missing_issue(factory, req, head, number, str(gone), state, at, actions)
-            return False
-        except WorldError as exc:
-            # Read the rest: a missing issue among them drops the request now.
-            failed = failed or (number, str(exc) or type(exc).__name__)
-    if failed is not None:
-        _note_waiting(state, req, failed[0], failed[1], at, actions)
-        return False
-    try:
-        queue._check_outside_work(factory, branch, {"issues": issues}, rows, trust)
-    except Refusal as refused:
-        # The request goes only once its head is secured (#4673): else it waits for the next tick.
-        if _forget_refused_head(factory, state, branch, head, actions):
-            _record_ingested_id(state, req_id)
-            _drop_inbox_ref(factory, req_id)
-            _forget_waiting(state, req_id, at, "dropped")
-            # The sender learns why, as for a missing issue: a silent drop looks lost.
-            emit(
-                state,
-                at,
-                "handoff-dropped",
-                branch=branch,
-                machine=str(req.get("machine") or "remote"),
-                reason="not-dispatchable",
-                detail=(
-                    f"The lane dropped hand-off {req_id}: {refused.message}. {refused.suggestion}"
-                ),
-            )
-            actions.append(f"dropped handoff {req_id}: {refused.message}")
-        return False
-    return True
+    if not _forget_refused_head(factory, state, branch, head, actions):
+        _forget_waiting(state, req_id, at, "refused")
+        return
+    _record_ingested_id(state, req_id)
+    _drop_inbox_ref(factory, req_id)
+    _forget_waiting(state, req_id, at, "dropped")
+    # The sender learns why, as for a missing issue: a silent drop looks lost.
+    emit(
+        state,
+        at,
+        "handoff-dropped",
+        branch=branch,
+        machine=str(req.get("machine") or "remote"),
+        reason="not-dispatchable",
+        detail=f"The lane dropped hand-off {req_id}: {refused.message}. {refused.suggestion}",
+    )
+    actions.append(f"dropped handoff {req_id}: {refused.message}")
 
 
 def _forget_refused_head(
@@ -286,6 +365,7 @@ def _drop_for_missing_issue(
     req_id = str(req["id"])
     branch = str(req["branch"])
     if not _forget_refused_head(factory, state, branch, head, actions):
+        _forget_waiting(state, req_id, at, "refused")
         return
     _record_ingested_id(state, req_id)
     _drop_inbox_ref(factory, req_id)
