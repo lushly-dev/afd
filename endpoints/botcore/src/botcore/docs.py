@@ -368,7 +368,7 @@ close; and the review findings of merged pull requests, with the checks on the s
 made on, the proof of a check added for it and what was decided. Both commands work on the
 repository of the checkout they are called from (`owner/name` from its `origin`); two
 repositories' records are never mixed. Design:
-`docs/features/active/test-effectiveness/` in lushly-dev/afd.
+`docs/features/complete/test-effectiveness/` in lushly-dev/afd.
 
 ## gate_outcome_collect(since_days=7, sources=["ci"], requests=1000, rebuild=False)
 Reads, through `gh api`, the Actions runs created in the last `since_days` whole UTC days

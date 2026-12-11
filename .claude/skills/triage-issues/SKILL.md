@@ -22,7 +22,7 @@ node scripts/issue-labels.mjs check [<n>...] [--json]     # violations, untriage
 node scripts/issue-labels.mjs check --labels status:planned,execution:bounded [--assigned] --author <login>
 node scripts/issue-labels.mjs dispatch [--json]           # what a cell may take, in order
 node scripts/triage-gate-decisions.mjs check [--json]     # contradicted/due gate decisions (read-only)
-node scripts/triage-gate-decisions.mjs file [--json]      # file missing sub-issues under #1387
+node scripts/triage-gate-decisions.mjs file [--json]      # file missing sub-issues under #1549
 ```
 
 Exit 0 is clean, 1 a violation, difference or unfiled/unattached decision in the
@@ -57,9 +57,9 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
    machine; exit 2 means a failed read or write — stop and report it. On the
    foreman or owner gateway route in a mutating mode, file each untracked
    contradicted or due decision reported by `check --json` through gateway
-   `issue-create` (with `labels: ["status:triage", ...]`, `parent: 1387`, and a
+   `issue-create` (with `labels: ["status:triage", ...]`, `parent: 1549`, and a
    stable `dedupe_key`) and attach any existing unparented match with `issue-set`
-   (`parent: 1387`), so the next step classifies it in the same pass.
+   (`parent: 1549`), so the next step classifies it in the same pass.
 3. Run `check`. Untriaged means no status label or only `status:triage`; "accepted" lists
    deferred issues the owner has since given `intake:accepted`, which you classify too.
    `status:in-progress` is a claim (a cell's or a session's, through
@@ -211,7 +211,7 @@ claim or close the issue.
 
 Writes are labels (never `status:parked`, which only the owner adds or removes),
 adding an assignee, one deferral comment, sub-issue links, and
-(in mutating modes) filing sub-issues under `#1387` for contradicted or due gate
+(in mutating modes) filing sub-issues under `#1549` for contradicted or due gate
 decisions via `scripts/triage-gate-decisions.mjs`, and a unit's next-major epic
 with its `units.<unit>.epic` line (question 4). Opening and closing any other epic
 belong to the session that activates or completes its plan

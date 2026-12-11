@@ -1,7 +1,7 @@
 /**
  * The record of what each `pnpm verify` run on this machine planned, ran and passed, on which tree,
  * so that a local run can stand beside CI's runs as a run of the same checks (the test-effectiveness
- * plan, docs/features/active/test-effectiveness/). Botcore's gate outcome collector reads it.
+ * plan, docs/features/complete/test-effectiveness/). Botcore's gate outcome collector reads it.
  *
  * This is not `verify-record.mjs`, the pass pre-push accepts: that is one file per worktree, kept
  * only for a full pass on a clean commit. This one holds every run that planned a step, passed or

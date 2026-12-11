@@ -1,7 +1,7 @@
 # Gate decisions
 
 One file for each change made on the test-effectiveness evidence
-([the plan](../../../docs/features/active/test-effectiveness/test-effectiveness.proposal.md#decisions-and-what-came-of-them)):
+([the plan](../../../docs/features/complete/test-effectiveness/test-effectiveness.proposal.md#decisions-and-what-came-of-them)):
 a finding settled or corrected after its pull request, a fix commit's `Found-by:` line corrected,
 a check added for a class in an area, or a workflow/check decision (`trigger-narrowed`,
 `moved-to-daily`, `kept`, `restored`, `retired`). One file each, so two branches never edit the

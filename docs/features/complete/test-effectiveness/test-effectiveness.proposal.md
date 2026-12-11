@@ -7,8 +7,8 @@ claims a cause that the evidence does not hold. A session writes three things it
 today, each from a fixed list: a finding's class and disposition, the decision about its check,
 and a line on a fix commit that says how the bug was found.
 
-Proposed 2026-11-24, from the owner's request the same day, and active since then: progress is
-in [STATUS.md](STATUS.md). It was revised twice before it was approved, after an independent
+Proposed 2026-11-24, from the owner's request the same day, and active until it was archived,
+partially complete, on 2026-12-11: progress and remaining follow-ups are in [STATUS.md](STATUS.md). It was revised twice before it was approved, after an independent
 review ([The review](#the-review)) and after its jobs were walked ([Jobs](#jobs)). It extends
 the test integrity epic ([#1387](https://github.com/lushly-dev/afd/issues/1387)), whose
 test-change report it adds to.
@@ -694,11 +694,13 @@ share of changes it could attribute.
 
 There is no measures command here. An earlier draft had one, and two walks found that no job
 needed it: a Health measures file is read by the dashboard's trend, which needs dated reports
-kept over time, and that is step 8 of #1387 and is not built. The comparison of two periods
-answers the owner's question meanwhile. When the dated history exists, a producer writes these
-figures as a measures file, as #1387's other producers do, with the report's sample rules: a
-value that rests on too few observations is left out, and every direction is `neutral`. That is
-a line in #1387's plan, not a command of this feature.
+kept over time (step 8 of #1387). The comparison of two periods (`gate-outcome-report
+--compare-ending-days-ago`, Phase 5) answers the owner's question instead. On 2026-12-11, when
+closing #1387, the Health measures producer was recorded as **dropped (not planned)**:
+`.github/workflows/health-history.yml` runs on GitHub Actions, which cannot read the
+local/Drive-synced `gate-outcome` record, and `gate-outcome-report --compare-ending-days-ago`
+already covers the period-over-period comparison need. It can be reopened if someone later
+needs a dated gate-outcome trend on the Health dashboard.
 
 ### The record and the commands
 
@@ -893,7 +895,7 @@ attributed, and what is known not to be seen.
 
 Not planned here, and named so that they are not assumed: a mutation-testing pilot, which waits
 for the record to show a gap it would close; a record of which single test failed across all
-runs; a measures file, which waits for #1387's dated history; and giving reviewers a state a
+runs; a measures file, dropped on 2026-12-11 ([Measures](#measures)); and giving reviewers a state a
 check failed on to see whether they report the defect, which is the owner's to decide.
 
 ## Exit criteria

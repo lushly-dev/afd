@@ -232,7 +232,7 @@ def test_a_repository_without_the_list_gets_the_nearest_folder_with_a_manifest()
         ("endpoints/botcore/provenance/adaptations.json", True),
         ("endpoints/botcore/src/botcore/provenance/provenance.json", True),
         ("foundations/violet/PROVENANCE/upstream-selected.json", True),
-        ("docs/features/active/test-effectiveness/STATUS.md", True),
+        ("docs/features/complete/test-effectiveness/STATUS.md", True),
         ("docs/page.mdx", True),
         ("AGENTS.md", True),
         ("README.md", True),

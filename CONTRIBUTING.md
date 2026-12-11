@@ -163,7 +163,7 @@ Tests use Vitest with explicit imports (`describe`, `it`, `expect` from `'vitest
 
 ### What to test
 
-Authors write tests by these rules, and reviewers ask for tests only by them. They hold in all four languages and in every unit here. The gates still apply. Nothing here changes the rules on weakening a test ([maintain-gates](.claude/skills/maintain-gates/SKILL.md)) or on retiring one, which takes the owner's approval each time ([test-effectiveness, decision 2](docs/features/active/test-effectiveness/STATUS.md#the-owners-decisions)).
+Authors write tests by these rules, and reviewers ask for tests only by them. They hold in all four languages and in every unit here. The gates still apply. Nothing here changes the rules on weakening a test ([maintain-gates](.claude/skills/maintain-gates/SKILL.md)) or on retiring one, which takes the owner's approval each time ([test-effectiveness, decision 2](docs/features/complete/test-effectiveness/STATUS.md#the-owners-decisions)).
 
 - Test behaviour that can break: a command's rules and the errors it returns, authorization and approval guards, what each surface exposes, wire formats and parsing, state changes, concurrency fixes, migrations, and the logic a bug fix changed. Leave out what the types or a schema already guarantee, the wording of a message, tests that mirror a mock's calls, wiring that only passes a value through, and static renders (a test that only asserts that markup appears).
 - Extend before you add. When an existing test or table covers the behaviour, add a row or an assertion there; write a new case, and above all a new file, only when none fits.

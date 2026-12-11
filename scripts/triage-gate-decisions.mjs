@@ -2,7 +2,7 @@
 
 /**
  * Inspect contradicted and due gate decisions from `gate-outcome-report --by decision`
- * and file sub-issues under the Test effectiveness epic (#1387) for any that do not
+ * and file sub-issues under the Software Factory epic (#1549) for any that do not
  * already have an open tracking issue.
  *
  * Usage:
@@ -37,7 +37,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-export const DEFAULT_EPIC = 1387;
+export const DEFAULT_EPIC = 1549;
 export const DEFAULT_REPO = 'lushly-dev/afd';
 export const DEFAULT_LABELS = ['status:triage', 'type:chore', 'area:ci'];
 export const REPORT_LIMIT = 75;

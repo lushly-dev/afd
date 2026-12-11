@@ -292,11 +292,11 @@ describe('findExistingIssue', () => {
 		assert.equal(findExistingIssue('manual-id', open)?.number, 103);
 	});
 
-	it('test_reg_13_plural_title_and_epic_self_exclusion: matches plural "gate decisions" and ignores epic #1387 itself', () => {
+	it('test_reg_13_plural_title_and_epic_self_exclusion: matches plural "gate decisions" and ignores epic #1549 itself', () => {
 		const open = [
 			{
 				number: DEFAULT_EPIC,
-				title: 'Epic: Test integrity and trends',
+				title: 'Epic: Software Factory',
 				body: 'Roll-up lists Gate decision: `ci-browser-daily` in summary.',
 			},
 			{
@@ -328,7 +328,7 @@ describe('formatDecisionIssue, formatTarget, SKILL.md & labels contract', () => 
 		);
 		assert.equal(spec.title, 'chore(ci): review contradicted gate decision ci-browser-daily');
 		assert.ok(spec.body.includes(decisionMarker('ci-browser-daily')));
-		assert.ok(spec.body.includes('#1387'));
+		assert.ok(spec.body.includes('#1549'));
 		assert.ok(spec.body.includes('scheduled run `9012`'));
 		assert.ok(!spec.body.includes('--by decision --decision'));
 	});
@@ -414,11 +414,11 @@ describe('triage-gate-decisions CLI modes', () => {
 		assert.ok(!calls.some((c) => c.some((a) => a.includes('addSubIssue'))));
 	});
 
-	it('file mode creates issues, attaches sub-issues under #1387 with readback, and does not duplicate on re-run', () => {
+	it('file mode creates issues, attaches sub-issues under #1549 with readback, and does not duplicate on re-run', () => {
 		const fake = fakeGh({ nextNumber: 4100 });
 		const report = reportJson([CONTRADICTED_ROW, DUE_ROW]);
 
-		// First pass: files both decisions and attaches both under #1387
+		// First pass: files both decisions and attaches both under #1549
 		const first = execCli(['file', '--json'], {
 			gh: fake.gh,
 			spawn: makeFakeSpawn([{ status: 0, stdout: report, stderr: '' }]).spawn,
@@ -429,12 +429,12 @@ describe('triage-gate-decisions CLI modes', () => {
 		assert.deepEqual(
 			firstData.filed.map((f) => [f.decision, f.number, f.epic]),
 			[
-				['ci-browser-daily', 4100, 1387],
-				['docs-narrow-trigger', 4101, 1387],
+				['ci-browser-daily', 4100, 1549],
+				['docs-narrow-trigger', 4101, 1549],
 			]
 		);
-		assert.equal(fake.parents.get(4100), 1387);
-		assert.equal(fake.parents.get(4101), 1387);
+		assert.equal(fake.parents.get(4100), 1549);
+		assert.equal(fake.parents.get(4101), 1549);
 
 		// Second pass against the same fake GitHub store: zero duplicates created!
 		const callsBeforeSecond = fake.calls.length;
@@ -471,13 +471,13 @@ describe('triage-gate-decisions CLI modes', () => {
 			},
 			{
 				status: 0,
-				stdout: JSON.stringify({ data: { addSubIssue: { issue: { number: 1387 } } } }),
+				stdout: JSON.stringify({ data: { addSubIssue: { issue: { number: 1549 } } } }),
 				stderr: '',
 			},
 			{
 				status: 0,
 				stdout: JSON.stringify({
-					data: { repository: { issue: { parent: { number: 1387 } } } },
+					data: { repository: { issue: { parent: { number: 1549 } } } },
 				}),
 				stderr: '',
 			},
@@ -520,7 +520,7 @@ describe('triage-gate-decisions CLI modes', () => {
 		assert.equal(checkData.unattached.length, 1);
 		assert.equal(checkData.unattached[0].issue, 5000);
 
-		// Run 2: self-heals by attaching #5000 under #1387 AND creating+attaching #5001
+		// Run 2: self-heals by attaching #5000 under #1549 AND creating+attaching #5001
 		const run2 = execCli(['file', '--json'], {
 			gh: fake.gh,
 			spawn: makeFakeSpawn([{ status: 0, stdout: report, stderr: '' }]).spawn,
@@ -531,8 +531,8 @@ describe('triage-gate-decisions CLI modes', () => {
 		assert.equal(run2Data.attached[0].issue, 5000);
 		assert.equal(run2Data.filed.length, 1);
 		assert.equal(run2Data.filed[0].number, 5001);
-		assert.equal(fake.parents.get(5000), 1387);
-		assert.equal(fake.parents.get(5001), 1387);
+		assert.equal(fake.parents.get(5000), 1549);
+		assert.equal(fake.parents.get(5001), 1549);
 	});
 
 	it('test_reg_03_issue_limit_fails_closed: refuses to proceed when gh issue list hits ISSUE_LIMIT', () => {
@@ -881,8 +881,8 @@ describe('triage-gate-decisions CLI modes', () => {
 		assert.equal(fileRes.code, 0, fileRes.err);
 		const fileData = JSON.parse(fileRes.out);
 		assert.equal(fileData.filed.length, 2);
-		assert.equal(fake.parents.get(4200), 1387);
-		assert.equal(fake.parents.get(4201), 1387);
+		assert.equal(fake.parents.get(4200), 1549);
+		assert.equal(fake.parents.get(4201), 1549);
 
 		// Re-running file produces zero duplicates
 		const rerunRes = execCli(['file', '--json'], {
