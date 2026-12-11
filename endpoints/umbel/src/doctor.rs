@@ -977,7 +977,7 @@ fn person_local(config: Option<&crate::workspace::Config>) -> Check {
         .collect();
     if local.enabled {
         parts.insert(0, format!(
-            "The local person page is enabled at http://{}/d/. It has no sign-in, so a decision made there shows only that something on this machine posted its form, not that a person clicked: an agent can start umbel person page-serve itself and post the form. Loopback is shared by every account on this machine, so another user can read the list and the previews and approve, and any process here can read what they show. Its decisions are recorded as local, never verified, and a call for verified content leaves them out unless a space's verified_levels lists local",
+            "The local person page is enabled at http://{}/d/ (serving stdio and mode-none HTTP callers). It has no sign-in, so a decision made there shows only that something on this machine posted its form, not that a person clicked: an agent can start umbel person page-serve itself and post the form. Loopback is shared by every account on this machine, so another user can read the list and the previews and approve, and any process here can read what they show. Its decisions are recorded as local, never verified, and a call for verified content leaves them out unless a space's verified_levels lists local",
             local.bind
         ));
         // Behind a proxy (A49): the page is reachable from wherever that origin is.

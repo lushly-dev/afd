@@ -202,8 +202,9 @@ pub(crate) struct BeginRequest<'a> {
     /// The context the call would run with.
     pub(crate) context: &'a CommandContext,
     pub(crate) surface: Surface,
-    /// [`NewDecision::binding`]: the relay's MAC of the call's principal binding, `None` at the
-    /// CLI and on the local page.
+    /// [`NewDecision::binding`]: the relay's MAC of the call's principal binding in hosted modes,
+    /// `Some("local:http")` for mode-`none` HTTP local-page decisions (#4672), and `None` at the
+    /// CLI and for stdio local-page decisions.
     pub(crate) binding: Option<String>,
 }
 
@@ -558,7 +559,7 @@ impl PersonService {
             {
                 return Err(unavailable(
                     command,
-                    "the local person page decides only for the workspace's stdio caller",
+                    "the local person page decides only for the workspace's stdio or mode-none HTTP caller",
                 ));
             }
         } else {
@@ -992,7 +993,7 @@ impl PersonService {
         let mut context = CommandContext::new();
         // The person alone, as the host vouches for them after the login: no token narrows them,
         // so they read what their own `readers` (and equivalents) admit. On the local page, which
-        // has no login, the stdio caller the decision is for, as it would read.
+        // has no login, the caller the decision is for, as it would read.
         let actor = if decision.is_local() {
             let mut actor = afd::Actor::new(decision.for_.actor.kind);
             if let Some(id) = &decision.for_.actor.id {
@@ -1162,16 +1163,18 @@ impl PersonService {
         if !self.local {
             return Err(super::not_decided(command));
         }
-        let who = super::for_of_local(self.workspace.config(), context)
-            .map_err(|why| unavailable(command, why))?;
+        let (who, expected_binding) =
+            super::for_of_local_with_binding(self.workspace.config(), context)
+                .map_err(|why| unavailable(command, why))?;
         let digest = afd::input_digest(input).map_err(|_| super::not_decided(command))?;
         let found = self.for_call(command, &digest).await?;
         let now = self.now().await?;
         use crate::shared::person::Status;
-        for decision in found
-            .into_iter()
-            .filter(|decision| decision.is_local() && decision.for_ == who)
-        {
+        for decision in found.into_iter().filter(|decision| {
+            decision.is_local()
+                && decision.for_ == who
+                && decision.binding.as_deref() == expected_binding
+        }) {
             let live = decision.live(now);
             match decision.status {
                 Status::Pending if live => {
@@ -1249,7 +1252,7 @@ impl PersonService {
                 input_digest: &digest,
                 context,
                 surface: Surface::Mcp,
-                binding: None,
+                binding: expected_binding.map(str::to_owned),
             })
             .await?;
         Err(super::local_required(

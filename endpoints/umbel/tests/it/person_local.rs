@@ -1,10 +1,12 @@
-//! The local person page (the Ideas host-review specification, section 6; step H3): in mode
-//! `none` with `[person.local]` enabled, a command whose `person.mcp` is `verified` is registered
-//! for MCP, and a stdio call of it is refused with the page's address; once a person decides on
-//! the loopback page, the same call sent again runs once, told level `local` and the items pulled
-//! out. Nothing else is served this way: not HTTP in mode `none`, not the CLI. The page's own
-//! rules (6.3): no login, a CSRF token bound to the decision and the page shown, a post's
-//! `Origin` exactly `http://<bind>`, and a `Host` exactly the bind, against DNS rebinding.
+//! The local person page (the Ideas host-review specification, section 6; step H3; #4672): in
+//! mode `none` with `[person.local]` enabled, a command whose `person.mcp` is `verified` is
+//! registered for MCP, and a stdio or token-authenticated mode-`none` HTTP (`agent:loopback`)
+//! call of it is refused with the page's address; once a person decides on the loopback page, the
+//! same call sent again by the same caller runs once, told level `local` and the items pulled out.
+//! Stdio and HTTP keep distinct actors and cannot spend each other's decisions; the CLI is not
+//! served this way. The page's own rules (6.3): no login, a CSRF token bound to the decision and
+//! the page shown, a post's `Origin` exactly `http://<bind>`, and a `Host` exactly the bind,
+//! against DNS rebinding.
 use crate::support;
 use std::net::SocketAddr;
 
@@ -187,18 +189,8 @@ async fn a_declined_or_expired_decision_is_answered_once() {
 }
 
 #[tokio::test]
-async fn http_in_mode_none_and_the_cli_are_not_served_this_way() {
+async fn the_cli_is_not_served_by_the_local_page() {
     let local = Local::start().await;
-    // The loopback HTTP agent of mode `none` reaches the command, and is refused.
-    let http = umbel::testkit::mcp::Http::new(&local.host);
-    let response = http
-        .legacy(
-            "tools/call",
-            json!({ "name": "gate-approve", "arguments": { "proposal": "p-1", "confirm": true } }),
-        )
-        .await;
-    let (code, _) = refused(&command_result(&response));
-    assert_eq!(code, "PERSON_VERIFICATION_UNAVAILABLE");
     // At the CLI the command's `verified` surface is the hosted page's, which mode `none` does
     // not serve: refused as before, and no decision is begun.
     let seen = local.seen.clone();
@@ -224,6 +216,468 @@ async fn http_in_mode_none_and_the_cli_are_not_served_this_way() {
         "{}",
         list.text
     );
+}
+
+/// #4672: in mode `none` with `[person.local]` enabled, the token-authenticated HTTP caller
+/// (`agent:loopback`) gets `CONFIRMATION_REQUIRED` with the local page address (using
+/// `person.local.public_origin` when configured), shows up on `/d/`, runs once at level `local`
+/// after approval, and keeps a distinct actor from stdio so neither can spend the other's
+/// decisions.
+#[tokio::test]
+async fn an_http_mode_none_call_uses_the_local_page_and_runs_once_as_local() {
+    let local = Local::start_public(PUBLIC).await;
+    let http = umbel::testkit::mcp::Http::new(&local.host);
+    // Registered and listed over HTTP in mode `none`.
+    let listed = tool_names(&http.legacy("tools/list", json!({})).await);
+    assert!(listed.contains(&"gate-approve".to_owned()), "{listed:?}");
+    assert!(!listed.contains(&"gate-terminal".to_owned()), "{listed:?}");
+
+    let call_http = |proposal: &str| {
+        let http = http.clone();
+        let proposal = proposal.to_owned();
+        async move {
+            let response = http
+                .legacy(
+                    "tools/call",
+                    json!({ "name": "gate-approve", "arguments": { "proposal": proposal, "confirm": true } }),
+                )
+                .await;
+            command_result(&response)
+        }
+    };
+
+    // First call is refused with CONFIRMATION_REQUIRED naming the configured public_origin.
+    let first = call_http("paged").await;
+    let id = decision_of(&first);
+    let (_, error) = refused(&first);
+    assert_eq!(error["retryable"], true);
+    assert_eq!(error["details"]["url"], format!("{PUBLIC}/d/{id}"));
+    assert_eq!(error["details"]["list"], format!("{PUBLIC}/d/"));
+    assert!(
+        error["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("in a browser that reaches {PUBLIC}")),
+        "{error}"
+    );
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+
+    // A second call while pending returns the same decision.
+    assert_eq!(decision_of(&call_http("paged").await), id);
+
+    // The pending decision shows on `/d/`, and `/d/<id>` identifies the HTTP caller.
+    let list = local.open("/d/").await;
+    assert_eq!(list.status, 200, "{}", list.text);
+    assert!(
+        list.text.contains(&format!("href=\"/d/{id}\"")),
+        "{}",
+        list.text
+    );
+    let mut page = local.open(&format!("/d/{id}")).await;
+    assert_eq!(page.status, 200, "{}", page.text);
+    assert!(
+        page.text.contains("For <b>human:ada</b> on this machine"),
+        "{}",
+        page.text
+    );
+    assert!(
+        page.text
+            .contains("<dt>Asked by</dt><dd><code>loopback</code></dd>"),
+        "{}",
+        page.text
+    );
+    assert!(
+        page.text.contains("an agent over HTTP (mode none)"),
+        "{}",
+        page.text
+    );
+
+    // Read every page, pull out page 2's second item, and approve on page 3.
+    for number in 1..=3u32 {
+        let csrf = hidden(&page.text, "csrf");
+        let (action, kept) = match number {
+            3 => ("approve", "&k=0&k=1"),
+            2 => ("next", "&k=0"),
+            _ => ("next", "&k=0&k=1"),
+        };
+        let posted = local
+            .post(
+                &id,
+                &format!("csrf={csrf}&page={number}&decision={action}{kept}"),
+            )
+            .await;
+        if number < 3 {
+            assert_eq!(posted.status, 303, "{}", posted.text);
+            let to = posted.headers["location"].to_str().unwrap().to_owned();
+            page = local
+                .page
+                .get(&to, &[("sec-fetch-site", "same-origin")])
+                .await;
+            assert_eq!(page.status, 200, "{}", page.text);
+        } else {
+            assert_eq!(posted.status, 200, "{}", posted.text);
+            assert!(posted.text.contains("You approved this request"));
+        }
+    }
+
+    // Retry over HTTP runs once at level `local` with excluded items and a valid principal.v2.
+    let ran = call_http("paged").await;
+    assert_eq!(ran["success"], true, "{ran}");
+    let runs = local.seen.of("gate-approve");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["mark"]["level"], "local");
+    assert_eq!(runs[0]["mark"]["method"], "local-page");
+    assert_eq!(runs[0]["mark"]["namespace"], "local");
+    assert_eq!(runs[0]["mark"]["id"], id.as_str());
+    assert_eq!(runs[0]["mark"]["excluded"], json!([item_ids(2)[1]]));
+    assert_eq!(runs[0]["principal"]["transport"], "http");
+    assert_eq!(runs[0]["principal"]["authentication"], "none");
+    assert_eq!(runs[0]["principal"]["actor"]["id"], "loopback");
+    assert_eq!(runs[0]["principal"]["humanPresent"]["level"], "local");
+    assert_eq!(runs[0]["principal"]["humanPresent"]["method"], "local-page");
+    let validator = support::schema_validator("principal.v2");
+    let errors: Vec<String> = validator
+        .iter_errors(&runs[0]["principal"])
+        .map(|error| format!("{error} at {}", error.instance_path()))
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}: {}", runs[0]["principal"]);
+
+    // One-time spend: a third call begins a new decision.
+    let third = call_http("paged").await;
+    assert_ne!(decision_of(&third), id);
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+
+    // Modern (2026-07-28) MCP over HTTP also works end to end.
+    let modern_first = command_result(
+        &http
+            .modern(
+                "tools/call",
+                json!({ "name": "gate-approve", "arguments": { "proposal": "p-modern", "confirm": true } }),
+            )
+            .await,
+    );
+    let modern_id = decision_of(&modern_first);
+    assert_eq!(decide(&local, &modern_id, "approve").await.status, 200);
+    let modern_ran = command_result(
+        &http
+            .modern(
+                "tools/call",
+                json!({ "name": "gate-approve", "arguments": { "proposal": "p-modern", "confirm": true } }),
+            )
+            .await,
+    );
+    assert_eq!(modern_ran["success"], true, "{modern_ran}");
+    assert_eq!(local.seen.runs("gate-approve"), 2);
+}
+
+/// #4672 (risk:high): stdio and mode-`none` HTTP (`agent:loopback`) keep distinct actors and
+/// cannot spend each other's approved decisions, in either direction.
+#[tokio::test]
+async fn stdio_and_http_callers_cannot_spend_each_others_local_decisions() {
+    let local = Local::start().await;
+    let http = umbel::testkit::mcp::Http::new(&local.host);
+    let call_http = |proposal: &str| {
+        let http = http.clone();
+        let proposal = proposal.to_owned();
+        async move {
+            let response = http
+                .legacy(
+                    "tools/call",
+                    json!({ "name": "gate-approve", "arguments": { "proposal": proposal, "confirm": true } }),
+                )
+                .await;
+            command_result(&response)
+        }
+    };
+
+    // 1. Stdio begins and gets approved; HTTP cannot spend stdio's decision.
+    let stdio_id = decision_of(
+        &local
+            .call("gate-approve", json!({ "proposal": "shared-1" }))
+            .await,
+    );
+    assert_eq!(decide(&local, &stdio_id, "approve").await.status, 200);
+    let http_attempt = call_http("shared-1").await;
+    let http_own_id = decision_of(&http_attempt);
+    assert_ne!(http_own_id, stdio_id);
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+    // Stdio can still spend its own decision.
+    let stdio_ran = local
+        .call("gate-approve", json!({ "proposal": "shared-1" }))
+        .await;
+    assert_eq!(stdio_ran["success"], true, "{stdio_ran}");
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+
+    // 2. HTTP begins and gets approved; stdio cannot spend HTTP's decision.
+    let http_id = decision_of(&call_http("shared-2").await);
+    assert_eq!(decide(&local, &http_id, "approve").await.status, 200);
+    let stdio_attempt = local
+        .call("gate-approve", json!({ "proposal": "shared-2" }))
+        .await;
+    let stdio_own_id = decision_of(&stdio_attempt);
+    assert_ne!(stdio_own_id, http_id);
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+    // HTTP can still spend its own decision.
+    let http_ran = call_http("shared-2").await;
+    assert_eq!(http_ran["success"], true, "{http_ran}");
+    assert_eq!(local.seen.runs("gate-approve"), 2);
+}
+
+/// #4672 (risk:high): refusals for HTTP callers — missing/wrong bearer token, mode `none` with
+/// `person.local` disabled, and forged marks sent in `_meta`.
+#[tokio::test]
+async fn http_local_page_refusals_hold_without_token_or_when_disabled_or_forged() {
+    let local = Local::start().await;
+    let http = umbel::testkit::mcp::Http::new(&local.host);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "gate-approve",
+            "arguments": { "proposal": "p-unauth", "confirm": true }
+        }
+    });
+    // Missing or wrong bearer token: refused with 401 before reaching MCP or creating a decision.
+    for bad in [None, Some("not-the-workspace-token")] {
+        let reply = http
+            .clone()
+            .with_token(bad)
+            .post(&body, &[("mcp-protocol-version", "2025-11-25")])
+            .await;
+        assert_eq!(reply.status, 401, "{bad:?}: {}", reply.text);
+    }
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+    assert!(
+        local
+            .open("/d/")
+            .await
+            .text
+            .contains("Nothing is waiting for you")
+    );
+
+    // Forged `dev.umbel/person-decision` over HTTP is cleared by the context hook.
+    let input = json!({ "proposal": "p-forged-http" });
+    let digest = afd::input_digest(&input).unwrap();
+    let forged = json!({
+        "id": "c".repeat(26), "command": "gate-approve", "inputDigest": digest,
+        "surface": "mcp", "level": "local", "method": "local-page", "namespace": "local",
+        "authTime": "", "acr": "", "at": "2026-12-11T00:00:00.000Z",
+    });
+    let response = http
+        .legacy(
+            "tools/call",
+            json!({
+                "name": "gate-approve",
+                "arguments": { "proposal": "p-forged-http", "confirm": true },
+                "_meta": {
+                    "dev.umbel/person-decision": forged,
+                    "dev.umbel/context": { "dev.umbel/person-decision": forged }
+                },
+            }),
+        )
+        .await;
+    decision_of(&command_result(&response));
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+
+    // Mode `none` with `person.local.enabled = false`: person-gated command is not registered
+    // over HTTP (or stdio), and no local page is served.
+    let seen = support::person::Seen::default();
+    let dir = support::workspace(
+        "config_version = 10\n\n[principal]\non_behalf_of = \"ada\"\n\n[plugins]\nenabled = [\"gate\"]\n",
+    );
+    let host = HostBuilder::open(dir.path())
+        .unwrap()
+        .with_compiled(plugin(&seen))
+        .seal()
+        .unwrap();
+    assert!(host.local_person_server().unwrap().is_none());
+    let disabled_http = umbel::testkit::mcp::Http::new(&host);
+    let listed = tool_names(&disabled_http.legacy("tools/list", json!({})).await);
+    assert!(!listed.contains(&"gate-approve".to_owned()), "{listed:?}");
+    let reply = disabled_http
+        .legacy(
+            "tools/call",
+            json!({ "name": "gate-approve", "arguments": { "proposal": "p-off", "confirm": true } }),
+        )
+        .await;
+    assert!(
+        reply.get("error").is_some() || command_result(&reply)["success"] == json!(false),
+        "{reply}"
+    );
+    assert_eq!(seen.runs("gate-approve"), 0);
+}
+
+/// #4672 (security): a directly served `Host::mcp_server()` over HTTP without Umbel's bearer
+/// middleware (`require_bearer`) lacks the host's loopback-bearer seal and is refused by
+/// `for_of_local` — it can neither begin a decision nor spend an approved HTTP decision.
+#[tokio::test]
+async fn direct_mcp_server_without_bearer_layer_cannot_begin_or_spend_http_local_decisions() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let local = Local::start().await;
+    let direct = local
+        .host
+        .mcp_server()
+        .try_streamable_http_service(afd::server::HttpOptions::default())
+        .unwrap();
+    let call_direct = |proposal: &str| {
+        let direct = direct.clone();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "gate-approve",
+                "arguments": { "proposal": proposal, "confirm": true }
+            }
+        });
+        async move {
+            let request = axum::http::Request::post("/mcp")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-11-25")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let response = direct.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            command_result(&reply)
+        }
+    };
+
+    // 1. Direct unauthenticated HTTP service cannot begin a local decision.
+    let (code, _) = refused(&call_direct("p-direct-begin").await);
+    assert_eq!(code, "PERSON_VERIFICATION_UNAVAILABLE");
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+    assert!(
+        local
+            .open("/d/")
+            .await
+            .text
+            .contains("Nothing is waiting for you")
+    );
+
+    // 2. Even after a real bearer-authenticated HTTP caller begins and gets approved, the direct
+    // unauthenticated MCP service cannot spend that decision.
+    let http = umbel::testkit::mcp::Http::new(&local.host);
+    let begun = command_result(
+        &http
+            .legacy(
+                "tools/call",
+                json!({ "name": "gate-approve", "arguments": { "proposal": "p-direct-spend", "confirm": true } }),
+            )
+            .await,
+    );
+    let id = decision_of(&begun);
+    assert_eq!(decide(&local, &id, "approve").await.status, 200);
+    let (code, _) = refused(&call_direct("p-direct-spend").await);
+    assert_eq!(code, "PERSON_VERIFICATION_UNAVAILABLE");
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+
+    // The real bearer-authenticated HTTP caller can still spend its own decision.
+    let ran = command_result(
+        &http
+            .legacy(
+                "tools/call",
+                json!({ "name": "gate-approve", "arguments": { "proposal": "p-direct-spend", "confirm": true } }),
+            )
+            .await,
+    );
+    assert_eq!(ran["success"], true, "{ran}");
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+}
+
+/// #4672 (security): even in a colliding workspace where `principal.local_id = "loopback"` and
+/// `on_behalf_of` is unset (so stdio and HTTP have identical `Actor`s), the persisted transport
+/// binding keeps their decisions distinct in both directions and labels `/d/<id>` accurately.
+#[tokio::test]
+async fn colliding_local_id_loopback_still_isolates_stdio_and_http_decisions() {
+    let (listener, bind) = support::local::bound();
+    let dir = support::workspace(&format!(
+        "config_version = 10\n\n[principal]\nlocal_id = \"loopback\"\n\n[mcp]\nfirst_class_tools = [\"gate-approve\", \"gate-reject\"]\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n\n[plugins]\nenabled = [\"gate\"]\n"
+    ));
+    let seen = support::person::Seen::default();
+    let clock = afd::fixed_clock(1_800_000_000_000);
+    let host = HostBuilder::open(dir.path())
+        .unwrap()
+        .with_compiled(plugin(&seen))
+        .with_auth_clock(clock.clone())
+        .seal()
+        .unwrap();
+    let page = support::local::serve(&host, listener);
+    let local = Local {
+        dir,
+        host,
+        seen,
+        clock,
+        bind,
+        page,
+    };
+    let http = umbel::testkit::mcp::Http::new(&local.host);
+    let call_http = |proposal: &str| {
+        let http = http.clone();
+        let proposal = proposal.to_owned();
+        async move {
+            command_result(
+                &http
+                    .legacy(
+                        "tools/call",
+                        json!({ "name": "gate-approve", "arguments": { "proposal": proposal, "confirm": true } }),
+                    )
+                    .await,
+            )
+        }
+    };
+
+    // 1. Stdio begins -> labeled as stdio on `/d/<id>` -> approved -> HTTP cannot spend it.
+    let stdio_id = decision_of(
+        &local
+            .call("gate-approve", json!({ "proposal": "collide-1" }))
+            .await,
+    );
+    let stdio_page = local.open(&format!("/d/{stdio_id}")).await;
+    assert_eq!(stdio_page.status, 200, "{}", stdio_page.text);
+    assert!(
+        stdio_page
+            .text
+            .contains("an agent over stdio on this machine"),
+        "{}",
+        stdio_page.text
+    );
+    assert_eq!(decide(&local, &stdio_id, "approve").await.status, 200);
+    let http_new_id = decision_of(&call_http("collide-1").await);
+    assert_ne!(http_new_id, stdio_id);
+    assert_eq!(local.seen.runs("gate-approve"), 0);
+    let stdio_ran = local
+        .call("gate-approve", json!({ "proposal": "collide-1" }))
+        .await;
+    assert_eq!(stdio_ran["success"], true, "{stdio_ran}");
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+
+    // 2. HTTP begins -> labeled as HTTP on `/d/<id>` -> approved -> stdio cannot spend it.
+    let http_id = decision_of(&call_http("collide-2").await);
+    let http_page = local.open(&format!("/d/{http_id}")).await;
+    assert_eq!(http_page.status, 200, "{}", http_page.text);
+    assert!(
+        http_page.text.contains("an agent over HTTP (mode none)"),
+        "{}",
+        http_page.text
+    );
+    assert_eq!(decide(&local, &http_id, "approve").await.status, 200);
+    let stdio_new_id = decision_of(
+        &local
+            .call("gate-approve", json!({ "proposal": "collide-2" }))
+            .await,
+    );
+    assert_ne!(stdio_new_id, http_id);
+    assert_eq!(local.seen.runs("gate-approve"), 1);
+    let http_ran = call_http("collide-2").await;
+    assert_eq!(http_ran["success"], true, "{http_ran}");
+    assert_eq!(local.seen.runs("gate-approve"), 2);
 }
 
 #[tokio::test]

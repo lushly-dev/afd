@@ -87,6 +87,7 @@ async fn stdio_calls_are_the_local_agent_with_process_authentication() {
             data["extraKeys"],
             json!([
                 "dev.umbel/claim-groups",
+                "dev.umbel/loopback-bearer-seal",
                 "dev.umbel/person-check",
                 "dev.umbel/person-decision",
                 "dev.umbel/preview-page",
@@ -147,6 +148,7 @@ async fn http_calls_are_the_loopback_agent_with_no_authentication() {
             data["extraKeys"],
             json!([
                 "dev.umbel/claim-groups",
+                "dev.umbel/loopback-bearer-seal",
                 "dev.umbel/person-check",
                 "dev.umbel/person-decision",
                 "dev.umbel/preview-page",
@@ -328,6 +330,13 @@ async fn the_journal_keeps_the_expected_actor_and_a_digest_of_the_expected_conte
             .with_extra("dev.umbel/person-decision", Value::Null)
             .with_extra("dev.umbel/person-check", Value::Null)
             .with_extra("dev.umbel/preview-page", Value::Null)
+            .with_extra(
+                "dev.umbel/loopback-bearer-seal",
+                match transport {
+                    Transport::Http => json!("named only"),
+                    _ => Value::Null,
+                },
+            )
             .with_extra("dev.umbel/request-id", json!("named only"))
             // An HTTP request has a usage slot, whose id the call carries; a stdio one has none.
             .with_extra(

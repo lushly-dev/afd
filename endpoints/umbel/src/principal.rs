@@ -503,6 +503,24 @@ pub(crate) fn hook(
         context
             .extra
             .insert(crate::person::PREVIEW_PAGE_KEY.to_owned(), Value::Null);
+        // Proof that Umbel's mode-`none` HTTP bearer layer validated the workspace bearer token
+        // (#4672): never anything a request brought, and `null` on stdio, in hosted modes, or when
+        // `Host::mcp_server()` is served directly over HTTP without `require_bearer`.
+        if auth.mode == AuthMode::None
+            && request.http_parts().is_some_and(|parts| {
+                parts
+                    .extensions
+                    .get::<crate::surfaces::http::LoopbackBearerVerified>()
+                    .is_some()
+            })
+        {
+            crate::authority::seal_loopback_bearer(&mut context);
+        } else {
+            context.extra.insert(
+                crate::authority::LOOPBACK_BEARER_SEAL_KEY.to_owned(),
+                Value::Null,
+            );
+        }
         // The call line's request id (D217): the W3C trace id of the request's
         // `_meta.traceparent` (MCP 2026-07-28), or a new one; never a value a request brought
         // under this key.

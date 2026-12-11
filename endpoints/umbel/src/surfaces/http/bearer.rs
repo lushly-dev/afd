@@ -1086,12 +1086,20 @@ impl Bearer {
     }
 }
 
+/// Host-owned request extension inserted by [`require_bearer`] only after validating the
+/// workspace's mode-`none` bearer token (#4672). A directly served `Host::mcp_server()` without
+/// Umbel's HTTP router never attaches this, so `for_of_local` refuses unauthenticated HTTP calls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoopbackBearerVerified;
+
 pub(super) async fn require_bearer(
     State(bearer): State<Arc<Bearer>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    request.extensions_mut().remove::<LoopbackBearerVerified>();
     if bearer.permits(request.headers()) {
+        request.extensions_mut().insert(LoopbackBearerVerified);
         next.run(request).await
     } else {
         bearer.refuse(request.headers())
