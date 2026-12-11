@@ -59,7 +59,7 @@ def _init_repo_with_origin(tmp_path: Path) -> tuple[Path, Path, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     run = make_runner(str(repo))
-    run(["git", "init", "--bare", "-q", str(origin)])
+    run(["git", "init", "--bare", "-q", "--initial-branch=main", str(origin)])
     run(["git", "init", "-q", "--initial-branch=main"])
     run(["git", "config", "user.name", "Owner"])
     run(["git", "config", "user.email", "owner@example.org"])

@@ -322,7 +322,10 @@ def _trusting_owner(tmp_path):
         "[plugins.factory]\n", '[plugins.factory]\ntrusted_authors = "trusted-authors.json"\n', 1
     )
     (target / "botcore.toml").write_text(adapter, encoding="utf-8")
-    listed = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]}
+    listed = {
+        "schemaVersion": 1,
+        "issues": [{"kind": "user", "login": "example-owner", "id": 501}],
+    }
     (target / "trusted-authors.json").write_text(json.dumps(listed), encoding="utf-8")
     return target
 
@@ -342,8 +345,9 @@ def _published_sessions(*branches):
     }
 
 
-STRANGER = {"login": "example-stranger", "is_bot": False}
-OWNER = {"login": "example-owner", "is_bot": False}
+# An author is trusted by kind, login and account id together (#4168).
+STRANGER = {"login": "example-stranger", "type": "User", "id": 777}
+OWNER = {"login": "example-owner", "type": "User", "id": 501}
 
 
 def _recovering(make_run, author_104=STRANGER, **more):

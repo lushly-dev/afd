@@ -28,13 +28,38 @@ const TRUST = parseTrustedAuthors(
 	JSON.stringify({
 		schemaVersion: 1,
 		issues: [
-			{ kind: 'user', login: 'owner-person' },
-			{ kind: 'app', login: 'factory-bot' },
+			{ kind: 'user', login: 'owner-person', id: 1 },
+			{ kind: 'app', login: 'factory-bot', id: 2 },
 		],
 	})
 );
-const OWNER = { kind: 'user', login: 'owner-person' };
+const OWNER = { kind: 'user', login: 'owner-person', id: 1 };
 const GH_OWNER = { login: 'owner-person', is_bot: false };
+/** What GraphQL gives for each fixture author: its actor type and numeric id (#4168). */
+const ACTORS = {
+	'owner-person': { __typename: 'User', login: 'owner-person', databaseId: 1 },
+	'factory-bot': { __typename: 'Bot', login: 'factory-bot', databaseId: 2 },
+	mallory: { __typename: 'User', login: 'mallory', databaseId: 66 },
+};
+/** What `gh api users/<login>` gives. */
+const USERS = {
+	'owner-person': { login: 'owner-person', id: 1, type: 'User' },
+	'factory-bot[bot]': { login: 'factory-bot[bot]', id: 2, type: 'Bot' },
+	mallory: { login: 'mallory', id: 66, type: 'User' },
+};
+
+/** GraphQL's answer to the aliased author read: each `i<n>` issue's actor. */
+function graphqlAuthors(issues, args) {
+	const query = args.find((arg) => arg.startsWith('query=')) ?? '';
+	const repository = {};
+	for (const [, n] of query.matchAll(/i(\d+): issue\(number: \d+\)/g)) {
+		const found = issues.find((i) => `${i.number}` === n);
+		const login = found?.author?.login?.replace(/^app\//, '');
+		const actor = found && 'actor' in found ? found.actor : (ACTORS[login] ?? null);
+		repository[`i${n}`] = found ? { author: actor } : null;
+	}
+	return JSON.stringify({ data: { repository } });
+}
 
 const violations = (labels, assigned = false, author = OWNER) =>
 	issueViolations({ labels, assigned, author }, DEFINITIONS, TRUST);
@@ -51,6 +76,12 @@ function fakeGh({ issues = [], prs = [], labels = [], fail = false } = {}) {
 		if (key === 'pr list') return JSON.stringify(prs);
 		if (key === 'label list') return JSON.stringify(labels);
 		if (key === 'label create') return '';
+		if (key === 'api graphql') return graphqlAuthors(issues, args);
+		if (args[0] === 'api' && args[1].startsWith('users/')) {
+			const user = USERS[args[1].slice(6)];
+			if (!user) throw new Error('HTTP 404');
+			return JSON.stringify(user);
+		}
 		throw new Error(`unexpected gh call: ${args.join(' ')}`);
 	};
 	return { gh, calls };
@@ -107,9 +138,11 @@ const issue = (
 	assignees: assignees.map((login) => ({ login })),
 	createdAt,
 	author,
+	url: `https://github.com/lushly-dev/afd/issues/${number}`,
 });
 
 const isRead = ([group, action]) =>
+	(group === 'api' && (action === 'graphql' || action.startsWith('users/'))) ||
 	(group === 'issue' && (action === 'list' || action === 'view')) ||
 	(group === 'pr' && action === 'list') ||
 	(group === 'label' && action === 'list');
@@ -286,7 +319,7 @@ describe('breaking issues', () => {
 	});
 
 	it("holds an outside account's breaking issue for both its author and its closed window", () => {
-		const outside = { ...issue(6, 4321), author: { kind: 'user', login: 'mallory' } };
+		const outside = { ...issue(6, 4321), author: { kind: 'user', login: 'mallory', id: 66 } };
 		assert.deepEqual(reasons([outside], windows({ epic: 4321 })), [
 			[
 				6,
@@ -331,32 +364,37 @@ describe('breaking issues', () => {
 	it('reads the parent from gh and the windows file through dispatch', async () => {
 		const logs = [];
 		const gh = (args) =>
-			args[0] === 'issue'
-				? JSON.stringify([
-						{
-							number: 7,
-							title: 'Remove the old export',
-							state: 'OPEN',
-							labels: planned.map((name) => ({ name })),
-							assignees: [],
-							createdAt: '2030-01-01T00:00:00Z',
-							author: GH_OWNER,
-							url: 'https://github.com/lushly-dev/afd/issues/7',
-							parent: { number: 4321, url: 'https://github.com/lushly-dev/afd/issues/4321' },
-						},
-						{
-							number: 8,
-							title: 'Under another repository epic of the same number',
-							state: 'OPEN',
-							labels: planned.map((name) => ({ name })),
-							assignees: [],
-							createdAt: '2030-01-01T00:00:00Z',
-							author: GH_OWNER,
-							url: 'https://github.com/lushly-dev/afd/issues/8',
-							parent: { number: 4321, url: 'https://github.com/lushly-dev/lushly/issues/4321' },
-						},
-					])
-				: '[]';
+			args[0] === 'api'
+				? graphqlAuthors(
+						[7, 8].map((number) => ({ number, author: GH_OWNER })),
+						args
+					)
+				: args[0] === 'issue'
+					? JSON.stringify([
+							{
+								number: 7,
+								title: 'Remove the old export',
+								state: 'OPEN',
+								labels: planned.map((name) => ({ name })),
+								assignees: [],
+								createdAt: '2030-01-01T00:00:00Z',
+								author: GH_OWNER,
+								url: 'https://github.com/lushly-dev/afd/issues/7',
+								parent: { number: 4321, url: 'https://github.com/lushly-dev/afd/issues/4321' },
+							},
+							{
+								number: 8,
+								title: 'Under another repository epic of the same number',
+								state: 'OPEN',
+								labels: planned.map((name) => ({ name })),
+								assignees: [],
+								createdAt: '2030-01-01T00:00:00Z',
+								author: GH_OWNER,
+								url: 'https://github.com/lushly-dev/afd/issues/8',
+								parent: { number: 4321, url: 'https://github.com/lushly-dev/lushly/issues/4321' },
+							},
+						])
+					: '[]';
 		const code = await run(['dispatch'], {
 			gh,
 			trust: TRUST,
@@ -472,21 +510,27 @@ describe('check', () => {
 		const { code, out } = await exec(['check', '#5'], gh);
 		assert.equal(code, 1);
 		assert.ok(out.includes('status:planned without an execution profile'));
-		assert.deepEqual(calls, [
-			[
-				'issue',
-				'view',
-				'5',
-				'--json',
-				'number,title,state,labels,assignees,createdAt,author,url,parent',
-			],
+		assert.deepEqual(calls[0], [
+			'issue',
+			'view',
+			'5',
+			'--json',
+			'number,title,state,labels,assignees,createdAt,author,url,parent',
 		]);
+		// The author's id and type come from GraphQL, which gh --json author leaves out.
+		assert.deepEqual(
+			calls.slice(1).map((args) => args.slice(0, 2)),
+			[['api', 'graphql']]
+		);
+		assert.match(calls[1][3], /i5: issue\(number: 5\)/);
+		assert.deepEqual(calls[1].slice(4), ['-f', 'owner=lushly-dev', '-f', 'name=afd']);
 	});
 
-	it('checks a proposed label set without calling GitHub', async () => {
+	it('checks a proposed label set without calling GitHub but to read the author', async () => {
 		const { gh, calls } = fakeGh();
 		const planned = ['check', '--labels', 'status:planned,execution:bounded'];
 		assert.equal((await exec([...planned, '--author', 'owner-person'], gh)).code, 0);
+		assert.deepEqual(calls.splice(0), [['api', 'users/owner-person']]);
 		const failing = await exec(['check', '--labels', 'status:deferred,needs:decision'], gh);
 		assert.equal(failing.code, 1);
 		assert.equal(failing.out, '- needs:decision unassigned');
@@ -656,6 +700,7 @@ describe('labels', () => {
 
 describe('the author rule (#4149)', () => {
 	const MALLORY = { login: 'mallory', is_bot: false };
+	const MALLORY_ID = { kind: 'user', login: 'mallory', id: 66 };
 	const planned = ['status:planned', 'execution:bounded'];
 
 	it('check fails an outside account planned issue and names the account', async () => {
@@ -671,17 +716,11 @@ describe('the author rule (#4149)', () => {
 	});
 
 	it('check fails an outside account in-progress issue too', () => {
-		assert.deepEqual(
-			violations(['status:in-progress', 'execution:deep'], false, authorIdentity(MALLORY)),
-			[
-				'status:in-progress from outside account user mallory without intake:accepted, which only the owner adds',
-			]
-		);
-		assert.deepEqual(violations(['status:triage'], false, authorIdentity(MALLORY)), []);
-		assert.deepEqual(
-			violations(['status:deferred', 'needs:decision'], true, authorIdentity(MALLORY)),
-			[]
-		);
+		assert.deepEqual(violations(['status:in-progress', 'execution:deep'], false, MALLORY_ID), [
+			'status:in-progress from outside account user mallory without intake:accepted, which only the owner adds',
+		]);
+		assert.deepEqual(violations(['status:triage'], false, MALLORY_ID), []);
+		assert.deepEqual(violations(['status:deferred', 'needs:decision'], true, MALLORY_ID), []);
 	});
 
 	it('dispatch leaves out an outside account planned issue until intake:accepted', async () => {
@@ -874,13 +913,20 @@ describe('the author rule (#4149)', () => {
 		assert.deepEqual(authorIdentity({ login: 'app/factory-bot', is_bot: true }), {
 			kind: 'app',
 			login: 'factory-bot',
+			id: null,
 		});
-		assert.deepEqual(authorIdentity({ login: 'factory-bot[bot]', type: 'Bot' }), {
+		assert.deepEqual(authorIdentity({ login: 'factory-bot[bot]', type: 'Bot', id: 2 }), {
 			kind: 'app',
 			login: 'factory-bot',
+			id: 2,
 		});
-		assert.deepEqual(authorIdentity('factory-bot[bot]'), { kind: 'app', login: 'factory-bot' });
-		assert.equal(isTrustedAuthor(TRUST, authorIdentity('app/factory-bot')), true);
+		assert.deepEqual(authorIdentity('factory-bot[bot]'), {
+			kind: 'app',
+			login: 'factory-bot',
+			id: null,
+		});
+		const bot = { login: 'factory-bot[bot]', type: 'Bot', id: 2 };
+		assert.equal(isTrustedAuthor(TRUST, authorIdentity(bot)), true);
 		// The user account named like the App, and an App named like the owner, are outside.
 		assert.equal(
 			isTrustedAuthor(TRUST, authorIdentity({ login: 'factory-bot', is_bot: false })),
@@ -892,13 +938,87 @@ describe('the author rule (#4149)', () => {
 		);
 		assert.equal(isTrustedAuthor(TRUST, authorIdentity('owner-person[bot]')), false);
 		// GitHub logins ignore case, so the list does too.
-		assert.equal(isTrustedAuthor(TRUST, authorIdentity('Owner-Person')), true);
+		const shouted = { login: 'Owner-Person', __typename: 'User', databaseId: 1 };
+		assert.equal(isTrustedAuthor(TRUST, authorIdentity(shouted)), true);
+	});
+
+	it('trusts an author only by kind, login and account id together (#4168)', () => {
+		const planned = ['status:planned', 'execution:bounded'];
+		// A login with no id or type read (gh's own author, a bare login) is never trusted.
+		for (const raw of ['owner-person', GH_OWNER, { login: 'owner-person', id: 1 }]) {
+			assert.equal(isTrustedAuthor(TRUST, authorIdentity(raw)), false, JSON.stringify(raw));
+			assert.deepEqual(violations(planned, false, authorIdentity(raw)), [
+				'status:planned from account user owner-person, whose id or type cannot be read without intake:accepted, which only the owner adds',
+			]);
+		}
+		// Someone who registered a listed login freed by a rename has another id.
+		const squatter = authorIdentity({ login: 'owner-person', type: 'User', id: 99 });
+		assert.deepEqual(violations(planned, false, squatter), [
+			'status:planned from outside account user owner-person without intake:accepted, which only the owner adds',
+		]);
+		// The listed account under its new login is held, and named, until the list is updated.
+		const renamed = authorIdentity({ login: 'new-name', __typename: 'User', databaseId: 1 });
+		assert.deepEqual(violations(planned, false, renamed), [
+			'status:planned from account user new-name (id 1), which the trusted-author list names user owner-person: a renamed account is trusted again once the list names its new login without intake:accepted, which only the owner adds',
+		]);
+		// The listed id under the other kind is not the listed account.
+		const kind = authorIdentity({ login: 'owner-person[bot]', type: 'Bot', id: 1 });
+		assert.equal(isTrustedAuthor(TRUST, kind), false);
+	});
+
+	it('a mannequin, or any actor but a user or a bot, with a listed login is outside', async () => {
+		const planned = ['status:planned', 'execution:bounded'];
+		const mannequin = { __typename: 'Mannequin', login: 'owner-person', databaseId: 1 };
+		assert.equal(authorIdentity(mannequin), null);
+		const { gh } = fakeGh({
+			issues: [{ ...issue(37, planned), actor: mannequin }, issue(38, planned)],
+		});
+		const checked = JSON.parse((await exec(['check', '--json'], gh)).out);
+		assert.deepEqual(
+			checked.violations.map(({ number, problems }) => ({ number, problems })),
+			[
+				{
+					number: 37,
+					problems: [
+						'status:planned from an author that cannot be read without intake:accepted, which only the owner adds',
+					],
+				},
+			]
+		);
+		const dispatched = JSON.parse((await exec(['dispatch', '--json'], gh)).out);
+		assert.deepEqual(
+			dispatched.dispatchable.map((i) => i.number),
+			[38]
+		);
+		assert.deepEqual(dispatched.held[0].number, 37);
+		// An actor GraphQL did not give, or gave without an id, is outside too.
+		const lost = fakeGh({
+			issues: [
+				{ ...issue(39, planned), actor: null },
+				{ ...issue(40, planned), actor: { __typename: 'User', login: 'owner-person' } },
+			],
+		});
+		const out = JSON.parse((await exec(['dispatch', '--json'], lost.gh)).out);
+		assert.deepEqual(out.dispatchable, []);
+		assert.deepEqual(
+			out.held.map((row) => row.number),
+			[39, 40]
+		);
+	});
+
+	it('the checked-in list gives every entry an account id', () => {
+		const trust = loadTrustedAuthors();
+		assert.deepEqual([...trust.accounts.values()].map(({ login, id }) => [login, id]).sort(), [
+			['Falkicon', 943328],
+			['github-actions', 41898282],
+			['lushly-factory-gateway', 357175431],
+		]);
 	});
 
 	it('a missing, unreadable or misshapen list trusts no one', async (t) => {
 		const dir = mkdtempSync(join(tmpdir(), 'afd-trusted-authors-'));
 		t.after(() => rmSync(dir, { recursive: true, force: true }));
-		const owner = { kind: 'user', login: 'owner-person' };
+		const owner = { kind: 'user', login: 'owner-person', id: 1 };
 		const cases = {
 			missing: null,
 			'not JSON': '{',
@@ -923,14 +1043,25 @@ describe('the author rule (#4149)', () => {
 			}),
 			'an unknown entry key': JSON.stringify({
 				schemaVersion: 1,
-				issues: [{ ...owner, id: 1 }],
+				issues: [{ ...owner, name: 'Owner' }],
+			}),
+			'no id': JSON.stringify({
+				schemaVersion: 1,
+				issues: [{ kind: 'user', login: 'owner-person' }],
+			}),
+			'a node id': JSON.stringify({ schemaVersion: 1, issues: [{ ...owner, id: 'MDQ6VXNlcjE=' }] }),
+			'not UTF-8': Buffer.from('{"schemaVersion": 1, "issues": [], "$comment": "\xff"}', 'latin1'),
+			'a byte order mark': `\ufeff${JSON.stringify({ schemaVersion: 1, issues: [owner] })}`,
+			'an id listed twice': JSON.stringify({
+				schemaVersion: 1,
+				issues: [owner, { kind: 'app', login: 'factory-bot', id: 1 }],
 			}),
 			'a bare login': JSON.stringify({ schemaVersion: 1, issues: ['owner-person'] }),
 			'no kind': JSON.stringify({ schemaVersion: 1, issues: [{ login: 'owner-person' }] }),
 			'a bad kind': JSON.stringify({ schemaVersion: 1, issues: [{ ...owner, kind: 'bot' }] }),
 			'a spelt App': JSON.stringify({
 				schemaVersion: 1,
-				issues: [{ kind: 'app', login: 'factory-bot[bot]' }],
+				issues: [{ kind: 'app', login: 'factory-bot[bot]', id: 2 }],
 			}),
 			'a duplicate': JSON.stringify({ schemaVersion: 1, issues: [owner, owner] }),
 		};
@@ -960,6 +1091,9 @@ describe('the author rule (#4149)', () => {
 		assert.equal(unread.code, 1);
 		assert.match(unread.out, /from an author that cannot be read/);
 		assert.equal((await exec([...labels, '--author', 'app/factory-bot'], gh)).code, 0);
+		// A login GitHub does not answer for has no id, so it is outside.
+		const unknown = await exec([...labels, '--author', 'nobody-here'], gh);
+		assert.match(unknown.out, /account user nobody-here, whose id or type cannot be read/);
 		assert.equal(
 			(
 				await exec(
@@ -975,7 +1109,7 @@ describe('the author rule (#4149)', () => {
 			).code,
 			0
 		);
-		assert.deepEqual(calls, []);
+		assert.ok(calls.every(([group, path]) => group === 'api' && path.startsWith('users/')));
 	});
 
 	it('issueViolations refuses to run without the trusted authors', () => {
@@ -1001,11 +1135,11 @@ describe('the author rule (#4149)', () => {
 	});
 
 	it('a key given twice, or a backslash, makes the list trust no one', () => {
-		const entry = '{ "kind": "user", "login": "owner-person" }';
+		const entry = '{ "kind": "user", "login": "owner-person", "id": 1 }';
 		const cases = {
 			'issues twice': `{ "schemaVersion": 1, "issues": [], "issues": [${entry}] }`,
 			'schemaVersion twice': `{ "schemaVersion": 2, "schemaVersion": 1, "issues": [${entry}] }`,
-			'login twice': `{ "schemaVersion": 1, "issues": [{ "kind": "user", "login": "x", "login": "owner-person" }] }`,
+			'login twice': `{ "schemaVersion": 1, "issues": [{ "kind": "user", "login": "x", "login": "owner-person", "id": 1 }] }`,
 			'an escaped key': `{ "schemaVersion": 1, "issues": [], "\\u0069ssues": [${entry}] }`,
 			'a pullRequests key twice': `{ "schemaVersion": 1, "issues": [${entry}], "pullRequests": [{ "login": "a", "login": "b" }] }`,
 		};
@@ -1023,7 +1157,7 @@ describe('the author rule (#4149)', () => {
 		const text = JSON.stringify({
 			$comment: 'Who is trusted.',
 			schemaVersion: 1,
-			issues: [{ kind: 'user', login: 'owner-person' }],
+			issues: [{ kind: 'user', login: 'owner-person', id: 1 }],
 			pullRequests: [{ login: 'owner-person', type: 'User', role: 'owner', id: 7, x: null }],
 		});
 		assert.deepEqual([...parseTrustedAuthors(text).keys], ['user:owner-person']);
@@ -1078,7 +1212,7 @@ describe('the author rule (#4149)', () => {
 	});
 
 	it('an acceptance older than the last edit, or undated, does not count', () => {
-		const mallory = { kind: 'user', login: 'mallory' };
+		const mallory = { kind: 'user', login: 'mallory', id: 66 };
 		const labels = [...planned, 'intake:accepted'];
 		const judged = (acceptance) =>
 			issueViolations({ labels, assigned: false, author: mallory, acceptance }, DEFINITIONS, TRUST);
@@ -1099,7 +1233,7 @@ describe('the author rule (#4149)', () => {
 	it('an edit in the same second as the acceptance voids it', () => {
 		const labels = [...planned, 'intake:accepted'];
 		const same = { at: '2030-01-02T00:00:00Z', editedAt: '2030-01-02T00:00:00Z' };
-		const author = { kind: 'user', login: 'mallory' };
+		const author = { kind: 'user', login: 'mallory', id: 66 };
 		const problems = issueViolations(
 			{ labels, assigned: false, author, acceptance: same },
 			DEFINITIONS,

@@ -103,12 +103,15 @@ class Backlog:
         )
 
 
-def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Backlog:
+def read_backlog(
+    factory: Factory, numbers: Sequence[int] | None = None, *, from_base: bool = False
+) -> Backlog:
     """Read issues (all open ones, or the numbered ones), open PRs and the claims of claimed issues.
 
-    Any failed read raises WorldError: the check never answers from a partial read. The one
-    exception is ``dated``'s second read of an accepted outside issue, whose failure holds that
-    issue instead.
+    Any failed read raises WorldError: the check never answers from a partial read. With
+    ``from_base`` (cell-register) the trusted authors are the base's (``Factory.base_trust``),
+    not this checkout's (#4164). The one exception is ``dated``'s second read of an accepted
+    outside issue, whose failure holds that issue instead.
     """
     if numbers and any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in numbers):
         raise Refusal(
@@ -118,7 +121,11 @@ def read_backlog(factory: Factory, numbers: Sequence[int] | None = None) -> Back
             recovery=fix_input("numbers"),
         )
     definitions = factory.definitions()
-    trust = factory.trust()
+    trust = factory.base_trust() if from_base else factory.trust()
+    if trust is not None and trust.transient:
+        # A base that cannot be fetched now is a failed read, never a list that trusts no one:
+        # that would refuse the owner's own issue as outside work.
+        raise WorldError(trust.problem or "the base's trusted-author list could not be read")
     github = factory.world.github
     issues = [github.get_issue(n) for n in numbers] if numbers else github.list_issues()
     pairs = zip(numbers, issues, strict=True) if numbers else ()

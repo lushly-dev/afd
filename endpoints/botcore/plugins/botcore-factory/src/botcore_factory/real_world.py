@@ -400,6 +400,20 @@ class CliGit(HandoffGitMixin):
         )
         return self.run(["git", "rev-parse", f"refs/remotes/origin/{base}"]).strip()
 
+    def default_branch(self) -> str:
+        found = self.run(["git", "ls-remote", "--symref", "origin", "HEAD"])
+        for line in found.splitlines():
+            ref, _, name = line.partition("\t")
+            if name == "HEAD" and ref.startswith("ref: refs/heads/"):
+                return ref.removeprefix("ref: refs/heads/")
+        raise WorldError("origin did not name the branch its HEAD points at")
+
+    def file_at(self, commit: str, path: str) -> str | None:
+        # ls-tree tells a path the commit does not hold (no output) from a failed read (raises).
+        if not self.run(["git", "ls-tree", "--name-only", commit, "--", path]).strip():
+            return None
+        return self.run(["git", "show", f"{commit}:{path}"])
+
     def _slot_path(self, slot: str) -> str:
         """``<checkout>.factory-slots/<slot>``, beside the repository and never inside it.
 

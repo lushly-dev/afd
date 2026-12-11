@@ -72,6 +72,8 @@ class Run:
         **replace,
     ):
         world = FixtureWorld(self.world_path).world()
+        # Without the world's baseFiles, the base holds what the checkout does (#4164).
+        world.git.checkout = str(target or self.target)
         if replace:
             world = dataclasses.replace(world, **replace)
         return build_factory_host(
@@ -85,8 +87,10 @@ class Run:
         """A Factory over the current world file, as a host's commands get one."""
         root = target or self.target
         config = tomllib.loads((root / "botcore.toml").read_text(encoding="utf-8"))
+        world = FixtureWorld(self.world_path).world()
+        world.git.checkout = str(root)  # Without baseFiles, the base holds the checkout's files.
         return Factory(
-            FixtureWorld(self.world_path).world(),
+            world,
             FactoryConfig(**config["plugins"]["factory"]),
             root,
             self.state_base,

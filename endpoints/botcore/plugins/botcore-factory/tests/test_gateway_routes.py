@@ -6131,13 +6131,39 @@ def test_issue_get_dates_intake_accepted_and_leaves_an_undated_one_undated(run, 
 # ── #4343: the author rule in issue-claim's preflight ─────────────────────
 
 TRUSTED_PATH = "scripts/policy/trusted-authors.json"
-TRUSTED = json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]})
+TRUSTED = json.dumps(
+    {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner", "id": 501}]}
+)
 
 
 def _trusting(run, **github):
     """A gateway whose configuration names the trusted-author list, read from main."""
     files = github.pop("files", {TRUSTED_PATH: TRUSTED})
     return run(labels=LABELS, trustedAuthors={REPO: TRUSTED_PATH}, files=files, **github)
+
+
+@pytest.mark.parametrize(
+    ("author", "said"),
+    [
+        ({"login": "example-owner", "association": "OWNER"}, "whose id or type cannot be read"),
+        (
+            {"login": "example-owner", "type": "User", "id": 999, "association": "OWNER"},
+            "from outside account user example-owner",
+        ),
+    ],
+)
+def test_issue_claim_refuses_a_listed_login_without_its_account_id(run, author, said):
+    """#4168: a listed login is not enough: an author with no id, or with another account's id
+    (a login taken after a rename), is refused as outside work at the claim."""
+    gateway = _trusting(run)
+
+    def change(data):
+        next(i for i in data["issues"] if i["number"] == 101)["author"] = author
+
+    gateway.edit(change)
+    refused = gateway("session", "issue-claim", repo=REPO, numbers=[101], holder=HOLDER)
+    assert refused.error.code == "NOT_DISPATCHABLE", refused.error
+    assert said in refused.error.message
 
 
 def _accept(gateway, number: int, at: str | None, edited: str | None = None) -> None:

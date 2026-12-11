@@ -9,7 +9,7 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 | Field | Value |
 | --- | --- |
 | Asked for | 2026-12-04, by the owner, before AFD is publicised |
-| Trusted authors | `scripts/policy/trusted-authors.json`: `issues` names `Falkicon` (user), `lushly-factory-gateway` and `github-actions` (Apps) for intake; `pullRequests` names who may open a pull request that merges, for `ci-ok` |
+| Trusted authors | `scripts/policy/trusted-authors.json`: `issues` names `Falkicon` (user), `lushly-factory-gateway` and `github-actions` (Apps) for intake, each with its account id; `pullRequests` names who may open a pull request that merges, for `ci-ok` |
 | Last verified | 2026-12-09 |
 
 ## Done
@@ -101,6 +101,18 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   `~/.config/factory-gateway`, or that directory when it cannot be listed. Live on the gateway
   host since its reinstall from `main` on 2026-12-06, after which the owner rotated the token.
 
+- **Account ids and the base's list** (#4168, #4164, merged in
+  [#4584](https://github.com/lushly-dev/afd/pull/4584)): the list names each account by id too,
+  and an author is trusted only when kind, login and id match, so a login freed by a rename and a
+  mannequin are outside; the script and the plugin read authors' ids and types through GraphQL,
+  and the gateway's `issue-get` returns the id. `cell-register`, `lane-enqueue` and the lane
+  host's hand-off intake judge by the base's adapter key and list, and say which copy they read.
+  #4552 made the gateway's `issue-claim` refuse an outside issue (#4167); with #4584
+  `scripts/issue-claim.mjs` prints that refusal and exits 3.
+- **Held hand-offs** ([#4166](https://github.com/lushly-dev/afd/issues/4166), in #4584): a
+  hand-off waiting on an issue read shows in `lane-status`, and one whose issue does not exist is
+  dropped with an event the sender reads.
+
 - **Recovery and ingest races** ([#4673](https://github.com/lushly-dev/afd/issues/4673)): ingest
   judges the issues a request adds to a head already waiting (a recovery between the sender's
   ref and its request queued it without them), and drops a session's request whose queue ref no
@@ -119,12 +131,34 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   rule never judges it.
 - **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
 
+## Before account ids hold in production
+
+- The live gateway (release `339db7173`, rollback `9a2207de3`) already has `trustedAuthors` set,
+  and its parser refuses an entry key it does not know. Once #4584 puts `id` keys in `main`'s
+  list, that gateway reads the list as unusable and trusts no one: `issue-claim`, and `issue-label`
+  when it plans or starts an issue, refuse every unaccepted issue, the owner's too, until it is
+  redeployed. So either take `trustedAuthors` out of `/etc/factory-gateway/gateway.json` just
+  before #4584 merges and put it back after the redeploy, or redeploy from `main` straight after
+  the merge.
+
+- Between the merge and the redeploy, the running gateway's `issue-get` also returns no author
+  id, so `cell-register` and `lane-enqueue` hold a planned issue without a standing
+  `intake:accepted`, the owner's too, and the lane host drops such a hand-off with a
+  `handoff-dropped` event (send it again after the deploy). Do not run `lane-host-set <host>
+  recover` in that window: it judges the queue refs by the same rule, so it would refuse the
+  owner's own queued branches and take their refs out.
+
+- After the deploy, check that `issue-get` returns `author.id` for an issue, and that
+  `node scripts/issue-claim.mjs claim <n>` on an outside account's unaccepted issue exits 3 with
+  `NOT_DISPATCHABLE`.
+
 ## Known gaps
 
-The proposal's [known gaps](./outside-trust.proposal.md#known-gaps): a renamed account frees its
-login (account ids would close it); `gh` reads an author that is neither a user nor a bot as a
-user; anything an agent files through the gateway is trusted as written; a session signed in as
-the owner can add the label with `gh`; the rule runs in the caller's tree; a branch that is neither
+The proposal's [known gaps](./outside-trust.proposal.md#known-gaps): anything an agent files
+through the gateway is trusted as written; a session signed in as the owner can add the label with
+`gh`; `issue-check` and `dispatch` read the checkout's list (the steps that take work read the
+base's, from the checkout's `origin`, which an agent that can edit its git config could point
+at a mirror: the gateway's claim check, which reads GitHub, holds there); a branch that is neither
 a repair nor a factory branch can edit the list, which `ci-ok` now holds for the owner's
 approval. The claim's and release's label writes became single-label writes in #4243, and
 [#4165](https://github.com/lushly-dev/afd/issues/4165) closed once only the owner route could add

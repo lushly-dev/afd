@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import shlex
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 from botcore_factory import change_report, dials, records
 from botcore_factory.adapter import matches
@@ -34,7 +34,7 @@ from botcore_factory.changes import ChangeSubmission
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.gateway.reviews import review_refusal
-from botcore_factory.labels import outside_reason
+from botcore_factory.labels import Trust, outside_reason
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
 from botcore_factory.lane_host import read_lane_host
 from botcore_factory.real_gateway import strip_closing_lines
@@ -753,17 +753,32 @@ def _read_enqueue_issues(factory: Factory, cell: dict[str, Any]) -> list[Issue]:
 
 
 def _check_outside_work(
-    factory: Factory, branch: str, cell: dict[str, Any], issue_rows: list[Issue]
+    factory: Factory,
+    branch: str,
+    cell: dict[str, Any],
+    issue_rows: list[Issue],
+    trust: Trust | None | Literal[False] = False,
 ) -> None:
     """Refuse a branch whose issues include outside work the owner has not accepted (#4149).
 
     A session's hand-off makes its cell here, without cell-register, so this is where its
     issues meet the author rule; a fleet cell's are judged again, in case the acceptance was
-    withdrawn or the issue edited since. Every status counts: the branch closes the issue.
+    withdrawn or the issue edited since. Every status counts: the branch closes the issue. The
+    list and the adapter key that names it are read from the base, not this checkout (#4164),
+    and the refusal says which copy was read.
     """
-    trust = factory.trust()
+    if trust is False:  # Not read by the caller.
+        trust = factory.base_trust()
     if trust is None:
         return
+    if trust.transient:
+        raise Refusal(
+            "GATE_CHECK_FAILED",
+            f"{branch}'s issues could not be judged: {trust.problem}",
+            "Check the network and origin, then call again; nothing was judged outside",
+            recovery=EXTERNAL,
+            trustedAuthors=trust.details(),
+        )
     read = {issue.number for issue in issue_rows}
     unread = [number for number in cell.get("issues", []) if number not in read]
     reasons = [f"#{number} could not be read" for number in unread]
@@ -776,13 +791,14 @@ def _check_outside_work(
     if reasons:
         raise Refusal(
             "NOT_DISPATCHABLE",
-            f"{branch} closes work the owner has not accepted: {'; '.join(reasons)}",
+            f"{branch} closes work the owner has not accepted: {'; '.join(reasons)}"
+            + (f" (judged by the trusted-author list on {trust.source})" if trust.source else ""),
             "Leave it to the owner: only the owner adds intake:accepted, after reading the issue "
             "as it now stands. Defer it with needs:decision, assigned to the owner; the branch "
             "can be enqueued once the owner has accepted every issue it closes",
             recovery=EXTERNAL,
             reasons=reasons,
-            **({"trustedAuthors": {"problem": trust.problem}} if trust.problem else {}),
+            trustedAuthors=trust.details(),
         )
 
 
@@ -872,7 +888,6 @@ def enqueue(
     stages = _prequeue(factory, worktree)
     trunk_tip = _check_trunk_conflict(factory, worktree, branch, head)
     issue_rows = _read_enqueue_issues(factory, cell)
-    _check_outside_work(factory, branch, cell, issue_rows)
     profile = _profile_from_issues(issue_rows)
     report, base = _read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
@@ -890,6 +905,9 @@ def enqueue(
                 "Check the network and origin, then lane-enqueue again",
                 recovery=EXTERNAL,
             ) from exc
+    # After the gate's own read of the base, so a base that cannot be fetched is refused as
+    # GATE_CHECK_FAILED, its cause, before the author rule reads the list from it (#4164).
+    _check_outside_work(factory, branch, cell, issue_rows)
     changed_paths = _changed_files(factory, worktree, branch, base)
     if is_factory:
         changed_gate = [path for path in changed_paths if matches(path, factory.config.gate_paths)]

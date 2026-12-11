@@ -1,10 +1,10 @@
 {
-	"$comment": "Accounts whose work is trusted as written (lushly-dev/afd#4142). The account with role owner approves a change to this file. issues: whose issues intake takes as work without the owner's intake:accepted, read by the factory's author rule (scripts/issue-labels.mjs and the botcore-factory plugin, #4149); kind is user or app, and an App is its slug. pullRequests: who may open a pull request that merges, read by ci-ok's author rule (scripts/check-pr-author.mjs, #4150); login and type are as GitHub's REST API gives a pull request's user, so an App is <slug>[bot] of type Bot. Every other account's pull request is read by the owner, who carries an accepted change on a branch of their own.",
+	"$comment": "Accounts whose work is trusted as written (lushly-dev/afd#4142). The account with role owner approves a change to this file. issues: whose issues intake takes as work without the owner's intake:accepted, read by the factory's author rule (scripts/issue-labels.mjs and the botcore-factory plugin, #4149); kind is user or app, an App is its slug, and id is GitHub's numeric account id (an App's is its <slug>[bot] user's: gh api users/<login>), which must match too, so a login freed by a rename trusts no one (#4168). pullRequests: who may open a pull request that merges, read by ci-ok's author rule (scripts/check-pr-author.mjs, #4150); login and type are as GitHub's REST API gives a pull request's user, so an App is <slug>[bot] of type Bot. Every other account's pull request is read by the owner, who carries an accepted change on a branch of their own.",
 	"schemaVersion": 1,
 	"issues": [
-		{ "kind": "user", "login": "Falkicon" },
-		{ "kind": "app", "login": "lushly-factory-gateway" },
-		{ "kind": "app", "login": "github-actions" }
+		{ "kind": "user", "login": "Falkicon", "id": 943328 },
+		{ "kind": "app", "login": "lushly-factory-gateway", "id": 357175431 },
+		{ "kind": "app", "login": "github-actions", "id": 41898282 }
 	],
 	"pullRequests": [
 		{ "login": "Falkicon", "type": "User", "role": "owner" },

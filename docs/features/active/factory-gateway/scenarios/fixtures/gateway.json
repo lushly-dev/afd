@@ -29,6 +29,8 @@
 			"title": "Accept empty parser input",
 			"author": {
 				"login": "example-owner",
+				"type": "User",
+				"id": 501,
 				"association": "OWNER"
 			},
 			"labels": ["status:planned", "area:core"],
@@ -40,6 +42,8 @@
 			"title": "Report the line of a bad token",
 			"author": {
 				"login": "example-owner",
+				"type": "User",
+				"id": 501,
 				"association": "OWNER"
 			},
 			"labels": ["status:planned", "area:core"],
@@ -51,6 +55,8 @@
 			"title": "Parser is slow on long files",
 			"author": {
 				"login": "example-stranger",
+				"type": "User",
+				"id": 777,
 				"association": "NONE"
 			},
 			"labels": ["status:triage"],
@@ -89,6 +95,8 @@
 			"title": "Choose the default for trailing commas",
 			"author": {
 				"login": "example-owner",
+				"type": "User",
+				"id": 501,
 				"association": "OWNER"
 			},
 			"labels": ["needs:decision"],
@@ -100,6 +108,8 @@
 			"title": "Old crash on startup",
 			"author": {
 				"login": "example-owner",
+				"type": "User",
+				"id": 501,
 				"association": "OWNER"
 			},
 			"labels": [],

@@ -120,6 +120,15 @@ failure, after 1 retry), `HOST_FULL` / `POLICY_CONFLICT` / `RUNTIME_UNAVAILABLE`
 (`IMAGE_UNKNOWN`, `SIZE_UNKNOWN`, `POLICY_UNKNOWN`,
 `REPOSITORY_NOT_ALLOWED`);
 `lane_resume`), `queue-room` (`cell_register`),
+`handoff-waiting` (`reason` `issue-read-failed`: the lane host has left a hand-off from another
+machine in its inbox for 12 ticks because reading an issue it closes keeps failing in a way that
+may pass, or `base-read-failed`: it cannot fetch origin's default branch to read the
+trusted-author list, or the list there cannot be used; one event per request, with `machine`
+the sender's, closed when the request is taken in or leaves the inbox), `handoff-dropped` (`reason`
+`issue-not-found`: an issue the hand-off closes does not exist or was deleted, so the lane dropped
+the request; `detail` names the request and the issue; or `not-dispatchable`: an issue it closes is
+outside work the owner has not accepted, and `detail` gives the refusal and what to do; answered by
+a new hand-off of the branch, `lane_drop` or `cell_park`),
 `merged` (`detail` ends `through the merge queue` when it went through one),
 `merged-without-check`, `main-broken` (coverage on main failed, `suspects` the PRs
 since the last green run; or, with `reason` `unchecked-merge`, a check on main's merge commit
@@ -279,9 +288,12 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   when the adapter's `trusted_authors` list cannot be used, so every author reads as outside.
   With that key set, an issue from an account off the list, or whose
   author cannot be read, is a violation while planned or in progress without `intake:accepted`,
-  which only the owner adds. Read by number through the gateway, an accepted outside issue whose
-  title or body was edited after the label, or whose label the gateway cannot date, is held the
-  same way. Refuses `READ_FAILED`: a failed GitHub read is never an empty answer.
+  which only the owner adds. An author is trusted only when its kind, login and numeric account
+  id match one entry, so a login freed by a rename, a listed account renamed since and a
+  mannequin are outside; the issue list reads authors' ids and types through GraphQL. Read by
+  number through the gateway, an accepted outside issue whose title or body was edited after the
+  label, or whose label the gateway cannot date, is held the same way. Refuses `READ_FAILED`: a
+  failed GitHub read is never an empty answer.
 - `cell_register(issues, branch, route, thread?, session?, related_because?)` -> `cell {branch,
   issues, route, thread, plan, planProvider, state, ejections, registeredAt, leaseUntil, machine,
   relatedBecause?}`. More than one issue is a package the foreman names: up to
@@ -306,7 +318,9 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `DISK_UNREADABLE` (that free disk could not be read; 0 turns the check off),
   `ALREADY_CLAIMED` (names the holding branch), `NOT_DISPATCHABLE` (triage has not planned it,
   or a rule holds it; when the rule is the author rule, the suggestion leaves the issue to the
-  owner, who alone adds `intake:accepted`),
+  owner, who alone adds `intake:accepted`, and the message and `trustedAuthors {source,
+  problem?}` say which copy of the list it read: the adapter key and the list are read from the
+  base branch's head, never this checkout),
   `WRITE_FAILED` (a claim write failed; the claims it wrote are put back, and it names any it
   could not). A refusal writes nothing. A stranded branch is taken back rather than refused:
   when exactly one open PR would close an issue and it is one the lane updates for `branch`
@@ -318,7 +332,10 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   waiters[]}`, `foreman {session, since, until}` (on `factory-cell`, `{held, until}` only),
   `foremanHeld` (whether that lease is live), `webhook {enabled, configured, pending, failing[],
   problem?, lastPostedAt?, lastError?, lastErrorAt?}` (the webhook wake; never its URL or
-  secret), `draining`, `slots {total, busy, configured?}` (`total` is `min(lane.slots,
+  secret), `draining`, `handoffsWaiting[] {id, branch, machine, issue, reason, since, lastAt,
+  ticks, event?}` (hand-offs left in the inbox while reading an issue they close fails, oldest
+  first; `issue` is null while the base's trusted-author list is the read that fails),
+  `slots {total, busy, configured?}` (`total` is `min(lane.slots,
   suggestedSlots)`; `configured` appears when capped below `lane.slots`), `queue[]`,
   `held[]`,
   `cells[] {branch, issue, issues, relatedBecause?, state, plan, route, ejections, excused,
@@ -388,8 +405,9 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   rebased worktree not installed since), `NOT_DISPATCHABLE` (with `trusted_authors` set, an issue
   the branch closes, whatever its status, is from an account off the list without an
   `intake:accepted` that stands, or could not be read; names each in `reasons`, and gives
-  `trustedAuthors {problem}` when the list cannot be used; a session's hand-off meets the author
-  rule here, having had no `cell_register`), `TEST_CHANGES_FAILED`
+  `trustedAuthors {source, problem?}`, the copy of the list read from the base branch's head
+  (never this checkout) and why it cannot be used; a session's hand-off meets the author rule
+  here, having had no `cell_register`), `TEST_CHANGES_FAILED`
   (the adapter's `test_changes` command failed or printed invalid JSON), `MERGE_QUEUED` (the
   branch's pull request is in GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the
   worktree changed while the checks ran; they run outside the state lock), `WRITE_FAILED`. A
@@ -413,15 +431,21 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`, `REVIEW_MISSING`, `BODY_INVALID`,
   `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`,
   `NOT_DISPATCHABLE`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`). The
-  lane host judges a request's issues by the author rule again when it ingests it, with its own
-  list, and drops one that fails.
+  lane host judges a request's issues by the author rule again when it ingests it, with the base's
+  list, and drops one that fails. A failed issue read that may pass, or a base it cannot fetch,
+  leaves the request in the
+  inbox, listed in `handoffsWaiting`, for the next tick (a `handoff-waiting` event after 12); an
+  issue that does not exist or was deleted, or outside work, drops it with a `handoff-dropped`
+  event.
 - Lane heartbeat reporting: `run_loop` and `lane_stop` report `lane-heartbeat` on the gateway's
   `/heartbeat` route using `FACTORY_GATEWAY_HEARTBEAT_TOKEN_FILE` (or
   `~/.config/factory-gateway/heartbeat.token`) alongside `FACTORY_GATEWAY_URL` (optional
   `FACTORY_GATEWAY_HEARTBEAT_HOST` override when the token actor's host differs from the machine
   alias). Unconfigured or failing heartbeats never pause or stop the lane.
 - `lane_handoff_status(limit?, cursor?)` -> `host {id, isLaneHost, laneHost}`, `running`, `paused`,
-  `pauseReason`, `draining`, `cellsActive`, `queue[]` and this machine's `cells[]`, read from
+  `pauseReason`, `draining`, `cellsActive`, `queue[]`, this machine's `cells[]` and
+  `handoffsWaiting[] {id, branch, issue, since}` (its requests the lane host has not taken in
+  while an issue read, or the base's list, fails; `issue` null for the base), read from
   `refs/factory/handoff/status` on origin (from the lane's own store on the lane host), and
   `statusPublished`. Off the lane host with no status published, `statusPublished` is false, the
   lane fields are null and the lists empty: this machine's store is not the lane's.

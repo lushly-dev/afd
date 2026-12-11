@@ -605,6 +605,31 @@ test('claim handles gateway ALREADY_CLAIMED race atomically with EXIT_HELD', asy
 	assert.deepEqual(w.labels(12), ['status:planned', 'execution:bounded']);
 });
 
+test("claim refuses an outside account's unaccepted issue with EXIT_HELD (#4167)", async () => {
+	const w = world({
+		issues: { 12: {}, 13: {} },
+		onGatewayCall: async (command) =>
+			command === 'issue-claim'
+				? {
+						success: false,
+						error: {
+							code: 'NOT_DISPATCHABLE',
+							message:
+								'Issue 13 is from outside account user mallory without intake:accepted, which only the owner adds; nothing was claimed',
+							suggestion: 'Leave it to the owner: only the owner adds intake:accepted',
+							details: { number: 13 },
+						},
+					}
+				: null,
+	});
+	assert.equal(await run(['claim', '12', '13'], w.deps), EXIT_HELD);
+	const out = w.lines.join('\n');
+	assert.match(out, /Issue 13 is from outside account user mallory/);
+	assert.match(out, /only the owner adds intake:accepted/);
+	assert.match(out, /Claimed none of #12 #13: leave it to the owner/);
+	assert.deepEqual(w.labels(12), ['status:planned', 'execution:bounded']);
+});
+
 test('claim skips closed issues and refuses held sets before calling gateway', async () => {
 	const held = world({
 		issues: {

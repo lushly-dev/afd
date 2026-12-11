@@ -176,6 +176,7 @@ export const SCRIPT_INTERPRETERS = new Set([
 	'ruby',
 	'pwsh',
 	'powershell',
+	'deno',
 ]);
 const INTERPRETERS = new Set([...SHELLS, ...SCRIPT_INTERPRETERS]);
 /** A script file a runner can run by itself. */
@@ -331,6 +332,72 @@ const NODE_REFUSED = new Set([
 	'--build-snapshot',
 	'--openssl-config',
 ]);
+/**
+ * deno run and test options that take a value. Only a file-loading one (`DENO_LOADS`) may take it
+ * as the next argument; any other must be written `--name=value`, so a wrong guess at its arity
+ * can never leave a second file for `deno test` to run.
+ */
+const DENO_VALUE = new Set([
+	'-c',
+	'--config',
+	'--import-map',
+	'--preload',
+	'--import',
+	'--require',
+	'--cert',
+	'--location',
+	'--seed',
+	'--ext',
+	'-L',
+	'--log-level',
+	'--filter',
+	'--reporter',
+	'--junit-path',
+]);
+/**
+ * deno options known to take no value, or a value only after `=`: they never take the next
+ * argument. deno reads any other option written alone as one that might, so it is refused.
+ */
+const DENO_FLAGS = new Set([
+	'-A',
+	'--allow-all',
+	'-q',
+	'--quiet',
+	'-r',
+	'--reload',
+	'-R',
+	'-W',
+	'-N',
+	'-E',
+	'-S',
+	'--check',
+	'--cached-only',
+	'--inspect',
+	'--inspect-brk',
+	'--inspect-wait',
+	'--watch',
+	'--watch-hmr',
+	'--coverage',
+	'--shuffle',
+	'--fail-fast',
+	'--parallel',
+	'--doc',
+	'--trace-leaks',
+	'--permit-no-files',
+	'--clean',
+	'--hide-stacktraces',
+]);
+/** deno options whose value is a file deno reads first: a config, an import map or a preload. */
+const DENO_LOADS = new Set([
+	'-c',
+	'--config',
+	'--import-map',
+	'--preload',
+	'--import', // deno's alias for --preload
+	'--require',
+]);
+/** deno options that load variables before the test. */
+const DENO_REFUSED = new Set(['--env-file', '--env']);
 /**
  * PowerShell's switches in the order its host matches them, each with its shortest prefix: the
  * first whose name starts with what was typed, at least that long, is the one it runs.
@@ -679,6 +746,7 @@ export function scriptCommandLine(testCommand, argStart, bin) {
 		}
 		return { scripts };
 	}
+	if (bin === 'deno') return denoCommandLine(testCommand, argStart);
 	if (PYTHONS.has(bin)) {
 		for (let i = argStart; i < testCommand.length; i++) {
 			const arg = testCommand[i];
@@ -776,6 +844,67 @@ export function scriptCommandLine(testCommand, argStart, bin) {
 		if (kind === 'chdir')
 			return refuse(arg, 'runs the script from another directory; leave it out.');
 		if (kind === 'value' && value === null) i++;
+	}
+	return { scripts };
+}
+
+/**
+ * How deno reads `deno run`, `deno test` and a bare `deno <file>`: the script, or under `deno
+ * test` every file named before `--`. Every other subcommand (`eval`, `task`, `x`, `serve`,
+ * `bench`...) is refused, and so is the script `-`, read from stdin.
+ */
+function denoCommandLine(testCommand, argStart) {
+	const refuse = (arg, why) => ({ refused: arg, why, scripts: [] });
+	const scripts = [];
+	let mode = null;
+	for (let i = argStart; i < testCommand.length; i++) {
+		const arg = testCommand[i];
+		if (arg === '--') {
+			if (mode === 'test') return { scripts };
+			return { scripts: testCommand.slice(i + 1, i + 2) };
+		}
+		if (arg === '-') return refuse(arg, 'reads the script from stdin; name the test file.');
+		if (arg.startsWith('-')) {
+			const eq = arg.indexOf('=');
+			const name = eq > 0 ? arg.slice(0, eq) : arg;
+			if (DENO_REFUSED.has(name)) {
+				return refuse(arg, 'loads code or variables from somewhere besides the test.');
+			}
+			let value = eq > 0 ? arg.slice(eq + 1) : null;
+			if (value === null && DENO_LOADS.has(name)) value = testCommand[++i] ?? null;
+			else if (value === null && DENO_VALUE.has(name)) {
+				return refuse(arg, 'takes a value; write it `--name=value`.');
+			}
+			if (DENO_LOADS.has(name) && !/^(?:npm|jsr):/.test(value ?? '')) {
+				return refuse(arg, 'loads a file besides the test; leave it out.');
+			}
+			// Known by name, never by its `=`: an option deno has that this list lacks may load a file.
+			const known =
+				DENO_VALUE.has(name) || DENO_FLAGS.has(name) || /^--(?:no|unstable|allow|deny)-/.test(name);
+			if (!known) {
+				return refuse(
+					arg,
+					'may take the next argument as its value; write it `--name=value`, or leave it out.'
+				);
+			}
+			continue;
+		}
+		if (mode === null && scripts.length === 0) {
+			if (arg === 'eval') return { inline: true, scripts: [] };
+			if (arg === 'run' || arg === 'test') {
+				mode = arg;
+				continue;
+			}
+			// A subcommand or task name rather than a file: only run and test run the test file.
+			if (/^[a-z][a-z0-9-]*$/.test(arg)) {
+				return refuse(
+					arg,
+					'is not a deno subcommand that runs the test file; use `deno run` or `deno test`.'
+				);
+			}
+		}
+		scripts.push(arg);
+		if (mode !== 'test') break;
 	}
 	return { scripts };
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -87,26 +88,51 @@ def test_gh_reads_issues_as_argument_lists():
     ]
 
 
-def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_and_a_login(tmp_path):
-    """gh spells an App app/<slug>; the gateway (REST) spells it <slug>[bot]. Both reduce to the
-    same identity, and an author either cannot read is None (#4149)."""
+def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_a_login_and_an_id(tmp_path):
+    """The issue list's authors come from GraphQL, with the actor type and numeric id gh leaves
+    out (#4168); GraphQL spells a bot's login bare and the gateway (REST) <slug>[bot]. Both
+    reduce to the same identity, and an author neither can read is None (#4149)."""
     from gateway_test_helper import FakeGatewayHarness
 
     from botcore_factory.labels import Identity
 
+    def row(number):
+        return {**issue_row(number), "url": f"https://github.com/lushly-dev/afd/issues/{number}"}
+
     rows = [
-        {**issue_row(1), "author": {"login": "app/factory-bot", "is_bot": True}},
-        {**issue_row(2), "author": {"login": "owner-person", "is_bot": False}},
-        {**issue_row(3), "author": None},
-        issue_row(4),
+        {**row(1), "author": {"login": "app/factory-bot", "is_bot": True}},
+        {**row(2), "author": {"login": "owner-person", "is_bot": False}},
+        {**row(3), "author": {"login": "owner-person", "is_bot": False}},
+        {**row(4), "author": None},
+        {**issue_row(5), "author": {"login": "owner-person", "is_bot": False}},
     ]
-    issues = GhGitHub(FakeRun({"gh issue list": json.dumps(rows)}), repository="o/r").list_issues()
+    graphql = {
+        "data": {
+            "repository": {
+                "i1": {"author": {"__typename": "Bot", "login": "factory-bot", "databaseId": 2}},
+                "i2": {"author": {"__typename": "User", "login": "owner-person", "databaseId": 1}},
+                "i3": {"author": {"__typename": "Mannequin", "login": "owner-person"}},
+                "i4": {"author": None},
+            }
+        }
+    }
+    run = FakeRun({"gh issue list": json.dumps(rows), "gh api graphql": json.dumps(graphql)})
+    issues = GhGitHub(run, repository="o/r").list_issues()
     assert [issue.author for issue in issues] == [
-        Identity("app", "factory-bot"),
-        Identity("user", "owner-person"),
+        Identity("app", "factory-bot", 2),
+        Identity("user", "owner-person", 1),
+        None,  # A mannequin, whatever its login.
         None,
-        None,
+        None,  # A row whose URL names no issue is never asked about.
     ]
+    query = run.calls[1][0]
+    assert query[:3] == ["gh", "api", "graphql"] and query[5:] == [
+        "-f",
+        "owner=lushly-dev",
+        "-f",
+        "name=afd",
+    ]
+    assert re.findall(r"i(\d+): issue", query[4]) == ["1", "2", "3", "4"]
     gw = FakeGatewayHarness(
         tmp_path,
         repo="lushly-dev/afd",
@@ -116,7 +142,12 @@ def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_and_a_login(tmp_pat
                     "number": 7,
                     "title": "Issue 7",
                     "state": "open",
-                    "author": {"login": "factory-bot[bot]", "association": "NONE"},
+                    "author": {
+                        "login": "factory-bot[bot]",
+                        "type": "Bot",
+                        "id": 2,
+                        "association": "NONE",
+                    },
                 },
                 {"number": 8, "title": "Issue 8", "state": "open"},
             ]
@@ -124,7 +155,7 @@ def test_gh_and_the_gateway_read_an_issue_s_author_as_a_kind_and_a_login(tmp_pat
     )
     run = FakeRun({"gh repo view": json.dumps({"nameWithOwner": "lushly-dev/afd"})})
     github = GhGitHub(run, gateway=gw.client("lane"))
-    assert github.get_issue(7).author == Identity("app", "factory-bot")
+    assert github.get_issue(7).author == Identity("app", "factory-bot", 2)
     assert github.get_issue(8).author is None
 
 

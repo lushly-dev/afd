@@ -4,6 +4,6 @@
 		"example-org/example-repo": "scripts/policy/trusted-authors.json"
 	},
 	"files": {
-		"scripts/policy/trusted-authors.json": "{\"schemaVersion\": 1, \"issues\": [{\"kind\": \"user\", \"login\": \"example-owner\"}]}"
+		"scripts/policy/trusted-authors.json": "{\"schemaVersion\": 1, \"issues\": [{\"kind\": \"user\", \"login\": \"example-owner\", \"id\": 501}]}"
 	}
 }

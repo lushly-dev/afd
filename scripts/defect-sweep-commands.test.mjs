@@ -630,6 +630,56 @@ describe('defect-sweep command binding', () => {
 		]);
 	});
 
+	it('requires deno run and deno test to run the test file (#4311 deno)', (t) => {
+		const { ctx, test } = scratchRepo(t);
+		unbound(ctx, [
+			['deno', 'run', '/tmp/evil.ts', test],
+			['deno', 'run', '-A', './evil.ts', test],
+			['deno', './evil.ts', test],
+			['deno', 'test', './evil.test.ts', test],
+			['deno', 'test', '--', test],
+			['deno', 'eval', 'console.log(1)', test],
+			['npx', 'deno', 'run', './evil.ts', test],
+		]);
+		bound(ctx, [
+			['deno', test],
+			['deno', '-A', test],
+			['deno', 'run', test],
+			['deno', 'run', '-A', '--allow-read=.', '--no-check', test, '--flag'],
+			['deno', 'run', '--watch', '--reload', test],
+			['deno', 'test', test],
+			['deno', 'test', '--filter=x', '--seed=1', '--reporter=dot', test],
+			['deno', 'test', '--allow-env', '--coverage=cov', test, '--', 'extra'],
+			['deno', 'test', '--preload', 'npm:tsx', test],
+			['deno', '-q', 'test', test],
+		]);
+		refusedFor(ctx, [
+			[['deno', 'test', '--preload', './x.ts', test], /`--preload` loads a file/],
+			[['deno', 'test', '--preload=x.ts', test], /`--preload=x\.ts` loads a file/],
+			[['deno', 'run', '--import-map', 'map.json', test], /`--import-map` loads a file/],
+			[['deno', 'run', '-c', 'deno.json', test], /`-c` loads a file/],
+			[['deno', 'test', '--config=./deno.json', test], /loads a file/],
+			[['deno', 'run', '--env-file=.env', test], /loads code or variables/],
+			[['deno', 'run', '-', test], /`-` reads the script from stdin/],
+			[['deno', 'task', 'test'], /`task` is not a deno subcommand that runs/],
+			[['deno', 'x', 'evil', test], /`x` is not a deno subcommand/],
+			[['deno', 'serve', test], /`serve` is not a deno subcommand/],
+			[['deno', 'bench', test], /`bench` is not a deno subcommand/],
+			[['deno', 'run', '--made-up', './evil.ts', test], /`--made-up` may take the next/],
+			[['deno', 'test', '--reporter', './evil.ts', test], /`--reporter` takes a value/],
+		]);
+		assert.equal(commandReferencesTestFile(['deno', 'eval', 'x', test], ctx), false);
+	});
+
+	it("treats deno's --import as --preload and refuses an unknown =option (#4311 deno)", (t) => {
+		const { ctx, test } = scratchRepo(t);
+		refusedFor(ctx, [
+			[['deno', 'test', '--import=./evil.ts', test], /`--import=\.\/evil\.ts` loads a file/],
+			[['deno', 'test', '--import', './evil.ts', test], /`--import` loads a file/],
+			[['deno', 'run', '--made-up=./evil.ts', test], /`--made-up=\.\/evil\.ts` may take/],
+		]);
+	});
+
 	it("leaves the arguments after a shell's script to the script", (t) => {
 		const { ctx, test } = scratchRepo(t);
 		bound(ctx, [['bash', test, '-check']]);

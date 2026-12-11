@@ -318,6 +318,17 @@ def test_a_number_that_is_not_an_issue_is_none(github):
     assert app.issue(REPO, 41) is None
 
 
+def test_an_unresolved_repository_is_a_refused_read_not_a_missing_issue(github):
+    """A repository GraphQL did not resolve may come back: never read it as an issue that
+    does not exist, which drops a hand-off for good (#4166)."""
+    app, mock, _ = github
+    mock.graphql.append(
+        {"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "message": "x"}]}
+    )
+    with pytest.raises(GitHubRefused, match="did not resolve the repository"):
+        app.issue(REPO, 41)
+
+
 def _pull(number, **fields):
     return {
         "number": number,
@@ -1783,6 +1794,20 @@ def test_one_issue_read_keeps_the_author_s_actor_type_so_a_mannequin_is_no_user(
     assert mannequin == {"login": "owner", "type": "Mannequin", "association": "OWNER"}
     assert author_identity(mannequin) is None
     assert author_identity(app.issue(REPO, 6)["author"]) == Identity("user", "owner")
+
+
+def test_one_issue_read_gives_the_author_s_account_id(github):
+    """#4168: the plugin trusts an author by kind, login and account id together, so the one
+    issue read carries GraphQL's databaseId as the author's id."""
+    from botcore_factory.labels import Identity, author_identity
+
+    app, mock, _ = github
+    node = _issue(7, author="owner")
+    node["author"]["databaseId"] = 501
+    mock.graphql += [{"data": {"repository": {"issue": node}}}]
+    author = app.issue(REPO, 7)["author"]
+    assert author == {"login": "owner", "type": "User", "id": 501, "association": "OWNER"}
+    assert author_identity(author) == Identity("user", "owner", 501)
 
 
 def test_one_issue_read_dates_intake_accepted_and_the_last_edit(github):

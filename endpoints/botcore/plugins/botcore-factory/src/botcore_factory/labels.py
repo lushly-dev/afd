@@ -5,8 +5,12 @@ The two implementations share their rules and their messages word for word;
 read the label definitions the repository adapter names (AFD's ``.github/labels.json``) and,
 when it names one, the trusted-author list (AFD's ``scripts/policy/trusted-authors.json``): an
 issue from an account not on it may not be planned or in progress without ``intake:accepted``,
-which only the owner adds (#4149). An author is a kind and a login, so a user and an App of the
-same name differ; an author that cannot be read, like a list that cannot be read, is outside.
+which only the owner adds (#4149). An author is a kind, a login and GitHub's numeric account id;
+the list names each account by kind, login and id, and an author is trusted only when all three
+match (#4168), so a user and an App of the same name differ, an account that took a listed login
+after a rename is outside, and so is a listed account renamed since, until the list is updated.
+An author whose id or actor type cannot be read, or whose type is neither a user nor a bot (a
+mannequin from an import), like a list that cannot be read, is outside.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -58,19 +62,27 @@ _TRUSTED_KEYS = ("schemaVersion", "issues")
 # Keys the list shares with ci-ok's author rule (scripts/check-pr-author.mjs, #4150), which
 # judges pullRequests; this reader only checks that each of its entries is a flat object.
 _SHARED_KEYS = ("$comment", "pullRequests")
-_ENTRY_KEYS = ("kind", "login")
+_ENTRY_KEYS = ("kind", "login", "id")
+# GitHub's actor type for each kind; any other type (Mannequin, Organization, ...) is outside.
+_TYPES = {"user": "User", "app": "Bot"}
 
 
 @dataclass(frozen=True)
 class Identity:
-    """An issue's author: ``user`` or ``app``, and the login or slug as GitHub reports it."""
+    """An issue's author: ``user`` or ``app``, the login or slug as GitHub reports it, and the
+    account's numeric id (an App's is its bot user's), None when the read did not give the id
+    and the actor type."""
 
     kind: str
     login: str
+    id: int | None = None
 
     @property
     def key(self) -> str:
         return f"{self.kind}:{self.login.lower()}"
+
+    def describe(self) -> str:
+        return f"{self.kind} {self.login}" + ("" if self.id is None else f" (id {self.id})")
 
 
 def _login_identity(login: object) -> Identity | None:
@@ -85,12 +97,31 @@ def _login_identity(login: object) -> Identity | None:
     return Identity(kind, name) if _LOGIN.fullmatch(name) else None
 
 
+#: The largest integer JavaScript reads exactly (``Number.MAX_SAFE_INTEGER``): both readers take
+#: an id only up to it, so they agree on every list.
+_MAX_ID = 2**53 - 1
+
+
+def _account_id(value: object) -> int | None:
+    """A numeric account id as JSON gives one: a whole number from 1 to 2**53 - 1, written
+    ``501`` or ``501.0`` (which JavaScript cannot tell apart). A node id string, a boolean, a
+    fraction or a number out of that range is no id."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    return int(value) if 1 <= value <= _MAX_ID else None
+
+
 def author_identity(raw: object) -> Identity | None:
     """An author from a login string or an author object, or None when it cannot be read.
 
     ``gh --json author`` spells an App ``app/<slug>`` with ``is_bot: true``; GitHub's REST API
-    (the factory gateway's) spells it ``<slug>[bot]``, with ``type: "Bot"`` on a user object. A
-    flag that disagrees with the spelling, or is not a boolean or a known type, reads as None.
+    (the factory gateway's) spells it ``<slug>[bot]``, with ``type: "Bot"`` on a user object, and
+    GraphQL gives ``__typename``. A flag or type that disagrees with the spelling, or is not a
+    boolean or a user's or a bot's type, reads as None. The id (REST's ``id``, GraphQL's
+    ``databaseId``) is kept only beside a type that was read: a login string, or ``gh``'s author
+    with its node id and no type, gives an identity with no id, which the list never trusts.
     """
     if isinstance(raw, str):
         return _login_identity(raw)
@@ -102,22 +133,48 @@ def author_identity(raw: object) -> Identity | None:
     app = identity.kind == "app"
     if "is_bot" in raw and raw["is_bot"] is not app:
         return None
-    if "type" in raw and raw["type"] != ("Bot" if app else "User"):
+    types = [raw[key] for key in ("type", "__typename") if key in raw]
+    if any(found != _TYPES[identity.kind] for found in types):
         return None
-    return identity
+    number = _account_id(raw.get("databaseId", raw.get("id")))
+    if not types or number is None:
+        return identity
+    return Identity(identity.kind, identity.login, number)
 
 
 @dataclass(frozen=True)
 class Trust:
     """The trusted authors of issues. ``problem`` says why a list that could not be used trusts
-    no one."""
+    no one; ``source`` names the copy of the list that was read (#4164), when it is not the
+    caller's own checkout."""
 
-    keys: frozenset[str]
+    accounts: tuple[Identity, ...] = ()
     problem: str | None = None
+    source: str | None = None
+    #: True when the list could not be read for a reason that may pass (the base could not be
+    #: fetched): a caller that can wait, such as the lane host's intake, waits instead.
+    transient: bool = False
+
+    @property
+    def keys(self) -> frozenset[str]:
+        return frozenset(account.key for account in self.accounts)
+
+    def listed(self, author: Identity | None) -> Identity | None:
+        """The listed account with the author's id, whatever its login now is."""
+        if author is None or author.id is None:
+            return None
+        return next((a for a in self.accounts if a.id == author.id), None)
 
     def trusts(self, author: Identity | None) -> bool:
-        """True only for an author that was read and is on the list."""
-        return author is not None and author.key in self.keys
+        """True only for an author whose kind, login and id were read and match one entry."""
+        listed = self.listed(author)
+        return author is not None and listed is not None and listed.key == author.key
+
+    def details(self) -> dict[str, str]:
+        """What a refusal or report says of the list: where it was read and why it trusts no
+        one, each only when known."""
+        found = {"source": self.source, "problem": self.problem}
+        return {key: value for key, value in found.items() if value}
 
 
 @dataclass(frozen=True)
@@ -158,7 +215,7 @@ def _scalar(value: object) -> bool:
 
 
 def parse_trusted_authors(text: str) -> Trust:
-    """Parse and validate the list: ``{"schemaVersion": 1, "issues": [{"kind", "login"}]}``,
+    """Parse and validate the list: ``{"schemaVersion": 1, "issues": [{"kind", "login", "id"}]}``,
     beside which only a ``$comment`` string and ci-ok's ``pullRequests`` list of flat objects
     may stand. Raises ValueError on anything else."""
     if "\\" in text:
@@ -183,6 +240,8 @@ def parse_trusted_authors(text: str) -> Trust:
     if not isinstance(data.get("issues"), list):
         raise ValueError("issues must be a list")
     keys: set[str] = set()
+    ids: set[int] = set()
+    accounts: list[Identity] = []
     for entry in data["issues"]:
         if not isinstance(entry, dict):
             raise ValueError("an issues entry is not an object")
@@ -194,14 +253,21 @@ def parse_trusted_authors(text: str) -> Trust:
         login = entry.get("login")
         if not isinstance(login, str) or not _LOGIN.fullmatch(login):
             raise ValueError("an issues entry has no valid login")
-        key = Identity(entry["kind"], login).key
-        if key in keys:
+        number = _account_id(entry.get("id"))
+        if number is None:
+            raise ValueError(f"{entry['kind']} {login} has no numeric account id")
+        account = Identity(entry["kind"], login, number)
+        if account.key in keys:
             raise ValueError(f"{entry['kind']} {login} is listed twice")
-        keys.add(key)
+        if number in ids:
+            raise ValueError(f"account id {number} is listed twice")
+        keys.add(account.key)
+        ids.add(number)
+        accounts.append(account)
     named = len(data) + len(_ENTRY_KEYS) * len(data["issues"]) + sum(len(e) for e in shared)
     if len(_KEY.findall(text)) != named:
         raise ValueError("a key is given twice")
-    return Trust(frozenset(keys))
+    return Trust(tuple(accounts))
 
 
 def load_trusted_authors(path: Path) -> Trust:
@@ -209,21 +275,25 @@ def load_trusted_authors(path: Path) -> Trust:
     trusts no one, and ``problem`` says why."""
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, ValueError) as exc:
-        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
-        return Trust(frozenset(), f"cannot use the trusted-author list: {reason}")
-    return trust_from_text(text)
+    except OSError as exc:
+        return Trust((), f"cannot use the trusted-author list: {exc.strerror or exc}")
+    except UnicodeError:
+        return Trust((), "cannot use the trusted-author list: it is not UTF-8")
+    return trusted_authors_from(text)
 
 
-def trust_from_text(text: str) -> Trust:
-    """The list in ``text``, as the gateway reads it from main. Never raises: a misshapen list
-    trusts no one, and ``problem`` says why."""
+def trusted_authors_from(text: str | None, source: str | None = None) -> Trust:
+    """The list from its text, or a list that trusts no one and says why when the text is None
+    (it could not be read) or misshapen. ``source`` names the copy read. Never raises."""
     try:
-        return parse_trusted_authors(text)
+        if text is None:
+            raise ValueError("it could not be read")
+        return replace(parse_trusted_authors(text), source=source)
     except RecursionError:
-        return Trust(frozenset(), "cannot use the trusted-author list: it is nested too deeply")
+        problem = "it is nested too deeply"
     except ValueError as exc:
-        return Trust(frozenset(), f"cannot use the trusted-author list: {exc}")
+        problem = str(exc)
+    return Trust((), f"cannot use the trusted-author list: {problem}", source)
 
 
 class DefinitionsError(ValueError):
@@ -335,11 +405,19 @@ def outside_reason(
     """
     if trust is None or trust.trusts(author):  # No list means no author rule.
         return None
-    who = (
-        f"outside account {author.kind} {author.login}"
-        if author is not None
-        else "an author that cannot be read"
-    )
+    listed = trust.listed(author)
+    if author is None:
+        who = "an author that cannot be read"
+    elif author.id is None:
+        who = f"account {author.kind} {author.login}, whose id or type cannot be read"
+    elif listed is not None:
+        who = (
+            f"account {author.describe()}, which the trusted-author list names "
+            f"{listed.kind} {listed.login}: a renamed account is trusted again once the list "
+            "names its new login"
+        )
+    else:
+        who = f"outside account {author.kind} {author.login}"
     if ACCEPTED not in set(labels):
         return f"from {who} without {ACCEPTED}, which only the owner adds"
     if acceptance is not None and not acceptance.stands:

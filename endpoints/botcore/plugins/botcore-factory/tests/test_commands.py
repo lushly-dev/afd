@@ -1174,7 +1174,9 @@ async def test_no_plan_windows_are_unreadable_whatever_the_dial(make_run, provid
 # The author rule (#4149): the example repository names a trusted-author list holding only
 # example-owner, and example-stranger files work.
 
-STRANGER = {"login": "example-stranger", "is_bot": False}
+STRANGER = {"login": "example-stranger", "type": "User", "id": 777}
+OWNER_AUTHOR = {"login": "example-owner", "type": "User", "id": 501}
+LISTED = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner", "id": 501}]}
 ACCEPTED_PLANNED = ["status:planned", "execution:bounded", "intake:accepted"]
 
 
@@ -1199,14 +1201,25 @@ def _trusting_example_owner(tmp_path):
         "[plugins.factory]\n", '[plugins.factory]\ntrusted_authors = "trusted-authors.json"\n', 1
     )
     (target / "botcore.toml").write_text(adapter, encoding="utf-8")
-    listed = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]}
-    (target / "trusted-authors.json").write_text(json.dumps(listed), encoding="utf-8")
+    (target / "trusted-authors.json").write_text(json.dumps(LISTED), encoding="utf-8")
     return target
+
+
+def _base_files(target):
+    """The base's copy of the adapter and the list, which cell-register and lane-enqueue judge
+    by (#4164): here the same as the checkout's."""
+    return {
+        name: (target / name).read_text(encoding="utf-8")
+        for name in ("botcore.toml", "trusted-authors.json")
+    }
 
 
 async def test_cell_register_leaves_an_outside_issue_to_the_owner(make_run, tmp_path):
     target = _trusting_example_owner(tmp_path)
-    run = make_run(issues=[_outside_issue(302, ["status:planned", "execution:bounded"])])
+    run = make_run(
+        baseFiles=_base_files(target),
+        issues=[_outside_issue(302, ["status:planned", "execution:bounded"])],
+    )
     result = await run.call(
         "cell_register",
         host=run.host(target=target),
@@ -1221,11 +1234,82 @@ async def test_cell_register_leaves_an_outside_issue_to_the_owner(make_run, tmp_
     assert "triage-issues" not in result.error.suggestion
 
 
+def _tampered_checkouts(tmp_path):
+    """Checkouts whose own adapter or list differs from the base's (#4164): one lists the
+    stranger, one drops trusted_authors. The base still lists only example-owner."""
+    listing = _trusting_example_owner(tmp_path / "lists")
+    base = _base_files(listing)
+    widened = {
+        **LISTED,
+        "issues": [
+            *LISTED["issues"],
+            {**LISTED["issues"][0], "login": "example-stranger", "id": 777},
+        ],
+    }
+    (listing / "trusted-authors.json").write_text(json.dumps(widened), encoding="utf-8")
+    dropping = _trusting_example_owner(tmp_path / "drops")
+    adapter = (dropping / "botcore.toml").read_text(encoding="utf-8")
+    (dropping / "botcore.toml").write_text(
+        adapter.replace('trusted_authors = "trusted-authors.json"\n', ""), encoding="utf-8"
+    )
+    return base, {"lists the stranger": listing, "drops the key": dropping}
+
+
+async def test_cell_register_judges_by_the_base_s_list_not_the_checkout_s(make_run, tmp_path):
+    base, checkouts = _tampered_checkouts(tmp_path)
+    for name, target in checkouts.items():
+        run = make_run(
+            baseFiles=base, issues=[_outside_issue(302, ["status:planned", "execution:bounded"])]
+        )
+        result = await run.call(
+            "cell_register", host=run.host(target=target), branch="fix/x", issues=[302], route="r"
+        )
+        assert result.error.code == "NOT_DISPATCHABLE", name
+        assert "outside account user example-stranger" in result.error.message, name
+        assert "judged by the trusted-author list on main at " in result.error.message, name
+        assert result.error.details["trustedAuthors"]["source"].endswith(
+            ": trusted-authors.json"
+        ), name
+
+
+async def test_lane_enqueue_judges_by_the_base_s_list_not_the_checkout_s(make_run, tmp_path):
+    base, checkouts = _tampered_checkouts(tmp_path)
+    head = "a" * 40
+    for name, target in checkouts.items():
+        run = make_run(
+            baseFiles=base,
+            laneHost="workstation",
+            thisMachine="workstation",
+            worktrees={
+                "wt/outside": {
+                    "head": head,
+                    "review": {"head": head},
+                    "prequeue": {"lint": "pass", "typecheck": "pass"},
+                    "branch": "feat/outside",
+                }
+            },
+            issues=[_outside_issue(42, ["status:triage"])],
+        )
+        refused = await run.call(
+            "lane_enqueue",
+            host=run.host(target=target),
+            worktree="wt/outside",
+            title="feat: x",
+            session=True,
+            issues=[42],
+        )
+        assert refused.error.code == "NOT_DISPATCHABLE", name
+        assert "#42 is from outside account user example-stranger" in refused.error.message, name
+        assert "judged by the trusted-author list on main at " in refused.error.message, name
+        assert run.state()["queue"] == [], name
+
+
 async def test_cell_register_holds_an_outside_issue_edited_after_the_owner_accepted_it(
     make_run, tmp_path
 ):
     target = _trusting_example_owner(tmp_path)
     run = make_run(
+        baseFiles=_base_files(target),
         issues=[
             _outside_issue(
                 303,
@@ -1331,6 +1415,7 @@ async def test_lane_enqueue_refuses_a_session_hand_off_of_unaccepted_outside_wor
         "prequeue": {"lint": "pass", "typecheck": "pass"},
     }
     run = make_run(
+        baseFiles=_base_files(target),
         laneHost="workstation",
         thisMachine="workstation",
         worktrees={
@@ -1344,7 +1429,7 @@ async def test_lane_enqueue_refuses_a_session_hand_off_of_unaccepted_outside_wor
         },
         issues=[
             _outside_issue(42, ["status:triage"]),
-            {**_outside_issue(43, ["status:triage"]), "author": {"login": "example-owner"}},
+            {**_outside_issue(43, ["status:triage"]), "author": OWNER_AUTHOR},
         ],
     )
     host = run.host(target=target)
@@ -1367,6 +1452,7 @@ async def test_lane_handoff_from_another_machine_refuses_unaccepted_outside_work
     """Off the lane host, lane-handoff pushes a request instead of calling lane-enqueue."""
     target = _trusting_example_owner(tmp_path)
     run = make_run(
+        baseFiles=_base_files(target),
         laneHost="workstation",
         thisMachine="laptop",
         worktrees={
@@ -1399,6 +1485,7 @@ def test_the_lane_host_drops_an_inbox_hand_off_of_unaccepted_outside_work(make_r
 
     target = _trusting_example_owner(tmp_path)
     run = make_run(
+        baseFiles=_base_files(target),
         laneHost="workstation",
         thisMachine="workstation",
         issues=[_outside_issue(42, ["status:triage"])],
@@ -1439,7 +1526,7 @@ def test_the_lane_host_keeps_a_hand_off_while_its_trusted_author_list_cannot_be_
 
     target = _trusting_example_owner(tmp_path)
     (target / "trusted-authors.json").write_text("{not json", encoding="utf-8")
-    owner = {**_outside_issue(43, ["status:triage"]), "author": {"login": "example-owner"}}
+    owner = {**_outside_issue(43, ["status:triage"]), "author": OWNER_AUTHOR}
     request = {
         "id": "req-owner",
         "branch": "feat/owner",
@@ -1462,20 +1549,25 @@ def test_the_lane_host_keeps_a_hand_off_while_its_trusted_author_list_cannot_be_
         ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:02:00Z", actions)
     assert ingested == 0
     assert any(
-        "held handoff req-owner" in a and "cannot use the trusted-author list" in a for a in actions
+        "handoff req-owner waits on reading the base's trusted-author list" in a
+        and "cannot use the trusted-author list" in a
+        for a in actions
     ), actions
     assert not any("dropped handoff req-owner" in a for a in actions), actions
     assert run.world_data()["handoffInbox"] == {"req-owner": request}
     assert run.world_data()["originQueueRefs"] == [{"branch": "feat/owner", "head": "a" * 40}]
-    assert "req-owner" not in json.dumps(run.state())
+    # Listed as waiting on the list (#4166), and nothing else of it in the lane's state.
+    [waiting] = handoff.waiting_handoffs(run.state()["lane"])
+    assert waiting["id"] == "req-owner" and waiting["issue"] is None
+    assert run.state()["queue"] == [] and run.state()["cells"] == []
 
     # Mended, the list admits the owner's work on the next tick.
-    listed = {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]}
-    (target / "trusted-authors.json").write_text(json.dumps(listed), encoding="utf-8")
+    (target / "trusted-authors.json").write_text(json.dumps(LISTED), encoding="utf-8")
     with run.store.update("ingest-mended-list") as state:
         ingested = handoff.ingest_inbox(run.factory(target), state, "2030-01-01T12:03:00Z", [])
     assert ingested == 1
     assert [e["branch"] for e in run.state()["queue"]] == ["feat/owner"]
+    assert handoff.waiting_handoffs(run.state()["lane"]) == []
 
 
 def test_the_newest_hand_off_decides_even_when_the_author_rule_refuses_it(make_run, tmp_path):
@@ -1485,7 +1577,7 @@ def test_the_newest_hand_off_decides_even_when_the_author_rule_refuses_it(make_r
     from botcore_factory import handoff
 
     target = _trusting_example_owner(tmp_path)
-    owner = {**_outside_issue(43, ["status:triage"]), "author": {"login": "example-owner"}}
+    owner = {**_outside_issue(43, ["status:triage"]), "author": OWNER_AUTHOR}
     run = make_run(
         laneHost="workstation",
         thisMachine="workstation",
@@ -1611,3 +1703,202 @@ def test_a_refused_hand_off_behind_a_waiting_entry_stays_on_origin(make_run, tmp
     assert list(run.world_data()["handoffInbox"]) == ["req-new"]
     assert [e["head"] for e in run.state()["queue"]] == ["a" * 40]
     assert run.world_data()["originQueueRefs"] == [{"branch": "feat/waiting", "head": "b" * 40}]
+
+
+def test_the_lane_host_judges_an_inbox_hand_off_by_the_base_s_list(make_run, tmp_path):
+    """#4164: a lane host whose own list names the stranger still drops the request, and one
+    that cannot fetch the base leaves it waiting rather than dropping it for good."""
+    from botcore_factory import handoff
+
+    base, checkouts = _tampered_checkouts(tmp_path)
+    run = make_run(
+        baseFiles=base,
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_outside_issue(42, ["status:triage"])],
+    )
+    run.change_world(**_inbox(_inbox_request("req-a", "feat/outside", [42])))
+    actions: list[str] = []
+    with run.store.update("ingest-tampered") as state:
+        handoff.ingest_inbox(
+            run.factory(checkouts["lists the stranger"]), state, "2030-01-01T12:02:00Z", actions
+        )
+    assert any("dropped handoff req-a" in a for a in actions), actions
+    assert not run.world_data().get("handoffInbox")
+
+    offline = make_run(
+        baseFiles=base,
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_outside_issue(43, ["status:triage"])],
+    )
+    offline.change_world(
+        **_inbox(_inbox_request("req-b", "feat/later", [43])),
+        outcomes={"fetch": "fail: origin unreachable"},
+    )
+    with offline.store.update("ingest-offline") as state:
+        ingested = handoff.ingest_inbox(
+            offline.factory(checkouts["drops the key"]), state, "2030-01-01T12:02:00Z", []
+        )
+    assert ingested == 0
+    assert "req-b" in offline.world_data()["handoffInbox"]
+    waiting = offline.state()["lane"]["handoffsWaiting"]
+    assert list(waiting) == ["req-b"]
+    assert "origin unreachable" in waiting["req-b"]["reason"]
+
+
+def _inbox(*requests: dict) -> dict:
+    """World changes for session requests on origin, each with its branch's queue ref naming
+    its head, as the sender pushes it before the request (#4673)."""
+    return {
+        "handoffInbox": {r["id"]: r for r in requests},
+        "originQueueRefs": [{"branch": r["branch"], "head": r["head"]} for r in requests],
+    }
+
+
+def _inbox_request(req_id: str, branch: str, issues: list[int]) -> dict:
+    return {
+        "id": req_id,
+        "branch": branch,
+        "head": "a" * 40,
+        "machine": "laptop",
+        "session": True,
+        "gatewayRoute": "session",
+        "issues": issues,
+        "requestedAt": "2030-01-01T12:00:00Z",
+    }
+
+
+def _accepted_issue(number: int) -> dict:
+    """Outside work the owner accepted after its last edit: the author rule admits it."""
+    accepted = {"at": "2030-01-02T00:00:00Z", "editedAt": "2030-01-01T12:00:00Z"}
+    return _outside_issue(number, ACCEPTED_PLANNED, accepted=accepted)
+
+
+def _ingest_tick(run, target, at: str) -> tuple[int, list[str]]:
+    from botcore_factory import handoff
+
+    actions: list[str] = []
+    with run.store.update("ingest-tick") as state:
+        ingested = handoff.ingest_inbox(run.factory(target), state, at, actions)
+    return ingested, actions
+
+
+async def test_a_hand_off_whose_issue_read_fails_once_waits_in_lane_status_then_is_taken_in(
+    make_run, tmp_path
+):
+    """A read that may pass leaves the request in the inbox, listed as waiting (#4166)."""
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        baseFiles=_base_files(target),
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_accepted_issue(43)],
+        outcomes={"getIssue": {"43": "fail: the gateway timed out"}},
+    )
+    run.change_world(**_inbox(_inbox_request("req-owner", "feat/owner", [43])))
+    ingested, actions = _ingest_tick(run, target, "2030-01-01T12:01:00Z")
+    assert ingested == 0
+    assert any("handoff req-owner waits on reading #43" in a for a in actions), actions
+    assert "req-owner" in run.world_data()["handoffInbox"]
+    status = (await run.call("lane_status", host=run.host(target=target))).data
+    assert [
+        {k: row[k] for k in ("id", "branch", "machine", "issue", "ticks")}
+        for row in status["handoffsWaiting"]
+    ] == [{"id": "req-owner", "branch": "feat/owner", "machine": "laptop", "issue": 43, "ticks": 1}]
+    assert "the gateway timed out" in status["handoffsWaiting"][0]["reason"]
+    assert not [e for e in run.state()["events"] if e["type"].startswith("handoff-")]
+
+    run.change_world(outcomes={"getIssue": {"43": "ok"}})
+    ingested, actions = _ingest_tick(run, target, "2030-01-01T12:02:00Z")
+    assert ingested == 1, actions
+    assert [entry["branch"] for entry in run.state()["queue"]] == ["feat/owner"]
+    status = (await run.call("lane_status", host=run.host(target=target))).data
+    assert status["handoffsWaiting"] == []
+    assert not run.world_data().get("handoffInbox")
+
+
+def test_a_hand_off_closing_an_issue_that_does_not_exist_is_dropped_with_an_event(
+    make_run, tmp_path
+):
+    """No later read will find it, so the request is dropped and the sender is told (#4166)."""
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        baseFiles=_base_files(target), laneHost="workstation", thisMachine="workstation", issues=[]
+    )
+    run.change_world(**_inbox(_inbox_request("req-gone", "feat/gone", [999])))
+    ingested, actions = _ingest_tick(run, target, "2030-01-01T12:01:00Z")
+    assert ingested == 0
+    assert "dropped handoff req-gone: issue #999 not found" in actions
+    assert not run.world_data().get("handoffInbox")
+    state = run.state()
+    assert state["queue"] == [] and state["cells"] == []
+    assert not handoff.waiting_handoffs(state["lane"])
+    [event] = [e for e in state["events"] if e["type"] == "handoff-dropped"]
+    assert event["branch"] == "feat/gone" and event["machine"] == "laptop"
+    assert event["reason"] == "issue-not-found"
+    assert "req-gone" in event["detail"] and "#999 does not exist" in event["detail"]
+    # The sending machine reads it from the published status, as lane-handoff-watch does.
+    snapshot = handoff.build_status_snapshot(run.factory(target), state, "2030-01-01T12:01:00Z")
+    assert [e["id"] for e in snapshot["events"]] == [event["id"]]
+    # The request is not read again on a later tick.
+    run.change_world(**_inbox(_inbox_request("req-gone", "feat/gone", [999])))
+    _ingest_tick(run, target, "2030-01-01T12:02:00Z")
+    assert len([e for e in run.state()["events"] if e["type"] == "handoff-dropped"]) == 1
+
+
+def test_a_hand_off_whose_issue_read_keeps_failing_raises_one_event(make_run, tmp_path):
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        baseFiles=_base_files(target),
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_accepted_issue(43)],
+        outcomes={"getIssue": {"43": "fail: the gateway is down"}},
+    )
+    run.change_world(**_inbox(_inbox_request("req-slow", "feat/slow", [43])))
+    from botcore_factory import handoff_intake
+
+    ticks = handoff_intake.HANDOFF_WAIT_EVENT_TICKS
+    for tick in range(ticks + 3):
+        _ingest_tick(run, target, f"2030-01-01T12:{tick + 1:02d}:00Z")
+        waiting = [e for e in run.state()["events"] if e["type"] == "handoff-waiting"]
+        assert len(waiting) == (1 if tick + 1 >= ticks else 0), tick
+    [event] = waiting
+    assert event["open"] and event["machine"] == "laptop" and event["branch"] == "feat/slow"
+    assert event["reason"] == "issue-read-failed"
+    assert "#43" in event["detail"] and "the gateway is down" in event["detail"]
+    [row] = handoff.waiting_handoffs(run.state()["lane"])
+    assert row["ticks"] == ticks + 3 and row["event"] == event["id"]
+    # The read passes: the request is taken in and its event closes.
+    run.change_world(outcomes={"getIssue": {"43": "ok"}})
+    ingested, _ = _ingest_tick(run, target, "2030-01-01T13:00:00Z")
+    assert ingested == 1
+    state = run.state()
+    assert not handoff.waiting_handoffs(state["lane"])
+    assert not next(e for e in state["events"] if e["id"] == event["id"])["open"]
+
+
+def test_a_waiting_hand_off_that_leaves_the_inbox_is_no_longer_listed(make_run, tmp_path):
+    from botcore_factory import handoff
+
+    target = _trusting_example_owner(tmp_path)
+    run = make_run(
+        baseFiles=_base_files(target),
+        laneHost="workstation",
+        thisMachine="workstation",
+        issues=[_accepted_issue(43)],
+        outcomes={"getIssue": {"43": "fail: the gateway is down"}},
+    )
+    run.change_world(**_inbox(_inbox_request("req-a", "feat/a", [43])))
+    _ingest_tick(run, target, "2030-01-01T12:01:00Z")
+    assert [row["id"] for row in handoff.waiting_handoffs(run.state()["lane"])] == ["req-a"]
+    data = run.world_data()
+    data["handoffInbox"] = {}
+    run.world_path.write_text(json.dumps(data), encoding="utf-8")
+    _ingest_tick(run, target, "2030-01-01T12:02:00Z")
+    assert handoff.waiting_handoffs(run.state()["lane"]) == []
