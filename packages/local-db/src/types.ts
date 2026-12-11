@@ -20,7 +20,28 @@ export interface ListResult<T> {
 	total: number;
 }
 
-/** A single operation in a batch request. */
+/** A single index definition: a single field name or a compound tuple of field names. */
+export type IndexDefinition = string | readonly string[];
+
+/**
+ * Shared options for local-db adapters.
+ *
+ * Applications pass their own `upsertTables` (instead of relying on the deprecated built-in list).
+ */
+export interface AdapterOptions {
+	/**
+	 * Tables whose `update()` creates a missing record (upsert) instead of rejecting with a 404
+	 * `DataAdapterError`. When omitted, falls back to the deprecated legacy default set
+	 * (`UPSERT_TABLES`). Pass `[]` for strict non-upsert behaviour on every table.
+	 */
+	upsertTables?: Iterable<string>;
+}
+
+/**
+ * Legacy REST-shaped batch operation.
+ *
+ * @deprecated Prefer {@link TypedBatchOperation} (`{ op: 'get' | 'list' | 'create' | 'put' | 'update' | 'remove', ... }`).
+ */
 export interface BatchOperation {
 	method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 	path: string;
@@ -33,6 +54,64 @@ export interface BatchOperation {
 	 */
 	createOnly?: boolean;
 }
+
+/** Read a single record by table and ID in a batch. */
+export interface BatchGetOperation {
+	op: 'get';
+	table: string;
+	id: string;
+}
+
+/** List records in a table in a batch, with optional query parameters. */
+export interface BatchListOperation {
+	op: 'list';
+	table: string;
+	params?: QueryParams;
+}
+
+/** Create a record in a batch (replaces existing ID unless `createOnly: true`). */
+export interface BatchCreateOperation {
+	op: 'create';
+	table: string;
+	data: Record<string, unknown>;
+	/** Fail with 409 (`CONFLICT`) and roll the batch back when a record with the same ID already exists. */
+	createOnly?: boolean;
+}
+
+/** Upsert a record by table and ID in a batch (merges into existing or creates if missing). */
+export interface BatchPutOperation {
+	op: 'put';
+	table: string;
+	id: string;
+	data: Record<string, unknown>;
+}
+
+/** Patch an existing record by table and ID in a batch (fails 404 if missing). */
+export interface BatchUpdateOperation {
+	op: 'update';
+	table: string;
+	id: string;
+	patch: Record<string, unknown>;
+}
+
+/** Delete a record by table and ID in a batch (succeeds if missing). */
+export interface BatchRemoveOperation {
+	op: 'remove';
+	table: string;
+	id: string;
+}
+
+/** A typed batch operation — no REST path strings to format or parse. */
+export type TypedBatchOperation =
+	| BatchGetOperation
+	| BatchListOperation
+	| BatchCreateOperation
+	| BatchPutOperation
+	| BatchUpdateOperation
+	| BatchRemoveOperation;
+
+/** Either a {@link TypedBatchOperation} or a deprecated REST-shaped {@link BatchOperation}. */
+export type BatchInput = TypedBatchOperation | BatchOperation;
 
 /** Result of a single batch operation. */
 export interface BatchOperationResult {
@@ -93,8 +172,8 @@ export interface DataAdapter {
 
 	/**
 	 * Merge a patch into an existing record by ID. Returns the updated record. A missing record
-	 * rejects with a 404 `DataAdapterError`, except in the upsert tables (`settings`, `flags`,
-	 * `feature_flags`, `feature_data`, `keyboard_shortcuts`), where it is created.
+	 * rejects with a 404 `DataAdapterError`, except in tables configured via `upsertTables`
+	 * (or the deprecated legacy default set when `upsertTables` is omitted), where it is created.
 	 */
 	update<T>(table: string, id: string, patch: Partial<T>): Promise<T>;
 
@@ -113,6 +192,13 @@ export interface DataAdapter {
 	 * failed.
 	 */
 	batch(operations: BatchOperation[]): Promise<BatchResult>;
+
+	/**
+	 * Execute typed operations atomically, in order — no REST path strings to format or parse.
+	 * Implemented by all built-in adapters (`MemoryAdapter`, `HttpAdapter`, `IndexedDbAdapter`,
+	 * `SqliteAdapter`). Callers with any `DataAdapter` can also use `runBatch()`.
+	 */
+	batchTyped?(operations: readonly TypedBatchOperation[]): Promise<BatchResult>;
 
 	/** Check backend health. */
 	health(): Promise<HealthStatus>;

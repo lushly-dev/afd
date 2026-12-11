@@ -451,6 +451,45 @@ describe('MemoryAdapter', () => {
 			);
 		});
 	});
+
+	describe('upsertTables option and typed batches', () => {
+		it('uses constructor upsertTables instead of hardcoded defaults', async () => {
+			const strict = new MemoryAdapter(undefined, { upsertTables: [] });
+			await expect(strict.update('settings', 'theme', { value: 'dark' })).rejects.toMatchObject({
+				status: 404,
+				code: 'NOT_FOUND',
+			});
+
+			const custom = createMemoryAdapter(undefined, { upsertTables: ['prefs'] });
+			expect(await custom.update('prefs', 'p1', { value: 1 })).toEqual({ id: 'p1', value: 1 });
+			await expect(custom.update('settings', 'theme', { value: 'dark' })).rejects.toMatchObject({
+				status: 404,
+				code: 'NOT_FOUND',
+			});
+		});
+
+		it('executes typed list with params inside batchTyped', async () => {
+			const db = new MemoryAdapter({
+				items: [
+					{ id: '1', group: 'a', score: 10 },
+					{ id: '2', group: 'a', score: 30 },
+					{ id: '3', group: 'b', score: 20 },
+				],
+			});
+			const result = await db.batchTyped([
+				{
+					op: 'list',
+					table: 'items',
+					params: { group: 'a', sort: 'score', order: 'desc', limit: 1 },
+				},
+			]);
+			expect(result.summary).toEqual({ total: 1, success: 1, failed: 0 });
+			expect(result.results[0]).toEqual({
+				status: 200,
+				data: { data: [{ id: '2', group: 'a', score: 30 }], total: 2 },
+			});
+		});
+	});
 });
 
 describe('createMemoryAdapter', () => {

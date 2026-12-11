@@ -21,7 +21,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DataAdapterError } from './adapter-support.js';
+import { DataAdapterError, runBatch } from './adapter-support.js';
 import type { DataAdapter } from './types.js';
 
 /** An adapter under test, with an optional cleanup that runs after each test. */
@@ -282,6 +282,41 @@ export function runDataAdapterContract(name: string, create: DataAdapterContract
 				{ status: 201, data: { id: 'u1' } },
 			]);
 			expect(result.summary).toEqual({ total: 2, success: 2, failed: 0 });
+		});
+
+		it('executes typed batch operations atomically via runBatch', async () => {
+			await db.create('users', { id: 'old' });
+
+			const result = await runBatch(db, [
+				{ op: 'create', table: 'users', data: { id: 'u1', name: 'A' }, createOnly: true },
+				{ op: 'update', table: 'users', id: 'u1', patch: { name: 'B' } },
+				{ op: 'put', table: 'users', id: 'u2', data: { name: 'C' } },
+				{ op: 'remove', table: 'users', id: 'old' },
+				{ op: 'get', table: 'users', id: 'u1' },
+				{ op: 'get', table: 'users', id: 'missing' },
+			]);
+
+			expect(result.results.map((entry) => entry.status)).toEqual([201, 200, 200, 204, 200, 404]);
+			expect(result.results[4]?.data).toEqual({ id: 'u1', name: 'B' });
+			expect(result.results[5]?.data).toBeNull();
+			expect(result.summary).toEqual({ total: 6, success: 6, failed: 0 });
+			expect((await db.list('users')).total).toBe(2);
+
+			const conflict = await runBatch(db, [
+				{ op: 'create', table: 'users', data: { id: 'u3', name: 'D' } },
+				{ op: 'create', table: 'users', data: { id: 'u1', name: 'Dup' }, createOnly: true },
+			]);
+			expect(conflict.results.map((entry) => entry.status)).toEqual([424, 409]);
+			expect(await db.get('users', 'u3')).toBeNull();
+
+			const listed = await runBatch(db, [
+				{ op: 'list', table: 'users', params: { name: 'B', limit: 1 } },
+			]);
+			expect(listed.summary).toEqual({ total: 1, success: 1, failed: 0 });
+			expect(listed.results[0]).toEqual({
+				status: 200,
+				data: { data: [{ id: 'u1', name: 'B' }], total: 1 },
+			});
 		});
 
 		it('reports health', async () => {

@@ -5,29 +5,32 @@
  * needs no flag. The root entry and the browser entries do not load it.
  */
 
-import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import {
 	asRow,
 	assertValidName,
 	DataAdapterError,
-	isCreateOnly,
-	parseBatchPath,
+	isReadBatchOperation,
+	isReadMiss,
+	normalizeBatchOperation,
 	queryRows,
 	type Row,
 	recordExists,
 	recordId,
-	requireId,
+	resolveUpsertTables,
 	rolledBack,
-	UPSERT_TABLES,
 } from './adapter-support.js';
 import type {
+	BatchInput,
 	BatchOperation,
 	BatchOperationResult,
 	BatchResult,
 	DataAdapter,
 	HealthStatus,
+	IndexDefinition,
 	ListResult,
 	QueryParams,
+	TypedBatchOperation,
 } from './types.js';
 
 /** Options for {@link SqliteAdapter}. */
@@ -49,6 +52,23 @@ export interface SqliteAdapterOptions {
 	 * with `STORAGE_ERROR`. Tables beside `records` are ignored. Default: false.
 	 */
 	readOnly?: boolean;
+	/**
+	 * Tables whose `update()` creates a missing record (upsert) instead of rejecting with a 404
+	 * `DataAdapterError`. When omitted, falls back to the deprecated legacy default set
+	 * (`UPSERT_TABLES`). Pass `[]` for strict non-upsert behaviour on every table.
+	 */
+	upsertTables?: Iterable<string>;
+	/**
+	 * Optional field indexes created as SQLite expression indexes on `records (tbl, ...fields)` so
+	 * `list()` filtering and sorting use B-tree index lookups instead of table scans. Because all
+	 * tables share the `records` table, identical field tuples across tables reuse one index.
+	 *
+	 * @example
+	 * ```ts
+	 * indexes: { documents: ['status', ['workspace', 'status', 'updatedAt']] }
+	 * ```
+	 */
+	indexes?: Record<string, readonly IndexDefinition[]>;
 }
 
 /** The schema version, kept in `PRAGMA user_version`. */
@@ -119,8 +139,11 @@ export class SqliteAdapter implements DataAdapter {
 	/** Whether the adapter only reads (see {@link SqliteAdapterOptions.readOnly}). */
 	readonly readOnly: boolean;
 	private readonly busyTimeoutMs: number;
+	private readonly upsertTables: ReadonlySet<string>;
+	private readonly indexFields: readonly (readonly string[])[];
 	private database: DatabaseSync | undefined;
 	private statements: Statements | undefined;
+	private queryCache = new Map<string, StatementSync>();
 
 	constructor(options: SqliteAdapterOptions) {
 		if (typeof options?.path !== 'string' || options.path === '') {
@@ -145,6 +168,8 @@ export class SqliteAdapter implements DataAdapter {
 		this.path = options.path;
 		this.readOnly = readOnly;
 		this.busyTimeoutMs = Math.floor(busyTimeoutMs);
+		this.upsertTables = resolveUpsertTables(options.upsertTables);
+		this.indexFields = normalizeIndexMap(options.indexes);
 	}
 
 	async get<T>(table: string, id: string): Promise<T | null> {
@@ -158,9 +183,29 @@ export class SqliteAdapter implements DataAdapter {
 
 	async list<T>(table: string, params?: QueryParams): Promise<ListResult<T>> {
 		assertValidName('table', table);
-		const rows = this.read('read a table', (statements) => readTable(statements, table));
-		const { rows: data, total } = queryRows(rows, params);
-		return { data: data as T[], total };
+		const paged = params?.limit !== undefined || params?.offset !== undefined;
+		if (paged) {
+			return this.readTransaction('read a table', (statements) => {
+				const result = queryTable(
+					this.database as DatabaseSync,
+					statements,
+					this.queryCache,
+					table,
+					params
+				);
+				return { data: result.data as T[], total: result.total };
+			});
+		}
+		return this.read('read a table', (statements) => {
+			const result = queryTable(
+				this.database as DatabaseSync,
+				statements,
+				this.queryCache,
+				table,
+				params
+			);
+			return { data: result.data as T[], total: result.total };
+		});
 	}
 
 	async create<T>(table: string, data: Partial<T>): Promise<T> {
@@ -176,7 +221,7 @@ export class SqliteAdapter implements DataAdapter {
 		this.refuseWrite('update a record');
 		assertValidName('table', table);
 		assertValidName('record id', id);
-		const upsert = UPSERT_TABLES.has(table);
+		const upsert = this.upsertTables.has(table);
 		return this.transact('update a record', (statements) =>
 			updateRow(statements, table, id, patch, upsert)
 		) as T;
@@ -191,18 +236,32 @@ export class SqliteAdapter implements DataAdapter {
 
 	/**
 	 * Run the operations in order in one transaction, all or nothing (see `DataAdapter.batch()`).
-	 * Read-only, a batch of `GET`s alone runs, in one read transaction; any other is refused.
+	 * Read-only, a batch of reads alone (`get`/`list` or legacy `GET`) runs in one read transaction;
+	 * any other is refused.
 	 */
 	async batch(operations: BatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	/** Run typed batch operations in order in one transaction, all or nothing. */
+	async batchTyped(operations: readonly TypedBatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	private executeBatch(operations: readonly BatchInput[]): BatchResult {
 		if (
-			!(Array.isArray(operations) && operations.every((operation) => operation?.method === 'GET'))
+			!(
+				Array.isArray(operations) &&
+				operations.every((operation) => isReadBatchOperation(operation))
+			)
 		)
 			this.refuseWrite('run a batch');
 		return this.transact('run a batch', (statements, rollback) => {
+			const database = this.database as DatabaseSync;
 			const results: BatchOperationResult[] = [];
 			for (const [index, operation] of operations.entries()) {
-				const result = runOperation(statements, operation);
-				const readMiss = operation?.method === 'GET' && result.status === 404;
+				const result = runOperation(database, statements, this.queryCache, operation);
+				const readMiss = isReadMiss(operation, result.status);
 				if (result.status >= 400 && !readMiss) {
 					rollback();
 					return {
@@ -233,6 +292,7 @@ export class SqliteAdapter implements DataAdapter {
 		const database = this.database;
 		this.database = undefined;
 		this.statements = undefined;
+		this.queryCache.clear();
 		database?.close();
 	}
 
@@ -260,6 +320,7 @@ export class SqliteAdapter implements DataAdapter {
 				prepareSchema(database, this.path);
 				switchToWal(database, this.busyTimeoutMs);
 				database.exec('PRAGMA synchronous = FULL');
+				if (this.indexFields.length > 0) ensureIndexes(database, this.indexFields);
 			}
 			this.statements = prepare(database);
 		} catch (error) {
@@ -286,6 +347,28 @@ export class SqliteAdapter implements DataAdapter {
 		try {
 			return work(statements);
 		} catch (error) {
+			throw storageError(error, action);
+		}
+	}
+
+	/**
+	 * Run a multi-statement read (such as paged `list()`) inside a deferred `BEGIN … COMMIT`
+	 * snapshot so `count(*)` and `SELECT … LIMIT` never observe torn state from a concurrent writer.
+	 */
+	private readTransaction<T>(action: string, work: (statements: Statements) => T): T {
+		const statements = this.open();
+		const database = this.database as DatabaseSync;
+		try {
+			database.exec('BEGIN');
+		} catch (error) {
+			throw storageError(error, action);
+		}
+		try {
+			const result = work(statements);
+			database.exec('COMMIT');
+			return result;
+		} catch (error) {
+			if (!rollbackQuietly(database)) this.close();
 			throw storageError(error, action);
 		}
 	}
@@ -480,56 +563,327 @@ function updateRow(
 	return row;
 }
 
-function runOperation(statements: Statements, operation: BatchOperation): BatchOperationResult {
+function runOperation(
+	database: DatabaseSync,
+	statements: Statements,
+	queryCache: Map<string, StatementSync>,
+	operation: BatchInput
+): BatchOperationResult {
 	try {
-		if (typeof operation !== 'object' || operation === null) {
-			throw new DataAdapterError(
-				400,
-				'Batch operation must be an object',
-				'INVALID_BATCH_OPERATION'
-			);
-		}
-		const { table, id } = parseBatchPath(operation.path);
-		assertValidName('table', table);
-		const createOnly = isCreateOnly(operation);
-		switch (operation.method) {
-			case 'GET': {
-				if (id === undefined) {
-					const rows = readTable(statements, table);
-					return { status: 200, data: { data: rows, total: rows.length } };
-				}
-				assertValidName('record id', id);
-				const row = readRow(statements, table, id);
+		const op = normalizeBatchOperation(operation);
+		switch (op.op) {
+			case 'list': {
+				const listed = queryTable(database, statements, queryCache, op.table, op.params);
+				return { status: 200, data: listed };
+			}
+			case 'get': {
+				const row = readRow(statements, op.table, op.id);
 				return row ? { status: 200, data: row } : { status: 404, data: null };
 			}
-			case 'POST': {
-				const record = asRow(operation.body);
+			case 'create': {
+				const record = asRow(op.data);
 				const row = { ...record, id: recordId(record) };
-				if (createOnly && readRow(statements, table, row.id)) throw recordExists(table, row.id);
-				writeRow(statements, table, row);
+				if (op.createOnly && readRow(statements, op.table, row.id))
+					throw recordExists(op.table, row.id);
+				writeRow(statements, op.table, row);
 				return { status: 201, data: row };
 			}
-			case 'PUT':
-			case 'PATCH': {
-				const targetId = requireId(operation.method, id);
-				assertValidName('record id', targetId);
-				const upsert = operation.method === 'PUT';
+			case 'put':
 				return {
 					status: 200,
-					data: updateRow(statements, table, targetId, operation.body, upsert),
+					data: updateRow(statements, op.table, op.id, op.data, true),
 				};
-			}
-			case 'DELETE': {
-				const targetId = requireId('DELETE', id);
-				assertValidName('record id', targetId);
-				statements.remove.run(table, targetId);
+			case 'update':
+				return {
+					status: 200,
+					data: updateRow(statements, op.table, op.id, op.patch, false),
+				};
+			case 'remove':
+				statements.remove.run(op.table, op.id);
 				return { status: 204 };
-			}
-			default:
-				return { status: 400, error: `Unknown method: ${String(operation.method)}` };
 		}
 	} catch (err) {
 		if (err instanceof DataAdapterError) return { status: err.status, error: err.message };
 		return { status: 500, error: err instanceof Error ? err.message : String(err) };
 	}
+}
+
+// ─── SQL query pushdown and expression indexes ─────────────────────────────────
+
+const RESERVED_QUERY_KEYS = new Set(['limit', 'offset', 'sort', 'order']);
+const MAX_PUSHED_FILTERS = 16;
+const MAX_QUERY_CACHE = 64;
+
+function isWellFormedSqlText(text: string): boolean {
+	return text.toWellFormed() === text && !text.includes('\u0000');
+}
+
+function isPushableField(key: string): boolean {
+	return key.length > 0 && !(key in Object.prototype) && isWellFormedSqlText(key);
+}
+
+/** A single-quoted SQLite string literal for a JSON path `$."<key>"`. */
+function sqlJsonPath(key: string): string {
+	return `'$.${JSON.stringify(key).replaceAll("'", "''")}'`;
+}
+
+function normalizeIndexMap(
+	indexes: Record<string, readonly IndexDefinition[]> | undefined
+): readonly (readonly string[])[] {
+	if (indexes === undefined) return [];
+	if (typeof indexes !== 'object' || indexes === null || Array.isArray(indexes)) {
+		throw new DataAdapterError(400, 'SqliteAdapter indexes must be an object', 'INVALID_NAME');
+	}
+	const seen = new Set<string>();
+	const specs: (readonly string[])[] = [];
+	for (const [table, defs] of Object.entries(indexes)) {
+		assertValidName('table', table);
+		if (!Array.isArray(defs)) {
+			throw new DataAdapterError(
+				400,
+				`SqliteAdapter indexes for table ${JSON.stringify(table)} must be an array`,
+				'INVALID_NAME'
+			);
+		}
+		for (const def of defs) {
+			const fields = typeof def === 'string' ? [def] : Array.isArray(def) ? def : null;
+			if (!fields || fields.length === 0) {
+				throw new DataAdapterError(
+					400,
+					`SqliteAdapter index definition for ${JSON.stringify(table)} must be a nonempty field or tuple`,
+					'INVALID_NAME'
+				);
+			}
+			for (const field of fields) {
+				if (typeof field !== 'string' || !isPushableField(field)) {
+					throw new DataAdapterError(
+						400,
+						`Invalid SQLite index field ${JSON.stringify(field)}`,
+						'INVALID_NAME'
+					);
+				}
+			}
+			const key = JSON.stringify(fields);
+			if (!seen.has(key)) {
+				seen.add(key);
+				specs.push([...fields]);
+			}
+		}
+	}
+	return specs;
+}
+
+/** Deterministic 64-bit FNV-1a hex digest for SQL index names (no Node.js builtin import). */
+function indexHash(input: string): string {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x01000193;
+	for (let i = 0; i < input.length; i++) {
+		const c = input.charCodeAt(i);
+		h1 = Math.imul(h1 ^ c, 0x01000193);
+		h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+	}
+	return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+function ensureIndexes(database: DatabaseSync, specs: readonly (readonly string[])[]): void {
+	for (const fields of specs) {
+		const digest = indexHash(JSON.stringify(fields));
+		const expressions = fields.map((field) => `json_extract(value, ${sqlJsonPath(field)})`);
+		database.exec(
+			`CREATE INDEX IF NOT EXISTS idx_localdb_${digest} ON records (tbl, ${expressions.join(', ')})`
+		);
+	}
+}
+
+function cachedStatement(
+	database: DatabaseSync,
+	cache: Map<string, StatementSync>,
+	sql: string
+): StatementSync {
+	const hit = cache.get(sql);
+	if (hit) return hit;
+	if (cache.size >= MAX_QUERY_CACHE) cache.clear();
+	const stmt = database.prepare(sql);
+	cache.set(sql, stmt);
+	return stmt;
+}
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Whether `text` is a canonical finite JS number string (`String(Number(text)) === text`). */
+function isCanonicalNumberString(text: string): boolean {
+	if (text === '') return false;
+	const num = Number(text);
+	return Number.isFinite(num) && String(num) === text;
+}
+
+/**
+ * Build a SQLite `WHERE` predicate for `String(row[key]) === String(value)` that stays indexable
+ * on `json_extract(value, path)`. Ordinary strings (not `'true'`, `'false'`, `'null'`,
+ * `'undefined'`, numeric strings, or JSON object/array prefixes) use `typeof(json_extract(...))`
+ * so SQLite can satisfy `count(*)` from a covering expression index.
+ */
+function buildFilterPredicate(
+	key: string,
+	value: string | number | boolean
+): { clause: string; params: SQLInputValue[] } {
+	const path = sqlJsonPath(key);
+	const expr = `json_extract(value, ${path})`;
+	const s = String(value);
+	if (s === 'true' || s === 'false') {
+		return {
+			clause: `((${expr} = ? AND json_type(value, ${path}) = 'text') OR json_type(value, ${path}) = ?)`,
+			params: [s, s],
+		};
+	}
+	if (s === 'null') {
+		return {
+			clause: `((${expr} = 'null' AND json_type(value, ${path}) = 'text') OR json_type(value, ${path}) = 'null')`,
+			params: [],
+		};
+	}
+	if (s === 'undefined') {
+		return {
+			clause: `((${expr} = 'undefined' AND json_type(value, ${path}) = 'text') OR json_type(value, ${path}) IS NULL)`,
+			params: [],
+		};
+	}
+	if (isCanonicalNumberString(s)) {
+		const num = Number(s);
+		return {
+			clause: `(${expr} IN (?, ?) AND json_type(value, ${path}) IN ('text', 'integer', 'real'))`,
+			params: [s, num],
+		};
+	}
+	if (s.startsWith('{') || s.startsWith('[')) {
+		return {
+			clause: `(${expr} = ? AND json_type(value, ${path}) = 'text')`,
+			params: [s],
+		};
+	}
+	return {
+		clause: `(${expr} = ? AND typeof(${expr}) = 'text')`,
+		params: [s],
+	};
+}
+
+/**
+ * Push filter, sort, limit and offset to SQLite using `json_extract` (which hits any matching
+ * expression index) while preserving `queryRows` parity for string-form filters and `localeCompare`
+ * string sorting. Falls back to `queryRows` for unpushable parameters or non-numeric sorts.
+ */
+function queryTable(
+	database: DatabaseSync,
+	statements: Statements,
+	cache: Map<string, StatementSync>,
+	table: string,
+	params?: QueryParams
+): { data: Row[]; total: number } {
+	if (!params || Object.keys(params).length === 0) {
+		const rows = readTable(statements, table);
+		return { data: rows, total: rows.length };
+	}
+
+	const filters: Array<[string, string | number | boolean]> = [];
+	for (const [key, value] of Object.entries(params)) {
+		if (RESERVED_QUERY_KEYS.has(key) || value === undefined) continue;
+		if (filters.length >= MAX_PUSHED_FILTERS || !isPushableField(key)) {
+			const rows = readTable(statements, table);
+			const { rows: data, total } = queryRows(rows, params);
+			return { data, total };
+		}
+		if (
+			typeof value === 'string'
+				? !isWellFormedSqlText(value)
+				: typeof value === 'number'
+					? !Number.isFinite(value)
+					: typeof value !== 'boolean'
+		) {
+			const rows = readTable(statements, table);
+			const { rows: data, total } = queryRows(rows, params);
+			return { data, total };
+		}
+		filters.push([key, value]);
+	}
+
+	const sort = params.sort;
+	if (sort !== undefined && (typeof sort !== 'string' || !isPushableField(sort))) {
+		const rows = readTable(statements, table);
+		const { rows: data, total } = queryRows(rows, params);
+		return { data, total };
+	}
+
+	const limit = params.limit;
+	const offset = params.offset;
+	if (
+		(limit !== undefined && !isSafeNonNegativeInt(limit)) ||
+		(offset !== undefined && !isSafeNonNegativeInt(offset))
+	) {
+		const rows = readTable(statements, table);
+		const { rows: data, total } = queryRows(rows, params);
+		return { data, total };
+	}
+
+	const clauses: string[] = ['tbl = ?'];
+	const bound: SQLInputValue[] = [table];
+	for (const [key, value] of filters) {
+		const predicate = buildFilterPredicate(key, value);
+		clauses.push(predicate.clause);
+		bound.push(...predicate.params);
+	}
+
+	const where = clauses.join(' AND ');
+
+	// When sorting, SQLite's numeric ORDER BY matches `queryRows`'s `compareSortValues` exactly
+	// whenever every matching row has a numeric sort value. For string/mixed sorts (where JS
+	// `localeCompare` differs from SQLite's BINARY collation), keep the pushed WHERE filter in SQL
+	// and apply `queryRows` to the filtered subset.
+	let canPushSort = sort === undefined;
+	if (sort !== undefined) {
+		const sortPath = sqlJsonPath(sort);
+		const checkSql = `SELECT EXISTS (SELECT 1 FROM records WHERE ${where} AND json_type(value, ${sortPath}) NOT IN ('integer', 'real')) AS non_num`;
+		const { non_num: nonNumeric } = cachedStatement(database, cache, checkSql).get(...bound) as {
+			non_num: number;
+		};
+		canPushSort = nonNumeric === 0;
+	}
+
+	if (!canPushSort) {
+		const filteredSql = `SELECT value FROM records WHERE ${where} ORDER BY id ASC`;
+		const filtered = (
+			cachedStatement(database, cache, filteredSql).all(...bound) as Array<{ value: string }>
+		).map(({ value }) => JSON.parse(value) as Row);
+		const { rows: data, total } = queryRows(filtered, {
+			sort,
+			order: params.order,
+			limit,
+			offset,
+		});
+		return { data, total };
+	}
+
+	const dir = params.order === 'desc' ? 'DESC' : 'ASC';
+	const orderBy =
+		sort !== undefined ? `json_extract(value, ${sqlJsonPath(sort)}) ${dir}, id ASC` : 'id ASC';
+
+	const paged = limit !== undefined || offset !== undefined;
+	if (!paged) {
+		const sql = `SELECT value FROM records WHERE ${where} ORDER BY ${orderBy}`;
+		const rows = (
+			cachedStatement(database, cache, sql).all(...bound) as Array<{ value: string }>
+		).map(({ value }) => JSON.parse(value) as Row);
+		return { data: rows, total: rows.length };
+	}
+
+	const countSql = `SELECT count(*) AS total FROM records WHERE ${where}`;
+	const pageSql = `SELECT value FROM records WHERE ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`;
+	const { total } = cachedStatement(database, cache, countSql).get(...bound) as { total: number };
+	const rows = (
+		cachedStatement(database, cache, pageSql).all(...bound, limit ?? -1, offset ?? 0) as Array<{
+			value: string;
+		}>
+	).map(({ value }) => JSON.parse(value) as Row);
+	return { data: rows, total };
 }

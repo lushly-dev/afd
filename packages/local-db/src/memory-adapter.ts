@@ -2,18 +2,19 @@ import {
 	asRow,
 	assertValidName,
 	DataAdapterError,
-	isCreateOnly,
+	isReadMiss,
 	jsonCopy,
-	parseBatchPath,
+	normalizeBatchOperation,
 	queryRows,
 	type Row,
 	recordExists,
 	recordId,
-	requireId,
+	resolveUpsertTables,
 	rolledBack,
-	UPSERT_TABLES,
 } from './adapter-support.js';
 import type {
+	AdapterOptions,
+	BatchInput,
 	BatchOperation,
 	BatchOperationResult,
 	BatchResult,
@@ -21,7 +22,11 @@ import type {
 	HealthStatus,
 	ListResult,
 	QueryParams,
+	TypedBatchOperation,
 } from './types.js';
+
+/** Options for {@link MemoryAdapter}. */
+export interface MemoryAdapterOptions extends AdapterOptions {}
 
 /** How to undo one write of a failed batch. */
 interface UndoEntry {
@@ -43,8 +48,13 @@ interface UndoEntry {
  */
 export class MemoryAdapter implements DataAdapter {
 	private tables = new Map<string, Map<string, Row>>();
+	private readonly upsertTables: ReadonlySet<string>;
 
-	constructor(initialData?: Record<string, Record<string, unknown>[]>) {
+	constructor(
+		initialData?: Record<string, Record<string, unknown>[]>,
+		options?: MemoryAdapterOptions
+	) {
+		this.upsertTables = resolveUpsertTables(options?.upsertTables);
 		if (initialData) {
 			for (const [table, rows] of Object.entries(initialData)) {
 				assertValidName('table', table);
@@ -75,7 +85,7 @@ export class MemoryAdapter implements DataAdapter {
 	}
 
 	async update<T>(table: string, id: string, patch: Partial<T>): Promise<T> {
-		return jsonCopy(this.updateRow(table, id, patch, UPSERT_TABLES.has(table))) as T;
+		return jsonCopy(this.updateRow(table, id, patch, this.upsertTables.has(table))) as T;
 	}
 
 	async remove(table: string, id: string): Promise<void> {
@@ -87,12 +97,21 @@ export class MemoryAdapter implements DataAdapter {
 	 * synchronously, so no other call can interleave with a batch.
 	 */
 	async batch(operations: BatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	/** Run typed batch operations in order, all or nothing. */
+	async batchTyped(operations: readonly TypedBatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	private executeBatch(operations: readonly BatchInput[]): BatchResult {
 		const undo: UndoEntry[] = [];
 		const results: BatchOperationResult[] = [];
 
 		for (const [index, operation] of operations.entries()) {
 			const result = this.runOperation(operation, undo);
-			const readMiss = operation?.method === 'GET' && result.status === 404;
+			const readMiss = isReadMiss(operation, result.status);
 			if (result.status >= 400 && !readMiss) {
 				this.rollback(undo);
 				return {
@@ -179,44 +198,37 @@ export class MemoryAdapter implements DataAdapter {
 		if (this.readRow(table, id)) this.write(table, id, undefined, undo);
 	}
 
-	private runOperation(operation: BatchOperation, undo: UndoEntry[]): BatchOperationResult {
+	private runOperation(operation: BatchInput, undo: UndoEntry[]): BatchOperationResult {
 		try {
-			if (typeof operation !== 'object' || operation === null) {
-				throw new DataAdapterError(
-					400,
-					'Batch operation must be an object',
-					'INVALID_BATCH_OPERATION'
-				);
-			}
-			const { table, id } = parseBatchPath(operation.path);
-			const createOnly = isCreateOnly(operation);
-			switch (operation.method) {
-				case 'GET': {
-					if (id === undefined) {
-						assertValidName('table', table);
-						const rows = [...(this.tables.get(table)?.values() ?? [])];
-						return { status: 200, data: jsonCopy({ data: rows, total: rows.length }) };
-					}
-					const row = this.readRow(table, id);
+			const op = normalizeBatchOperation(operation);
+			switch (op.op) {
+				case 'list': {
+					const { rows, total } = queryRows(
+						[...(this.tables.get(op.table)?.values() ?? [])],
+						op.params
+					);
+					return { status: 200, data: jsonCopy({ data: rows, total }) };
+				}
+				case 'get': {
+					const row = this.readRow(op.table, op.id);
 					return row ? { status: 200, data: jsonCopy(row) } : { status: 404, data: null };
 				}
-				case 'POST':
+				case 'create':
 					return {
 						status: 201,
-						data: jsonCopy(this.createRow(table, operation.body, undo, createOnly)),
+						data: jsonCopy(this.createRow(op.table, op.data, undo, op.createOnly === true)),
 					};
-				case 'PUT':
-				case 'PATCH': {
-					const targetId = requireId(operation.method, id);
-					const upsert = operation.method === 'PUT';
-					const row = this.updateRow(table, targetId, operation.body, upsert, undo);
+				case 'put': {
+					const row = this.updateRow(op.table, op.id, op.data, true, undo);
 					return { status: 200, data: jsonCopy(row) };
 				}
-				case 'DELETE':
-					this.removeRow(table, requireId('DELETE', id), undo);
+				case 'update': {
+					const row = this.updateRow(op.table, op.id, op.patch, false, undo);
+					return { status: 200, data: jsonCopy(row) };
+				}
+				case 'remove':
+					this.removeRow(op.table, op.id, undo);
 					return { status: 204 };
-				default:
-					return { status: 400, error: `Unknown method: ${String(operation.method)}` };
 			}
 		} catch (err) {
 			if (err instanceof DataAdapterError) return { status: err.status, error: err.message };
@@ -241,7 +253,8 @@ export class MemoryAdapter implements DataAdapter {
 
 /** Convenience factory for creating a MemoryAdapter. */
 export function createMemoryAdapter(
-	initialData?: Record<string, Record<string, unknown>[]>
+	initialData?: Record<string, Record<string, unknown>[]>,
+	options?: MemoryAdapterOptions
 ): MemoryAdapter {
-	return new MemoryAdapter(initialData);
+	return new MemoryAdapter(initialData, options);
 }

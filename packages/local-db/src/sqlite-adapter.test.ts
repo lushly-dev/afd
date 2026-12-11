@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DataAdapterError } from './adapter-support.js';
+import { DataAdapterError, queryRows, runBatch } from './adapter-support.js';
 import { SqliteAdapter } from './sqlite-adapter.js';
 import { runDataAdapterContract } from './testing.js';
 
@@ -489,5 +489,128 @@ describe('P6-E7: SqliteAdapter with readOnly (step 11c)', () => {
 		expect(() => new SqliteAdapter({ path: missing, readOnly: 'yes' as never })).toThrow(
 			DataAdapterError
 		);
+	});
+
+	it('uses constructor upsertTables instead of hardcoded defaults', async () => {
+		const path = databasePath();
+		const strict = new SqliteAdapter({ path, upsertTables: ['prefs'] });
+		adapters.push(strict);
+
+		expect(await strict.update('prefs', 'p1', { value: 1 })).toEqual({ id: 'p1', value: 1 });
+		await expect(strict.update('settings', 'theme', { value: 'dark' })).rejects.toMatchObject({
+			status: 404,
+			code: 'NOT_FOUND',
+		});
+	});
+
+	it('pushes filter, sort, limit and offset to SQLite expression indexes with queryRows parity', async () => {
+		const path = databasePath();
+		const adapter = new SqliteAdapter({
+			path,
+			indexes: {
+				documents: [['workspace', 'status', 'updatedAt'], 'active'],
+			},
+		});
+		adapters.push(adapter);
+
+		const seedRows = [
+			{
+				id: 'd1',
+				workspace: 'w1',
+				status: 'active',
+				title: 'banana',
+				updatedAt: 100,
+				active: true,
+				count: 1,
+			},
+			{
+				id: 'd2',
+				workspace: 'w1',
+				status: 'active',
+				title: 'apple',
+				updatedAt: 300,
+				active: false,
+				count: 2,
+			},
+			{
+				id: 'd3',
+				workspace: 'w1',
+				status: 'active',
+				title: 'Cherry',
+				updatedAt: 200,
+				active: 'true',
+				count: '1',
+			},
+			{
+				id: 'd4',
+				workspace: 'w1',
+				status: 'archived',
+				title: 'date',
+				updatedAt: 400,
+				active: true,
+				count: 1,
+			},
+		];
+		await adapter.batchTyped(
+			seedRows.map((data) => ({ op: 'create' as const, table: 'documents', data }))
+		);
+
+		const cases = [
+			{
+				workspace: 'w1',
+				status: 'active',
+				sort: 'updatedAt',
+				order: 'desc' as const,
+				limit: 2,
+				offset: 1,
+			},
+			{ active: true },
+			{ active: 'true' },
+			{ count: 1 },
+			{ count: '1' },
+			{ workspace: 'w1', status: 'active', sort: 'title' },
+			{ workspace: 'w1', status: 'active', sort: 'title', order: 'desc' as const, limit: 2 },
+		];
+		for (const params of cases) {
+			const expected = queryRows(seedRows, params);
+			expect(await adapter.list('documents', params), JSON.stringify(params)).toEqual({
+				data: expected.rows,
+				total: expected.total,
+			});
+		}
+
+		// Fallback path via `runBatch` on an adapter exposing only `batch()` handles list params and invalid ops.
+		const legacyOnly = {
+			get: adapter.get.bind(adapter),
+			list: adapter.list.bind(adapter),
+			create: adapter.create.bind(adapter),
+			update: adapter.update.bind(adapter),
+			remove: adapter.remove.bind(adapter),
+			batch: adapter.batch.bind(adapter),
+			health: adapter.health.bind(adapter),
+		};
+		const listed = await runBatch(legacyOnly, [
+			{ op: 'list', table: 'documents', params: { workspace: 'w1', status: 'archived' } },
+		]);
+		expect(listed.results[0]).toEqual({ status: 200, data: { data: [seedRows[3]], total: 1 } });
+		const invalid = await runBatch(legacyOnly, [{ op: 'get', table: '..', id: 'd1' }]);
+		expect(invalid.summary).toEqual({ total: 1, success: 0, failed: 1 });
+		expect(invalid.results[0]?.status).toBe(400);
+
+		// Verify SQLite uses the covering expression index for count(*) and the index for pageSql.
+		const own = (adapter as unknown as { database: DatabaseSync }).database;
+		const where = `tbl = ? AND (json_extract(value, '$."workspace"') = ? AND typeof(json_extract(value, '$."workspace"')) = 'text') AND (json_extract(value, '$."status"') = ? AND typeof(json_extract(value, '$."status"')) = 'text')`;
+		const countPlan = own
+			.prepare(`EXPLAIN QUERY PLAN SELECT count(*) AS total FROM records WHERE ${where}`)
+			.all('documents', 'w1', 'active') as Array<{ detail: string }>;
+		expect(countPlan.some((row) => row.detail.includes('USING COVERING INDEX idx_localdb_'))).toBe(
+			true
+		);
+		const pagePlan = own
+			.prepare(
+				`EXPLAIN QUERY PLAN SELECT value FROM records WHERE ${where} ORDER BY json_extract(value, '$."updatedAt"') DESC, id ASC LIMIT ? OFFSET ?`
+			)
+			.all('documents', 'w1', 'active', 2, 1) as Array<{ detail: string }>;
+		expect(pagePlan.some((row) => row.detail.includes('USING INDEX idx_localdb_'))).toBe(true);
 	});
 });

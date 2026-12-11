@@ -1,14 +1,25 @@
-import { assertValidName, DataAdapterError, UPSERT_TABLES } from './adapter-support.js';
+import {
+	assertValidName,
+	DataAdapterError,
+	resolveUpsertTables,
+	rolledBack,
+	toLegacyBatchOperation,
+} from './adapter-support.js';
 import type {
+	BatchInput,
 	BatchOperation,
 	BatchResult,
 	DataAdapter,
 	HealthStatus,
 	ListResult,
 	QueryParams,
+	TypedBatchOperation,
 } from './types.js';
 
-/** Table name → API path mapping. Override via constructor options. */
+/**
+ * Legacy table name → API path mapping.
+ * @deprecated Pass `pathMap` with `includeDefaultPaths: false` in `HttpAdapterOptions`. Will be removed in 4.0.
+ */
 const DEFAULT_PATH_MAP: Readonly<Record<string, string>> = {
 	accounts: '/accounts',
 	settings: '/settings',
@@ -23,8 +34,18 @@ const DEFAULT_PATH_MAP: Readonly<Record<string, string>> = {
 };
 
 export interface HttpAdapterOptions {
-	/** Custom table → path mappings (merged with defaults). */
+	/** Custom table → path mappings (merged with legacy defaults unless `includeDefaultPaths: false`). */
 	pathMap?: Record<string, string>;
+	/**
+	 * Whether to include the deprecated legacy table → path defaults before applying `pathMap`.
+	 * Defaults to `true` in 3.x for backward compatibility; set `false` to supply only your own paths.
+	 */
+	includeDefaultPaths?: boolean;
+	/**
+	 * Tables whose `update()` sends `PUT` (upsert) instead of `PATCH`. When omitted, falls back to
+	 * the deprecated legacy default set (`UPSERT_TABLES`). Pass `[]` to use `PATCH` for every table.
+	 */
+	upsertTables?: Iterable<string>;
 	/** Custom fetch implementation (for testing or Node environments). */
 	fetch?: typeof globalThis.fetch;
 }
@@ -54,11 +75,16 @@ function segment(kind: 'table' | 'record id', value: string): string {
 export class HttpAdapter implements DataAdapter {
 	private readonly baseUrl: string;
 	private readonly pathMap: Record<string, string>;
+	private readonly upsertTables: ReadonlySet<string>;
 	private readonly fetchFn: typeof globalThis.fetch;
 
 	constructor(baseUrl = '/api/v1', options?: HttpAdapterOptions) {
 		this.baseUrl = baseUrl.replace(/\/$/, '');
-		this.pathMap = { ...DEFAULT_PATH_MAP, ...options?.pathMap };
+		const includeDefaults = options?.includeDefaultPaths ?? true;
+		this.pathMap = includeDefaults
+			? { ...DEFAULT_PATH_MAP, ...options?.pathMap }
+			: { ...options?.pathMap };
+		this.upsertTables = resolveUpsertTables(options?.upsertTables);
 		this.fetchFn = options?.fetch ?? globalThis.fetch.bind(globalThis);
 	}
 
@@ -120,11 +146,11 @@ export class HttpAdapter implements DataAdapter {
 	}
 
 	/**
-	 * Update a record: `PUT` (upsert) for the upsert tables such as `settings`, otherwise `PATCH`,
+	 * Update a record: `PUT` (upsert) for tables in `upsertTables`, otherwise `PATCH`,
 	 * which rejects with a 404 `DataAdapterError` for a missing record.
 	 */
 	async update<T>(table: string, id: string, patch: Partial<T>): Promise<T> {
-		const method = UPSERT_TABLES.has(table) ? 'PUT' : 'PATCH';
+		const method = this.upsertTables.has(table) ? 'PUT' : 'PATCH';
 		return this.request<T>(this.url(this.recordPath(table, id)), {
 			method,
 			headers: { 'Content-Type': 'application/json' },
@@ -146,10 +172,38 @@ export class HttpAdapter implements DataAdapter {
 	 * must apply all operations or none, as `DataAdapter.batch()` describes.
 	 */
 	async batch(operations: BatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	/** Execute typed batch operations against `POST /batch`, serialized via `pathMap`. */
+	async batchTyped(operations: readonly TypedBatchOperation[]): Promise<BatchResult> {
+		return this.executeBatch(operations);
+	}
+
+	private async executeBatch(operations: readonly BatchInput[]): Promise<BatchResult> {
+		const wire: BatchOperation[] = [];
+		for (const [index, operation] of operations.entries()) {
+			if (typeof operation === 'object' && operation !== null && 'op' in operation) {
+				try {
+					wire.push(toLegacyBatchOperation(operation, (table) => this.resolvePath(table)));
+				} catch (err) {
+					const failure =
+						err instanceof DataAdapterError
+							? { status: err.status, error: err.message }
+							: { status: 500, error: err instanceof Error ? err.message : String(err) };
+					return {
+						results: operations.map((_, other) => (other === index ? failure : rolledBack(index))),
+						summary: { total: operations.length, success: 0, failed: operations.length },
+					};
+				}
+			} else {
+				wire.push(operation as BatchOperation);
+			}
+		}
 		return this.request<BatchResult>(this.url('/batch'), {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ operations }),
+			body: JSON.stringify({ operations: wire }),
 		});
 	}
 

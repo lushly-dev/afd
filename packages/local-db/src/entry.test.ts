@@ -89,13 +89,18 @@ describe('entries', () => {
 				'asRow',
 				'assertValidName',
 				'isCreateOnly',
+				'isReadBatchOperation',
+				'isReadMiss',
 				'jsonCopy',
+				'normalizeBatchOperation',
 				'parseBatchPath',
 				'queryRows',
 				'recordExists',
 				'recordId',
 				'requireId',
+				'resolveUpsertTables',
 				'rolledBack',
+				'toLegacyBatchOperation',
 			].sort()
 		);
 		expect(support.isCreateOnly({ method: 'POST', path: '/users' })).toBe(false);
