@@ -198,6 +198,59 @@ pub(crate) fn is_cli(context: &CommandContext) -> bool {
         })
 }
 
+/// `CommandContext.extra` key: the seal attached by the MCP context hook when Umbel's mode-`none`
+/// HTTP bearer layer (`require_bearer`) validated the workspace bearer token for this request
+/// (#4672). Absent (`null`) on stdio, in hosted modes, and on a directly served `Host::mcp_server()`
+/// that did not pass through `require_bearer`, so an unauthenticated HTTP caller can never satisfy
+/// `for_of_local` even if an embedder mounts the MCP service directly.
+pub(crate) const LOOPBACK_BEARER_SEAL_KEY: &str = "dev.umbel/loopback-bearer-seal";
+
+fn loopback_bearer_seal() -> Option<&'static str> {
+    static SEAL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SEAL.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let mut key = [0_u8; 32];
+        getrandom::fill(&mut key).ok()?;
+        let mut digest = Sha256::new();
+        digest.update(b"umbel-loopback-bearer-seal-v1\0");
+        digest.update(key);
+        Some(
+            digest
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        )
+    })
+    .as_deref()
+}
+
+/// Seal `context` as having passed Umbel's mode-`none` HTTP bearer validation (`require_bearer`).
+pub(crate) fn seal_loopback_bearer(context: &mut CommandContext) {
+    if let Some(seal) = loopback_bearer_seal() {
+        context.extra.insert(
+            LOOPBACK_BEARER_SEAL_KEY.to_owned(),
+            Value::String(seal.to_owned()),
+        );
+    } else {
+        context
+            .extra
+            .insert(LOOPBACK_BEARER_SEAL_KEY.to_owned(), Value::Null);
+    }
+}
+
+/// Whether `context` carries this process's mode-`none` HTTP bearer seal on an MCP call.
+pub(crate) fn is_loopback_bearer(context: &CommandContext) -> bool {
+    context.interface == Some(CommandInterface::Mcp)
+        && loopback_bearer_seal().is_some_and(|seal| {
+            context
+                .extra
+                .get(LOOPBACK_BEARER_SEAL_KEY)
+                .and_then(Value::as_str)
+                == Some(seal)
+        })
+}
+
 /// Whether a remember at the CLI reaches `person` (D86): the human-present mark and the
 /// human-confirmed mark name the same command, that command carries an `authority_prompt`
 /// (which the CLI asked and was answered yes), and it covers `command`.

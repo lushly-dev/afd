@@ -25,15 +25,16 @@
 //! this `for`, this command and digest) and spends `person-run:<id>` once, so one decision runs
 //! one call even if a handler runs the command again in process with the same context.
 //!
-//! **The local page** (the Ideas host-review specification, section 6). In mode `none` with
-//! `[person.local]` enabled ([`crate::plugins::loader::local_page_served`]), a command whose
+//! **The local page** (the Ideas host-review specification, section 6; #4672). In mode `none`
+//! with `[person.local]` enabled ([`crate::plugins::loader::local_page_served`]), a command whose
 //! `person.mcp` is `verified` is registered for MCP without `HostVerified`, and the plugin gate's
-//! local arm ([`LocalGate`]) decides it for a stdio caller ([`for_of_local`]): it begins a
-//! decision and refuses the call with the page's address, and once the person decided on the
-//! loopback page served by `umbel person page-serve`, spends it for the same call sent again and
-//! hands the handler a mark of level `local` ([`LocalMarks`]). A `local` decision proves that
-//! something on this machine posted the page's form, not that a person clicked (6.5): it is
-//! recorded as `local`, never `verified`.
+//! local arm ([`LocalGate`]) decides it for the workspace's stdio caller and the mode-`none`
+//! token-authenticated HTTP caller (`agent:loopback`, [`for_of_local`]): it begins a decision and
+//! refuses the call with the page's address, and once the person decided on the loopback page
+//! served by `umbel person page-serve`, spends it for the same call sent again and hands the
+//! handler a mark of level `local` ([`LocalMarks`]). A `local` decision proves that something on
+//! this machine (or reaching `person.local.public_origin`) posted the page's form, not that a
+//! person clicked (6.5): it is recorded as `local`, never `verified`.
 
 #[cfg(feature = "auth")]
 macro_rules! page_now {
@@ -86,6 +87,12 @@ pub(crate) const LOCAL_NAMESPACE: &str = "local";
 /// The level and method of a decision made on the local page (section 6.4).
 pub(crate) const LOCAL_LEVEL: &str = "local";
 pub(crate) const LOCAL_METHOD: &str = "local-page";
+/// Transport binding persisted in `Decision.binding` for local decisions begun over mode-`none`
+/// HTTP (`agent:loopback`, #4672). Stdio local decisions (including pre-change rows) keep `None`,
+/// so stdio and HTTP remain distinct even if a workspace sets `principal.local_id = "loopback"`
+/// without `on_behalf_of`.
+#[cfg_attr(not(feature = "auth"), allow(dead_code))]
+pub(crate) const LOCAL_HTTP_BINDING: &str = "local:http";
 /// The level of a decision on the hosted person page proven by a declared assurance rule
 /// (the auth profiles specification, section 6.3).
 pub(crate) const DECLARED_LEVEL: &str = "declared";
@@ -308,7 +315,6 @@ pub(crate) fn for_of_cli(
 
 /// The local person's subject: the effective principal of the workspace's stdio caller, the
 /// agent `principal.local_id` acting for `principal.on_behalf_of` when set (phase 5 section 4.2).
-#[cfg_attr(not(feature = "auth"), allow(dead_code))]
 pub(crate) fn local_subject(config: &Config) -> Option<String> {
     let mut actor = afd::Actor::new(ActorKind::Agent).with_id(&config.principal.local_id);
     if let Some(person) = &config.principal.on_behalf_of {
@@ -317,15 +323,51 @@ pub(crate) fn local_subject(config: &Config) -> Option<String> {
     crate::provenance::effective_principal(&actor)
 }
 
-/// `for` of a caller the local page decides for (the Ideas host-review specification, section
-/// 6.2): only a caller over stdio, as the context hook sets it (`Transport::Stdio`,
-/// `Authentication::Process`), in a workspace whose local page is served. `{ actor, clientId:
-/// null, issuer: null, namespace: "local", subject: <effective principal> }`. Anything else (the
-/// loopback HTTP agent of mode `none`, the CLI, the library, a hosted caller) is refused.
-pub(crate) fn for_of_local(
+/// Whether `principal` is a mode-`none` stdio caller (`Transport::Stdio`,
+/// `Authentication::Process`, `ActorKind::Agent`, with no namespace, issuer, delegation or token
+/// fields).
+fn is_local_stdio(principal: &Principal) -> bool {
+    principal.transport == Transport::Stdio
+        && principal.authentication == Authentication::Process
+        && principal.actor.kind == ActorKind::Agent
+        && principal.namespace.is_none()
+        && principal.issuer.is_none()
+        && principal.delegation_chain.is_empty()
+        && principal.token_binding.is_none()
+        && principal.scopes.is_none()
+        && principal.spaces.is_none()
+}
+
+/// Whether `principal` is the mode-`none` token-authenticated HTTP caller (`Transport::Http`,
+/// `Authentication::None`, `agent:loopback`, with no namespace, issuer, delegation or token
+/// fields; #4672).
+fn is_local_http(principal: &Principal) -> bool {
+    principal.transport == Transport::Http
+        && principal.authentication == Authentication::None
+        && principal.namespace.is_none()
+        && principal.issuer.is_none()
+        && principal.delegation_chain.is_empty()
+        && principal.token_binding.is_none()
+        && principal.scopes.is_none()
+        && principal.spaces.is_none()
+        && principal.actor.kind == ActorKind::Agent
+        && principal.actor.id.as_deref() == Some(crate::principal::LOOPBACK_ID)
+        && principal.actor.on_behalf_of.is_none()
+}
+
+/// `for` and transport binding of a caller the local page decides for (the Ideas host-review
+/// specification, section 6.2; #4672): the workspace's stdio caller (`Transport::Stdio`,
+/// `Authentication::Process`, binding `None`) or the mode-`none` HTTP caller validated by
+/// `require_bearer` (`Transport::Http`, `Authentication::None`, `agent:loopback`, sealed by
+/// [`crate::authority::is_loopback_bearer`], binding `Some("local:http")`), in a workspace whose
+/// local page is served (`auth.mode = "none"` and `person.local.enabled = true`). Each caller
+/// keeps its own `actor` and transport binding, so stdio and HTTP callers cannot spend each
+/// other's decisions (even if `principal.local_id = "loopback"` without `on_behalf_of`), while
+/// both share the local person's subject so pending decisions from either appear on `/d/`.
+pub(crate) fn for_of_local_with_binding(
     config: &Config,
     context: &CommandContext,
-) -> Result<DecisionFor, &'static str> {
+) -> Result<(DecisionFor, Option<&'static str>), &'static str> {
     if !crate::plugins::loader::local_page_served(config) {
         return Err("the local person page is not served");
     }
@@ -333,22 +375,37 @@ pub(crate) fn for_of_local(
         return Err("the caller is not an MCP caller");
     }
     let principal = Principal::from_context(context).ok_or("no principal")?;
-    if principal.transport != Transport::Stdio
-        || principal.authentication != Authentication::Process
-        || principal.namespace.is_some()
-        || principal.issuer.is_some()
-    {
-        return Err("the caller is not the workspace's stdio caller");
-    }
-    let subject = crate::provenance::effective_principal(&principal.actor)
-        .ok_or("the caller has no effective principal")?;
-    Ok(DecisionFor {
-        actor: ActorRef::of(&principal.actor),
-        client_id: None,
-        issuer: None,
-        namespace: LOCAL_NAMESPACE.to_owned(),
-        subject,
-    })
+    let (subject, binding) = if is_local_stdio(&principal) {
+        let subject = crate::provenance::effective_principal(&principal.actor)
+            .ok_or("the caller has no effective principal")?;
+        (subject, None)
+    } else if is_local_http(&principal) {
+        if !crate::authority::is_loopback_bearer(context) {
+            return Err("the HTTP caller was not authenticated with the workspace bearer token");
+        }
+        let subject = local_subject(config).ok_or("the workspace has no local person")?;
+        (subject, Some(LOCAL_HTTP_BINDING))
+    } else {
+        return Err("the caller is not the workspace's stdio or mode-none HTTP caller");
+    };
+    Ok((
+        DecisionFor {
+            actor: ActorRef::of(&principal.actor),
+            client_id: None,
+            issuer: None,
+            namespace: LOCAL_NAMESPACE.to_owned(),
+            subject,
+        },
+        binding,
+    ))
+}
+
+/// [`for_of_local_with_binding`] without the transport binding.
+pub(crate) fn for_of_local(
+    config: &Config,
+    context: &CommandContext,
+) -> Result<DecisionFor, &'static str> {
+    for_of_local_with_binding(config, context).map(|(who, _)| who)
 }
 
 /// Whether `context` carries `humanPresent` of `level` and `method`.
@@ -472,8 +529,9 @@ fn attested_local(
 ///   memory's `person` (D86): a process at a terminal that carries an agent variable passes
 ///   the plugin gate and still has no proof;
 /// - over MCP, for a command whose `person.mcp` is `verified`: a decision on the person page, as
-///   at the CLI; or, where the local page is served, a decision on it for a stdio caller, which
-///   gives `Assurance::local()` (the Ideas host-review specification, section 6.2);
+///   at the CLI; or, where the local page is served, a decision on it for the workspace's stdio
+///   or mode-`none` HTTP (`agent:loopback`) caller, which gives `Assurance::local()` (the Ideas
+///   host-review specification, section 6.2; #4672);
 /// - anywhere else (a batch, an in-process agent, the library, a surface the command names no
 ///   assurance for): nothing. The terminal mark never stands in for `verified`.
 ///

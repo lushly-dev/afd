@@ -2455,3 +2455,170 @@ async fn records_write_writers_person_refuses_cite_mark_and_unmark_for_colleague
     .await;
     assert!(cited_ok.success, "{cited_ok:?}");
 }
+
+/// #4672: a mode-`none` HTTP caller (`agent:loopback`) approved on the local page affirms a
+/// standing record at level `local` (excluded from `verifiedOnly` reads unless the space lists
+/// `local`), and is still refused with `RECORD_DECISION_NOT_THE_PERSON` when the workspace's
+/// local person does not match the space's configured `person`.
+#[tokio::test]
+async fn an_http_mode_none_local_page_decision_affirms_at_level_local_and_stays_out_of_verified_only()
+ {
+    use support::hosted::Client;
+    use umbel::testkit::mcp::{Http, command_result};
+
+    for (levels, verified) in [
+        ("", json!(["a"])),
+        (
+            "verified_levels = [\"terminal\", \"verified\", \"local\"]",
+            json!(["a", "l"]),
+        ),
+    ] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let text = config(
+            &format!("{PERSON}\n{levels}"),
+            "",
+            &format!(
+                "\n[principal]\non_behalf_of = \"local\"\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n"
+            ),
+        );
+        let dir = workspace(&text);
+        put(dir.path(), "a", MULCH).await;
+        put(dir.path(), "l", ROSES).await;
+        done(&review(dir.path(), "affirm", json!({ "id": "a" })).await);
+
+        let host = host(dir.path());
+        let server = host.local_person_server().unwrap().unwrap();
+        tokio::spawn(server.serve(
+            tokio::net::TcpListener::from_std(listener).unwrap(),
+            std::future::pending(),
+        ));
+        let page = Client::plain(bind).with_host(&bind.to_string());
+        let http = Http::new(&host);
+        let verify = || {
+            let http = http.clone();
+            async move {
+                let response = http
+                    .legacy(
+                        "tools/call",
+                        json!({
+                            "name": "notes-verify",
+                            "arguments": { "space": "garden", "op": "affirm", "id": "l", "confirm": true },
+                        }),
+                    )
+                    .await;
+                command_result(&response)
+            }
+        };
+
+        let asked = verify().await;
+        assert_eq!(asked["error"]["code"], "CONFIRMATION_REQUIRED", "{asked}");
+        let id = asked["error"]["details"]["decision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(standing(dir.path(), "l").await, "unverified");
+
+        let shown = page
+            .get(&format!("/d/{id}"), &[("sec-fetch-site", "none")])
+            .await;
+        assert_eq!(shown.status, 200, "{}", shown.text);
+        let csrf = support::local::hidden(&shown.text, "csrf");
+        let posted = page
+            .send(page.request(
+                "POST",
+                &format!("/d/{id}"),
+                &[
+                    ("content-type", "application/x-www-form-urlencoded"),
+                    ("origin", &format!("http://{bind}")),
+                ],
+                format!("csrf={csrf}&page=1&decision=approve"),
+            ))
+            .await;
+        assert_eq!(posted.status, 200, "{}", posted.text);
+
+        let ran = verify().await;
+        assert_eq!(ran["success"], true, "{ran}");
+        assert_eq!(ran["data"]["result"]["standing"], "affirmed", "{ran}");
+        let read = label(dir.path(), "l").await;
+        assert_eq!(read["standing"], "affirmed");
+        assert_eq!(read["affirmed"]["assurance"]["level"], "local", "{read}");
+
+        let find = |args: Value| {
+            let host = &host;
+            async move { result(&run(host, agent("ada"), "notes-read", "find", args).await) }
+        };
+        assert_eq!(find(json!({})).await["ids"], json!(["a", "l"]));
+        let asked = find(json!({ "verifiedOnly": true })).await;
+        assert_eq!(asked["ids"], verified, "{levels}");
+    }
+
+    // Without `on_behalf_of` matching `spaces.garden.person`, HTTP `agent:loopback` cannot
+    // affirm standing even after local-page approval.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let text = config(
+        PERSON,
+        "",
+        &format!(
+            "\n[principal]\non_behalf_of = \"other\"\n\n[person.local]\nenabled = true\nbind = \"{bind}\"\n"
+        ),
+    );
+    let dir = workspace(&text);
+    put(dir.path(), "l", ROSES).await;
+    let host = host(dir.path());
+    let server = host.local_person_server().unwrap().unwrap();
+    tokio::spawn(server.serve(
+        tokio::net::TcpListener::from_std(listener).unwrap(),
+        std::future::pending(),
+    ));
+    let page = Client::plain(bind).with_host(&bind.to_string());
+    let http = Http::new(&host);
+    let verify = || {
+        let http = http.clone();
+        async move {
+            let response = http
+                .legacy(
+                    "tools/call",
+                    json!({
+                        "name": "notes-verify",
+                        "arguments": { "space": "garden", "op": "affirm", "id": "l", "confirm": true },
+                    }),
+                )
+                .await;
+            command_result(&response)
+        }
+    };
+    let asked = verify().await;
+    let id = asked["error"]["details"]["decision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let shown = page
+        .get(&format!("/d/{id}"), &[("sec-fetch-site", "none")])
+        .await;
+    let csrf = support::local::hidden(&shown.text, "csrf");
+    let posted = page
+        .send(page.request(
+            "POST",
+            &format!("/d/{id}"),
+            &[
+                ("content-type", "application/x-www-form-urlencoded"),
+                ("origin", &format!("http://{bind}")),
+            ],
+            format!("csrf={csrf}&page=1&decision=approve"),
+        ))
+        .await;
+    assert_eq!(posted.status, 200, "{}", posted.text);
+    let refused = verify().await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("RECORD_DECISION_NOT_THE_PERSON"),
+        "{refused}"
+    );
+    assert_eq!(standing(dir.path(), "l").await, "unverified");
+}

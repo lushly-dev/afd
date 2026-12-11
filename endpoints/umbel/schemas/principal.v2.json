@@ -379,7 +379,21 @@
 						}
 					},
 					"humanPresent": {
-						"type": "null"
+						"description": "In mode none over HTTP (agent:loopback), only a decision on the local person page, which the plugin gate sets in the context it hands the handler of the call it admitted (the Ideas host-review specification, section 6.2; #4672).",
+						"oneOf": [
+							{
+								"type": "null"
+							},
+							{
+								"type": "object",
+								"properties": {
+									"level": {
+										"const": "local"
+									}
+								},
+								"required": ["level"]
+							}
+						]
 					}
 				}
 			}

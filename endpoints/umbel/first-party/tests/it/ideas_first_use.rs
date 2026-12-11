@@ -634,6 +634,106 @@ async fn the_readme_public_origin_opens_and_serves_the_page() {
     assert_eq!(pages.len(), 1);
     let applied = garden.apply(&input).await;
     assert_eq!(data(&applied)["applied"]["affirm"], 1, "{applied}");
+
+    // #4672: a token-authenticated HTTP agent in mode `none` (`agent:loopback`) also uses the
+    // local review page through `public_origin`, affirms at level `local`, and stays out of
+    // `verifiedOnly` reads.
+    let http = umbel::testkit::mcp::Http::new(&garden.host);
+    let http_call = |command: &str, input: Value, confirm: bool| {
+        let http = http.clone();
+        let command = command.to_owned();
+        async move {
+            let mut arguments = json!({ "command": command, "input": input });
+            if confirm {
+                arguments["confirm"] = json!(true);
+            }
+            command_result(
+                &http
+                    .legacy(
+                        "tools/call",
+                        json!({ "name": "afd-call", "arguments": arguments }),
+                    )
+                    .await,
+            )
+        }
+    };
+    let http_captured = http_call(
+        "ideas-capture",
+        json!({
+            "ideas": [{ "statement": beds(1, 1)[0], "type": "principle", "said": "person" }],
+            "idempotencyKey": "http-talk-0",
+        }),
+        false,
+    )
+    .await;
+    let http_idea_id = data(&http_captured)["ideas"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let http_staged = http_call(
+        "ideas-review-stage",
+        json!({ "proposals": [affirm(&http_idea_id, "west")] }),
+        false,
+    )
+    .await;
+    let http_staged = data(&http_staged).clone();
+    let http_input = json!({
+        "review": http_staged["review"],
+        "part": "*",
+        "digest": http_staged["digest"]
+    });
+    let http_begun = http_call("ideas-review-apply", http_input.clone(), true).await;
+    assert_eq!(
+        http_begun["error"]["code"], "CONFIRMATION_REQUIRED",
+        "{http_begun}"
+    );
+    let http_id = http_begun["error"]["details"]["decision"].as_str().unwrap();
+    assert_eq!(
+        http_begun["error"]["details"]["url"],
+        format!("{origin}/d/{http_id}")
+    );
+    let list = garden
+        .http_to(host, "GET", "/d/", &[("sec-fetch-site", "none")], "")
+        .await;
+    assert_eq!(list.status, 200, "{}", list.text);
+    assert!(
+        list.text.contains(&format!("href=\"/d/{http_id}\"")),
+        "{}",
+        list.text
+    );
+    let pages = garden
+        .read_and_approve_at(host, &origin, http_id, &[])
+        .await;
+    assert_eq!(pages.len(), 1);
+    let http_applied = http_call("ideas-review-apply", http_input, true).await;
+    assert_eq!(
+        data(&http_applied)["applied"]["affirm"],
+        1,
+        "{http_applied}"
+    );
+    let asked = http_call("ideas-ask", json!({ "question": "bed 2" }), false).await;
+    assert!(
+        data(&asked)["ideas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|idea| idea["id"] == http_idea_id && idea["standing"] == "affirmed"),
+        "{asked}"
+    );
+    let verified = http_call(
+        "ideas-ask",
+        json!({ "question": "bed 2", "verifiedOnly": true }),
+        false,
+    )
+    .await;
+    assert!(
+        !data(&verified)["ideas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|idea| idea["id"] == http_idea_id),
+        "{verified}"
+    );
 }
 
 /// Every `umbel-first-party` command in the README's `sh` blocks, split into words as a shell

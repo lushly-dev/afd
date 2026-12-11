@@ -8,7 +8,7 @@
 //! and, with `--open`, opens it in the browser; with `person.local.public_origin` set, that
 //! address is at the public origin a proxy on this machine serves the page at (A48). Decisions
 //! live in `state/shared/person.sqlite3`, which every process of the workspace shares, so the
-//! stdio server that began a decision and this process need not be one.
+//! MCP server (stdio or mode-`none` HTTP) that began a decision and this process need not be one.
 //!
 //! **Who runs it.** The operator, at the command line: it is registered for the CLI alone, it is
 //! an `inspect` command, and any caller that is not the CLI's is refused. It needs a build with
@@ -183,7 +183,7 @@ pub(crate) fn person_page_serve(
 ) -> Builtin {
     let definition = CommandDefinition::new(
         "person-page-serve",
-        "Serve the local person page on person.local.bind until interrupted, so a person confirms in a browser what an agent asks over stdio",
+        "Serve the local person page on person.local.bind until interrupted, so a person confirms in a browser what an agent asks over stdio or mode-none HTTP",
         vec![],
         Handler {
             workspace,

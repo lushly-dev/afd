@@ -992,7 +992,7 @@ tuned from `duplicates` and `pulledRate`, by editing the pack.
 
 | Instance | Where the person confirms | Recorded level | Needs |
 | --- | --- | --- | --- |
-| Local, over stdio, local page enabled | The local page, in a browser on the machine | `local` | The review host specification's steps H1 to H3 |
+| Local, over stdio or mode-`none` HTTP, local page enabled | The local page, in a browser on the machine (or at `person.local.public_origin`) | `local` | The review host specification's steps H1 to H3, `public_origin`, and `#4672` |
 | Local, without the local page | At a terminal: `umbel ideas-review-apply …`, the preview printed before the prompt | `terminal` | Nothing new. No pulling out: the person tells the agent, which unstages |
 | Hosted (standard rule) | The person page, after a login with user verification (D115, D181) | `verified` | Phase 5's exit (met 2026-11-30), H2, and, for a client without URL elicitation, `person.pending_list` (P15's relay part, D219). Leave `spaces.<id>.verified_levels` at its default (`["terminal", "verified"]`) |
 | Hosted (declared rule, e.g. `entra`) | The person page, after a login matching the deployer's declared rule ([auth profiles](../../phases/5-auth-hosted/auth-profiles.spec.md), section 6) | `declared` | Above plus auth profiles step U3 (`#3624`). Set `spaces.<id>.verified_levels = ["terminal", "verified", "declared"]` on each space so `verifiedOnly` returns affirmed ideas (I1-2); `auth.person` warns that Umbel could not check phishing-resistant UV directly |

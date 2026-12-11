@@ -2039,6 +2039,31 @@ fn a_principal_may_be_present_as_declared_with_the_fields_verified_requires() {
             set(&declared, "/humanPresent/evidence", evidence()),
         ],
     );
+    // #4672: principal.v2 admits `humanPresent: local` on loopback HTTP (`authentication: "none"`),
+    // and still refuses `terminal`, `verified`, `declared`, or login fields there, and still
+    // refuses `local` on `library` (`authentication: "embedder"`).
+    let loopback = example("principal.v2", "loopback");
+    let cli = example("principal.v2", "cli");
+    let library = example("principal.v2", "library");
+    let local =
+        json!({ "level": "local", "method": "local-page", "at": "2026-12-11T09:05:00.000Z" });
+    assert!(
+        validator.is_valid(&set(&loopback, "/humanPresent", local.clone())),
+        "loopback HTTP with local humanPresent must validate"
+    );
+    let mut local_with_auth_time = local.clone();
+    local_with_auth_time["authTime"] = json!("2026-12-11T09:05:00.000Z");
+    assert_refuses(
+        &validator,
+        "principal.v2 loopback/library local humanPresent",
+        &[
+            set(&loopback, "/humanPresent", cli["humanPresent"].clone()),
+            set(&loopback, "/humanPresent", page["humanPresent"].clone()),
+            set(&loopback, "/humanPresent", declared["humanPresent"].clone()),
+            set(&loopback, "/humanPresent", local_with_auth_time),
+            set(&library, "/humanPresent", local),
+        ],
+    );
 }
 
 #[test]

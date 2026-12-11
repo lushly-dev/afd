@@ -475,8 +475,9 @@ fn local_mark(command: &str, input: &Value) -> PersonMark {
     }
 }
 
-/// The Ideas host-review specification, section 6.2: the local page decides only for the
-/// workspace's stdio caller, and its mark is told as `local` to that call alone.
+/// The Ideas host-review specification, section 6.2 (#4672): the local page decides for the
+/// workspace's stdio caller and the bearer-authenticated mode-`none` HTTP caller
+/// (`agent:loopback`), and its mark is told as `local` to that call alone.
 #[cfg(feature = "auth")]
 #[test]
 fn a_local_mark_is_local_for_the_stdio_callers_own_call_only() {
@@ -536,16 +537,147 @@ fn a_local_mark_is_local_for_the_stdio_callers_own_call_only() {
     );
     assert!(attested(&config, "notes-verify", &input(), &padded_local).is_none());
     assert!(gate_proof(&config, "notes-verify", over_mcp, &input(), &padded_local).is_none());
-    // The loopback HTTP agent, a hosted caller and the library are no stdio caller.
-    let mut loopback = marked.clone();
-    Principal::new(
-        Actor::new(ActorKind::Agent).with_id("loopback"),
-        Transport::Http,
-        Authentication::None,
+    // The loopback HTTP agent of mode `none` IS admitted when `person.local.enabled` is true
+    // and Umbel's bearer layer sealed the request (#4672), with its own distinct `actor`
+    // (`agent:loopback`), transport binding `Some("local:http")`, and the workspace's local
+    // subject (`human:ada`), and its mark attests at level `local`.
+    let loopback_unsealed = {
+        let mut context = CommandContext::new().with_trace_id("trace-http");
+        context.interface = Some(CommandInterface::Mcp);
+        Principal::new(
+            Actor::new(ActorKind::Agent).with_id("loopback"),
+            Transport::Http,
+            Authentication::None,
+        )
+        .apply(&mut context);
+        let marks = std::sync::Arc::new(LocalMarks::default());
+        let _held = marks
+            .hold("call-http-unsealed", local_mark("notes-verify", &input()))
+            .unwrap();
+        marks
+            .take_for("notes-verify", "call-http-unsealed", &context)
+            .unwrap()
+    };
+    // Without the host's bearer seal (e.g. direct `Host::mcp_server()` without `require_bearer`),
+    // HTTP loopback is refused.
+    assert!(for_of_local(&config, &loopback_unsealed).is_err());
+    assert!(attested(&config, "notes-verify", &input(), &loopback_unsealed).is_none());
+    assert!(
+        gate_proof(
+            &config,
+            "notes-verify",
+            over_mcp,
+            &input(),
+            &loopback_unsealed
+        )
+        .is_none()
+    );
+
+    let loopback = {
+        let mut context = loopback_unsealed.clone();
+        crate::authority::seal_loopback_bearer(&mut context);
+        context
+    };
+    let (http_who, http_binding) = for_of_local_with_binding(&config, &loopback).unwrap();
+    let (stdio_who, stdio_binding) = for_of_local_with_binding(&config, &marked).unwrap();
+    assert_eq!(stdio_who, who);
+    assert_eq!(stdio_binding, None);
+    assert_eq!(http_binding, Some(LOCAL_HTTP_BINDING));
+    assert_eq!(http_who.namespace, LOCAL_NAMESPACE);
+    assert_eq!(http_who.subject, "human:ada");
+    assert_eq!(http_who.actor.kind, ActorKind::Agent);
+    assert_eq!(http_who.actor.id.as_deref(), Some("loopback"));
+    assert!(http_who.actor.on_behalf_of.is_none());
+    assert!(http_who.issuer.is_none() && http_who.client_id.is_none());
+    // Distinct actor and transport binding from stdio so neither can spend the other's decisions.
+    assert_ne!(http_who.actor, who.actor);
+    assert_ne!(http_who, who);
+    let http_decided = attested(&config, "notes-verify", &input(), &loopback).unwrap();
+    assert_eq!(http_decided.level, "local");
+    assert_eq!(http_decided.person, "human:ada");
+    assert!(http_decided.namespace.is_empty() && http_decided.auth_time.is_empty());
+    assert_eq!(http_decided.excluded, vec!["bed-1-a".to_owned()]);
+    assert_eq!(
+        gate_proof(&config, "notes-verify", over_mcp, &input(), &loopback),
+        Some(umbel_store::Assurance::local())
+    );
+    // Mode `none` with `person.local.enabled = false` refuses both stdio and HTTP loopback.
+    let disabled = crate::workspace::ConfigFile::parse(
+        "config_version = 10\n\n[principal]\non_behalf_of = \"ada\"\n",
     )
-    .apply(&mut loopback);
-    assert!(for_of_local(&config, &loopback).is_err());
-    assert!(attested(&config, "notes-verify", &input(), &loopback).is_none());
+    .and_then(|file| file.into_config(std::path::Path::new("/w")))
+    .unwrap();
+    assert!(for_of_local(&disabled, &marked).is_err());
+    assert!(for_of_local(&disabled, &loopback).is_err());
+    assert!(attested(&disabled, "notes-verify", &input(), &loopback).is_none());
+    assert!(gate_proof(&disabled, "notes-verify", over_mcp, &input(), &loopback).is_none());
+    // Non-agent stdio principal is refused (`principal.v2.json` requires `kind: "agent"`).
+    let mut human_stdio = marked.clone();
+    Principal::new(
+        Actor::new(ActorKind::Human).with_id("ada"),
+        Transport::Stdio,
+        Authentication::Process,
+    )
+    .apply(&mut human_stdio);
+    assert!(for_of_local(&config, &human_stdio).is_err());
+    // Non-loopback or tampered HTTP `Authentication::None` principals are refused.
+    for bad_actor in [
+        Actor::new(ActorKind::Agent).with_id("other"),
+        Actor::new(ActorKind::Human).with_id("loopback"),
+        Actor::new(ActorKind::Agent)
+            .with_id("loopback")
+            .with_on_behalf_of("ada"),
+        Actor::new(ActorKind::Service).with_id("loopback"),
+    ] {
+        let mut bad = CommandContext::new().with_trace_id("trace-bad");
+        bad.interface = Some(CommandInterface::Mcp);
+        crate::authority::seal_loopback_bearer(&mut bad);
+        Principal::new(bad_actor, Transport::Http, Authentication::None).apply(&mut bad);
+        assert!(for_of_local(&config, &bad).is_err());
+    }
+    // An HTTP loopback principal carrying namespace, issuer, token_binding, delegation_chain,
+    // scopes, or spaces is refused.
+    for mutate in [
+        (|p: &mut Principal| p.namespace = Some("corp".into())) as fn(&mut Principal),
+        |p| p.issuer = Some("idp".into()),
+        |p| p.token_binding = Some(crate::auth::TokenBinding::Bearer),
+        |p| {
+            p.delegation_chain.push(crate::auth::ChainEntry {
+                kind: ActorKind::Agent,
+                id: "corp/bot".into(),
+            })
+        },
+        |p| p.scopes = Some(vec!["umbel:read".into()]),
+        |p| {
+            p.spaces = Some(std::collections::BTreeMap::from([(
+                "main".into(),
+                vec!["read".into()],
+            )]))
+        },
+    ] {
+        let mut mutated = loopback.clone();
+        let mut principal = Principal::from_context(&mutated).unwrap();
+        mutate(&mut principal);
+        principal.apply(&mut mutated);
+        assert!(for_of_local(&config, &mutated).is_err());
+        assert!(attested(&config, "notes-verify", &input(), &mutated).is_none());
+    }
+    // HTTP loopback without `humanPresent` or with a forged `verified` mark is refused.
+    let mut http_no_present = loopback.clone();
+    let mut principal = Principal::from_context(&http_no_present).unwrap();
+    principal.human_present = None;
+    principal.apply(&mut http_no_present);
+    assert!(attested(&config, "notes-verify", &input(), &http_no_present).is_none());
+    let mut http_forged_verified = loopback.clone();
+    let mut mark = PersonMark::of(&loopback).unwrap();
+    mark.level = "verified".into();
+    mark.method = "person-page".into();
+    http_forged_verified.extra.insert(
+        PERSON_DECISION_KEY.to_owned(),
+        serde_json::to_value(mark).unwrap(),
+    );
+    assert!(attested(&config, "notes-verify", &input(), &http_forged_verified).is_none());
+    // Library and hosted callers are refused.
     let library = {
         let mut context = marked.clone();
         Principal::new(
@@ -558,11 +690,25 @@ fn a_local_mark_is_local_for_the_stdio_callers_own_call_only() {
     };
     assert!(for_of_local(&config, &library).is_err());
     assert!(for_of_local(&config, &context("notes-verify", &input(), true)).is_err());
-    // Where the local page is not served, no mark of it counts.
-    let hosted = self::config();
-    assert!(for_of_local(&hosted, &marked).is_err());
-    assert!(attested(&hosted, "notes-verify", &input(), &marked).is_none());
-    assert!(gate_proof(&hosted, "notes-verify", over_mcp, &input(), &marked).is_none());
+    // Hosted modes (`oauth` and `gateway`): the local page is never served and no local mark counts.
+    let oauth_config = crate::workspace::ConfigFile::parse(
+        "config_version = 10\n\n[principal]\nlocal_id = \"corp/ada\"\n\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"oauth\"\n\n[auth.namespaces.corp]\n\n[auth.issuers.corp-idp]\nissuer = \"https://idp.example.com\"\naccess_tokens = true\nnamespace = \"corp\"\n",
+    )
+    .and_then(|file| file.into_config(std::path::Path::new("/w")))
+    .unwrap();
+    let gateway_config = crate::workspace::ConfigFile::parse(
+        "config_version = 10\n\n[principal]\nlocal_id = \"corp/ada\"\n\n[http]\nbind = \"127.0.0.1:8443\"\npublic_url = \"https://umbel.example.com/mcp\"\nallowed_hosts = [\"umbel.example.com\"]\n\n[auth]\nmode = \"gateway\"\n\n[auth.namespaces.corp]\n\n[auth.gateway]\nalias = \"edge\"\nnamespace = \"corp\"\nissuer = \"https://gateway.example.com\"\nkeys = \"secrets/gateway/jwks.json\"\nmax_scopes = [\"umbel:read\"]\n",
+    )
+    .and_then(|file| file.into_config(std::path::Path::new("/w")))
+    .unwrap();
+    for hosted in [&oauth_config, &gateway_config] {
+        assert!(for_of_local(hosted, &marked).is_err());
+        assert!(for_of_local(hosted, &loopback).is_err());
+        assert!(attested(hosted, "notes-verify", &input(), &marked).is_none());
+        assert!(attested(hosted, "notes-verify", &input(), &loopback).is_none());
+        assert!(gate_proof(hosted, "notes-verify", over_mcp, &input(), &marked).is_none());
+        assert!(gate_proof(hosted, "notes-verify", over_mcp, &input(), &loopback).is_none());
+    }
 }
 
 #[cfg(feature = "auth")]

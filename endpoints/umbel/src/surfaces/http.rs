@@ -58,6 +58,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+pub(crate) use bearer::LoopbackBearerVerified;
 #[cfg(feature = "store-postgres")]
 pub(crate) use bearer::format_http_token_generation_marker;
 use bearer::{Bearer, load_startup_http_token, require_bearer};

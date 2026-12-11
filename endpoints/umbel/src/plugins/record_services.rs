@@ -371,7 +371,18 @@ impl CallServices {
         };
         let config = self.shared.workspace.config();
         let person = self.space_config(space)?.person.as_deref();
-        let principal = effective_principal_of(&self.context).ok_or_else(not_the_person)?;
+        let principal = if assurance.level == crate::person::LOCAL_LEVEL {
+            // A local-page decision (mode `none`, `person.local.enabled`; #4672) is decided for
+            // the workspace's local person (`for_of_local` sets `subject = local_subject`), whether
+            // asked over stdio or by the mode-`none` HTTP caller (`agent:loopback`).
+            self.person_decision
+                .as_ref()
+                .filter(|decision| decision.level == crate::person::LOCAL_LEVEL)
+                .map(|decision| decision.person.clone())
+        } else {
+            effective_principal_of(&self.context)
+        }
+        .ok_or_else(not_the_person)?;
         // The principal a decision is recorded under is one a read counts: the same list.
         if !person_identities(config, person).contains(&principal) {
             return Err(not_the_person());

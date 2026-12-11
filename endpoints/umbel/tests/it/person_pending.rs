@@ -146,13 +146,24 @@ async fn the_local_page_lists_the_local_persons_pending_decisions_without_a_logi
             .call("gate-approve", json!({ "proposal": "p-live" }))
             .await,
     );
+    // A pending decision begun by the mode-`none` HTTP caller (`agent:loopback`) also appears
+    // on `/d/` beside stdio decisions (#4672).
+    let http = umbel::testkit::mcp::Http::new(&local.host);
+    let http_live = decision_of(&umbel::testkit::mcp::command_result(
+        &http
+            .legacy(
+                "tools/call",
+                json!({ "name": "gate-approve", "arguments": { "proposal": "p-http-live", "confirm": true } }),
+            )
+            .await,
+    ));
     let declined = decision_of(
         &local
             .call("gate-reject", json!({ "proposal": "p-declined" }))
             .await,
     );
     assert_eq!(decide(&local, &declined, "decline").await.status, 200);
-    // `old` expires; `live` does not.
+    // `old` expires; `live` and `http_live` do not.
     local.clock.advance(301_000);
     let previews = local.seen.runs("gate-preview");
     let list = local.open("/d/").await;
@@ -165,24 +176,29 @@ async fn the_local_page_lists_the_local_persons_pending_decisions_without_a_logi
         "{}",
         list.text
     );
-    assert!(
-        list.text.contains(&format!("href=\"/d/{live}\"")),
-        "{}",
-        list.text
-    );
-    assert!(
-        list.text.contains(&format!("<td><code>{live}</code></td>")),
-        "{}",
-        list.text
-    );
+    for expected in [&live, &http_live] {
+        assert!(
+            list.text.contains(&format!("href=\"/d/{expected}\"")),
+            "{}",
+            list.text
+        );
+        assert!(
+            list.text
+                .contains(&format!("<td><code>{expected}</code></td>")),
+            "{}",
+            list.text
+        );
+    }
     assert!(list.text.contains("<code>gate-approve</code>"));
     for gone in [&old, &declined] {
         assert!(!list.text.contains(gone.as_str()), "{}", list.text);
     }
     assert_eq!(local.seen.runs("gate-preview"), previews);
-    // Its link opens the decision's page directly.
-    let opened = local.open(&format!("/d/{live}")).await;
-    assert_eq!(opened.status, 200, "{}", opened.text);
+    // Both links open their decision pages directly.
+    for expected in [&live, &http_live] {
+        let opened = local.open(&format!("/d/{expected}")).await;
+        assert_eq!(opened.status, 200, "{}", opened.text);
+    }
     // Only `GET`, with no query, and not for another site's request.
     assert_eq!(local.open("/d/?namespace=corp").await.status, 404);
     let foreign = local

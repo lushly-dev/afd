@@ -1151,15 +1151,7 @@ impl PersonPage {
     ) -> Response {
         let csrf = self.csrf(&decision.id, login, shown.page, &shown.hash);
         let actor = decision.for_.actor.id.as_deref().unwrap_or("(none)");
-        let client = decision
-            .for_
-            .client_id
-            .as_deref()
-            .unwrap_or(if decision.is_local() {
-                "an agent over stdio on this machine"
-            } else {
-                "the umbel command at a terminal"
-            });
+        let client = decision.client_label();
         let chain: Vec<&str> = decision
             .chain
             .iter()

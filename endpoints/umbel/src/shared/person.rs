@@ -111,7 +111,8 @@ pub(crate) struct NewDecision {
     pub(crate) expires_ms: i64,
     /// The MAC of the call's principal binding, for a decision the relay began
     /// ([`crate::person::relay`]): what the pending list matches a call against, since no state
-    /// travels there. `None` for a decision begun at the CLI or on the local page.
+    /// travels there. `Some("local:http")` for a mode-`none` HTTP local-page decision (#4672),
+    /// and `None` for a decision begun at the CLI or over stdio on the local page.
     pub(crate) binding: Option<String>,
 }
 
@@ -177,6 +178,21 @@ impl Decision {
             && self.acr.is_none()
             && self.level.is_none()
             && self.evidence.is_none()
+    }
+
+    /// The human-readable client label shown on `/d/<id>` when no OAuth `client_id` is present.
+    #[cfg_attr(not(feature = "auth"), allow(dead_code))]
+    pub(crate) fn client_label(&self) -> &str {
+        self.for_
+            .client_id
+            .as_deref()
+            .unwrap_or(if !self.is_local() {
+                "the umbel command at a terminal"
+            } else if self.binding.as_deref() == Some(crate::person::LOCAL_HTTP_BINDING) {
+                "an agent over HTTP (mode none)"
+            } else {
+                "an agent over stdio on this machine"
+            })
     }
 
     /// The level a decided decision records: `local` on the local page, else `declared` or
