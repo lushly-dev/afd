@@ -517,6 +517,7 @@ async fn start_mock_engine(mode: HealthMode, expected_bearer: Option<String>) ->
                                 .get(hyper::header::AUTHORIZATION)
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_owned);
+                            let length = hyper::body::Body::size_hint(req.body()).lower() as usize;
                             record.lock().unwrap().push(RecordedRequest {
                                 method,
                                 path: path.clone(),
@@ -605,6 +606,13 @@ async fn start_mock_engine(mode: HealthMode, expected_bearer: Option<String>) ->
                                             .unwrap());
                                     }
                                 }
+                                // A server takes at most 1 MiB, unless it says otherwise.
+                                if length > REQUEST_MAX {
+                                    return Ok(Response::builder()
+                                        .status(413)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap());
+                                }
                                 let body = json!({
                                     "jsonrpc": "2.0",
                                     "id": 1,
@@ -690,15 +698,21 @@ async fn p5_s9_3_valid_proof_resolves_bearer_keychain_and_authenticates_mcp() {
         .send(
             handle,
             json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
-            notify,
+            notify.clone(),
         )
         .await
         .expect("authenticated MCP call succeeds");
     assert_eq!(reply["result"], json!({ "ok": true }));
+    // A picture over the server's own limit says so on this lane too (#4860).
+    let big = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "p": "x".repeat(REQUEST_MAX) } });
+    assert_eq!(
+        mounts.send(handle, big, notify).await.err(),
+        Some(TOO_LARGE)
+    );
     mounts.close(handle).await.unwrap();
 
     let recorded = server.recorded();
-    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded.len(), 3);
     // First request: unauthenticated GET /health?nonce=<64-hex>.
     assert_eq!(recorded[0].method, "GET");
     assert_eq!(recorded[0].path, "/health");

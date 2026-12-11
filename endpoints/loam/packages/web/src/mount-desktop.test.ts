@@ -127,10 +127,10 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 		await expect(createDesktopMountTransport('x').connect()).rejects.toMatchObject({
 			code: 'MOUNT_UNAUTHORIZED',
 		});
-		held.__TAURI_INTERNALS__ = { invoke: () => Promise.reject('MOUNT_KEYCHAIN_MISSING') };
-		await expect(createDesktopMountTransport('x').connect()).rejects.toMatchObject({
-			code: 'MOUNT_KEYCHAIN_MISSING',
-		});
+		for (const code of ['MOUNT_KEYCHAIN_MISSING', 'REQUEST_TOO_LARGE']) {
+			held.__TAURI_INTERNALS__ = { invoke: () => Promise.reject(code) };
+			await expect(createDesktopMountTransport('x').connect()).rejects.toMatchObject({ code });
+		}
 		fakeHost((message) =>
 			message.method === 'initialize'
 				? respond(message, { protocolVersion: '2025-06-18' })

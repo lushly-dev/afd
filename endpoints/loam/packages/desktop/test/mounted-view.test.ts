@@ -4,8 +4,8 @@
  * request it carried is logged, lists two `ui://` views and serves a third it does not list; its entry carries the
  * deployer's `views = true` (D169). A person's `shell-open` renders the listed view in main, in `loam-view-frame`'s two
  * frames on `loam-sandbox`: the outer one with no `allow`, the inner one an opaque `srcdoc` under the view CSP with
- * `form-action 'none'` and no permission. Its broker answers no `tools/call` (`VIEW_CALL_REFUSED`), and the slot is the
- * page's alone, so a reload shows none and fetches nothing. Nothing of the view reaches the app's stderr.
+ * `form-action 'none'` and no permission. Its broker calls its own instance's tools alone (9.3's amendment for #4860), any
+ * other refused `VIEW_CALL_REFUSED`, and the slot is the page's alone, so a reload shows none and fetches nothing. Nothing of the view reaches the app's stderr.
  *
  * Like the rest of this suite, it runs a deployment `loam deployment write --host desktop` wrote (`cli` mode), not a
  * managed one: the managed materializer's `views` and `frame-src` are covered by `materialize_tests.rs` alone.
@@ -285,17 +285,22 @@ describe('P5-B3: the mounted-ui slot on the desktop (T32)', () => {
 		expect(await browser.getUrl()).toBe(page);
 	});
 
-	it('P5-B3: answers no tools/call, reads only the views its instance lists, and logs nothing the view sends', async () => {
+	it('P5-B3: calls no tool but its own instance’s, reads only the views its instance lists, and logs nothing the view sends', async () => {
 		await openView();
 		await enterSlot(true);
 		const before = toolCalls();
-		// Zero tools: its own instance's, the shell's, by any name.
-		for (const name of ['probe-ping', 'afd-call', 'app-list', 'shell-open', 'toast-show']) {
+		// The shell's tools, and the server's meta-tools, by any name.
+		for (const name of ['afd-call', 'app-list', 'shell-open', 'toast-show']) {
 			const refused = await ask('tools/call', { name, arguments: {} });
 			expect(refused.result, name).toBeUndefined();
 			expect(refused.error?.data?.code, name).toBe('VIEW_CALL_REFUSED');
 		}
 		expect(toolCalls()).toBe(before);
+		// Its own instance's, as the person's call (#4860).
+		expect(await ask('tools/call', { name: 'probe-ping', arguments: {} })).toMatchObject({
+			result: { isError: false, structuredContent: { success: true, data: { pong: true } } },
+		});
+		expect(toolCalls()).toBe(before + 1);
 		// A listed view reads; one the server would serve but does not list, another scheme, or none, is refused.
 		const listed = (await ask('resources/read', { uri: 'ui://probe/other' })) as {
 			result?: { contents: Array<{ uri: string; text: string }> };

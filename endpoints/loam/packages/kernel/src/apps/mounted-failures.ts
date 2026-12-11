@@ -95,8 +95,9 @@ export const MOUNT_FAILURES: Readonly<
 		retryable: false,
 	},
 	REQUEST_TOO_LARGE: {
-		message: 'The request is over the hosted server’s size limit',
-		suggestion: 'Send a smaller input.',
+		message: 'The request is over the server’s size limit',
+		suggestion:
+			"Send a smaller input, or raise the limit it met: the server's own (maxBodyBytes for an AFD server) or, on a hosted Loam, the deployment's request_body_bytes.",
 		retryable: false,
 	},
 	INSTANCE_UNKNOWN: {

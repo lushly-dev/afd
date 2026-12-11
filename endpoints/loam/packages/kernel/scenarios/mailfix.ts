@@ -171,6 +171,8 @@ export interface MailfixServerOptions {
 	 * shell that started it; mail's engine names the credential it gave Loam (its 3.5).
 	 */
 	approver?: ApproverPredicate;
+	/** A test's own commands, beside `mailfix`'s. */
+	extra?: ZodCommandDefinition[];
 }
 
 interface Draft {
@@ -652,7 +654,7 @@ export function createMailfixHandler(
 
 function mailfixOptions(options: MailfixServerOptions): McpHandlerOptions {
 	const state = freshState();
-	const commands = mailfixCommands(state);
+	const commands = [...mailfixCommands(state), ...(options.extra ?? [])];
 	// A stale or sent draft is refused before the hold: nothing would be sent, so no person is asked.
 	const sendGate: CommandMiddleware = async (name, input, _context, next) => {
 		if (name !== 'mailfix-draft-send') return next();

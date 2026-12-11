@@ -554,7 +554,8 @@ export interface LinkedCall {
 
 /**
  * The view `shell-open` opened in main's mounted-ui slot (phase 5 specification, 9.3, T32), held in memory alone, so a
- * reload shows none and fetches nothing. Its HTML is read only through `source`, and its broker calls no tool.
+ * reload shows none and fetches nothing. Its HTML is read only through `source`, and its broker calls its own instance's
+ * tools alone (9.3's amendment for #4860).
  */
 export interface MountedUiSlotV1 {
 	readonly instance: string;

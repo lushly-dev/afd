@@ -59,6 +59,7 @@ type Failure =
 	| 'MOUNT_UNREACHABLE'
 	| 'MOUNT_RESULT_INVALID'
 	| 'MOUNT_KEYCHAIN_MISSING'
+	| 'REQUEST_TOO_LARGE'
 	| 'MOUNT_TASK_REQUIRED'
 	| 'MOUNT_TASK_UNKNOWN';
 
@@ -76,7 +77,8 @@ function refusalOf(cause: unknown): MountRefusal {
 	return new MountRefusal(
 		cause === 'MOUNT_UNAUTHORIZED' ||
 			cause === 'MOUNT_RESULT_INVALID' ||
-			cause === 'MOUNT_KEYCHAIN_MISSING'
+			cause === 'MOUNT_KEYCHAIN_MISSING' ||
+			cause === 'REQUEST_TOO_LARGE'
 			? cause
 			: 'MOUNT_UNREACHABLE'
 	);

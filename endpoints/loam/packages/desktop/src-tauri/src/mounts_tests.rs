@@ -286,6 +286,87 @@ async fn a_message_over_one_mebibyte_is_refused_before_it_is_sent() {
     assert_eq!(mounts.send(1, big, notify).await.err(), Some(TOO_LARGE));
 }
 
+/// #4860 (phase 5 specification, 9.3's amendment): a `tools/call` may be up to `CALL_REQUEST_MAX`, for the file a mounted
+/// view hands its instance, and a server that takes less says so as `TOO_LARGE`, not as one that is not there.
+#[tokio::test]
+async fn a_tool_call_may_be_twelve_mebibytes_and_a_servers_413_says_too_large() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut bodies = Vec::new();
+        for status in ["200 OK", "413 Payload Too Large"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut buf = vec![0u8; 64 * 1024];
+            let body_at = loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                seen.extend_from_slice(&buf[..n]);
+                if let Some(at) = seen.windows(4).position(|each| each == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&seen[..body_at]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            while seen.len() < body_at + length {
+                let n = stream.read(&mut buf).await.unwrap();
+                seen.extend_from_slice(&buf[..n]);
+            }
+            bodies.push(length);
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+            let answer = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+        bodies
+    });
+    let entry: Access = serde_json::from_value(json!({
+        "instance": "images",
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+    }))
+    .unwrap();
+    let mounts = Mounts::new(Ok(vec![entry]));
+    let notify: Notify = Arc::new(|_, _| {});
+    let handle = mounts.open("images", notify.clone()).await.unwrap();
+    let call = |bytes: usize| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "p": "x".repeat(bytes) } });
+    let answer = mounts
+        .send(handle, call(11 * REQUEST_MAX), notify.clone())
+        .await
+        .unwrap();
+    assert_eq!(answer["result"], json!({}));
+    assert_eq!(
+        mounts
+            .send(handle, call(11 * REQUEST_MAX), notify.clone())
+            .await
+            .err(),
+        Some(TOO_LARGE)
+    );
+    // Past the bound nothing is sent: the server accepts no third connection.
+    assert_eq!(
+        mounts
+            .send(handle, call(CALL_REQUEST_MAX), notify)
+            .await
+            .err(),
+        Some(TOO_LARGE)
+    );
+    assert!(
+        server
+            .await
+            .unwrap()
+            .iter()
+            .all(|sent| *sent > 11 * REQUEST_MAX)
+    );
+}
+
 #[tokio::test]
 async fn p5_s9_6_singleton_mounts_config_swap_preserves_live_handles_and_refreshes_bearer() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

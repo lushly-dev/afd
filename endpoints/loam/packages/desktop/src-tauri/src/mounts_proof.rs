@@ -1,9 +1,9 @@
 //! Pre-bearer server identity verification and connection-bound loopback HTTP/1.1 transport for
 //! managed plugin engines (phase 5 no-terminal amendment, 5.2 and 5.3).
 use super::{
-    ANSWER_TIMEOUT, Notify, RESPONSE_MAX, RESULT_INVALID, ToolHeaders, UNAUTHORIZED, UNREACHABLE,
-    event_data, is_notification, next_event, param_decls_for, record_if_tools_list, response_id,
-    response_max,
+    ANSWER_TIMEOUT, Notify, RESPONSE_MAX, RESULT_INVALID, TOO_LARGE, ToolHeaders, UNAUTHORIZED,
+    UNREACHABLE, event_data, is_notification, next_event, param_decls_for, record_if_tools_list,
+    response_id, response_max,
 };
 use crate::desktop_state::hex64;
 use bytes::Bytes;
@@ -332,6 +332,10 @@ pub(super) async fn send_verified_http(
     if status == hyper::StatusCode::UNAUTHORIZED || status == hyper::StatusCode::FORBIDDEN {
         *guard = None;
         return Err(UNAUTHORIZED);
+    }
+    if status == hyper::StatusCode::PAYLOAD_TOO_LARGE {
+        *guard = None;
+        return Err(TOO_LARGE);
     }
     if status == hyper::StatusCode::NOT_FOUND && held_session.is_some() {
         *session.lock().await = None;

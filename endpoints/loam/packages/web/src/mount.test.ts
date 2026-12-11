@@ -76,6 +76,8 @@ describe('createMountTransport', () => {
 		[403, 'MOUNT_UNAUTHORIZED'],
 		[404, 'MOUNT_UNREACHABLE'],
 		[405, 'MOUNT_UNREACHABLE'],
+		// A server's own body limit, which a view's file can pass (#4860).
+		[413, 'REQUEST_TOO_LARGE'],
 		[502, 'MOUNT_UNREACHABLE'],
 	])('reads an HTTP %i as %s, and keeps none of its text', async (status, code) => {
 		const { Fake } = fakeTransport({ connect: () => Promise.reject(httpError(status)) });

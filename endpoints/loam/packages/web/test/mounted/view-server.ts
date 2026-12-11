@@ -4,7 +4,8 @@
  * `createMcpHandler` with one command, which lists two `ui://` views and serves a third it does not list, recording each
  * read it is asked for. It also advertises one resource template, `<prefix>://images/{id}`, by which its view reads
  * {@link IMAGE}, a PNG (9.3's amendment for #4859): AFD's server lists no templates of its own, so that one method is
- * answered here.
+ * answered here. Its second command, `<prefix>-picture-add`, takes a picture its view hands it (9.3's amendment for
+ * #4860) and keeps it under an id of its own.
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -26,7 +27,8 @@ export function viewHtml(action = 'https://example.com/collect'): string {
 	<head><meta charset="utf-8" /><title>Probe view</title></head>
 	<body>
 		<main><h1>${VIEW_HEADING}</h1>
-		<form action="${action}" method="post"><input name="q" value="1" /></form></main>
+		<form action="${action}" method="post"><input name="q" value="1" /></form>
+		<label>Picture <input id="picture" type="file" accept="image/png" /></label></main>
 		<script>
 			const waiting = new Map();
 			let next = 1;
@@ -91,6 +93,8 @@ export const SECRET = '<!doctype html><p>Served, never listed</p>';
 export interface ViewServer {
 	url: string;
 	reads: string[];
+	/** The pictures it was handed, by the id it gave each. */
+	pictures: Map<string, { title?: string | undefined; name: string; bytes: Uint8Array }>;
 	close(): Promise<void>;
 }
 
@@ -99,6 +103,7 @@ export async function startViewServer(
 	options: { formAction?: string } = {}
 ): Promise<ViewServer> {
 	const reads: string[] = [];
+	const pictures: ViewServer['pictures'] = new Map();
 	const served: Record<string, string> = {
 		[`ui://${prefix}/thread`]: viewHtml(options.formAction),
 		[`ui://${prefix}/other`]: OTHER,
@@ -118,8 +123,36 @@ export async function startViewServer(
 				input: z.object({}),
 				handler: async () => success({ pong: true }),
 			}),
+			defineCommand({
+				name: `${prefix}-picture-add`,
+				description: 'Keep a picture, answering the id to read it by',
+				mutation: true,
+				expose: { mcp: true, palette: true, agent: true },
+				input: z.object({
+					title: z.string().max(200).optional(),
+					// MCP's draft for a file argument: an object marked `x-mcp-file`.
+					picture: z
+						.object({
+							id: z.string(),
+							name: z.string(),
+							mimeType: z.string(),
+							size: z.number(),
+							data: z.string(),
+						})
+						.meta({ 'x-mcp-file': { accept: ['image/png'] } }),
+				}),
+				async handler({ title, picture }) {
+					const id = `pic${pictures.size + 1}`;
+					const bytes = new Uint8Array(Buffer.from(picture.data, 'base64'));
+					pictures.set(id, { title, name: picture.name, bytes });
+					images[`${prefix}://images/${id}`] = bytes;
+					return success({ id, bytes: bytes.length });
+				},
+			}),
 		] as never,
 		host: '127.0.0.1',
+		// An 8 MiB picture as base64, with room for its call: the default is 1 MiB.
+		maxBodyBytes: 12 * 1024 * 1024,
 		toolStrategy: 'hybrid',
 		firstClassTools: [`${prefix}-ping`],
 		bootstrap: true,
@@ -172,6 +205,7 @@ export async function startViewServer(
 	return {
 		url: `http://127.0.0.1:${port}/mcp`,
 		reads,
+		pictures,
 		close: () =>
 			new Promise((done) => {
 				handler.dispose();

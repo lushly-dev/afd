@@ -3,8 +3,8 @@
  * through the test relay, lists two `ui://` views and serves a third it does not list; its entry carries the deployer's
  * `views = true`. A person's `shell-open` renders the listed view in main, in `loam-view-frame`'s two frames on the
  * sandbox origin, and this suite holds, from inside those frames, what T32 asks: the outer frame has no `allow` (no
- * `tools`), the inner one is opaque, under the view CSP with `form-action 'none'`, with no permission; its broker answers
- * no `tools/call` and reads only the listed views; and the slot is the page's alone, so a reload shows none and fetches
+ * `tools`), the inner one is opaque, under the view CSP with `form-action 'none'`, with no permission; its broker calls
+ * its own instance's tools alone (9.3's amendment for #4860) and reads only the listed views; and the slot is the page's alone, so a reload shows none and fetches
  * nothing. Desktop's half, on the same server (`mounted/view-server.ts`), is `desktop/test/mounted-view.test.ts`.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -52,6 +52,10 @@ beforeAll(async () => {
 		'audience = "person"',
 		// The deployer's opt-in (D169).
 		'views = true',
+		'',
+		// What its view may change, as the person (#4860): Loam's name for it, so the prefix and then the server's own.
+		`[apps.${instance}.commands."${instance}-${instance}-picture-add"]`,
+		'expose = { palette = true }',
 		'',
 	];
 	site = await serveDeployment({
@@ -240,7 +244,7 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		await opened.context.close();
 	});
 
-	it('answers no tools/call, and reads only the views its instance lists', async () => {
+	it('calls no tool but its own instance’s, and reads only the views its instance lists', async () => {
 		const opened = await openView();
 		const { page } = opened;
 		const { inner } = await slotFrames(page);
@@ -248,13 +252,18 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		const toolCalls = () =>
 			(site.relay?.log ?? []).filter(({ rpc }) => rpc?.method === 'tools/call').length;
 		const before = toolCalls();
-		// Zero tools: its own instance's, another's, the shell's, by any name.
-		for (const name of ['probe-ping', 'afd-call', 'app-list', 'shell-open', 'toast-show']) {
+		// Another instance's tool, the shell's, and the server's meta-tools, by any name.
+		for (const name of ['other-ping', 'afd-call', 'app-list', 'shell-open', 'toast-show']) {
 			const refused = await ask(inner, 'tools/call', { name, arguments: {} });
 			expect(refused.result, name).toBeUndefined();
 			expect(refused.error?.data?.code, name).toBe('VIEW_CALL_REFUSED');
 		}
 		expect(toolCalls()).toBe(before);
+		// Its own instance's, as the person's call (#4860).
+		expect(await ask(inner, 'tools/call', { name: 'probe-ping', arguments: {} })).toMatchObject({
+			result: { isError: false, structuredContent: { success: true, data: { pong: true } } },
+		});
+		expect(toolCalls()).toBe(before + 1);
 		// A listed view reads; one the server would serve but does not list, another scheme, or none, is refused.
 		const listed = (await ask(inner, 'resources/read', { uri: 'ui://probe/other' })) as {
 			result?: { contents: Array<{ uri: string; text: string }> };
@@ -363,6 +372,75 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		expect(fixture.reads).not.toContain('probe://images/a/b');
 		const missing = await ask(inner, 'resources/read', { uri: 'probe://images/none' });
 		expect(missing.error?.data?.code).toBe('VIEW_RESOURCE_UNAVAILABLE');
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#4860: hands its app a picture the person chose, and one it made, and reads each back by the id the app gave', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const { inner } = await slotFrames(page);
+		// Over the 1 MiB every other message keeps: a PNG's signature, then bytes no one decodes.
+		const large = Buffer.concat([Buffer.from(IMAGE), Buffer.alloc(3 * 1024 * 1024, 7)]);
+		await inner
+			.locator('#picture')
+			.setInputFiles({ name: 'a person’s sky.png', mimeType: 'image/png', buffer: large });
+		const added = await inner.evaluate(async () => {
+			const rpc = (
+				window as unknown as {
+					rpc(
+						method: string,
+						params: unknown
+					): Promise<{
+						result?: { structuredContent?: { data?: { id: string } } };
+						error?: unknown;
+					}>;
+				}
+			).rpc;
+			const base64 = (blob: Blob) =>
+				new Promise<string>((resolve, reject) => {
+					const reader = new FileReader();
+					reader.onload = () => resolve(String(reader.result).split(',')[1] as string);
+					reader.onerror = () => reject(reader.error);
+					reader.readAsDataURL(blob);
+				});
+			const add = async (title: string, blob: Blob) =>
+				rpc('tools/call', {
+					name: 'probe-picture-add',
+					arguments: { title, picture: { mimeType: blob.type, data: await base64(blob) } },
+				});
+			const chosen = (document.querySelector('#picture') as HTMLInputElement).files?.[0] as File;
+			const canvas = document.createElement('canvas');
+			canvas.width = canvas.height = 8;
+			const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+			context.fillRect(0, 0, 8, 8);
+			const mask = await new Promise<Blob>((resolve) =>
+				canvas.toBlob((blob) => resolve(blob as Blob), 'image/png')
+			);
+			return { chosen: await add('Sky', chosen), mask: await add('Mask', mask), bytes: mask.size };
+		});
+		expect(added.chosen).toMatchObject({
+			result: { structuredContent: { success: true, data: { bytes: large.length } } },
+		});
+		expect(added.mask).toMatchObject({
+			result: { structuredContent: { success: true, data: { bytes: added.bytes } } },
+		});
+		const id = added.chosen.result?.structuredContent?.data?.id as string;
+		const kept = fixture.pictures.get(id);
+		expect(kept).toMatchObject({ title: 'Sky', name: 'file-1.png' });
+		expect(Buffer.from(kept?.bytes ?? []).equals(large)).toBe(true);
+		// The app's id is what the view reads it back by (#4859).
+		const maskId = added.mask.result?.structuredContent?.data?.id as string;
+		expect(await ask(inner, 'resources/read', { uri: `probe://images/${maskId}` })).toMatchObject({
+			result: { contents: [{ mimeType: 'image/png' }] },
+		});
+		// Not an image, and refused before it is sent.
+		const text = await ask(inner, 'tools/call', {
+			name: 'probe-picture-add',
+			arguments: { picture: { mimeType: 'text/html', data: btoa('<p>') } },
+		});
+		expect(text.error?.data?.code).toBe('VIEW_CALL_REFUSED');
+		expect(fixture.pictures.size).toBe(2);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});

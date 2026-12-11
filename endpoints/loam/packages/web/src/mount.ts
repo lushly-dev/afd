@@ -463,8 +463,8 @@ const CAUSE_DEPTH = 8;
 
 /**
  * A `MountRefusal` on the error or anywhere on its `cause` chain, unchanged, so the SDK's wrapping never remaps the
- * relay's code to a status. Otherwise 401 and 403 are the credential, and everything else cannot be told from an
- * instance that is not there.
+ * relay's code to a status. Otherwise 401 and 403 are the credential, 413 is a request over the server's own limit, and
+ * everything else cannot be told from an instance that is not there.
  */
 export function refusalOf(cause: unknown): MountRefusal {
 	let link: unknown = cause;
@@ -474,7 +474,11 @@ export function refusalOf(cause: unknown): MountRefusal {
 	}
 	const status = statusOf(cause);
 	return new MountRefusal(
-		status === 401 || status === 403 ? 'MOUNT_UNAUTHORIZED' : 'MOUNT_UNREACHABLE'
+		status === 401 || status === 403
+			? 'MOUNT_UNAUTHORIZED'
+			: status === 413
+				? 'REQUEST_TOO_LARGE'
+				: 'MOUNT_UNREACHABLE'
 	);
 }
 
