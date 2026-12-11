@@ -453,6 +453,14 @@ export function decideMessage(
 	if (refused) return refused;
 	if (message.method === 'notifications/cancelled')
 		return { kind: 'cancel', requestId: message.cancelled as RpcId };
+	// An instance's image, which a view reads by its template (9.3's amendment for #4859): not on this lane, until the
+	// relay carries answers of that size. The view shows its own error.
+	if (message.method === 'resources/read' && message.asset)
+		return notExposed(
+			false,
+			'The hosted relay does not carry an instance’s images yet',
+			'Open this app on the desktop or through a local relay to see its images'
+		);
 	// A view the relay's own discovery listed (phase 5, 9.3), discovered again once when it did not.
 	if (
 		message.method === 'resources/read' &&

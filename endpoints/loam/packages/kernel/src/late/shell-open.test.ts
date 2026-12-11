@@ -594,12 +594,16 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 			'ui://mailfix/none',
 			'ui://mailfix/plain',
 			'ui://mailfix/large',
-			'https://example.com/x',
-			'file:///etc/passwd',
 			undefined,
 		]) {
 			await expect(slot.view.resourcesRead({ uri })).rejects.toMatchObject({
 				code: 'VIEW_CALL_REFUSED',
+			});
+		}
+		// Any other URI is an image, by a template its instance advertises: this lane advertises none (#4859).
+		for (const uri of ['https://example.com/x', 'file:///etc/passwd']) {
+			await expect(slot.view.resourcesRead({ uri })).rejects.toMatchObject({
+				code: 'VIEW_RESOURCE_UNAVAILABLE',
 			});
 		}
 		// At most four reads in flight: a fifth is refused at once, and a slot is free again once they end.
@@ -771,12 +775,15 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 			'ui://mailfix/./thread',
 			'ui://mailfix/thread/',
 			'ui://other/thread',
-			' ui://mailfix/thread',
 		]) {
 			await expect(slot.view.resourcesRead({ uri }), uri).rejects.toMatchObject({
 				code: 'VIEW_CALL_REFUSED',
 			});
 		}
+		// Not a ui: URI at all, so read as an image, which no template matches (#4859).
+		await expect(slot.view.resourcesRead({ uri: ' ui://mailfix/thread' })).rejects.toMatchObject({
+			code: 'VIEW_RESOURCE_UNAVAILABLE',
+		});
 		// Every message the frame sends is gated by size first.
 		expect(slot.view.admit?.({ jsonrpc: '2.0', id: 1, method: 'ping' })).toBeUndefined();
 		expect(
@@ -813,5 +820,266 @@ describe('P5-B3: shell-open’s mounted views, after the deployer’s opt-in', (
 		});
 		const refused = await open(seeded, viewOf('ui://mailfix/thread', WS));
 		expect(refused.error?.code).toBe('VIEW_SANDBOX_ORIGIN_INVALID');
+	});
+});
+
+describe('P5-B3: a mounted view reads its instance’s images (#4859, D239)', () => {
+	const PAGE = '<!doctype html><p>A canvas</p>';
+	const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
+	const IMAGE = btoa(String.fromCharCode(...PNG));
+	/** A lane that lists one view and advertises image templates, one of them a ui:// one, which never counts. */
+	const lane = () => {
+		const reads: string[] = [];
+		/** An image read held until the test answers it. */
+		let answerHeld: () => void = () => {};
+		const held = new Promise<void>((resolve) => (answerHeld = resolve));
+		return {
+			reads,
+			answerHeld: () => answerHeld(),
+			list: [
+				{ uri: 'ui://mailfix/canvas', mimeType: 'text/html' },
+				// Listed, but not a `ui://` URI: the slot never reads it as a view (#4859's review).
+				{ uri: 'ui:notes', mimeType: 'text/html' },
+			],
+			templates: vi.fn(async () => [
+				{ uriTemplate: 'mailfix://images/{id}', mimeType: 'image/png' },
+				{ uriTemplate: 'ui://mailfix/{id}' },
+				{ uriTemplate: 'mailfix://raw/{+path}' },
+			]),
+			async read(uri: string, signal?: AbortSignal) {
+				reads.push(uri);
+				if (uri === 'ui://mailfix/canvas' || uri === 'ui:notes')
+					return { contents: [{ uri, mimeType: 'text/html', text: PAGE }] };
+				const id = uri.slice('mailfix://images/'.length);
+				if (id === 'held' || id === 'held-text') await held;
+				if (id === 'slow')
+					return new Promise<never>((_resolve, reject) =>
+						signal?.addEventListener('abort', () => reject(signal.reason))
+					);
+				const content =
+					id === 'text' || id === 'held-text'
+						? { mimeType: 'image/png', text: 'not bytes' }
+						: id === 'svg'
+							? { mimeType: 'image/svg+xml', blob: btoa('<svg/>') }
+							: id === 'html'
+								? { mimeType: 'image/png', blob: btoa('<!doctype html>') }
+								: id === 'large'
+									? {
+											mimeType: 'image/png',
+											blob: `${IMAGE.slice(0, 12)}${'A'.repeat(Math.ceil((8 * 1024 * 1024) / 3) * 4)}`,
+										}
+									: { mimeType: 'image/png', blob: IMAGE };
+				return { contents: [{ uri, ...content }] };
+			},
+		};
+	};
+	const opened = async (resources: ReturnType<typeof lane>) => {
+		const { mountedMailfix } = await import('../../scenarios/mailfix-mount.js');
+		const mailfix = mountedMailfix({ resources });
+		seeded = await p5Base({ provider: false, mailfix, mailfixEntry: { views: true } });
+		const events: KernelEvent[] = [];
+		seeded.kernel.subscribe((event) => events.push(event));
+		const open = await seeded.kernel.call('shell-open', {
+			target: { kind: 'mounted-ui', instance: 'mailfix', uri: 'ui://mailfix/canvas', scope: WS },
+		});
+		expect(open.success, JSON.stringify(open.error)).toBe(true);
+		const slot = events.findLast((event) => event.command === 'shell-open')?.mountedUi;
+		if (!slot) throw new Error('The open named no slot');
+		return { slot, mailfix, made: seeded };
+	};
+
+	it('P5-B3: reads an image by a template its instance advertises, as a blob, to the slot alone, calling no tool', async () => {
+		const resources = lane();
+		const { slot, mailfix, made } = await opened(resources);
+		const calls = mailfix.transport.calls.length;
+		expect(await slot.view.resourcesRead({ uri: 'mailfix://images/img_01.png' })).toEqual({
+			contents: [{ uri: 'mailfix://images/img_01.png', mimeType: 'image/png', blob: IMAGE }],
+		});
+		// The bytes reach the slot alone: never the journal.
+		expect(JSON.stringify(await made.journal.read())).not.toContain(IMAGE);
+		// Nothing a template does not match is read from the instance: a path, an escape, a dot segment, a query, a
+		// fragment, an id too long, a ui:// template's and an operator template's.
+		const before = resources.reads.length;
+		for (const uri of [
+			'mailfix://images/a/b',
+			'mailfix://images/a%2Fb',
+			'mailfix://images/..',
+			'mailfix://images/.',
+			'mailfix://images/a?x=1',
+			'mailfix://images/a#frag',
+			`mailfix://images/${'a'.repeat(129)}`,
+			'mailfix://raw/a',
+			'mailfix://other/a',
+		]) {
+			await expect(slot.view.resourcesRead({ uri }), uri).rejects.toMatchObject({
+				code: 'VIEW_RESOURCE_UNAVAILABLE',
+				message:
+					"'mailfix' serves no such image: no resource template it advertises matches this URI",
+				suggestion: expect.stringContaining('resources/templates/list'),
+			});
+		}
+		// A ui:// template is never one: a ui: URI is a view, and this one is not listed.
+		await expect(slot.view.resourcesRead({ uri: 'ui://mailfix/x' })).rejects.toMatchObject({
+			code: 'VIEW_CALL_REFUSED',
+		});
+		expect(resources.reads.length).toBe(before);
+		// What it answers is refused, saying why, when it is not one image of its type within 8 MiB.
+		const refusedFor = async (id: string) => {
+			try {
+				await slot.view.resourcesRead({ uri: `mailfix://images/${id}` });
+			} catch (cause) {
+				return cause as { code?: string; message?: string; suggestion?: string };
+			}
+			throw new Error(`${id} was read`);
+		};
+		expect(await refusedFor('text')).toMatchObject({
+			code: 'VIEW_RESOURCE_UNAVAILABLE',
+			message: "'mailfix' serves no such image: its answer is not an image blob",
+		});
+		expect((await refusedFor('svg')).message).toContain(
+			'its type is not PNG, JPEG, WebP, GIF or AVIF'
+		);
+		expect((await refusedFor('html')).message).toContain(
+			'its bytes do not start as image/png does'
+		);
+		expect((await refusedFor('large')).message).toContain('it is larger than 8 MiB');
+		for (const id of ['text', 'svg', 'html', 'large'])
+			expect((await refusedFor(id)).suggestion, id).toBeTruthy();
+		// Still zero tools: none of its own instance's, by any way in.
+		for (const name of ['mailfix-thread-list', 'mailfix-draft-send', 'shell-open']) {
+			await expect(slot.view.toolsCall({ name, arguments: {} })).rejects.toMatchObject({
+				code: 'VIEW_CALL_REFUSED',
+			});
+		}
+		await expect(
+			slot.view.runBound('mailfix-thread-list', new AbortController().signal)
+		).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+		expect(mailfix.transport.calls.length).toBe(calls);
+		// Its templates were read once, for all of these reads within the minute.
+		expect(resources.templates).toHaveBeenCalledTimes(1);
+	});
+
+	it('P5-B3: reads a listed ui: URI as a view only when it is a ui:// one', async () => {
+		const resources = lane();
+		const { slot } = await opened(resources);
+		const before = resources.reads.length;
+		for (const uri of ['ui:notes', 'UI:notes'])
+			await expect(slot.view.resourcesRead({ uri }), uri).rejects.toMatchObject({
+				code: 'VIEW_CALL_REFUSED',
+				message: 'A mounted view reads only the ui:// views its instance lists',
+			});
+		expect(resources.reads.length).toBe(before);
+	});
+
+	it('P5-B3: delivers no read still in flight once the slot drops its view, and reads nothing after', async () => {
+		const resources = lane();
+		const { slot, made } = await opened(resources);
+		const inFlight = slot.view
+			.resourcesRead({ uri: 'mailfix://images/held' })
+			.catch((cause) => cause);
+		await vi.waitFor(() => expect(resources.reads).toContain('mailfix://images/held'));
+		// A sign-out drops the slot, whatever it answers: the view and its broker were the last person's (T32).
+		await made.kernel.call('auth-sign-out', {});
+		resources.answerHeld();
+		expect(await inFlight).toMatchObject({
+			code: 'VIEW_RESOURCE_UNAVAILABLE',
+			message: 'This mounted view was closed',
+		});
+		// A read refused while in flight is answered the same way: a dropped view never hears why.
+		const refusingLane = lane();
+		const refusing = await opened(refusingLane);
+		const failing = refusing.slot.view
+			.resourcesRead({ uri: 'mailfix://images/held-text' })
+			.catch((cause) => cause);
+		await vi.waitFor(() => expect(refusingLane.reads).toContain('mailfix://images/held-text'));
+		await refusing.made.kernel.call('auth-sign-out', {});
+		refusingLane.answerHeld();
+		expect(await failing).toMatchObject({ message: 'This mounted view was closed' });
+		const before = resources.reads.length;
+		await expect(slot.view.resourcesRead({ uri: 'mailfix://images/a' })).rejects.toMatchObject({
+			message: 'This mounted view was closed',
+		});
+		expect(resources.reads.length).toBe(before);
+	});
+
+	it('P5-B3: reads at most 60 images in 10 seconds, counted apart from views, and four reads of either kind at once', async () => {
+		const { SLOT_ASSET_READS, SLOT_READS } = await import('./shell-open.js');
+		expect(SLOT_ASSET_READS).toBe(60);
+		const { slot } = await opened(lane());
+		const start = Date.now() + 60_000;
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+		try {
+			for (let index = 0; index < SLOT_ASSET_READS; index++)
+				await slot.view.resourcesRead({ uri: `mailfix://images/i${index}` });
+			await expect(slot.view.resourcesRead({ uri: 'mailfix://images/one' })).rejects.toMatchObject({
+				code: 'RATE_LIMITED',
+				details: { limit: SLOT_ASSET_READS, retryAfterMs: 10_000 },
+			});
+			// The views' count is its own: all of theirs remain, and spending them leaves the images' window as it was.
+			for (let index = 0; index < SLOT_READS; index++)
+				await slot.view.resourcesRead({ uri: 'ui://mailfix/canvas' });
+			await expect(slot.view.resourcesRead({ uri: 'ui://mailfix/canvas' })).rejects.toMatchObject({
+				code: 'RATE_LIMITED',
+				details: { limit: SLOT_READS },
+			});
+			clock.mockReturnValue(start + 10_000);
+			expect(
+				(await slot.view.resourcesRead({ uri: 'mailfix://images/again' })).contents
+			).toHaveLength(1);
+		} finally {
+			clock.mockRestore();
+		}
+		// At most four reads in flight, of either kind: four slow images hold a view's read back.
+		const deadline = new AbortController();
+		const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+		try {
+			const slow = Array.from({ length: 4 }, () =>
+				slot.view.resourcesRead({ uri: 'mailfix://images/slow' }).catch((cause) => cause)
+			);
+			await expect(slot.view.resourcesRead({ uri: 'ui://mailfix/canvas' })).rejects.toMatchObject({
+				code: 'VIEW_CALL_REFUSED',
+			});
+			await expect(slot.view.resourcesRead({ uri: 'mailfix://images/a' })).rejects.toMatchObject({
+				code: 'VIEW_CALL_REFUSED',
+			});
+			deadline.abort(new DOMException('timed out', 'TimeoutError'));
+			for (const ended of await Promise.all(slow))
+				expect(ended).toMatchObject({
+					code: 'VIEW_RESOURCE_UNAVAILABLE',
+					message: "'mailfix' serves no such image: it could not be read within 10 seconds",
+				});
+		} finally {
+			timeout.mockRestore();
+		}
+		expect((await slot.view.resourcesRead({ uri: 'mailfix://images/a' })).contents).toHaveLength(1);
+	});
+
+	it('P5-B3: reads no image once the deployer takes back its views', async () => {
+		const resources = lane();
+		const { mountedMailfix } = await import('../../scenarios/mailfix-mount.js');
+		seeded = await p5Base({
+			provider: false,
+			mailfix: mountedMailfix({ resources }),
+			mailfixEntry: { views: true, projects: ['beacon'] },
+		});
+		const made = seeded;
+		const events: KernelEvent[] = [];
+		made.kernel.subscribe((event) => events.push(event));
+		await made.kernel.call('shell-open', {
+			target: {
+				kind: 'mounted-ui',
+				instance: 'mailfix',
+				uri: 'ui://mailfix/canvas',
+				scope: { workspace: 'personal', project: 'prj_beacon' },
+			},
+		});
+		const slot = events.findLast((event) => event.command === 'shell-open')?.mountedUi;
+		if (!slot) throw new Error('The open named no slot');
+		expect((await slot.view.resourcesRead({ uri: 'mailfix://images/a' })).contents).toHaveLength(1);
+		// Disabled in the workspace: the instance's own checks refuse its images as its views.
+		await made.kernel.call('workspace-app-set', { instance: 'mailfix', enabled: false });
+		await expect(slot.view.resourcesRead({ uri: 'mailfix://images/a' })).rejects.toMatchObject({
+			code: 'APP_DISABLED',
+		});
 	});
 });

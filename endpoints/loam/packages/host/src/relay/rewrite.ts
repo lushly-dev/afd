@@ -5,6 +5,8 @@
  */
 
 import {
+	assetTemplateOf,
+	MOUNTED_ASSET_LIMITS,
 	MOUNTED_VIEW_LIMITS,
 	MOUNTED_VIEWS_MAX,
 	takeToken,
@@ -175,6 +177,40 @@ export function viewList(modern: boolean): Rewrite {
 			});
 		}
 		return { jsonrpc: '2.0', id: response.id, result: { ...uncached(modern), resources } };
+	};
+}
+
+/**
+ * `resources/templates/list`: the templates a view reads its instance's images by (phase 5's 9.3 amendment for #4859),
+ * only those the kernel counts and no more than it keeps, each with the three fields a template is read by, and no
+ * cursor.
+ */
+export function templateList(modern: boolean): Rewrite {
+	return (response) => {
+		if (response.error) return withoutApprovals()(response);
+		if (!isRecord(response.result) || !Array.isArray(response.result.resourceTemplates))
+			return undefined;
+		const seen = new Set<string>();
+		const resourceTemplates: Array<{ uriTemplate: string; name: string; mimeType?: string }> = [];
+		for (const item of response.result.resourceTemplates) {
+			if (resourceTemplates.length >= MOUNTED_ASSET_LIMITS.templates) break;
+			if (!isRecord(item) || !assetTemplateOf(item.uriTemplate)) continue;
+			const uriTemplate = item.uriTemplate as string;
+			if (seen.has(uriTemplate)) continue;
+			seen.add(uriTemplate);
+			resourceTemplates.push({
+				uriTemplate,
+				name: typeof item.name === 'string' ? item.name.slice(0, NAME_MAX) : uriTemplate,
+				...(typeof item.mimeType === 'string'
+					? { mimeType: item.mimeType.slice(0, NAME_MAX) }
+					: {}),
+			});
+		}
+		return {
+			jsonrpc: '2.0',
+			id: response.id,
+			result: { ...uncached(modern), resourceTemplates },
+		};
 	};
 }
 

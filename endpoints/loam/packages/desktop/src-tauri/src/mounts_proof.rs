@@ -3,6 +3,7 @@
 use super::{
     ANSWER_TIMEOUT, Notify, RESPONSE_MAX, RESULT_INVALID, ToolHeaders, UNAUTHORIZED, UNREACHABLE,
     event_data, is_notification, next_event, param_decls_for, record_if_tools_list, response_id,
+    response_max,
 };
 use crate::desktop_state::hex64;
 use bytes::Bytes;
@@ -377,7 +378,7 @@ pub(super) async fn send_verified_http(
                 continue;
             };
             read += chunk.len();
-            if read > RESPONSE_MAX {
+            if read > response_max(message) {
                 return Err(RESULT_INVALID);
             }
             bytes.extend_from_slice(chunk);

@@ -16,7 +16,7 @@ import {
 	SHELL_DOMAINS_V2,
 } from '@lushly-dev/loam-manifest';
 import { checkManifest, needsInput } from '@lushly-dev/loam-manifest/validate';
-import type { AppDefinitionV1 } from '@lushly-dev/loam-sdk';
+import type { AppDefinitionV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import type {
 	AppCommandRowV1,
 	AppsRuntime,
@@ -46,7 +46,7 @@ import {
 } from './entry.js';
 import { createFrameHost, type FrameHost, visibleToApp } from './handler-frame.js';
 import { createLimitGuard } from './limit-guard.js';
-import { createMountedHost } from './mounted.js';
+import { createMountedHost, type MountedHost } from './mounted.js';
 import { createNativeHost, type NativeHost } from './native.js';
 import { type AppRecord, createOperations, createRefusalCommands } from './operations.js';
 import { createAppPort, packageFile } from './port.js';
@@ -897,6 +897,34 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 	for (const spec of installs) installArtifact(spec, false);
 
 	const ops = createOperations(records, host);
+
+	/** A connected mounted instance enabled where `scope` is (9.3), or the refusal that says why not. */
+	function mountedIn(instance: string, scope: ScopeV1): MountedHost | CommandResult<never> {
+		const record = records.get(instance);
+		if (record?.kind !== 'mounted' || !record.mounted)
+			return kernelFailure(
+				'APP_NOT_FOUND',
+				`There is no mounted instance '${instance}'`,
+				'Open a mounted instance this deployment lists'
+			);
+		if (host.scope.workspaceApps.get(instance)?.overrides.enabled === false)
+			return kernelFailure(
+				'APP_DISABLED',
+				`The app '${instance}' is disabled in this workspace`,
+				`Enable it with workspace-app-set { instance: "${instance}", enabled: true }`
+			);
+		// Enabled where the target is (9.3): its levels and, for a mounted entry, its project list.
+		if (!host.scope.opensIn(instance, record.scopeLevels, scope.project))
+			return kernelFailure(
+				'SCOPE_PROJECT_REQUIRED',
+				scope.project === undefined
+					? 'Open a project first'
+					: `The app '${instance}' is not available in this project`,
+				'Run scope-set'
+			);
+		return record.mounted;
+	}
+
 	return {
 		...ops,
 		installArtifact,
@@ -933,29 +961,12 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			return record?.kind === 'mounted' ? record.mounted?.tasks : undefined;
 		},
 		async mountedView(instance, uri, scope) {
-			const record = records.get(instance);
-			if (record?.kind !== 'mounted' || !record.mounted)
-				return kernelFailure(
-					'APP_NOT_FOUND',
-					`There is no mounted instance '${instance}'`,
-					'Open a mounted instance this deployment lists'
-				);
-			if (host.scope.workspaceApps.get(instance)?.overrides.enabled === false)
-				return kernelFailure(
-					'APP_DISABLED',
-					`The app '${instance}' is disabled in this workspace`,
-					`Enable it with workspace-app-set { instance: "${instance}", enabled: true }`
-				);
-			// Enabled where the target is (9.3): its levels and, for a mounted entry, its project list.
-			if (!host.scope.opensIn(instance, record.scopeLevels, scope.project))
-				return kernelFailure(
-					'SCOPE_PROJECT_REQUIRED',
-					scope.project === undefined
-						? 'Open a project first'
-						: `The app '${instance}' is not available in this project`,
-					'Run scope-set'
-				);
-			return record.mounted.view(uri);
+			const mounted = mountedIn(instance, scope);
+			return 'success' in mounted ? mounted : mounted.view(uri);
+		},
+		async mountedAsset(instance, uri, scope) {
+			const mounted = mountedIn(instance, scope);
+			return 'success' in mounted ? mounted : mounted.asset(uri);
 		},
 		async dispose() {
 			await Promise.allSettled(hosts.map((held) => held.dispose()));

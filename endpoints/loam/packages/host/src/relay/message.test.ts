@@ -227,7 +227,7 @@ describe('P6-E5: the parse (8.1 steps 5 to 8)', () => {
 		}
 	});
 
-	it('#3571: `resources/list` and `resources/read` accepted only for an instance with views, and a read only of a `ui://` one', () => {
+	it('#3571, #4859: `resources/list`, `resources/templates/list` and `resources/read` accepted only for an instance with views, and a read of a `ui://` one or of an image', () => {
 		const views = (method: string, params?: unknown) =>
 			parseMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), {
 				depth: DISCOVERY_LIMITS.depth,
@@ -236,12 +236,19 @@ describe('P6-E5: the parse (8.1 steps 5 to 8)', () => {
 			});
 		expect(views('resources/list', { cursor: 'x' })).toEqual({ method: 'resources/list', id: 1 });
 		expect(views('resources/read', { uri: 'ui://a/b' })).toMatchObject({ uri: 'ui://a/b' });
-		for (const uri of [undefined, 7, 'file:///etc/passwd', 'ui://', 'ui://a b', 'ui://a\r\nx: y'])
+		for (const uri of [undefined, 7, 'ui://', 'ui://a b', 'ui://a\r\nx: y', 'UI://a\r\nx: y'])
 			expect((views('resources/read', { uri }) as RelayRefusal).code).toBe('REQUEST_INVALID');
-		expect((views('resources/templates/list') as RelayRefusal).code).toBe('MOUNT_METHOD_REFUSED');
-		expect(codeOf({ jsonrpc: '2.0', id: 1, method: 'resources/list' })).toBe(
-			'MOUNT_METHOD_REFUSED'
-		);
+		// Any other scheme is an image's read, marked for `decideMessage` to refuse, its URI not kept (#4859).
+		for (const uri of ['file:///etc/passwd', 'canvas://images/a', 'x\r\ny: z']) {
+			const parsed = views('resources/read', { uri });
+			expect(parsed).toEqual({ method: 'resources/read', id: 1, asset: true });
+		}
+		expect(views('resources/templates/list', { cursor: 'x' })).toEqual({
+			method: 'resources/templates/list',
+			id: 1,
+		});
+		for (const method of ['resources/list', 'resources/templates/list'])
+			expect(codeOf({ jsonrpc: '2.0', id: 1, method })).toBe('MOUNT_METHOD_REFUSED');
 	});
 
 	it("#3571: an approval is read from a call's `_meta` alone, and is a handle of the relay's shape or REQUEST_INVALID", () => {

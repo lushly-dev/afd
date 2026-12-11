@@ -42,6 +42,10 @@ use tokio::sync::{Mutex, oneshot};
 pub const REQUEST_MAX: usize = 1024 * 1024;
 /// A reply, at most 4 MiB, as the web host's `RESPONSE_MAX_BYTES`.
 pub const RESPONSE_MAX: usize = 4 * REQUEST_MAX;
+/// A `resources/read` reply, at most 12 MiB, as the web host's `RESOURCE_RESPONSE_MAX_BYTES`: an 8 MiB image as
+/// base64, with room for its envelope (phase 5 specification, 9.3's amendment for #4859). Every other method keeps
+/// [`RESPONSE_MAX`].
+pub const RESOURCE_RESPONSE_MAX: usize = 12 * REQUEST_MAX;
 /// Open handles per instance: enough for the kernel's reconnects, too few to spawn without bound.
 pub const HANDLES_PER_INSTANCE: usize = 4;
 /// How long a request waits for its answer.
@@ -61,7 +65,17 @@ pub const MOUNTS_INVALID: &str = "DESKTOP_MOUNTS_INVALID";
 pub const KEYCHAIN_MISSING: &str = "MOUNT_KEYCHAIN_MISSING";
 
 type Reply = Result<Value, &'static str>;
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Reply>>>>;
+/// Each request awaiting its answer: where the answer goes, and the most bytes it may be ([`response_max`]).
+type Pending = Arc<Mutex<HashMap<String, (oneshot::Sender<Reply>, usize)>>>;
+
+/// The most bytes `message`'s reply may be: [`RESOURCE_RESPONSE_MAX`] for `resources/read`, [`RESPONSE_MAX`] otherwise.
+pub(crate) fn response_max(message: &Value) -> usize {
+    if message.get("method").and_then(Value::as_str) == Some("resources/read") {
+        RESOURCE_RESPONSE_MAX
+    } else {
+        RESPONSE_MAX
+    }
+}
 pub(super) type ToolHeaders = Mutex<HashMap<String, Vec<crate::era::ParamHeaderDecl>>>;
 /// Where a server's notification goes: `notify::script` and the main webview.
 pub type Notify = Arc<dyn Fn(u64, Value) + Send + Sync>;
@@ -1084,11 +1098,12 @@ fn spawn(
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
         loop {
-            // One JSON-RPC message per line, each bounded: a child that never writes a newline cannot grow it.
+            // One JSON-RPC message per line, each bounded: a child that never writes a newline cannot grow it. A line
+            // past `RESPONSE_MAX` is read only as the answer to a request that may be that large (`resources/read`).
             let mut line = Vec::new();
-            let mut limited = (&mut reader).take((RESPONSE_MAX + 1) as u64);
+            let mut limited = (&mut reader).take((RESOURCE_RESPONSE_MAX + 1) as u64);
             match limited.read_until(b'\n', &mut line).await {
-                Ok(read) if read > 0 && read <= RESPONSE_MAX => {}
+                Ok(read) if read > 0 && read <= RESOURCE_RESPONSE_MAX => {}
                 _ => break,
             }
             if line.iter().all(u8::is_ascii_whitespace) {
@@ -1098,9 +1113,17 @@ fn spawn(
                 break;
             };
             if let Some(id) = response_id(&message) {
-                if let Some(sender) = answers.lock().await.remove(&id) {
+                let mut waiting = answers.lock().await;
+                if line.len() > RESPONSE_MAX
+                    && waiting.get(&id).is_none_or(|(_, max)| line.len() > *max)
+                {
+                    break;
+                }
+                if let Some((sender, _)) = waiting.remove(&id) {
                     let _ = sender.send(Ok(message));
                 }
+            } else if line.len() > RESPONSE_MAX {
+                break;
             } else if is_notification(&message) {
                 notify(handle, message);
             }
@@ -1109,7 +1132,7 @@ fn spawn(
         // The child is gone, or spoke out of frame: its calls fail at once, retryable. The flag is set before the
         // drain, so a call that registers after the drain sees it.
         stopped.store(true, Ordering::SeqCst);
-        for (_, sender) in answers.lock().await.drain() {
+        for (_, (sender, _)) in answers.lock().await.drain() {
             let _ = sender.send(Err(UNREACHABLE));
         }
     });
@@ -1152,7 +1175,10 @@ async fn send_stdio(
         .map(Value::to_string);
     let (sender, receiver) = oneshot::channel();
     if let Some(id) = &id {
-        pending.lock().await.insert(id.clone(), sender);
+        pending
+            .lock()
+            .await
+            .insert(id.clone(), (sender, response_max(message)));
         // The reader may have stopped, and drained, between the check above and the insert.
         if closed.load(Ordering::SeqCst) {
             pending.lock().await.remove(id);
@@ -1283,7 +1309,7 @@ async fn send_http(
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(|_| UNREACHABLE)?;
         read += chunk.len();
-        if read > RESPONSE_MAX {
+        if read > response_max(message) {
             return Err(RESULT_INVALID);
         }
         bytes.extend_from_slice(&chunk);

@@ -176,6 +176,14 @@ export function createShellOpen(
 	let shownView: string | undefined;
 	/** The slot's view, by the call that opened it; its HTML is held here alone, never answered or journaled (9.3). */
 	let slot: MountedUiSlotV1 | undefined;
+	/** Revokes the slot's broker, so a read the dropped frame still has in flight is never delivered (T32). */
+	let revokeSlot: (() => void) | undefined;
+	/** Empty the slot, revoking its broker. */
+	const clearSlot = () => {
+		revokeSlot?.();
+		revokeSlot = undefined;
+		slot = undefined;
+	};
 	/** What main shows, to tell whether the open changed anything. */
 	const where = () =>
 		JSON.stringify([deps.scope.active(), deps.activeApp(), deps.scope.workspace.id]);
@@ -184,7 +192,7 @@ export function createShellOpen(
 	const drop = (traceId: string | undefined) => {
 		shownView = undefined;
 		if (slot) deps.scope.note(traceId, { mountedUi: null });
-		slot = undefined;
+		clearSlot();
 	};
 
 	/** Move to the target's scope first, when it is another, through `scope-set` (its own checks and undo). */
@@ -396,6 +404,11 @@ export function createShellOpen(
 		if (target.kind === 'mounted-ui' && typeof html === 'string') {
 			if (!sameView) {
 				const { instance, scope: at } = target;
+				clearSlot();
+				let live = true;
+				revokeSlot = () => {
+					live = false;
+				};
 				slot = {
 					instance,
 					uri: target.uri,
@@ -403,15 +416,19 @@ export function createShellOpen(
 					source: { read: async () => ({ html }) },
 					view: slotBroker(
 						origin ?? null,
-						(uri) => deps.apps().mountedView?.(instance, uri, at),
+						{
+							view: (uri) => deps.apps().mountedView?.(instance, uri, at),
+							asset: (uri) => deps.apps().mountedAsset?.(instance, uri, at),
+						},
 						deps.limits,
-						() => (deps.clock ?? Date).now()
+						() => (deps.clock ?? Date).now(),
+						() => live
 					),
 				};
 				deps.scope.note(context.traceId, { mountedUi: slot });
 			}
 		} else if (slot) {
-			slot = undefined;
+			clearSlot();
 			deps.scope.note(context.traceId, { mountedUi: null });
 		}
 		return success({
@@ -437,24 +454,37 @@ export function createShellOpen(
 	};
 }
 
-/** How many reads a mounted view's broker starts in {@link SLOT_READ_WINDOW_MS}. */
+/** How many views a mounted view's broker reads in {@link SLOT_READ_WINDOW_MS}. */
 export const SLOT_READS = 10;
+/** How many of its instance's images it reads in the same window (9.3's amendment for #4859), counted apart. */
+export const SLOT_ASSET_READS = 60;
 /** The window {@link SLOT_READS} counts in, by the kernel's clock: each read lists and fetches again, up to 2 MiB. */
 export const SLOT_READ_WINDOW_MS = 10_000;
+/** The reads of either kind in flight at once, as a view app's (phase 4's section 11). */
+const SLOT_IN_FLIGHT = 4;
+
+/** A `ui:` URI of any case, which the slot reads only as a listed view, never as an image. */
+const UI_SCHEME = /^ui:/i;
 
 /**
- * The mounted-ui slot's broker (9.3, T32): read-only. It answers no `tools/call`, of any instance, its own included, and
- * reads only a `ui://` view its instance lists, through `mountedView`'s checks and bounds, a few at a time. `limits` and
- * `clock` are the kernel's, as a view app's guard reads them.
+ * The mounted-ui slot's broker (9.3, T32): read-only. It answers no `tools/call`, of any instance, its own included. It
+ * reads a `ui://` view its instance lists, through `mountedView`'s checks and bounds, and any other URI as one of its
+ * instance's images, through `mountedAsset`'s template and bounds (9.3's amendment for #4859), a few at a time. `limits`
+ * and `clock` are the kernel's, as a view app's guard reads them.
  */
 function slotBroker(
 	sandboxOrigin: string | null,
-	read: (uri: string) => Promise<CommandResult> | undefined,
+	read: {
+		view: (uri: string) => Promise<CommandResult> | undefined;
+		asset: (uri: string) => Promise<CommandResult> | undefined;
+	},
 	limits: ShellOpenDeps['limits'],
-	clock: () => number
+	clock: () => number,
+	/** False once the slot drops this broker: it then reads nothing, and delivers no read still in flight. */
+	live: () => boolean
 ): ViewBroker {
-	const refused = (message: string, suggestion: string) => ({
-		code: 'VIEW_CALL_REFUSED',
+	const refused = (message: string, suggestion: string, code = 'VIEW_CALL_REFUSED') => ({
+		code,
 		message,
 		suggestion,
 		details: { rpcCode: -32602 },
@@ -463,9 +493,39 @@ function slotBroker(
 		throw refused('A mounted view calls no tools', 'Open its instance as an app to run them');
 	};
 	let reading = 0;
-	/** When the current read window opened, and the reads in it, so a view cannot loop on them. */
-	let opened = 0;
-	let reads = 0;
+	/** Each kind's read window, by when it opened and the reads in it, so a view cannot loop on them. */
+	const windows = {
+		view: { limit: SLOT_READS, noun: 'views', opened: 0, reads: 0 },
+		asset: { limit: SLOT_ASSET_READS, noun: 'images', opened: 0, reads: 0 },
+	};
+	const gone = () =>
+		refused('This mounted view was closed', 'Open the view again', 'VIEW_RESOURCE_UNAVAILABLE');
+	/** A view's HTML, or why the view is refused: one refusal for any view it may not read (9.3). */
+	const viewOf = async (uri: string) => {
+		const html = UI_URI.test(uri)
+			? ((await read.view(uri))?.data as { html?: unknown } | undefined)?.html
+			: undefined;
+		if (typeof html !== 'string')
+			throw refused(
+				'A mounted view reads only the ui:// views its instance lists',
+				'Read one it lists, a few at a time'
+			);
+		return { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: html }] };
+	};
+	/** An image's blob, or the asset read's own refusal, which says why (9.3's amendment). */
+	const assetOf = async (uri: string) => {
+		const result = (await read.asset(uri)) as
+			| CommandResult<{ mimeType: string; blob: string }>
+			| undefined;
+		if (!result?.success || !result.data)
+			throw refused(
+				result?.error?.message ?? 'This shell reads no image of a mounted instance',
+				result?.error?.suggestion ?? 'Draw what the view itself holds',
+				result?.error?.code ?? 'VIEW_RESOURCE_UNAVAILABLE'
+			);
+		const { mimeType, blob } = result.data;
+		return { contents: [{ uri, mimeType, blob }] };
+	};
 	return {
 		sandboxOrigin,
 		// The gate on every message the frame sends, as a view app's guard's (phase 4's section 11).
@@ -487,41 +547,48 @@ function slotBroker(
 		onLinkedCall: () => () => {},
 		async resourcesRead(params) {
 			const uri = (params as { uri?: unknown } | null)?.uri;
-			const listed = typeof uri === 'string' && UI_URI.test(uri);
+			if (typeof uri !== 'string')
+				throw refused(
+					'A mounted view reads a resource by its URI',
+					'Read a ui:// view its instance lists, or an image by a template it advertises'
+				);
+			if (!live()) throw gone();
+			// A `ui:` URI is a view, listed or refused as one; anything else is an image by a template.
+			const kind = UI_SCHEME.test(uri) ? 'view' : 'asset';
+			const window = windows[kind];
 			const now = clock();
-			if (now - opened >= SLOT_READ_WINDOW_MS) {
-				opened = now;
-				reads = 0;
+			if (now - window.opened >= SLOT_READ_WINDOW_MS) {
+				window.opened = now;
+				window.reads = 0;
 			}
-			if (listed && reading < 4 && ++reads > SLOT_READS)
+			if (reading >= SLOT_IN_FLIGHT)
+				throw refused(
+					`A mounted view reads at most ${SLOT_IN_FLIGHT} resources at a time`,
+					'Wait for a read to end, then read again'
+				);
+			if (++window.reads > window.limit)
 				throw {
 					code: 'RATE_LIMITED',
-					message: `A mounted view reads at most ${SLOT_READS} views in ${SLOT_READ_WINDOW_MS / 1000} seconds`,
+					message: `A mounted view reads at most ${window.limit} ${window.noun} in ${SLOT_READ_WINDOW_MS / 1000} seconds`,
 					suggestion: 'Wait, then read again',
 					details: {
 						rpcCode: -32602,
-						limit: SLOT_READS,
-						retryAfterMs: opened + SLOT_READ_WINDOW_MS - now,
+						limit: window.limit,
+						retryAfterMs: window.opened + SLOT_READ_WINDOW_MS - now,
 					},
 				};
-			if (listed) reading++;
+			reading++;
+			let answer: Awaited<ReturnType<ViewBroker['resourcesRead']>>;
 			try {
-				// At most four in flight, as a view app's (phase 4's section 11).
-				const html =
-					listed && reading <= 4
-						? ((await read(uri))?.data as { html?: unknown } | undefined)?.html
-						: undefined;
-				if (typeof html !== 'string')
-					throw refused(
-						'A mounted view reads only the ui:// views its instance lists',
-						'Read one it lists, a few at a time'
-					);
-				return {
-					contents: [{ uri: uri as string, mimeType: 'text/html;profile=mcp-app', text: html }],
-				};
+				answer = await (kind === 'view' ? viewOf(uri) : assetOf(uri));
+			} catch (refusal) {
+				// A dropped view hears only that it was closed, never why its read was refused.
+				throw live() ? refusal : gone();
 			} finally {
-				if (listed) reading--;
+				reading--;
 			}
+			if (!live()) throw gone();
+			return answer;
 		},
 	};
 }

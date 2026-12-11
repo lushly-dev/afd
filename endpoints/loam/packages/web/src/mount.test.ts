@@ -4,6 +4,7 @@ import {
 	boundedFetch,
 	createMountTransport,
 	MOUNT_FAILURE_CODES,
+	RESOURCE_RESPONSE_MAX_BYTES,
 	RESPONSE_MAX_BYTES,
 	refusalOf,
 	relayFetch,
@@ -295,6 +296,99 @@ describe('boundedFetch: a server is untrusted', () => {
 		const answer = await boundedFetch('u', { method: 'POST' });
 		await expect(answer.text()).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
 		expect(sent).toBeLessThan(RESPONSE_MAX_BYTES + 8 * chunk.byteLength);
+	});
+
+	it('#4859: reads a resources/read answer up to 12 MiB on the local lane, and every other one, or any on the hosted lane, up to 4 MiB', async () => {
+		expect(RESOURCE_RESPONSE_MAX_BYTES).toBe(12 * 1024 * 1024);
+		const MiB = 1024 * 1024;
+		/** A response for `id` of `size` bytes, in 1 MiB chunks, as JSON or as one event. */
+		const answerOf = (size: number, id: number | string = 1, type = 'application/json') => {
+			const frame = (pad: string) =>
+				type === 'text/event-stream'
+					? `data: ${JSON.stringify({ jsonrpc: '2.0', id, result: { contents: [], pad } })}\n\n`
+					: JSON.stringify({ jsonrpc: '2.0', id, result: { contents: [], pad } });
+			const whole = new TextEncoder().encode(
+				frame('A'.repeat(Math.max(0, size - frame('').length)))
+			);
+			let at = 0;
+			return new Response(
+				new ReadableStream<Uint8Array>({
+					pull(controller) {
+						if (at >= whole.byteLength) return controller.close();
+						controller.enqueue(whole.slice(at, at + MiB));
+						at += MiB;
+					},
+				}),
+				{ status: 200, headers: { 'content-type': type } }
+			);
+		};
+		const body = (method: string) => JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} });
+		const read = async (fetching: typeof boundedFetch, method: string, size: number) => {
+			vi.stubGlobal('fetch', async () => answerOf(size));
+			const answer = await fetching('u', { method: 'POST', body: body(method) });
+			return (await answer.arrayBuffer()).byteLength;
+		};
+		// An image's read past 4 MiB passes on the local lane.
+		expect(await read(boundedFetch, 'resources/read', 10 * MiB)).toBe(10 * MiB);
+		await expect(
+			read(boundedFetch, 'resources/read', RESOURCE_RESPONSE_MAX_BYTES + 1)
+		).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
+		// Every other method keeps 4 MiB, and so does the hosted lane, whose relay refuses an image's read.
+		for (const method of ['resources/list', 'resources/templates/list', 'initialize', 'ping']) {
+			await expect(read(boundedFetch, method, 5 * MiB), method).rejects.toMatchObject({
+				code: 'MOUNT_RESULT_INVALID',
+			});
+		}
+		await expect(read(relayFetch, 'resources/read', 5 * MiB)).rejects.toMatchObject({
+			code: 'MOUNT_RESULT_INVALID',
+		});
+		// A batch body is no `resources/read`.
+		vi.stubGlobal('fetch', async () => answerOf(5 * MiB));
+		const batch = await boundedFetch('u', {
+			method: 'POST',
+			body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'resources/read' }]),
+		});
+		await expect(batch.arrayBuffer()).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
+	});
+
+	it("#4859: binds a resources/read answer's 12 MiB to its own id, so another call's response never rides it", async () => {
+		const MiB = 1024 * 1024;
+		const readBody = JSON.stringify({
+			jsonrpc: '2.0',
+			id: 9,
+			method: 'resources/read',
+			params: { uri: 'img://a' },
+		});
+		const sized = (id: number, size: number, type: string) => {
+			const frame = (pad: string) => {
+				const message = JSON.stringify({ jsonrpc: '2.0', id, result: { content: [], pad } });
+				return type === 'text/event-stream' ? `data: ${message}\n\n` : message;
+			};
+			return new Response(frame('A'.repeat(size - frame('').length)), {
+				status: 200,
+				headers: { 'content-type': type },
+			});
+		};
+		// As JSON: a response to another id, which the SDK would settle as a concurrent tool call's, is refused at any size.
+		for (const size of [1024, 5 * MiB]) {
+			vi.stubGlobal('fetch', async () => sized(7, size, 'application/json'));
+			await expect(
+				boundedFetch('u', { method: 'POST', body: readBody }).then((answer) => answer.text()),
+				String(size)
+			).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
+		}
+		vi.stubGlobal('fetch', async () => sized(9, 5 * MiB, 'application/json'));
+		expect(
+			(await (await boundedFetch('u', { method: 'POST', body: readBody })).text()).length
+		).toBe(5 * MiB);
+		// As an event stream: another id's response never passes, and its own passes past 4 MiB.
+		vi.stubGlobal('fetch', async () => sized(7, 5 * MiB, 'text/event-stream'));
+		const foreign = await (await boundedFetch('u', { method: 'POST', body: readBody })).text();
+		expect(foreign).not.toContain('"id":7');
+		expect(foreign.length).toBeLessThan(1024);
+		vi.stubGlobal('fetch', async () => sized(9, 5 * MiB, 'text/event-stream'));
+		const own = await (await boundedFetch('u', { method: 'POST', body: readBody })).text();
+		expect(own.length).toBe(5 * MiB);
 	});
 });
 
@@ -1082,5 +1176,47 @@ describe('P5-B3: MountTransportV3 on the http lane (phase 5 specification, 9.3)'
 			send: async () => ({ error: { code: -32601, message: 'refused' } }),
 		});
 		await expect(createMountTransport('u', Refusing).listResources?.()).rejects.toBeDefined();
+	});
+
+	it('#4859: lists resource templates and passes an image’s blob through, keeping only well-formed rows', async () => {
+		const sent: Array<{ method?: string; params?: unknown }> = [];
+		const { Fake } = fakeTransport({
+			send: async (request: { method?: string; params?: unknown }) => {
+				sent.push(request);
+				return request.method === 'resources/templates/list'
+					? {
+							result: {
+								resourceTemplates: [
+									{ uriTemplate: 'img://canvas/{id}', mimeType: 'image/png', name: 'image' },
+									{ uriTemplate: 7 },
+									{ name: 'no template' },
+								],
+							},
+						}
+					: {
+							result: {
+								contents: [
+									{ uri: 'img://canvas/a', mimeType: 'image/png', blob: 'iVBORw0KGgo=', extra: 1 },
+									{ uri: 'img://canvas/b', blob: 7 },
+									{ blob: 'AAAA' },
+								],
+							},
+						};
+			},
+		});
+		const transport = createMountTransport('u', Fake);
+		expect(await transport.listResourceTemplates?.()).toEqual([
+			{ uriTemplate: 'img://canvas/{id}', mimeType: 'image/png' },
+		]);
+		expect(await transport.readResource?.('img://canvas/a')).toEqual({
+			contents: [
+				{ uri: 'img://canvas/a', mimeType: 'image/png', blob: 'iVBORw0KGgo=' },
+				{ uri: 'img://canvas/b' },
+			],
+		});
+		expect(sent).toMatchObject([
+			{ method: 'resources/templates/list', params: {} },
+			{ method: 'resources/read', params: { uri: 'img://canvas/a' } },
+		]);
 	});
 });

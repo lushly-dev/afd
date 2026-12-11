@@ -331,11 +331,20 @@ export interface MountTransport {
 	close(): Promise<void>;
 	/** Kernel interface 6's (`MountTransportV3`, phase 5 specification, 9.3): the server's resources, `resources/list`. */
 	listResources?(signal?: AbortSignal): Promise<Array<{ uri: string; mimeType?: string }>>;
-	/** And one resource's contents, `resources/read`. Absent on a lane that reads none. */
+	/**
+	 * The server's resource templates, `resources/templates/list`, by which a mounted view reads its instance's images
+	 * (phase 5 specification, 9.3's amendment for #4859). Absent on a lane that lists none.
+	 */
+	listResourceTemplates?(
+		signal?: AbortSignal
+	): Promise<Array<{ uriTemplate: string; mimeType?: string }>>;
+	/** And one resource's contents, `resources/read`: a view's `text`, or an image's base64 `blob`. Absent on a lane that reads none. */
 	readResource?(
 		uri: string,
 		signal?: AbortSignal
-	): Promise<{ contents: Array<{ uri: string; mimeType?: string; text?: string }> }>;
+	): Promise<{
+		contents: Array<{ uri: string; mimeType?: string; text?: string; blob?: string }>;
+	}>;
 	/** Kernel interface 8's (`MountTransportV4`, Mail step F8, 5.1): `tools/call` declaring the Tasks extension. */
 	callToolAsTask?(
 		name: string,
@@ -564,9 +573,12 @@ export interface ViewBroker {
 	readonly sandboxOrigin: string | null;
 	/** `tools/call`, through the port's checks. */
 	toolsCall(params: unknown): Promise<McpToolCallResult>;
-	/** `resources/read`: only the app's own `ui.resources`. */
+	/**
+	 * `resources/read`: only the app's own `ui.resources`; for a mounted view, its instance's listed `ui://` views as
+	 * `text`, and its instance's images as `blob` (phase 5 specification, 9.3 and its amendment for #4859).
+	 */
 	resourcesRead(params: unknown): Promise<{
-		contents: Array<{ uri: string; mimeType: string; text: string }>;
+		contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }>;
 	}>;
 	/** The main surface's bound command, with `{}`, as the app, so its result carries no `seq`. */
 	runBound(command: string, signal: AbortSignal): Promise<McpToolCallResult>;

@@ -111,6 +111,7 @@ export function rebuildMessage(
 		case 'server/discover':
 			return { method: message.method, body: envelope(meta ? { _meta: meta } : {}), ...shared };
 		case 'resources/list':
+		case 'resources/templates/list':
 			// The relay's one page: the page's cursor is not read.
 			return { method: message.method, body: envelope(meta ? { _meta: meta } : {}), ...shared };
 		case 'resources/read': {

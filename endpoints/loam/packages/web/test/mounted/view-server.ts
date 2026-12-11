@@ -2,10 +2,13 @@
  * P5-B3's mounted server for `shell-open`'s mounted-ui slot (phase 5 specification, 9.3, T32), shared by its Chromium
  * half (`browser/apps/mounted-view.test.ts`) and its desktop half (`desktop/test/mounted-view.test.ts`): a real
  * `createMcpHandler` with one command, which lists two `ui://` views and serves a third it does not list, recording each
- * read it is asked for.
+ * read it is asked for. It also advertises one resource template, `<prefix>://images/{id}`, by which its view reads
+ * {@link IMAGE}, a PNG (9.3's amendment for #4859): AFD's server lists no templates of its own, so that one method is
+ * answered here.
  */
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { crc32, deflateSync } from 'node:zlib';
 import { success } from '@lushly-dev/afd-core';
 import { createMcpHandler, defineCommand, MCP_APP_MIME_TYPE } from '@lushly-dev/afd-server';
 import { z } from 'zod';
@@ -49,6 +52,38 @@ export function viewHtml(action = 'https://example.com/collect'): string {
 </html>`;
 }
 
+/** A PNG of `width` by `height` pixels, each `rgba`. */
+export function pngOf(width: number, height: number, rgba: readonly number[]): Uint8Array {
+	const chunk = (type: string, data: Buffer) => {
+		const length = Buffer.alloc(4);
+		length.writeUInt32BE(data.length);
+		const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+		const crc = Buffer.alloc(4);
+		crc.writeUInt32BE(crc32(body));
+		return Buffer.concat([length, body, crc]);
+	};
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(width, 0);
+	header.writeUInt32BE(height, 4);
+	// 8 bits a channel, RGBA, no interlace.
+	header.set([8, 6, 0, 0, 0], 8);
+	const row = Buffer.from([0, ...Array.from({ length: width }, () => rgba).flat()]);
+	const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+	return new Uint8Array(
+		Buffer.concat([
+			Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+			chunk('IHDR', header),
+			chunk('IDAT', deflateSync(pixels)),
+			chunk('IEND', Buffer.alloc(0)),
+		])
+	);
+}
+
+/** The colour of {@link IMAGE}'s every pixel, which a view draws it in. */
+export const IMAGE_RGBA = [214, 40, 57, 255] as const;
+/** The image the server serves by its template, at `<prefix>://images/dot`. */
+export const IMAGE = pngOf(4, 4, IMAGE_RGBA);
+
 export const OTHER = '<!doctype html><p>Another listed view</p>';
 export const SECRET = '<!doctype html><p>Served, never listed</p>';
 
@@ -69,6 +104,8 @@ export async function startViewServer(
 		[`ui://${prefix}/other`]: OTHER,
 		[`ui://${prefix}/secret`]: SECRET,
 	};
+	/** Its images, by id, which its template names. */
+	const images: Record<string, Uint8Array> = { [`${prefix}://images/dot`]: IMAGE };
 	const handler = createMcpHandler({
 		name: 'loam-view-fixture',
 		version: '0.0.0',
@@ -95,12 +132,41 @@ export async function startViewServer(
 				})),
 			read(uri) {
 				reads.push(uri);
+				const image = images[uri];
+				// Bytes that are not UTF-8 are served as a `blob`.
+				if (image) return { content: image, mimeType: 'image/png' };
 				const content = served[uri];
 				return content === undefined ? undefined : { content, mimeType: MCP_APP_MIME_TYPE };
 			},
 		},
 	});
-	const server: Server = createServer((incoming, outgoing) => handler(incoming, outgoing));
+	const templates = [
+		{ uriTemplate: `${prefix}://images/{id}`, name: 'image', mimeType: 'image/png' },
+	];
+	const server: Server = createServer(async (incoming, outgoing) => {
+		if (incoming.method !== 'POST') return handler(incoming, outgoing);
+		const body = await bodyOf(incoming);
+		const message = (() => {
+			try {
+				return JSON.parse(body) as {
+					id?: unknown;
+					method?: unknown;
+					params?: { _meta?: Record<string, unknown> };
+				};
+			} catch {
+				return undefined;
+			}
+		})();
+		if (message?.method !== 'resources/templates/list') return handler(incoming, outgoing, body);
+		// MCP 2026-07-28's result says it is whole, as AFD's own answers do on that era.
+		const modern = message.params?._meta?.['io.modelcontextprotocol/protocolVersion'] !== undefined;
+		const result = {
+			resourceTemplates: templates,
+			...(modern ? { resultType: 'complete', ttlMs: 0, cacheScope: 'public' } : {}),
+		};
+		outgoing.writeHead(200, { 'content-type': 'application/json' });
+		outgoing.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+	});
 	await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
 	const { port } = server.address() as AddressInfo;
 	return {
@@ -113,4 +179,11 @@ export async function startViewServer(
 				server.close(() => done());
 			}),
 	};
+}
+
+/** A request's whole body, as text. */
+async function bodyOf(incoming: IncomingMessage): Promise<string> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of incoming) chunks.push(chunk as Buffer);
+	return Buffer.concat(chunks).toString('utf8');
 }
