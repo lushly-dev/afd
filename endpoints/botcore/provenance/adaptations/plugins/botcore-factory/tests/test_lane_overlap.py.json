@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_lane_overlap.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "88b0d4c9a42f99165e624f2e3ed5d975374a4848e6469dcd13c9dc72d35e2ea1",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Refresh waiting validated lane entries in parallel and merge past a validating front (lushly-dev/afd#4817)"
+}

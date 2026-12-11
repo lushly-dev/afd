@@ -1,6 +1,6 @@
 """``lane-prioritize``: move one branch to the front of the lane's queue.
 
-The lane validates queued branches in queue order and merges them serially in queue order
+The lane validates queued branches in queue order and merges them serially
 (``lane``, ``lane_merge``), so the front is where a branch waits least. The foreman (or the
 owner) moves one there when a decision needs it validated next, without dropping anyone else.
 
@@ -105,8 +105,8 @@ def _in_queue(queue: list[dict[str, Any]], entry: dict[str, Any], branch: str) -
             f"{branch} is already under way ({state}"
             f"{', its pull request open' if entry.get('pr') else ''}): the lane's own rules "
             "placed it, and moving it would change the order of branches under way",
-            "Nothing to do: it merges in queue order once validated. lane-status shows its "
-            "progress",
+            "Nothing to do: it keeps its slot priority and merges once validated and current on "
+            "main. lane-status shows its progress",
             recovery=call("lane-status"),
             state=state,
         )

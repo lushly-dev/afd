@@ -184,12 +184,20 @@ retry is never a silent pass), with
 directory, over any `CARGO_TARGET_DIR` the lane host sets, removed along with any configured
 `slot_clean_paths` inside the slot checkout when the slot takes another
 branch, is parked, the dial moves, the slot is free and its branch has left the queue, or a
-coverage run starts or finishes), merges serially in
-queue order (the base is read again before the push and just before the merge; when it moved,
-the branch advances to it without a new validation, a `base-advanced` record, only if main's
-changes touch no `shared_paths` or `gate_paths`, merge cleanly with the validated head, and
-share no unit with the branch's, as the adapter's `units` command names them, run in a clean
-`units` slot checked out at the new base; otherwise it is validated again, `rerun` `main-moved`;
+coverage run starts or finishes), and merges serially, one pull request in the merge step at a
+time (when nothing is in the merge step, the first validated entry in queue order whose pass holds
+on the current base pushes and moves to the head of the queue, merging past entries ahead of it
+that are still queued, validating or waiting to refresh and recording `mergedPast` on `merged`;
+once an entry ahead has reached `lane.maxBaseReruns`, an entry touching `revalidate_paths` waits
+behind it so the front cannot be starved. The base is read again before the push and just before
+the merge; when it moved, the branch advances to it without a new validation, a `base-advanced`
+record, only if main's changes touch no `shared_paths` or `gate_paths`, merge cleanly with the
+validated head, and share no unit with the branch's, as the adapter's `units` command names them,
+run in a clean `units` slot checked out at the new base; otherwise it is validated again, `rerun`
+`main-moved`; waiting validated entries behind the front whose base moved past them are marked
+`mainMoved` and refreshed in free slots—reusing their warm slot or machine and skipping refreshes
+that an active merging entry's own changes would invalidate again—so reruns overlap, counting
+toward `lane.maxBaseReruns` and yielding to queued first validations past that limit;
 after `lane.maxBaseReruns` of those, a move that merges cleanly and touches no
 `revalidate_paths` (`gate_paths` when unset) advances it anyway, a `base-advanced` record with
 `reason` `rerun-limit`, and the PR's

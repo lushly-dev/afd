@@ -89,6 +89,8 @@ VALIDATION_FIELDS = (
     "path",
     "changed",
     "checkSince",
+    "mainMoved",
+    "baseSeen",
     "units",
     "advanced",
     "validatedBase",

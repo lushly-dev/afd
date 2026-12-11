@@ -6,10 +6,12 @@ a fixture world and a fake clock. Each step, in order:
 1. polls running validations, the coverage run and main's checks after a merge that advanced
    past a moved base without a new validation (``lane_advance``), recording what finished;
 2. queues held branches while the queue has room (``lane.queueMax``);
-3. moves the front of the queue towards a merge (``lane_merge``): serial, in queue order, bound
-   to the validated head, after reading the base again (a move main's changes cannot touch
-   advances the branch; any other validates it again); a front branch GitHub queued instead of
-   merging (a merge queue) is read again until it merged or left the queue;
+3. moves the merge step on (``lane_merge``): serial, one pull request at a time, bound to the
+   validated head, after reading the base again (a move main's changes cannot touch advances the
+   branch; any other marks it ``mainMoved`` to refresh once a slot is free, letting a validated,
+   up-to-date branch behind a validating front merge past it while waiting passes refresh in
+   parallel, lushly-dev/afd#4817); a front branch GitHub queued instead of merging (a merge queue)
+   is read again until it merged or left the queue;
 4. starts validations in free slots (``lane.slots``): the base's own review verifier first
    checks the cell's review of the queued head (``review_evidence``, run from the ``review``
    slot at the base, never the branch's copy: lushly-dev/afd#1308; with ``review_source =
@@ -62,6 +64,7 @@ from botcore_factory.lane_base import (
     NodeUnavailable,
     first_lines,
     log_path,
+    open_index,
     priority_index,
 )
 from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage
@@ -104,8 +107,8 @@ class Step(Merging, Coverage):
                     if self._poll_inbox and not self.lane.get("stopRequested"):
                         handoff.ingest_inbox(self.factory, self.state, self.at, self.actions)
                     self.queue_held()
-                    self.advance_front()
-                    self.queue_held(prioritized_only=True)  # Room the front's merge freed.
+                    self.advance_queue()
+                    self.queue_held(prioritized_only=True)  # Room a merge freed.
                     self.sweep_kept()
                     if not self.lane.get("stopRequested"):
                         self.start_validations()
@@ -420,8 +423,15 @@ class Step(Merging, Coverage):
         self.state["held"] = remaining
 
     def start_validations(self) -> None:
-        queued = [e for e in self.state["queue"] if e.get("state") == "queued"]
-        if not queued:
+        """Give free slots to the branches that need one, in queue order: the queued ones, and the
+        validated ones main moved past (``mainMoved``), each requeued only once it has its slot,
+        so reruns overlap and no pass is given up to wait for one (lushly-dev/afd#4817).
+
+        A waiting rerun past ``lane.maxBaseReruns`` goes after the queued branches, so reruns no
+        check can stand in for never keep a first validation out for ever.
+        """
+        needing = self.needing_slots()
+        if not needing:
             return
         configured = max(1, int(self.dial("lane.slots")))
         active_validating = sum(1 for e in self.state["queue"] if e.get("state") == "validating")
@@ -441,79 +451,177 @@ class Step(Merging, Coverage):
             return
         allowed = {str(n) for n in range(1, effective + 1)}
         free = [str(n) for n in range(1, effective + 1) if str(n) not in busy]
-        for entry in queued:
+        for entry in needing:
             if active_validating >= effective:
                 return
             reserved = None
-            if not free:
-                # A front entry requeued after a base change (or a repaired entry) must
-                # not deadlock behind later entries reserving every completed slot.
-                later = self.state["queue"][self.state["queue"].index(entry) + 1 :]
-                reserved = next(
-                    (
-                        e
-                        for e in reversed(later)
-                        if e["state"] == "validated" and e.get("slot") in allowed
-                    ),
-                    None,
-                )
+            # A rerun goes where its pass ran: the machine there is warm.
+            own = entry.get("slot") if entry.get("slot") in allowed else None
+            if own is None and not free:
+                reserved = self.waiting_slot(entry, allowed, needing)
                 if reserved is None:
-                    return
-            if not self.config.validate_command:
-                raise LaneTrouble("The repository adapter names no validate command")
-            # A full disk mid-build ejects a good branch (lushly-dev/afd#1565): pause instead.
-            try:
-                short = disk_short(self.factory, self.state["dials"])
-            except Refusal as refusal:
-                raise LaneTrouble(f"{refusal.message}. {refusal.suggestion}") from refusal
-            if short is not None:
-                raise LaneTrouble(
-                    f"Validating {entry['branch']} waits: {short.message}. {short.suggestion}; "
-                    "then lane-resume"
-                )
-            # Do not open an additional concurrent local validation unless host free memory can
-            # absorb another slot while staying above host.minFreeGb (lushly-dev/afd#3596);
-            # slot 1 still runs so resident cells cannot deadlock the lane.
-            if active_validating > 0 and not lane_machine.is_machine_mode(self.config):
-                min_free = float(self.dial("host.minFreeGb"))
-                slot_need = capacity.estimated_slot_memory_gb(self.state)
-                needed_free = min_free + slot_need
-                free_mem = self._sample_free_memory()
-                if free_mem is not None and free_mem < needed_free:
-                    self.actions.append(
-                        f"waiting for free memory before validating {entry['branch']} "
-                        f"({free_mem:g} GB free, need {needed_free:g} GB for another slot "
-                        f"above host.minFreeGb {min_free:g})"
-                    )
-                    return
-            # Check the shared host validation lock before running review_verified or releasing
-            # a kept slot, so waiting on another lane neither re-runs review checks every tick
-            # nor evicts a validated branch's slot (lushly-dev/afd#1309).
-            lock = self.world.validation_lock
-            if lock is not None:
-                blocker = lock.check_available(
-                    self.world.github.repository(), self.host_lock_pid(), register_waiter=True
-                )
-                if blocker is not None:
-                    self._blocked_on_host_lock = blocker
-                    self.actions.append(
-                        f"waiting on host validation lock ({blocker.get('lane')}: "
-                        f"{blocker.get('repository')})"
-                    )
-                    return
+                    continue
+            if not self._can_open_slot(entry, active_validating):
+                return
             # Checked once a slot is to be had, and before a validated branch gives one up.
             if not self.review_verified(entry, self.base_head()):
+                if own is not None:
+                    free.append(own)
                 continue
-            if reserved is not None:
-                free.append(reserved["slot"])
-                self.release_slot(reserved)
-            slot = free.pop(0)
-            if not self.start_validation(entry, slot):
+            slot = (
+                own if own is not None else (reserved["slot"] if reserved is not None else free[0])
+            )
+            acquired = self._acquire_host_hold(slot)
+            if not acquired and self.world.validation_lock is not None:
+                return
+            handed_off = False
+            try:
+                if reserved is not None:
+                    self.release_slot(reserved)
+                elif own is None:
+                    free.pop(0)
+                if entry.get("mainMoved"):
+                    self.refresh(entry, str(entry["mainMoved"]), front=False)
+                    self.sweep_kept()
+                handed_off = True
+                started = self.start_validation(entry, slot, lock_acquired=acquired)
+            finally:
+                if acquired and not handed_off:
+                    with contextlib.suppress(WorldError):
+                        self.release_host_hold(f"slot:{slot}")
+            if not started:
                 free.insert(0, slot)  # Ejected before it ran (or lock/host held): keep slot free.
                 if self._blocked_on_host_lock is not None or entry.get("machineHoldSince"):
                     return
             else:
                 active_validating += 1
+
+    def _acquire_host_hold(self, slot: str) -> bool:
+        """Acquire the shared host validation lock for ``slot`` before mutating entry/slot state.
+        Returns True when a hold was acquired, False when no lock is configured or blocked."""
+        lock = self.world.validation_lock
+        if lock is None:
+            return False
+        blocker = lock.try_acquire(
+            f"slot:{slot}", self.world.github.repository(), self.host_lock_pid()
+        )
+        if blocker is not None:
+            self._blocked_on_host_lock = blocker
+            self.actions.append(
+                f"waiting on host validation lock ({blocker.get('lane')}: "
+                f"{blocker.get('repository')})"
+            )
+            return False
+        return True
+
+    def _can_open_slot(self, entry: dict[str, Any], active_validating: int) -> bool:
+        """Preflight host disk, memory and shared validation lock before opening a slot."""
+        if not self.config.validate_command:
+            raise LaneTrouble("The repository adapter names no validate command")
+        # A full disk mid-build ejects a good branch (lushly-dev/afd#1565): pause instead.
+        try:
+            short = disk_short(self.factory, self.state["dials"])
+        except Refusal as refusal:
+            raise LaneTrouble(f"{refusal.message}. {refusal.suggestion}") from refusal
+        if short is not None:
+            raise LaneTrouble(
+                f"Validating {entry['branch']} waits: {short.message}. {short.suggestion}; "
+                "then lane-resume"
+            )
+        # Do not open an additional concurrent local validation unless host free memory can
+        # absorb another slot while staying above host.minFreeGb (lushly-dev/afd#3596);
+        # slot 1 still runs so resident cells cannot deadlock the lane.
+        if active_validating > 0 and not lane_machine.is_machine_mode(self.config):
+            min_free = float(self.dial("host.minFreeGb"))
+            slot_need = capacity.estimated_slot_memory_gb(self.state)
+            needed_free = min_free + slot_need
+            free_mem = self._sample_free_memory()
+            if free_mem is not None and free_mem < needed_free:
+                self.actions.append(
+                    f"waiting for free memory before validating {entry['branch']} "
+                    f"({free_mem:g} GB free, need {needed_free:g} GB for another slot "
+                    f"above host.minFreeGb {min_free:g})"
+                )
+                return False
+        # Check the shared host validation lock before running review_verified or releasing
+        # a kept slot, so waiting on another lane neither re-runs review checks every tick
+        # nor evicts a validated branch's slot (lushly-dev/afd#1309).
+        lock = self.world.validation_lock
+        if lock is not None:
+            blocker = lock.check_available(
+                self.world.github.repository(), self.host_lock_pid(), register_waiter=True
+            )
+            if blocker is not None:
+                self._blocked_on_host_lock = blocker
+                self.actions.append(
+                    f"waiting on host validation lock ({blocker.get('lane')}: "
+                    f"{blocker.get('repository')})"
+                )
+                return False
+        return True
+
+    def needing_slots(self) -> list[dict[str, Any]]:
+        """The entries a validation is to start for, in the order they get slots."""
+        queue = self.state["queue"]
+        merging = self.in_merge_step()
+        found: list[dict[str, Any]] = []
+        for entry in queue:
+            if entry.get("state") == "queued":
+                found.append(entry)
+                continue
+            if entry.get("state") != "validated" or not entry.get("mainMoved"):
+                continue
+            if merging is not None:
+                base_now = str(
+                    self._base or merging.get("base") or entry.get("baseSeen") or entry["base"]
+                )
+                if self.would_wait_for_merge(entry, merging, entry["base"], base_now):
+                    continue
+            found.append(entry)
+        # Keep the front-most non-merging entry (after any merging PR at queue[0]) exempt from
+        # demotion: limiting the exemption to queue[0] starves it on a 1-slot lane whenever
+        # queued work merges past it and occupies queue[0] on the same step the slot frees.
+        waiting = queue[open_index(queue) :]
+        first = waiting[0] if waiting else None
+        return sorted(
+            found,
+            key=lambda e: bool(e.get("mainMoved")) and e is not first and self.reruns_spent(e),
+        )
+
+    def waiting_slot(
+        self,
+        entry: dict[str, Any],
+        allowed: set[str],
+        needing: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """The validated entry that gives its slot to ``entry`` (keeping its pass): the last one
+        behind it in the queue, else the last one ahead of it that cannot run ahead of ``entry``
+        (a ``mainMoved`` entry demoted after ``entry`` past ``lane.maxBaseReruns``, or one held
+        back by ``would_strand``)."""
+        queue: list[dict[str, Any]] = self.state["queue"]
+        at = queue.index(entry)
+        behind: dict[str, Any] | None = next(
+            (
+                e
+                for e in reversed(queue[at + 1 :])
+                if e.get("state") == "validated" and e.get("slot") in allowed
+            ),
+            None,
+        )
+        if behind is not None:
+            return behind
+        after = {id(item) for item in needing[needing.index(entry) + 1 :]}
+        ahead: dict[str, Any] | None = next(
+            (
+                e
+                for e in reversed(queue[:at])
+                if e.get("state") == "validated"
+                and e.get("slot") in allowed
+                and (id(e) in after or self.would_strand(e))
+            ),
+            None,
+        )
+        return ahead
 
     def release_slot(self, entry: dict[str, Any]) -> None:
         """Give a validated entry's slot to the front of the queue, keeping its validation
@@ -567,23 +675,17 @@ class Step(Merging, Coverage):
                 continue
             kept.remove(path)
 
-    def start_validation(self, entry: dict[str, Any], slot: str) -> bool:
+    def start_validation(
+        self, entry: dict[str, Any], slot: str, *, lock_acquired: bool = False
+    ) -> bool:
         """Start validating ``entry`` in ``slot``; False when ejected or blocked on host lock."""
         base, branch = self.base_head(), entry["branch"]
         log = log_path(branch, entry["attempt"])
         lock = self.world.validation_lock
         hold_id = f"slot:{slot}"
-        acquired = False
-        if lock is not None:
-            blocker = lock.try_acquire(
-                hold_id, self.world.github.repository(), self.host_lock_pid()
-            )
-            if blocker is not None:
-                self._blocked_on_host_lock = blocker
-                self.actions.append(
-                    f"waiting on host validation lock ({blocker.get('lane')}: "
-                    f"{blocker.get('repository')})"
-                )
+        acquired = lock_acquired
+        if not acquired and lock is not None:
+            if not self._acquire_host_hold(slot):
                 return False
             acquired = True
         started = False

@@ -14,7 +14,7 @@ metadata:
 
 Three parts, and you are the third ([software factory](../../../docs/features/active/software-factory/software-factory.proposal.md)):
 
-- **The lane** (`botcore-factory`, detached on the lane host) alone validates a fleet branch, pushes it, opens its PR and merges, in queue order.
+- **The lane** (`botcore-factory`, detached on the lane host) alone validates a fleet branch, pushes it, opens its PR and merges serially, letting a validated, up-to-date branch merge past one still validating.
 - **A cell** is one agent, one package of issues, one worktree. It implements, gets its review, runs `prepare-pr lane` (which records the review and enqueues) and ends its turn.
 - **The foreman** (you) starts cells, resumes an ejected one and asks the owner for decisions. You keep no state and write no status updates: state is `lane-status`, so any fresh session can pick a run up.
 

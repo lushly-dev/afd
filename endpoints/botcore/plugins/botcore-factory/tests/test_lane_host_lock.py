@@ -114,7 +114,8 @@ def test_waiting_on_host_lock_does_not_evict_a_validated_slot(make_run):
     assert entry_of(run, "fix/retry-backoff")["state"] == "validated"
     assert entry_of(run, "fix/retry-backoff")["slot"] == "1"
 
-    # Requeue export-csv ahead of retry-backoff, then let Lushly hold the host lock.
+    # Requeue export-csv ahead of retry-backoff on a moved main, then let Lushly hold the lock.
+    run.change_world(main={"head": "main-human"})
     with run.store.update("requeue front") as state:
         front = state["queue"][0]
         front["state"] = "queued"

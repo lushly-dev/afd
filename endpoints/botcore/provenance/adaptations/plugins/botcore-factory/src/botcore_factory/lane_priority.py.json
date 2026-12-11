@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "892070aac3fccfb439ecb572ba50cb4e654b080d453a6ba012637c796e6026a5",
+  "current_import_sha256": "61457d727d5f80417e65ac1d3f625f4d9d098b2cdb8aaa10dd3c402a0a713703",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "lane-prioritize: move a lane entry to the front of the factory queue"
+  "import_reason": "lane-prioritize: move a lane entry to the front of the factory queue; Refresh waiting validated lane entries in parallel and merge past a validating front (lushly-dev/afd#4817)"
 }

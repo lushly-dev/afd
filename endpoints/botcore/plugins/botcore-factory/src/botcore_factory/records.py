@@ -90,8 +90,10 @@ kind                    required fields                                     writ
 ``merged``              branch, attempt, pr; optional checksRun,            the lane loop
                         withoutCheck, headMoved with mergedHead (it
                         merged at a head the lane did not validate;
-                        withoutCheck is then true), advanced (merged after a
-                        base-advanced, without a new validation),
+                        withoutCheck is then true), mergedPast (branches
+                        ahead of it in the queue when it moved into the
+                        merge step, lushly-dev/afd#4817), advanced (merged
+                        after a base-advanced, without a new validation),
                         checkStoodIn (after a rerun-limit advance, with
                         checkBase, the base at the push, which its check
                         ran onto or past, and base), mergeQueue (true:

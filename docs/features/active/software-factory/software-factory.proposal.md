@@ -272,7 +272,9 @@ host the lane validates several branches at once while still merging one at a ti
   host has been measured, `suggestedSlots` is 1; after its first runs it comes from the
   measured peak memory and CPU of one `validate`. `dial-set` refuses more than the host
   can carry.
-- **Merges stay serial and in queue order.** Each slot merges `origin/main` into its
+- **Merges stay serial** (one entry in the merge step at a time; a validated, up-to-date
+  branch may merge ahead of an earlier branch still validating or refreshing, while slot
+  priority stays in queue order, lushly-dev/afd#4817). Each slot merges `origin/main` into its
   branch before validating. When a branch is ready to merge and `main` has moved since its
   validation started, the lane merges `main` in again and re-runs `validate`. `pnpm verify`
   runs only what the diff affects, so a re-run after an unrelated merge is short. Every

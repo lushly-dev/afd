@@ -1,9 +1,12 @@
-"""The front of the queue on its way to a merge: serial, in queue order, bound to the head.
+"""The merge step: serial, one pull request at a time, bound to the validated head.
 
-A validated branch at the front has the body of its PR checked by the base's ``body_check``
-(``body_check.py``; a refusal ejects as ``body-invalid``), is pushed (its validated head, by
-commit, not whatever its slot holds now; with a lease on the head the lane last pushed there,
-since the lane owns the branch), its PR opened with that body, and the adapter's
+When nothing is in the merge step, the first validated branch in queue order whose pass holds on
+the current base moves to the head of the queue (merging past entries still queued, validating or
+marked ``mainMoved`` unless it touches ``revalidate_paths`` behind an entry that reached
+``lane.maxBaseReruns``, lushly-dev/afd#4817), has the body of its PR checked by the base's
+``body_check`` (``body_check.py``; a refusal ejects as ``body-invalid``), is pushed (its validated
+head, by commit, not whatever its slot holds now; with a lease on the head the lane last pushed
+there, since the lane owns the branch), its PR opened with that body, and the adapter's
 ``required_check`` awaited on that head. Before the push and again before the merge the base is
 read again: if it moved since the validation started, the
 branch advances to it when main's move cannot touch what it validated, and is validated again
@@ -11,6 +14,11 @@ otherwise (``lane_advance``), unless its reruns reached ``lane.maxBaseReruns``: 
 required check, run on the pull request's merge ref, stands in for the local validation. The merge
 is bound to the validated head (``--match-head-commit``).
 Nothing advances while coverage a gate-path merge owes has not passed.
+
+While another entry holds the merge step (or ``gateOwed`` is set), waiting validated entries are
+checked against main (``note_moved``) and marked ``mainMoved`` so ``start_validations`` refreshes
+each once a slot is free, skipping refreshes that the merging entry's own changes would invalidate
+again.
 
 Asking GitHub to merge is not the merge. After asking, the lane reads what happened
 (``merge_progress``): merged, and the branch lands as before; or, where the base takes merges only
@@ -25,8 +33,7 @@ configuration, so the same lane is right before and after a queue is turned on.
 
 While a branch is in GitHub's queue:
 
-- nothing behind it is pushed or merged: merges stay serial and in queue order (validations go on
-  in their slots);
+- nothing behind it is pushed or merged: merges stay serial (validations go on in their slots);
 - the base is not followed and nothing is pushed. GitHub locks the head branch of a queued
   pull request (a push is refused), and its queue rebuilds its commit on the base's new head and
   on whatever is queued ahead and runs the required check on exactly what lands, so a move of
@@ -58,6 +65,7 @@ from botcore_factory.body_check import (
 from botcore_factory.cells import holding_seats
 from botcore_factory.lane_advance import Advancing
 from botcore_factory.lane_base import (
+    AT_THE_FRONT,
     HEAD_MISMATCH,
     MERGE_QUEUED,
     NON_FAST_FORWARD,
@@ -111,20 +119,62 @@ def flaky_note(steps: list[str]) -> str:
 
 
 class Merging(Advancing):
-    def advance_front(self) -> None:
-        if not self.state["queue"]:
-            return
-        entry = self.state["queue"][0]
-        if entry.get("state") == MERGE_QUEUED:
-            self.await_queue(entry)  # Only reads: GitHub merges it, whatever the lane owes.
-            return
-        if self.lane.get("gateOwed"):
-            return  # A gate-path merge's coverage comes first.
-        if entry.get("state") == "validated":
-            if self.follow_base(entry):
+    def advance_queue(self) -> None:
+        """Move the one entry in the merge step on, or let the next one into it."""
+        merging = self.in_merge_step()
+        if merging is not None and merging["state"] == MERGE_QUEUED:
+            self.await_queue(merging)  # Only reads: GitHub merges it, whatever the lane owes.
+        elif self.lane.get("gateOwed"):
+            pass  # A gate-path merge's coverage comes first.
+        elif merging is not None:
+            self.await_check(merging)
+        else:
+            self.merge_next()
+        merging = self.in_merge_step()
+        if not self.lane.get("stopRequested") and (
+            merging is not None or self.lane.get("gateOwed")
+        ):
+            self.note_moved(merging)
+
+    def in_merge_step(self) -> dict[str, Any] | None:
+        """The entry whose pull request is open and on its way to a merge; nothing else is pushed
+        until it lands, is ejected or must be validated again."""
+        return next((e for e in self.state["queue"] if e.get("state") in AT_THE_FRONT), None)
+
+    def merge_next(self) -> None:
+        """Push the first validated entry, in queue order, whose pass holds on the base now. One
+        main moved past is marked ``mainMoved`` for ``start_validations`` to refresh (even when
+        ``would_strand`` keeps it from merging ahead yet), and neither it nor an entry still
+        queued or validating holds up those behind it (lushly-dev/afd#4817)."""
+        fetched = False
+        for entry in list(self.state["queue"]):
+            if entry.get("state") != "validated" or entry.get("mainMoved"):
+                continue
+            if not fetched:
+                self.base_head(fresh=True)
+                fetched = True
+            if self.would_strand(entry):
+                self.check_stale(entry, self.base_head())
+                continue
+            reason = self.settle_base(entry, fresh=False)
+            if reason is None:
                 self.push_and_open(entry)
-        elif entry.get("state") == "merging":
-            self.await_check(entry)
+                return
+            entry["mainMoved"] = reason
+            entry["baseSeen"] = self.base_head()
+
+    def would_strand(self, entry: dict[str, Any]) -> bool:
+        """Whether merging ``entry`` now could send an entry ahead of it back without end.
+
+        Past ``lane.maxBaseReruns`` a move of main costs an entry no rerun, unless it touches a
+        path its required check cannot stand in for. So an entry that changes one waits behind
+        any entry that has spent its reruns; every other merge ahead of an entry is bounded by
+        that limit."""
+        queue = self.state["queue"]
+        ahead = queue[: queue.index(entry)]
+        return any(self.reruns_spent(other) for other in ahead) and self.needs_local_rerun(
+            list(entry.get("changed") or [])
+        )
 
     def push_and_open(self, entry: dict[str, Any]) -> None:
         branch, head = entry["branch"], entry["validatedHead"]
@@ -210,6 +260,17 @@ class Merging(Advancing):
             )
         entry["state"] = "merging"
         entry["checkSince"] = self.at
+        # The entry in the merge step is first in the queue: repairs, priorities, coverage and
+        # resume all count on it.
+        queue = self.state["queue"]
+        if entry in queue:
+            past = [other["branch"] for other in queue[: queue.index(entry)]]
+            if past:
+                seen = list(entry.get("mergedPast") or [])
+                entry["mergedPast"] = seen + [b for b in past if b not in seen]
+                queue.remove(entry)
+                queue.insert(0, entry)
+                self.actions.append(f"{branch} merges past {', '.join(past)}")
         self.actions.append(f"opened PR {entry['pr']} for {branch} at {head}")
         if entry.get("flaky"):
             # The body is written once, so a PR a revalidation reuses would never show the
@@ -905,6 +966,7 @@ class Merging(Advancing):
             pr=pr,
             withoutCheck=without_check,
             **({"headMoved": True, "mergedHead": merged_head} if moved else {}),
+            **({"mergedPast": entry["mergedPast"]} if entry.get("mergedPast") else {}),
             advanced=bool(entry.get("advanced")),
             checkStoodIn=bool(entry.get("checkStandsIn")),
             **(
@@ -972,4 +1034,5 @@ class Merging(Advancing):
         if any(matches(path, self.config.gate_paths) for path in entry.get("changed", [])):
             self.lane.setdefault("gateOwed", []).append(pr)
         self._base = None  # The base moved with the merge.
+        self.lane.pop("waitingReadAt", None)
         self.actions.append(f"merged {branch} (PR {pr}){through}")
