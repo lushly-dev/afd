@@ -865,7 +865,10 @@ impl McpServer {
         &self,
         options: super::HttpOptions,
     ) -> Result<AuthorizedHttpService, super::ServerError> {
-        let layer = self.bearer_layer()?;
+        let layer = self
+            .bearer_layer()?
+            .with_allowed_hosts(options.allowed_hosts.clone())
+            .with_max_body_bytes(options.max_body_bytes);
         let service = self.try_streamable_http_service(options)?;
         Ok(tower_layer::Layer::layer(&layer, service))
     }
@@ -874,6 +877,11 @@ impl McpServer {
     /// over a service built from this same server ([`Self::authorized_http_service`] does both).
     /// The server accepts only credentials admitted by its own authorization, so a layer from
     /// another server's authorization is refused like no layer at all.
+    ///
+    /// When a [`ServerCard`](super::ServerCard) is configured, the standalone layer defaults its
+    /// `Host` allowlist to [`HttpOptions::default`](super::HttpOptions::default)'s loopback names;
+    /// call [`BearerLayer::with_allowed_hosts`] to match the public hostnames served by the inner
+    /// HTTP service.
     ///
     /// # Errors
     /// The server has no [`Self::with_authorization`].
@@ -884,7 +892,10 @@ impl McpServer {
                     .to_owned(),
             )
         })?;
-        Ok(BearerLayer::new(PreDispatchCheck::new(self.clone(), auth)))
+        Ok(BearerLayer::new(
+            PreDispatchCheck::new(self.clone(), auth),
+            self.inner.server_card.clone(),
+        ))
     }
 
     /// The bearer layer's decision before dispatch (`spec/authorization.md`, M6), for a host

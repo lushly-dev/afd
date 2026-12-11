@@ -1,0 +1,606 @@
+{
+	"description": "Specification-authored vectors for the server-card profile (spec/server-card.md, SC1 to SC7): configuration validation, ETag / If-None-Match weak comparison (RFC 9110 §13.1.2), and HTTP serving with CORS, caching, Host validation, and authorization bypass.",
+	"schemaUrl": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+	"schemaSha256": "8d17e2236f975a55d06ec2e6ff38f888fe656d51550e0ee4714ead8c3f610128",
+	"mediaType": "application/mcp-server-card+json",
+	"cacheControl": "public, max-age=3600",
+	"validation": [
+		{
+			"id": "minimal-valid",
+			"description": "Minimal valid ServerCard with name, description, and https remote URL",
+			"config": {
+				"name": "io.github.lushly-dev/umbel",
+				"description": "Personal MCP host for knowledge, memory and plugins",
+				"remoteUrl": "https://umbel.example.com/mcp"
+			},
+			"expect": {
+				"accepted": true,
+				"path": "/mcp/server-card"
+			}
+		},
+		{
+			"id": "full-valid",
+			"description": "Full valid ServerCard with title, version, repository, websiteUrl, nested path, and protocol versions",
+			"config": {
+				"name": "io.github.lushly-dev/umbel",
+				"description": "Personal MCP host for knowledge, memory and plugins",
+				"remoteUrl": "https://umbel.example.com/v1/mcp/",
+				"title": "AFD Umbel",
+				"version": "0.1.0",
+				"websiteUrl": "https://afd.dev",
+				"repository": {
+					"source": "github",
+					"url": "https://github.com/lushly-dev/afd",
+					"subfolder": "endpoints/umbel"
+				},
+				"supportedProtocolVersions": ["2026-07-28", "2025-11-25"]
+			},
+			"expect": {
+				"accepted": true,
+				"path": "/v1/mcp/server-card"
+			}
+		},
+		{
+			"id": "empty-version-allowed",
+			"description": "Empty version string is allowed when a host withholds version disclosure",
+			"config": {
+				"name": "com.example/workspace",
+				"description": "Example workspace MCP server",
+				"remoteUrl": "https://example.com/",
+				"version": ""
+			},
+			"expect": {
+				"accepted": true,
+				"path": "/server-card"
+			}
+		},
+		{
+			"id": "valid-percent-encoded-reg-name",
+			"description": "Percent-encoded UTF-8 registered hostname is accepted per RFC 3986 §3.2.2",
+			"config": {
+				"name": "com.example/cafe",
+				"description": "Server hosted on a percent-encoded RFC 3986 reg-name",
+				"remoteUrl": "https://caf%C3%A9.example/mcp",
+				"websiteUrl": "https://caf%C3%A9.example/docs#intro",
+				"repository": {
+					"source": "github",
+					"url": "https://caf%C3%A9.example/org/repo"
+				}
+			},
+			"expect": {
+				"accepted": true,
+				"path": "/mcp/server-card"
+			}
+		},
+		{
+			"id": "valid-ipvfuture-host",
+			"description": "Bracketed IPvFuture host is accepted per RFC 3986 §3.2.2",
+			"config": {
+				"name": "com.example/ipvfuture",
+				"description": "Server with RFC 3986 IPvFuture host literal",
+				"remoteUrl": "https://[v1.a]/mcp",
+				"websiteUrl": "https://[v1.a]/docs",
+				"repository": {
+					"source": "github",
+					"url": "https://[v1.a]/org/repo"
+				}
+			},
+			"expect": {
+				"accepted": true,
+				"path": "/mcp/server-card"
+			}
+		},
+		{
+			"id": "invalid-name-no-slash",
+			"description": "Server name without namespace/name slash is rejected",
+			"config": {
+				"name": "umbel",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-name-two-slashes",
+			"description": "Server name with more than one slash is rejected",
+			"config": {
+				"name": "io.github/lushly-dev/umbel",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-name-too-short",
+			"description": "Server name shorter than 3 characters is rejected",
+			"config": {
+				"name": "a/",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-description-empty",
+			"description": "Empty description is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "",
+				"remoteUrl": "https://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-description-too-long",
+			"description": "Description over 100 characters is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"remoteUrl": "https://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-title-empty",
+			"description": "Empty title is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"title": ""
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-title-too-long",
+			"description": "Title over 100 characters is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"title": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-version-range-caret",
+			"description": "Version range (^1.2.3) is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"version": "^1.2.3"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-version-range-wildcard",
+			"description": "Version wildcard (1.x) is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"version": "1.x"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-scheme",
+			"description": "Non-http(s) remote URL is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "ftp://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-query",
+			"description": "Remote URL carrying a query string is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp?foo=bar"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-userinfo",
+			"description": "Remote URL carrying userinfo is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://user:pass@example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-protocol-versions-empty",
+			"description": "Empty supportedProtocolVersions list is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"supportedProtocolVersions": []
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-protocol-versions-duplicate",
+			"description": "Duplicate entries in supportedProtocolVersions are rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"supportedProtocolVersions": ["2026-07-28", "2026-07-28"]
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-repository-url",
+			"description": "Repository with non-http(s) URL is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"repository": {
+					"source": "github",
+					"url": "ssh://github.com/lushly-dev/afd"
+				}
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-website-url",
+			"description": "Non-http(s) websiteUrl is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"websiteUrl": "javascript:alert(1)"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-uppercase-scheme",
+			"description": "Uppercase scheme in remoteUrl fails SEP-2127 Remote.url pattern and is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "HTTPS://example.com/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-empty-ipv6",
+			"description": "Empty IPv6 brackets in remoteUrl are rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://[]/mcp"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-single-quote",
+			"description": "Remote URL containing a single quote violates AFD SC2's URL restriction and is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp'bad"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-remote-url-incomplete-percent-escape",
+			"description": "Remote URL with incomplete percent-encoding violates RFC 3986 and is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/docs%"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-website-url-double-fragment",
+			"description": "websiteUrl containing a second # in its fragment violates RFC 3986 and is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"websiteUrl": "https://example.com/docs#a#b"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-website-url-incomplete-percent-escape",
+			"description": "websiteUrl with incomplete percent-encoding violates RFC 3986 and is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"websiteUrl": "https://example.com/docs%2"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-website-url-disallowed-path-char",
+			"description": "websiteUrl containing unescaped brackets in its path violates RFC 3986 path grammar and is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"websiteUrl": "https://example.com/docs/[bad]"
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "invalid-protocol-version-unsupported",
+			"description": "Protocol version the server cannot negotiate is rejected",
+			"config": {
+				"name": "com.example/server",
+				"description": "Valid description",
+				"remoteUrl": "https://example.com/mcp",
+				"supportedProtocolVersions": ["1999-01-01"]
+			},
+			"expect": {
+				"accepted": false
+			}
+		}
+	],
+	"etag": [
+		{
+			"id": "wildcard-matches",
+			"ifNoneMatch": "*",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": true
+		},
+		{
+			"id": "exact-quoted-matches",
+			"ifNoneMatch": "\"0123456789abcdef0123456789abcdef\"",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": true
+		},
+		{
+			"id": "weak-prefix-matches",
+			"ifNoneMatch": "W/\"0123456789abcdef0123456789abcdef\"",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": true
+		},
+		{
+			"id": "comma-list-second-matches",
+			"ifNoneMatch": "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", W/\"0123456789abcdef0123456789abcdef\", \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": true
+		},
+		{
+			"id": "different-tag-no-match",
+			"ifNoneMatch": "\"ffffffffffffffffffffffffffffffff\"",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": false
+		},
+		{
+			"id": "unquoted-tag-no-match",
+			"ifNoneMatch": "0123456789abcdef0123456789abcdef",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": false
+		},
+		{
+			"id": "lowercase-w-no-match",
+			"ifNoneMatch": "w/\"0123456789abcdef0123456789abcdef\"",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": false
+		},
+		{
+			"id": "empty-header-no-match",
+			"ifNoneMatch": "",
+			"etag": "\"0123456789abcdef0123456789abcdef\"",
+			"expect": false
+		}
+	],
+	"http": [
+		{
+			"id": "get-200-with-cors-and-etag",
+			"description": "GET on /mcp/server-card returns 200 with media type, Cache-Control, ETag, and CORS headers",
+			"enabled": true,
+			"method": "GET",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost"
+			},
+			"expect": {
+				"status": 200,
+				"contentType": "application/mcp-server-card+json",
+				"cacheControl": "public, max-age=3600",
+				"cors": true,
+				"hasEtag": true,
+				"bodyNonEmpty": true
+			}
+		},
+		{
+			"id": "get-foreign-origin-allowed",
+			"description": "GET with a foreign Origin succeeds with Access-Control-Allow-Origin: * even when allowedOrigins is empty",
+			"enabled": true,
+			"method": "GET",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost",
+				"Origin": "https://catalog.example.org"
+			},
+			"expect": {
+				"status": 200,
+				"contentType": "application/mcp-server-card+json",
+				"cacheControl": "public, max-age=3600",
+				"cors": true,
+				"hasEtag": true,
+				"bodyNonEmpty": true
+			}
+		},
+		{
+			"id": "head-200-empty-body",
+			"description": "HEAD returns 200 with matching headers and empty body",
+			"enabled": true,
+			"method": "HEAD",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost"
+			},
+			"expect": {
+				"status": 200,
+				"contentType": "application/mcp-server-card+json",
+				"cacheControl": "public, max-age=3600",
+				"cors": true,
+				"hasEtag": true,
+				"bodyNonEmpty": false
+			}
+		},
+		{
+			"id": "options-204-preflight",
+			"description": "OPTIONS preflight returns 204 with CORS headers and empty body",
+			"enabled": true,
+			"method": "OPTIONS",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost",
+				"Origin": "https://catalog.example.org",
+				"Access-Control-Request-Method": "GET"
+			},
+			"expect": {
+				"status": 204,
+				"cacheControl": "public, max-age=3600",
+				"cors": true,
+				"hasEtag": false,
+				"bodyNonEmpty": false
+			}
+		},
+		{
+			"id": "get-if-none-match-304",
+			"description": "GET with matching If-None-Match returns 304 Not Modified with ETag, Cache-Control, CORS, and empty body",
+			"enabled": true,
+			"method": "GET",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost",
+				"If-None-Match": "$ETAG"
+			},
+			"expect": {
+				"status": 304,
+				"cacheControl": "public, max-age=3600",
+				"cors": true,
+				"hasEtag": true,
+				"bodyNonEmpty": false
+			}
+		},
+		{
+			"id": "get-if-none-match-mismatch-200",
+			"description": "GET with non-matching If-None-Match returns 200 with full body",
+			"enabled": true,
+			"method": "GET",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost",
+				"If-None-Match": "\"00000000000000000000000000000000\""
+			},
+			"expect": {
+				"status": 200,
+				"contentType": "application/mcp-server-card+json",
+				"cacheControl": "public, max-age=3600",
+				"cors": true,
+				"hasEtag": true,
+				"bodyNonEmpty": true
+			}
+		},
+		{
+			"id": "post-405-no-cors",
+			"description": "POST on /mcp/server-card returns 405 Method Not Allowed with Allow header and no CORS headers",
+			"enabled": true,
+			"method": "POST",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost"
+			},
+			"expect": {
+				"status": 405,
+				"allow": "GET, HEAD, OPTIONS",
+				"cors": false,
+				"hasEtag": false
+			}
+		},
+		{
+			"id": "disallowed-host-rejected-no-cors",
+			"description": "GET with a disallowed Host header is refused (403/421) without CORS headers",
+			"enabled": true,
+			"method": "GET",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "evil.example.net"
+			},
+			"expect": {
+				"statusIn": [403, 421],
+				"cors": false,
+				"hasEtag": false
+			}
+		},
+		{
+			"id": "disabled-card-not-served",
+			"description": "When no ServerCard is configured, GET on /mcp/server-card does not return 200 and sends no CORS headers",
+			"enabled": false,
+			"method": "GET",
+			"path": "/mcp/server-card",
+			"headers": {
+				"Host": "localhost"
+			},
+			"expect": {
+				"statusIn": [404, 405],
+				"cors": false,
+				"hasEtag": false
+			}
+		}
+	]
+}

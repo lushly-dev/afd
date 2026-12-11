@@ -40,6 +40,7 @@
 			"!endpoints/umbel/plugins/components/packs",
 			"!endpoints/umbel/tests/fixtures/migrate",
 			"!spec/wire/*.json",
+			"!spec/schema/server-card.schema.json",
 			"!docs/features/complete/agent-first-design/bench/held/checks/*.json",
 			"!docs/features/complete/agent-first-design/bench/held/fault-proofs.mjs",
 			"!scripts/affected/suites.generated.mjs",

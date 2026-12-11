@@ -82,6 +82,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 		needs: ['packages/core/dist/pipeline-variables.js'],
 	},
 	'recovery.json': { kind: 'authored' },
+	'server-card.json': { kind: 'authored' },
 	'streaming.json': { kind: 'authored' },
 	'tool-strategies.json': { kind: 'authored' },
 	'validation.json': {

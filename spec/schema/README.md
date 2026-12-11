@@ -17,9 +17,13 @@ RFC 2119.
 | [`batch.json`](./batch.json) | `https://afd.dev/spec/schema/batch.json` | `BatchResult`, `BatchCommandResult`, `BatchSummary`, `BatchTiming`, `BatchWarning` |
 | [`pipeline.json`](./pipeline.json) | `https://afd.dev/spec/schema/pipeline.json` | `PipelineResult`, `PipelineMetadata`, `StepResult`, step aggregations |
 | [`stream.json`](./stream.json) | `https://afd.dev/spec/schema/stream.json` | `StreamChunk` (`progress`, `data`, `complete`, `error`) |
+| [`server-card.schema.json`](./server-card.schema.json) | *(vendored SEP-2127; no AFD `$id`)* | MCP Server Card (`/$defs/ServerCard`, `ext-server-card` commit `28db12c9`, [`../server-card.md`](../server-card.md)) |
 
-The schemas reference one another by relative URI (`error.json`, `result.json#/$defs/...`). A
-validator loads every file in this directory into its schema registry before compiling one.
+The AFD schemas (`error.json` through `stream.json`) reference one another by relative URI
+(`error.json`, `result.json#/$defs/...`). A validator loads those files into its schema registry
+before compiling one. `server-card.schema.json` is vendored verbatim from upstream SEP-2127
+(SHA-256 `8d17e2236f975a55d06ec2e6ff38f888fe656d51550e0ee4714ead8c3f610128`) and validated
+standalone against `/$defs/ServerCard`.
 
 ## Wire rules beyond the schema
 

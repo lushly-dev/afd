@@ -431,6 +431,10 @@
 			"label": "HTTP hardening: Host/Origin checks, body cap"
 		},
 		{
+			"id": "mcp.server-card",
+			"label": "MCP Server Card (`<mcp-path>/server-card`, SEP-2127; [`spec/server-card.md`](../spec/server-card.md), #4924)"
+		},
+		{
 			"id": "mcp.jsonrpc-types",
 			"label": "MCP JSON-RPC types and helpers"
 		},
@@ -865,6 +869,9 @@
 				},
 				{
 					"capability": "mcp.http-hardening"
+				},
+				{
+					"capability": "mcp.server-card"
 				},
 				{
 					"capability": "mcp.jsonrpc-types"

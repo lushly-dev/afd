@@ -778,6 +778,11 @@
 			},
 			"evidence": ["packages/server/src/http-security.ts", "packages/server/src/mcp-modern.test.ts"]
 		},
+		"mcp.server-card": {
+			"status": "planned",
+			"note": "(Loam serves its own card; AFD parity follow-up from #4924)",
+			"evidence": ["spec/server-card.md"]
+		},
 		"mcp.jsonrpc-types": {
 			"status": "yes",
 			"evidence": ["packages/core/src/mcp.ts", "packages/server/src/json-rpc.ts"]

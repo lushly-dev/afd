@@ -775,6 +775,11 @@
 			},
 			"evidence": ["docs/features/complete/cpp-support/proposal.md"]
 		},
+		"mcp.server-card": {
+			"status": "na",
+			"note": "(no HTTP server by design)",
+			"evidence": ["docs/features/complete/cpp-support/proposal.md"]
+		},
 		"mcp.jsonrpc-types": {
 			"status": "deferred",
 			"note": "(C++ proposal scope)",

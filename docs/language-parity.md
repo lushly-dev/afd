@@ -65,6 +65,7 @@ one is N/A in that language by design (C++ serves no HTTP). Rendered from
 | `journal` 1.0 | Yes | Yes | Yes | Partial (4 of 5) |
 | `idempotency` 1.0 | Yes | Yes | Yes | Yes |
 | `http` 1.0 | Yes | Yes | Yes | N/A |
+| `server-card` 1.0 | No | No | Yes | N/A |
 <!-- generated:spec-registry:languages:end -->
 
 ## How parity is checked today
@@ -255,6 +256,7 @@ Rendered from [`spec/capabilities/`](../spec/capabilities/README.md) (`typescrip
 | Contract advertisement (`_meta["dev.afd/contract"]` = `{ version, profiles }`) on `server/discover` and `initialize` ([`spec/tool-strategies.md`](../spec/tool-strategies.md#contract-advertisement), #1927) | Yes: `server/discover`, `initialize` and `/message` advertise `_meta["dev.afd/contract"]` with sorted active profile versions; checked against `spec/vectors/contract-advertisement.json` | Yes: `server/discover` and `initialize` advertise `_meta["dev.afd/contract"]` with sorted active profile versions; checked against `spec/vectors/contract-advertisement.json` | Yes: `McpServer` advertises `_meta["dev.afd/contract"]` on `server/discover` and `initialize`; checked against `spec/vectors/contract-advertisement.json` | Yes: `afd::mcp_stdio` advertises `_meta["dev.afd/contract"]` on `server/discover` and `initialize`; checked against `spec/vectors/contract-advertisement.json` |
 | Context tools: `afd-context-list`, `-enter`, `-exit` | Yes | Yes: backed by trusted transport sessions, with a deliberate local/default scope | Yes (`register_context_commands`; `McpServer::with_contexts`) | Yes (`register_context_commands` in `afd/contexts.hpp`; `afd::mcp_stdio` serves them through `StdioServerOptions::contexts`, #1425) |
 | HTTP hardening: Host/Origin checks, body cap | Yes | Yes: SDK `transport_security` defaults (foreign `Origin` refused); body cap through `max_request_body_size` | Yes: `HttpOptions` (unlisted origins refused) | N/A |
+| MCP Server Card (`<mcp-path>/server-card`, SEP-2127; [`spec/server-card.md`](../spec/server-card.md), #4924) | Planned (Loam serves its own card; AFD parity follow-up from #4924) | Planned (AFD parity follow-up from #4924) | Yes (`ServerCard`, `McpServer::with_server_card`; `server` and `server-auth`, #4924) | N/A (no HTTP server by design) |
 | MCP JSON-RPC types and helpers | Yes | Partial: Pythonic names; no notification type or error-code constants | Yes | Deferred (C++ proposal scope) |
 <!-- generated:capabilities:parity.mcp-server:end -->
 

@@ -17,6 +17,8 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use tower_layer::Layer;
 use tower_service::Service;
 
+use super::super::card::{reject_disallowed_host, reject_oversized_body, PreparedServerCard};
+use super::super::HttpOptions;
 use super::bearer::extract_bearer;
 use super::dispatch::{json_response, plain, PreDispatch, PreDispatchCheck};
 use super::{Authorization, RuleCode};
@@ -31,6 +33,10 @@ struct Shared {
     /// ([`McpServer::pre_dispatch_check`](super::super::McpServer::pre_dispatch_check)).
     check: PreDispatchCheck,
     metadata_paths: Vec<String>,
+    server_card: Option<Arc<PreparedServerCard>>,
+    allowed_hosts: Arc<[String]>,
+    max_body_bytes: Option<usize>,
+    nested_mount: bool,
 }
 
 /// The bearer layer of a server configured with
@@ -42,7 +48,9 @@ struct Shared {
 /// (`endpoints/umbel/docs/phases/5-auth-hosted/spec.md`, 6.3). For each request it:
 ///
 /// 1. serves the protected-resource metadata at its two paths by `GET`, without authentication
-///    (M7; another method is 405);
+///    (M7; another method is 405), and a configured [`ServerCard`](super::super::ServerCard) at
+///    `<mcp-path>/server-card` by `GET`, `HEAD`, or `OPTIONS` without authentication behind `Host`
+///    validation (`spec/server-card.md`, SC6);
 /// 2. takes the one bearer token (M2), and verifies it with the configured verifier (M3), or
 ///    answers 401 (M5), logging the rule code at `warn` with the issuer alias, never the token or
 ///    a claim value;
@@ -67,12 +75,85 @@ impl std::fmt::Debug for BearerLayer {
 }
 
 impl BearerLayer {
-    pub(crate) fn new(check: PreDispatchCheck) -> Self {
+    pub(crate) fn new(
+        check: PreDispatchCheck,
+        server_card: Option<Arc<PreparedServerCard>>,
+    ) -> Self {
         let metadata_paths = check.auth.metadata.metadata_paths();
         Self {
             shared: Arc::new(Shared {
                 check,
                 metadata_paths,
+                server_card,
+                // Fail closed to the loopback allowlist (`HttpOptions::default().allowed_hosts`)
+                // so a standalone `BearerLayer` never answers a Server Card for an untrusted Host
+                // unless explicitly widened via `with_allowed_hosts`.
+                allowed_hosts: Arc::from(HttpOptions::default().allowed_hosts),
+                max_body_bytes: None,
+                nested_mount: false,
+            }),
+        }
+    }
+
+    /// Enforce `allowed_hosts` on the [`ServerCard`](super::super::ServerCard) route served
+    /// directly by this layer (`spec/server-card.md`, SC6). Defaults to [`HttpOptions::default`]'s
+    /// loopback allowlist (`localhost`, `127.0.0.1`, `[::1]`);
+    /// [`McpServer::authorized_http_service`](super::super::McpServer::authorized_http_service)
+    /// sets this automatically from [`HttpOptions::allowed_hosts`].
+    #[must_use]
+    pub fn with_allowed_hosts<I, S>(self, allowed_hosts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let hosts: Arc<[String]> = allowed_hosts.into_iter().map(Into::into).collect();
+        let prev = &self.shared;
+        Self {
+            shared: Arc::new(Shared {
+                check: prev.check.clone(),
+                metadata_paths: prev.metadata_paths.clone(),
+                server_card: prev.server_card.clone(),
+                allowed_hosts: hosts,
+                max_body_bytes: prev.max_body_bytes,
+                nested_mount: prev.nested_mount,
+            }),
+        }
+    }
+
+    /// Cap request bodies on the [`ServerCard`](super::super::ServerCard) route to the smaller of
+    /// `max_body_bytes` and the cap configured via [`Authorization::with_max_body_bytes`]
+    /// (`spec/server-card.md`, SC6; `spec/http.md`, H5). [`McpServer::authorized_http_service`](super::super::McpServer::authorized_http_service)
+    /// sets this automatically from [`HttpOptions::max_body_bytes`].
+    #[must_use]
+    pub fn with_max_body_bytes(self, max_body_bytes: usize) -> Self {
+        let prev = &self.shared;
+        Self {
+            shared: Arc::new(Shared {
+                check: prev.check.clone(),
+                metadata_paths: prev.metadata_paths.clone(),
+                server_card: prev.server_card.clone(),
+                allowed_hosts: Arc::clone(&prev.allowed_hosts),
+                max_body_bytes: Some(max_body_bytes),
+                nested_mount: prev.nested_mount,
+            }),
+        }
+    }
+
+    /// Opt into matching `/server-card` in addition to `<mcp-path>/server-card` on the
+    /// [`ServerCard`](super::super::ServerCard) route, for hosts that mount this layer behind a
+    /// prefix-stripping router (`spec/server-card.md`, SC1; mirrors
+    /// [`McpHttpService::with_nested_mount`](super::super::McpHttpService::with_nested_mount)).
+    #[must_use]
+    pub fn with_nested_mount(self) -> Self {
+        let prev = &self.shared;
+        Self {
+            shared: Arc::new(Shared {
+                check: prev.check.clone(),
+                metadata_paths: prev.metadata_paths.clone(),
+                server_card: prev.server_card.clone(),
+                allowed_hosts: Arc::clone(&prev.allowed_hosts),
+                max_body_bytes: prev.max_body_bytes,
+                nested_mount: true,
             }),
         }
     }
@@ -204,6 +285,28 @@ where
                 .any(|path| path == parts.uri.path())
             {
                 return Ok(shared.metadata(&parts.method));
+            }
+            // SC6: a configured MCP Server Card is public (no bearer token), behind Host checks
+            // and the configured body limit (minimum of HTTP and authorization caps).
+            if let Some(card) = &shared.server_card {
+                if card.matches_path(parts.uri.path(), shared.nested_mount) {
+                    if let Some(err_response) = reject_disallowed_host(
+                        parts.version,
+                        &parts.uri,
+                        &parts.headers,
+                        &shared.allowed_hosts,
+                    ) {
+                        return Ok(boxed(err_response));
+                    }
+                    let auth_cap = shared.auth().max_body_bytes;
+                    let body_cap = shared.max_body_bytes.map_or(auth_cap, |h| h.min(auth_cap));
+                    if let Some(err_response) =
+                        reject_oversized_body(&parts.headers, body, body_cap).await
+                    {
+                        return Ok(boxed(err_response));
+                    }
+                    return Ok(boxed(card.respond(&parts.method, &parts.headers)));
+                }
             }
             let limit = shared.auth().max_body_bytes;
             let mut body = Some(body);

@@ -98,10 +98,7 @@ use std::sync::Arc;
 pub use rmcp;
 
 use rmcp::service::RequestContext;
-use rmcp::transport::streamable_http_server::{
-    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
-};
-use rmcp::{ErrorData, RoleServer, ServiceExt};
+use rmcp::{ErrorData, RoleServer};
 use serde_json::{json, Value};
 
 use crate::commands::{ToolSurface, Visibility};
@@ -125,6 +122,7 @@ pub mod approver;
 #[cfg_attr(docsrs, doc(cfg(feature = "server-auth")))]
 pub mod auth;
 mod authz;
+pub mod card;
 pub mod confirmations;
 pub mod context_hook;
 mod encoding;
@@ -143,6 +141,10 @@ pub mod strategy;
 mod structured;
 pub mod tasks;
 pub use approver::{ApproverPredicate, AFD_APPROVAL_META_KEY};
+pub use card::{
+    etag_matches, ServerCard, ServerCardRepository, SERVER_CARD_CACHE_CONTROL,
+    SERVER_CARD_MEDIA_TYPE, SERVER_CARD_SCHEMA_URL,
+};
 use confirmations::Gate;
 pub use confirmations::{ConfirmationMode, AFD_CONFIRM_META_KEY};
 use context_hook::ContextHook;
@@ -220,6 +222,8 @@ struct Inner {
     /// Gated `optional` commands this server runs inline while it does not ask a person in a
     /// task (`McpServer::with_inline_gated_tasks`).
     inline_tasks: Arc<HashSet<String>>,
+    /// Optional MCP Server Card served at `<mcp-path>/server-card` (`spec/server-card.md`).
+    server_card: Option<Arc<card::PreparedServerCard>>,
 }
 
 type TaskGuardFactory = Arc<dyn Fn() -> Option<Box<dyn std::any::Any + Send + Sync>> + Send + Sync>;
@@ -316,6 +320,7 @@ impl McpServer {
                 serve_guards: Vec::new(),
                 default_timeout_ms: Some(crate::DEFAULT_COMMAND_TIMEOUT_MS),
                 inline_tasks: Arc::default(),
+                server_card: None,
             }),
             session: Some(ContextStack::new()),
             connection: new_connection_id(),
@@ -355,6 +360,7 @@ impl McpServer {
             serve_guards: shared.serve_guards.clone(),
             default_timeout_ms: shared.default_timeout_ms,
             inline_tasks: Arc::clone(&shared.inline_tasks),
+            server_card: shared.server_card.clone(),
         });
         change(&mut inner);
         Self {
@@ -378,6 +384,34 @@ impl McpServer {
     pub fn with_instructions(self, instructions: impl Into<String>) -> Self {
         let instructions = instructions.into();
         self.with(|inner| inner.instructions = Some(instructions))
+    }
+
+    /// Serve an opt-in MCP Server Card (`spec/server-card.md`, SEP-2127) over HTTP at
+    /// `<mcp-path>/server-card` (derived from `card.remote_url()`). Off by default.
+    ///
+    /// When `card` does not specify an explicit version via [`ServerCard::with_version`], the
+    /// server's own `serverInfo.version` is used and validated. When authorization is also
+    /// configured (`server-auth`), the card is served without a bearer token behind `Host` checks
+    /// (`spec/server-card.md`, SC6).
+    ///
+    /// # Errors
+    /// Returns [`ServerError::InvalidServerCard`] when the resolved version violates SC2.
+    pub fn with_server_card(self, card: ServerCard) -> Result<Self, ServerError> {
+        let negotiated: Vec<String> = rmcp::ServerHandler::supported_protocol_versions(&self)
+            .iter()
+            .map(|v| v.as_str().to_owned())
+            .collect();
+        let prepared = Arc::new(card.prepare(&self.inner.version, &negotiated)?);
+        Ok(self.with(|inner| inner.server_card = Some(prepared)))
+    }
+
+    /// The configured MCP Server Card, if any, with its resolved `version`.
+    #[must_use]
+    pub fn server_card(&self) -> Option<&ServerCard> {
+        self.inner
+            .server_card
+            .as_deref()
+            .map(card::PreparedServerCard::card)
     }
 
     /// List these MCP tool definitions instead of the registry's (for example tools with full
@@ -1090,6 +1124,9 @@ impl McpServer {
         if self.inner.resources.is_some() || self.inner.skills.is_some() {
             add("resources-and-skills");
         }
+        if self.inner.serves_http && self.inner.server_card.is_some() {
+            add("server-card");
+        }
         // `tasks` at 1.1 when the server asks a person in a task; without asking it follows 1.0
         // exactly, since a minor version adds and breaks nothing (`spec/tasks.md`).
         if self.declares_tasks_to(context) {
@@ -1355,120 +1392,6 @@ impl McpServer {
             }
         }
         tool
-    }
-
-    /// The Streamable HTTP endpoint as a `tower` service ([`McpHttpService`]), for mounting in an
-    /// HTTP server (for example `axum::Router::nest_service("/mcp", ...)`).
-    ///
-    /// # Panics
-    /// When [`Self::validate`] fails or a configured [`Self::with_serve_guard`] refuses serving.
-    /// Use [`Self::try_streamable_http_service`] to handle both errors without panicking.
-    pub fn streamable_http_service(&self, options: HttpOptions) -> McpHttpService {
-        self.try_streamable_http_service(options)
-            .unwrap_or_else(|message| panic!("{message}"))
-    }
-
-    /// [`Self::streamable_http_service`], refusing to start when the server's configuration is
-    /// invalid or a configured [`Self::with_serve_guard`] refuses serving.
-    ///
-    /// # Errors
-    /// Returns [`ServerError`] from [`Self::validate`] or [`ServerError::Transport`] when a
-    /// [`Self::with_serve_guard`] refuses serving.
-    pub fn try_streamable_http_service(
-        &self,
-        options: HttpOptions,
-    ) -> Result<McpHttpService, ServerError> {
-        self.validate_strategy()?;
-        self.validate_resources()
-            .map_err(ServerError::InvalidResources)?;
-        self.validate_idempotency()?;
-        self.validate_task_commands()?;
-        let warning = self.validate_instances()?;
-        instance_state::warn_instances_once(warning.as_deref());
-        let serve_guard: Option<Arc<dyn std::any::Any + Send + Sync>> = self
-            .acquire_serve_guard()
-            .map_err(ServerError::Transport)?
-            .map(Arc::from);
-        let mut config = StreamableHttpServerConfig::default()
-            .with_legacy_session_mode(false)
-            .with_json_response(true)
-            .with_max_request_body_bytes(options.max_body_bytes);
-        config.allowed_hosts = options.allowed_hosts;
-        config.allowed_origins = options.allowed_origins;
-        let config = config.enforce_origin_validation_if_empty();
-        // Stateless HTTP: a 2025 request cannot receive server-sent requests, and has no session
-        // to hold a context stack.
-        let mut server = self.clone().with(|inner| {
-            inner.legacy_back_channel = false;
-            inner.serves_http = true;
-        });
-        server.session = None;
-        Ok(McpHttpService::new(StreamableHttpService::new(
-            move || {
-                let _keep_serve_guard = &serve_guard;
-                Ok(server.clone())
-            },
-            Arc::new(LocalSessionManager::default()),
-            config,
-        )))
-    }
-
-    /// Clone this server for a new non-HTTP connection with a fresh MCP context stack and
-    /// connection identifier (the same per-connection isolation [`Self::serve_stdio`] applies).
-    ///
-    /// Note that this clone shares the underlying task runtime with `self`. Call
-    /// [`Self::with_task_store`] on the returned server when each connection needs an isolated
-    /// task store and isolated [`Self::cancel_running_tasks`] scope.
-    #[must_use]
-    pub fn for_new_connection(&self) -> Self {
-        Self {
-            session: Some(ContextStack::new()),
-            connection: new_connection_id(),
-            connection_guard: Arc::new(std::sync::Mutex::new(None)),
-            ..self.clone()
-        }
-    }
-
-    /// Serve MCP over the process's stdin and stdout until the client disconnects.
-    ///
-    /// # Errors
-    /// Returns [`ServerError`] when [`Self::validate`] fails or when the stdio transport cannot
-    /// be established or stops with an error.
-    pub async fn serve_stdio(self) -> Result<(), ServerError> {
-        self.validate()?;
-        let _serve_guard = self.acquire_serve_guard().map_err(ServerError::Transport)?;
-        // One connection, one context stack. The process boundary is stdio's trust boundary, so
-        // an authorized server serves it without credentials (`spec/authorization.md`, M1).
-        let server = self
-            .for_new_connection()
-            .with(|inner| inner.trusted_transport = true);
-        let service = server
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|error| {
-                ServerError::Transport(format!("MCP stdio server failed to start: {error}"))
-            })?;
-        service
-            .waiting()
-            .await
-            .map(|_| ())
-            .map_err(|error| ServerError::Transport(format!("MCP stdio server stopped: {error}")))
-    }
-}
-
-trait OriginValidation {
-    fn enforce_origin_validation_if_empty(self) -> Self;
-}
-
-impl OriginValidation for StreamableHttpServerConfig {
-    /// `rmcp` skips Origin validation when the allowlist is empty; an AFD server refuses any
-    /// browser `Origin` it was not told about instead.
-    fn enforce_origin_validation_if_empty(self) -> Self {
-        if self.allowed_origins.is_empty() {
-            self.enforce_origin_validation()
-        } else {
-            self
-        }
     }
 }
 

@@ -352,6 +352,18 @@
 				"pc.header-mismatch",
 				"pc.get-405"
 			]
+		},
+		{
+			"id": "server-card",
+			"title": "Server Card",
+			"version": "1.0",
+			"optIn": "A server configured to serve an MCP Server Card over HTTP",
+			"pages": ["spec/server-card.md"],
+			"vectors": ["spec/vectors/server-card.json"],
+			"fixtures": ["spec/schema/server-card.schema.json"],
+			"conformance": [],
+			"errorCodes": [],
+			"capabilities": ["mcp.server-card"]
 		}
 	],
 	"parts": [
