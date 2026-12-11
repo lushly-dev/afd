@@ -265,7 +265,9 @@ from afd.server.resources import (
     ResourceEntry,
     ResourceProvider,
     ResourcesOption,
+    ResourceTemplate,
     check_entries,
+    check_templates,
 )
 from afd.server.skills import (
     DIGEST_META_KEY,
@@ -597,10 +599,12 @@ __all__ = [
     "MAX_SKILL_BYTES",
     "ResourceCaller",
     "ResourceEntry",
+    "ResourceTemplate",
     "ResourceContents",
     "ResourceProvider",
     "ResourcesOption",
     "check_entries",
+    "check_templates",
     "Skill",
     "SkillCatalog",
     "skill_from_directory",

@@ -636,9 +636,12 @@
 			]
 		},
 		"mcp.resource-templates": {
-			"status": "planned",
-			"note": "(#4941; answers an empty list)",
-			"evidence": []
+			"status": "yes",
+			"note": "(`ResourceProvider::templates`, `ResourceTemplate`, #4941)",
+			"evidence": [
+				"packages/rust/src/server/resources.rs",
+				"packages/rust/tests/mcp_resources_vectors.rs"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",

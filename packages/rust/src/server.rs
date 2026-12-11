@@ -156,7 +156,7 @@ pub use human_relay::{
 pub use instance_state::ServerInstances;
 pub use resources::{
     ResourceCaller, ResourceContents, ResourceEntry, ResourceProvider, ResourceReadError,
-    DIGEST_META_KEY, MCP_APP_MIME_TYPE,
+    ResourceTemplate, DIGEST_META_KEY, MCP_APP_MIME_TYPE,
 };
 pub use service::{HttpOptions, McpHttpService, ServerError};
 pub use skills::{Skill, SkillCatalog, SkillError, MAX_SKILL_BYTES, MAX_SKILL_FILES};
@@ -188,6 +188,7 @@ struct Inner {
     context_hook: Option<ContextHook>,
     advertise_output_schema: bool,
     resources: Option<Arc<dyn ResourceProvider>>,
+    resource_templates: Option<Arc<Result<Vec<Value>, String>>>,
     skills: Option<SkillCatalog>,
     /// Whether a 2025 connection can receive server-sent requests (stdio: yes; the stateless
     /// Streamable HTTP service: no).
@@ -308,6 +309,7 @@ impl McpServer {
                 context_hook: None,
                 advertise_output_schema: true,
                 resources: None,
+                resource_templates: None,
                 skills: None,
                 legacy_back_channel: true,
                 auth: Default::default(),
@@ -348,6 +350,7 @@ impl McpServer {
             context_hook: shared.context_hook.clone(),
             advertise_output_schema: shared.advertise_output_schema,
             resources: shared.resources.clone(),
+            resource_templates: shared.resource_templates.clone(),
             skills: shared.skills.clone(),
             legacy_back_channel: shared.legacy_back_channel,
             auth: shared.auth.clone(),
@@ -461,10 +464,11 @@ impl McpServer {
     /// fail at startup.
     ///
     /// # Errors
-    /// The message names the offending option or entry. For resources: a provider entry that
-    /// breaks a rule of `spec/mcp-resources.md` R2 (a bad or repeated `uri`, an empty `name`, a
-    /// `skill://` entry, a `ui://` entry without the MCP Apps `mimeType`, a `size` that does not
-    /// match the bytes, a `_meta` key the key rule refuses). For the tool strategy: a first-class
+    /// The message names the offending option or entry. For resources: a provider entry or
+    /// template that breaks a rule of `spec/mcp-resources.md` R2 or R5 (a bad or repeated `uri`
+    /// or `uriTemplate`, an empty `name`, a `skill://` entry or template, a `ui://` entry or
+    /// template without the MCP Apps `mimeType`, a `size` that does not match the bytes, a `_meta`
+    /// key the key rule refuses). For the tool strategy: a first-class
     /// set without the hybrid strategy, a hybrid server without one or with an empty one, and an
     /// entry that is not a registered command, is not exposed to MCP, is a meta-tool or context
     /// tool, repeats, or is beyond [`MAX_FIRST_CLASS_TOOLS`] (the first one beyond it). For
@@ -982,15 +986,20 @@ impl McpServer {
         self.with(|inner| inner.context_hook = Some(hook))
     }
 
-    /// Serve a [`ResourceProvider`]'s entries through `resources/list` and `resources/read`
-    /// (`spec/mcp-resources.md`, R1 to R6). The server then declares the `resources` capability
-    /// (never `subscribe` or `listChanged`), answers `resources/templates/list` with an empty list
-    /// and adds `dev.afd/digest` to every entry whose bytes the provider gives up front. The
-    /// provider's entries are checked when the server starts serving ([`Self::validate`]) and each
-    /// time they are listed. It replaces any provider set before.
+    /// Serve a [`ResourceProvider`]'s entries and templates through `resources/list`,
+    /// `resources/templates/list` and `resources/read` (`spec/mcp-resources.md`, R1 to R6). The
+    /// server then declares the `resources` capability (never `subscribe` or `listChanged`),
+    /// freezes the provider's [`ResourceProvider::templates`] once here and adds `dev.afd/digest`
+    /// to every entry whose bytes the provider gives up front. The provider's entries and
+    /// templates are checked when the server starts serving ([`Self::validate`]), and entries are
+    /// checked again each time they are listed. It replaces any provider set before.
     pub fn with_resources(self, provider: impl ResourceProvider + 'static) -> Self {
+        let templates = resources::prepare_templates(&provider.templates());
         let provider: Arc<dyn ResourceProvider> = Arc::new(provider);
-        self.with(|inner| inner.resources = Some(provider))
+        self.with(|inner| {
+            inner.resources = Some(provider);
+            inner.resource_templates = Some(Arc::new(templates));
+        })
     }
 
     /// Serve a [`SkillCatalog`] through the Skills extension, `io.modelcontextprotocol/skills`

@@ -27,6 +27,7 @@ using afd::mcp::ConfirmationMode;
 using afd::mcp::ResourceContents;
 using afd::mcp::ResourceEntry;
 using afd::mcp::ResourceProvider;
+using afd::mcp::ResourceTemplate;
 using afd::mcp::Skill;
 using afd::mcp::SkillCatalog;
 using afd::mcp::SkillFile;
@@ -800,6 +801,130 @@ TEST_CASE("tool_meta and advertised_input_schema work across strategies, afd-det
             }
         }
         CHECK(saw);
+    }
+}
+
+ResourceTemplate template_from_json(const Json& raw) {
+    ResourceTemplate tmpl;
+    tmpl.uri_template = raw.at("uriTemplate").get<std::string>();
+    tmpl.name = raw.at("name").get<std::string>();
+    if (raw.contains("title")) {
+        tmpl.title = raw.at("title").get<std::string>();
+    }
+    if (raw.contains("description")) {
+        tmpl.description = raw.at("description").get<std::string>();
+    }
+    if (raw.contains("mimeType")) {
+        tmpl.mime_type = raw.at("mimeType").get<std::string>();
+    }
+    if (raw.contains("icons")) {
+        tmpl.icons = raw.at("icons");
+    }
+    if (raw.contains("annotations")) {
+        tmpl.annotations = raw.at("annotations");
+    }
+    if (raw.contains("_meta")) {
+        tmpl.meta = raw.at("_meta");
+    }
+    return tmpl;
+}
+
+TEST_CASE("spec/vectors/mcp-resources.json resourceTemplates conformance (R5)") {
+    const Json& cases = spec_cases().at("resourceTemplates");
+    REQUIRE(cases.is_array());
+    REQUIRE_FALSE(cases.empty());
+
+    afd::CommandRegistry registry;
+    Json allowed_expected = Json::array();
+    std::vector<ResourceTemplate> allowed_templates;
+
+    for (const auto& entry : cases) {
+        const std::string name = entry.at("name").get<std::string>();
+        const bool allowed = entry.at("allowed").get<bool>();
+        const Json& raw = entry.at("template");
+        const std::string uri_template = raw.at("uriTemplate").get<std::string>();
+
+        StdioServerOptions opts;
+        opts.resources = ResourceProvider{.templates = {template_from_json(raw)}};
+        auto server = StdioServer::create(registry, std::move(opts));
+        if (allowed) {
+            CHECK_MESSAGE(server.has_value(),
+                          "case '" << name << "' failed: " << afd_test::problem(server));
+            allowed_expected.push_back(raw);
+            allowed_templates.push_back(template_from_json(raw));
+        } else {
+            REQUIRE_MESSAGE(!server.has_value(),
+                            "expected template case '" << name << "' to be refused");
+            CHECK_MESSAGE(afd_test::problem(server).find(uri_template) != std::string::npos,
+                          "case '" << name << "' expected error containing '" << uri_template
+                                   << "', got: " << afd_test::problem(server));
+        }
+    }
+
+    // Duplicate uriTemplate must fail naming it.
+    {
+        const Json& first = cases[0].at("template");
+        const std::string first_uri = first.at("uriTemplate").get<std::string>();
+        StdioServerOptions opts;
+        opts.resources =
+            ResourceProvider{.templates = {template_from_json(first), template_from_json(first)}};
+        auto dup = StdioServer::create(registry, std::move(opts));
+        REQUIRE_FALSE(dup.has_value());
+        CHECK(afd_test::problem(dup).find(first_uri) != std::string::npos);
+    }
+
+    // Allowed templates listed in order in both eras, and a URI one describes is read through the
+    // provider while another returns -32602.
+    const std::string binary("\xff\x00\xfe", 3);
+    for (const bool modern : {true, false}) {
+        StdioServerOptions opts;
+        opts.tools_list_ttl_ms = 12345;
+        opts.resources = ResourceProvider{
+            .read =
+                [binary](std::string_view uri) -> afd::Expected<std::optional<ResourceContents>> {
+                if (uri == "notes://image/7") {
+                    return std::optional<ResourceContents>(ResourceContents{.bytes = binary});
+                }
+                return std::optional<ResourceContents>{};
+            },
+            .templates = allowed_templates,
+        };
+        auto server = StdioServer::create(registry, std::move(opts));
+        REQUIRE_MESSAGE(server.has_value(), afd_test::problem(server));
+        if (!modern) {
+            init_legacy(**server);
+        }
+
+        const Json listed =
+            send_rpc(**server, "resources/templates/list", Json::object(), modern, 1);
+        REQUIRE(listed.contains("result"));
+        CHECK(listed["result"]["resourceTemplates"] == allowed_expected);
+        CHECK_FALSE(listed["result"].contains("nextCursor"));
+        if (modern) {
+            CHECK(listed["result"]["ttlMs"] == 12345);
+            CHECK(listed["result"]["cacheScope"] == "public");
+        }
+
+        const Json res = send_rpc(**server, "resources/list", Json::object(), modern, 2);
+        REQUIRE(res.contains("result"));
+        CHECK(res["result"]["resources"] == Json::array());
+
+        const Json hit =
+            send_rpc(**server, "resources/read", {{"uri", "notes://image/7"}}, modern, 3);
+        REQUIRE(hit.contains("result"));
+        CHECK(hit["result"]["contents"] ==
+              Json::array({Json{{"uri", "notes://image/7"},
+                                {"blob", afd::detail::base64_encode(binary)}}}));
+
+        const Json miss =
+            send_rpc(**server, "resources/read", {{"uri", "notes://image/8"}}, modern, 4);
+        REQUIRE(miss.contains("error"));
+        CHECK(miss["error"]["code"] == -32602);
+
+        const Json bad_cursor =
+            send_rpc(**server, "resources/templates/list", {{"cursor", "x"}}, modern, 5);
+        REQUIRE(bad_cursor.contains("error"));
+        CHECK(bad_cursor["error"]["code"] == -32602);
     }
 }
 

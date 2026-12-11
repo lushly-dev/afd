@@ -36,7 +36,7 @@ inline constexpr std::array<SupportedProfile, 6> cpp_supported_profiles = {{
     {"approvals", "1.0"},
     {"idempotency", "1.0"},
     {"output-budgets", "1.0"},
-    {"resources-and-skills", "1.0"},
+    {"resources-and-skills", "1.1"},
     {"streaming", "1.0"},
 }};
 

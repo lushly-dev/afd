@@ -221,14 +221,14 @@
 		{
 			"id": "resources-and-skills",
 			"title": "Resources and skills",
-			"version": "1.0",
+			"version": "1.1",
 			"optIn": "A server given a resource provider or a skill catalog",
 			"pages": ["spec/mcp-resources.md"],
 			"vectors": ["spec/vectors/mcp-resources.json"],
 			"fixtures": [],
 			"conformance": [],
 			"errorCodes": [],
-			"capabilities": ["mcp.resources", "mcp.skills"]
+			"capabilities": ["mcp.resources", "mcp.resource-templates", "mcp.skills"]
 		},
 		{
 			"id": "plugin-manifest",
@@ -497,7 +497,6 @@
 			"exec.timeout-progress",
 			"hts.handoff-client",
 			"mcp.raw-json-schema",
-			"mcp.resource-templates",
 			"mcp.jsonrpc-types",
 			"pc.client-negotiation",
 			"tooling.mcp-client",

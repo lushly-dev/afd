@@ -42,6 +42,13 @@ MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
 _SCHEME_RE = re.compile(r"\A([A-Za-z][A-Za-z0-9+.-]*):(.*)\Z", re.DOTALL | re.ASCII)
 _HEX_ESCAPE_RE = re.compile(r"\A[0-9A-Fa-f]{2}", re.ASCII)
 _CALLER_TYPE_RE = re.compile(r"\bResourceCaller\b")
+_VARNAME = r"(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2})(?:\.?(?:[A-Za-z0-9_]|%[0-9A-Fa-f]{2}))*"
+_VARSPEC = rf"{_VARNAME}(?::[1-9][0-9]{{0,3}}|\*)?"
+_TEMPLATE_EXPR_RE = re.compile(
+    rf"\{{[+#./;?&]?{_VARSPEC}(?:,{_VARSPEC})*\}}",
+    re.ASCII,
+)
+_TEMPLATE_FORBIDDEN_ASCII = frozenset('"<>\\^`{|}')
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,22 @@ class ResourceEntry:
     size: int | None = None
     meta: Mapping[str, Any] | None = None
     content: str | bytes | None = None
+
+
+@dataclass(frozen=True)
+class ResourceTemplate:
+    """One item of ``resources/templates/list`` (``spec/mcp-resources.md``, R5): the form of URIs
+    the provider reads without listing each one.
+    """
+
+    uri_template: str
+    name: str
+    title: str | None = None
+    description: str | None = None
+    icons: list[Any] | None = None
+    annotations: dict[str, Any] | None = None
+    mime_type: str | None = None
+    meta: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -146,6 +169,10 @@ filter entries and reads per verified caller under MCP authorization. Note that
 should handle ``caller.credentials is None`` gracefully. Return ``None`` from ``read`` for a
 resource the caller may not read so that it answers ``-32602`` (``Resource not found``),
 identical to an absent URI.
+
+A provider may also expose an optional ``templates: Sequence[ResourceTemplate]`` attribute
+(R5), read and checked once when the server is built and returned in order by
+``resources/templates/list``.
 """
 
 
@@ -188,6 +215,98 @@ def _scheme_of(uri: str) -> str | None:
     return match.group(1)
 
 
+def _is_valid_uri_template(uri_template: str) -> bool:
+    """Validate RFC 6570 URI template grammar with erratum 6937 (allowing ``'`` in literals)."""
+    idx = 0
+    length = len(uri_template)
+    while idx < length:
+        ch = uri_template[idx]
+        if ch == "{":
+            match = _TEMPLATE_EXPR_RE.match(uri_template, idx)
+            if match is None:
+                return False
+            idx = match.end()
+            continue
+        if ch == "%":
+            if idx + 2 >= length or _HEX_ESCAPE_RE.match(uri_template[idx + 1 : idx + 3]) is None:
+                return False
+            idx += 3
+            continue
+        if (
+            ch in _TEMPLATE_FORBIDDEN_ASCII
+            or ch.isspace()
+            or unicodedata.category(ch) in ("Cc", "Cs")
+        ):
+            return False
+        idx += 1
+    return True
+
+
+def _check_description(
+    item: ResourceEntry | ResourceTemplate,
+    scheme: str,
+    fail: Callable[[str], ValueError],
+) -> None:
+    """Check the fields shared by a resource entry (R2) and a resource template (R5)."""
+    name = getattr(item, "name", None)
+    if not isinstance(name, str) or name == "":
+        raise fail("the name must not be empty")
+    for field_name in ("title", "description", "mime_type"):
+        val = getattr(item, field_name, None)
+        if val is not None and not isinstance(val, str):
+            raise fail(f"{field_name} must be a string")
+    if scheme.lower() == "skill":
+        raise fail("the skill:// scheme belongs to the skill catalog (the skills option)")
+    if scheme.lower() == "ui" and getattr(item, "mime_type", None) != MCP_APP_MIME_TYPE:
+        raise fail(f"a ui:// resource must have the mimeType {MCP_APP_MIME_TYPE}")
+    meta = getattr(item, "meta", None)
+    if meta is not None:
+        if not isinstance(meta, Mapping):
+            raise fail("_meta must be a mapping")
+        for key, value in meta.items():
+            reason = check_meta_entry(key, value, allow_ui=False)
+            if reason is not None:
+                raise fail(reason)
+
+
+def check_templates(templates: Sequence[ResourceTemplate]) -> None:
+    """Check a provider's resource templates against R5.
+
+    Raises:
+        ValueError: Naming the template when any rule of R5 is broken.
+    """
+    if not isinstance(templates, Sequence) or isinstance(templates, (str, bytes)):
+        raise ValueError("resources: templates must be a sequence of ResourceTemplate items")
+    seen: set[str] = set()
+    for template in templates:
+        uri_template = getattr(template, "uri_template", None)
+
+        def fail(rule: str, u: Any = uri_template) -> ValueError:
+            return ValueError(f'resource template "{u}": {rule}')
+
+        if not isinstance(uri_template, str):
+            raise fail("the uriTemplate must be a string")
+        if not _is_valid_uri_template(uri_template):
+            raise fail("the uriTemplate must be an RFC 6570 URI template")
+        scheme = _scheme_of(uri_template)
+        if scheme is None:
+            raise fail("the uriTemplate must start with a literal scheme")
+        if uri_template in seen:
+            raise fail("the uriTemplate is used by another template")
+        seen.add(uri_template)
+        _check_description(template, scheme, fail)
+        if (
+            getattr(template, "icons", None) is not None
+            or getattr(template, "annotations", None) is not None
+        ):
+            try:
+                _template_model(_template_to_dict(template))
+            except ImportError:
+                pass
+            except Exception as exc:
+                raise fail(f"invalid MCP resource template fields: {exc}") from exc
+
+
 def check_entries(entries: Sequence[ResourceEntry]) -> None:
     """Check a provider's entries against R2.
 
@@ -212,27 +331,11 @@ def check_entries(entries: Sequence[ResourceEntry]) -> None:
             raise fail("the uri is used by another entry")
         seen.add(uri)
 
-        if not isinstance(entry.name, str) or entry.name == "":
-            raise fail("the name must not be empty")
-        for field_name in ("title", "description", "mime_type"):
-            val = getattr(entry, field_name, None)
-            if val is not None and not isinstance(val, str):
-                raise fail(f"{field_name} must be a string")
+        _check_description(entry, scheme, fail)
         if entry.size is not None and (
             isinstance(entry.size, bool) or not isinstance(entry.size, int) or entry.size < 0
         ):
             raise fail("the size must be a non-negative integer")
-        if scheme.lower() == "skill":
-            raise fail("the skill:// scheme belongs to the skill catalog (the skills option)")
-        if scheme.lower() == "ui" and entry.mime_type != MCP_APP_MIME_TYPE:
-            raise fail(f"a ui:// entry must have the mimeType {MCP_APP_MIME_TYPE}")
-        if entry.meta is not None:
-            if not isinstance(entry.meta, Mapping):
-                raise fail("_meta must be a mapping")
-            for key, value in entry.meta.items():
-                reason = check_meta_entry(key, value, allow_ui=False)
-                if reason is not None:
-                    raise fail(reason)
         if entry.content is not None:
             if not isinstance(entry.content, (str, bytes, bytearray)):
                 raise fail("content must be a string or bytes")
@@ -248,6 +351,37 @@ def check_entries(entries: Sequence[ResourceEntry]) -> None:
                 raise fail(f"invalid MCP resource fields: {exc}") from exc
 
 
+def _description_dict(item: ResourceEntry | ResourceTemplate) -> dict[str, Any]:
+    out: dict[str, Any] = {"name": item.name}
+    title = getattr(item, "title", None)
+    if title is not None:
+        out["title"] = title
+    description = getattr(item, "description", None)
+    if description is not None:
+        out["description"] = description
+    icons = getattr(item, "icons", None)
+    if icons is not None:
+        out["icons"] = copy.deepcopy(icons)
+    annotations = getattr(item, "annotations", None)
+    if annotations is not None:
+        out["annotations"] = copy.deepcopy(annotations)
+    mime_type = getattr(item, "mime_type", None)
+    if mime_type is not None:
+        out["mimeType"] = mime_type
+    return out
+
+
+def _template_to_dict(template: ResourceTemplate) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "uriTemplate": template.uri_template,
+        **_description_dict(template),
+    }
+    meta = _clone_meta(getattr(template, "meta", None))
+    if meta:
+        item["_meta"] = meta
+    return item
+
+
 def _entry_to_resource_dict(entry: ResourceEntry) -> dict[str, Any]:
     data = None if entry.content is None else _bytes_of(entry.content)
     meta: dict[str, Any] = _clone_meta(entry.meta)
@@ -255,18 +389,8 @@ def _entry_to_resource_dict(entry: ResourceEntry) -> dict[str, Any]:
         meta[DIGEST_META_KEY] = sha256_digest(data)
     item: dict[str, Any] = {
         "uri": entry.uri,
-        "name": entry.name,
+        **_description_dict(entry),
     }
-    if entry.title is not None:
-        item["title"] = entry.title
-    if entry.description is not None:
-        item["description"] = entry.description
-    if entry.icons is not None:
-        item["icons"] = copy.deepcopy(entry.icons)
-    if entry.annotations is not None:
-        item["annotations"] = copy.deepcopy(entry.annotations)
-    if entry.mime_type is not None:
-        item["mimeType"] = entry.mime_type
     if data is not None:
         item["size"] = len(data)
     elif entry.size is not None:
@@ -456,6 +580,12 @@ def _resource_model(item: dict[str, Any]) -> Any:
     return types.Resource.model_validate(item)
 
 
+def _template_model(item: dict[str, Any]) -> Any:
+    import mcp_types as types
+
+    return types.ResourceTemplate.model_validate(item)
+
+
 class ResourceService:
     """Resource and Skills extension service installed on an AFD ``MCPServer``."""
 
@@ -466,11 +596,13 @@ class ResourceService:
         *,
         ttl_ms: int,
         dev_mode: bool = False,
+        templates: tuple[dict[str, Any], ...] = (),
     ) -> None:
         self._provider = provider
         self._skills = skills
         self._ttl_ms = ttl_ms
         self._dev_mode = dev_mode
+        self._templates = templates
 
     @property
     def has_provider(self) -> bool:
@@ -728,7 +860,11 @@ class ResourceService:
         ) -> types.ListResourceTemplatesResult:
             try:
                 _refuse_cursor(params)
-                return types.ListResourceTemplatesResult(resource_templates=[])
+                return types.ListResourceTemplatesResult(
+                    resource_templates=[
+                        _template_model(copy.deepcopy(item)) for item in service._templates
+                    ]
+                )
             except MCPError:
                 raise
             except Exception as exc:
@@ -787,7 +923,7 @@ def create_resource_service(
     """Build the resource service, or ``None`` when neither ``resources`` nor ``skills`` was given.
 
     Raises:
-        ValueError: Naming the offending entry when the provider breaks R2.
+        ValueError: Naming the offending entry or template when the provider breaks R2 or R5.
         TypeError: When ``skills`` is not a :class:`SkillCatalog`.
     """
     provider = _provider_of(resources)
@@ -795,6 +931,16 @@ def create_resource_service(
         raise TypeError("skills must be a SkillCatalog instance")
     if provider is None and skills is None:
         return None
+    templates: tuple[dict[str, Any], ...] = ()
     if provider is not None:
         check_entries(_call_list(provider, ResourceCaller()))
-    return ResourceService(provider, skills, ttl_ms=ttl_ms, dev_mode=dev_mode)
+        declared = getattr(provider, "templates", None)
+        if declared is not None:
+            if not isinstance(declared, Sequence) or isinstance(declared, (str, bytes)):
+                raise ValueError(
+                    "resources: templates must be a sequence of ResourceTemplate items"
+                )
+            frozen = tuple(declared)
+            check_templates(frozen)
+            templates = tuple(_template_to_dict(template) for template in frozen)
+    return ResourceService(provider, skills, ttl_ms=ttl_ms, dev_mode=dev_mode, templates=templates)
