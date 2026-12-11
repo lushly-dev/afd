@@ -29,6 +29,30 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Narrow lane-package gate paths out of shared inputs (`unshared_gate_paths`), 2026-12-11
+
+Issue [#4906](https://github.com/lushly-dev/afd/issues/4906) (merged in
+[#4951](https://github.com/lushly-dev/afd/pull/4951)):
+`endpoints/botcore/plugins/botcore-factory/**`
+is in `gate_paths` so repairs cannot edit the lane's own code without `gate-allow`, which caused
+`Advancing.shared_inputs` in `lane_advance.py` to treat every lane-package merge as a shared input
+and send every validated branch back for a rerun. `FactoryConfig` now accepts
+`unshared_gate_paths` (default `[]`): paths matched by both `gate_paths` and `unshared_gate_paths`
+(and not by `shared_paths`, which always wins—keeping `**/uv.lock` a shared input) go through the
+ordinary `units` comparison in `why_validate_again` and `would_wait_for_merge`, while remaining
+repair-protected in `gate_paths`. When `main`'s move touches an `unshared_gate_paths` path,
+`why_reached` reads the waiting branch's own diff against `validatedBase` (independent of any
+cached `entry["units"]`, including entries saved by older lane code) and still forces a rerun if
+the branch itself touches `shared_paths` or `gate_paths`, closing the repository-wide checker/policy
+gap without adding reruns on unrelated moves (wider pre-existing gap tracked in
+[#4945](https://github.com/lushly-dev/afd/issues/4945)). `botcore.toml` sets
+`unshared_gate_paths = ["endpoints/botcore/plugins/botcore-factory/**"]` and adds
+`scripts/maturity.mjs` to `gate_paths`. On real merges this lets disjoint branches such as Loam
+and Specimen advance past lane-package merges; branches that change a published npm package still
+rerun because they share `dir:.changeset` and `workflow:alfred.yml` with the lane's package. Takes
+effect once the foreman fast-forwards the lane checkout and restarts the lane so both
+`FactoryConfig` and `botcore.toml` load together; no state migration is needed.
+
 #### Validated entries refresh in parallel and merge past a validating front, 2026-12-11
 
 Issue [#4817](https://github.com/lushly-dev/afd/issues/4817): `advance_front` in `lane_merge.py`

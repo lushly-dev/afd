@@ -759,8 +759,8 @@ class CliGit(HandoffGitMixin):
         return self.run(["git", "-C", path, "rev-parse", "HEAD^{tree}"]).strip()
 
     def diff_names(self, old: str, new: str) -> list[str]:
-        out = self.run(["git", "diff", "--name-only", "--no-renames", old, new])
-        return [line for line in out.splitlines() if line.strip()]
+        out = self.run(["git", "diff", "--name-only", "-z", "--no-renames", old, new])
+        return [name for name in out.split("\0") if name]
 
     def merges_cleanly(self, head: str, base: str) -> MergeOutcome:
         args = ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", head, base]

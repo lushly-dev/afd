@@ -4,7 +4,10 @@ Before a validated branch is pushed and again before it is merged, the base is r
 it moved, the lane reads what main changed since the branch's validated base and advances the
 branch to the new base without validating it again only when all of these hold:
 
-- none of main's new changes is a shared input (the adapter's ``shared_paths`` or ``gate_paths``);
+- none of main's new changes is a shared input (the adapter's ``shared_paths``, or ``gate_paths``
+  not exempted by ``unshared_gate_paths``; ``shared_paths`` always wins, and when main's move
+  touches a path exempted by ``unshared_gate_paths``, a waiting branch whose own diff touches
+  ``shared_paths`` or ``gate_paths`` still validates again, lushly-dev/afd#4906);
 - the validated head still merges onto the new base without a conflict (``git merge-tree``);
 - the units main's changes affect and the units the branch's changes affect are disjoint (the
   adapter's ``units`` command names them; without it, a moved base is always validated again).
@@ -295,8 +298,28 @@ class Advancing(StepBase):
         return self.why_reached(entry, old, changed, new)
 
     def shared_inputs(self, changed: list[str]) -> list[str]:
-        paths = [*self.config.shared_paths, *self.config.gate_paths]
-        return [path for path in changed if matches(path, paths)]
+        return [
+            path
+            for path in changed
+            if matches(path, self.config.shared_paths)
+            or (
+                matches(path, self.config.gate_paths)
+                and not matches(path, self.config.unshared_gate_paths)
+            )
+        ]
+
+    def unshared_gate_inputs(self, changed: list[str]) -> list[str]:
+        """Paths in ``changed`` that are in ``gate_paths`` and exempted from shared inputs by
+        ``unshared_gate_paths`` (excluding any path still matched by ``shared_paths``)."""
+        if not self.config.unshared_gate_paths:
+            return []
+        return [
+            path
+            for path in changed
+            if not matches(path, self.config.shared_paths)
+            and matches(path, self.config.gate_paths)
+            and matches(path, self.config.unshared_gate_paths)
+        ]
 
     def why_reached(
         self,
@@ -316,6 +339,22 @@ class Advancing(StepBase):
         shared = self.shared_inputs(changed)
         if shared:
             return f"a shared input changed: {', '.join(shared[:5])}"
+        mine: list[str] | None = None
+        validated_base = str(entry.get("validatedBase") or old)
+        if self.unshared_gate_inputs(changed):
+            # Read the branch's own diff independently of any cached ``units`` (a prior unrelated
+            # move or an entry saved by older lane code may already have cached ``units``).
+            try:
+                mine = self.world.git.diff_names(validated_base, entry["validatedHead"])
+            except WorldError as exc:
+                return f"the branch's changes could not be read: {exc}"
+            mine_shared = [
+                path
+                for path in mine
+                if matches(path, self.config.shared_paths) or matches(path, self.config.gate_paths)
+            ]
+            if mine_shared:
+                return f"the branch changed a shared input: {', '.join(mine_shared[:5])}"
         need_mine = "units" not in entry
         cached = other.get("units") if other is not None else None
         try:
@@ -324,7 +363,8 @@ class Advancing(StepBase):
                 if need_mine:
                     # Both sides of a rename, from the base it was validated on (still ``old`` on
                     # the first advance; the units are kept for the next).
-                    mine = self.world.git.diff_names(old, entry["validatedHead"])
+                    if mine is None:
+                        mine = self.world.git.diff_names(validated_base, entry["validatedHead"])
                     entry["units"] = self.units(mine, checkout)
                 if cached is None:
                     theirs = self.units(changed, checkout)

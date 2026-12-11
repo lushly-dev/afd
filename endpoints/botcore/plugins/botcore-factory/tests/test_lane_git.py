@@ -275,6 +275,34 @@ def test_merge_tree_and_diff_names_read_a_moved_base_without_a_checkout(tmp_path
         git.merges_cleanly(head, "0" * 40)
 
 
+def test_diff_names_returns_unquoted_non_ascii_paths(tmp_path, monkeypatch):
+    """CliGit.diff_names returns raw UTF-8 paths even under Git's default core.quotePath=true."""
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = make_runner(str(repo))
+    run(["git", "init", "--initial-branch=main"])
+    run(["git", "config", "user.name", "Fixture"])
+    run(["git", "config", "user.email", "fixture@localhost"])
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    run(["git", "add", "-A"])
+    run(["git", "commit", "-q", "-m", "base"])
+    base = run(["git", "rev-parse", "HEAD"]).strip()
+
+    non_ascii = "scripts/policy/caf\u00e9.json"
+    (repo / non_ascii).parent.mkdir(parents=True, exist_ok=True)
+    (repo / non_ascii).write_text("{}\n", encoding="utf-8")
+    run(["git", "add", "-A"])
+    run(["git", "commit", "-q", "-m", "policy"])
+    head = run(["git", "rev-parse", "HEAD"]).strip()
+
+    assert CliGit(run, str(repo)).diff_names(base, head) == [non_ascii]
+
+
 def test_a_repair_s_gate_edits_are_its_own_not_main_s_brought_in_by_a_rebase(tmp_path, monkeypatch):
     """lushly-dev/afd#1374: a rebased repair is not refused for main's gate changes."""
     for key in list(os.environ):
