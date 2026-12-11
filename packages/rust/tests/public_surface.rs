@@ -29,7 +29,10 @@ fn shared_journal_error_types_implement_standard_error_traits() {
 #[cfg(feature = "server")]
 #[test]
 fn server_error_types_and_http_service_surface() {
-    use afd::server::{HttpOptions, McpHttpService, McpServer, ServerError, SkillError};
+    use afd::server::{
+        HttpOptions, McpHttpService, McpServer, ServerCard, ServerCardRepository, ServerError,
+        SkillError,
+    };
     use afd::CommandRegistry;
     use std::sync::Arc;
 
@@ -64,10 +67,23 @@ fn server_error_types_and_http_service_surface() {
     assert!(server_err.source().is_some());
 
     // `McpHttpService` is an `afd`-owned Clone + Debug wrapper returned by `McpServer`.
-    let server = McpServer::new(Arc::new(CommandRegistry::new()), "surface", "0.1.0");
+    let card = ServerCard::new(
+        "io.github.lushly-dev/surface",
+        "Public surface check",
+        "https://example.com/mcp",
+    )
+    .unwrap()
+    .with_repository(
+        ServerCardRepository::new("github", "https://github.com/lushly-dev/afd").unwrap(),
+    );
+    let server = McpServer::new(Arc::new(CommandRegistry::new()), "surface", "0.1.0")
+        .with_server_card(card)
+        .unwrap();
+    assert_eq!(server.server_card().unwrap().path(), "/mcp/server-card");
     let service: McpHttpService = server
         .try_streamable_http_service(HttpOptions::default())
-        .unwrap();
+        .unwrap()
+        .with_nested_mount();
     let cloned: McpHttpService = service.clone();
     assert!(format!("{cloned:?}").contains("McpHttpService"));
 

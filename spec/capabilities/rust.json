@@ -716,6 +716,11 @@
 			},
 			"evidence": ["packages/rust/tests/server_http.rs"]
 		},
+		"mcp.server-card": {
+			"status": "yes",
+			"note": "(`ServerCard`, `McpServer::with_server_card`; `server` and `server-auth`, #4924)",
+			"evidence": ["packages/rust/src/server/card.rs", "packages/rust/tests/server_card_vectors.rs"]
+		},
 		"mcp.jsonrpc-types": {
 			"status": "yes",
 			"evidence": ["packages/rust/src/mcp.rs"]

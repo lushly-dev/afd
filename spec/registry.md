@@ -69,6 +69,7 @@ advertises the core version and the profiles it has with `_meta["dev.afd/contrac
 | `journal` | 1.0 | A host that records or replays a command journal | [`journal.md`](./journal.md) | None |
 | `idempotency` | 1.0 | A command that declares idempotency, and an engine given the idempotency step | [`idempotency.md`](./idempotency.md) | `IDEMPOTENCY_KEY_REUSED`, `IDEMPOTENCY_IN_PROGRESS`, `OUTCOME_UNKNOWN` |
 | `http` | 1.0 | A server that serves MCP on Streamable HTTP | [`http.md`](./http.md) | None |
+| `server-card` | 1.0 | A server configured to serve an MCP Server Card over HTTP | [`server-card.md`](./server-card.md) | None |
 <!-- generated:spec-registry:profiles:end -->
 
 Which languages implement the core and each profile is rendered, from the

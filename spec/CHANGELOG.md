@@ -22,7 +22,7 @@ the profiles, each of which is at its own 1.0.
   fixture, the approval, confirmation and task cases among them).
 - **The profiles:** `authorization`, `tasks`, `output-budgets`, `approvals`, `app-calls`,
   `resources-and-skills`, `plugin-manifest`, `contexts`, `streaming`, `confirmations`, `journal`,
-  `idempotency` and `http`.
+  `idempotency`, `http` and `server-card`.
 
 The bounded TypeScript/Python protocol acceptance inventory is recorded in
 [`protocol-conformance.md`](./protocol-conformance.md); it does not claim full MCP certification.

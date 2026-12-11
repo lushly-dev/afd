@@ -511,7 +511,11 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   `tools/call` from `params._meta[field.meta]` on both eras and both transports (a name the context
   hook set wins; undeclared keys are dropped; `tools/list` never varies by them), and
   `server/discover` lists them under `_meta["dev.afd/context-fields"]`. `with_resources` and
-  `with_skills` serve MCP resources and the Skills extension (below). `with_instances(ServerInstances::Single | Multiple)`
+  `with_skills` serve MCP resources and the Skills extension (below). `with_server_card(ServerCard)`
+  opts into serving a SEP-2127 MCP Server Card (`spec/server-card.md`) at `<mcp-path>/server-card`
+  (`GET`, `HEAD`, `OPTIONS` with `application/mcp-server-card+json`, CORS headers, SHA-256 `ETag`
+  and `304`, behind `Host` validation and the body cap; off by default; call
+  `McpHttpService::with_nested_mount` when mounted behind a prefix-stripping router). `with_instances(ServerInstances::Single | Multiple)`
   makes per-process confirmation keys (`with_confirmations_key` / `with_confirmation_key`) and
   in-memory approval nonce stores (`ApprovalMiddlewareOptions::with_nonce_store`, seen directly or
   inside `compose_middleware`) explicit: `Multiple` fails `validate()` (and every serve helper)
@@ -535,7 +539,9 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   `JwksLoader` fetches, as TypeScript's `jwksKeySource` does, since AFD opens no socket; or a
   host verifier for introspection, with `check_introspection`), the required scopes, an optional
   `ScopeResolver` and list filtering; `McpServer::authorized_http_service(HttpOptions)` builds
-  the Streamable HTTP service behind its bearer layer, which serves the metadata, refuses
+  the Streamable HTTP service behind its bearer layer, which serves the metadata (and any
+  configured `ServerCard` without requiring a token, behind `Host` checks via
+  `BearerLayer::with_allowed_hosts`), refuses
   requests with the exact 401 and 403 answers, decides every command a `tools/call` names before
   dispatch, and admits the verified `Credentials` while stripping the token. A host whose own
   layer admits credentials instead (`Authorization::admit`) runs the same decision before

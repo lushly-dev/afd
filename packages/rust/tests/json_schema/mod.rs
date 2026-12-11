@@ -62,6 +62,30 @@ impl SchemaRegistry {
         (stored_id.as_str(), target)
     }
 
+    /// Load one schema file (which need not carry `$id`) under a synthetic URI and validate
+    /// `value` against the JSON Pointer `pointer` (for example `"/\$defs/ServerCard"`).
+    pub fn validate_standalone(file: &str, pointer: &str, value: &Value) -> Result<(), String> {
+        let path = schema_dir().join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let schema: Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("invalid JSON in {file}: {e}"));
+        let id = format!("https://afd.dev/spec/schema/{file}");
+        let mut by_id = HashMap::new();
+        let mut by_file = HashMap::new();
+        by_file.insert(file.to_string(), id.clone());
+        by_id.insert(id.clone(), schema);
+        let registry = Self { by_id, by_file };
+        let root = &registry.by_id[&id];
+        let target = if pointer.is_empty() {
+            root
+        } else {
+            root.pointer(pointer)
+                .unwrap_or_else(|| panic!("unresolved pointer {pointer} in {file}"))
+        };
+        registry.validate_node(&id, target, value, "$")
+    }
+
     pub fn validate_file(&self, file: &str, value: &Value) -> Result<(), String> {
         let id = self.by_file.get(file).expect("known schema file");
         let root = &self.by_id[id];
@@ -124,6 +148,20 @@ impl SchemaRegistry {
             if let Some(min) = obj.get("minLength").and_then(Value::as_u64) {
                 if (s.chars().count() as u64) < min {
                     return Err(format!("{path}: string shorter than {min}"));
+                }
+            }
+            if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) {
+                if (s.chars().count() as u64) > max {
+                    return Err(format!("{path}: string longer than {max}"));
+                }
+            }
+            if let Some(pattern) = obj.get("pattern").and_then(Value::as_str) {
+                let re = regex::Regex::new(pattern)
+                    .unwrap_or_else(|e| panic!("{path}: invalid regex {pattern:?}: {e}"));
+                if !re.is_match(s) {
+                    return Err(format!(
+                        "{path}: string {s:?} does not match pattern {pattern:?}"
+                    ));
                 }
             }
         }
@@ -237,7 +275,10 @@ const KEYWORDS: &[&str] = &[
     "type",
     "const",
     "enum",
+    "format",
     "minLength",
+    "maxLength",
+    "pattern",
     "minimum",
     "maximum",
     "items",

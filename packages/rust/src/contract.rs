@@ -22,6 +22,7 @@ pub const RUST_SUPPORTED_PROFILES: &[(&str, &str)] = &[
     ("journal", "1.0"),
     ("output-budgets", "1.0"),
     ("resources-and-skills", "1.0"),
+    ("server-card", "1.0"),
     ("streaming", "1.0"),
     ("tasks", "1.1"),
 ];

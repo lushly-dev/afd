@@ -783,6 +783,11 @@
 			},
 			"evidence": ["python/tests/test_server_hardening.py"]
 		},
+		"mcp.server-card": {
+			"status": "planned",
+			"note": "(AFD parity follow-up from #4924)",
+			"evidence": ["spec/server-card.md"]
+		},
 		"mcp.jsonrpc-types": {
 			"status": "partial",
 			"note": "Pythonic names; no notification type or error-code constants",
