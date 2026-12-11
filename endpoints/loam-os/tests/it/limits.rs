@@ -212,6 +212,10 @@ async fn a_limit_stop_that_meets_the_steps_timeout_gives_one_verdict_and_leaves_
         }
     }
     let _let_go = LetGo(std::sync::Arc::clone(&seeded.runtime));
+    // Hold the step's timeout until the disk-limit stop's retry is held, so a slow runner never
+    // lets the 1-second timeout win the race before the breach arrives (#4959).
+    seeded.runtime.hold_timeouts();
+    let _release = ReleaseTimeouts(std::sync::Arc::clone(&seeded.runtime));
     let run = start_timed_with(
         &seeded,
         &id,
@@ -235,7 +239,18 @@ async fn a_limit_stop_that_meets_the_steps_timeout_gives_one_verdict_and_leaves_
         .await
         .unwrap()
     );
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Now let the step reach its own timeout while the retry stop is still held, and wait until
+    // it actually times out before letting the retry go ahead.
+    seeded.runtime.release_timeouts();
+    assert!(
+        tokio::task::spawn_blocking({
+            let runtime = std::sync::Arc::clone(&seeded.runtime);
+            move || runtime.wait_for_a_timeout(Duration::from_secs(10))
+        })
+        .await
+        .unwrap(),
+        "the step never reached its timeout while the retry stop was held"
+    );
     seeded.runtime.let_the_held_stop_go();
     let ended = ended(&seeded, &run).await;
     // The breach came first: over its limit, and not timed out.

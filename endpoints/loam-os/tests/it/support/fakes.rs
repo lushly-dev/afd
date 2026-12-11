@@ -211,6 +211,9 @@ struct RuntimeState {
     /// Whether a step that waits for its timeout keeps waiting past it until
     /// [`FakeRuntime::release_timeouts`], so a test decides what happens before it.
     timeouts_held: bool,
+    /// How many steps have ended at their own timeout (not stopped from outside or lost with the
+    /// engine).
+    timed_out_steps: usize,
     /// Whether steps were let run only as far as a step that hangs, which then hangs until it is
     /// stopped ([`FakeRuntime::release_steps_to_hang`]).
     to_hang: bool,
@@ -355,6 +358,16 @@ impl FakeRuntime {
     pub(crate) fn release_timeouts(&self) {
         locked(&self.state).timeouts_held = false;
         self.wake.notify_all();
+    }
+
+    /// Wait until a step has ended at its own timeout, or `within` passes.
+    pub(crate) fn wait_for_a_timeout(&self, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| state.timed_out_steps == 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.timed_out_steps > 0
     }
 
     /// Make the machine's own part of every disk measure fail with `message`, while the data
@@ -1516,6 +1529,8 @@ impl Runtime for FakeRuntime {
         // it left is the caller's to stop.
         let timeout_stop_error = script.timeout_stop_error.clone();
         Ok(if waits {
+            locked(&self.state).timed_out_steps += 1;
+            self.wake.notify_all();
             StepExit {
                 code: None,
                 timed_out: true,
