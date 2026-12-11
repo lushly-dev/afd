@@ -15,13 +15,14 @@ use umbel_store::archive::{
     ArchiveDigestHasher, ArchiveItem, ContentDigestHasher, base64url_encode,
 };
 use umbel_store::memory::format_instant;
-use umbel_store::{ContentHash, Edge, Node, Rev, StoreError};
+use umbel_store::{ContentHash, Document, Edge, Node, Record, Rev, StoreError};
 
 use crate::connect::PgDedicatedConnection;
 use crate::documents_codec::{
-    CHANGE_FULL_SELECT, DOC_FULL_SELECT, DOC_KEY_SELECT, RECORD_FULL_SELECT, RECORD_KEY_SELECT,
-    RECORD_META_ONLY_SELECT, open_change_full, open_document_full, open_document_key_only,
-    open_record_full, open_record_key_only, open_record_standing_decl_only,
+    CHANGE_FULL_SELECT, DOC_FULL_SELECT, DOC_KEY_SELECT, OpenedDocumentHead, RECORD_FULL_SELECT,
+    RECORD_KEY_SELECT, RECORD_META_ONLY_SELECT, StoredRecordMeta, open_change_full,
+    open_document_full, open_document_key_only, open_record_full, open_record_key_only,
+    open_record_standing_decl_only,
 };
 use crate::error::map_pg_error;
 use crate::graph::{
@@ -166,37 +167,9 @@ async fn fetch_documents_batch<C: GenericClient>(
 
     let mut by_lookup: HashMap<Vec<u8>, ArchiveItem> = HashMap::with_capacity(rows.len());
     for row in rows {
-        let (doc, opened) = open_document_full(&row, space_id, keys)?;
-        let mut record_obj: Map<String, Value> = serde_json::from_str(&opened.meta.record_json)
-            .map_err(|e| StoreError::Corrupt(format!("document record json: {e}")))?;
-        let envelope = record_obj
-            .remove("envelope")
-            .ok_or_else(|| StoreError::Corrupt(format!("document `{}` has no envelope", doc.id)))?;
-        record_obj.remove("access");
-        record_obj.remove("sensitivity");
-        record_obj.remove("flags");
-
-        let mut flags: Vec<String> = serde_json::to_value(&doc.flags)
-            .ok()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .ok_or_else(|| StoreError::Corrupt("document flags did not serialise".to_owned()))?;
-        flags.sort();
-
-        by_lookup.insert(
-            opened.id_lookup,
-            ArchiveItem::Document {
-                id: doc.id.clone(),
-                rev: doc.rev,
-                bytes: base64url_encode(&doc.bytes),
-                metadata: Value::Object(record_obj),
-                envelope,
-                access: opened.mirror.access,
-                sensitivity: opened.mirror.sensitivity,
-                flags,
-                own: opened.meta.own,
-                held: opened.meta.held_hash,
-            },
-        );
+        let (doc, mut opened) = open_document_full(&row, space_id, keys)?;
+        let id_lookup = std::mem::take(&mut opened.id_lookup);
+        by_lookup.insert(id_lookup, document_item(doc, opened)?);
     }
 
     let mut out = Vec::with_capacity(batch.len());
@@ -336,33 +309,13 @@ async fn fetch_records_batch<C: GenericClient>(
     for row in rows {
         let uid: i64 = row.get(13);
         let (rec, _mirror, meta, _, _) = open_record_full(&row, space_id, keys)?;
-        let sort_key = (rec.ns.clone(), rec.kind.clone(), rec.id.clone());
-        let env_val = serde_json::to_value(&rec.envelope)
-            .map_err(|e| StoreError::Corrupt(format!("record envelope json: {e}")))?;
-        let nk = (rec.ns.clone(), rec.kind.clone());
-        let standing = if let Some(st) = lane_standings.remove(&sort_key) {
-            Some(st)
-        } else if let Some(Value::Object(mut map)) = meta.standing {
-            let snap_decl = snapshot_kind_decls.get(&nk).map(|(d, _)| d);
-            normalize_legacy_standing_for_export(&rec.body, &mut map, snap_decl);
-            Some(Value::Object(map))
-        } else if let Some((decl_val, stale)) = snapshot_kind_decls.get(&nk) {
-            Some(unindexed_standing_json(decl_val, *stale, Vec::new()))
-        } else {
-            None
-        };
-        by_uid.insert(
-            uid,
-            ArchiveItem::Record {
-                ns: rec.ns,
-                record_kind: rec.kind,
-                id: rec.id,
-                rev: rec.rev,
-                body: rec.body,
-                envelope: env_val,
-                standing,
-            },
-        );
+        let item = record_item(
+            rec,
+            meta,
+            |sort_key| lane_standings.remove(sort_key),
+            snapshot_kind_decls,
+        )?;
+        by_uid.insert(uid, item);
     }
 
     let mut out = Vec::with_capacity(batch.len());
@@ -377,7 +330,7 @@ async fn fetch_records_batch<C: GenericClient>(
     Ok(out)
 }
 
-fn decode_change_item(
+pub(crate) fn decode_change_item(
     row: &tokio_postgres::Row,
     space_id: &str,
     keys: &EpochKeyMap,
@@ -506,6 +459,90 @@ async fn fetch_graph_origin_item<C: GenericClient>(
         return Ok(None);
     }
 
+    Ok(Some(graph_item(origin.to_owned(), graph_rev, nodes, edges)))
+}
+
+// ---------------------------------------------------------------------------
+// Archive item builders shared by snapshot export and the move export
+// ---------------------------------------------------------------------------
+
+/// The archive item for an opened document row. Snapshot export (here) and the move export
+/// (`move_stream.rs`) both build their document items with it.
+pub(crate) fn document_item(
+    doc: Document,
+    opened: OpenedDocumentHead,
+) -> Result<ArchiveItem, StoreError> {
+    let mut record_obj: Map<String, Value> = serde_json::from_str(&opened.meta.record_json)
+        .map_err(|e| StoreError::Corrupt(format!("document record json: {e}")))?;
+    let envelope = record_obj
+        .remove("envelope")
+        .ok_or_else(|| StoreError::Corrupt(format!("document `{}` has no envelope", doc.id)))?;
+    record_obj.remove("access");
+    record_obj.remove("sensitivity");
+    record_obj.remove("flags");
+
+    let mut flags: Vec<String> = serde_json::to_value(&doc.flags)
+        .ok()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or_else(|| StoreError::Corrupt("document flags did not serialise".to_owned()))?;
+    flags.sort();
+
+    Ok(ArchiveItem::Document {
+        id: doc.id.clone(),
+        rev: doc.rev,
+        bytes: base64url_encode(&doc.bytes),
+        metadata: Value::Object(record_obj),
+        envelope,
+        access: opened.mirror.access,
+        sensitivity: opened.mirror.sensitivity,
+        flags,
+        own: opened.meta.own,
+        held: opened.meta.held_hash,
+    })
+}
+
+/// The archive item for an opened record row. Its standing is, in order of preference, the
+/// record's lane standing (`lane_standing`), its legacy inline standing normalised against the
+/// snapshot's declaration for its kind, or an unindexed standing from that declaration.
+pub(crate) fn record_item(
+    rec: Record,
+    meta: StoredRecordMeta,
+    lane_standing: impl FnOnce(&(String, String, String)) -> Option<Value>,
+    snapshot_kind_decls: &HashMap<(String, String), (Value, bool)>,
+) -> Result<ArchiveItem, StoreError> {
+    let sort_key = (rec.ns.clone(), rec.kind.clone(), rec.id.clone());
+    let env_val = serde_json::to_value(&rec.envelope)
+        .map_err(|e| StoreError::Corrupt(format!("record envelope json: {e}")))?;
+    let nk = (rec.ns.clone(), rec.kind.clone());
+    let standing = if let Some(st) = lane_standing(&sort_key) {
+        Some(st)
+    } else if let Some(Value::Object(mut map)) = meta.standing {
+        let snap_decl = snapshot_kind_decls.get(&nk).map(|(d, _)| d);
+        normalize_legacy_standing_for_export(&rec.body, &mut map, snap_decl);
+        Some(Value::Object(map))
+    } else if let Some((decl_val, stale)) = snapshot_kind_decls.get(&nk) {
+        Some(unindexed_standing_json(decl_val, *stale, Vec::new()))
+    } else {
+        None
+    };
+    Ok(ArchiveItem::Record {
+        ns: rec.ns,
+        record_kind: rec.kind,
+        id: rec.id,
+        rev: rec.rev,
+        body: rec.body,
+        envelope: env_val,
+        standing,
+    })
+}
+
+/// The archive item for one graph origin's nodes and edges, sorted canonically.
+pub(crate) fn graph_item(
+    origin: String,
+    rev: Rev,
+    mut nodes: Vec<Node>,
+    mut edges: Vec<Edge>,
+) -> ArchiveItem {
     nodes.sort_by(|a, b| a.id.cmp(&b.id));
     edges.sort_by(|a, b| (&a.from, &a.to, &a.kind).cmp(&(&b.from, &b.to, &b.kind)));
     let nodes_val: Vec<Value> = nodes
@@ -523,11 +560,11 @@ async fn fetch_graph_origin_item<C: GenericClient>(
             })
         })
         .collect();
-    Ok(Some(ArchiveItem::Graph {
-        origin: origin.to_owned(),
-        rev: graph_rev,
+    ArchiveItem::Graph {
+        origin,
+        rev,
         contribution: json!({ "nodes": nodes_val, "edges": edges_val }),
-    }))
+    }
 }
 
 // ---------------------------------------------------------------------------

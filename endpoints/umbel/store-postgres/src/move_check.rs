@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tokio_postgres::{Row, Transaction};
 use umbel_store::archive::{MoveAuxState, MoveErasureAck, MoveRecordKind};
 use umbel_store::memory::{EraseDryRun, EraseRequest};
 use umbel_store::{
@@ -14,6 +15,7 @@ use crate::documents_codec::{
     CHANGE_FULL_SELECT, DOC_FULL_SELECT, RECORD_FULL_SELECT, open_change_full, open_document_full,
     open_record_full,
 };
+use crate::epoch_retry::{EpochNeed, missing_epochs};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::graph::{
     GRAPH_EDGE_SELECT, GRAPH_NODE_SELECT, open_graph_edge_row, open_graph_node_row,
@@ -27,9 +29,11 @@ use crate::memory::codec::{
 };
 use crate::move_stream::{STREAM_BATCH_SIZE, discover_legacy_kind_decls_in_tx};
 use crate::rotation::RotationLease;
-use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, parse_rev_i64, sorted_epochs};
+use crate::schema::SchemaName;
+use crate::space::{EpochKeyMap, PgSpaceContext, parse_rev_i64};
 use crate::tx::{
-    TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head, lock_head, read_head_raw,
+    HeadRow, TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head, lock_head,
+    read_head_raw,
 };
 
 fn finding_pass(id: &str, message: impl Into<String>) -> CheckFinding {
@@ -135,7 +139,6 @@ pub fn check_pg_space_streaming_with_index(
     umbel_store::blocking::check()?;
     let hint = ctx.read_head_hint()?;
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
     let move_auth = if ctx.needs_move_auth_preload() || hint.store_id.starts_with("mv:") {
         Some(ctx.load_move_auth_keys()?)
     } else {
@@ -146,16 +149,14 @@ pub fn check_pg_space_streaming_with_index(
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
-        let ctx_c = ctx.clone();
-        let move_auth_c = move_auth.clone();
-
-        let outcome: Result<(CheckReport, Vec<String>), Vec<u64>> =
+    let (mut report, index_seal_errors) =
+        ctx.retry_epochs::<(CheckReport, Vec<String>)>(&mut keys, |keys| {
+            let pool_c = pool.clone();
+            let schema_c = schema.clone();
+            let space_c = space_id.clone();
+            let keys_c = keys.clone();
+            let ctx_c = ctx.clone();
+            let move_auth_c = move_auth.clone();
             ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
@@ -163,498 +164,506 @@ pub fn check_pg_space_streaming_with_index(
                 ctx_c
                     .verify_head_move_access(&tx, &head, move_auth_c.as_ref())
                     .await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
+                let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
                 if !missing.is_empty() {
                     return Ok(Err(missing));
                 }
-                let keys_ref = &keys_c;
-                let s = schema_c.as_str();
-
-                let graph_rev = parse_rev_i64(
-                    tx.query_one(
-                        &format!(
-                            "SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"
-                        ),
-                        &[],
-                    )
+                check_space_in_tx(tx, &head, &schema_c, &space_c, &keys_c, CheckRows::Paged)
                     .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .get(0),
-                )?;
-                let index_rev = parse_rev_i64(
-                    tx.query_one(
-                        &format!(
-                            "SELECT applied_rev FROM {s}.index_meta \
-                             WHERE id OPERATOR(pg_catalog.=) 1"
-                        ),
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .get(0),
-                )?;
+                    .map(Ok)
+            })
+        })?;
+    append_index_check_findings(&mut report, &index_seal_errors, index);
+    Ok(report)
+}
 
-                let mem_check = crate::memory::archive::check_memory_in_tx(
-                    &tx, s, &space_c, &head, keys_ref,
-                )
-                .await?;
+/// How [`check_space_in_tx`] reads the document, record, change and graph rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckRows {
+    /// Fetch every row before the memory, index and lane checks, commit, then verify the rows
+    /// (`PgSpaceAdmin::check`).
+    Fetched,
+    /// Page each table through a 64-row cursor after the memory, index and lane checks and
+    /// before the commit, holding only compact metadata (`check_pg_space_streaming`).
+    Paged,
+}
 
-                let mut findings = Vec::new();
-                let mut seal_errors: Vec<String> = mem_check.seal_errors;
-                let mut index_seal_errors: Vec<String> = Vec::new();
-                let mut access_errors: Vec<String> = mem_check.access_errors;
-                let mut log_errors: Vec<String> = mem_check.log_errors;
+type ExpectedRows = HashMap<String, (Rev, Option<String>, Vec<String>)>;
 
-                verify_index_tables_in_tx(
-                    &tx,
-                    &schema_c,
-                    &space_c,
-                    keys_ref,
-                    &mut index_seal_errors,
-                    10,
-                )
-                .await?;
+/// The row-by-row verification shared by both checks: change-log density and replay, both
+/// directions of the document and record comparison, and graph row seals.
+struct RowChecker<'a> {
+    space_id: &'a str,
+    keys: &'a EpochKeyMap,
+    head_rev: Rev,
+    seal_errors: Vec<String>,
+    access_errors: Vec<String>,
+    log_errors: Vec<String>,
+    expected_docs: ExpectedRows,
+    expected_records: ExpectedRows,
+    verified_changes: u64,
+    expected_rev: u64,
+    seen_docs: HashSet<String>,
+    seen_records: HashSet<String>,
+}
 
-                crate::lane::check::verify_lane_tables_in_tx(
-                    &tx,
-                    &schema_c,
-                    &space_c,
-                    keys_ref,
-                    &mut findings,
-                )
-                .await?;
-
-                // 1. Page `changes` in revision order (64 rows at a time), retaining only compact
-                //    metadata needed for cross-row comparison.
-                let mut expected_docs: HashMap<String, (Rev, Option<String>, Vec<String>)> =
-                    HashMap::new();
-                let mut expected_records: HashMap<String, (Rev, Option<String>, Vec<String>)> =
-                    HashMap::new();
-                let mut verified_changes = 0u64;
-                let mut expected_rev = 1u64;
-
-                tx.execute(
-                    &format!(
-                        "DECLARE umbel_chk_ch_cur NO SCROLL CURSOR FOR \
-                         SELECT {CHANGE_FULL_SELECT} FROM {s}.changes ORDER BY rev ASC"
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                loop {
-                    let rows = tx
-                        .query(
-                            &format!("FETCH {STREAM_BATCH_SIZE} FROM umbel_chk_ch_cur"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    if rows.is_empty() {
-                        break;
+impl RowChecker<'_> {
+    /// 1. Open and verify a change row (in revision order); check revision density
+    ///    1..=head.doc_rev and replay the log to derive the expected live documents and records,
+    ///    including canonical access sets, catching revived deleted rows, rolled-back versions,
+    ///    withheld or missing rows and change/row access disagreement.
+    fn change(&mut self, row: Row) {
+        match open_change_full(&row, self.space_id, self.keys) {
+            Ok((change, mirror)) => {
+                if mirror.access.is_empty() {
+                    self.access_errors.push(format!("change {}", change.rev));
+                }
+                if change.rev != self.expected_rev && self.log_errors.is_empty() {
+                    self.log_errors.push(format!(
+                        "change revisions are not dense: expected {}, found {}",
+                        self.expected_rev, change.rev
+                    ));
+                }
+                self.expected_rev = change.rev.saturating_add(1);
+                self.verified_changes += 1;
+                match change.kind {
+                    ChangeKind::Put => {
+                        self.expected_docs.insert(
+                            change.target,
+                            (change.rev, change.content_hash, mirror.access),
+                        );
                     }
-                    for row in rows {
-                        match open_change_full(&row, &space_c, keys_ref) {
-                            Ok((change, mirror)) => {
-                                if mirror.access.is_empty() {
-                                    access_errors.push(format!("change {}", change.rev));
-                                }
-                                if change.rev != expected_rev && log_errors.is_empty() {
-                                    log_errors.push(format!(
-                                        "change revisions are not dense: expected {expected_rev}, found {}",
-                                        change.rev
+                    ChangeKind::Delete => match self.expected_docs.remove(&change.target) {
+                        Some((_, prev_hash, prev_access)) => {
+                            if mirror.access != prev_access {
+                                self.access_errors.push(format!(
+                                    "delete change {} access disagrees with deleted document `{}`",
+                                    change.rev, change.target
+                                ));
+                            }
+                            match (&change.content_hash, &prev_hash) {
+                                (Some(dh), Some(ph)) if dh == ph => {}
+                                _ if self.log_errors.len() < 10 => {
+                                    self.log_errors.push(format!(
+                                        "delete change {} hash is missing or disagrees with deleted document `{}`",
+                                        change.rev, change.target
                                     ));
                                 }
-                                expected_rev = change.rev.saturating_add(1);
-                                verified_changes += 1;
-                                match change.kind {
-                                    ChangeKind::Put => {
-                                        expected_docs.insert(
-                                            change.target,
-                                            (change.rev, change.content_hash, mirror.access),
-                                        );
-                                    }
-                                    ChangeKind::Delete => match expected_docs.remove(&change.target)
-                                    {
-                                        Some((_, prev_hash, prev_access)) => {
-                                            if mirror.access != prev_access {
-                                                access_errors.push(format!(
-                                                    "delete change {} access disagrees with deleted document `{}`",
-                                                    change.rev, change.target
-                                                ));
-                                            }
-                                            match (&change.content_hash, &prev_hash) {
-                                                (Some(dh), Some(ph)) if dh == ph => {}
-                                                _ if log_errors.len() < 10 => {
-                                                    log_errors.push(format!(
-                                                        "delete change {} hash is missing or disagrees with deleted document `{}`",
-                                                        change.rev, change.target
-                                                    ));
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-                                        None if log_errors.len() < 10 => {
-                                            log_errors.push(format!(
-                                                "delete change {} targets `{}` with no live document",
-                                                change.rev, change.target
-                                            ));
-                                        }
-                                        None => {}
-                                    },
-                                    ChangeKind::Record => {
-                                        expected_records.insert(
-                                            change.target,
-                                            (change.rev, change.content_hash, mirror.access),
-                                        );
-                                    }
-                                    ChangeKind::Standing => {}
-                                }
-                            }
-                            Err(err) => {
-                                if seal_errors.len() < 10 {
-                                    seal_errors
-                                        .push(format!("changes row failed verification: {err}"));
-                                }
+                                _ => {}
                             }
                         }
-                    }
-                }
-                tx.execute("CLOSE umbel_chk_ch_cur", &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-
-                if verified_changes != head.doc_rev && log_errors.is_empty() {
-                    log_errors.push(format!(
-                        "head.doc_rev ({}) disagrees with dense change log count ({verified_changes})",
-                        head.doc_rev
-                    ));
-                }
-
-                // 2. Page `documents` 64 rows at a time, dropping each body immediately.
-                let mut seen_docs: HashSet<String> = HashSet::with_capacity(expected_docs.len());
-                tx.execute(
-                    &format!(
-                        "DECLARE umbel_chk_doc_cur NO SCROLL CURSOR FOR \
-                         SELECT {DOC_FULL_SELECT} FROM {s}.documents"
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                loop {
-                    let rows = tx
-                        .query(
-                            &format!("FETCH {STREAM_BATCH_SIZE} FROM umbel_chk_doc_cur"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    if rows.is_empty() {
-                        break;
-                    }
-                    for row in rows {
-                        match open_document_full(&row, &space_c, keys_ref) {
-                            Ok((doc, opened)) => {
-                                if opened.mirror.access.is_empty() {
-                                    access_errors.push(format!("document {}", doc.id));
-                                }
-                                if !seen_docs.insert(doc.id.clone()) {
-                                    log_errors.push(format!(
-                                        "duplicate document `{}` present across live epochs",
-                                        doc.id
-                                    ));
-                                }
-                                if doc.rev > head.doc_rev {
-                                    log_errors.push(format!(
-                                        "document `{}` rev ({}) is past head ({})",
-                                        doc.id, doc.rev, head.doc_rev
-                                    ));
-                                } else {
-                                    match expected_docs.get(&doc.id) {
-                                        Some((exp_rev, Some(exp_hash), exp_access))
-                                            if *exp_rev == doc.rev
-                                                && exp_hash == doc.content_hash.as_str() =>
-                                        {
-                                            if *exp_access != opened.mirror.access {
-                                                access_errors.push(format!(
-                                                    "document `{}` access disagrees with change {}",
-                                                    doc.id, doc.rev
-                                                ));
-                                            }
-                                        }
-                                        Some((exp_rev, _, _)) => {
-                                            log_errors.push(format!(
-                                                "document `{}` (rev {}) disagrees with latest change log state (expected rev {exp_rev})",
-                                                doc.id, doc.rev
-                                            ));
-                                        }
-                                        None => {
-                                            log_errors.push(format!(
-                                                "document `{}` exists on disk but is deleted or absent in the change log",
-                                                doc.id
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                if seal_errors.len() < 10 {
-                                    seal_errors
-                                        .push(format!("documents row failed verification: {err}"));
-                                }
-                            }
+                        None if self.log_errors.len() < 10 => {
+                            self.log_errors.push(format!(
+                                "delete change {} targets `{}` with no live document",
+                                change.rev, change.target
+                            ));
                         }
+                        None => {}
+                    },
+                    ChangeKind::Record => {
+                        self.expected_records.insert(
+                            change.target,
+                            (change.rev, change.content_hash, mirror.access),
+                        );
                     }
+                    ChangeKind::Standing => {}
                 }
-                tx.execute("CLOSE umbel_chk_doc_cur", &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                for exp_id in expected_docs.keys() {
-                    if !seen_docs.contains(exp_id) && log_errors.len() < 10 {
-                        log_errors.push(format!(
-                            "document `{exp_id}` is live in the change log but missing from documents"
-                        ));
-                    }
-                }
-
-                // 3. Page `records` 64 rows at a time, dropping each body immediately.
-                let mut seen_records: HashSet<String> =
-                    HashSet::with_capacity(expected_records.len());
-                tx.execute(
-                    &format!(
-                        "DECLARE umbel_chk_rec_cur NO SCROLL CURSOR FOR \
-                         SELECT {RECORD_FULL_SELECT} FROM {s}.records"
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                loop {
-                    let rows = tx
-                        .query(
-                            &format!("FETCH {STREAM_BATCH_SIZE} FROM umbel_chk_rec_cur"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    if rows.is_empty() {
-                        break;
-                    }
-                    for row in rows {
-                        match open_record_full(&row, &space_c, keys_ref) {
-                            Ok((rec, mirror, _, _, _)) => {
-                                let target = record_target(&rec.ns, &rec.kind, &rec.id);
-                                if mirror.access.is_empty() {
-                                    access_errors.push(format!("record {target}"));
-                                }
-                                if !seen_records.insert(target.clone()) {
-                                    log_errors.push(format!(
-                                        "duplicate record `{target}` present across live epochs"
-                                    ));
-                                }
-                                if rec.rev > head.doc_rev {
-                                    log_errors.push(format!(
-                                        "record `{target}` rev ({}) is past head ({})",
-                                        rec.rev, head.doc_rev
-                                    ));
-                                } else {
-                                    match expected_records.get(&target) {
-                                        Some((exp_rev, Some(exp_hash), exp_access))
-                                            if *exp_rev == rec.rev
-                                                && exp_hash == rec.content_hash.as_str() =>
-                                        {
-                                            if *exp_access != mirror.access {
-                                                access_errors.push(format!(
-                                                    "record `{target}` access disagrees with change {}",
-                                                    rec.rev
-                                                ));
-                                            }
-                                        }
-                                        Some((exp_rev, _, _)) => {
-                                            log_errors.push(format!(
-                                                "record `{target}` (rev {}) disagrees with latest change log state (expected rev {exp_rev})",
-                                                rec.rev
-                                            ));
-                                        }
-                                        None => {
-                                            log_errors.push(format!(
-                                                "record `{target}` exists on disk but has no matching change log entry"
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                if seal_errors.len() < 10 {
-                                    seal_errors
-                                        .push(format!("records row failed verification: {err}"));
-                                }
-                            }
-                        }
-                    }
-                }
-                tx.execute("CLOSE umbel_chk_rec_cur", &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                for exp_target in expected_records.keys() {
-                    if !seen_records.contains(exp_target) && log_errors.len() < 10 {
-                        log_errors.push(format!(
-                            "record `{exp_target}` is live in the change log but missing from records"
-                        ));
-                    }
-                }
-
-                // 4. Page `graph_nodes` and `graph_edges` 64 rows at a time.
-                tx.execute(
-                    &format!(
-                        "DECLARE umbel_chk_gn_cur NO SCROLL CURSOR FOR \
-                         SELECT {GRAPH_NODE_SELECT} FROM {s}.graph_nodes"
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                loop {
-                    let rows = tx
-                        .query(
-                            &format!("FETCH {STREAM_BATCH_SIZE} FROM umbel_chk_gn_cur"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    if rows.is_empty() {
-                        break;
-                    }
-                    for row in rows {
-                        if let Err(err) = open_graph_node_row(&row, &space_c, keys_ref)
-                            && seal_errors.len() < 10
-                        {
-                            seal_errors.push(format!("graph_nodes row failed verification: {err}"));
-                        }
-                    }
-                }
-                tx.execute("CLOSE umbel_chk_gn_cur", &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-
-                tx.execute(
-                    &format!(
-                        "DECLARE umbel_chk_ge_cur NO SCROLL CURSOR FOR \
-                         SELECT {GRAPH_EDGE_SELECT} FROM {s}.graph_edges"
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                loop {
-                    let rows = tx
-                        .query(
-                            &format!("FETCH {STREAM_BATCH_SIZE} FROM umbel_chk_ge_cur"),
-                            &[],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    if rows.is_empty() {
-                        break;
-                    }
-                    for row in rows {
-                        if let Err(err) = open_graph_edge_row(&row, &space_c, keys_ref)
-                            && seal_errors.len() < 10
-                        {
-                            seal_errors.push(format!("graph_edges row failed verification: {err}"));
-                        }
-                    }
-                }
-                tx.execute("CLOSE umbel_chk_ge_cur", &[])
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-
-                if seal_errors.is_empty() {
-                    findings.push(finding_pass(
-                        "store.seals",
-                        "every sealed row and canonical mirror opened and verified",
-                    ));
-                } else {
-                    findings.push(finding_fail(
-                        "store.seals",
-                        seal_errors.join("; "),
-                        "Restore the space from a verified store-backup or inspect for database tampering.",
-                    ));
-                }
-                if log_errors.is_empty() {
-                    findings.push(finding_pass(
-                        "store.postgres",
-                        "revisions are dense and every document and record matches the change log",
-                    ));
-                } else {
-                    findings.push(finding_fail(
-                        "store.postgres",
-                        log_errors.join("; "),
-                        "Restore the space from a verified store-backup.",
-                    ));
-                }
-                if access_errors.is_empty() {
-                    findings.push(finding_pass(
-                        "store.access",
-                        "every document, record and change carries at least one access token",
-                    ));
-                } else {
-                    findings.push(finding_fail(
-                        "store.access",
-                        format!("rows without an access token: {}", access_errors.join(", ")),
-                        "Restore the space from a verified store-backup.",
-                    ));
-                }
-                if graph_rev > head.doc_rev || index_rev > head.doc_rev {
-                    findings.push(finding_fail(
-                        "store.revisions",
-                        format!(
-                            "the graph ({graph_rev}) or index ({index_rev}) is ahead of head ({})",
-                            head.doc_rev
-                        ),
-                        "Rebuild derived data or restore from a store-backup.",
-                    ));
-                } else if graph_rev < head.doc_rev || index_rev < head.doc_rev {
-                    findings.push(finding_warn(
-                        "store.revisions",
-                        format!(
-                            "the graph ({graph_rev}) or index ({index_rev}) is behind head ({})",
-                            head.doc_rev
-                        ),
-                        "Run knowledge-index (or knowledge-refresh) to catch up.",
-                    ));
-                } else {
-                    findings.push(finding_pass(
-                        "store.revisions",
-                        format!("the graph and index reflect head ({})", head.doc_rev),
-                    ));
-                }
-
-                Ok(Ok((CheckReport { findings }, index_seal_errors)))
-            })?;
-
-        match outcome {
-            Ok((mut report, index_seal_errors)) => {
-                append_index_check_findings(&mut report, &index_seal_errors, index);
-                return Ok(report);
             }
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded.extend(missing);
-                preloaded.sort_unstable();
-                preloaded.dedup();
+            Err(err) => {
+                if self.seal_errors.len() < 10 {
+                    self.seal_errors
+                        .push(format!("changes row failed verification: {err}"));
+                }
             }
         }
     }
-    Err(StoreError::Busy)
+
+    fn end_changes(&mut self) {
+        if self.verified_changes != self.head_rev && self.log_errors.is_empty() {
+            self.log_errors.push(format!(
+                "head.doc_rev ({}) disagrees with dense change log count ({})",
+                self.head_rev, self.verified_changes
+            ));
+        }
+    }
+
+    /// 2. Open and verify a document row and compare it (rev, hash and canonical access set)
+    ///    against the replayed change log, detecting duplicate ids across live epochs.
+    fn document(&mut self, row: Row) {
+        match open_document_full(&row, self.space_id, self.keys) {
+            Ok((doc, opened)) => {
+                if opened.mirror.access.is_empty() {
+                    self.access_errors.push(format!("document {}", doc.id));
+                }
+                if !self.seen_docs.insert(doc.id.clone()) {
+                    self.log_errors.push(format!(
+                        "duplicate document `{}` present across live epochs",
+                        doc.id
+                    ));
+                }
+                if doc.rev > self.head_rev {
+                    self.log_errors.push(format!(
+                        "document `{}` rev ({}) is past head ({})",
+                        doc.id, doc.rev, self.head_rev
+                    ));
+                } else {
+                    match self.expected_docs.get(&doc.id) {
+                        Some((exp_rev, Some(exp_hash), exp_access))
+                            if *exp_rev == doc.rev && exp_hash == doc.content_hash.as_str() =>
+                        {
+                            if *exp_access != opened.mirror.access {
+                                self.access_errors.push(format!(
+                                    "document `{}` access disagrees with change {}",
+                                    doc.id, doc.rev
+                                ));
+                            }
+                        }
+                        Some((exp_rev, _, _)) => {
+                            self.log_errors.push(format!(
+                                "document `{}` (rev {}) disagrees with latest change log state (expected rev {exp_rev})",
+                                doc.id, doc.rev
+                            ));
+                        }
+                        None => {
+                            self.log_errors.push(format!(
+                                "document `{}` exists on disk but is deleted or absent in the change log",
+                                doc.id
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if self.seal_errors.len() < 10 {
+                    self.seal_errors
+                        .push(format!("documents row failed verification: {err}"));
+                }
+            }
+        }
+    }
+
+    /// The other direction: every document live in the change log is on disk.
+    fn end_documents(&mut self) {
+        let expected_docs = std::mem::take(&mut self.expected_docs);
+        let seen_docs = std::mem::take(&mut self.seen_docs);
+        for exp_id in expected_docs.keys() {
+            if !seen_docs.contains(exp_id) && self.log_errors.len() < 10 {
+                self.log_errors.push(format!(
+                    "document `{exp_id}` is live in the change log but missing from documents"
+                ));
+            }
+        }
+    }
+
+    /// 3. Open and verify a record row and compare it (rev, hash and canonical access set)
+    ///    against the replayed change log, detecting duplicate ids across live epochs.
+    fn record(&mut self, row: Row) {
+        match open_record_full(&row, self.space_id, self.keys) {
+            Ok((rec, mirror, _, _, _)) => {
+                let target = record_target(&rec.ns, &rec.kind, &rec.id);
+                if mirror.access.is_empty() {
+                    self.access_errors.push(format!("record {target}"));
+                }
+                if !self.seen_records.insert(target.clone()) {
+                    self.log_errors.push(format!(
+                        "duplicate record `{target}` present across live epochs"
+                    ));
+                }
+                if rec.rev > self.head_rev {
+                    self.log_errors.push(format!(
+                        "record `{target}` rev ({}) is past head ({})",
+                        rec.rev, self.head_rev
+                    ));
+                } else {
+                    match self.expected_records.get(&target) {
+                        Some((exp_rev, Some(exp_hash), exp_access))
+                            if *exp_rev == rec.rev && exp_hash == rec.content_hash.as_str() =>
+                        {
+                            if *exp_access != mirror.access {
+                                self.access_errors.push(format!(
+                                    "record `{target}` access disagrees with change {}",
+                                    rec.rev
+                                ));
+                            }
+                        }
+                        Some((exp_rev, _, _)) => {
+                            self.log_errors.push(format!(
+                                "record `{target}` (rev {}) disagrees with latest change log state (expected rev {exp_rev})",
+                                rec.rev
+                            ));
+                        }
+                        None => {
+                            self.log_errors.push(format!(
+                                "record `{target}` exists on disk but has no matching change log entry"
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                if self.seal_errors.len() < 10 {
+                    self.seal_errors
+                        .push(format!("records row failed verification: {err}"));
+                }
+            }
+        }
+    }
+
+    /// The other direction: every record live in the change log is on disk.
+    fn end_records(&mut self) {
+        let expected_records = std::mem::take(&mut self.expected_records);
+        let seen_records = std::mem::take(&mut self.seen_records);
+        for exp_target in expected_records.keys() {
+            if !seen_records.contains(exp_target) && self.log_errors.len() < 10 {
+                self.log_errors.push(format!(
+                    "record `{exp_target}` is live in the change log but missing from records"
+                ));
+            }
+        }
+    }
+
+    /// 4. Open and verify a graph node row.
+    fn graph_node(&mut self, row: Row) {
+        if let Err(err) = open_graph_node_row(&row, self.space_id, self.keys)
+            && self.seal_errors.len() < 10
+        {
+            self.seal_errors
+                .push(format!("graph_nodes row failed verification: {err}"));
+        }
+    }
+
+    /// 4. Open and verify a graph edge row.
+    fn graph_edge(&mut self, row: Row) {
+        if let Err(err) = open_graph_edge_row(&row, self.space_id, self.keys)
+            && self.seal_errors.len() < 10
+        {
+            self.seal_errors
+                .push(format!("graph_edges row failed verification: {err}"));
+        }
+    }
+
+    /// Emit the `store.seals`, `store.postgres`, `store.access` and `store.revisions` findings.
+    fn finish(self, findings: &mut Vec<CheckFinding>, graph_rev: Rev, index_rev: Rev) {
+        let head_rev = self.head_rev;
+        if self.seal_errors.is_empty() {
+            findings.push(finding_pass(
+                "store.seals",
+                "every sealed row and canonical mirror opened and verified",
+            ));
+        } else {
+            findings.push(finding_fail(
+                "store.seals",
+                self.seal_errors.join("; "),
+                "Restore the space from a verified store-backup or inspect for database tampering.",
+            ));
+        }
+        if self.log_errors.is_empty() {
+            findings.push(finding_pass(
+                "store.postgres",
+                "revisions are dense and every document and record matches the change log",
+            ));
+        } else {
+            findings.push(finding_fail(
+                "store.postgres",
+                self.log_errors.join("; "),
+                "Restore the space from a verified store-backup.",
+            ));
+        }
+        if self.access_errors.is_empty() {
+            findings.push(finding_pass(
+                "store.access",
+                "every document, record and change carries at least one access token",
+            ));
+        } else {
+            findings.push(finding_fail(
+                "store.access",
+                format!(
+                    "rows without an access token: {}",
+                    self.access_errors.join(", ")
+                ),
+                "Restore the space from a verified store-backup.",
+            ));
+        }
+        if graph_rev > head_rev || index_rev > head_rev {
+            findings.push(finding_fail(
+                "store.revisions",
+                format!(
+                    "the graph ({graph_rev}) or index ({index_rev}) is ahead of head ({head_rev})"
+                ),
+                "Rebuild derived data or restore from a store-backup.",
+            ));
+        } else if graph_rev < head_rev || index_rev < head_rev {
+            findings.push(finding_warn(
+                "store.revisions",
+                format!(
+                    "the graph ({graph_rev}) or index ({index_rev}) is behind head ({head_rev})"
+                ),
+                "Run knowledge-index (or knowledge-refresh) to catch up.",
+            ));
+        } else {
+            findings.push(finding_pass(
+                "store.revisions",
+                format!("the graph and index reflect head ({head_rev})"),
+            ));
+        }
+    }
+}
+
+/// Run `query` through the server-side cursor `cursor` and hand each row to `each`,
+/// [`STREAM_BATCH_SIZE`] rows at a time.
+async fn page_rows(
+    tx: &Transaction<'_>,
+    cursor: &str,
+    query: &str,
+    mut each: impl FnMut(Row),
+) -> Result<(), StoreError> {
+    tx.execute(
+        &format!("DECLARE {cursor} NO SCROLL CURSOR FOR {query}"),
+        &[],
+    )
+    .await
+    .map_err(|e| map_pg_error(&e))?;
+    loop {
+        let rows = tx
+            .query(&format!("FETCH {STREAM_BATCH_SIZE} FROM {cursor}"), &[])
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            each(row);
+        }
+    }
+    tx.execute(&format!("CLOSE {cursor}"), &[])
+        .await
+        .map_err(|e| map_pg_error(&e))?;
+    Ok(())
+}
+
+async fn query_rows(tx: &Transaction<'_>, query: &str) -> Result<Vec<Row>, StoreError> {
+    tx.query(query, &[]).await.map_err(|e| map_pg_error(&e))
+}
+
+/// The one PostgreSQL space integrity check, shared by `PgSpaceAdmin::check` and
+/// [`check_pg_space_streaming_with_index`]. It runs in the caller's read transaction, whose
+/// head and epochs the caller has already checked, and commits it; `rows` keeps each caller's
+/// query order and commit point. It returns the report and the index seal errors for
+/// [`append_index_check_findings`].
+pub(crate) async fn check_space_in_tx(
+    tx: Transaction<'_>,
+    head: &HeadRow,
+    schema: &SchemaName,
+    space_id: &str,
+    keys: &EpochKeyMap,
+    rows: CheckRows,
+) -> Result<(CheckReport, Vec<String>), StoreError> {
+    let s = schema.as_str();
+    let graph_rev = parse_rev_i64(
+        tx.query_one(
+            &format!("SELECT rev FROM {s}.graph_applied WHERE id OPERATOR(pg_catalog.=) 1"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0),
+    )?;
+    let index_rev = parse_rev_i64(
+        tx.query_one(
+            &format!("SELECT applied_rev FROM {s}.index_meta WHERE id OPERATOR(pg_catalog.=) 1"),
+            &[],
+        )
+        .await
+        .map_err(|e| map_pg_error(&e))?
+        .get(0),
+    )?;
+
+    let doc_query = format!("SELECT {DOC_FULL_SELECT} FROM {s}.documents");
+    let rec_query = format!("SELECT {RECORD_FULL_SELECT} FROM {s}.records");
+    let ch_query = format!("SELECT {CHANGE_FULL_SELECT} FROM {s}.changes ORDER BY rev ASC");
+    let node_query = format!("SELECT {GRAPH_NODE_SELECT} FROM {s}.graph_nodes");
+    let edge_query = format!("SELECT {GRAPH_EDGE_SELECT} FROM {s}.graph_edges");
+    let fetched = match rows {
+        CheckRows::Fetched => Some((
+            query_rows(&tx, &doc_query).await?,
+            query_rows(&tx, &rec_query).await?,
+            query_rows(&tx, &ch_query).await?,
+            query_rows(&tx, &node_query).await?,
+            query_rows(&tx, &edge_query).await?,
+        )),
+        CheckRows::Paged => None,
+    };
+
+    let mem_check =
+        crate::memory::archive::check_memory_in_tx(&tx, s, space_id, head, keys).await?;
+
+    let mut findings = Vec::new();
+    let mut index_seal_errors: Vec<String> = Vec::new();
+    // Verify sealed index tables inside the same REPEATABLE READ snapshot using its own error
+    // cap so damaged index rows cannot crowd out document/record seal failures in `store.seals`.
+    verify_index_tables_in_tx(&tx, schema, space_id, keys, &mut index_seal_errors, 10).await?;
+    crate::lane::check::verify_lane_tables_in_tx(&tx, schema, space_id, keys, &mut findings)
+        .await?;
+
+    let mut checker = RowChecker {
+        space_id,
+        keys,
+        head_rev: head.doc_rev,
+        seal_errors: mem_check.seal_errors,
+        access_errors: mem_check.access_errors,
+        log_errors: mem_check.log_errors,
+        expected_docs: HashMap::new(),
+        expected_records: HashMap::new(),
+        verified_changes: 0,
+        expected_rev: 1,
+        seen_docs: HashSet::new(),
+        seen_records: HashSet::new(),
+    };
+    match fetched {
+        Some((doc_rows, rec_rows, ch_rows, node_rows, edge_rows)) => {
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            ch_rows.into_iter().for_each(|row| checker.change(row));
+            checker.end_changes();
+            doc_rows.into_iter().for_each(|row| checker.document(row));
+            checker.end_documents();
+            rec_rows.into_iter().for_each(|row| checker.record(row));
+            checker.end_records();
+            node_rows
+                .into_iter()
+                .for_each(|row| checker.graph_node(row));
+            edge_rows
+                .into_iter()
+                .for_each(|row| checker.graph_edge(row));
+        }
+        None => {
+            page_rows(&tx, "umbel_chk_ch_cur", &ch_query, |row| {
+                checker.change(row)
+            })
+            .await?;
+            checker.end_changes();
+            page_rows(&tx, "umbel_chk_doc_cur", &doc_query, |row| {
+                checker.document(row)
+            })
+            .await?;
+            checker.end_documents();
+            page_rows(&tx, "umbel_chk_rec_cur", &rec_query, |row| {
+                checker.record(row)
+            })
+            .await?;
+            checker.end_records();
+            page_rows(&tx, "umbel_chk_gn_cur", &node_query, |row| {
+                checker.graph_node(row)
+            })
+            .await?;
+            page_rows(&tx, "umbel_chk_ge_cur", &edge_query, |row| {
+                checker.graph_edge(row)
+            })
+            .await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+        }
+    }
+    checker.finish(&mut findings, graph_rev, index_rev);
+    Ok((CheckReport { findings }, index_seal_errors))
 }
 
 /// Export standalone `record_kinds` declarations and unexpired `memory_erase_requests` / dry runs
@@ -666,7 +675,6 @@ pub fn export_pg_move_aux(ctx: &PgSpaceContext, now_ms: i64) -> Result<MoveAuxSt
     umbel_store::blocking::check()?;
     let hint = ctx.read_head_hint()?;
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
     let move_auth = if ctx.needs_move_auth_preload() || hint.store_id.starts_with("mv:") {
         Some(ctx.load_move_auth_keys()?)
     } else {
@@ -677,28 +685,21 @@ pub fn export_pg_move_aux(ctx: &PgSpaceContext, now_ms: i64) -> Result<MoveAuxSt
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
+    ctx.retry_epochs(&mut keys, |keys| {
         let pool_c = pool.clone();
         let schema_c = schema.clone();
         let space_c = space_id.clone();
         let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
         let ctx_c = ctx.clone();
         let move_auth_c = move_auth.clone();
-
-        let outcome: Result<MoveAuxState, Vec<u64>> = ctx.pool.runtime().block_on(async move {
+        ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             let head = check_readable_head(&tx, &schema_c).await?;
             ctx_c
                 .verify_head_move_access(&tx, &head, move_auth_c.as_ref())
                 .await?;
-            let missing: Vec<u64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|ep| !preloaded_c.contains(ep))
-                .collect();
+            let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
             if !missing.is_empty() {
                 return Ok(Err(missing));
             }
@@ -872,19 +873,8 @@ pub fn export_pg_move_aux(ctx: &PgSpaceContext, now_ms: i64) -> Result<MoveAuxSt
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             aux.normalize();
             Ok(Ok(aux))
-        })?;
-
-        match outcome {
-            Ok(aux) => return Ok(aux),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded.extend(missing);
-                preloaded.sort_unstable();
-                preloaded.dedup();
-            }
-        }
-    }
-    Err(StoreError::Busy)
+        })
+    })
 }
 
 /// Import standalone `record_kinds` declarations and unexpired `memory_erase_requests` / dry runs

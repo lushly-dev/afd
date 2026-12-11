@@ -11,9 +11,10 @@ use umbel_store::memory::{
 };
 use umbel_store::outbox::{ErasureNotice, MAX_NOTICE_IDS};
 
+use crate::epoch_retry::{EpochNeed, HeadRead, TxPlan, missing_epochs};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::seal::{LookupDomain, lookup_value};
-use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, crash_point, sorted_epochs};
+use crate::space::{EpochKeyMap, crash_point};
 use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
 use super::codec::{
@@ -43,63 +44,31 @@ impl PgMemoryStore {
         let hint = self.ctx.read_head_hint()?;
         require_provisioned(&hint)?;
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let owners_c = owners.to_vec();
-            let ids_c = ids.map(|s| s.to_vec());
-            let ctx_c = self.ctx.clone();
-
-            let outcome: Result<Vec<EraseTarget>, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let tx = begin_read_tx(&mut client, &TxAccess::Erase, true).await?;
-                    let head = ctx_c.check_readable_head_auth(&tx).await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
+        let owners_c = owners.to_vec();
+        let ids_c = ids.map(|s| s.to_vec());
+        let tx_plan = TxPlan::read(TxAccess::Erase, HeadRead::Auth).check(require_provisioned);
+        self.ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
                     let targets = resolve_erase_plan_keyless(
                         &tx,
                         schema_c.as_str(),
                         &space_c,
                         &head.live_epochs,
-                        &keys_c,
+                        keys_c,
                         &owners_c,
                         ids_c.as_deref(),
                     )
                     .await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok(targets))
-                })?;
-
-            match outcome {
-                Ok(targets) => return Ok(targets),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    Ok(targets)
+                })
+            })
     }
 
     pub(super) fn do_erase(&self, req: Erase) -> Result<EraseOutcome, StoreError> {
@@ -113,161 +82,128 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let req_c = req.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(EraseOutcome, bool), Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) = ctx_c
-                        .begin_space_write_tx(&mut client, TxMode::Erase)
-                        .await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
-                    let s = schema_c.as_str();
-                    // If a two-person request is named, purge expired requests, check plan, and take it.
-                    if let Some(req_id) = &req_c.request {
-                        purge_expired_erase_in_tx(&tx, s, &space_c, &keys_c, req_c.at).await?;
-                        let row = tx
-                            .query_opt(
-                                &format!(
-                                    "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
+        let req_c = req;
+        let tx_plan = TxPlan::write(TxMode::Erase, EpochNeed::Live).check(require_provisioned);
+        let (res, did_erase) =
+            self.ctx
+                .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                    let schema_c = schema;
+                    let space_c = space_id;
+                    Box::pin(async move {
+                        let s = schema_c.as_str();
+                        // If a two-person request is named, purge expired requests, check plan, and take it.
+                        if let Some(req_id) = &req_c.request {
+                            purge_expired_erase_in_tx(&tx, s, &space_c, keys_c, req_c.at).await?;
+                            let row = tx
+                                .query_opt(
+                                    &format!(
+                                        "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
                                      WHERE request_id OPERATOR(pg_catalog.=) $1"
+                                    ),
+                                    &[req_id],
+                                )
+                                .await
+                                .map_err(|e| map_pg_error(&e))?;
+                            let Some(r) = row else {
+                                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                                return Ok((EraseOutcome::RequestGone, false));
+                            };
+                            let (mirror, payload) = open_erase_request_row(&r, &space_c, keys_c)?;
+                            let stored = erase_request_from_opened(mirror, payload)?;
+                            if stored.plan != req_c.plan {
+                                // A presented plan that differs from the request leaves the request intact.
+                                return Ok((EraseOutcome::PlanStale, false));
+                            }
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM {s}.memory_erase_requests \
+                                 WHERE request_id OPERATOR(pg_catalog.=) $1"
                                 ),
                                 &[req_id],
                             )
                             .await
                             .map_err(|e| map_pg_error(&e))?;
-                        let Some(r) = row else {
-                            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                            return Ok(Ok((EraseOutcome::RequestGone, false)));
-                        };
-                        let (mirror, payload) = open_erase_request_row(&r, &space_c, &keys_c)?;
-                        let stored = erase_request_from_opened(mirror, payload)?;
-                        if stored.plan != req_c.plan {
-                            // A presented plan that differs from the request leaves the request intact.
-                            return Ok(Ok((EraseOutcome::PlanStale, false)));
                         }
-                        tx.execute(
-                            &format!(
-                                "DELETE FROM {s}.memory_erase_requests \
-                                 WHERE request_id OPERATOR(pg_catalog.=) $1"
-                            ),
-                            &[req_id],
+
+                        let targets = resolve_erase_targets_in_tx(
+                            &tx,
+                            s,
+                            &space_c,
+                            &head.live_epochs,
+                            keys_c,
+                            &req_c.owners,
+                            req_c.ids.as_deref(),
                         )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    }
-
-                    let targets = resolve_erase_targets_in_tx(
-                        &tx,
-                        s,
-                        &space_c,
-                        &head.live_epochs,
-                        &keys_c,
-                        &req_c.owners,
-                        req_c.ids.as_deref(),
-                    )
-                    .await?;
-                    let plan_targets: Vec<EraseTarget> = targets
-                        .iter()
-                        .map(|t| EraseTarget {
-                            id: t.record_id.clone(),
-                            record_version: t.latest_version,
-                        })
-                        .collect();
-                    if erase_plan(&plan_targets) != req_c.plan {
-                        // Commit so any taken two-person request stays voided.
-                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        return Ok(Ok((EraseOutcome::PlanStale, false)));
-                    }
-
-                    crash_point("erasure-before-keys");
-
-                    if targets.is_empty() {
-                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        return Ok(Ok((
-                            EraseOutcome::Erased(ForgetReceipt {
-                                erased: 0,
-                                ids: Vec::new(),
-                                not_found: Vec::new(),
-                                wal: WalState::Clean,
-                            }),
-                            false,
-                        )));
-                    }
-
-                    let mut rev = head.memory_rev;
-                    commit_erasure_in_tx(
-                        &tx,
-                        s,
-                        &space_c,
-                        &head.live_epochs,
-                        head.current_epoch,
-                        &keys_c,
-                        &targets,
-                        false,
-                        req_c.at,
-                        req_c.trace_id.as_deref(),
-                        None,
-                        MARKER_TOMBSTONE_ERASE,
-                        "erase",
-                        &mut rev,
-                    )
-                    .await?;
-                    update_memory_rev(&tx, s, rev).await?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-
-                    let receipt = ForgetReceipt {
-                        erased: targets.len() as u64,
-                        ids: targets
+                        .await?;
+                        let plan_targets: Vec<EraseTarget> = targets
                             .iter()
-                            .take(MAX_FORGET_IDS)
-                            .map(|t| t.record_id.clone())
-                            .collect(),
-                        not_found: Vec::new(),
-                        wal: WalState::Clean,
-                    };
-                    Ok(Ok((EraseOutcome::Erased(receipt), true)))
-                })?;
+                            .map(|t| EraseTarget {
+                                id: t.record_id.clone(),
+                                record_version: t.latest_version,
+                            })
+                            .collect();
+                        if erase_plan(&plan_targets) != req_c.plan {
+                            // Commit so any taken two-person request stays voided.
+                            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                            return Ok((EraseOutcome::PlanStale, false));
+                        }
 
-            match outcome {
-                Ok((res, did_erase)) => {
-                    if did_erase {
-                        crash_point("forget-keys");
-                    }
-                    return Ok(res);
-                }
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
+                        crash_point("erasure-before-keys");
+
+                        if targets.is_empty() {
+                            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                            return Ok((
+                                EraseOutcome::Erased(ForgetReceipt {
+                                    erased: 0,
+                                    ids: Vec::new(),
+                                    not_found: Vec::new(),
+                                    wal: WalState::Clean,
+                                }),
+                                false,
+                            ));
+                        }
+
+                        let mut rev = head.memory_rev;
+                        commit_erasure_in_tx(
+                            &tx,
+                            s,
+                            &space_c,
+                            &head.live_epochs,
+                            head.current_epoch,
+                            keys_c,
+                            &targets,
+                            false,
+                            req_c.at,
+                            req_c.trace_id.as_deref(),
+                            None,
+                            MARKER_TOMBSTONE_ERASE,
+                            "erase",
+                            &mut rev,
+                        )
+                        .await?;
+                        update_memory_rev(&tx, s, rev).await?;
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+
+                        let receipt = ForgetReceipt {
+                            erased: targets.len() as u64,
+                            ids: targets
+                                .iter()
+                                .take(MAX_FORGET_IDS)
+                                .map(|t| t.record_id.clone())
+                                .collect(),
+                            not_found: Vec::new(),
+                            wal: WalState::Clean,
+                        };
+                        Ok((EraseOutcome::Erased(receipt), true))
+                    })
+                })?;
+        if did_erase {
+            crash_point("forget-keys");
         }
-        Err(StoreError::Busy)
+        Ok(res)
     }
 
     pub(super) fn do_erase_request_create(
@@ -284,96 +220,66 @@ impl PgMemoryStore {
         }
         require_provisioned(&hint)?;
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let req_c = req.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = ctx_c
-                    .begin_space_write_tx(&mut client, TxMode::Admin)
-                    .await?;
-                require_provisioned(&head)?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
-                let s = schema_c.as_str();
-                purge_expired_erase_in_tx(&tx, s, &space_c, &keys_c, now).await?;
-                let (ek, lk) = lookup_epoch(&keys_c, head.current_epoch)?;
-                let sealed = seal_erase_request_row(
-                    &space_c,
-                    head.current_epoch,
-                    ek,
-                    lk,
-                    &req_c.id,
-                    &req_c.target,
-                    &req_c.plan,
-                    req_c.at,
-                    req_c.expires_at,
-                    &MemoryErasePayload::Request {
-                        first: req_c.first,
-                        plan: req_c.plan.clone(),
-                    },
-                )?;
-                let inserted = tx
-                    .execute(
-                        &format!(
-                            "INSERT INTO {s}.memory_erase_requests \
+        let req_c = req;
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live).check(require_provisioned);
+        let () = self
+            .ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
+                    let s = schema_c.as_str();
+                    purge_expired_erase_in_tx(&tx, s, &space_c, keys_c, now).await?;
+                    let (ek, lk) = lookup_epoch(keys_c, head.current_epoch)?;
+                    let sealed = seal_erase_request_row(
+                        &space_c,
+                        head.current_epoch,
+                        ek,
+                        lk,
+                        &req_c.id,
+                        &req_c.target,
+                        &req_c.plan,
+                        req_c.at,
+                        req_c.expires_at,
+                        &MemoryErasePayload::Request {
+                            first: req_c.first,
+                            plan: req_c.plan.clone(),
+                        },
+                    )?;
+                    let inserted = tx
+                        .execute(
+                            &format!(
+                                "INSERT INTO {s}.memory_erase_requests \
                              (request_id, target_lookup, plan_hash, epoch, created_at, expires_at, \
                               wrapped_key, sealed_eraser, sealed_mirror) \
                              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \
                              ON CONFLICT (request_id) DO NOTHING"
-                        ),
-                        &[
-                            &sealed.request_id,
-                            &sealed.target_lookup,
-                            &sealed.plan_hash,
-                            &sealed.epoch_i64,
-                            &sealed.created_at,
-                            &sealed.expires_at,
-                            &sealed.wrapped_key,
-                            &sealed.sealed_eraser,
-                            &sealed.sealed_mirror,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                if inserted != 1 {
-                    return Err(StoreError::invalid("an erase request with this id exists"));
-                }
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(()))
+                            ),
+                            &[
+                                &sealed.request_id,
+                                &sealed.target_lookup,
+                                &sealed.plan_hash,
+                                &sealed.epoch_i64,
+                                &sealed.created_at,
+                                &sealed.expires_at,
+                                &sealed.wrapped_key,
+                                &sealed.sealed_eraser,
+                                &sealed.sealed_mirror,
+                            ],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    if inserted != 1 {
+                        return Err(StoreError::invalid("an erase request with this id exists"));
+                    }
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(())
+                })
             })?;
-
-            match outcome {
-                Ok(()) => return Ok(()),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+        Ok(())
     }
 
     pub(super) fn do_erase_request(
@@ -391,104 +297,79 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
         let frozen = hint.frozen_move_id.is_some();
 
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
+        self.ctx.retry_epochs(&mut keys, |keys| {
             let pool_c = pool.clone();
             let schema_c = schema.clone();
             let space_c = space_id.clone();
             let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
             let id_c = id.to_owned();
-
             let ctx_c = self.ctx.clone();
-            let outcome: Result<Option<EraseRequest>, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let s = schema_c.as_str();
-                    if frozen {
-                        let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                        let head = ctx_c.check_readable_head_auth(&tx).await?;
-                        require_provisioned(&head)?;
-                        let missing: Vec<u64> = head
-                            .live_epochs
-                            .iter()
-                            .copied()
-                            .filter(|ep| !preloaded_c.contains(ep))
-                            .collect();
-                        if !missing.is_empty() {
-                            return Ok(Err(missing));
-                        }
-                        let row = tx
-                            .query_opt(
-                                &format!(
-                                    "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
-                                     WHERE request_id OPERATOR(pg_catalog.=) $1 AND expires_at > $2"
-                                ),
-                                &[&id_c, &now],
-                            )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?;
-                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        return match row {
-                            Some(r) => {
-                                let (m, p) = open_erase_request_row(&r, &space_c, &keys_c)?;
-                                Ok(Ok(Some(erase_request_from_opened(m, p)?)))
-                            }
-                            None => Ok(Ok(None)),
-                        };
-                    }
-
-                    let (tx, head) = ctx_c
-                        .begin_space_write_tx(&mut client, TxMode::Admin)
-                        .await?;
+            self.ctx.pool.runtime().block_on(async move {
+                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
+                let s = schema_c.as_str();
+                if frozen {
+                    let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+                    let head = ctx_c.check_readable_head_auth(&tx).await?;
                     require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
+                    let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
                     if !missing.is_empty() {
                         return Ok(Err(missing));
                     }
-                    purge_expired_erase_in_tx(&tx, s, &space_c, &keys_c, now).await?;
                     let row = tx
                         .query_opt(
                             &format!(
                                 "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
-                                 WHERE request_id OPERATOR(pg_catalog.=) $1"
+                                     WHERE request_id OPERATOR(pg_catalog.=) $1 AND expires_at > $2"
                             ),
-                            &[&id_c],
+                            &[&id_c, &now],
                         )
                         .await
                         .map_err(|e| map_pg_error(&e))?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    match row {
+                    return match row {
                         Some(r) => {
                             let (m, p) = open_erase_request_row(&r, &space_c, &keys_c)?;
                             Ok(Ok(Some(erase_request_from_opened(m, p)?)))
                         }
                         None => Ok(Ok(None)),
-                    }
-                })?;
-
-            match outcome {
-                Ok(found) => return Ok(found),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
+                    };
                 }
-            }
-        }
-        Err(StoreError::Busy)
+
+                let (tx, head) = ctx_c
+                    .begin_space_write_tx(&mut client, TxMode::Admin)
+                    .await?;
+                require_provisioned(&head)?;
+                let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
+                if !missing.is_empty() {
+                    return Ok(Err(missing));
+                }
+                purge_expired_erase_in_tx(&tx, s, &space_c, &keys_c, now).await?;
+                let row = tx
+                    .query_opt(
+                        &format!(
+                            "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
+                                 WHERE request_id OPERATOR(pg_catalog.=) $1"
+                        ),
+                        &[&id_c],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                match row {
+                    Some(r) => {
+                        let (m, p) = open_erase_request_row(&r, &space_c, &keys_c)?;
+                        Ok(Ok(Some(erase_request_from_opened(m, p)?)))
+                    }
+                    None => Ok(Ok(None)),
+                }
+            })
+        })
     }
 
     pub(super) fn do_erase_request_void(&self, id: &str) -> Result<bool, StoreError> {
@@ -540,131 +421,101 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let run_c = run.clone();
+        let run_c = run;
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live).check(require_provisioned);
+        let () = self
+            .ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
+                    let s = schema_c.as_str();
+                    purge_expired_erase_in_tx(&tx, s, &space_c, keys_c, run_c.at).await?;
 
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = ctx_c
-                    .begin_space_write_tx(&mut client, TxMode::Admin)
-                    .await?;
-                require_provisioned(&head)?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
-                let s = schema_c.as_str();
-                purge_expired_erase_in_tx(&tx, s, &space_c, &keys_c, run_c.at).await?;
-
-                // Replace any existing dry run matching (eraser, target, plan).
-                let target_lookups = all_epoch_lookups(
-                    &keys_c,
-                    &head.live_epochs,
-                    LookupDomain::Owner,
-                    run_c.target.as_bytes(),
-                )?;
-                let p_hash = plan_hash_bytes(&run_c.plan);
-                let existing = tx
-                    .query(
-                        &format!(
-                            "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
+                    // Replace any existing dry run matching (eraser, target, plan).
+                    let target_lookups = all_epoch_lookups(
+                        keys_c,
+                        &head.live_epochs,
+                        LookupDomain::Owner,
+                        run_c.target.as_bytes(),
+                    )?;
+                    let p_hash = plan_hash_bytes(&run_c.plan);
+                    let existing = tx
+                        .query(
+                            &format!(
+                                "SELECT {ERASE_REQ_SELECT} FROM {s}.memory_erase_requests \
                              WHERE request_id OPERATOR(pg_catalog.~~) '{DRY_RUN_REQUEST_PREFIX}%' \
                                AND target_lookup OPERATOR(pg_catalog.=) ANY($1) \
                                AND plan_hash OPERATOR(pg_catalog.=) $2"
-                        ),
-                        &[&target_lookups, &p_hash],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                for row in existing {
-                    let (mirror, payload) = open_erase_request_row(&row, &space_c, &keys_c)?;
-                    if erase_dry_run_matches(
-                        &mirror,
-                        &payload,
-                        &run_c.eraser,
-                        &run_c.target,
-                        &run_c.plan,
-                    ) {
-                        tx.execute(
-                            &format!(
-                                "DELETE FROM {s}.memory_erase_requests \
-                                 WHERE request_id OPERATOR(pg_catalog.=) $1"
                             ),
-                            &[&mirror.request_id],
+                            &[&target_lookups, &p_hash],
                         )
                         .await
                         .map_err(|e| map_pg_error(&e))?;
+                    for row in existing {
+                        let (mirror, payload) = open_erase_request_row(&row, &space_c, keys_c)?;
+                        if erase_dry_run_matches(
+                            &mirror,
+                            &payload,
+                            &run_c.eraser,
+                            &run_c.target,
+                            &run_c.plan,
+                        ) {
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM {s}.memory_erase_requests \
+                                 WHERE request_id OPERATOR(pg_catalog.=) $1"
+                                ),
+                                &[&mirror.request_id],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                        }
                     }
-                }
 
-                let (ek, lk) = lookup_epoch(&keys_c, head.current_epoch)?;
-                let req_id = random_dry_run_id()?;
-                let sealed = seal_erase_request_row(
-                    &space_c,
-                    head.current_epoch,
-                    ek,
-                    lk,
-                    &req_id,
-                    &run_c.target,
-                    &run_c.plan,
-                    run_c.at,
-                    run_c.expires_at,
-                    &erase_dry_run_to_payload(&run_c),
-                )?;
-                tx.execute(
-                    &format!(
-                        "INSERT INTO {s}.memory_erase_requests \
+                    let (ek, lk) = lookup_epoch(keys_c, head.current_epoch)?;
+                    let req_id = random_dry_run_id()?;
+                    let sealed = seal_erase_request_row(
+                        &space_c,
+                        head.current_epoch,
+                        ek,
+                        lk,
+                        &req_id,
+                        &run_c.target,
+                        &run_c.plan,
+                        run_c.at,
+                        run_c.expires_at,
+                        &erase_dry_run_to_payload(&run_c),
+                    )?;
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO {s}.memory_erase_requests \
                          (request_id, target_lookup, plan_hash, epoch, created_at, expires_at, \
                           wrapped_key, sealed_eraser, sealed_mirror) \
                          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)"
-                    ),
-                    &[
-                        &sealed.request_id,
-                        &sealed.target_lookup,
-                        &sealed.plan_hash,
-                        &sealed.epoch_i64,
-                        &sealed.created_at,
-                        &sealed.expires_at,
-                        &sealed.wrapped_key,
-                        &sealed.sealed_eraser,
-                        &sealed.sealed_mirror,
-                    ],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(()))
+                        ),
+                        &[
+                            &sealed.request_id,
+                            &sealed.target_lookup,
+                            &sealed.plan_hash,
+                            &sealed.epoch_i64,
+                            &sealed.created_at,
+                            &sealed.expires_at,
+                            &sealed.wrapped_key,
+                            &sealed.sealed_eraser,
+                            &sealed.sealed_mirror,
+                        ],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(())
+                })
             })?;
-
-            match outcome {
-                Ok(()) => return Ok(()),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+        Ok(())
     }
 
     pub(super) fn do_erase_dry_run(
@@ -684,24 +535,21 @@ impl PgMemoryStore {
         let frozen = hint.frozen_move_id.is_some();
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
 
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
+        self.ctx.retry_epochs(&mut keys, |keys| {
             let pool_c = pool.clone();
             let schema_c = schema.clone();
             let space_c = space_id.clone();
             let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
             let eraser_c = eraser.to_owned();
             let target_c = target.to_owned();
             let plan_c = plan.to_owned();
-
             let ctx_c = self.ctx.clone();
-            let outcome: Result<bool, Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
+            self.ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let s = schema_c.as_str();
                 let p_hash = plan_hash_bytes(&plan_c);
@@ -709,12 +557,7 @@ impl PgMemoryStore {
                     let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
                     let head = ctx_c.check_readable_head_auth(&tx).await?;
                     require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
+                    let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
                     if !missing.is_empty() {
                         return Ok(Err(missing));
                     }
@@ -750,12 +593,7 @@ impl PgMemoryStore {
                 let mode = if take { TxMode::Erase } else { TxMode::Admin };
                 let (tx, head) = ctx_c.begin_space_write_tx(&mut client, mode).await?;
                 require_provisioned(&head)?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
+                let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
                 if !missing.is_empty() {
                     return Ok(Err(missing));
                 }
@@ -799,19 +637,8 @@ impl PgMemoryStore {
                 }
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
                 Ok(Ok(found_id.is_some()))
-            })?;
-
-            match outcome {
-                Ok(found) => return Ok(found),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+            })
+            })
     }
 
     pub(super) fn do_erasures_after(
@@ -825,100 +652,80 @@ impl PgMemoryStore {
             return Ok(Vec::new());
         }
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
 
         let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
+        self.ctx.retry_epochs(&mut keys, |keys| {
             let pool_c = pool.clone();
             let schema_c = schema.clone();
             let space_c = space_id.clone();
             let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
             let inst_c = instance.to_owned();
             let lim_i64 = i64::from(limit);
             let ctx_c = self.ctx.clone();
+            self.ctx.pool.runtime().block_on(async move {
+                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
+                let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+                let head = ctx_c.check_readable_head_auth(&tx).await?;
+                if head.memory_rev == 0 {
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    return Ok(Ok(Vec::new()));
+                }
+                let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
+                if !missing.is_empty() {
+                    return Ok(Err(missing));
+                }
 
-            let outcome: Result<Vec<ErasureNotice>, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = ctx_c.check_readable_head_auth(&tx).await?;
-                    if head.memory_rev == 0 {
-                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        return Ok(Ok(Vec::new()));
-                    }
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
-                    let s = schema_c.as_str();
-                    let cur_seq_key = outbox_cursor_seq(&inst_c);
-                    let cur_row = tx
-                        .query_opt(
-                            &format!(
-                                "SELECT {OUTBOX_SELECT} FROM {s}.memory_erasure_outbox \
+                let s = schema_c.as_str();
+                let cur_seq_key = outbox_cursor_seq(&inst_c);
+                let cur_row = tx
+                    .query_opt(
+                        &format!(
+                            "SELECT {OUTBOX_SELECT} FROM {s}.memory_erasure_outbox \
                                  WHERE seq OPERATOR(pg_catalog.=) $1 \
                                    AND instance_id OPERATOR(pg_catalog.=) $2"
-                            ),
-                            &[&cur_seq_key, &inst_c],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    let after_seq = match cur_row {
-                        Some(r) => {
-                            let (mirror, payload) = open_outbox_row(&r, &space_c, &keys_c)?;
-                            match payload {
-                                MemoryOutboxPayload::Progress { swept_seq } => {
-                                    swept_seq.max(mirror.swept_at.unwrap_or(0))
-                                }
-                                MemoryOutboxPayload::Notice { .. } => 0,
+                        ),
+                        &[&cur_seq_key, &inst_c],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                let after_seq = match cur_row {
+                    Some(r) => {
+                        let (mirror, payload) = open_outbox_row(&r, &space_c, &keys_c)?;
+                        match payload {
+                            MemoryOutboxPayload::Progress { swept_seq } => {
+                                swept_seq.max(mirror.swept_at.unwrap_or(0))
                             }
+                            MemoryOutboxPayload::Notice { .. } => 0,
                         }
-                        None => 0,
-                    };
+                    }
+                    None => 0,
+                };
 
-                    let rows = tx
-                        .query(
-                            &format!(
-                                "SELECT {OUTBOX_SELECT} FROM {s}.memory_erasure_outbox \
+                let rows = tx
+                    .query(
+                        &format!(
+                            "SELECT {OUTBOX_SELECT} FROM {s}.memory_erasure_outbox \
                                  WHERE seq OPERATOR(pg_catalog.>) $1 \
                                    AND instance_id OPERATOR(pg_catalog.=) $2 \
                                  ORDER BY seq ASC LIMIT $3"
-                            ),
-                            &[&after_seq, &OUTBOX_LOG_INSTANCE, &lim_i64],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        ),
+                        &[&after_seq, &OUTBOX_LOG_INSTANCE, &lim_i64],
+                    )
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
 
-                    let mut out = Vec::with_capacity(rows.len());
-                    for row in rows {
-                        let (mirror, payload) = open_outbox_row(&row, &space_c, &keys_c)?;
-                        out.push(notice_from_outbox(mirror, payload)?);
-                    }
-                    Ok(Ok(out))
-                })?;
-
-            match outcome {
-                Ok(notices) => return Ok(notices),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
+                let mut out = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let (mirror, payload) = open_outbox_row(&row, &space_c, &keys_c)?;
+                    out.push(notice_from_outbox(mirror, payload)?);
                 }
-            }
-        }
-        Err(StoreError::Busy)
+                Ok(Ok(out))
+            })
+        })
     }
 
     pub(super) fn do_erasure_swept(&self, instance: &str, seq: i64) -> Result<(), StoreError> {
@@ -928,35 +735,15 @@ impl PgMemoryStore {
             return Err(StoreError::Frozen);
         }
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let inst_c = instance.to_owned();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
+        let inst_c = instance.to_owned();
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live);
+        let () = self.ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+            let schema_c = schema;
+            let space_c = space_id;
+            Box::pin(async move {
                 let s = schema_c.as_str();
                 let cur_seq_key = outbox_cursor_seq(&inst_c);
                 let existing = tx
@@ -972,7 +759,7 @@ impl PgMemoryStore {
                     .map_err(|e| map_pg_error(&e))?;
                 let prev = match existing {
                     Some(r) => {
-                        let (mirror, payload) = open_outbox_row(&r, &space_c, &keys_c)?;
+                        let (mirror, payload) = open_outbox_row(&r, &space_c, keys_c)?;
                         match payload {
                             MemoryOutboxPayload::Progress { swept_seq } => {
                                 swept_seq.max(mirror.swept_at.unwrap_or(0))
@@ -984,9 +771,9 @@ impl PgMemoryStore {
                 };
                 if seq <= prev {
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Ok(()));
+                    return Ok(());
                 }
-                let (ek, _) = lookup_epoch(&keys_c, head.current_epoch)?;
+                let (ek, _) = lookup_epoch(keys_c, head.current_epoch)?;
                 let sealed = seal_outbox_row(
                     &space_c,
                     head.current_epoch,
@@ -1025,71 +812,33 @@ impl PgMemoryStore {
                 .await
                 .map_err(|e| map_pg_error(&e))?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(()))
+                Ok(())
+            })
             })?;
-
-            match outcome {
-                Ok(()) => return Ok(()),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+        Ok(())
     }
 
     pub(super) fn purge_expired_erase_state(&self, now: Millis) -> Result<(), StoreError> {
         let hint = self.ctx.read_head_hint()?;
         require_provisioned(&hint)?;
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = ctx_c
-                    .begin_space_write_tx(&mut client, TxMode::Erase)
-                    .await?;
-                require_provisioned(&head)?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-                purge_expired_erase_in_tx(&tx, schema_c.as_str(), &space_c, &keys_c, now).await?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(()))
+        let tx_plan = TxPlan::write(TxMode::Erase, EpochNeed::Live).check(require_provisioned);
+        let () = self
+            .ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, _head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
+                    purge_expired_erase_in_tx(&tx, schema_c.as_str(), &space_c, keys_c, now)
+                        .await?;
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(())
+                })
             })?;
-
-            match outcome {
-                Ok(()) => return Ok(()),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+        Ok(())
     }
 }
 

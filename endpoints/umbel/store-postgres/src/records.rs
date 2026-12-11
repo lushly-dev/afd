@@ -16,14 +16,15 @@ use crate::documents_codec::{
     CHANGE_FULL_SELECT, RECORD_FULL_SELECT, check_expect, open_change_full, open_record_full,
     seal_change_row, seal_record_row,
 };
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::mirrors::{RecordMirror, RecordRowColumns, composite_row_pk};
 use crate::seal::{
     AAD_VERSION_V2, LookupDomain, PaddingBucket, ValueAad, open_mirror, open_value, unwrap_data_key,
 };
 use crate::space::{
-    ListScope, MAX_EPOCH_RETRIES, PgSpaceContext, SortedIdKey, all_epoch_lookups,
-    many_epoch_lookups, parse_epoch_i64, parse_rev_i64, reader_digest, rev_to_i64, sorted_epochs,
+    ListScope, PgSpaceContext, SortedIdKey, all_epoch_lookups, many_epoch_lookups, parse_epoch_i64,
+    parse_rev_i64, reader_digest, rev_to_i64, sorted_epochs,
 };
 use crate::tx::{TxAccess, TxMode, next_doc_rev};
 
@@ -45,52 +46,30 @@ pub(crate) fn put_record_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
     let kind_owned = kind.to_owned();
     let id_owned = id.to_owned();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ctx_c = ctx.clone();
-        let ns_c = ns_owned.clone();
-        let kind_c = kind_owned.clone();
-        let id_c = id_owned.clone();
-        let body_c = body.clone();
-        let env_c = envelope.clone();
-        let expect_c = expect.clone();
-        let hash_c = hash.clone();
-        let access_tokens: Vec<String> = access.tokens().to_vec();
-        let keys_c = keys.clone();
-
-        let outcome: Result<RecordMeta, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = ctx_c
-                .begin_space_write_tx(&mut client, TxMode::Derivation)
-                .await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
+    let body_c = body;
+    let env_c = envelope;
+    let expect_c = expect;
+    let hash_c = hash;
+    let access_tokens: Vec<String> = access.tokens().to_vec();
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    let meta = ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let kind_c = kind_owned;
+        let id_c = id_owned;
+        Box::pin(async move {
             let id_lookups = all_epoch_lookups(
                 LookupDomain::RecordId,
                 id_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let existing_rows = tx
@@ -110,7 +89,7 @@ pub(crate) fn put_record_impl(
             let mut existing = None;
             for row in existing_rows {
                 let (rec, _mirror, meta, old_lookup, _ep) =
-                    open_record_full(&row, &space_c, &keys_c)?;
+                    open_record_full(&row, &space_c, keys_c)?;
                 if rec.id == id_c {
                     if existing.is_some() {
                         return Err(StoreError::Corrupt(format!(
@@ -251,24 +230,17 @@ pub(crate) fn put_record_impl(
             insert_sealed_change(&tx, &schema_c, &change).await?;
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(RecordMeta {
+            Ok(RecordMeta {
                 ns: ns_c,
                 kind: kind_c,
                 id: id_c,
                 rev,
                 content_hash: hash_c,
-            }))
-        })?;
-
-        match outcome {
-            Ok(meta) => {
-                ctx.id_cache.evict_below_rev(meta.rev);
-                return Ok(meta);
-            }
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+            })
+        })
+    })?;
+    ctx.id_cache.evict_below_rev(meta.rev);
+    Ok(meta)
 }
 
 pub(crate) fn get_record_impl(
@@ -572,47 +544,26 @@ pub(crate) fn forget_record_history_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
     let kind_owned = kind.to_owned();
     let id_owned = id.to_owned();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ctx_c = ctx.clone();
-        let ns_c = ns_owned.clone();
-        let kind_c = kind_owned.clone();
-        let id_c = id_owned.clone();
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let kind_c = kind_owned;
+        let id_c = id_owned;
         let target_c = target.clone();
-        let keys_c = keys.clone();
-
-        let outcome: Result<u64, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = ctx_c
-                .begin_space_write_tx(&mut client, TxMode::Derivation)
-                .await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
+        Box::pin(async move {
             let rec_lookups = all_epoch_lookups(
                 LookupDomain::RecordId,
                 id_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let rec_rows = tx
@@ -631,7 +582,7 @@ pub(crate) fn forget_record_history_impl(
 
             let mut current_rev = None;
             for row in rec_rows {
-                let (rec, _, _, _, _) = open_record_full(&row, &space_c, &keys_c)?;
+                let (rec, _, _, _, _) = open_record_full(&row, &space_c, keys_c)?;
                 if rec.id == id_c {
                     current_rev = Some(rec.rev);
                     break;
@@ -646,7 +597,7 @@ pub(crate) fn forget_record_history_impl(
                 LookupDomain::ChangeTarget,
                 target_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let change_rows = tx
                 .query(
@@ -677,7 +628,7 @@ pub(crate) fn forget_record_history_impl(
             );
             let mut forgotten = 0u64;
             for row in change_rows {
-                let (change, mirror) = open_change_full(&row, &space_c, &keys_c)?;
+                let (change, mirror) = open_change_full(&row, &space_c, keys_c)?;
                 if change.target != target_c || change.content_hash.is_none() {
                     continue;
                 }
@@ -716,13 +667,7 @@ pub(crate) fn forget_record_history_impl(
             }
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(forgotten))
-        })?;
-
-        match outcome {
-            Ok(n) => return Ok(n),
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+            Ok(forgotten)
+        })
+    })
 }

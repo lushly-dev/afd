@@ -24,7 +24,8 @@ use crate::documents_codec::{
     open_change_full, open_document_full, open_document_head, seal_change_row, seal_document_row,
     sync_graph_origin_access,
 };
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::mirrors::{DocumentMirror, DocumentRowColumns};
 use crate::records::{
     forget_record_history_impl, get_record_impl, list_records_impl, put_record_impl,
@@ -34,8 +35,8 @@ use crate::seal::{
     open_value, unwrap_data_key,
 };
 use crate::space::{
-    ListScope, MAX_EPOCH_RETRIES, PgSpaceContext, SortedIdKey, all_epoch_lookups,
-    many_epoch_lookups, parse_epoch_i64, parse_rev_i64, reader_digest, rev_to_i64, sorted_epochs,
+    ListScope, PgSpaceContext, SortedIdKey, all_epoch_lookups, many_epoch_lookups, parse_epoch_i64,
+    parse_rev_i64, reader_digest, rev_to_i64, sorted_epochs,
 };
 use crate::tx::{TxAccess, TxMode, next_doc_rev};
 
@@ -92,45 +93,23 @@ impl PgDocumentStore {
             needed.push(hint.current_epoch);
         }
         let mut keys = self.ctx.preload_epochs(&needed)?;
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let doc_c = doc.clone();
-            let expect_c = expect.clone();
-            let keys_c = keys.clone();
-            let ctx_c = self.ctx.clone();
-
-            let outcome: Result<DocMeta, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) = ctx_c
-                        .begin_space_write_tx(&mut client, TxMode::Derivation)
-                        .await?;
-
-                    let mut missing = Vec::new();
-                    if !keys_c.contains_key(&head.current_epoch) {
-                        missing.push(head.current_epoch);
-                    }
-                    for &ep in &head.live_epochs {
-                        if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                            missing.push(ep);
-                        }
-                    }
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
+        let doc_c = doc;
+        let expect_c = expect;
+        let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+        let meta = self
+            .ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
                     let id_lookups = all_epoch_lookups(
                         LookupDomain::DocId,
                         doc_c.id.as_bytes(),
                         &head.live_epochs,
-                        &keys_c,
+                        keys_c,
                     )?;
                     let s = schema_c.as_str();
                     let existing_rows = tx
@@ -147,7 +126,7 @@ impl PgDocumentStore {
 
                     let mut existing = None;
                     for row in existing_rows {
-                        let opened = open_document_head(&row, &space_c, &keys_c)?;
+                        let opened = open_document_head(&row, &space_c, keys_c)?;
                         if opened.mirror.id == doc_c.id {
                             if existing.is_some() {
                                 return Err(StoreError::Corrupt(format!(
@@ -260,7 +239,7 @@ impl PgDocumentStore {
                         cur_ek,
                         cur_lk,
                         &head.live_epochs,
-                        &keys_c,
+                        keys_c,
                         &crate::lane::codec::StoredDocStanding {
                             doc_id: doc_c.id.clone(),
                             rev,
@@ -297,26 +276,17 @@ impl PgDocumentStore {
                             &doc_c.id,
                             &new_access_plain,
                             &head.live_epochs,
-                            &keys_c,
+                            keys_c,
                         )
                         .await?;
                     }
 
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok(doc_c.meta(rev)))
-                })?;
-
-            match outcome {
-                Ok(meta) => {
-                    self.ctx.id_cache.evict_below_rev(meta.rev);
-                    return Ok(meta);
-                }
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    Ok(doc_c.meta(rev))
+                })
+            })?;
+        self.ctx.id_cache.evict_below_rev(meta.rev);
+        Ok(meta)
     }
 }
 
@@ -379,122 +349,96 @@ impl DocumentStore for PgDocumentStore {
             needed.push(hint.current_epoch);
         }
         let mut keys = self.ctx.preload_epochs(&needed)?;
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let doc_id = doc.to_owned();
-            let hash_c = hash.clone();
-            let keys_c = keys.clone();
-            let ctx_c = self.ctx.clone();
-
-            let outcome: Result<bool, Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = ctx_c
-                    .begin_space_write_tx(&mut client, TxMode::Derivation)
-                    .await?;
-                let mut missing = Vec::new();
-                if !keys_c.contains_key(&head.current_epoch) {
-                    missing.push(head.current_epoch);
-                }
-                for &ep in &head.live_epochs {
-                    if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                        missing.push(ep);
-                    }
-                }
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
-                let lookups = all_epoch_lookups(
-                    LookupDomain::DocId,
-                    doc_id.as_bytes(),
-                    &head.live_epochs,
-                    &keys_c,
-                )?;
-                let s = schema_c.as_str();
-                let rows = tx
-                    .query(
-                        &format!(
-                            "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
+        let doc_id = doc.to_owned();
+        let hash_c = hash.clone();
+        let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+        self.ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
+                    let lookups = all_epoch_lookups(
+                        LookupDomain::DocId,
+                        doc_id.as_bytes(),
+                        &head.live_epochs,
+                        keys_c,
+                    )?;
+                    let s = schema_c.as_str();
+                    let rows = tx
+                        .query(
+                            &format!(
+                                "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
                              WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
                              ORDER BY id_lookup ASC FOR UPDATE"
-                        ),
-                        &[&lookups],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
+                            ),
+                            &[&lookups],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
 
-                let mut matched = None;
-                for row in rows {
-                    let opened = open_document_head(&row, &space_c, &keys_c)?;
-                    if opened.mirror.id == doc_id {
-                        if matched.is_some() {
-                            return Err(StoreError::Corrupt(format!(
-                                "duplicate document `{doc_id}` across live epochs"
-                            )));
+                    let mut matched = None;
+                    for row in rows {
+                        let opened = open_document_head(&row, &space_c, keys_c)?;
+                        if opened.mirror.id == doc_id {
+                            if matched.is_some() {
+                                return Err(StoreError::Corrupt(format!(
+                                    "duplicate document `{doc_id}` across live epochs"
+                                )));
+                            }
+                            matched = Some(opened);
                         }
-                        matched = Some(opened);
                     }
-                }
-                let Some(opened) = matched else {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Ok(false));
-                };
-                let doc_meta = doc_meta_from_head(&opened)?;
-                if doc_meta.content_hash != hash_c {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Ok(false));
-                }
-                if opened.meta.held_hash.as_deref() == Some(hash_c.as_str()) {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Ok(true));
-                }
+                    let Some(opened) = matched else {
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        return Ok(false);
+                    };
+                    let doc_meta = doc_meta_from_head(&opened)?;
+                    if doc_meta.content_hash != hash_c {
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        return Ok(false);
+                    }
+                    if opened.meta.held_hash.as_deref() == Some(hash_c.as_str()) {
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        return Ok(true);
+                    }
 
-                let mut opened = opened;
-                opened.meta.held_hash = Some(hash_c.as_str().to_owned());
-                let (cur_ek, cur_lk) =
-                    keys_c
-                        .get(&head.current_epoch)
-                        .ok_or(StoreError::EpochMissing {
-                            epoch: head.current_epoch,
-                        })?;
-                crate::lane::standing::update_document_meta_at_current_epoch(
-                    &tx,
-                    &schema_c,
-                    &space_c,
-                    head.current_epoch,
-                    cur_ek,
-                    cur_lk,
-                    &mut opened,
-                )
-                .await?;
-                crate::lane::codec::sync_doc_standing_from_head(
-                    &tx,
-                    &schema_c,
-                    &space_c,
-                    head.current_epoch,
-                    cur_ek,
-                    cur_lk,
-                    &head.live_epochs,
-                    &keys_c,
-                    &opened,
-                )
-                .await?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(true))
-            })?;
-
-            match outcome {
-                Ok(held) => return Ok(held),
-                Err(missing) => self.ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-            }
-        }
-        Err(StoreError::Busy)
+                    let mut opened = opened;
+                    opened.meta.held_hash = Some(hash_c.as_str().to_owned());
+                    let (cur_ek, cur_lk) =
+                        keys_c
+                            .get(&head.current_epoch)
+                            .ok_or(StoreError::EpochMissing {
+                                epoch: head.current_epoch,
+                            })?;
+                    crate::lane::standing::update_document_meta_at_current_epoch(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        head.current_epoch,
+                        cur_ek,
+                        cur_lk,
+                        &mut opened,
+                    )
+                    .await?;
+                    crate::lane::codec::sync_doc_standing_from_head(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        head.current_epoch,
+                        cur_ek,
+                        cur_lk,
+                        &head.live_epochs,
+                        keys_c,
+                        &opened,
+                    )
+                    .await?;
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(true)
+                })
+            })
     }
 
     fn unheld_documents(&self, collection: &str) -> Result<u64, StoreError> {
@@ -547,144 +491,120 @@ impl DocumentStore for PgDocumentStore {
             needed.push(hint.current_epoch);
         }
         let mut keys = self.ctx.preload_epochs(&needed)?;
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let doc_id = id.to_owned();
-            let expect_c = expect.clone();
-            let env_c = envelope.clone();
-            let keys_c = keys.clone();
-            let ctx_c = self.ctx.clone();
-
-            let outcome: Result<Rev, Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = ctx_c
-                    .begin_space_write_tx(&mut client, TxMode::Derivation)
-                    .await?;
-                let mut missing = Vec::new();
-                if !keys_c.contains_key(&head.current_epoch) {
-                    missing.push(head.current_epoch);
-                }
-                for &ep in &head.live_epochs {
-                    if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                        missing.push(ep);
-                    }
-                }
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
-                let lookups = all_epoch_lookups(
-                    LookupDomain::DocId,
-                    doc_id.as_bytes(),
-                    &head.live_epochs,
-                    &keys_c,
-                )?;
-                let s = schema_c.as_str();
-                let rows = tx
-                    .query(
-                        &format!(
-                            "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
+        let doc_id = id.to_owned();
+        let expect_c = expect;
+        let env_c = envelope;
+        let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+        let rev = self
+            .ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
+                    let lookups = all_epoch_lookups(
+                        LookupDomain::DocId,
+                        doc_id.as_bytes(),
+                        &head.live_epochs,
+                        keys_c,
+                    )?;
+                    let s = schema_c.as_str();
+                    let rows = tx
+                        .query(
+                            &format!(
+                                "SELECT {DOC_HEAD_SELECT} FROM {s}.documents \
                              WHERE id_lookup OPERATOR(pg_catalog.=) ANY($1) \
                              ORDER BY id_lookup ASC FOR UPDATE"
+                            ),
+                            &[&lookups],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+
+                    let mut matched = None;
+                    for row in rows {
+                        let opened = open_document_head(&row, &space_c, keys_c)?;
+                        if opened.mirror.id == doc_id {
+                            if matched.is_some() {
+                                return Err(StoreError::Corrupt(format!(
+                                    "duplicate document `{doc_id}` across live epochs"
+                                )));
+                            }
+                            matched = Some(opened);
+                        }
+                    }
+                    let Some(prev) = matched else {
+                        return Err(StoreError::NotFound);
+                    };
+                    let prev_meta = doc_meta_from_head(&prev)?;
+                    check_expect(
+                        &expect_c,
+                        Some(prev_meta.content_hash.as_str()),
+                        Some(prev_meta.rev),
+                    )?;
+
+                    let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM {s}.documents WHERE id_lookup OPERATOR(pg_catalog.=) $1"
                         ),
-                        &[&lookups],
+                        &[&prev.id_lookup],
                     )
                     .await
                     .map_err(|e| map_pg_error(&e))?;
+                    crate::lane::codec::delete_doc_standing(
+                        &tx,
+                        &schema_c,
+                        &doc_id,
+                        &head.live_epochs,
+                        keys_c,
+                    )
+                    .await?;
 
-                let mut matched = None;
-                for row in rows {
-                    let opened = open_document_head(&row, &space_c, &keys_c)?;
-                    if opened.mirror.id == doc_id {
-                        if matched.is_some() {
-                            return Err(StoreError::Corrupt(format!(
-                                "duplicate document `{doc_id}` across live epochs"
-                            )));
-                        }
-                        matched = Some(opened);
-                    }
-                }
-                let Some(prev) = matched else {
-                    return Err(StoreError::NotFound);
-                };
-                let prev_meta = doc_meta_from_head(&prev)?;
-                check_expect(
-                    &expect_c,
-                    Some(prev_meta.content_hash.as_str()),
-                    Some(prev_meta.rev),
-                )?;
+                    let (cur_ek, cur_lk) =
+                        keys_c
+                            .get(&head.current_epoch)
+                            .ok_or(StoreError::EpochMissing {
+                                epoch: head.current_epoch,
+                            })?;
+                    // Section 3.1 / conformance `changes`: a delete change is readable by the deleted
+                    // version's access set, whatever the delete envelope carries.
+                    let change = seal_change_row(
+                        &space_c,
+                        head.current_epoch,
+                        cur_ek,
+                        cur_lk,
+                        rev,
+                        "delete",
+                        &doc_id,
+                        Some(prev_meta.content_hash.as_str().to_owned()),
+                        env_c.trace_id.clone(),
+                        env_c.principal.clone(),
+                        &env_c.observed_at,
+                        &prev.mirror.access,
+                    )?;
+                    insert_sealed_change(&tx, &schema_c, &change).await?;
 
-                let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
-                tx.execute(
-                    &format!("DELETE FROM {s}.documents WHERE id_lookup OPERATOR(pg_catalog.=) $1"),
-                    &[&prev.id_lookup],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                crate::lane::codec::delete_doc_standing(
-                    &tx,
-                    &schema_c,
-                    &doc_id,
-                    &head.live_epochs,
-                    &keys_c,
-                )
-                .await?;
+                    // Hide the deleted document's graph rows from non-derivation readers immediately.
+                    sync_graph_origin_access(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        &doc_id,
+                        &[],
+                        &head.live_epochs,
+                        keys_c,
+                    )
+                    .await?;
 
-                let (cur_ek, cur_lk) =
-                    keys_c
-                        .get(&head.current_epoch)
-                        .ok_or(StoreError::EpochMissing {
-                            epoch: head.current_epoch,
-                        })?;
-                // Section 3.1 / conformance `changes`: a delete change is readable by the deleted
-                // version's access set, whatever the delete envelope carries.
-                let change = seal_change_row(
-                    &space_c,
-                    head.current_epoch,
-                    cur_ek,
-                    cur_lk,
-                    rev,
-                    "delete",
-                    &doc_id,
-                    Some(prev_meta.content_hash.as_str().to_owned()),
-                    env_c.trace_id.clone(),
-                    env_c.principal.clone(),
-                    &env_c.observed_at,
-                    &prev.mirror.access,
-                )?;
-                insert_sealed_change(&tx, &schema_c, &change).await?;
-
-                // Hide the deleted document's graph rows from non-derivation readers immediately.
-                sync_graph_origin_access(
-                    &tx,
-                    &schema_c,
-                    &space_c,
-                    &doc_id,
-                    &[],
-                    &head.live_epochs,
-                    &keys_c,
-                )
-                .await?;
-
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(rev))
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(rev)
+                })
             })?;
-
-            match outcome {
-                Ok(rev) => {
-                    self.ctx.id_cache.evict_below_rev(rev);
-                    return Ok(rev);
-                }
-                Err(missing) => self.ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-            }
-        }
-        Err(StoreError::Busy)
+        self.ctx.id_cache.evict_below_rev(rev);
+        Ok(rev)
     }
 
     fn get_document(

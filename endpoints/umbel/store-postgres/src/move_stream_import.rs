@@ -6,31 +6,21 @@
 //! version incrementally without buffering whole-space or whole-record version payloads, and
 //! verifying `expected_content_digest` via streaming read-back before commit.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use umbel_store::archive::{
-    ArchiveHeads, ArchiveItem, ArchiveOrder, ChangeLogCheck, ContentDigestHasher,
-    MemoryArchiveState, base64url_decode, base64url_encode,
+    ArchiveHeads, ArchiveItem, ArchiveOrder, ContentDigestHasher, MemoryArchiveState,
+    base64url_decode, base64url_encode,
 };
 use umbel_store::memory::MemoryFlag;
-use umbel_store::{
-    AccessSet, Actor, ContentHash, DocGraph, DocumentWrite, Envelope, Rev, StoreError,
-    canonical_json, check_carried_record, check_identifier, record_target,
-};
+use umbel_store::{AccessSet, Actor, ContentHash, Envelope, StoreError};
 use zeroize::Zeroizing;
 
 use crate::archive::is_space_tx_empty;
 use crate::archive_keys::{DestroyedMemoryKey, PgImportReport};
-use crate::documents::insert_sealed_change;
-use crate::documents_codec::{
-    parse_change_kind, seal_change_row, seal_document_row, seal_record_row,
-};
 use crate::error::map_pg_error;
-use crate::graph::{
-    insert_sealed_graph_edge, insert_sealed_graph_node, seal_graph_edge_row, seal_graph_node_row,
-};
-use crate::memory::archive_import::StreamingMemoryImporter;
+use crate::import_items::{FinishOrder, ItemImporter};
 use crate::memory::codec::{
     MemoryRecordExtra, MemoryVersionExtra, StoredObservation, canonical_actor_string,
     encode_memory_flags, parse_body_plain, tokenize_body_columns,
@@ -42,7 +32,7 @@ use crate::seal::{
     AAD_VERSION_V1, AAD_VERSION_V2, DataKey, MemoryAad, MemorySealPart, canonical_access_tokens,
     open_memory_part, seal_memory_part, seal_mirror,
 };
-use crate::space::{PgSpaceContext, parse_rfc3339_ms, rev_to_i64};
+use crate::space::PgSpaceContext;
 use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx, lock_head, read_head_raw};
 
 /// Stream archive items directly into a move-prepared PostgreSQL target inside ONE ACID write
@@ -213,31 +203,20 @@ pub fn import_pg_move_stream_channel(
             .ok_or(StoreError::EpochMissing {
                 epoch: head.current_epoch,
             })?;
-        let s = schema.as_str();
 
-        // Lightweight metadata trackers (zero bodies/payloads retained).
         // One canonical item order for every importer (D253, #4808 review row 24).
         let mut order = ArchiveOrder::new();
-        let mut seen_docs: HashMap<String, (Rev, String, Vec<String>)> = HashMap::new();
-        let mut seen_records: HashMap<String, (Rev, String, Vec<String>)> = HashMap::new();
-        let mut seen_kind_decls: HashMap<(String, String), ContentHash> = HashMap::new();
-        let mut kinds_with_missing_standing: HashSet<(String, String)> = HashSet::new();
-        let mut change_log = ChangeLogCheck::new();
-        let mut doc_access: HashMap<String, Vec<String>> = HashMap::new();
-        let mut max_graph_rev: Rev = 0;
-
-        // Streaming memory importer handling all 5 memory archive categories in place.
-        let mut mem_importer = StreamingMemoryImporter::new(
-            s,
+        let mut importer = ItemImporter::new(
+            &schema,
             &space_id,
             &head,
+            ek,
+            lk,
             provided_keys,
             destroyed_keys,
             None,
             false,
         );
-
-        let empty_access: Vec<String> = Vec::new();
 
         let mut saw_eof = false;
         while let Some(next) = rx.recv().await {
@@ -247,363 +226,7 @@ pub fn import_pg_move_stream_channel(
             };
             item.validate()?;
             order.check(&item)?;
-            match item {
-                ArchiveItem::Document {
-                    id,
-                    rev,
-                    bytes,
-                    metadata,
-                    envelope,
-                    access,
-                    sensitivity,
-                    flags,
-                    own,
-                    held,
-                } => {
-                    if let Some(own_val) = &own {
-                        crate::lane::archive::check_own(own_val)?;
-                    }
-                    let raw_bytes = base64url_decode(&bytes)?;
-                    let mut obj = metadata
-                        .as_object()
-                        .cloned()
-                        .ok_or_else(|| StoreError::invalid("document metadata must be an object"))?;
-                    obj.insert("id".to_owned(), Value::String(id));
-                    obj.insert("envelope".to_owned(), envelope);
-                    obj.insert("access".to_owned(), json!(access));
-                    obj.insert("sensitivity".to_owned(), Value::String(sensitivity));
-                    obj.insert("flags".to_owned(), json!(flags));
-                    let meta_json = serde_json::to_string(&Value::Object(obj))
-                        .map_err(|e| StoreError::invalid(format!("document metadata json: {e}")))?;
-                    let doc = DocumentWrite::from_metadata_json(&meta_json, raw_bytes)?;
-                    doc.check_carried(&space_id)?;
-                    let canon_acc = canonical_access_tokens(doc.access.tokens());
-                    doc_access.insert(doc.id.clone(), canon_acc.clone());
-                    seen_docs.insert(
-                        doc.id.clone(),
-                        (rev, doc.content_hash.as_str().to_owned(), canon_acc),
-                    );
-                    let sealed = seal_document_row(
-                        &space_id,
-                        head.current_epoch,
-                        ek,
-                        lk,
-                        &doc,
-                        rev,
-                        held.clone(),
-                        own.clone(),
-                    )?;
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO {s}.documents \
-                             (id_lookup, rev, epoch, collection, doc_type, status, sensitivity, \
-                              flags, padded_size, updated_at, trace_id, access, wrapped_key, \
-                              sealed_id, sealed_body, sealed_meta, sealed_mirror) \
-                             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)"
-                        ),
-                        &[
-                            &sealed.id_lookup,
-                            &sealed.rev_i64,
-                            &sealed.epoch_i64,
-                            &sealed.collection,
-                            &sealed.doc_type,
-                            &sealed.status,
-                            &sealed.sensitivity,
-                            &sealed.flags,
-                            &sealed.padded_size,
-                            &sealed.updated_at,
-                            &sealed.trace_id,
-                            &sealed.access,
-                            &sealed.wrapped_key,
-                            &sealed.sealed_id,
-                            &sealed.sealed_body,
-                            &sealed.sealed_meta,
-                            &sealed.sealed_mirror,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                    let standing_own =
-                        crate::lane::codec::StoredDocOwn::from_opt_value(own.as_ref())?;
-                    let is_held = held.as_deref() == Some(doc.content_hash.as_str());
-                    crate::lane::codec::upsert_doc_standing(
-                        &tx,
-                        &schema,
-                        &space_id,
-                        head.current_epoch,
-                        ek,
-                        lk,
-                        &head.live_epochs,
-                        &keys,
-                        &crate::lane::codec::StoredDocStanding {
-                            doc_id: doc.id,
-                            rev,
-                            collection: doc.collection,
-                            content_hash: doc.content_hash.as_str().to_owned(),
-                            held: is_held,
-                            own: standing_own,
-                        },
-                    )
-                    .await?;
-                }
-                ArchiveItem::Record {
-                    ns,
-                    record_kind,
-                    id,
-                    rev,
-                    body,
-                    envelope,
-                    standing,
-                } => {
-                    let parsed_standing = match standing {
-                        Some(standing_val) => {
-                            let decl =
-                                crate::lane::archive::check_standing(&record_kind, &standing_val)?;
-                            let decl_hash = decl.hash();
-                            let nk = (ns.clone(), record_kind.clone());
-                            if let Some(prev_hash) = seen_kind_decls.get(&nk) {
-                                if *prev_hash != decl_hash {
-                                    return Err(StoreError::invalid(format!(
-                                        "archive contains conflicting declarations for record kind `{ns}/{record_kind}`"
-                                    )));
-                                }
-                            } else {
-                                seen_kind_decls.insert(nk, decl_hash);
-                            }
-                            Some((decl, standing_val))
-                        }
-                        None => None,
-                    };
-                    let env: Envelope = serde_json::from_value(envelope)
-                        .map_err(|e| StoreError::invalid(format!("record envelope: {e}")))?;
-                    check_carried_record(&ns, &record_kind, &id, &body, &env, &space_id)?;
-                    let hash = ContentHash::of(canonical_json(&body).as_bytes());
-                    let target = record_target(&ns, &record_kind, &id);
-                    let rec_access = canonical_access_tokens(&env.access);
-                    seen_records.insert(target, (rev, hash.as_str().to_owned(), rec_access.clone()));
-                    let sealed = seal_record_row(
-                        &space_id,
-                        head.current_epoch,
-                        ek,
-                        lk,
-                        &ns,
-                        &record_kind,
-                        &id,
-                        rev,
-                        &hash,
-                        &body,
-                        &env,
-                        None,
-                    )?;
-                    let rec_uid: i64 = tx
-                        .query_one(
-                            &format!(
-                                "INSERT INTO {s}.records \
-                                 (ns, kind, id_lookup, rev, epoch, updated_at, trace_id, access, \
-                                  wrapped_key, sealed_id, sealed_body, sealed_meta, sealed_mirror) \
-                                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) \
-                                 RETURNING rec_uid"
-                            ),
-                            &[
-                                &sealed.ns,
-                                &sealed.kind,
-                                &sealed.id_lookup,
-                                &sealed.rev_i64,
-                                &sealed.epoch_i64,
-                                &sealed.updated_at,
-                                &sealed.trace_id,
-                                &sealed.access,
-                                &sealed.wrapped_key,
-                                &sealed.sealed_id,
-                                &sealed.sealed_body,
-                                &sealed.sealed_meta,
-                                &sealed.sealed_mirror,
-                            ],
-                        )
-                        .await
-                        .map_err(|e| map_pg_error(&e))?
-                        .get(0);
-                    if let Some((decl, standing_val)) = &parsed_standing {
-                        crate::lane::archive::import_standing(
-                            &tx,
-                            &schema,
-                            &space_id,
-                            head.current_epoch,
-                            ek,
-                            lk,
-                            rec_uid,
-                            &ns,
-                            &id,
-                            rev,
-                            &body,
-                            &env.observed_at,
-                            &rec_access,
-                            env.principal.as_deref(),
-                            decl,
-                            standing_val,
-                        )
-                        .await?;
-                    } else {
-                        kinds_with_missing_standing.insert((ns, record_kind));
-                    }
-                }
-                ArchiveItem::Change {
-                    rev,
-                    change,
-                    target,
-                    content_hash,
-                    trace_id,
-                    at,
-                    access,
-                    principal,
-                } => {
-                    let parsed_kind = parse_change_kind(&change)?;
-                    if parse_rfc3339_ms(&at).is_none() {
-                        return Err(StoreError::invalid(format!(
-                            "invalid change timestamp `{at}`"
-                        )));
-                    }
-                    let access = access.ok_or_else(|| {
-                        StoreError::invalid("a change archive item must carry its access tokens")
-                    })?;
-                    let _ = AccessSet::new(access.iter().map(String::as_str))?;
-                    change_log.push(
-                        rev,
-                        parsed_kind,
-                        target.clone(),
-                        content_hash.clone(),
-                        &access,
-                    )?;
-                    let sealed = seal_change_row(
-                        &space_id,
-                        head.current_epoch,
-                        ek,
-                        lk,
-                        rev,
-                        &change,
-                        &target,
-                        content_hash,
-                        trace_id,
-                        principal,
-                        &at,
-                        &access,
-                    )?;
-                    insert_sealed_change(&tx, &schema, &sealed).await?;
-                }
-                ArchiveItem::Graph {
-                    origin,
-                    rev,
-                    contribution,
-                } => {
-                    check_identifier("a graph origin", &origin)?;
-                    let graph: DocGraph = serde_json::from_value(contribution)
-                        .map_err(|e| StoreError::invalid(format!("graph contribution: {e}")))?;
-                    let batch = umbel_store::GraphBatch {
-                        entries: vec![(origin.clone(), Some(graph.clone()))],
-                    };
-                    batch.check()?;
-                    max_graph_rev = max_graph_rev.max(rev);
-                    let access = doc_access.get(&origin).unwrap_or(&empty_access);
-                    for node in &graph.nodes {
-                        let sealed = seal_graph_node_row(
-                            &space_id,
-                            head.current_epoch,
-                            ek,
-                            lk,
-                            &origin,
-                            node,
-                            access,
-                        )?;
-                        insert_sealed_graph_node(&tx, &schema, &sealed).await?;
-                    }
-                    for edge in &graph.edges {
-                        let sealed = seal_graph_edge_row(
-                            &space_id,
-                            head.current_epoch,
-                            ek,
-                            lk,
-                            &origin,
-                            edge,
-                            access,
-                        )?;
-                        insert_sealed_graph_edge(&tx, &schema, &sealed).await?;
-                    }
-                }
-                ArchiveItem::Memory {
-                    id,
-                    version,
-                    state,
-                    metadata,
-                    sealed,
-                    aad,
-                    ..
-                } => {
-                    mem_importer
-                        .push_memory(
-                            &tx, &keys, ek, lk, id, version, state, metadata, sealed, aad,
-                        )
-                        .await?;
-                }
-                ArchiveItem::MemoryKey { id, key } => {
-                    mem_importer
-                        .push_memory_key(&tx, &keys, ek, lk, id, key)
-                        .await?;
-                }
-                ArchiveItem::MemoryChange {
-                    rev,
-                    change,
-                    id,
-                    record_version,
-                    trace_id,
-                    at,
-                    access,
-                    owner,
-                    agent,
-                    bytes,
-                    principal,
-                } => {
-                    mem_importer
-                        .push_memory_change(
-                            &tx,
-                            ek,
-                            lk,
-                            rev,
-                            change,
-                            id,
-                            record_version,
-                            trace_id,
-                            at,
-                            access,
-                            owner,
-                            agent,
-                            bytes,
-                            principal,
-                        )
-                        .await?;
-                }
-                ArchiveItem::MemoryErasure {
-                    owner,
-                    key_prefix,
-                    erased_at,
-                    trace_id,
-                } => {
-                    mem_importer
-                        .push_memory_erasure(&tx, ek, lk, owner, key_prefix, erased_at, trace_id)
-                        .await?;
-                }
-                ArchiveItem::MemoryReceipt {
-                    owner,
-                    authority,
-                    key,
-                    rev,
-                    at,
-                    receipt,
-                } => {
-                    mem_importer
-                        .push_memory_receipt(&tx, ek, lk, owner, authority, key, rev, at, receipt)
-                        .await?;
-                }
-            }
+            importer.push(&tx, &keys, item).await?;
         }
 
         if !saw_eof {
@@ -612,32 +235,9 @@ pub fn import_pg_move_stream_channel(
             ));
         }
 
-        // Flush and verify all staged memory records, keys, changes, erasures, and receipts.
-        mem_importer.finish(&tx, &keys, ek, lk).await?;
-
-        // Two-way document/record vs change-log agreement and graph bounds (D253).
-        change_log.finish(&seen_docs, &seen_records, max_graph_rev)?;
-        for (ns, kind) in &kinds_with_missing_standing {
-            crate::lane::mark_kind_stale_on_undeclared_put(&tx, &schema, ns, kind).await?;
-        }
-
-        let head_rev_i64 = rev_to_i64(change_log.head())?;
-        tx.execute(
-            &format!("UPDATE {s}.head SET doc_rev = $1 WHERE id OPERATOR(pg_catalog.=) 1"),
-            &[&head_rev_i64],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-
-        let applied_i64 = rev_to_i64(max_graph_rev)?;
-        tx.execute(
-            &format!("UPDATE {s}.graph_applied SET rev = $1 WHERE id OPERATOR(pg_catalog.=) 1"),
-            &[&applied_i64],
-        )
-        .await
-        .map_err(|e| map_pg_error(&e))?;
-
-        let head_after = read_head_raw(&tx, &schema).await?;
+        let head_after = importer
+            .finish(&tx, &keys, FinishOrder::MemoryFirst)
+            .await?;
         let heads = ArchiveHeads {
             documents: head_after.doc_rev,
             memory: head_after.memory_rev,
@@ -645,9 +245,14 @@ pub fn import_pg_move_stream_channel(
 
         let actual_cont = if let Some(exp) = expected_content_digest {
             let mut hasher = ContentDigestHasher::new();
-            stream_space_items_in_tx(&tx, &schema, &space_id, &keys, &head_after, &mut |it, ph| {
-                hasher.push(&it, ph)
-            })
+            stream_space_items_in_tx(
+                &tx,
+                &schema,
+                &space_id,
+                &keys,
+                &head_after,
+                &mut |it, ph| hasher.push(&it, ph),
+            )
             .await?;
             let actual = hasher.finish();
             if &actual != exp {

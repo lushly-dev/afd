@@ -15,6 +15,7 @@ use tokio_postgres::Transaction;
 use umbel_store::{ReaderFilter, Rev, StoreError};
 
 use crate::connect::PgPool;
+use crate::epoch_retry::{EpochNeed, HeadRead, Retry, TxPlan, missing_epochs};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::keyring::Keyring;
 use crate::rotation::PgKeyAdmin;
@@ -821,7 +822,7 @@ impl PgSpaceContext {
     pub(crate) fn with_read_snapshot<T, F>(
         &self,
         reader: &ReaderFilter,
-        mut f: F,
+        f: F,
     ) -> Result<T, StoreError>
     where
         F: for<'a, 'c> FnMut(
@@ -835,75 +836,59 @@ impl PgSpaceContext {
             + 'static,
         T: Send + 'static,
     {
-        enum ReadRetry {
-            MissingEpochs(Vec<u64>),
-            NeedMoveAuth,
-        }
-
         let res: Result<T, StoreError> = (|| {
             let hint = self.read_head_hint()?;
             let mut keys = self.preload_epochs(&hint.live_epochs)?;
-            let mut preloaded = sorted_epochs(&hint.live_epochs);
             let mut move_auth = if hint.store_id.starts_with("mv:") {
                 Some(self.load_move_auth_keys()?)
             } else {
                 None
             };
+            let f = Arc::new(Mutex::new(f));
 
-            let pool = self.pool.inner().clone();
-            let schema = self.schema.clone();
+            self.retry_epochs_with(
+                MAX_EPOCH_RETRIES + 1,
+                &mut keys,
+                &mut move_auth,
+                |keys, move_auth| {
+                    let preloaded = sorted_epochs(&keys.keys().copied().collect::<Vec<_>>());
+                    let tx_access = build_tx_access(reader, &preloaded, keys)?;
+                    let pool_c = self.pool.inner().clone();
+                    let schema_c = self.schema.clone();
+                    let ctx_c = self.clone();
+                    let keys_c = keys.clone();
+                    let move_auth_c = move_auth.cloned();
+                    let f_c = Arc::clone(&f);
 
-            for _ in 0..=MAX_EPOCH_RETRIES {
-                let tx_access = build_tx_access(reader, &preloaded, &keys)?;
-                let pool_c = pool.clone();
-                let schema_c = schema.clone();
-                let ctx_c = self.clone();
-                let keys_c = keys.clone();
-                let preloaded_c = preloaded.clone();
-                let move_auth_c = move_auth.clone();
-
-                let (outcome, f_back): (Result<T, ReadRetry>, F) =
-                    self.pool.runtime().block_on(async move {
+                    let outcome: Result<T, Retry> = self.pool.runtime().block_on(async move {
                         let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                         let tx = begin_read_tx(&mut client, &tx_access, true).await?;
                         let head = check_readable_head(&tx, &schema_c).await?;
                         if head.store_id.starts_with("mv:") && move_auth_c.is_none() {
-                            return Ok((Err(ReadRetry::NeedMoveAuth), f));
+                            return Ok(Err(Retry::MoveAuth));
                         }
                         ctx_c
                             .verify_head_move_access(&tx, &head, move_auth_c.as_ref())
                             .await?;
-                        let missing: Vec<u64> = head
-                            .live_epochs
-                            .iter()
-                            .copied()
-                            .filter(|ep| !preloaded_c.contains(ep))
-                            .collect();
+                        let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
                         if !missing.is_empty() {
-                            return Ok((Err(ReadRetry::MissingEpochs(missing)), f));
+                            return Ok(Err(Retry::Epochs(missing)));
                         }
-                        let result = f(&tx, &head, &tx_access, &keys_c).await?;
+                        let fut = {
+                            let mut f = f_c.lock().unwrap_or_else(PoisonError::into_inner);
+                            f(&tx, &head, &tx_access, &keys_c)
+                        };
+                        let result = fut.await?;
                         tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        Ok((Ok(result), f))
+                        Ok(Ok(result))
                     })?;
-                f = f_back;
-
-                match outcome {
-                    Ok(value) => return Ok(value),
-                    Err(ReadRetry::NeedMoveAuth) => {
+                    if matches!(outcome, Err(Retry::MoveAuth)) {
                         self.seen_mv_store
                             .store(true, std::sync::atomic::Ordering::Relaxed);
-                        move_auth = Some(self.load_move_auth_keys()?);
                     }
-                    Err(ReadRetry::MissingEpochs(missing)) => {
-                        self.ensure_epochs_loaded(&mut keys, &missing)?;
-                        preloaded.extend(missing);
-                        preloaded.sort_unstable();
-                        preloaded.dedup();
-                    }
-                }
-            }
-            Err(StoreError::Busy)
+                    Ok(outcome)
+                },
+            )
         })();
         if matches!(res, Err(StoreError::Retired { .. })) {
             self.id_cache.mark_retired();
@@ -935,39 +920,62 @@ impl PgSpaceContext {
 
         umbel_store::blocking::check()?;
         let hint = self.read_head_hint()?;
-        let mut preloaded = hint.live_epochs.clone();
-        let mut keys = self.preload_epochs(&preloaded)?;
-        let pool = self.pool.inner().clone();
+        let mut keys = self.preload_epochs(&hint.live_epochs)?;
         let schema = self.schema.clone();
         let space_id = self.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let outcome: Result<Vec<String>, Vec<u64>> =
-                self.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = check_readable_head(&tx, &schema_c).await?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-                    let s = schema_c.as_str();
-                    let mut problems = Vec::new();
+        let tx_plan = TxPlan::read(TxAccess::Admin, HeadRead::Plain);
+        self.with_epoch_tx(tx_plan, &mut keys, move |tx, _head, keys_c| {
+            let schema_c = schema;
+            let space_c = space_id;
+            Box::pin(async move {
+                let s = schema_c.as_str();
+                let mut problems = Vec::new();
 
-                    // 1. Stream `documents` headers (`DOC_HEAD_SELECT` — omits `sealed_body`).
-                    tx.batch_execute(&format!(
-                        "DECLARE doc_acc_cur NO SCROLL CURSOR FOR \
+                // 1. Stream `documents` headers (`DOC_HEAD_SELECT` — omits `sealed_body`).
+                tx.batch_execute(&format!(
+                    "DECLARE doc_acc_cur NO SCROLL CURSOR FOR \
                          SELECT {DOC_HEAD_SELECT} FROM {s}.documents"
+                ))
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+                loop {
+                    if problems.len() >= MAX_PROBLEMS {
+                        break;
+                    }
+                    let rows = tx
+                        .query(&format!("FETCH {BATCH_SIZE} FROM doc_acc_cur"), &[])
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    if rows.is_empty() {
+                        break;
+                    }
+                    for row in &rows {
+                        if problems.len() >= MAX_PROBLEMS {
+                            break;
+                        }
+                        match open_document_head(row, &space_c, keys_c) {
+                            Ok(opened) => {
+                                if opened.mirror.access.is_empty() {
+                                    problems.push(format!("document {}", opened.mirror.id));
+                                }
+                            }
+                            Err(StoreError::Corrupt(msg)) => {
+                                problems.push(format!("document mirror/access mismatch: {msg}"));
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
+                }
+                tx.batch_execute("CLOSE doc_acc_cur")
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+
+                // 2. Stream `records` in bounded batches.
+                if problems.len() < MAX_PROBLEMS {
+                    tx.batch_execute(&format!(
+                        "DECLARE rec_acc_cur NO SCROLL CURSOR FOR \
+                             SELECT {RECORD_FULL_SELECT} FROM {s}.records"
                     ))
                     .await
                     .map_err(|e| map_pg_error(&e))?;
@@ -976,7 +984,7 @@ impl PgSpaceContext {
                             break;
                         }
                         let rows = tx
-                            .query(&format!("FETCH {BATCH_SIZE} FROM doc_acc_cur"), &[])
+                            .query(&format!("FETCH {BATCH_SIZE} FROM rec_acc_cur"), &[])
                             .await
                             .map_err(|e| map_pg_error(&e))?;
                         if rows.is_empty() {
@@ -986,125 +994,72 @@ impl PgSpaceContext {
                             if problems.len() >= MAX_PROBLEMS {
                                 break;
                             }
-                            match open_document_head(row, &space_c, &keys_c) {
-                                Ok(opened) => {
-                                    if opened.mirror.access.is_empty() {
-                                        problems.push(format!("document {}", opened.mirror.id));
+                            match open_record_full(row, &space_c, keys_c) {
+                                Ok((rec, mirror, _, _, _)) => {
+                                    if mirror.access.is_empty() {
+                                        problems.push(format!(
+                                            "record {}/{}/{}",
+                                            rec.ns, rec.kind, rec.id
+                                        ));
                                     }
                                 }
                                 Err(StoreError::Corrupt(msg)) => {
-                                    problems
-                                        .push(format!("document mirror/access mismatch: {msg}"));
+                                    problems.push(format!("record mirror/access mismatch: {msg}"));
                                 }
                                 Err(err) => return Err(err),
                             }
                         }
                     }
-                    tx.batch_execute("CLOSE doc_acc_cur")
+                    tx.batch_execute("CLOSE rec_acc_cur")
                         .await
                         .map_err(|e| map_pg_error(&e))?;
-
-                    // 2. Stream `records` in bounded batches.
-                    if problems.len() < MAX_PROBLEMS {
-                        tx.batch_execute(&format!(
-                            "DECLARE rec_acc_cur NO SCROLL CURSOR FOR \
-                             SELECT {RECORD_FULL_SELECT} FROM {s}.records"
-                        ))
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                        loop {
-                            if problems.len() >= MAX_PROBLEMS {
-                                break;
-                            }
-                            let rows = tx
-                                .query(&format!("FETCH {BATCH_SIZE} FROM rec_acc_cur"), &[])
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
-                            if rows.is_empty() {
-                                break;
-                            }
-                            for row in &rows {
-                                if problems.len() >= MAX_PROBLEMS {
-                                    break;
-                                }
-                                match open_record_full(row, &space_c, &keys_c) {
-                                    Ok((rec, mirror, _, _, _)) => {
-                                        if mirror.access.is_empty() {
-                                            problems.push(format!(
-                                                "record {}/{}/{}",
-                                                rec.ns, rec.kind, rec.id
-                                            ));
-                                        }
-                                    }
-                                    Err(StoreError::Corrupt(msg)) => {
-                                        problems
-                                            .push(format!("record mirror/access mismatch: {msg}"));
-                                    }
-                                    Err(err) => return Err(err),
-                                }
-                            }
-                        }
-                        tx.batch_execute("CLOSE rec_acc_cur")
-                            .await
-                            .map_err(|e| map_pg_error(&e))?;
-                    }
-
-                    // 3. Stream `changes` in bounded batches.
-                    if problems.len() < MAX_PROBLEMS {
-                        tx.batch_execute(&format!(
-                            "DECLARE ch_acc_cur NO SCROLL CURSOR FOR \
-                             SELECT {CHANGE_FULL_SELECT} FROM {s}.changes"
-                        ))
-                        .await
-                        .map_err(|e| map_pg_error(&e))?;
-                        loop {
-                            if problems.len() >= MAX_PROBLEMS {
-                                break;
-                            }
-                            let rows = tx
-                                .query(&format!("FETCH {BATCH_SIZE} FROM ch_acc_cur"), &[])
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
-                            if rows.is_empty() {
-                                break;
-                            }
-                            for row in &rows {
-                                if problems.len() >= MAX_PROBLEMS {
-                                    break;
-                                }
-                                match open_change_full(row, &space_c, &keys_c) {
-                                    Ok((ch, mirror)) => {
-                                        if mirror.access.is_empty() {
-                                            problems.push(format!("change {}", ch.rev));
-                                        }
-                                    }
-                                    Err(StoreError::Corrupt(msg)) => {
-                                        problems
-                                            .push(format!("change mirror/access mismatch: {msg}"));
-                                    }
-                                    Err(err) => return Err(err),
-                                }
-                            }
-                        }
-                        tx.batch_execute("CLOSE ch_acc_cur")
-                            .await
-                            .map_err(|e| map_pg_error(&e))?;
-                    }
-
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok(problems))
-                })?;
-            match outcome {
-                Err(missing) => {
-                    self.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
                 }
-                Ok(problems) => return Ok(problems),
-            }
-        }
-        Err(StoreError::Busy)
+
+                // 3. Stream `changes` in bounded batches.
+                if problems.len() < MAX_PROBLEMS {
+                    tx.batch_execute(&format!(
+                        "DECLARE ch_acc_cur NO SCROLL CURSOR FOR \
+                             SELECT {CHANGE_FULL_SELECT} FROM {s}.changes"
+                    ))
+                    .await
+                    .map_err(|e| map_pg_error(&e))?;
+                    loop {
+                        if problems.len() >= MAX_PROBLEMS {
+                            break;
+                        }
+                        let rows = tx
+                            .query(&format!("FETCH {BATCH_SIZE} FROM ch_acc_cur"), &[])
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                        if rows.is_empty() {
+                            break;
+                        }
+                        for row in &rows {
+                            if problems.len() >= MAX_PROBLEMS {
+                                break;
+                            }
+                            match open_change_full(row, &space_c, keys_c) {
+                                Ok((ch, mirror)) => {
+                                    if mirror.access.is_empty() {
+                                        problems.push(format!("change {}", ch.rev));
+                                    }
+                                }
+                                Err(StoreError::Corrupt(msg)) => {
+                                    problems.push(format!("change mirror/access mismatch: {msg}"));
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        }
+                    }
+                    tx.batch_execute("CLOSE ch_acc_cur")
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                }
+
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                Ok(problems)
+            })
+        })
     }
 }
 

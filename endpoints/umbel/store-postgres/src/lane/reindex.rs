@@ -15,6 +15,7 @@ use umbel_store::{
 use crate::documents_codec::{
     CHANGE_FULL_SELECT, RECORD_FULL_SELECT, open_change_full, open_record_full,
 };
+use crate::epoch_retry::{EpochNeed, HeadRead, TxPlan};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::lane::archive::{
     materialize_legacy_standing, preserve_legacy_decisions_and_clear_standing,
@@ -30,8 +31,8 @@ use crate::lane::status::lane_status_impl;
 use crate::lane::write::find_lane_row;
 use crate::lane::{encode_vector, next_lane_id, require_ready};
 use crate::seal::{LookupDomain, canonical_access_tokens};
-use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, many_epoch_lookups, sorted_epochs};
-use crate::tx::{TxAccess, TxMode, begin_read_tx};
+use crate::space::{PgSpaceContext, many_epoch_lookups};
+use crate::tx::{TxAccess, TxMode};
 
 const CHUNK_YIELD: Duration = Duration::from_millis(5);
 
@@ -172,7 +173,6 @@ fn begin_rebuild(ctx: &PgSpaceContext, ns: &str, decl: &RecordDecl) -> Result<i6
 }
 
 type FirstPutsMap = BTreeMap<String, (Rev, String)>;
-type EmbedBatchItem = (i64, [u8; 32], String, Vec<String>);
 
 fn collect_records_and_first_puts(
     ctx: &PgSpaceContext,
@@ -181,40 +181,20 @@ fn collect_records_and_first_puts(
 ) -> Result<(Vec<String>, FirstPutsMap), StoreError> {
     let hint = ctx.read_head_hint()?;
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
     let kind_owned = kind.to_owned();
     let prefix = record_target(ns, kind, "");
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let kind_c = kind_owned.clone();
-        let prefix_c = prefix.clone();
-        let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
-        let ctx_c = ctx.clone();
-
-        type Output = (Vec<String>, BTreeMap<String, (Rev, String)>);
-        let outcome: Result<Output, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
-            let head = ctx_c.check_readable_head_auth(&tx).await?;
-            let missing: Vec<u64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|ep| !preloaded_c.contains(ep))
-                .collect();
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
+    let tx_plan = TxPlan::read(TxAccess::Derivation, HeadRead::Auth);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, _head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let kind_c = kind_owned;
+        let prefix_c = prefix;
+        Box::pin(async move {
             let s = schema_c.as_str();
             let rec_rows = tx
                 .query(
@@ -228,7 +208,7 @@ fn collect_records_and_first_puts(
                 .map_err(|e| map_pg_error(&e))?;
             let mut ids = Vec::with_capacity(rec_rows.len());
             for row in rec_rows {
-                let (rec, _, _, _, _) = open_record_full(&row, &space_c, &keys_c)?;
+                let (rec, _, _, _, _) = open_record_full(&row, &space_c, keys_c)?;
                 ids.push(rec.id);
             }
             ids.sort();
@@ -245,7 +225,7 @@ fn collect_records_and_first_puts(
                 .map_err(|e| map_pg_error(&e))?;
             let mut existing_lanes = HashSet::with_capacity(lane_rows.len());
             for row in lane_rows {
-                let opened = open_record_lane_row(&row, &space_c, &keys_c)?;
+                let opened = open_record_lane_row(&row, &space_c, keys_c)?;
                 existing_lanes.insert(opened.mirror.id);
             }
 
@@ -264,7 +244,7 @@ fn collect_records_and_first_puts(
                     .await
                     .map_err(|e| map_pg_error(&e))?;
                 for row in ch_rows {
-                    let (change, _) = open_change_full(&row, &space_c, &keys_c)?;
+                    let (change, _) = open_change_full(&row, &space_c, keys_c)?;
                     if let Some(id) = change.target.strip_prefix(&prefix_c) {
                         first
                             .entry(id.to_owned())
@@ -274,19 +254,9 @@ fn collect_records_and_first_puts(
             }
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok((ids, first)))
-        })?;
-
-        match outcome {
-            Ok(out) => return Ok(out),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded = keys.keys().copied().collect();
-                preloaded.sort_unstable();
-            }
-        }
-    }
-    Err(StoreError::Busy)
+            Ok((ids, first))
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -309,8 +279,6 @@ fn rebuild_chunk(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
@@ -329,101 +297,76 @@ fn rebuild_chunk(
         legacy_standing: Option<Json>,
     }
 
-    let mut loaded_recs: Option<Vec<LoadedRec>> = None;
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let kind_c = decl_owned.kind.clone();
-        let ids_c = chunk_vec.clone();
-        let keys_c = keys.clone();
-        let ctx_c = ctx.clone();
-
-        let outcome: Result<Option<Vec<LoadedRec>>, Vec<u64>> =
-            ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
-                let head = ctx_c.check_readable_head_auth(&tx).await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !keys_c.contains_key(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
-                let s = schema_c.as_str();
-                let current_gen: Option<i64> = tx
-                    .query_opt(
-                        &format!(
-                            "SELECT generation FROM {s}.record_kinds \
+    let (schema_r, space_r, ns_r) = (schema.clone(), space_id.clone(), ns_owned.clone());
+    let kind_r = decl_owned.kind.clone();
+    let tx_plan = TxPlan::read(TxAccess::Derivation, HeadRead::Auth);
+    let loaded = ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema_r;
+        let space_c = space_r;
+        let ns_c = ns_r;
+        let kind_c = kind_r;
+        let ids_c = chunk_vec;
+        Box::pin(async move {
+            let s = schema_c.as_str();
+            let current_gen: Option<i64> = tx
+                .query_opt(
+                    &format!(
+                        "SELECT generation FROM {s}.record_kinds \
                              WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
-                        ),
-                        &[&ns_c, &kind_c],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .map(|r| r.get(0));
-                if current_gen != Some(generation) {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Ok(None));
-                }
+                    ),
+                    &[&ns_c, &kind_c],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?
+                .map(|r| r.get(0));
+            if current_gen != Some(generation) {
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                return Ok(None);
+            }
 
-                let lookups = many_epoch_lookups(
-                    LookupDomain::RecordId,
-                    ids_c.iter().map(String::as_bytes),
-                    &head.live_epochs,
-                    &keys_c,
-                )?;
-                let rows = tx
-                    .query(
-                        &format!(
-                            "SELECT {RECORD_FULL_SELECT}, rec_uid FROM {s}.records \
+            let lookups = many_epoch_lookups(
+                LookupDomain::RecordId,
+                ids_c.iter().map(String::as_bytes),
+                &head.live_epochs,
+                keys_c,
+            )?;
+            let rows = tx
+                .query(
+                    &format!(
+                        "SELECT {RECORD_FULL_SELECT}, rec_uid FROM {s}.records \
                              WHERE ns OPERATOR(pg_catalog.=) $1 \
                                AND kind OPERATOR(pg_catalog.=) $2 \
                                AND id_lookup OPERATOR(pg_catalog.=) ANY($3)"
-                        ),
-                        &[&ns_c, &kind_c, &lookups],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                let wanted: HashSet<&str> = ids_c.iter().map(String::as_str).collect();
-                let mut out = Vec::with_capacity(rows.len());
-                for row in rows {
-                    let (rec, mirror, meta, _, _) = open_record_full(&row, &space_c, &keys_c)?;
-                    let rec_uid: i64 = row.get(13);
-                    if wanted.contains(rec.id.as_str()) {
-                        out.push(LoadedRec {
-                            rec_uid,
-                            id: rec.id,
-                            rev: rec.rev,
-                            body: rec.body,
-                            observed_at: rec.envelope.observed_at,
-                            principal: rec.envelope.principal,
-                            access: mirror.access,
-                            legacy_standing: meta.standing,
-                        });
-                    }
+                    ),
+                    &[&ns_c, &kind_c, &lookups],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            let wanted: HashSet<&str> = ids_c.iter().map(String::as_str).collect();
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let (rec, mirror, meta, _, _) = open_record_full(&row, &space_c, keys_c)?;
+                let rec_uid: i64 = row.get(13);
+                if wanted.contains(rec.id.as_str()) {
+                    out.push(LoadedRec {
+                        rec_uid,
+                        id: rec.id,
+                        rev: rec.rev,
+                        body: rec.body,
+                        observed_at: rec.envelope.observed_at,
+                        principal: rec.envelope.principal,
+                        access: mirror.access,
+                        legacy_standing: meta.standing,
+                    });
                 }
-                out.sort_by(|a, b| a.id.cmp(&b.id));
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(Some(out)))
-            })?;
-
-        match outcome {
-            Ok(Some(recs)) => {
-                loaded_recs = Some(recs);
-                break;
             }
-            Ok(None) => return Ok(ChunkOutcome::Superseded),
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    let Some(recs) = loaded_recs else {
-        return Err(StoreError::Busy);
+            out.sort_by(|a, b| a.id.cmp(&b.id));
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(Some(out))
+        })
+    })?;
+    let Some(recs) = loaded else {
+        return Ok(ChunkOutcome::Superseded);
     };
 
     // Run `extract` and `scan` synchronously (panics unwind before any DB write happens).
@@ -467,203 +410,275 @@ fn rebuild_chunk(
     let prepared = Arc::new(prepared);
 
     // 2. Write the prepared chunk inside one `head`-locked write transaction, checking generation.
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let decl_c = decl_owned.clone();
-        let kind_c = decl_owned.kind.clone();
-        let first_c = first_puts.clone();
-        let keys_c = keys.clone();
-        let prep_c = Arc::clone(&prepared);
+    let kind_c = decl_owned.kind.clone();
+    let first_c = first_puts.clone();
+    let prep_c = Arc::clone(&prepared);
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    let (chunk_res, cc) = ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let decl_c = decl_owned;
+        Box::pin(async move {
+            let s = schema_c.as_str();
+            let current_gen: Option<i64> = tx
+                .query_opt(
+                    &format!(
+                        "SELECT generation FROM {s}.record_kinds \
+                         WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2 \
+                         FOR UPDATE"
+                    ),
+                    &[&ns_c, &kind_c],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?
+                .map(|r| r.get(0));
+            if current_gen != Some(generation) {
+                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                return Ok((ChunkOutcome::Superseded, RebuildCounts::default()));
+            }
 
-        let ctx_c = ctx.clone();
-        let outcome: Result<(ChunkOutcome, RebuildCounts), Vec<u64>> =
-            ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) =
-                    ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation).await?;
-                let mut missing = Vec::new();
-                if !keys_c.contains_key(&head.current_epoch) {
-                    missing.push(head.current_epoch);
-                }
-                for &ep in &head.live_epochs {
-                    if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                        missing.push(ep);
-                    }
-                }
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
+            let (cur_ek, cur_lk) =
+                keys_c
+                    .get(&head.current_epoch)
+                    .ok_or(StoreError::EpochMissing {
+                        epoch: head.current_epoch,
+                    })?;
 
-                let s = schema_c.as_str();
-                let current_gen: Option<i64> = tx
-                    .query_opt(
-                        &format!(
-                            "SELECT generation FROM {s}.record_kinds \
-                             WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2 \
-                             FOR UPDATE"
-                        ),
-                        &[&ns_c, &kind_c],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .map(|r| r.get(0));
-                if current_gen != Some(generation) {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Ok((ChunkOutcome::Superseded, RebuildCounts::default())));
-                }
+            let mut chunk_counts = RebuildCounts::default();
+            for rec in prep_c.as_slice() {
+                chunk_counts.records += 1;
+                let existing_lane = find_lane_row(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    &head,
+                    keys_c,
+                    &ns_c,
+                    &kind_c,
+                    &rec.id,
+                )
+                .await?;
 
-                let (cur_ek, cur_lk) =
-                    keys_c
-                        .get(&head.current_epoch)
-                        .ok_or(StoreError::EpochMissing {
-                            epoch: head.current_epoch,
-                        })?;
-
-                let mut chunk_counts = RebuildCounts::default();
-                for rec in prep_c.as_slice() {
-                    chunk_counts.records += 1;
-                    let existing_lane = find_lane_row(
-                        &tx,
-                        &schema_c,
-                        &space_c,
-                        &head,
-                        &keys_c,
-                        &ns_c,
-                        &kind_c,
-                        &rec.id,
-                    )
-                    .await?;
-
-                    let Some((found, flags)) = &rec.extracted else {
-                        if let Some(old) = existing_lane {
-                            let old_lane = old.mirror.lane;
-                            let removed = tx
-                                .execute(
-                                    &format!(
-                                        "DELETE FROM {s}.record_terms WHERE lane OPERATOR(pg_catalog.=) $1"
-                                    ),
-                                    &[&old_lane],
-                                )
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
-                            for tbl in [
-                                "record_keys",
-                                "record_vectors",
-                                "record_evidence",
-                                "record_charges",
-                                "record_lane",
-                            ] {
-                                tx.execute(
-                                    &format!(
-                                        "DELETE FROM {s}.{tbl} WHERE lane OPERATOR(pg_catalog.=) $1"
-                                    ),
-                                    &[&old_lane],
-                                )
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
-                            }
-                            let removed_i64 = i64::try_from(removed).unwrap_or(0);
-                            if removed_i64 > 0 {
-                                tx.execute(
-                                    &format!(
-                                        "UPDATE {s}.record_kinds \
-                                         SET postings = GREATEST(0::bigint, postings OPERATOR(pg_catalog.-) $1) \
-                                         WHERE ns OPERATOR(pg_catalog.=) $2 AND kind OPERATOR(pg_catalog.=) $3"
-                                    ),
-                                    &[&removed_i64, &ns_c, &kind_c],
-                                )
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
-                            }
-                        }
-                        if let Some(legacy_standing) = &rec.legacy_standing {
-                            preserve_legacy_decisions_and_clear_standing(
-                                &tx,
-                                &schema_c,
-                                &space_c,
-                                &head,
-                                &keys_c,
-                                cur_ek,
-                                cur_lk,
-                                rec.rec_uid,
-                                &ns_c,
-                                &kind_c,
-                                &rec.id,
-                                &rec.access,
-                                legacy_standing,
+                let Some((found, flags)) = &rec.extracted else {
+                    if let Some(old) = existing_lane {
+                        let old_lane = old.mirror.lane;
+                        let removed = tx
+                            .execute(
+                                &format!(
+                                    "DELETE FROM {s}.record_terms WHERE lane OPERATOR(pg_catalog.=) $1"
+                                ),
+                                &[&old_lane],
                             )
-                            .await?;
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                        for tbl in [
+                            "record_keys",
+                            "record_vectors",
+                            "record_evidence",
+                            "record_charges",
+                            "record_lane",
+                        ] {
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM {s}.{tbl} WHERE lane OPERATOR(pg_catalog.=) $1"
+                                ),
+                                &[&old_lane],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
                         }
-                        // Resync retained `record_decisions` access even when the body is
-                        // unindexable so decision history stays aligned with `records.access`.
-                        resync_record_decisions_access(
+                        let removed_i64 = i64::try_from(removed).unwrap_or(0);
+                        if removed_i64 > 0 {
+                            tx.execute(
+                                &format!(
+                                    "UPDATE {s}.record_kinds \
+                                     SET postings = GREATEST(0::bigint, postings OPERATOR(pg_catalog.-) $1) \
+                                     WHERE ns OPERATOR(pg_catalog.=) $2 AND kind OPERATOR(pg_catalog.=) $3"
+                                ),
+                                &[&removed_i64, &ns_c, &kind_c],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                        }
+                    }
+                    if let Some(legacy_standing) = &rec.legacy_standing {
+                        preserve_legacy_decisions_and_clear_standing(
                             &tx,
                             &schema_c,
                             &space_c,
                             &head,
-                            &keys_c,
+                            keys_c,
+                            cur_ek,
+                            cur_lk,
+                            rec.rec_uid,
                             &ns_c,
                             &kind_c,
                             &rec.id,
                             &rec.access,
+                            legacy_standing,
                         )
                         .await?;
-                        chunk_counts.unindexed += 1;
-                        continue;
-                    };
+                    }
+                    // Resync retained `record_decisions` access even when the body is
+                    // unindexable so decision history stays aligned with `records.access`.
+                    resync_record_decisions_access(
+                        &tx,
+                        &schema_c,
+                        &space_c,
+                        &head,
+                        keys_c,
+                        &ns_c,
+                        &kind_c,
+                        &rec.id,
+                        &rec.access,
+                    )
+                    .await?;
+                    chunk_counts.unindexed += 1;
+                    continue;
+                };
 
-                    let new_wording = found.wording_hash.as_ref().map(|h| h.as_str());
-                    let lane_id = match existing_lane {
-                        Some(old) => {
-                            let lane_id = old.mirror.lane;
-                            if old.epoch != head.current_epoch {
-                                let _ = move_lane_unit_to_epoch(
+                let new_wording = found.wording_hash.as_ref().map(|h| h.as_str());
+                let lane_id = match existing_lane {
+                    Some(old) => {
+                        let lane_id = old.mirror.lane;
+                        if old.epoch != head.current_epoch {
+                            let _ = move_lane_unit_to_epoch(
+                                &tx,
+                                &schema_c,
+                                &space_c,
+                                keys_c,
+                                head.current_epoch,
+                                lane_id,
+                            )
+                            .await?;
+                        }
+                        let wording_changed =
+                            old.payload.wording_hash.as_deref() != new_wording;
+                        let new_affirmed = if wording_changed {
+                            chunk_counts.wordings_changed += 1;
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM {s}.record_evidence \
+                                     WHERE lane OPERATOR(pg_catalog.=) $1"
+                                ),
+                                &[&lane_id],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                            None
+                        } else {
+                            old.mirror.affirmed_seq
+                        };
+                        if old.mirror.match_digest != found.match_digest {
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM {s}.record_vectors \
+                                     WHERE lane OPERATOR(pg_catalog.=) $1"
+                                ),
+                                &[&lane_id],
+                            )
+                            .await
+                            .map_err(|e| map_pg_error(&e))?;
+                        }
+                        let created_rev = u64::try_from(old.mirror.created_rev).map_err(|_| {
+                            StoreError::Corrupt("negative created_rev".to_owned())
+                        })?;
+                        let access_changed = canonical_access_tokens(&old.mirror.access)
+                            != canonical_access_tokens(&rec.access);
+                        update_record_lane(
+                            &tx,
+                            &schema_c,
+                            &space_c,
+                            head.current_epoch,
+                            cur_ek,
+                            cur_lk,
+                            &RecordLaneInput {
+                                lane: lane_id,
+                                rec_uid: rec.rec_uid,
+                                ns: &ns_c,
+                                kind: &kind_c,
+                                id: &rec.id,
+                                rev: rec.rev,
+                                created_rev,
+                                created_at: &old.payload.created_at,
+                                updated_at: &rec.observed_at,
+                                extracted: found,
+                                flags,
+                                affirmed_seq: new_affirmed,
+                                access: &rec.access,
+                            },
+                        )
+                        .await?;
+                        if access_changed {
+                            // Resync retained `record_evidence`, `record_vectors`, and
+                            // `record_decisions` so newly authorized readers see consistent
+                            // standing and matching state.
+                            resync_lane_dependents_access(
+                                &tx,
+                                &schema_c,
+                                &space_c,
+                                &head,
+                                keys_c,
+                                &ns_c,
+                                &kind_c,
+                                &rec.id,
+                                lane_id,
+                                &rec.access,
+                            )
+                            .await?;
+                        }
+                        lane_id
+                    }
+                    None => {
+                        if let (Some(legacy_standing), Some(body)) =
+                            (&rec.legacy_standing, &rec.body)
+                        {
+                            let (lane_id, legacy_wording_changed) =
+                                materialize_legacy_standing(
                                     &tx,
                                     &schema_c,
                                     &space_c,
-                                    &keys_c,
-                                    head.current_epoch,
-                                    lane_id,
+                                    &head,
+                                    keys_c,
+                                    cur_ek,
+                                    cur_lk,
+                                    rec.rec_uid,
+                                    &ns_c,
+                                    &decl_c,
+                                    &rec.id,
+                                    rec.rev,
+                                    body,
+                                    &rec.observed_at,
+                                    &rec.access,
+                                    found,
+                                    flags,
+                                    legacy_standing,
                                 )
                                 .await?;
-                            }
-                            let wording_changed =
-                                old.payload.wording_hash.as_deref() != new_wording;
-                            let new_affirmed = if wording_changed {
+                            if legacy_wording_changed {
                                 chunk_counts.wordings_changed += 1;
-                                tx.execute(
-                                    &format!(
-                                        "DELETE FROM {s}.record_evidence \
-                                         WHERE lane OPERATOR(pg_catalog.=) $1"
-                                    ),
-                                    &[&lane_id],
-                                )
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
-                                None
-                            } else {
-                                old.mirror.affirmed_seq
-                            };
-                            if old.mirror.match_digest != found.match_digest {
-                                tx.execute(
-                                    &format!(
-                                        "DELETE FROM {s}.record_vectors \
-                                         WHERE lane OPERATOR(pg_catalog.=) $1"
-                                    ),
-                                    &[&lane_id],
-                                )
-                                .await
-                                .map_err(|e| map_pg_error(&e))?;
                             }
-                            let created_rev = u64::try_from(old.mirror.created_rev).map_err(|_| {
-                                StoreError::Corrupt("negative created_rev".to_owned())
-                            })?;
-                            let access_changed = canonical_access_tokens(&old.mirror.access)
-                                != canonical_access_tokens(&rec.access);
-                            update_record_lane(
+                            resync_record_decisions_access(
+                                &tx,
+                                &schema_c,
+                                &space_c,
+                                &head,
+                                keys_c,
+                                &ns_c,
+                                &kind_c,
+                                &rec.id,
+                                &rec.access,
+                            )
+                            .await?;
+                            lane_id
+                        } else {
+                            let (created_rev, created_at) = match first_c.get(&rec.id) {
+                                Some((r, at)) => (*r, at.clone()),
+                                None => (rec.rev, rec.observed_at.clone()),
+                            };
+                            let lane_id = next_lane_id(&tx, &schema_c).await?;
+                            insert_record_lane(
                                 &tx,
                                 &schema_c,
                                 &space_c,
@@ -678,180 +693,81 @@ fn rebuild_chunk(
                                     id: &rec.id,
                                     rev: rec.rev,
                                     created_rev,
-                                    created_at: &old.payload.created_at,
+                                    created_at: &created_at,
                                     updated_at: &rec.observed_at,
                                     extracted: found,
                                     flags,
-                                    affirmed_seq: new_affirmed,
+                                    affirmed_seq: None,
                                     access: &rec.access,
                                 },
                             )
                             .await?;
-                            if access_changed {
-                                // Resync retained `record_evidence`, `record_vectors`, and
-                                // `record_decisions` so newly authorized readers see consistent
-                                // standing and matching state.
-                                resync_lane_dependents_access(
-                                    &tx,
-                                    &schema_c,
-                                    &space_c,
-                                    &head,
-                                    &keys_c,
-                                    &ns_c,
-                                    &kind_c,
-                                    &rec.id,
-                                    lane_id,
-                                    &rec.access,
-                                )
-                                .await?;
-                            }
+                            resync_record_decisions_access(
+                                &tx,
+                                &schema_c,
+                                &space_c,
+                                &head,
+                                keys_c,
+                                &ns_c,
+                                &kind_c,
+                                &rec.id,
+                                &rec.access,
+                            )
+                            .await?;
                             lane_id
                         }
-                        None => {
-                            if let (Some(legacy_standing), Some(body)) =
-                                (&rec.legacy_standing, &rec.body)
-                            {
-                                let (lane_id, legacy_wording_changed) =
-                                    materialize_legacy_standing(
-                                        &tx,
-                                        &schema_c,
-                                        &space_c,
-                                        &head,
-                                        &keys_c,
-                                        cur_ek,
-                                        cur_lk,
-                                        rec.rec_uid,
-                                        &ns_c,
-                                        &decl_c,
-                                        &rec.id,
-                                        rec.rev,
-                                        body,
-                                        &rec.observed_at,
-                                        &rec.access,
-                                        found,
-                                        flags,
-                                        legacy_standing,
-                                    )
-                                    .await?;
-                                if legacy_wording_changed {
-                                    chunk_counts.wordings_changed += 1;
-                                }
-                                resync_record_decisions_access(
-                                    &tx,
-                                    &schema_c,
-                                    &space_c,
-                                    &head,
-                                    &keys_c,
-                                    &ns_c,
-                                    &kind_c,
-                                    &rec.id,
-                                    &rec.access,
-                                )
-                                .await?;
-                                lane_id
-                            } else {
-                                let (created_rev, created_at) = match first_c.get(&rec.id) {
-                                    Some((r, at)) => (*r, at.clone()),
-                                    None => (rec.rev, rec.observed_at.clone()),
-                                };
-                                let lane_id = next_lane_id(&tx, &schema_c).await?;
-                                insert_record_lane(
-                                    &tx,
-                                    &schema_c,
-                                    &space_c,
-                                    head.current_epoch,
-                                    cur_ek,
-                                    cur_lk,
-                                    &RecordLaneInput {
-                                        lane: lane_id,
-                                        rec_uid: rec.rec_uid,
-                                        ns: &ns_c,
-                                        kind: &kind_c,
-                                        id: &rec.id,
-                                        rev: rec.rev,
-                                        created_rev,
-                                        created_at: &created_at,
-                                        updated_at: &rec.observed_at,
-                                        extracted: found,
-                                        flags,
-                                        affirmed_seq: None,
-                                        access: &rec.access,
-                                    },
-                                )
-                                .await?;
-                                resync_record_decisions_access(
-                                    &tx,
-                                    &schema_c,
-                                    &space_c,
-                                    &head,
-                                    &keys_c,
-                                    &ns_c,
-                                    &kind_c,
-                                    &rec.id,
-                                    &rec.access,
-                                )
-                                .await?;
-                                lane_id
-                            }
-                        }
-                    };
+                    }
+                };
 
-                    let postings = write_lane_terms(
-                        &tx,
-                        &schema_c,
-                        &ns_c,
-                        &kind_c,
-                        lane_id,
-                        head.current_epoch,
-                        cur_lk,
-                        &rec.access,
-                        &found.terms,
-                        true,
-                    )
-                    .await?;
-                    write_lane_keys(
-                        &tx,
-                        &schema_c,
-                        &ns_c,
-                        &kind_c,
-                        lane_id,
-                        head.current_epoch,
-                        cur_lk,
-                        &rec.access,
-                        &found.keys,
-                    )
-                    .await?;
-                    write_lane_charge(
-                        &tx,
-                        &schema_c,
-                        &space_c,
-                        head.current_epoch,
-                        cur_ek,
-                        cur_lk,
-                        lane_id,
-                        &ns_c,
-                        &kind_c,
-                        rec.principal.as_deref(),
-                        postings,
-                    )
-                    .await?;
-                }
-
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok((ChunkOutcome::Done, chunk_counts)))
-            })?;
-
-        match outcome {
-            Ok((chunk_res, cc)) => {
-                counts.records += cc.records;
-                counts.unindexed += cc.unindexed;
-                counts.wordings_changed += cc.wordings_changed;
-                return Ok(chunk_res);
+                let postings = write_lane_terms(
+                    &tx,
+                    &schema_c,
+                    &ns_c,
+                    &kind_c,
+                    lane_id,
+                    head.current_epoch,
+                    cur_lk,
+                    &rec.access,
+                    &found.terms,
+                    true,
+                )
+                .await?;
+                write_lane_keys(
+                    &tx,
+                    &schema_c,
+                    &ns_c,
+                    &kind_c,
+                    lane_id,
+                    head.current_epoch,
+                    cur_lk,
+                    &rec.access,
+                    &found.keys,
+                )
+                .await?;
+                write_lane_charge(
+                    &tx,
+                    &schema_c,
+                    &space_c,
+                    head.current_epoch,
+                    cur_ek,
+                    cur_lk,
+                    lane_id,
+                    &ns_c,
+                    &kind_c,
+                    rec.principal.as_deref(),
+                    postings,
+                )
+                .await?;
             }
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok((ChunkOutcome::Done, chunk_counts))
+        })
+        })?;
+    counts.records += cc.records;
+    counts.unindexed += cc.unindexed;
+    counts.wordings_changed += cc.wordings_changed;
+    Ok(chunk_res)
 }
 
 fn end_rebuild(
@@ -1075,99 +991,75 @@ fn reindex_vectors(
         let mut embedded_in_sweep = false;
         loop {
             // Read next batch of lanes missing a vector for `model`.
-            let mut batch_res: Option<Option<Vec<EmbedBatchItem>>> = None;
-            for _ in 0..MAX_EPOCH_RETRIES {
-                let pool_c = pool.clone();
-                let schema_c = schema.clone();
-                let space_c = space_id.clone();
-                let ns_c = ns.to_owned();
-                let decl_c = decl.clone();
-                let model_c = model.clone();
-                let keys_c = keys.clone();
-                let batch_lim = MAX_MATCH_TEXTS as i64;
-                let ctx_c = ctx.clone();
-
-                type BatchOut = Option<Vec<(i64, [u8; 32], String, Vec<String>)>>;
-                let outcome: Result<BatchOut, Vec<u64>> =
-                    ctx.pool.runtime().block_on(async move {
-                        let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                        let tx = begin_read_tx(&mut client, &TxAccess::Derivation, true).await?;
-                        let head = ctx_c.check_readable_head_auth(&tx).await?;
-                        let missing: Vec<u64> = head
-                            .live_epochs
-                            .iter()
-                            .copied()
-                            .filter(|ep| !keys_c.contains_key(ep))
-                            .collect();
-                        if !missing.is_empty() {
-                            return Ok(Err(missing));
-                        }
-                        let s = schema_c.as_str();
-                        let current: Option<i64> = tx
-                            .query_opt(
-                                &format!(
-                                    "SELECT generation FROM {s}.record_kinds \
-                                     WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
-                                ),
-                                &[&ns_c, &decl_c.kind],
-                            )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?
-                            .map(|r| r.get(0));
-                        if current != Some(gen_id) {
-                            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                            return Ok(Ok(None));
-                        }
-                        require_ready(&tx, &schema_c, &ns_c, &decl_c).await?;
-                        let rows = tx
-                            .query(
-                                &format!(
-                                    "SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane l \
-                                     WHERE l.ns OPERATOR(pg_catalog.=) $1 \
-                                       AND l.kind OPERATOR(pg_catalog.=) $2 \
-                                       AND l.lane OPERATOR(pg_catalog.>) $3 \
-                                       AND l.match_digest_lookup IS NOT NULL \
-                                       AND NOT EXISTS ( \
-                                           SELECT 1 FROM {s}.record_vectors v \
-                                           WHERE v.lane OPERATOR(pg_catalog.=) l.lane \
-                                             AND v.model OPERATOR(pg_catalog.=) $4 \
-                                       ) \
-                                     ORDER BY l.lane ASC LIMIT $5"
-                                ),
-                                &[&ns_c, &decl_c.kind, &after_lane, &model_c, &batch_lim],
-                            )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?;
-                        let mut items = Vec::with_capacity(rows.len());
-                        for row in rows {
-                            let opened = open_record_lane_row(&row, &space_c, &keys_c)?;
-                            if let (Some(digest), Some(text)) = (
-                                opened.mirror.match_digest,
-                                opened.payload.texts.get(match_idx).and_then(Option::as_deref),
-                            ) {
-                                items.push((
-                                    opened.mirror.lane,
-                                    digest,
-                                    text.to_owned(),
-                                    opened.mirror.access,
-                                ));
-                            }
-                        }
+            let schema_c_o = schema.clone();
+            let space_c_o = space_id.clone();
+            let ns_c_o = ns.to_owned();
+            let decl_c_o = decl.clone();
+            let model_c_o = model.clone();
+            let batch_lim = MAX_MATCH_TEXTS as i64;
+            let tx_plan = TxPlan::read(TxAccess::Derivation, HeadRead::Auth);
+            let batch_opt = ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, _head, keys_c| {
+                let schema_c = schema_c_o;
+                let space_c = space_c_o;
+                let ns_c = ns_c_o;
+                let decl_c = decl_c_o;
+                let model_c = model_c_o;
+                Box::pin(async move {
+                    let s = schema_c.as_str();
+                    let current: Option<i64> = tx
+                        .query_opt(
+                            &format!(
+                                "SELECT generation FROM {s}.record_kinds \
+                                 WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
+                            ),
+                            &[&ns_c, &decl_c.kind],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?
+                        .map(|r| r.get(0));
+                    if current != Some(gen_id) {
                         tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        Ok(Ok(Some(items)))
-                    })?;
-
-                match outcome {
-                    Ok(opt) => {
-                        batch_res = Some(opt);
-                        break;
+                        return Ok(None);
                     }
-                    Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-                }
-            }
-            let Some(batch_opt) = batch_res else {
-                return Err(StoreError::Busy);
-            };
+                    require_ready(&tx, &schema_c, &ns_c, &decl_c).await?;
+                    let rows = tx
+                        .query(
+                            &format!(
+                                "SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane l \
+                                 WHERE l.ns OPERATOR(pg_catalog.=) $1 \
+                                   AND l.kind OPERATOR(pg_catalog.=) $2 \
+                                   AND l.lane OPERATOR(pg_catalog.>) $3 \
+                                   AND l.match_digest_lookup IS NOT NULL \
+                                   AND NOT EXISTS ( \
+                                       SELECT 1 FROM {s}.record_vectors v \
+                                       WHERE v.lane OPERATOR(pg_catalog.=) l.lane \
+                                         AND v.model OPERATOR(pg_catalog.=) $4 \
+                                   ) \
+                                 ORDER BY l.lane ASC LIMIT $5"
+                            ),
+                            &[&ns_c, &decl_c.kind, &after_lane, &model_c, &batch_lim],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    let mut items = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        let opened = open_record_lane_row(&row, &space_c, keys_c)?;
+                        if let (Some(digest), Some(text)) = (
+                            opened.mirror.match_digest,
+                            opened.payload.texts.get(match_idx).and_then(Option::as_deref),
+                        ) {
+                            items.push((
+                                opened.mirror.lane,
+                                digest,
+                                text.to_owned(),
+                                opened.mirror.access,
+                            ));
+                        }
+                    }
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(Some(items))
+                })
+                })?;
             let Some(batch) = batch_opt else {
                 return Ok((vectors_written, vectors_removed, true));
             };
@@ -1224,132 +1116,106 @@ fn reindex_vectors(
             }
 
             let ready = Arc::new(ready);
-            let mut write_res: Option<Option<u64>> = None;
-            for _ in 0..MAX_EPOCH_RETRIES {
-                let pool_c = pool.clone();
-                let schema_c = schema.clone();
-                let space_c = space_id.clone();
-                let ns_c = ns.to_owned();
-                let decl_c = decl.clone();
-                let model_c = model.clone();
-                let keys_c = keys.clone();
-                let ready_c = Arc::clone(&ready);
+            let schema_c_o = schema.clone();
+            let space_c_o = space_id.clone();
+            let ns_c_o = ns.to_owned();
+            let decl_c_o = decl.clone();
+            let model_c_o = model.clone();
+            let ready_c_o = Arc::clone(&ready);
+            let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+            let written_opt = ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema_c_o;
+                let space_c = space_c_o;
+                let ns_c = ns_c_o;
+                let decl_c = decl_c_o;
+                let model_c = model_c_o;
+                let ready_c = ready_c_o;
+                Box::pin(async move {
+                    let s = schema_c.as_str();
+                    let current: Option<i64> = tx
+                        .query_opt(
+                            &format!(
+                                "SELECT generation FROM {s}.record_kinds \
+                                 WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
+                            ),
+                            &[&ns_c, &decl_c.kind],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?
+                        .map(|r| r.get(0));
+                    if current != Some(gen_id) {
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        return Ok(None);
+                    }
+                    require_ready(&tx, &schema_c, &ns_c, &decl_c).await?;
+                    let (cur_ek, cur_lk) = keys_c
+                        .get(&head.current_epoch)
+                        .ok_or(StoreError::EpochMissing {
+                            epoch: head.current_epoch,
+                        })?;
 
-                let ctx_c = ctx.clone();
-                let outcome: Result<Option<u64>, Vec<u64>> =
-                    ctx.pool.runtime().block_on(async move {
-                        let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                        let (tx, head) =
-                            ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation)
-                                .await?;
-                        let mut missing = Vec::new();
-                        if !keys_c.contains_key(&head.current_epoch) {
-                            missing.push(head.current_epoch);
-                        }
-                        for &ep in &head.live_epochs {
-                            if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                                missing.push(ep);
-                            }
-                        }
-                        if !missing.is_empty() {
-                            return Ok(Err(missing));
-                        }
-                        let s = schema_c.as_str();
-                        let current: Option<i64> = tx
-                            .query_opt(
-                                &format!(
-                                    "SELECT generation FROM {s}.record_kinds \
-                                     WHERE ns OPERATOR(pg_catalog.=) $1 AND kind OPERATOR(pg_catalog.=) $2"
-                                ),
-                                &[&ns_c, &decl_c.kind],
-                            )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?
-                            .map(|r| r.get(0));
-                        if current != Some(gen_id) {
-                            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                            return Ok(Ok(None));
-                        }
-                        require_ready(&tx, &schema_c, &ns_c, &decl_c).await?;
-                        let (cur_ek, cur_lk) = keys_c
-                            .get(&head.current_epoch)
-                            .ok_or(StoreError::EpochMissing {
-                                epoch: head.current_epoch,
-                            })?;
+                    let mut lane_ids: Vec<i64> =
+                        ready_c.iter().map(|(l, ..)| *l).collect();
+                    lane_ids.sort_unstable();
+                    let lane_rows = tx
+                        .query(
+                            &format!(
+                                "SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane \
+                                 WHERE lane OPERATOR(pg_catalog.=) ANY($1)"
+                            ),
+                            &[&lane_ids],
+                        )
+                        .await
+                        .map_err(|e| map_pg_error(&e))?;
+                    let mut current_lanes: HashMap<i64, (Option<[u8; 32]>, u64)> =
+                        HashMap::with_capacity(lane_rows.len());
+                    for row in lane_rows {
+                        let opened = open_record_lane_row(&row, &space_c, keys_c)?;
+                        current_lanes.insert(
+                            opened.mirror.lane,
+                            (opened.mirror.match_digest, opened.epoch),
+                        );
+                    }
 
-                        let mut lane_ids: Vec<i64> =
-                            ready_c.iter().map(|(l, ..)| *l).collect();
-                        lane_ids.sort_unstable();
-                        let lane_rows = tx
-                            .query(
-                                &format!(
-                                    "SELECT {RECORD_LANE_SELECT} FROM {s}.record_lane \
-                                     WHERE lane OPERATOR(pg_catalog.=) ANY($1)"
-                                ),
-                                &[&lane_ids],
-                            )
-                            .await
-                            .map_err(|e| map_pg_error(&e))?;
-                        let mut current_lanes: HashMap<i64, (Option<[u8; 32]>, u64)> =
-                            HashMap::with_capacity(lane_rows.len());
-                        for row in lane_rows {
-                            let opened = open_record_lane_row(&row, &space_c, &keys_c)?;
-                            current_lanes.insert(
-                                opened.mirror.lane,
-                                (opened.mirror.match_digest, opened.epoch),
-                            );
-                        }
-
-                        let mut written = 0u64;
-                        for (lane, digest, encoded, access) in ready_c.as_slice() {
-                            if let Some((cur_digest, cur_epoch)) = current_lanes.get(lane)
-                                && cur_digest.as_ref() == Some(digest)
-                            {
-                                if *cur_epoch != head.current_epoch {
-                                    // Move the entire lane unit onto `current_epoch` before
-                                    // writing a new-epoch vector so the unit never straddles
-                                    // two epochs (phase 6 §4.7).
-                                    let _ = move_lane_unit_to_epoch(
-                                        &tx,
-                                        &schema_c,
-                                        &space_c,
-                                        &keys_c,
-                                        head.current_epoch,
-                                        *lane,
-                                    )
-                                    .await?;
-                                }
-                                write_lane_vector(
+                    let mut written = 0u64;
+                    for (lane, digest, encoded, access) in ready_c.as_slice() {
+                        if let Some((cur_digest, cur_epoch)) = current_lanes.get(lane)
+                            && cur_digest.as_ref() == Some(digest)
+                        {
+                            if *cur_epoch != head.current_epoch {
+                                // Move the entire lane unit onto `current_epoch` before
+                                // writing a new-epoch vector so the unit never straddles
+                                // two epochs (phase 6 §4.7).
+                                let _ = move_lane_unit_to_epoch(
                                     &tx,
                                     &schema_c,
                                     &space_c,
+                                    keys_c,
                                     head.current_epoch,
-                                    cur_ek,
-                                    cur_lk,
                                     *lane,
-                                    &model_c,
-                                    encoded,
-                                    access,
                                 )
                                 .await?;
-                                written += 1;
                             }
+                            write_lane_vector(
+                                &tx,
+                                &schema_c,
+                                &space_c,
+                                head.current_epoch,
+                                cur_ek,
+                                cur_lk,
+                                *lane,
+                                &model_c,
+                                encoded,
+                                access,
+                            )
+                            .await?;
+                            written += 1;
                         }
-                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        Ok(Ok(Some(written)))
-                    })?;
-
-                match outcome {
-                    Ok(opt) => {
-                        write_res = Some(opt);
-                        break;
                     }
-                    Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-                }
-            }
-            let Some(written_opt) = write_res else {
-                return Err(StoreError::Busy);
-            };
+                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                    Ok(Some(written))
+                })
+                })?;
             let Some(written) = written_opt else {
                 return Ok((vectors_written, vectors_removed, true));
             };

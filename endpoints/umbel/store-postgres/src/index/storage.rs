@@ -11,6 +11,7 @@ use std::sync::Arc;
 use umbel_store::{Rev, StoreError};
 
 use crate::connect::PgDedicatedConnection;
+use crate::epoch_retry::{EpochNeed, HeadRead, TxPlan, missing_epochs};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::index::codec::{
     INDEX_ATOMIC_SELECT, INDEX_CHUNK_BYTES, INDEX_FILES_SELECT, OpenedFileRow,
@@ -22,9 +23,7 @@ pub(crate) use crate::index::storage_gc::{
 };
 use crate::schema::SchemaName;
 use crate::seal::{DataKey, LookupDomain};
-use crate::space::{
-    EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, rev_to_i64, sorted_epochs,
-};
+use crate::space::{EpochKeyMap, PgSpaceContext, all_epoch_lookups, rev_to_i64};
 use crate::tx::{HeadRow, TxAccess, TxMode, begin_read_tx, begin_write_tx, check_readable_head};
 
 pub(crate) type AtomicSnapshot = (i64, HashMap<String, Vec<u8>>);
@@ -107,73 +106,43 @@ pub(crate) fn load_atomic_snapshot(
     hint_head: &HeadRow,
 ) -> Result<AtomicSnapshot, StoreError> {
     let mut keys = ctx.preload_epochs(&hint_head.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint_head.live_epochs);
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
-        let ctx_c = ctx.clone();
-
-        let outcome: Result<AtomicSnapshot, Vec<u64>> =
-            ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-                let head = ctx_c.check_readable_head_auth(&tx).await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-                let s = schema_c.as_str();
-                let meta_row = tx
-                    .query_opt(
-                        &format!(
-                            "SELECT generation, applied_rev FROM {s}.index_meta \
+    let tx_plan = TxPlan::read(TxAccess::Read(Vec::new()), HeadRead::Auth);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, _head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        Box::pin(async move {
+            let s = schema_c.as_str();
+            let meta_row = tx
+                .query_opt(
+                    &format!(
+                        "SELECT generation, applied_rev FROM {s}.index_meta \
                              WHERE id OPERATOR(pg_catalog.=) 1"
-                        ),
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?
-                    .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.index_meta row")))?;
-                let gen_i64: i64 = meta_row.get(0);
-                let applied_i64: i64 = meta_row.get(1);
+                    ),
+                    &[],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?
+                .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.index_meta row")))?;
+            let gen_i64: i64 = meta_row.get(0);
+            let applied_i64: i64 = meta_row.get(1);
 
-                let rows = tx
-                    .query(
-                        &format!("SELECT {INDEX_ATOMIC_SELECT} FROM {s}.index_atomic"),
-                        &[],
-                    )
-                    .await
-                    .map_err(|e| map_pg_error(&e))?;
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            let rows = tx
+                .query(
+                    &format!("SELECT {INDEX_ATOMIC_SELECT} FROM {s}.index_atomic"),
+                    &[],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
 
-                let manifests =
-                    validate_atomic_manifest_rows(gen_i64, applied_i64, &rows, &space_c, &keys_c)?;
-                Ok(Ok((gen_i64, manifests.files)))
-            })?;
-
-        match outcome {
-            Ok(pair) => return Ok(pair),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded.extend(missing);
-                preloaded.sort_unstable();
-                preloaded.dedup();
-            }
-        }
-    }
-    Err(StoreError::Busy)
+            let manifests =
+                validate_atomic_manifest_rows(gen_i64, applied_i64, &rows, &space_c, keys_c)?;
+            Ok((gen_i64, manifests.files))
+        })
+    })
 }
 
 enum FetchOutput {
@@ -255,33 +224,24 @@ fn fetch_segment_into(
 ) -> Result<Option<FetchResult>, StoreError> {
     let hint = ctx.read_head_hint()?;
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
     let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let name_owned = name.to_owned();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
+    ctx.retry_epochs(&mut keys, |keys| {
         let mut output = make_output()?;
         let pool_c = pool.clone();
         let schema_c = schema.clone();
         let space_c = space_id.clone();
         let name_c = name_owned.clone();
         let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
         let ctx_c = ctx.clone();
-
-        let outcome: Result<Option<FetchResult>, Vec<u64>> =
-            ctx.pool.runtime().block_on(async move {
+        ctx.pool.runtime().block_on(async move {
                 let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
                 let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
                 let head = ctx_c.check_readable_head_auth(&tx).await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !preloaded_c.contains(ep))
-                    .collect();
+                let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
                 if !missing.is_empty() {
                     return Ok(Err(missing));
                 }
@@ -440,19 +400,8 @@ fn fetch_segment_into(
                     size_bytes: primary.size_bytes,
                     bytes: maybe_buf,
                 })))
-            })?;
-
-        match outcome {
-            Ok(result) => return Ok(result),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded.extend(missing);
-                preloaded.sort_unstable();
-                preloaded.dedup();
-            }
-        }
-    }
-    Err(StoreError::Busy)
+            })
+        })
 }
 
 pub(crate) fn segment_exists(
@@ -462,37 +411,19 @@ pub(crate) fn segment_exists(
 ) -> Result<bool, StoreError> {
     let hint = ctx.read_head_hint()?;
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let name_owned = name.to_owned();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let name_c = name_owned.clone();
-        let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
-        let ctx_c = ctx.clone();
-
-        let outcome: Result<bool, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Read(Vec::new()), true).await?;
-            let head = ctx_c.check_readable_head_auth(&tx).await?;
-            let missing: Vec<u64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|ep| !preloaded_c.contains(ep))
-                .collect();
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
+    let tx_plan = TxPlan::read(TxAccess::Read(Vec::new()), HeadRead::Auth);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let name_c = name_owned;
+        Box::pin(async move {
             let lookups = all_epoch_lookups(
                 LookupDomain::IndexFile,
                 name_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let filter = if include_deleted {
@@ -512,20 +443,9 @@ pub(crate) fn segment_exists(
                 .map_err(|e| map_pg_error(&e))?
                 .get(0);
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(exists))
-        })?;
-
-        match outcome {
-            Ok(found) => return Ok(found),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded.extend(missing);
-                preloaded.sort_unstable();
-                preloaded.dedup();
-            }
-        }
-    }
-    Err(StoreError::Busy)
+            Ok(exists)
+        })
+    })
 }
 
 /// Stream a segment file's 1 MiB sealed chunks from an already-open staging [`File`] descriptor
@@ -552,7 +472,6 @@ pub(crate) fn upload_segment_from_file(
         return Err(StoreError::Frozen);
     }
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
     let move_auth = if ctx.move_writer_guard.is_some() || ctx.needs_move_auth_preload() {
         Some(ctx.load_move_auth_keys()?)
     } else {
@@ -564,27 +483,24 @@ pub(crate) fn upload_segment_from_file(
     let space_id = ctx.space_id.clone();
     let name_owned = name.to_owned();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
+    ctx.retry_epochs(&mut keys, |keys| {
         let mut file_clone = staging_file
             .try_clone()
             .map_err(|e| StoreError::Io(format!("dup staging fd for `{name}`: {e}")))?;
-        file_clone
+            file_clone
             .seek(SeekFrom::Start(0))
             .map_err(|e| StoreError::Io(format!("seek staging fd for `{name}`: {e}")))?;
-
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let name_c = name_owned.clone();
-        let dk_c = dk.clone();
-        let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
-        let guard_c = ctx.move_writer_guard.clone();
-        let move_auth_c = move_auth.clone();
-        let bound_c = ctx.bound_store_id().map(str::to_owned);
-        let ctx_c = ctx.clone();
-
-        let outcome: Result<(), Vec<u64>> = ctx.pool.runtime().block_on(async move {
+            let pool_c = pool.clone();
+            let schema_c = schema.clone();
+            let space_c = space_id.clone();
+            let name_c = name_owned.clone();
+            let dk_c = dk.clone();
+            let keys_c = keys.clone();
+            let guard_c = ctx.move_writer_guard.clone();
+            let move_auth_c = move_auth.clone();
+            let bound_c = ctx.bound_store_id().map(str::to_owned);
+            let ctx_c = ctx.clone();
+            ctx.pool.runtime().block_on(async move {
             let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
             // Do NOT lock `head FOR UPDATE` while streaming multi-MiB chunks so document writes
             // and rotation batches are never blocked by segment flushes or merges. For guarded
@@ -628,12 +544,7 @@ pub(crate) fn upload_segment_from_file(
                 }
                 head
             };
-            let missing: Vec<u64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|ep| !preloaded_c.contains(ep))
-                .collect();
+            let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
             if !missing.is_empty() {
                 return Ok(Err(missing));
             }
@@ -792,25 +703,9 @@ pub(crate) fn upload_segment_from_file(
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(Ok(()))
-        })?;
-
-        match outcome {
-            Ok(()) => return Ok(()),
-            Err(retry_epochs) => {
-                let missing: Vec<u64> = retry_epochs
-                    .into_iter()
-                    .filter(|ep| !preloaded.contains(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-    }
-    Err(StoreError::Busy)
+        })
+            })?;
+    Ok(())
 }
 
 pub(crate) fn commit_atomic_cas(
@@ -825,22 +720,19 @@ pub(crate) fn commit_atomic_cas(
         return Err(StoreError::Frozen);
     }
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
     let applied_i64 = match new_applied {
         Some(rev) => Some(rev_to_i64(rev)?),
         None => None,
     };
 
-    for _ in 0..MAX_EPOCH_RETRIES {
+    ctx.retry_epochs(&mut keys, |keys| {
         let schema_c = ctx.schema.clone();
         let space_c = ctx.space_id.clone();
         let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
         let entries_c = entries.to_vec();
         let guard_c = ctx.move_writer_guard.clone();
         let ctx_c = ctx.clone();
-
-        let outcome: Result<i64, Vec<u64>> = if let Some(conn) = dedicated_conn {
+        if let Some(conn) = dedicated_conn {
             conn.with_client(move |client_mutex| async move {
                 let mut client = client_mutex.lock().await;
                 run_atomic_cas_tx(
@@ -852,11 +744,10 @@ pub(crate) fn commit_atomic_cas(
                     applied_i64,
                     &entries_c,
                     &keys_c,
-                    &preloaded_c,
                     guard_c.as_ref(),
                 )
                 .await
-            })?
+            })
         } else {
             let pool = ctx.pool.inner().clone();
             ctx.pool.runtime().block_on(async move {
@@ -870,24 +761,12 @@ pub(crate) fn commit_atomic_cas(
                     applied_i64,
                     &entries_c,
                     &keys_c,
-                    &preloaded_c,
                     guard_c.as_ref(),
                 )
                 .await
-            })?
-        };
-
-        match outcome {
-            Ok(new_gen) => return Ok(new_gen),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded.extend(missing);
-                preloaded.sort_unstable();
-                preloaded.dedup();
-            }
+            })
         }
-    }
-    Err(StoreError::Busy)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -900,7 +779,6 @@ async fn run_atomic_cas_tx(
     applied_i64: Option<i64>,
     entries: &[(String, Vec<u8>)],
     keys: &EpochKeyMap,
-    preloaded: &[u64],
     move_writer_guard: Option<&(String, String)>,
 ) -> Result<Result<i64, Vec<u64>>, StoreError> {
     let (tx, head) = if let Some((exp_move_id, exp_store_id)) = move_writer_guard {
@@ -921,12 +799,7 @@ async fn run_atomic_cas_tx(
     } else {
         ctx.begin_space_write_tx(client, TxMode::Derivation).await?
     };
-    let missing: Vec<u64> = head
-        .live_epochs
-        .iter()
-        .copied()
-        .filter(|ep| !preloaded.contains(ep))
-        .collect();
+    let missing = missing_epochs(&head, keys, EpochNeed::Live);
     if !missing.is_empty() {
         return Ok(Err(missing));
     }

@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use umbel_store::StoreError;
 use umbel_store::lane::{LaneState, LaneStatus, RecordDecl};
 
+use crate::epoch_retry::{HeadRead, TxPlan};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::lane::codec::{RECORD_CHARGE_SELECT, open_record_charge_row};
 use crate::lane::{kind_row, lane_state};
-use crate::space::{MAX_EPOCH_RETRIES, PgSpaceContext, sorted_epochs};
+use crate::space::PgSpaceContext;
 use crate::tx::{TxAccess, begin_read_tx};
 
 fn to_u64(raw: i64) -> Result<u64, StoreError> {
@@ -59,38 +60,18 @@ pub(crate) fn lane_status_impl(
 
     let hint = ctx.read_head_hint()?;
     let mut keys = ctx.preload_epochs(&hint.live_epochs)?;
-    let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
     let decl_owned = decl.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let decl_c = decl_owned.clone();
-        let keys_c = keys.clone();
-        let preloaded_c = preloaded.clone();
-        let ctx_c = ctx.clone();
-
-        let outcome: Result<LaneStatus, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-            let head = ctx_c.check_readable_head_auth(&tx).await?;
-            let missing: Vec<u64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|ep| !preloaded_c.contains(ep))
-                .collect();
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
+    let tx_plan = TxPlan::read(TxAccess::Admin, HeadRead::Auth);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let decl_c = decl_owned;
+        Box::pin(async move {
             let s = schema_c.as_str();
             let kind = decl_c.kind.as_str();
             let state = lane_state(&tx, &schema_c, &ns_c, &decl_c).await?;
@@ -182,7 +163,7 @@ pub(crate) fn lane_status_impl(
                     .map_err(|e| map_pg_error(&e))?;
                 let mut by_principal: HashMap<String, (u64, u64)> = HashMap::new();
                 for row in charge_rows {
-                    let opened = open_record_charge_row(&row, &space_c, &keys_c)?;
+                    let opened = open_record_charge_row(&row, &space_c, keys_c)?;
                     let entry = by_principal.entry(opened.mirror.principal).or_default();
                     entry.0 = entry.0.saturating_add(1);
                     entry.1 = entry.1.saturating_add(to_u64(opened.mirror.postings)?);
@@ -218,7 +199,7 @@ pub(crate) fn lane_status_impl(
             }
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(LaneStatus {
+            Ok(LaneStatus {
                 state,
                 stored,
                 affirmed,
@@ -230,17 +211,7 @@ pub(crate) fn lane_status_impl(
                 most_records,
                 most_postings,
                 vectors,
-            }))
-        })?;
-
-        match outcome {
-            Ok(status) => return Ok(status),
-            Err(missing) => {
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                preloaded = keys.keys().copied().collect();
-                preloaded.sort_unstable();
-            }
-        }
-    }
-    Err(StoreError::Busy)
+            })
+        })
+        })
 }
