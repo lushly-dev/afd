@@ -4,8 +4,8 @@
  * `views = true`. A person's `shell-open` renders the listed view in main, in `loam-view-frame`'s two frames on the
  * sandbox origin, and this suite holds, from inside those frames, what T32 asks: the outer frame has no `allow` (no
  * `tools`), the inner one is opaque, under the view CSP with `form-action 'none'`, with no permission; its broker calls
- * its own instance's tools alone (9.3's amendment for #4860) and reads only the listed views; and the slot is the page's alone, so a reload shows none and fetches
- * nothing. Desktop's half, on the same server (`mounted/view-server.ts`), is `desktop/test/mounted-view.test.ts`.
+ * its own instance's tools alone (9.3's amendment for #4860) and reads only the listed views; it hears that its instance
+ * changed, whoever changed it (#4861); and the slot is the page's alone, so a reload shows none and fetches nothing. Desktop's half, on the same server (`mounted/view-server.ts`), is `desktop/test/mounted-view.test.ts`.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,7 @@ import {
 	type ViewServer,
 } from '../../mounted/view-server';
 import {
+	agentCall,
 	type DeploymentSite,
 	kernelCall,
 	openShell,
@@ -55,7 +56,7 @@ beforeAll(async () => {
 		'',
 		// What its view may change, as the person (#4860): Loam's name for it, so the prefix and then the server's own.
 		`[apps.${instance}.commands."${instance}-${instance}-picture-add"]`,
-		'expose = { palette = true }',
+		'expose = { palette = true, agent = true }',
 		'',
 	];
 	site = await serveDeployment({
@@ -441,6 +442,59 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		});
 		expect(text.error?.data?.code).toBe('VIEW_CALL_REFUSED');
 		expect(fixture.pictures.size).toBe(2);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
+	it('#4861: an agent’s change appears in the open view, which reads its app again', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const { inner } = await slotFrames(page);
+		// What an app's own page does: hear that its app changed, then list its pictures through its own tool.
+		await inner.evaluate(() => {
+			const view = window as unknown as {
+				rpc(method: string, params: unknown): Promise<{ result?: unknown }>;
+				heard: unknown[];
+			};
+			view.heard = [];
+			addEventListener('message', async ({ data, source }) => {
+				const changed = data?.params?.['dev.loam/eventsChanged'];
+				if (source !== parent || changed === undefined) return;
+				view.heard.push(data);
+				const { result } = (await view.rpc('tools/call', {
+					name: 'probe-picture-list',
+					arguments: {},
+				})) as { result: { structuredContent: { data: { pictures: string[] } } } };
+				(document.querySelector('h1') as HTMLElement).textContent =
+					result.structuredContent.data.pictures.join(' ');
+			});
+		});
+		const command = 'probe-probe-picture-add';
+		const allowed = (await kernelCall(page, 'autonomy-set', {
+			level: 'workspace',
+			instance: 'probe',
+			command,
+			mode: 'act',
+		})) as Answer;
+		expect(allowed.success, JSON.stringify(allowed.error)).toBe(true);
+		const picture = {
+			id: 'a',
+			name: 'a.png',
+			mimeType: 'image/png',
+			size: IMAGE.length,
+			data: Buffer.from(IMAGE).toString('base64'),
+		};
+		const added = (await agentCall(page, command, { title: 'From an agent', picture })) as Answer;
+		expect(added.success, JSON.stringify(added.error)).toBe(true);
+		await expect.poll(() => inner.locator('h1').textContent()).toContain(String(added.data?.id));
+		// The notice says that its app changed, and nothing of what.
+		expect(await inner.evaluate(() => (window as unknown as { heard: unknown[] }).heard)).toEqual([
+			{
+				jsonrpc: '2.0',
+				method: 'ui/notifications/host-context-changed',
+				params: { 'dev.loam/eventsChanged': { kinds: ['mount-mutated'] } },
+			},
+		]);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	});

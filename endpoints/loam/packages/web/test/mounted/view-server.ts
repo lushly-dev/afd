@@ -4,8 +4,9 @@
  * `createMcpHandler` with one command, which lists two `ui://` views and serves a third it does not list, recording each
  * read it is asked for. It also advertises one resource template, `<prefix>://images/{id}`, by which its view reads
  * {@link IMAGE}, a PNG (9.3's amendment for #4859): AFD's server lists no templates of its own, so that one method is
- * answered here. Its second command, `<prefix>-picture-add`, takes a picture its view hands it (9.3's amendment for
- * #4860) and keeps it under an id of its own.
+ * answered here. `<prefix>-picture-add` takes a picture its view hands it (9.3's amendment for #4860) and keeps it under an
+ * id of its own, and `<prefix>-picture-list` answers those ids, which a view reads again when it hears of a change
+ * (#4861).
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -122,6 +123,14 @@ export async function startViewServer(
 				expose: { mcp: true, palette: true, agent: true },
 				input: z.object({}),
 				handler: async () => success({ pong: true }),
+			}),
+			defineCommand({
+				name: `${prefix}-picture-list`,
+				description: 'List the ids of the pictures it keeps',
+				mutation: false,
+				expose: { mcp: true, palette: true, agent: true },
+				input: z.object({}),
+				handler: async () => success({ pictures: [...pictures.keys()] }),
 			}),
 			defineCommand({
 				name: `${prefix}-picture-add`,

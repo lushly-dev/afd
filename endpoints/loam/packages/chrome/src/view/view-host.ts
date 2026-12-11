@@ -25,8 +25,11 @@ export interface ViewHostContext {
 	'dev.loam/document'?: DocumentRefV1;
 	/** The app's own settings sections that changed, by full id (phase 4 specification, 3.8). */
 	'dev.loam/settingsChanged'?: string[];
-	/** Phase 5's 9.2: a wakeup for an app with the `events` grant. */
-	'dev.loam/eventsChanged'?: EventHintV1;
+	/**
+	 * Phase 5's 9.2: a wakeup for an app with the `events` grant. A mounted view's names the kind alone, with no cursor:
+	 * it reads no event (9.3's amendment for #4861).
+	 */
+	'dev.loam/eventsChanged'?: EventHintV1 | Pick<EventHintV1, 'kinds'>;
 	/**
 	 * MCP Apps' host styles: only `css.fonts`, the shell's `@font-face` rules with each file inline (6.2). Phase 1
 	 * still omits `variables`, which MCP Apps closes to its own names; the tokens are `dev.loam/tokens`.

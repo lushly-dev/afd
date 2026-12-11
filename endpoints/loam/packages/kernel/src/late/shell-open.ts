@@ -21,6 +21,7 @@ import { projectNotFound, sessionActor } from '../scope/middleware.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { McpToolCallResult, MountedUiSlotV1, ResourceLinkV2, ViewBroker } from '../types.js';
+import type { Bus } from './events.js';
 
 /** A `ui://` URI: 1 to 256 characters, printable ASCII with no space or control character, and that scheme alone. */
 const UI_URI = /^ui:\/\/[!-~]{1,251}$/;
@@ -152,7 +153,8 @@ export interface ShellOpenParts {
 export function createShellOpen(
 	given: ShellOpenDeps,
 	editorOwner: () => Promise<string | null>,
-	commandOf: (name: string) => Held
+	commandOf: (name: string) => Held,
+	mounts: Bus['mounts']
 ): ShellOpenParts {
 	const deps = {
 		...given,
@@ -423,8 +425,12 @@ export function createShellOpen(
 				const { instance, scope: at } = target;
 				clearSlot();
 				let open = true;
+				const live = () => open && stayed();
+				/** What the page asked to be told, each ended with the slot. */
+				const told = new Set<() => void>();
 				revokeSlot = () => {
 					open = false;
+					for (const stop of told) stop();
 				};
 				slot = {
 					instance,
@@ -436,12 +442,30 @@ export function createShellOpen(
 						{
 							view: (uri) => deps.apps().mountedView?.(instance, uri, at),
 							asset: (uri) => deps.apps().mountedAsset?.(instance, uri, at),
-							call: (params) => deps.apps().mountedCall?.(instance, params, at),
+							call(params) {
+								const running = deps.apps().mountedCall?.(instance, params, at);
+								// Left running when this view closed, it answers no one: the view opened since reads again.
+								running?.then(
+									({ isError }) => {
+										if (!live() && !isError) mounts.changed(instance, at);
+									},
+									() => {}
+								);
+								return running;
+							},
 						},
 						deps.limits,
 						() => (deps.clock ?? Date).now(),
-						() => open && stayed()
+						live
 					),
+					onChange(listener) {
+						if (!open) return;
+						told.add(
+							mounts.watch(instance, at, () => {
+								if (live()) listener({ kinds: ['mount-mutated'] });
+							})
+						);
+					},
 				};
 				deps.scope.note(context.traceId, { mountedUi: slot });
 			}

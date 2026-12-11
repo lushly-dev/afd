@@ -563,6 +563,11 @@ export interface MountedUiSlotV1 {
 	readonly scope: ScopeV1;
 	readonly source: { read(uri: string): Promise<{ html: string }> };
 	readonly view: ViewBroker;
+	/**
+	 * Told when a call the view did not make changed its instance's state, until the slot drops: that it changed, and
+	 * nothing of what (9.3's amendment for #4861). The view reads again through its tools.
+	 */
+	onChange(listener: (hint: Pick<EventHintV1, 'kinds'>) => void): void;
 }
 
 /**
