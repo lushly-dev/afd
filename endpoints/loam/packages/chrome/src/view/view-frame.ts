@@ -6,7 +6,7 @@
 
 import { attr, css, FASTElement, html, observable, when } from '@lushly-dev/fast-element';
 import type { AppPort, ViewBroker, WorkerViewBroker } from '@lushly-dev/loam-kernel';
-import type { DocumentChangeV1, DocumentRefV1, EventHintV1 } from '@lushly-dev/loam-sdk';
+import type { DocumentChangeV1, DocumentRefV1 } from '@lushly-dev/loam-sdk';
 import { ProxyChannel } from './channel.js';
 import { viewFonts } from './fonts.js';
 import { readTokens } from './tokens.js';
@@ -251,8 +251,11 @@ export class LoamViewFrame extends FASTElement {
 
 	#gone: (() => void) | undefined;
 
-	/** Events this app may read were projected: `host-context-changed` with `dev.loam/eventsChanged` (phase 5's 9.2). */
-	eventsChanged(hint: EventHintV1): void {
+	/**
+	 * Events this app may read were projected, or a mounted view's app changed: `host-context-changed` with
+	 * `dev.loam/eventsChanged` (phase 5's 9.2, and 9.3's amendment for #4861).
+	 */
+	eventsChanged(hint: ViewHostContext['dev.loam/eventsChanged']): void {
 		this.#host?.changeContext({ 'dev.loam/eventsChanged': hint });
 	}
 

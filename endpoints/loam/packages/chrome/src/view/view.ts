@@ -133,4 +133,6 @@ export async function showMountedView(
 		theme: () => (shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light'),
 	});
 	main.append(frame);
+	// Told until the slot drops, which ends it in the kernel.
+	slot.onChange((hint) => frame.eventsChanged(hint));
 }

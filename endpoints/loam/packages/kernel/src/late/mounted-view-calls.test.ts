@@ -320,7 +320,7 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 	});
 
 	it('P5-B3: asks the person before a tool its server holds, which the view cannot approve', async () => {
-		const { made, call, ran } = await opened();
+		const { made, slot, call, ran } = await opened();
 		const draft = answered(
 			await call('mailfix-draft-create', { thread: 'thr_1', body: 'Yes, see you then.' })
 		);
@@ -331,7 +331,7 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 		expect(asked.error?.code).toBe('CONFIRMATION_PENDING');
 		expect(ran()).not.toContain('mailfix-draft-send');
 		// The question is the app's, waiting in the inbox for the person.
-		const inbox = await made.kernel.call<{ items: Array<{ source?: string }> }>(
+		const inbox = await made.kernel.call<{ notifications: Array<{ id: string }> }>(
 			'notification-list'
 		);
 		expect(JSON.stringify(inbox.data)).toContain('mailfix-draft-send');
@@ -339,6 +339,16 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 		await expect(
 			call('notification-act', { id: 'ntf_1', action: 'confirm' })
 		).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+		// Once the person answers, the view hears that its app changed: its own call said only that it waits (#4861).
+		const told = vi.fn();
+		slot.onChange(told);
+		const sent = await made.kernel.call('notification-act', {
+			notification: inbox.data?.notifications[0]?.id,
+			answer: 'confirm',
+		});
+		expect(sent.success, JSON.stringify(sent.error)).toBe(true);
+		expect(ran()).toContain('mailfix-draft-send');
+		expect(told).toHaveBeenCalledTimes(1);
 	});
 
 	it('P5-B3: keeps every other argument within inputBytes, and each other message within messageBytes', async () => {
@@ -375,6 +385,51 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 		expect(slot.view.admit?.(message('tools/call', 1_000))).toBeUndefined();
 	});
 
+	it('P5-B3: tells the view its app changed, whoever changed it but itself, and nothing of what (#4861)', async () => {
+		const { app, made, slot, call, ran } = await opened();
+		const told = vi.fn();
+		slot.onChange(told);
+		const { kernel } = made;
+		// An agent's call, then the person's from elsewhere in the shell: each tells of the change alone.
+		const archived = await kernel.agent.call('mailfix-thread-archive', { thread: 'thr_1' });
+		expect(archived.success, JSON.stringify(archived.error)).toBe(true);
+		expect(told.mock.calls).toEqual([[{ kinds: ['mount-mutated'] }]]);
+		const drafted = { thread: 'thr_1', body: 'Yes.' };
+		await kernel.call('mailfix-draft-create', drafted);
+		expect(told).toHaveBeenCalledTimes(2);
+		// Not a read, a call that failed, another app's change, or the view's own, which has its answer.
+		await kernel.agent.call('mailfix-thread-list', {});
+		expect((await kernel.agent.call('mailfix-thread-archive', { thread: 'none' })).success).toBe(
+			false
+		);
+		await kernel.call('project-create', { name: 'Orchard', slug: 'orchard' });
+		expect(answered(await call('mailfix-draft-create', drafted)).success).toBe(true);
+		expect(told).toHaveBeenCalledTimes(2);
+		// One the view made, left running when it closed, which answers no one: the view opened since is told.
+		const waiting = call('mailfix-picture-wait', {}).catch(() => {});
+		await vi.waitFor(() => expect(ran()).toContain('mailfix-picture-wait'));
+		await kernel.call('section-open', { section: 'inbox' });
+		let reopened: MountedUiSlotV1 | undefined;
+		kernel.subscribe(({ mountedUi }) => {
+			if (mountedUi) reopened = mountedUi;
+		});
+		expect((await kernel.call('shell-open', CANVAS)).success).toBe(true);
+		const toldAgain = vi.fn();
+		reopened?.onChange(toldAgain);
+		// Its own call tells it nothing meanwhile, or a page whose reads count as changes would read without end.
+		const own = { name: 'mailfix-draft-create', arguments: drafted };
+		expect(answered((await reopened?.view.toolsCall(own)) as never).success).toBe(true);
+		expect(toldAgain).not.toHaveBeenCalled();
+		app.answerHeld();
+		await waiting;
+		expect(toldAgain).toHaveBeenCalledTimes(1);
+		// A dropped view is told nothing, even one that asks late.
+		await kernel.call('section-open', { section: 'inbox' });
+		slot.onChange(told);
+		expect((await kernel.call('mailfix-draft-create', drafted)).success).toBe(true);
+		expect(told).toHaveBeenCalledTimes(2);
+	});
+
 	it('P5-B3: makes eight calls at once, and tells a closed view nothing of one still running', async () => {
 		const { app, made, call, ran } = await opened();
 		const { SLOT_CALLS_IN_FLIGHT } = await import('./shell-open.js');
@@ -400,37 +455,46 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 	});
 
 	it('#4893: answers nothing once its person signs out, while the shell still settles that', async () => {
-		const { made, slot, call, ran } = await opened({
+		const { app, made, slot, call, ran } = await opened({
 			identity: IDENTITY,
 		});
 		const read = () => slot.view.resourcesRead({ uri: 'ui://mailfix/canvas' });
 		expect((await read()).contents).toHaveLength(1);
-		// The store answers nothing from the sign-out on, so what `settle` awaits before it drops the slot is held.
+		// The store lists no settings from the sign-out on, which `settle` awaits before it drops the slot.
 		const store = made.store as MemoryAdapter;
 		let release: () => void = () => {};
 		const gate = new Promise<void>((resolve) => (release = resolve));
-		for (const method of ['get', 'list'] as const) {
-			const original = store[method].bind(store) as (...args: unknown[]) => Promise<unknown>;
-			vi.spyOn(store, method).mockImplementation((async (...args: unknown[]) => {
-				if (made.auth?.getSession().status !== 'authenticated') await gate;
-				return original(...args);
-			}) as never);
-		}
+		const list = store.list.bind(store) as (...args: unknown[]) => Promise<unknown>;
+		vi.spyOn(store, 'list').mockImplementation((async (...args: unknown[]) => {
+			const signedIn = made.auth?.getSession().status === 'authenticated';
+			if (!signedIn && args[0] === 'settings') await gate;
+			return list(...args);
+		}) as never);
+		const told = vi.fn();
+		slot.onChange(told);
 		const dropped: KernelEvent[] = [];
 		made.kernel.subscribe((event) => {
 			if (event.mountedUi === null) dropped.push(event);
 		});
+		// Changes the app after the sign-out, for the view to be told nothing of.
+		const changing = made.kernel.call('mailfix-picture-wait', {});
+		await vi.waitFor(() => expect(ran()).toEqual(['mailfix-picture-wait']));
 		const signedOut = made.kernel.call('auth-sign-out');
 		try {
 			await vi.waitFor(() => expect(made.auth?.getSession().status).toBe('unauthenticated'));
+			app.answerHeld();
+			await vi.waitFor(async () =>
+				expect((await made.journal.read()).at(-1)?.command).toBe('mailfix-picture-wait')
+			);
+			expect(told).not.toHaveBeenCalled();
 			const closed = { message: 'This mounted view was closed' };
 			await expect(read()).rejects.toMatchObject(closed);
 			await expect(call('mailfix-picture-wait', {})).rejects.toMatchObject(closed);
 			expect(dropped).toEqual([]);
-			expect(ran()).toEqual([]);
+			expect(ran()).toEqual(['mailfix-picture-wait']);
 		} finally {
 			release();
-			await signedOut;
+			await Promise.all([signedOut, changing]);
 			vi.restoreAllMocks();
 		}
 		expect(dropped).toHaveLength(1);

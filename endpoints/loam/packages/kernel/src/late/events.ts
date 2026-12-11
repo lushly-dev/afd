@@ -34,6 +34,7 @@ import type {
 	BusNotesV1,
 	BusRunNoteV1,
 } from '../settings/confirmation-parts.js';
+import { createMountWatch, type MountWatch } from './mount-watch.js';
 
 export const EVENT_TABLE = 'event';
 export const EVENT_META_TABLE = 'event_meta';
@@ -725,6 +726,8 @@ export interface Bus {
 		listener: (hint: EventHintV1) => void,
 		boundScope?: ScopeV1
 	): () => void;
+	/** A mounted view's push (9.3's amendment for #4861). */
+	mounts: MountWatch;
 }
 
 /** Entries written in one atomic batch at most, so the first catch-up of an existing journal is bounded. */
@@ -826,6 +829,13 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		listener: (hint: EventHintV1) => void;
 		pending?: { kinds: Set<EventKindV1>; instances: Set<string> };
 	}>();
+	const mounts = createMountWatch(
+		(entry) => projectEntry(entry, deps.workspace(), deps.apps(), deps.isMutation),
+		(scope) => {
+			const id = shellPerson();
+			return deps.allows((id === undefined ? id : { kind: 'human', id }) as AccessActorV1, scope);
+		}
+	);
 	let flushing = false;
 	const notify = () => {
 		if (flushing) return;
@@ -1339,6 +1349,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		command,
 		ack: ackCommand,
 		appended(entry) {
+			if (!deps.replaying()) mounts.tell(entry);
 			if (deps.replaying() || !deps.local || entry.seq <= decidedThrough || live.has(entry.seq))
 				return;
 			// Decided now, with the state this entry left; queued once every entry before it is (by `advance`, or the
@@ -1364,6 +1375,7 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 			listeners.add(held);
 			return () => void listeners.delete(held);
 		},
+		mounts,
 	};
 	// A replay's journal stays empty, so `replayKernel` hands the bus the original entries itself, through here.
 	if (given.internals?.replaying) given.internals.events = bus;

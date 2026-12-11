@@ -965,7 +965,7 @@ export async function createLateParts(
 			emit: deps.emit,
 		});
 	}
-	shellOpen = createShellOpen(deps, editor.owner, (name) => byName.get(name));
+	shellOpen = createShellOpen(deps, editor.owner, (name) => byName.get(name), bus.mounts);
 	const byName: Map<string, ZodCommandDefinition> = new Map(
 		[
 			...boot,

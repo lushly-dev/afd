@@ -1003,6 +1003,54 @@ describe('P7-C2: event-ack and event-list’s since: acked (13.2, D232)', () => 
 		expect((await list(bus, {}, 'watch', 'ada')).data?.events).toEqual([]);
 	});
 
+	it('P5-B3: tells a mounted view of its instance’s changes in its own project and the workspace, hosted too (#4861)', () => {
+		const deps: BusDeps = {
+			store: new MemoryAdapter(),
+			scope: {
+				workspace: { id: 'personal', name: 'Personal' },
+				allows: (actor: unknown, scope: { project?: string }) =>
+					scope.project !== 'prj_secret' || (actor as { id?: string } | undefined)?.id !== 'ada',
+			} as unknown as ScopeRuntime,
+			apps: () =>
+				({
+					owners: new Map([
+						['mail-thread-archive', { instance: 'mail', recorded: true }],
+						['work-thread-archive', { instance: 'work', recorded: true }],
+					]),
+				}) as unknown as AppsRuntime,
+			isMutation: () => true,
+			identity: { mode: 'provider' },
+			// A hosted page projects no event table, and its view is told all the same.
+			deployment: { host: { kind: 'hosted' } },
+		};
+		const bus = createBus(deps, () => 'ada');
+		const told: string[] = [];
+		const atlas = { workspace: 'personal', project: 'prj_atlas' };
+		const stop = bus.mounts.watch('mail', atlas, () => told.push('atlas'));
+		bus.mounts.watch('mail', { workspace: 'personal' }, () => told.push('workspace'));
+		const changed = (command: string, scope: object, input: unknown = {}) => {
+			const made = entry(command, { input });
+			bus.appended({ ...made, context: { ...made.context, scope } } as JournalEntry);
+			return told.splice(0);
+		};
+		expect(changed('mail-thread-archive', atlas)).toEqual(['atlas', 'workspace']);
+		expect(changed('mail-thread-archive', { workspace: 'personal' })).toEqual([
+			'atlas',
+			'workspace',
+		]);
+		expect(changed('mail-thread-archive', { ...atlas, project: 'prj_beacon' })).toEqual([
+			'workspace',
+		]);
+		// A project the person signed in may not enter: a task another person left there, settled on this page.
+		expect(changed('mail-thread-archive', { ...atlas, project: 'prj_secret' })).toEqual([]);
+		expect(changed('work-thread-archive', atlas)).toEqual([]);
+		// Work its server finished after the call that started it answered.
+		const settled = { instance: 'mail', command: 'mail-thread-archive', mutation: true };
+		expect(changed('task-settle', atlas, { ...settled, scope: atlas })).toHaveLength(2);
+		stop();
+		expect(changed('mail-thread-archive', atlas)).toEqual(['workspace']);
+	});
+
 	it('P7-C2: answers two acknowledgements of one consumer in the order written, each the cursor it replaced', async () => {
 		// A store whose cursor reads answer late, so each acknowledgement reads before either writes.
 		const store = new MemoryAdapter();
