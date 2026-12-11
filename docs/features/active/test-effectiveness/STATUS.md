@@ -48,6 +48,67 @@ the decisions taken since.
 
 ## Findings
 
+### 2026-12-11: the collectors on 0.24.0 and the 7-day rebuild counts
+
+- Botcore `0.22.0` (#4676, publish run 48035056203) first shipped the 6 Dec audit's fact fixes
+  (#4549 closing #4470, #4471 and #4472; #4579 closing #4527), where `shadow-1` (and the peer
+  collectors on `0.22.0`) stopped on a bare `gh: HTTP 404` job log (`ci-ok` in run 48061702503,
+  job 147461163529). Botcore `0.24.0` (#4820, tag `botcore-v0.24.0`, publish run 48477917629,
+  published 2026-12-10) added #4775 (closing #4769) so that job is recorded `log-gone` and
+  failed-log reads continue. All three collecting machines (`hero`, `random` and `shadow-1`) moved
+  from `0.22.0` to `0.24.0` on 2026-12-10 (`shadow-1`'s `--rebuild` from `2026-12-04T00:00:00Z`
+  began at 07:47:35 UTC; `hero` and `random` upgraded around 07:48 UTC per the Factory Manager).
+- Completeness as of 2026-12-11 08:12 UTC: `hero` (`ci: read`, 07:07 UTC) and `random` (`ci: read`,
+  07:40 UTC) report complete coverage for the `2026-12-05` window (which confirms every attempt in
+  the window has current-rule data, though not that every older passed attempt was re-read).
+  `shadow-1` still reports `ci: partly` at 08:10 UTC (stopped on `"GitHub stopped answering as
+  expected"`, with `0` failed logs, `0` attempts, `0` summaries, `0` PRs and `0` paths left, and
+  `3,505` passed run attempts from `2026-12-05` older than its rebuild start). Across the merged
+  record (`load_record` over all three machines), all `26,164` completed non-`NOT_RUN` run attempts
+  (`26,109` distinct runs) created from `2026-12-05` onward hold current-rule `steps` lines (`0`
+  missing, `0` older rules): `22,659` were re-read after `shadow-1`'s rebuild began and `3,505`
+  passed attempts from `2026-12-05` keep current-rule `steps` lines from `2026-12-08`.
+  `botcore gate-outcome-report --by check --days 7 --json` reports every source `read`,
+  `window_listed: 1.0` (listed until `2026-12-11T07:59:33Z`), `steps_share: 1.0`,
+  `steps_unreadable: 0` and `commands_share: 1.0`.
+- Facts filled in across the merged record:
+  - Failed-job logs (`#4472`): `740` `tests` lines (`581` for run attempts created `>= 2026-12-05`),
+    holding `241` jobs `read` with failing test names (`499` failing test entries across `179`
+    distinct test names), `569` `none`, `3` `log-gone` and `0` `unreadable` (up from `16` `tests`
+    lines on 2026-12-07 and `155` distinct `tests` lines, `50` naming failing tests, before the
+    `0.24.0` rebuild began at 2026-12-10 07:47 UTC). In the 7-day report, `named_tests_share` is
+    `0.477` for `merge_group`, `0.302` for `pull_request`, `0.75` for `workflow_dispatch` and `0.0`
+    for `local`.
+  - Tested bases (`#4470`) and PR numbers (`#4471`): `1,903` run attempts carry `tested_base`
+    overall (`1,631` of `11,416` `pull_request` run attempts, covering `11,361` distinct runs,
+    created `>= 2026-12-05`, where `4` lack a PR number).
+- Rebuilt 7-day window (`failed_at >= 2026-12-05`, `602` pairs: `431` CI and `171` local):
+  - CI pairs (`431` total: `410` with facts, `21` `superseded`, `0` `unresolved`):
+    - Runner `context`: `389` `same`, `19` `differs`, `2` `unknown` (`0.5%` of the `410` CI pairs
+      with facts, vs `192` of `194` sampled in the 6 Dec audit).
+    - `base`: `209` `moved`, `174` `same`, `27` `unknown` (`6.6%` of the `410` CI pairs with facts,
+      all `pull_request` runs).
+    - Failing tests: `152` of all `431` CI pairs (`35.3%`) name failing tests (`114` with
+      `tests_passed_later: true`), vs `1` of `1,537` pairs in the 6 Dec audit.
+    - Labels: `base-moved` `209`, `repeat-passed` `108`, `mixed` `63`, `superseded` `21`,
+      `tests-changed` `16`, `tests-weakened` `6`, `likely-catch` `5` and `confirmed-catch` `3`.
+  - Local pairs (`171` total, all with facts): `repeat-passed` `95`, `tests-changed` `39`,
+    `base-moved` `21`, `mixed` `11` and `likely-catch` `5`; all `171` have `context: same` (`150`
+    `base: same`, `21` `base: moved`).
+- Full merged record (`2,399` pairs, `failed_at` `2026-11-23` to `2026-12-11`: `1,958` CI and `441`
+  local): `1,401` CI pairs carry facts (`344` `unresolved`, `213` `superseded`), `188` name failing
+  tests (`138` with `tests_passed_later: true`), and labels across all `1,958` CI pairs are
+  `base-moved` `608`, `mixed` `565`, `unresolved` `344`, `superseded` `213`, `repeat-passed` `132`,
+  `tests-changed` `49`, `likely-catch` `33`, `tests-weakened` `11` and `confirmed-catch` `3`. Pairs
+  predating `2026-12-05` account for `863` of `865` `context: unknown` and `529` of `556`
+  `base: unknown` CI pairs.
+- These counts do not repeat the 2026-12-06 blind re-read of every fifth pair; phase 3 stays open
+  until a fresh session runs that blind re-read on the rebuilt record. The rebuild read-order fix
+  (#4799, merged in #4839 after `0.24.0`) shipped in Botcore `0.25.0` (#4905, tag
+  `botcore-v0.25.0`, publish run 48737189697, published 2026-12-11 07:51 UTC), which was installed
+  on `shadow-1` at 07:52 UTC before its 07:58 UTC hourly pass (so `shadow-1`'s 08:10 UTC reading
+  ran on `0.25.0`).
+
 ### 2026-12-08: the collectors on 0.21.0 (#4503)
 
 - 0.21.0 (published 2026-12-07, carrying #4435) is on PyPI as publish run 47789262913 attested
@@ -697,9 +758,11 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
   removed: first reading done on 2026-12-06 (#3943; see that day's finding). `mixed` and
   `superseded` disagree because of wrong or missing facts, not because of `classify_pair`; of the
   three `tests-changed` disagreements, one is a wrong base (#4470), one unreadable and one the
-  reader's error. The three causes are fixed in the branch `t3/fix-testing-bug-sweep` (see
-  2026-12-07's finding); phase 3 stays open until a release carries them to the collecting
-  machines and the audit is read again.
+  reader's error. The three causes are merged (#4549, #4579; see 2026-12-07's finding), shipped in
+  Botcore `0.22.0` (#4676), and unblocked past the bare-404 job-log stop on all three collecting
+  machines in `0.24.0` (#4820, carrying #4775; see 2026-12-11's finding for the rebuilt 7-day
+  counts). Phase 3 stays open until the blind re-read of every fifth pair runs again on the rebuilt
+  record.
 
 ## Phase 4. Replay and decisions
 
