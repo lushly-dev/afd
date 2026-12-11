@@ -1,5 +1,7 @@
 # Phase 7 specification: distribution and guides
 
+Epic: [#4914](https://github.com/lushly-dev/afd/issues/4914).
+
 | Field | Value |
 | --- | --- |
 | Phase | 7, distribution and guides ([architecture section 9](../../architecture.md#9-phases)) |
@@ -734,18 +736,18 @@ reason, or is split; steps 1 and 5b name which.
 | Step | Work | Depends on | Done when |
 | --- | --- | --- | --- |
 | 1 | The collapse and the migrator (section 1; [#1931](https://github.com/lushly-dev/afd/issues/1931)). Four pull requests: the fixtures first, then the collapse in three (item 10 of section 1: configuration and manifests; events, envelopes, proposals and memory; cursors, locators and principals). Pull request (a) moves the first-party plugins' manifests and so carries `Plugin-isolation-exempt:` | Approval | 9.5's migrator tests pass; surfaces regenerated |
-| 2 | Inventory and architecture units for the unlisted crates (2.3); `umbel-first-party` with the loaders, `with_server_identity` and the hosted stdio refusal (2.1); `umbel-hook --version`; `serve --init-if-empty` (2.4); `store-postgres` in the build per owner question 2 | 1 | 9.5's loader, hook and init tests pass; `pnpm check` lists every crate |
-| 3 | The release matrix: targets table, legs, `SHA256SUMS`, inspection per target, both macOS slices, the two-platform image and its attestation, the Containerfile label and port (3.1 to 3.3). Measures binary sizes and component compile time | 2 | A dispatched run produces and inspects every artifact; nothing published |
-| 4 | Windows readiness (3.4). Several pull requests, mostly the open issues | Independent of 1 to 3 | 3.4's four items done, or the release leaves Windows out |
-| 5a | SDK packaging and `umbel_sdk::testing` (5.1) | 1 | `cargo package` passes in `umbel.yml` |
-| 5b | Scaffold dependencies and the compiled host binary (5.3, 5.4); `plugin new` and `plugin check` fixes (7.5); hello's README and manifest (the plugin-isolation split: hello in its own pull request) | 5a | 9.5's scaffold and check tests pass |
-| 5c | The two crates' inventory units and the `crates-tag` route for them (5.2), dry-run only | 5a | `release-native.py` admits both in a dry run |
-| 6 | Host skills, reserved names, the `skill-list` origin field; `skills/exports.json` and `scripts/skill-profiles.mjs` for a second canonical owner (6) | 5b | 9.5's skill tests pass; the projection writes `.claude/skills/build-umbel-plugins` |
-| 7 | The guide (7) without its step 8 parts, its generated references, the guide-walk test and the `guides` job (9.2) | 3, 5b, 6 | The offline guide-walk passes on Linux, and on macOS by dispatch |
-| 8a | AFD first: `spec/server-card.md` and the Rust server's `ServerCard` support (4.2) | Approval | AFD's Rust tests for the card pass |
-| 8b | Umbel's card and catalog file (4.2, 4.3), `server.json` and the `registry` job (4.1), the bundle build (4.4), `publish-umbel.yml`'s non-preview path (8); `deploy.md`'s discovery and bundle sections | 3, 7, 8a | 9.4's checks pass on a dispatched build; the `registry` job runs with `--dry-run` |
-| 9 | The exit (9.1): the owner tags a preview; the networked guide-walk, two newcomer trials and the artifact checks run on it | 1 to 3 and 5a to 8b; step 4 done, or Windows left out of the release (3.4) | 9.1 holds; STATUS.md records it |
-| 10 | Leaving preview (8), if the owner chooses: the release pull request sets `0.1.0` and `beta` and runs `pnpm maturity:sync`; the owner tags | 9 | The owner's release |
+| 2 | Inventory and architecture units for the unlisted crates (2.3); `umbel-first-party` with the loaders, `with_server_identity` and the hosted stdio refusal (2.1); `umbel-hook --version`; `serve --init-if-empty` (2.4); `store-postgres` in the build per owner question 2 ([#4916](https://github.com/lushly-dev/afd/issues/4916)) | 1 | 9.5's loader, hook and init tests pass; `pnpm check` lists every crate |
+| 3 | The release matrix: targets table, legs, `SHA256SUMS`, inspection per target, both macOS slices, the two-platform image and its attestation, the Containerfile label and port (3.1 to 3.3). Measures binary sizes and component compile time ([#4917](https://github.com/lushly-dev/afd/issues/4917)) | 2 | A dispatched run produces and inspects every artifact; nothing published |
+| 4 | Windows readiness (3.4). Several pull requests, mostly the open issues ([#4918](https://github.com/lushly-dev/afd/issues/4918)) | Independent of 1 to 3 | 3.4's four items done, or the release leaves Windows out |
+| 5a | SDK packaging and `umbel_sdk::testing` (5.1) ([#4919](https://github.com/lushly-dev/afd/issues/4919)) | 1 | `cargo package` passes in `umbel.yml` |
+| 5b | Scaffold dependencies and the compiled host binary (5.3, 5.4); `plugin new` and `plugin check` fixes (7.5); hello's README and manifest (the plugin-isolation split: hello in its own pull request) ([#4920](https://github.com/lushly-dev/afd/issues/4920)) | 5a | 9.5's scaffold and check tests pass |
+| 5c | The two crates' inventory units and the `crates-tag` route for them (5.2), dry-run only ([#4921](https://github.com/lushly-dev/afd/issues/4921)) | 5a | `release-native.py` admits both in a dry run |
+| 6 | Host skills, reserved names, the `skill-list` origin field; `skills/exports.json` and `scripts/skill-profiles.mjs` for a second canonical owner (6) ([#4922](https://github.com/lushly-dev/afd/issues/4922)) | 5b | 9.5's skill tests pass; the projection writes `.claude/skills/build-umbel-plugins` |
+| 7 | The guide (7) without its step 8 parts, its generated references, the guide-walk test and the `guides` job (9.2) ([#4923](https://github.com/lushly-dev/afd/issues/4923)) | 3, 5b, 6 | The offline guide-walk passes on Linux, and on macOS by dispatch |
+| 8a | AFD first: `spec/server-card.md` and the Rust server's `ServerCard` support (4.2) ([#4924](https://github.com/lushly-dev/afd/issues/4924)) | Approval | AFD's Rust tests for the card pass |
+| 8b | Umbel's card and catalog file (4.2, 4.3), `server.json` and the `registry` job (4.1), the bundle build (4.4), `publish-umbel.yml`'s non-preview path (8); `deploy.md`'s discovery and bundle sections ([#4925](https://github.com/lushly-dev/afd/issues/4925)) | 3, 7, 8a | 9.4's checks pass on a dispatched build; the `registry` job runs with `--dry-run` |
+| 9 | The exit (9.1): the owner tags a preview; the networked guide-walk, two newcomer trials and the artifact checks run on it ([#4926](https://github.com/lushly-dev/afd/issues/4926)) | 1 to 3 and 5a to 8b; step 4 done, or Windows left out of the release (3.4) | 9.1 holds; STATUS.md records it |
+| 10 | Leaving preview (8), if the owner chooses: the release pull request sets `0.1.0` and `beta` and runs `pnpm maturity:sync`; the owner tags ([#4927](https://github.com/lushly-dev/afd/issues/4927)) | 9 | The owner's release |
 
 ## 12. For the owner
 

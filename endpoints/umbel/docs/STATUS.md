@@ -1,6 +1,6 @@
 # Umbel status
 
-Epic: [#1546](https://github.com/lushly-dev/afd/issues/1546). File new work for this area as its sub-issue.
+Epic: [#1546](https://github.com/lushly-dev/afd/issues/1546). File new work for a phase under that phase's epic (phase 7 [#4914](https://github.com/lushly-dev/afd/issues/4914)), and work outside a phase under [#4913](https://github.com/lushly-dev/afd/issues/4913): #1546 holds GitHub's limit of 100 sub-issues less a few ([#4908](https://github.com/lushly-dev/afd/issues/4908)). Phase 6's closed step sub-issues live under [#4912](https://github.com/lushly-dev/afd/issues/4912).
 
 Read this before anything else in the area, and update it before you end a
 session that changed Umbel. It is the source of truth for progress: an agent
@@ -10,7 +10,7 @@ This file is the index: the phases, the steps not merged yet, the open follow-up
 
 ## Overview
 
-Where Umbel stands, on one screen, as of 2026-12-06. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
+Where Umbel stands, on one screen, as of 2026-12-11. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
 
 | Phase | State | Waits for |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Where Umbel stands, on one screen, as of 2026-12-06. It sums up the sections bel
 | [AFD prerequisites](#afd-prerequisites) | Done but MCP prompts, as rechecked 2026-11-23 in its detail | MCP prompts, an open follow-up |
 | [5. Auth and hosted](#phase-5-auth-and-hosted) | Done 2026-11-30: exit criterion met, confirmed by the owner | Nothing |
 | [6. Backends](#phase-6-backends) | Done 2026-12-06: exit criterion met, confirmed by the owner | Nothing; its open follow-ups are under [phase 6](#follow-ups-phase-6-backends) |
-| 7. Distribution and guides | In progress: [specification](phases/7-distribution-guides/spec.md) approved 2026-12-10; step 1 ([#1931](https://github.com/lushly-dev/afd/issues/1931)) under way | Its steps ([plan](phases/7-distribution-guides/spec.md#11-implementation-plan)); the preview binary and image [D234](decisions.md) brought forward published 2026-12-04 as `umbel-v0.1.0-preview.0`, their state in the [plan](first-hosted-install-plan.md)'s R3 line |
+| [7. Distribution and guides](#phase-7-distribution-and-guides) | In progress: [specification](phases/7-distribution-guides/spec.md) approved 2026-12-10; epic [#4914](https://github.com/lushly-dev/afd/issues/4914) | Its steps ([Phase detail](#phase-7-distribution-and-guides), [plan](phases/7-distribution-guides/spec.md#11-implementation-plan)); the preview binary and image [D234](decisions.md) brought forward published 2026-12-04 as `umbel-v0.1.0-preview.0`, their state in the [plan](first-hosted-install-plan.md)'s R3 line |
 | [Further first-class plugins](#further-first-class-plugins) | `components` and `ideas` specified and built in plans of their own | Each plugin's own status |
 
 - **Open now:** [phase 7's steps](phases/7-distribution-guides/spec.md#11-implementation-plan); phase 6's [open follow-ups](#follow-ups-phase-6-backends); the [other open follow-ups](#follow-ups-not-yet-issues).
@@ -92,7 +92,7 @@ Where Umbel stands, on one screen, as of 2026-12-06. It sums up the sections bel
 What each document's row said, to 2026-11-18, is [archived](STATUS.archive-2026-11-documents.md) with the decision ranges the table listed to D198.
 
 - [Architecture](architecture.md), [Proposal](proposal.md) (the architecture wins where they differ), [Decision log](decisions.md), [Trajectory watch](trajectory.md), [Research](research.md), [Sources](sources.md)
-- Phase specifications: [0](phases/0-host-skeleton/spec.md), [1](phases/1-plugin-contract/spec.md) with [world 1.1.0](phases/1-plugin-contract/world-1.1.spec.md) and the [component journal](phases/1-plugin-contract/component-journal.spec.md), [2](phases/2-knowledge/spec.md), [3](phases/3-memory-context/spec.md), [4](phases/4-curator/spec.md), [5](phases/5-auth-hosted/spec.md) with [auth profiles](phases/5-auth-hosted/auth-profiles.spec.md), [6](phases/6-backends/spec.md)
+- Phase specifications: [0](phases/0-host-skeleton/spec.md), [1](phases/1-plugin-contract/spec.md) with [world 1.1.0](phases/1-plugin-contract/world-1.1.spec.md) and the [component journal](phases/1-plugin-contract/component-journal.spec.md), [2](phases/2-knowledge/spec.md), [3](phases/3-memory-context/spec.md), [4](phases/4-curator/spec.md), [5](phases/5-auth-hosted/spec.md) with [auth profiles](phases/5-auth-hosted/auth-profiles.spec.md), [6](phases/6-backends/spec.md), [7](phases/7-distribution-guides/spec.md)
 - Plans across phases: the [first hosted install](first-hosted-install-plan.md) (epic [#3622](https://github.com/lushly-dev/afd/issues/3622)), which keeps its own step lines and its decisions for the owner
 - Plugins: [components](plugins/components/spec.md); [records host](plugins/ideas/host-records.spec.md), [ideas](plugins/ideas/spec.md) and its [review host](plugins/ideas/host-review.spec.md)
 
@@ -241,6 +241,37 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
   - 11, the exit: in four stacked PRs ([#3320](https://github.com/lushly-dev/afd/issues/3320), [D242](decisions.md), [D243](decisions.md); [session](sessions/2026-12-04-t3-umbel-phase6-backends-exit.md)): PR (a) [#4172](https://github.com/lushly-dev/afd/pull/4172) (startup preflight and keyring RTTs), PR (b) [#4190](https://github.com/lushly-dev/afd/pull/4190) (PG rate-limit window digest cache), PR (c) [#4207](https://github.com/lushly-dev/afd/pull/4207) (D242 journal group commit + `FOR KEY SHARE` non-journal writes), and PR (d) [#4209](https://github.com/lushly-dev/afd/pull/4209), merged 2026-12-05 as `4649467` (`first-party/tests/it/exit_backends/` 8/8 passing in `--release` on macOS PostgreSQL 17.11 — 64-caller `plugin-list` throughput **782.5–817.4 cmd/s** (`--test-threads=1`, best case for D242 group commit) — wired into `umbel.yml`'s `backends` job with `--test-threads=1` + unchanged `exit_hosted::` in `--release`, plus `UMBEL_CERTIFICATION_OUT` on `knowledge`); green on `main` (PostgreSQL 16, 18, 19) once [#4370](https://github.com/lushly-dev/afd/pull/4370) fixed the per-call limit-window digest the exit test exposed ([#4341](https://github.com/lushly-dev/afd/issues/4341)); see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-11). On Linux CI runners the test fails below 200 cmd/s and warns below the 300 target (D243; [#4390](https://github.com/lushly-dev/afd/issues/4390), [#4476](https://github.com/lushly-dev/afd/issues/4476)).
 
   - 11, rate-limit commits (follow-up, [D244](decisions.md); [session](sessions/2026-12-06-t3-umbel-limit-async-commit.md)): in [#4475](https://github.com/lushly-dev/afd/pull/4475). Profiling exit point 5 on PostgreSQL 16 showed rate-limit admissions, not the journal, bounded throughput; `limit_hits` and `limit_bytes` now commit with `synchronous_commit = off` for their own transaction, and the verified window caches are scoped to a server start marker so crash recovery cannot leave them trusting reused transaction ids. Verified 2026-12-06: `store-postgres` `limits_async_commit::`, `limits_window::`, `state_hardening::`, `event_batching::` (22 passed, PostgreSQL 16.15).
+
+### Phase 7. Distribution and guides
+
+- **Epic:** [#4914](https://github.com/lushly-dev/afd/issues/4914) (specification approved 2026-12-10 in [#4519](https://github.com/lushly-dev/afd/pull/4519), [spec](phases/7-distribution-guides/spec.md), decisions [D254 to D269](decisions.md)).
+- **Steps** ([plan](phases/7-distribution-guides/spec.md#11-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
+  - 1, collapse and migrator ([#1931](https://github.com/lushly-dev/afd/issues/1931), under [#1732](https://github.com/lushly-dev/afd/issues/1732)): in progress — fixtures ([#4650](https://github.com/lushly-dev/afd/pull/4650)) and PRs 1–2 ([#4836](https://github.com/lushly-dev/afd/pull/4836), [#4869](https://github.com/lushly-dev/afd/pull/4869)) merged; PR 3 open as [#4885](https://github.com/lushly-dev/afd/pull/4885).
+
+  - 2, release binary loaders, `umbel-hook --version`, `serve --init-if-empty`, crate inventory ([#4916](https://github.com/lushly-dev/afd/issues/4916)): not started (blocked on step 1).
+
+  - 3, release matrix, archives, two-platform image and attestations ([#4917](https://github.com/lushly-dev/afd/issues/4917)): not started (blocked on step 2).
+
+  - 4, Windows readiness ([#4918](https://github.com/lushly-dev/afd/issues/4918)): not started.
+
+  - 5a, SDK packaging and `umbel_sdk::testing` ([#4919](https://github.com/lushly-dev/afd/issues/4919)): not started (blocked on step 1).
+
+  - 5b, scaffold dependencies, compiled host binary, `plugin new`/`check` fixes and `hello` ([#4920](https://github.com/lushly-dev/afd/issues/4920)): not started (blocked on step 5a).
+
+  - 5c, `crates-tag` dry-run route and inventory units ([#4921](https://github.com/lushly-dev/afd/issues/4921)): not started (blocked on step 5a).
+
+  - 6, host skills, reserved names and `skill-profiles` export ([#4922](https://github.com/lushly-dev/afd/issues/4922)): not started (blocked on step 5b).
+
+  - 7, newcomer guide, generated references and guide-walk CI job ([#4923](https://github.com/lushly-dev/afd/issues/4923)): not started (blocked on steps 3, 5b, 6).
+
+  - 8a, AFD first — `spec/server-card.md` and Rust `ServerCard` ([#4924](https://github.com/lushly-dev/afd/issues/4924)): not started.
+
+  - 8b, Umbel server card, `ai-catalog.json`, `server.json`, bundle build and non-preview publish path ([#4925](https://github.com/lushly-dev/afd/issues/4925)): not started (blocked on steps 3, 7, 8a).
+
+  - 9, phase 7 exit ([#4926](https://github.com/lushly-dev/afd/issues/4926)): not started (blocked on steps 1–3, 5a–8b, plus step 4 or Windows exclusion; owner tags preview).
+
+  - 10, leave preview as `0.1.0` beta ([#4927](https://github.com/lushly-dev/afd/issues/4927)): not started (blocked on step 9; owner decision and tag).
+- **Follow-ups:** the [specification's list](phases/7-distribution-guides/spec.md#13-follow-ups).
 
 ### Further first-class plugins
 
