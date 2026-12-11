@@ -30,8 +30,10 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-09 (dates in this file are Pacific time): the rebase carry on #4795
-  and both repositories' `check-process.mjs` with G2 landed, in the 2026-12-09 entry below.
+- **Last verified:** 2026-12-11 (dates in this file are Pacific time): `#4829`'s instance refusal,
+  live on the gateway at `79b440087`, in the 2026-12-11 entry below. 2026-12-09: the rebase carry
+  on #4795 and both repositories' `check-process.mjs` with G2 landed, in the 2026-12-09 entry
+  below.
   2026-12-04: AFD's half of G1's exit
   run, `gateway-audit` and both repositories' `check-process.mjs`, in the 2026-12-04 entry below.
   2026-12-03: the gateway moved to the
@@ -200,7 +202,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   the gateway host on 2026-11-23 by the runbook's code update to `main` at `36aed322`, configuration
   kept: `claim-list` for AFD took 9.6 s, and again within the window 0.2 s.
 - **Writes re-read what they change ([#4844](https://github.com/lushly-dev/afd/issues/4844)):
-  merged in [#4850](https://github.com/lushly-dev/afd/pull/4850) on 2026-12-10, not deployed.**
+  merged in [#4850](https://github.com/lushly-dev/afd/pull/4850) on 2026-12-10, ~~not deployed~~
+  (merged and deployed on 2026-12-09 Pacific, release `ec891e216-20261210T062413Z`, UTC;
+  superseded 2026-12-11 by `79b440087-20261211T082823Z`, below).**
   Supersedes the read cache's "dropped by any
   write" above. A write that names one issue or pull request (a label, an assignee, a comment, a
   claim, a pull request's update or enqueueing) no longer drops the scan: the next cached read
@@ -1733,7 +1737,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **The amendment's builds are not deployed:** [#4688](https://github.com/lushly-dev/afd/pull/4688)
     and [#4725](https://github.com/lushly-dev/afd/pull/4725) are in neither Botcore 0.22.0
     (`52f1e1999`, tagged 2026-12-08 and on PyPI) nor the gateway's `9a2207de3`, so its deploy
-    needs a later Botcore release and gateway update.
+    needs a later Botcore release and gateway update. Superseded 2026-12-09: deployed in
+    `339db7173` (below).
   - **Open:** the amendment ([#4365](https://github.com/lushly-dev/afd/issues/4365)) and its exit.
     With G2's `landed` true, its process files (the cell start, the session clients, the runbook's
     token section) are not in `process.json`; they are tracked under the amendment's Process list.
@@ -1760,7 +1765,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   the amendment's steps 1a and 1b ([#4688](https://github.com/lushly-dev/afd/pull/4688),
   [#4725](https://github.com/lushly-dev/afd/pull/4725)) and `writers.required` off, as the Factory
   Manager reported. Its rollback is `9a2207de3`. It was brought forward from the lane report
-  because the lane was ejecting every entry over #4771's missing `pr-status` fields.
+  because the lane was ejecting every entry over #4771's missing `pr-status` fields. Superseded
+  2026-12-11: moved to `ec891e216-20261210T062413Z` and then `79b440087-20261211T082823Z` (below).
 
 - 2026-12-10: the #4829 build, on `lush/gateway-writer-instance`, in [#4866](https://github.com/lushly-dev/afd/pull/4866).
   - **The gateway.** `writer-issue` takes `instance` (8 to 64 of `A-Z a-z 0-9 _ -`), kept in the
@@ -1785,8 +1791,47 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Verified (2026-12-10).** The plugin's tests passed, including the gateway scenarios. The
     second session on one machine is refused and the first keeps its writer and instance file
     (`test_a_second_session_on_the_machine_is_refused_the_branch_another_session_writes`).
-  - **Open:** the pull request, a Botcore release and the gateway update, and Lushly's
-    `scripts/review-record.mjs` sending the same instance.
+  - **Open:** ~~the pull request, a Botcore release and the gateway update, and Lushly's
+    `scripts/review-record.mjs` sending the same instance.~~ Superseded 2026-12-11: all landed and
+    deployed on `ghostwheel` (below).
+
+- 2026-12-11: the `#4829` session-instance change is live on `ghostwheel` and verified (`#4829`
+  was already closed as completed on GitHub at `2026-12-11T08:21:45Z` on its merged builds and
+  release; this entry records its live verification).
+  - **Landed and released.** AFD's half merged on 2026-12-10 in
+    [#4866](https://github.com/lushly-dev/afd/pull/4866) (`ec338ea42`), Lushly's
+    `scripts/review-record.mjs` half merged on 2026-12-10 in
+    [lushly#4136](https://github.com/lushly-dev/lushly/pull/4136) (`f3ca72f`, closing
+    [lushly#4121](https://github.com/lushly-dev/lushly/issues/4121)), and `lushly-botcore` 0.25.0
+    released in [#4905](https://github.com/lushly-dev/afd/pull/4905) (tag `botcore-v0.25.0`,
+    published to PyPI at `2026-12-11T07:51Z`).
+  - **Deploy (`ghostwheel`).** Prior to this update, `ghostwheel` had already moved from
+    `339db7173` to `ec891e216-20261210T062413Z` (`#4850` live). On 2026-12-11, Hardware IT
+    deployed `79b440087c6525c87fedde6ea73bb713dc9b48aa` (release `79b440087-20261211T082823Z`,
+    rollback `ec891e216-20261210T062413Z`), live since `2026-12-11T08:28:31Z` (listening at
+    `08:28:34Z`), as reported by Factory Manager. `gateway.json` is unchanged (no `writers` key,
+    so `writers.required` stays at its default `false` in `gateway/config.py`; AFD's
+    `botcore.toml` leaves `review_writer` unset, at its default `"any"` in `adapter.py`), and no
+    token was issued, rotated or revoked. Hardware IT's runbook checks passed (the owner-route
+    check was not run, since it needs the owner's token).
+  - **Verified live (2026-12-11, `shadow-1` session route, `08:30Z`).** `gateway-status` answered
+    healthy with both lanes running. Against `lushly-dev/afd` on a throwaway branch
+    (`lush/verify-4829-instance`): `writer-issue` with `instance = "verify4829a"` issued
+    `e9da6708` (`08:30:18Z`), which `writer-list` returned with `"instance": "verify4829a"`; a
+    second `writer-issue` with `instance = "verify4829b"` was refused `WRITER_ACTIVE` naming
+    writer `e9da6708` and instance `verify4829a`; renewing with `"verify4829a"` issued `189057a0`
+    (`replaced: "e9da6708"`); and `writer-revoke` revoked `189057a0` (`08:30:38Z`,
+    `changed: true`), leaving 0 active `shadow-1` session writers on `lushly-dev/afd`. Session
+    writers issued before `08:28Z` on `lushly-dev/lushly` remain active without `instance` until
+    re-issued, lapsed, or revoked before `writers.required` is turned on.
+  - **Open:** G2's amendment ([#4365](https://github.com/lushly-dev/afd/issues/4365)) stays open
+    for rollout steps 3–5 ([the proposal](factory-gateway.proposal.md#g2-review-as-a-record)):
+    step 3 (every foreman token naming its machine, `foreman@<host>`, and cells/sessions in both
+    repositories using writer tokens), step 4 (after three clean days in `gateway-audit`, owner
+    approval to revoke shared `cell@<host>` tokens and remove `cell.token` from each host), and
+    step 5 (once the audit shows no review or queue push without a writer, turning on
+    `writers.required` and both adapters' `review_writer = "bound"`, removing the host `cell.token`
+    fallback, and verifying `#4829`'s `WRITER_REQUIRED` refusal).
 
 ## Follow-ups not yet issues
 
