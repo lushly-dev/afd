@@ -208,7 +208,19 @@ async function fileResponse(
 		outgoing.setHeader('content-length', String(info.size));
 		for (const [k, v] of Object.entries(headers)) outgoing.setHeader(k, v);
 		outgoing.statusCode = 200;
-		const stream = handle.createReadStream({ highWaterMark: 16 * 1024, autoClose: true });
+		if (info.size === 0) {
+			outgoing.end();
+			return RESPONSE_ALREADY_SENT;
+		}
+		// Bounded to the length the header announced: the stream then ends with its last byte instead of after
+		// one more read finds the end, so the response ends before a client holding every byte can close and
+		// leave the request logged as 499 (#4868).
+		const stream = handle.createReadStream({
+			highWaterMark: 16 * 1024,
+			autoClose: true,
+			start: 0,
+			end: info.size - 1,
+		});
 		handedOff = true;
 		outgoing.once('close', () => {
 			if (!stream.destroyed) stream.destroy();
