@@ -95,6 +95,7 @@ export const GROUPS = {
 		'scripts/shell-commands.mjs',
 		'scripts/report-test-changes.mjs',
 		'scripts/report-test-changes-proof.mjs',
+		'scripts/prove-added-js.mjs',
 	],
 };
 

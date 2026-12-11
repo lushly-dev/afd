@@ -41,7 +41,9 @@
  * The base defaults to origin/main and is compared from its merge base with the head. With
  * no head, the working tree is compared, so uncommitted edits are included. With `--prove-added`,
  * every test case added between base and head is run against the base's source through the repo's
- * proof engine (`scripts/findings-prove-added.mjs`) and reported in an `Added test proof` section.
+ * proof adapter (`scripts/findings-prove-added.mjs`, when present) or the built-in JS/TS engine
+ * (`prove-added-js.mjs`, supporting Vitest and `node --test`) and reported in an `Added test proof`
+ * section.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';

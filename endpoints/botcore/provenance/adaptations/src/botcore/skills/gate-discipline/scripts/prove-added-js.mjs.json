@@ -1,0 +1,11 @@
+{
+  "path": "src/botcore/skills/gate-discipline/scripts/prove-added-js.mjs",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4d13797d33f4b00aa710a1ff49154745effac942c44ea46362a7d8fbca839739",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add built-in portable JS/TS proof engine (prove-added-js.mjs) for report-test-changes --prove-added and document Vitest/adapter usage (#4801)"
+}

@@ -3,13 +3,14 @@
  * `report-test-changes.mjs --prove-added` (Phase 6 of test-effectiveness, lushly-dev/afd#3494).
  *
  * Portable across repositories (needs only Node and git). Dynamically loads
- * `<root>/scripts/findings-prove-added.mjs` when present and falls back to `could-not-replay`
- * otherwise.
+ * `<root>/scripts/findings-prove-added.mjs` when present and otherwise uses the built-in
+ * portable JS/TS engine (`./prove-added-js.mjs`, supporting Vitest and `node --test`).
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { maskSource } from './check-test-quarantine.mjs';
+import { proveAddedJsFiles } from './prove-added-js.mjs';
 
 const TEST_MEMBERS = new Set([
 	'only',
@@ -925,6 +926,7 @@ export function matchAddedCaseToFailures(testCase, rels, failingNames) {
 export function classifyAddedCasesForFile(file, cases, proofEntry, { beforeCases = [] } = {}) {
 	const check = proofEntry?.check ?? null;
 	const failedNames = proofEntry?.failedCases ?? proofEntry?.cases ?? [];
+	const skippedNames = proofEntry?.skippedCases ?? [];
 	const addedFailures =
 		proofEntry?.addedCases !== undefined
 			? proofEntry.addedCases
@@ -964,6 +966,25 @@ export function classifyAddedCasesForFile(file, cases, proofEntry, { beforeCases
 		// A check stopped at the proof's time limit is neither a pass nor a catch.
 		if (baseResult === 'timed-out') {
 			return { ...base, result: 'timed-out', ...(baseWhy ? { why: baseWhy } : {}) };
+		}
+		if (
+			baseResult === 'could-not-replay' &&
+			failedNames.length === 0 &&
+			skippedNames.length === 0
+		) {
+			return { ...base, result: 'could-not-replay', ...(baseWhy ? { why: baseWhy } : {}) };
+		}
+		if (
+			!entry.dynamic &&
+			skippedNames.length > 0 &&
+			matchAllAddedCaseFailures(entry, rels, skippedNames).length > 0 &&
+			matchAllAddedCaseFailures(entry, rels, failedNames).length === 0
+		) {
+			return {
+				...base,
+				result: 'could-not-replay',
+				why: 'the case was skipped at run time on the base source',
+			};
 		}
 		if (baseResult === 'could-not-replay' && failedNames.length === 0) {
 			return { ...base, result: 'could-not-replay', ...(baseWhy ? { why: baseWhy } : {}) };
@@ -1075,8 +1096,8 @@ export function collectAddedTestCasesWith({
 
 /**
  * Prove every test case added between `base` (`mergeBase`) and `head` (or working tree) against
- * the base's source. Uses `prover` when injected, else dynamically loads
- * `<root>/scripts/findings-prove-added.mjs` when present.
+ * the base's source. Uses `prover` when injected, else `<root>/scripts/findings-prove-added.mjs`
+ * when present, else the built-in portable JS/TS engine (`proveAddedJsFiles`).
  */
 export async function proveAddedTestsWith({
 	root = process.cwd(),
@@ -1151,16 +1172,21 @@ export async function proveAddedTestsWith({
 			if (existsSync(engine)) {
 				try {
 					const loaded = await import(pathToFileURL(engine).href);
-					runProver = loaded.proveAddedFiles;
+					if (typeof loaded.proveAddedFiles === 'function') {
+						runProver = loaded.proveAddedFiles;
+					} else {
+						loadError =
+							'proof engine scripts/findings-prove-added.mjs does not export proveAddedFiles';
+					}
 				} catch (error) {
 					loadError = `proof engine failed to load: ${error instanceof Error ? error.message : String(error)}`;
 				}
+			} else {
+				runProver = proveAddedJsFiles;
 			}
 		}
 		if (loadError) {
 			failAll(loadError);
-		} else if (!runProver) {
-			failAll('no proof engine (scripts/findings-prove-added.mjs) in this repository');
 		} else {
 			try {
 				const outcome = await runProver({
@@ -1169,6 +1195,7 @@ export async function proveAddedTestsWith({
 					head,
 					files: runnableFiles,
 					withPaths,
+					beforeByFile,
 					err,
 				});
 				if (outcome?.interrupted) interrupted = true;

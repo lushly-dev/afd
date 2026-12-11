@@ -24,6 +24,13 @@ import {
 	maskSource,
 } from './check-test-quarantine.mjs';
 import {
+	findVitestConfigForFile,
+	importsNodeTest,
+	interpretNodeTestEvents,
+	interpretVitestJson,
+	proveAddedJsFiles,
+} from './prove-added-js.mjs';
+import {
 	addedTestCases,
 	classifyAddedCasesForFile,
 	compareTestFile,
@@ -49,6 +56,7 @@ const GATE_SCRIPTS = [
 	'report-coverage-measures.mjs',
 	'report-test-changes.mjs',
 	'report-test-changes-proof.mjs',
+	'prove-added-js.mjs',
 ];
 const roots = [];
 after(() => {
@@ -3921,7 +3929,7 @@ test('test changes proof: classifies all four verdicts per case and formats Adde
 	assert.equal(badCli.status, 2);
 	assert.match(badCli.stderr, /--with requires --prove-added/);
 
-	// CLI --prove-added in a repo with no proof engine falls back cleanly to could-not-replay and exits 0.
+	// CLI --prove-added in a repo with no Vitest install and no node:test import falls back cleanly to could-not-replay and exits 0.
 	const noEngine = run(
 		'report-test-changes.mjs',
 		root,
@@ -4590,3 +4598,792 @@ for (const [script, step] of [
 		assert.equal(result.status, 0, `${step}\n${result.stderr}`);
 	});
 }
+
+test('prove-added built-in engine: node --test proves fix, flags tautology, load failure, --with and non-JS', () => {
+	const root = fixture({
+		'src/calc.mjs': 'export const add = (a, b) => a - b;\n',
+		'src/calc.test.mjs':
+			"import { describe, it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { add } from './calc.mjs';\n" +
+			"describe('calc', () => {\n" +
+			"  it('base zero', () => { assert.equal(add(0, 0), 0); });\n" +
+			'});\n',
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'fix-add');
+
+	writeFileSync(join(root, 'src/calc.mjs'), 'export const add = (a, b) => a + b;\n');
+	writeFileSync(join(root, 'src/helper.mjs'), 'export const expected = 5;\n');
+	writeFileSync(
+		join(root, 'src/calc.test.mjs'),
+		"import { describe, it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { add } from './calc.mjs';\n" +
+			"import { expected } from './helper.mjs';\n" +
+			"describe('calc', () => {\n" +
+			"  it('base zero', () => { assert.equal(add(0, 0), 0); });\n" +
+			"  it('fixes add', () => { assert.equal(add(2, 3), expected); });\n" +
+			"  it('tautology passes on base', () => { assert.equal(1 + 1, 2); });\n" +
+			'});\n'
+	);
+	writeFileSync(
+		join(root, 'src/broken.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"import { onlyOnBranch } from './only-on-branch.mjs';\n" +
+			"it('uses new module', () => { onlyOnBranch(); });\n"
+	);
+	writeFileSync(join(root, 'src/only-on-branch.mjs'), 'export const onlyOnBranch = () => 1;\n');
+	mkdirSync(join(root, 'tests'), { recursive: true });
+	writeFileSync(join(root, 'tests/test_py.py'), 'def test_py_case():\n    assert True\n');
+	git('add', 'src/helper.mjs', 'src/broken.test.mjs', 'src/only-on-branch.mjs', 'tests/test_py.py');
+
+	const cli = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--prove-added',
+		'--with',
+		'src/helper.mjs',
+		'--json'
+	);
+	assert.equal(cli.status, 0, cli.stderr);
+	const report = JSON.parse(cli.stdout);
+	const byName = new Map(report.addedProof.cases.map((entry) => [entry.name, entry]));
+	assert.equal(byName.get('fixes add')?.result, 'failed-as-expected');
+	assert.equal(byName.get('tautology passes on base')?.result, 'passed-without-the-change');
+	assert.equal(byName.get('uses new module')?.result, 'failed-otherwise');
+	assert.equal(byName.get('test_py_case')?.result, 'could-not-replay');
+	assert.match(byName.get('test_py_case')?.why ?? '', /findings-prove-added\.mjs/);
+
+	// Temp proof worktree was removed cleanly.
+	const worktrees = git('worktree', 'list', '--porcelain')
+		.split('\n')
+		.filter((line) => line.startsWith('worktree '));
+	assert.equal(worktrees.length, 1);
+});
+
+test('prove-added built-in engine: real Vitest execution and config selection', async () => {
+	const repoRoot = dirname(scripts);
+	const vitestBin = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
+	const root = fixture({
+		'packages/pkg/vitest.unit.config.mjs':
+			"export default { test: { include: ['src/**/*.test.mjs'], exclude: ['src/**/*.browser.test.mjs'] } };\n",
+		'packages/pkg/vitest.browser.config.mjs':
+			"export default { test: { include: ['src/**/*.browser.test.mjs'] } };\n",
+		'packages/pkg/src/math.mjs': 'export const double = (n) => n;\n',
+		'packages/pkg/src/math.test.mjs':
+			"import { describe, it, expect } from 'vitest';\n" +
+			"import { double } from './math.mjs';\n" +
+			"describe('math', () => {\n" +
+			"  it('zero stays zero', () => { expect(double(0)).toBe(0); });\n" +
+			'});\n',
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'fix-double');
+
+	// Verify config matching chooses unit vs browser config accurately.
+	assert.equal(
+		findVitestConfigForFile(root, 'packages/pkg/src/math.test.mjs').configFile,
+		'packages/pkg/vitest.unit.config.mjs'
+	);
+	assert.equal(
+		findVitestConfigForFile(root, 'packages/pkg/src/ui.browser.test.mjs').configFile,
+		'packages/pkg/vitest.browser.config.mjs'
+	);
+
+	writeFileSync(join(root, 'packages/pkg/src/math.mjs'), 'export const double = (n) => n * 2;\n');
+	writeFileSync(
+		join(root, 'packages/pkg/src/math.test.mjs'),
+		"import { describe, it, expect } from 'vitest';\n" +
+			"import { double } from './math.mjs';\n" +
+			"describe('math', () => {\n" +
+			"  it('zero stays zero', () => { expect(double(0)).toBe(0); });\n" +
+			"  it('doubles positive numbers', () => { expect(double(3)).toBe(6); });\n" +
+			"  it('tautology', () => { expect(true).toBe(true); });\n" +
+			'});\n'
+	);
+	writeFileSync(
+		join(root, 'packages/pkg/src/load-fail.test.mjs'),
+		"import { it, expect } from 'vitest';\n" +
+			"import { brandNew } from './brand-new.mjs';\n" +
+			"it('imports missing base file', () => { expect(brandNew()).toBe(1); });\n"
+	);
+	writeFileSync(join(root, 'packages/pkg/src/brand-new.mjs'), 'export const brandNew = () => 1;\n');
+	git('add', 'packages/pkg/src/load-fail.test.mjs', 'packages/pkg/src/brand-new.mjs');
+
+	const proof = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: (options) =>
+			proveAddedJsFiles({
+				...options,
+				vitestBinResolver: () => vitestBin,
+			}),
+	});
+	const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
+	assert.equal(byName.get('doubles positive numbers')?.result, 'failed-as-expected');
+	assert.equal(byName.get('tautology')?.result, 'passed-without-the-change');
+	assert.equal(byName.get('imports missing base file')?.result, 'failed-otherwise');
+	assert.equal(
+		byName.get('doubles positive numbers')?.check,
+		'vitest (packages/pkg/vitest.unit.config.mjs)'
+	);
+
+	const worktrees = git('worktree', 'list', '--porcelain')
+		.split('\n')
+		.filter((line) => line.startsWith('worktree '));
+	assert.equal(worktrees.length, 1);
+});
+
+test('prove-added built-in engine: pre-existing failure, timeout, importsNodeTest, and adapter precedence', async () => {
+	assert.equal(
+		importsNodeTest("// import test from 'node:test'\nimport { it } from 'vitest';\n"),
+		false
+	);
+	assert.equal(importsNodeTest("import { describe, it } from 'node:test';\n"), true);
+	assert.equal(importsNodeTest("const t = require('node:test');\n"), true);
+
+	const root = fixture({
+		'src/pre.test.mjs':
+			"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"it('already broken', () => { assert.equal(1, 2); });\n",
+		'src/hang.test.mjs': "import { it } from 'node:test';\n" + "it('fast', () => {});\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'work');
+
+	// Added passing test beside a pre-existing failing case must still report passed-without-the-change.
+	writeFileSync(
+		join(root, 'src/pre.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"it('already broken', () => { assert.equal(1, 2); });\n" +
+			"it('added tautology', () => { assert.equal(2, 2); });\n"
+	);
+	writeFileSync(
+		join(root, 'src/hang.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"it('fast', () => {});\n" +
+			"it('hangs forever', () => new Promise(() => {}));\n"
+	);
+
+	const proof = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: (options) => proveAddedJsFiles({ ...options, timeoutSeconds: 1 }),
+	});
+	const byName = new Map(proof.cases.map((entry) => [entry.name, entry]));
+	assert.equal(byName.get('added tautology')?.result, 'passed-without-the-change');
+	assert.equal(byName.get('hangs forever')?.result, 'timed-out');
+
+	// Custom adapter missing proveAddedFiles export fails closed instead of falling back.
+	mkdirSync(join(root, 'scripts'), { recursive: true });
+	writeFileSync(join(root, 'scripts/findings-prove-added.mjs'), 'export const other = 1;\n');
+	const missingExportCli = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--prove-added',
+		'--json'
+	);
+	assert.equal(missingExportCli.status, 0, missingExportCli.stderr);
+	const missingExport = JSON.parse(missingExportCli.stdout).addedProof;
+	assert.equal(missingExport.summary['could-not-replay'], 2);
+	assert.match(missingExport.notes[0], /does not export proveAddedFiles/);
+
+	// Custom adapter takes precedence over built-in engine.
+	writeFileSync(
+		join(root, 'scripts/findings-prove-added.mjs'),
+		'export async function proveAddedFiles({ files }) {\n' +
+			'  const byFile = new Map();\n' +
+			'  for (const f of files) byFile.set(f, { check: "custom-adapter", result: "passed-without-the-change", cases: [], failedCases: [], addedCases: [], rels: [f] });\n' +
+			'  return { byFile, logs: [], notes: [] };\n' +
+			'}\n'
+	);
+	const customCli = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--prove-added',
+		'--json'
+	);
+	assert.equal(customCli.status, 0, customCli.stderr);
+	const custom = JSON.parse(customCli.stdout).addedProof;
+	assert.equal(custom.cases[0].check, 'custom-adapter');
+});
+
+test('prove-added built-in engine: importsNodeTest ignores node:test inside string literals', () => {
+	assert.equal(
+		importsNodeTest(
+			"import { expect, it } from 'vitest';\n" +
+				'it("mentions", () => { expect("import from \'node:test\'").toBeTruthy(); });\n'
+		),
+		false
+	);
+	assert.equal(
+		importsNodeTest(
+			"import { it } from 'vitest';\n" + 'const msg = "use require(\'node:test\')";\n'
+		),
+		false
+	);
+	assert.equal(
+		importsNodeTest("import { it } from 'vitest';\n" + 'const s = `loaded from "node:test"`;\n'),
+		false
+	);
+	assert.equal(importsNodeTest("import 'node:test';\n"), true);
+	assert.equal(importsNodeTest("const mod = await import('node:test');\n"), true);
+});
+
+test('prove-added built-in engine: installs root lockfile dependencies for source-only imports and surfaces install errors', () => {
+	const root = fixture({
+		'deps/dep/package.json': JSON.stringify({
+			name: 'local-dep',
+			version: '1.0.0',
+			type: 'module',
+			main: 'index.mjs',
+		}),
+		'deps/dep/index.mjs': 'export const tag = (s) => `[${s}]`;\n',
+		'package.json': JSON.stringify({
+			name: 'fixture-app',
+			version: '1.0.0',
+			private: true,
+			type: 'module',
+			dependencies: { 'local-dep': 'file:./deps/dep' },
+		}),
+		'package-lock.json': JSON.stringify({
+			name: 'fixture-app',
+			version: '1.0.0',
+			lockfileVersion: 3,
+			requires: true,
+			packages: {
+				'': {
+					name: 'fixture-app',
+					version: '1.0.0',
+					dependencies: { 'local-dep': 'file:./deps/dep' },
+				},
+				'deps/dep': {
+					version: '1.0.0',
+				},
+				'node_modules/local-dep': {
+					resolved: 'deps/dep',
+					link: true,
+				},
+			},
+		}),
+		'src/join.mjs':
+			"import { tag } from 'local-dep';\nexport const join = (a, b) => tag(a + '-' + b);\n",
+		'src/join.test.mjs':
+			"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { join } from './join.mjs';\n" +
+			"it('base', () => { assert.equal(join('a', 'b'), '[a-b]'); });\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'fix-join');
+
+	writeFileSync(
+		join(root, 'src/join.mjs'),
+		"import { tag } from 'local-dep';\nexport const join = (a, b) => tag(a + ':' + b);\n"
+	);
+	writeFileSync(
+		join(root, 'src/join.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { join } from './join.mjs';\n" +
+			"it('base', () => { assert.equal(join('a', 'b'), '[a-b]'); });\n" +
+			"it('uses colon', () => { assert.equal(join('a', 'b'), '[a:b]'); });\n" +
+			"it('already true on base', () => { assert.equal(join('a', 'b').startsWith('['), true); });\n"
+	);
+
+	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
+	assert.equal(cli.status, 0, cli.stderr);
+	const byName = new Map(JSON.parse(cli.stdout).addedProof.cases.map((e) => [e.name, e]));
+	assert.equal(byName.get('uses colon')?.result, 'failed-as-expected');
+	assert.equal(byName.get('already true on base')?.result, 'passed-without-the-change');
+
+	// A broken lockfile on the base surfaces install failure as failed-otherwise for every job.
+	const badRoot = fixture({
+		'package.json': JSON.stringify({ name: 'bad-lock', version: '1.0.0', private: true }),
+		'package-lock.json': '{not valid json',
+		'src/a.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
+	});
+	const badGit = (...args) =>
+		execFileSync('git', args, {
+			cwd: badRoot,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	badGit('checkout', '-q', '-b', 'main');
+	badGit('add', '-A');
+	badGit('commit', '-q', '-m', 'base');
+	badGit('checkout', '-q', '-b', 'work');
+	writeFileSync(
+		join(badRoot, 'src/a.test.mjs'),
+		"import { it } from 'node:test';\nit('old', () => {});\nit('added', () => {});\n"
+	);
+	const badCli = run(
+		'report-test-changes.mjs',
+		badRoot,
+		'--base',
+		'main',
+		'--prove-added',
+		'--json'
+	);
+	assert.equal(badCli.status, 0, badCli.stderr);
+	const badCase = JSON.parse(badCli.stdout).addedProof.cases[0];
+	assert.equal(badCase.result, 'failed-otherwise');
+	assert.match(badCase.why ?? '', /dependencies did not install/);
+});
+
+test('prove-added built-in engine: node:test zero active tests and before-hook throw report failed-otherwise', () => {
+	// Direct unit check for synthetic file-level test:pass emitted by node --test when zero tests register.
+	const syntheticZero = interpretNodeTestEvents({
+		events: [
+			{
+				type: 'test:pass',
+				name: 'src/guarded.test.mjs',
+				file: '/tmp/wt/src/guarded.test.mjs',
+				line: 1,
+				column: 1,
+				nesting: 0,
+				skip: false,
+				todo: false,
+				kind: 'test',
+				failureType: null,
+			},
+		],
+		file: 'src/guarded.test.mjs',
+		absFile: '/tmp/wt/src/guarded.test.mjs',
+		rels: ['src/guarded.test.mjs'],
+		check: 'node --test',
+		ran: { code: 0, stdout: '', stderr: '' },
+		beforeCases: [],
+		timeoutSeconds: 30,
+	});
+	assert.equal(syntheticZero.result, 'failed-otherwise');
+	assert.match(syntheticZero.why ?? '', /zero active tests/);
+
+	// Pre-existing failure alongside a before() hook failure still reports failed-otherwise, never masks added cases as passed.
+	const priorPlusHook = interpretNodeTestEvents({
+		events: [
+			{
+				type: 'test:fail',
+				name: 'old broken',
+				file: '/tmp/wt/src/hook.test.mjs',
+				line: 2,
+				column: 1,
+				nesting: 1,
+				skip: false,
+				todo: false,
+				kind: 'test',
+				failureType: 'testCodeFailure',
+			},
+			{
+				type: 'test:fail',
+				name: 'added under hook',
+				file: '/tmp/wt/src/hook.test.mjs',
+				line: 5,
+				column: 1,
+				nesting: 1,
+				skip: false,
+				todo: false,
+				kind: 'test',
+				failureType: 'cancelledByParent',
+			},
+		],
+		file: 'src/hook.test.mjs',
+		absFile: '/tmp/wt/src/hook.test.mjs',
+		rels: ['src/hook.test.mjs'],
+		check: 'node --test',
+		ran: { code: 1, stdout: '', stderr: '' },
+		beforeCases: [{ name: 'old broken', line: 2, skipped: false }],
+		timeoutSeconds: 30,
+	});
+	assert.equal(priorPlusHook.result, 'failed-otherwise');
+
+	const root = fixture({
+		'src/hook.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
+		'src/guarded.test.mjs': "import { it } from 'node:test';\nit('old', () => {});\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'work');
+
+	writeFileSync(
+		join(root, 'src/hook.test.mjs'),
+		"import { describe, before, it } from 'node:test';\n" +
+			"describe('s', () => {\n" +
+			"  before(() => { throw new Error('setup boom'); });\n" +
+			"  it('old', () => {});\n" +
+			"  it('empty under broken hook', () => {});\n" +
+			'});\n'
+	);
+	writeFileSync(
+		join(root, 'src/guarded.test.mjs'),
+		"import { it } from 'node:test';\nif (false) it('never registers', () => {});\n"
+	);
+
+	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
+	assert.equal(cli.status, 0, cli.stderr);
+	const byName = new Map(JSON.parse(cli.stdout).addedProof.cases.map((e) => [e.name, e]));
+	assert.equal(byName.get('empty under broken hook')?.result, 'failed-otherwise');
+	assert.equal(byName.get('never registers')?.result, 'failed-otherwise');
+});
+
+test('prove-added built-in engine: bracketed route paths run under node:test and restore cleanly', () => {
+	const root = fixture({
+		'app/[id]/page.mjs': 'export const render = (id) => `old:${id}`;\n',
+		'app/[id]/page.test.mjs':
+			"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { render } from './page.mjs';\n" +
+			"it('base', () => { assert.equal(typeof render('1'), 'string'); });\n",
+		'app/other.test.mjs':
+			"import { it } from 'node:test';\n" +
+			"import { readFileSync } from 'node:fs';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"it('base other', () => { assert.ok(readFileSync('app/[id]/page.test.mjs', 'utf8').includes('base')); });\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'fix-route');
+
+	writeFileSync(join(root, 'app/[id]/page.mjs'), 'export const render = (id) => `new:${id}`;\n');
+	writeFileSync(
+		join(root, 'app/[id]/page.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { render } from './page.mjs';\n" +
+			"it('base', () => { assert.equal(typeof render('1'), 'string'); });\n" +
+			"it('renders new prefix', () => { assert.equal(render('42'), 'new:42'); });\n"
+	);
+	writeFileSync(
+		join(root, 'app/other.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"import { readFileSync } from 'node:fs';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"it('base other', () => { assert.ok(readFileSync('app/[id]/page.test.mjs', 'utf8').includes('base')); });\n" +
+			"it('sees restored bracketed base file', () => {\n" +
+			"  const content = readFileSync('app/[id]/page.test.mjs', 'utf8');\n" +
+			"  assert.equal(content.includes('renders new prefix'), false);\n" +
+			'});\n'
+	);
+
+	const cli = run('report-test-changes.mjs', root, '--base', 'main', '--prove-added', '--json');
+	assert.equal(cli.status, 0, cli.stderr);
+	const byName = new Map(JSON.parse(cli.stdout).addedProof.cases.map((e) => [e.name, e]));
+	assert.equal(byName.get('renders new prefix')?.result, 'failed-as-expected');
+	// After app/[id]/page.test.mjs is restored via --literal-pathspecs, app/other.test.mjs still finds the base copy.
+	assert.equal(
+		byName.get('sees restored bracketed base file')?.result,
+		'passed-without-the-change'
+	);
+});
+
+test('prove-added built-in engine: Vitest multi-project aggregation, suffix config, runtime skipIf and adjacent snapshot overlay', async () => {
+	const repoRoot = dirname(scripts);
+	const vitestBin = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
+
+	// Multi-project aggregation: project 1 passes, project 2 fails -> failed-as-expected.
+	const multi = interpretVitestJson({
+		json: {
+			testResults: [
+				{
+					name: '/tmp/wt/src/a.test.ts',
+					status: 'passed',
+					assertionResults: [{ ancestorTitles: [], title: 'catches bug', status: 'passed' }],
+				},
+				{
+					name: '/tmp/wt/src/a.test.ts',
+					status: 'failed',
+					assertionResults: [{ ancestorTitles: [], title: 'catches bug', status: 'failed' }],
+				},
+			],
+		},
+		file: 'src/a.test.ts',
+		absFile: '/tmp/wt/src/a.test.ts',
+		rels: ['src/a.test.ts'],
+		check: 'vitest',
+		ran: { code: 1, stdout: '', stderr: '' },
+		beforeCases: [],
+		timeoutSeconds: 30,
+	});
+	assert.equal(multi.result, 'failed-as-expected');
+	assert.deepEqual(multi.addedCases, ['src/a.test.ts > catches bug']);
+
+	// Multi-project pass + skip for the same title must not hide a pass in skippedCases.
+	const passAndSkip = interpretVitestJson({
+		json: {
+			testResults: [
+				{
+					name: '/tmp/wt/src/a.test.ts',
+					status: 'passed',
+					assertionResults: [{ ancestorTitles: [], title: 'tautology', status: 'passed' }],
+				},
+				{
+					name: '/tmp/wt/src/a.test.ts',
+					status: 'passed',
+					assertionResults: [{ ancestorTitles: [], title: 'tautology', status: 'skipped' }],
+				},
+			],
+		},
+		file: 'src/a.test.ts',
+		absFile: '/tmp/wt/src/a.test.ts',
+		rels: ['src/a.test.ts'],
+		check: 'vitest',
+		ran: { code: 0, stdout: '', stderr: '' },
+		beforeCases: [],
+		timeoutSeconds: 30,
+	});
+	assert.equal(passAndSkip.result, 'passed-without-the-change');
+	assert.deepEqual(passAndSkip.skippedCases, []);
+	const classifiedPassAndSkip = classifyAddedCasesForFile(
+		'src/a.test.ts',
+		[{ file: 'src/a.test.ts', language: 'JavaScript', name: 'tautology', line: 1, skipped: false }],
+		passAndSkip
+	);
+	assert.equal(classifiedPassAndSkip[0].result, 'passed-without-the-change');
+
+	const root = fixture({
+		'pkg/vitest.config.unit.mjs': "export default { test: { include: ['src/**/*.test.mjs'] } };\n",
+		'pkg/src/val.mjs': 'export const val = () => "old";\n',
+		'pkg/src/val.test.mjs':
+			"import { it, expect } from 'vitest';\n" +
+			"import { val } from './val.mjs';\n" +
+			"it('base', () => { expect(typeof val()).toBe('string'); });\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'fix-val');
+
+	assert.equal(
+		findVitestConfigForFile(root, 'pkg/src/val.test.mjs').configFile,
+		'pkg/vitest.config.unit.mjs'
+	);
+
+	writeFileSync(join(root, 'pkg/src/val.mjs'), 'export const val = () => "new";\n');
+	mkdirSync(join(root, 'pkg/src/__snapshots__'), { recursive: true });
+	writeFileSync(
+		join(root, 'pkg/src/__snapshots__/val.test.mjs.snap'),
+		'// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\nexports[`matches new snapshot 1`] = `"new"`;\n'
+	);
+	writeFileSync(
+		join(root, 'pkg/src/val.test.mjs'),
+		"import { it, expect } from 'vitest';\n" +
+			"import { val } from './val.mjs';\n" +
+			"it('base', () => { expect(typeof val()).toBe('string'); });\n" +
+			"it('matches new snapshot', () => { expect(val()).toMatchSnapshot(); });\n" +
+			"it.skipIf(val() === 'old')('runtime skipped on base', () => { expect(val()).toBe('new'); });\n"
+	);
+	git('add', 'pkg/src/__snapshots__/val.test.mjs.snap');
+
+	const proof = await proveAddedTests({
+		root,
+		base: 'main',
+		prover: (options) =>
+			proveAddedJsFiles({
+				...options,
+				vitestBinResolver: () => vitestBin,
+			}),
+	});
+	const byName = new Map(proof.cases.map((e) => [e.name, e]));
+	assert.equal(byName.get('matches new snapshot')?.result, 'failed-as-expected');
+	assert.equal(byName.get('runtime skipped on base')?.result, 'could-not-replay');
+	assert.match(byName.get('runtime skipped on base')?.why ?? '', /skipped at run time/);
+});
+
+test('prove-added built-in engine: path safety guards, --head ref proving and spawn error reporting', async () => {
+	// Spawn error message is surfaced rather than `exit null`.
+	const spawnErr = interpretVitestJson({
+		json: null,
+		file: 'src/a.test.ts',
+		absFile: '/tmp/wt/src/a.test.ts',
+		rels: ['src/a.test.ts'],
+		check: 'vitest',
+		ran: { code: null, stdout: '', stderr: '', error: new Error('spawn permission denied') },
+		beforeCases: [],
+		timeoutSeconds: 30,
+	});
+	assert.equal(spawnErr.result, 'failed-otherwise');
+	assert.match(spawnErr.why ?? '', /spawn permission denied/);
+
+	const root = fixture({
+		'src/add.mjs': 'export const add = (a, b) => a - b;\n',
+		'src/add.test.mjs':
+			"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { add } from './add.mjs';\n" +
+			"it('zero', () => { assert.equal(add(0, 0), 0); });\n",
+	});
+	const git = (...args) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: {
+				...process.env,
+				GIT_AUTHOR_NAME: 'test',
+				GIT_AUTHOR_EMAIL: 'test@example.com',
+				GIT_COMMITTER_NAME: 'test',
+				GIT_COMMITTER_EMAIL: 'test@example.com',
+			},
+		});
+	git('checkout', '-q', '-b', 'main');
+	git('add', '-A');
+	git('commit', '-q', '-m', 'base');
+	git('checkout', '-q', '-b', 'fix');
+	writeFileSync(join(root, 'src/add.mjs'), 'export const add = (a, b) => a + b;\n');
+	writeFileSync(
+		join(root, 'src/add.test.mjs'),
+		"import { it } from 'node:test';\n" +
+			"import assert from 'node:assert/strict';\n" +
+			"import { add } from './add.mjs';\n" +
+			"it('zero', () => { assert.equal(add(0, 0), 0); });\n" +
+			"it('adds committed ref', () => { assert.equal(add(2, 3), 5); });\n"
+	);
+	git('add', '-A');
+	git('commit', '-q', '-m', 'fix add');
+	const headSha = git('rev-parse', 'HEAD').trim();
+
+	// --head proves against a committed ref directly.
+	const headCli = run(
+		'report-test-changes.mjs',
+		root,
+		'--base',
+		'main',
+		'--head',
+		headSha,
+		'--prove-added',
+		'--json'
+	);
+	assert.equal(headCli.status, 0, headCli.stderr);
+	assert.equal(JSON.parse(headCli.stdout).addedProof.cases[0].result, 'failed-as-expected');
+
+	// --with path traversal is rejected cleanly as could-not-replay.
+	const traversal = await proveAddedTests({
+		root,
+		base: 'main',
+		head: headSha,
+		withPaths: ['../outside.mjs'],
+	});
+	assert.equal(traversal.cases[0].result, 'could-not-replay');
+	assert.match(traversal.cases[0].why ?? '', /invalid path segment/);
+
+	// Symlink passed via --with in the working tree is rejected.
+	const outside = mkdtempSync(join(tmpdir(), 'prove-outside-'));
+	roots.push(outside);
+	writeFileSync(join(outside, 'secret.mjs'), 'export const x = 1;\n');
+	symlinkSync(join(outside, 'secret.mjs'), join(root, 'src/link.mjs'));
+	const sym = await proveAddedTests({
+		root,
+		base: 'main',
+		withPaths: ['src/link.mjs'],
+	});
+	assert.equal(sym.cases[0].result, 'could-not-replay');
+	assert.match(sym.cases[0].why ?? '', /link or not a file/);
+});

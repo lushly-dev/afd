@@ -7,7 +7,7 @@ description: >
   diff.
 metadata:
   source: botcore
-  version: 1.7.0
+  version: 1.8.0
   portable: true
 ---
 
@@ -259,12 +259,32 @@ judges: it lets a reviewer ask whether a new file's cases could sit in an existi
 It exits 0 whatever it finds, because many deletions are
 right; `--json` gives the same report to a program and `--measures-out <file>` writes a Health
 1.0 measures file. Pass `--prove-added` (with optional `--with <path,path>` for shared test
-helpers) to run every added test case against the base's source through the repository's proof
-engine (`scripts/findings-prove-added.mjs`) and append an `Added test proof` section classifying
-each case as `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`,
-`could-not-replay` or `timed-out` (a check stopped at the proof's step time limit). Put the Markdown in the pull request
-with a reason for each item (including any `passed-without-the-change` case, such as pinning
-behaviour before a refactor): a reviewer treats an unexplained one as a blocker.
+helpers) to run every added test case against the base's source and append an `Added test proof`
+section classifying each case as `failed-as-expected`, `passed-without-the-change`,
+`failed-otherwise`, `could-not-replay` or `timed-out` (a check stopped at the proof's step time
+limit). Run `--prove-added` on branches whose change is a fix; on feature branches it stays
+optional, because new feature tests normally fail on the base for want of the new code. Put the
+Markdown in the pull request with a reason for each item (including any
+`passed-without-the-change` case, such as pinning behaviour before a refactor): a reviewer treats
+an unexplained one as a blocker.
+
+Proof engine resolution: if `<root>/scripts/findings-prove-added.mjs` exists, `--prove-added`
+loads its `proveAddedFiles` export; otherwise it uses the built-in portable JS/TS engine
+(`scripts/prove-added-js.mjs`, shipped with this skill, needing only Node and git). The built-in
+engine creates one temporary detached worktree at the merge base, installs from a recognized
+lockfile at the repository root when one exists, overlays each JS/TS test file (plus its adjacent
+`__snapshots__/<file>.snap` for Vitest, and any `--with` helpers) in turn, runs it with **Vitest**
+(`--reporter=json`, nearest matching config, `CI=true`) or **`node --test`** (for files that
+import `node:test`, run directly with Node without extra loaders such as `--import tsx`), and
+removes the worktree afterward. A Vitest-only repository with a root lockfile whose tests resolve
+workspace source directly needs nothing extra beyond its lockfile and installed `vitest` (pass
+non-adjacent snapshot files via `--with`). A repository with nested package lockfiles, a required
+pre-test workspace build, a custom Node loader (`--import tsx`), or Python, Rust, C++ or
+Playwright tests adds `<root>/scripts/findings-prove-added.mjs` exporting
+`async function proveAddedFiles({ root, mergeBase, head, files, withPaths, beforeByFile, err })`
+returning `{ byFile, logs?, notes?, interrupted? }`, where `byFile` maps each repo-relative path
+to `{ check, result, why?, cases, failedCases, addedCases, skippedCases?, rels }`. Without that
+adapter, non-JS files are reported `could-not-replay`.
 
 **`scripts/report-test-counts.mjs`: repository-wide test inventory.** Counts tracked test files,
 tests, assertions, skips, unconditional skips, scenario files and steps across JS/TS, Python,

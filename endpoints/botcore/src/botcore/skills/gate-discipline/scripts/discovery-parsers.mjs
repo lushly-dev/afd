@@ -1163,7 +1163,7 @@ export function loadRegister(root, registerPath) {
 const LIST_TIMEOUT_MS = 300_000;
 
 /** The `vitest` package the repository installed, found from `dir` up to `root` as Node would. */
-function findInstalledVitest(root, dir) {
+export function findInstalledVitest(root, dir) {
 	let current = resolve(root, dir);
 	const top = resolve(root);
 	for (;;) {
