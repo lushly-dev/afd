@@ -7,7 +7,7 @@ description: >
   reviewer, or reviewing a spec or proposal.
 metadata:
   source: botcore
-  version: 2.3.0
+  version: 2.4.0
   portable: true
 ---
 

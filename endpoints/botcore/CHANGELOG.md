@@ -11,6 +11,47 @@ as a dated section when a release is prepared, so nothing is added under `Unrele
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-11
+
+A minor release, mostly for the seeded skills: a repository gets their changes with `botcore skill-seed --update` after it upgrades.
+
+What changes in the `lushly-botcore` wheel:
+
+- **Seeded skills:** reviewers see how many test lines a branch adds beside its source lines, and ask for a missing test only where it would catch a real regression. `bloat-sweeper` can rank the test files most worth folding. The counts and the ranking only report; the reviewer's BLOCKER for untested new behaviour is narrower: it applies where that behaviour can break and no test would catch it. `botcore skill-status` shows the three skills as out of date until they are refreshed.
+- **Gate-outcome collector:** it reads failed jobs' logs before the attempts that ran no tests. The record's format is the same as in 0.24.0, so machines on the two versions can share a record while they upgrade.
+- **Token store:** a writer token's scope may name the session `instance` it was issued to. Botcore 0.24.0 reads such a token as not active. The factory gateway both issues and checks them and gets this with its own release, so this matters only to another host that shares a token store: upgrade what checks the tokens before what issues them.
+
+The rest is in `botcore-factory` and the gateway, which reach machines through a gateway release and a lane restart, not a PyPI upgrade.
+
+### Added
+
+- **`bloat-sweeper` gains a `tests` mode** (v1.4.0, [#4803](https://github.com/lushly-dev/afd/issues/4803)): `sweep.mjs tests [--area <name>] [--top <n>] [--json] [--measures-out <file>] [--target <id>]` ranks tracked test files (skipped by `bloat`) by five objective signals—line count, share of assertions on mock calls, mock declarations per file, test cases duplicated across files, and file names or test titles citing coverage (excluding tests of a matching coverage module). The helper lives in `scripts/test-sweep.mjs` and ships in the seeded skill. `check` only reports, acting means folding worthwhile cases into an existing file or table, and test removal is proposed for owner approval on proof rather than deleted automatically.
+
+- **`report-test-changes.mjs` weighs added tests** (gate-discipline skill, [#4802](https://github.com/lushly-dev/afd/issues/4802)): the report gains an `Added tests` section with, per language, the lines a branch added to test files and to source files and their ratio, and each new test file with its line count. `--json` carries the same numbers under `added`, and `--measures-out` adds `test_lines_added`, `source_lines_added`, `mixed_lines_added` and `test_files_added`. The section counts and never judges; the `code-reviewer` skill says how to read it: a prompt to ask which existing file or table could hold the cases, never a blocker.
+
+### Changed
+
+- **`botcore-factory` carry anchors** now record the validated base commit (`anchor.base`) and pass `BOTCORE_CARRY_BASE` in the `revalidate` machine step's environment so `pnpm verify --carry-from` can compare base-only files (such as `architecture.json` lanes) inside a Loam OS machine where an earlier folded `priorHead` is not bundled (#4880).
+
+- **`code-reviewer` holds test requests to what a test is for** ([#4800](https://github.com/lushly-dev/afd/issues/4800)): the skill gains a "Tests worth asking for" paragraph. A reviewer asks for a missing test only when it would catch a real regression, follows the repository's own what-to-test policy where it has one, and reports a low-signal new test as an IMPROVEMENT that names its fix (fold, delete, keep one layer). The BLOCKER row's "untested new behaviour" now reads "new behaviour that can break left with no test that would catch the break". The rules for a deleted, skipped or loosened test are unchanged.
+
+- The factory gateway's `writer-issue` takes an `instance`, one per session worktree, so two sessions on one machine, which share its session token, no longer take turns on one branch: a session replaces only its own instance's writer, and a second session is refused `WRITER_ACTIVE` with the writer and instance it holds. With `writers.required`, a session's queue push or inbox hand-off made with no writer is refused `WRITER_REQUIRED`. `factory-cell` keeps the instance in `.factory/session-instance` and raises `WRITER_ACTIVE` instead of writing with the machine's token (lushly-dev/afd#4829).
+
+### Fixed
+
+- `gate-outcome-collect` reads the failed jobs' logs before the jobs of attempts that ran no tests (`startup_failure`), not only before the passed ones. A 7-day rebuild held over a thousand such attempts ahead of the first passed one, so a collection limited to 1,000 requests took several hourly runs to reach the failed logs (lushly-dev/afd#4799).
+
+- **The factory gateway's `claim-list` stays responsive through a burst of claims or label writes** (lushly-dev/afd#4844). Every write through the gateway used to drop its repository's shared issue scan, so each claim or label write sent the next `claim-list` behind a full GraphQL scan (about 18 s for 300 open issues), and callers queued behind one scan each ran another in turn until the client's 60 s timeout. A write that names one issue or pull request now has the next read re-read that number alone, and callers queued behind a scan that succeeded take its result. Other writes still drop the scan.
+
+- **The factory lane keeps a hand-off while its trusted-author list cannot be read** (lushly-dev/afd#4813). A list that cannot be read or parsed trusts no one, so ingest used to refuse the owner's own work, delete the branch's queue ref and drop the request for good. It now leaves the request and the ref for a later tick and records the list's problem. Recovery and the same-head path already refused to judge with a broken list.
+
+- **The factory lane closes the recovery and ingest races left by #4343** (lushly-dev/afd#4673).
+  - A hand-off request for a head that a recovery already queued is no longer dropped as a duplicate before its issues are judged. Issues it adds join the entry if the author rule accepts them. If the rule refuses them, the entry and its queue ref go, as for any refused hand-off.
+  - Recovery reads issues only from requests that ingest itself would take with their issues. A session's request on a fleet cell's branch, or one without the session route, can no longer make recovery refuse a valid ref.
+  - An open PR's closing reference to another repository's issue is kept apart (`PullRequest.foreign_closes`), so neither recovery nor intake reads it as this repository's issue of that number.
+  - Recovery writes `FACTORY_LANE_HOST` before it dequeues PRs or deletes refs. If that write fails, origin is left as it was. A refused ref that recovery has to keep is recorded on the lane host. Ingest holds that head, and `lane-host-set <this host> recover`, run on the lane host, judges that exact head again and takes it out. Run from any other machine, it is refused (`NOT_LANE_HOST`).
+  - Ingest drops a session's request when its branch's queue ref no longer names its head: a later hand-off replaced the ref, or a lane host (possibly another one) deleted it on refusing the head. It no longer orders session requests by the sender's clock. A fleet hand-off sent before the one its cell last took (compared as parsed times) is dropped, so a delayed older hand-off cannot replace a newer head.
+
 ## [0.24.0] - 2026-12-09
 
 A minor release. 0.23.0 was versioned but never published, so this is the first PyPI release to carry its changes as well; read its section below too.
