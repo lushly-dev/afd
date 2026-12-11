@@ -32,7 +32,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   (Owner decisions, below).
 - **Last verified:** 2026-12-11 (dates in this file are Pacific time): `#4829`'s instance refusal,
   live on the gateway at `79b440087` (superseded 2026-12-11 by `cb243290c-20261211T102322Z`; see
-  [outside-trust status](../outside-trust/STATUS.md)), in the 2026-12-11 entry below. 2026-12-09:
+  [outside-trust status](../../complete/outside-trust/STATUS.md)), in the 2026-12-11 entry below. 2026-12-09:
   the rebase carry
   on #4795 and both repositories' `check-process.mjs` with G2 landed, in the 2026-12-09 entry
   below.
@@ -1811,7 +1811,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `339db7173` to `ec891e216-20261210T062413Z` (`#4850` live). On 2026-12-11, Hardware IT
     deployed `79b440087c6525c87fedde6ea73bb713dc9b48aa` (release `79b440087-20261211T082823Z`,
     rollback `ec891e216-20261210T062413Z`; superseded 2026-12-11 by `cb243290c-20261211T102322Z`,
-    see [outside-trust status](../outside-trust/STATUS.md)), live since `2026-12-11T08:28:31Z` (listening at
+    see [outside-trust status](../../complete/outside-trust/STATUS.md)), live since `2026-12-11T08:28:31Z` (listening at
     `08:28:34Z`), as reported by Factory Manager. `gateway.json` is unchanged (no `writers` key,
     so `writers.required` stays at its default `false` in `gateway/config.py`; AFD's
     `botcore.toml` leaves `review_writer` unset, at its default `"any"` in `adapter.py`), and no
