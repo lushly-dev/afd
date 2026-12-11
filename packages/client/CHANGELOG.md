@@ -1,5 +1,50 @@
 # @lushly-dev/afd-client
 
+## 3.2.0
+
+### Minor Changes
+
+- [#4295](https://github.com/lushly-dev/afd/pull/4295) [`9981f79`](https://github.com/lushly-dev/afd/commit/9981f79e7d4f124bee7505670c16853d455e227f) Thanks [@Falkicon](https://github.com/Falkicon)! - A browser-safe client, `BrowserMcpClient`, at the new `@lushly-dev/afd-client/browser` entry (and from the root): `call`, `batch` and `pipe` on MCP Streamable HTTP alone, with no `eventsource`, deprecated transport or Node.js builtin in its module graph and a 360,000-byte minified budget. Every call resolves to a result; a lost answer to a call whose tool is not positively read-only is `OUTCOME_UNKNOWN` (`retryable: false`), as `McpClient`'s is. `call()` takes `timeout`, `signal`, `idempotencyKey` and `meta`. `McpClient` and `BrowserMcpClient` now read a `tools/call` result from `structuredContent` when the server sends it, and from the JSON of its text blocks otherwise, so a server that sends a human-readable text block beside its structured result no longer turns every call into a `success` carrying the text ([#1752](https://github.com/lushly-dev/afd/issues/1752)).
+
+- [#4424](https://github.com/lushly-dev/afd/pull/4424) [`6330f04`](https://github.com/lushly-dev/afd/commit/6330f04bd81221fd879fcb78b0a4984eef166632) Thanks [@Falkicon](https://github.com/Falkicon)! - Let an agent read the CLI's output and exit codes, opt-in through `AFD_FORMAT` until the next major release ([#1751](https://github.com/lushly-dev/afd/issues/1751)):
+
+  - `@lushly-dev/afd-client`: `McpClientConfig.refreshToolsOnConnect` (default `true`). Set it to `false` to skip `tools/list` on connect, for a caller that makes one call and exits. Without the tool list no tool counts as read-only, so a call whose outcome is unknown returns `OUTCOME_UNKNOWN`.
+  - `@lushly-dev/afd-cli`, the agent contract: `AFD_FORMAT=json` (or `text`) sets the default format and turns on exit codes that are the same for every command:
+    - 0: success
+    - 1: command failure
+    - 2: usage
+    - 3: not connected
+    - 4: `OUTCOME_UNKNOWN`
+    - 130: a stream stopped with Ctrl+C
+
+    Without `AFD_FORMAT` the exit codes and the default format stay as they were: output is text, a batch with a failed command exits 2, `replay` keeps 0, 1 and 2, a stopped stream exits 130, and every other failure exits 1. The 4.0.0 release makes the new codes, and JSON when stdout is not a terminal, the default ([#4265](https://github.com/lushly-dev/afd/issues/4265)).
+
+  - `@lushly-dev/afd-cli`, small changes for everyone:
+    - Error messages are reworded as a message and a suggestion, and Commander's `error:` lines read `Error:` followed by `Suggestion:`.
+    - The authentication hint after a failed connection, and `afd batch`'s expected-format help, are printed to stderr rather than stdout.
+  - `@lushly-dev/afd-cli`, JSON failures: with `-f json`, every failure is a `CommandResult` on stdout with a `code` and a `suggestion`, including the ones the CLI raises itself:
+    - `INVALID_COMMAND_ARGS` for a refused argument, option or subcommand;
+    - `NOT_CONNECTED` when no server is saved;
+    - `CONNECTION_ERROR` or `UNAUTHORIZED` when the server cannot be reached;
+    - `INTERNAL_ERROR` for an unexpected exception.
+
+    With `AFD_FORMAT` set, `-f` accepts only `json` or `text`. Without it, any other value still means text.
+
+  - `@lushly-dev/afd-cli`, one-shot commands: `afd call`, `afd batch` and `afd stream` skip `tools/list` when they connect. When `afd call` then loses a result it lists the tools, and a read-only tool's lost result is a retryable transport error, not `OUTCOME_UNKNOWN`.
+  - `@lushly-dev/afd-cli`, exports: `runCli(args)`, `EXIT_CODES`, `defaultFormat`, `requestedFormat` and `CreateCliOptions`. `createCli(args, { throwOnUsageError: true })` throws Commander's usage errors instead of printing them; without the option, `createCli()` behaves as before.
+  - `@lushly-dev/afd-cli`: spinners stay silent with JSON output, and a connection error's message never shows a URL's password.
+
+- [#4385](https://github.com/lushly-dev/afd/pull/4385) [`8dede7f`](https://github.com/lushly-dev/afd/commit/8dede7f1b133eac201e86720350fbdd2af1a8bd8) Thanks [@Falkicon](https://github.com/Falkicon)! - Reach the TypeScript server's request features from the reference client and the CLI ([#1749](https://github.com/lushly-dev/afd/issues/1749)):
+
+  - `@lushly-dev/afd-client`: `McpClientConfig.authProvider` (the MCP SDK's `AuthProvider` shape) supplies a bearer token before every `streamable-http` request and `stream()`, so a refreshed token needs no new client; on a 401 the client awaits `onUnauthorized` and retries once. The constructor refuses `authProvider` with the `sse` and `http` transports, which take only static headers. `McpClientConfig.fetch` carries `streamable-http` requests and `stream()`. `stream()` takes `meta` (sent as the body's `_meta`) and `confirm` (sent as `Afd-Confirm`). `meta["dev.afd/context"]` runs that one stream in the named context when it has no MCP session ([#4184](https://github.com/lushly-dev/afd/issues/4184)). With `transport: 'direct'` it refuses both options instead of dropping them.
+  - `@lushly-dev/afd-cli`: `afd call` takes `--meta key=value` (repeatable) and `--context <name>`; `afd stream` takes `--meta`, `--context <name>` and `--confirm <command>`.
+
+### Patch Changes
+
+- [#4902](https://github.com/lushly-dev/afd/pull/4902) [`157bcd0`](https://github.com/lushly-dev/afd/commit/157bcd0786590325272143788a0fb767914c81bb) Thanks [@Falkicon](https://github.com/Falkicon)! - `StreamableHttpTransport` passes `resources/templates/list` to the server, as it passes `resources/list` and `resources/read`, so a client can read the resource templates a server advertises.
+- Updated dependencies [[`82c23f1`](https://github.com/lushly-dev/afd/commit/82c23f1f83de1290c4fbbbc72480868d57a224e0), [`224e5f2`](https://github.com/lushly-dev/afd/commit/224e5f2a1cbfd300490d454ad18558d74956560b), [`c5c7fcd`](https://github.com/lushly-dev/afd/commit/c5c7fcdd177421b41a0ca2bffc6a694cc73d0161), [`2d7083a`](https://github.com/lushly-dev/afd/commit/2d7083a7b8d727b993fbaa1bfa635966a4c7e927)]:
+  - @lushly-dev/afd-core@3.2.0
+
 ## 3.1.1
 
 ### Patch Changes

@@ -1,5 +1,17 @@
 # @lushly-dev/afd-auth
 
+## 3.2.0
+
+### Minor Changes
+
+- [#4841](https://github.com/lushly-dev/afd/pull/4841) [`dab2b13`](https://github.com/lushly-dev/afd/commit/dab2b1394fd13442fbf2dbc260f185038059e7db) Thanks [@Falkicon](https://github.com/Falkicon)! - Added `BetterAuthSessionAdapter` as a session-only Better Auth adapter alongside `BetterAuthAdapter`, allowing browser hosts that provide their own session, passkey, and organization commands to use Better Auth sign-in, sign-out, refresh, and cross-tab session synchronization without constructing or bundling the unused management capability helpers. `BetterAuthAdapter` keeps its existing public surface unchanged.
+
+### Patch Changes
+
+- [#4898](https://github.com/lushly-dev/afd/pull/4898) [`8257346`](https://github.com/lushly-dev/afd/commit/825734691cc676332f64da677f7b7ef048bb518b) Thanks [@lushly-factory-gateway](https://github.com/apps/lushly-factory-gateway)! - Use the Web Locks API (`navigator.locks.request`) in `SessionSync.acquireRefreshLockAsync()` where available for atomic cross-tab refresh locking, keeping the `localStorage` lock as fallback when Web Locks is unavailable or denied. Note that synchronous `acquireRefreshLock()` remains `localStorage`-only and does not mutually exclude a Web Locks holder.
+- Updated dependencies [[`82c23f1`](https://github.com/lushly-dev/afd/commit/82c23f1f83de1290c4fbbbc72480868d57a224e0), [`224e5f2`](https://github.com/lushly-dev/afd/commit/224e5f2a1cbfd300490d454ad18558d74956560b), [`c5c7fcd`](https://github.com/lushly-dev/afd/commit/c5c7fcdd177421b41a0ca2bffc6a694cc73d0161), [`2d7083a`](https://github.com/lushly-dev/afd/commit/2d7083a7b8d727b993fbaa1bfa635966a4c7e927)]:
+  - @lushly-dev/afd-core@3.2.0
+
 ## 3.1.1
 
 ### Patch Changes

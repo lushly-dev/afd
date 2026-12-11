@@ -1,5 +1,9 @@
 # @lushly-dev/afd-adapters
 
+## 3.2.0
+
+No changes in this release.
+
 ## 3.1.1
 
 No changes in this release.

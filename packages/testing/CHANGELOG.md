@@ -1,5 +1,31 @@
 # @lushly-dev/afd-testing
 
+## 3.2.0
+
+### Minor Changes
+
+- [#4660](https://github.com/lushly-dev/afd/pull/4660) [`c5c7fcd`](https://github.com/lushly-dev/afd/commit/c5c7fcdd177421b41a0ca2bffc6a694cc73d0161) Thanks [@lushly-factory-gateway](https://github.com/apps/lushly-factory-gateway)! - ### Added
+
+  - **`createDirectTestRegistry(commands, options?)`** in `@lushly-dev/afd-testing` ([#1747](https://github.com/lushly-dev/afd/issues/1747)): a test registry that runs the production server engine. It is `createDirectRegistry` with `createDirectToolSurface()`, so a test runs what production runs. That covers exposure to the registry's interface whatever the call's context names (`agent` by default; pass `{ interface: 'mcp' }` for another), input validation for `defineCommand` and `defineCommandWithSchema` definitions, middleware, contexts, approval and result metadata. `afd-call`, `afd-batch` and `afd-pipe` route as on an MCP server. `DirectTestRegistryOptions` is `createDirectRegistry`'s options less `tools`. It accepts `defineCommand` (classic Zod) and `defineCommandWithSchema` (Zod Mini or classic) definitions and core ones; as on `MockMcpServer`, core definitions' input passes through unvalidated. Per-command deadlines (`context.timeout`) are not enforced in process: they belong to `createMcpServer` and `DirectClient`.
+
+  ### Deprecated
+  - **`createTestRegistry`** in `@lushly-dev/afd-testing` ([#1747](https://github.com/lushly-dev/afd/issues/1747)). It is unchanged: it still returns core's `createCommandRegistry` with the mocks registered. Its `execute` runs none of the server engine's steps, so a test can pass where production fails. Move to `createDirectTestRegistry`:
+    - Pass every command up front instead of calling `register`, and choose the interface in the options instead of `context.interface`.
+    - Use `hasCommand(name)` in place of `has`, and `listCommands()` (summaries with `category` and `tags`), `listCommandNames()` or `listTools()` in place of `get`, `list`, `listByCategory` and `listByTags`.
+    - Run batches with `execute('afd-batch', { commands })`.
+    - The new registry has no `executeStream`; test streaming against `createMcpServer`.
+    - Meta-tool names (`afd-call`, `afd-batch`, `afd-pipe`, `afd-discover`, `afd-detail`) are reserved for commands.
+
+  - **`createCommandRegistry`'s `execute`, `executeBatch` and `executeStream`** ([#1747](https://github.com/lushly-dev/afd/issues/1747)). They run none of the server engine's steps (input validation, middleware, contexts, approval and result metadata) and skip the exposure check when the context names no interface, so their results can differ from production. Run commands with `createDirectRegistry` from `@lushly-dev/afd-server` (or `/direct`), adding `tools: createDirectToolSurface()` for the MCP tool surface and running batches with `execute('afd-batch', { commands })`; app-to-app calls go through `createAppCallRegistry(commands, { callGrant })`, so `CommandRegistryOptions.callGrant` is deprecated with them. Registering and listing are not deprecated, and the deprecated methods behave as before.
+
+- [#4485](https://github.com/lushly-dev/afd/pull/4485) [`144d622`](https://github.com/lushly-dev/afd/commit/144d62267b4390d5388f705d665c2c978d5f1b87) Thanks [@Falkicon](https://github.com/Falkicon)! - `validateCommandSurface` and its types (`SurfaceCommand`, `SurfaceFinding`, `SurfaceRule`, `SurfaceValidationOptions`, `SurfaceValidationResult`, `SurfaceValidationSummary`) are now on the browser-safe `@lushly-dev/afd-testing/browser` entry, the same bindings as the root's, so a page, worker or webview can check a command surface with no Node.js built-in in its module graph. Loam's shell checks an app it builds with it (`app-check`, [#4458](https://github.com/lushly-dev/afd/issues/4458)).
+
+### Patch Changes
+
+- Updated dependencies [[`24dd4e7`](https://github.com/lushly-dev/afd/commit/24dd4e74090096b199633eda4c740c3c4248d2c1), [`82c23f1`](https://github.com/lushly-dev/afd/commit/82c23f1f83de1290c4fbbbc72480868d57a224e0), [`224e5f2`](https://github.com/lushly-dev/afd/commit/224e5f2a1cbfd300490d454ad18558d74956560b), [`224e5f2`](https://github.com/lushly-dev/afd/commit/224e5f2a1cbfd300490d454ad18558d74956560b), [`c5c7fcd`](https://github.com/lushly-dev/afd/commit/c5c7fcdd177421b41a0ca2bffc6a694cc73d0161), [`2d7083a`](https://github.com/lushly-dev/afd/commit/2d7083a7b8d727b993fbaa1bfa635966a4c7e927), [`df2b754`](https://github.com/lushly-dev/afd/commit/df2b754aaaf2106615fd4fdcbc4967d35fbe96d7), [`0dfa26f`](https://github.com/lushly-dev/afd/commit/0dfa26f97cf6b1577fcf6741e396c3ed66cc1b5c), [`3e069d5`](https://github.com/lushly-dev/afd/commit/3e069d520bb07a0e928a4874923c3ba625ef37b9)]:
+  - @lushly-dev/afd-server@3.2.0
+  - @lushly-dev/afd-core@3.2.0
+
 ## 3.1.1
 
 ### Patch Changes
