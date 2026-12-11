@@ -338,6 +338,8 @@ struct Session {
 }
 
 async fn serve(stream: TcpStream, world: Arc<Mutex<World>>) {
+    // Avoid Linux Nagle + 40 ms delayed-ACK stalls across multi-chunk IMAP writes (#4870).
+    let _ = stream.set_nodelay(true);
     if world.lock().unwrap().down {
         return;
     }

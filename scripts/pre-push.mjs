@@ -7,6 +7,8 @@
  * A push that only updates the factory lane's own refs is accepted without either: a
  * `refs/factory/queue/*` push hands a branch to the lane, which validates that head and pushes the
  * branch itself under its own record, and `refs/factory/hosts/*` holds a host's record, not code.
+ * A push that only deletes remote refs (every line's local SHA is all zeros) sends no commit and
+ * is accepted without either (#4819).
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -17,6 +19,7 @@ import { acceptRecord, currentIdentity, readRecord, recordPath } from './verify-
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FACTORY_REF = /^refs\/factory\/(queue|hosts)\/./;
+const ZERO_SHA = /^0{40}(?:0{24})?$/;
 
 /** Whether every ref in git's pre-push input is a factory lane ref (and there is at least one). */
 export function onlyFactoryRefs(updates) {
@@ -28,12 +31,30 @@ export function onlyFactoryRefs(updates) {
 	return remoteRefs.length > 0 && remoteRefs.every((ref) => FACTORY_REF.test(ref));
 }
 
+/** Whether every non-empty line in git's pre-push input is a ref deletion (and there is at least one). */
+export function onlyDeletions(updates) {
+	const lines = updates
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (lines.length === 0) return false;
+	return lines.every((line) => {
+		const fields = line.split(/\s+/);
+		return fields.length === 4 && ZERO_SHA.test(fields[1]);
+	});
+}
+
 /** The decision, without running anything: `{ accepted, reason }`. */
 export function decide({ updates, git, read = readRecord, now = Date.now() }) {
 	if (onlyFactoryRefs(updates))
 		return {
 			accepted: true,
 			reason: 'only the factory lane refs; the lane validates its branches',
+		};
+	if (onlyDeletions(updates))
+		return {
+			accepted: true,
+			reason: 'only ref deletions; no commit is pushed',
 		};
 	try {
 		const identity = currentIdentity(git);

@@ -647,6 +647,129 @@ fn the_image_carries_every_cpp_dependency_and_the_relay_where_the_host_runs_it()
     )));
 }
 
+/// The image carries `ort-sys`'s prebuilt ONNX Runtime static library matching the version
+/// `endpoints/umbel/Cargo.lock` pins, with its license notices under `ORT_CACHE_DIR`, so
+/// `umbel-embed --features onnx` builds offline without reaching `cdn.pyke.io` (#4900).
+#[test]
+fn the_image_carries_ort_sys_binaries_matching_umbels_lockfile() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let containerfile = std::fs::read_to_string(root.join("image/Containerfile")).unwrap();
+    let lock = std::fs::read_to_string(root.join("../umbel/Cargo.lock")).unwrap();
+    let mut version = None;
+    let mut in_ort_sys = false;
+    for line in lock.lines().map(str::trim) {
+        if line == "[[package]]" {
+            in_ort_sys = false;
+        } else if line == r#"name = "ort-sys""# {
+            in_ort_sys = true;
+        } else if in_ort_sys && let Some(rest) = line.strip_prefix("version = \"") {
+            version = Some(rest.trim_end_matches('"').to_owned());
+            break;
+        }
+    }
+    let version = version.expect("ort-sys pinned in endpoints/umbel/Cargo.lock");
+    let args: BTreeMap<&str, &str> = containerfile
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ARG "))
+        .filter_map(|rest| rest.split_once('='))
+        .collect();
+    let is_sha256 = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    assert_eq!(
+        args.get("ORT_SYS_VERSION").copied(),
+        Some(version.as_str()),
+        "Containerfile ORT_SYS_VERSION must match endpoints/umbel/Cargo.lock ({version}); \
+         update ORT_URL_* and ORT_SHA256_* from ort-sys's build/download/dist.tsv"
+    );
+    let url_amd64 = args.get("ORT_URL_AMD64").copied().expect("ORT_URL_AMD64");
+    let url_arm64 = args.get("ORT_URL_ARM64").copied().expect("ORT_URL_ARM64");
+    let sha_amd64 = args
+        .get("ORT_SHA256_AMD64")
+        .copied()
+        .expect("ORT_SHA256_AMD64");
+    let sha_arm64 = args
+        .get("ORT_SHA256_ARM64")
+        .copied()
+        .expect("ORT_SHA256_ARM64");
+    assert!(
+        url_amd64.starts_with("https://cdn.pyke.io/")
+            && url_amd64.ends_with("/x86_64-unknown-linux-gnu.tar.lzma2"),
+        "ORT_URL_AMD64 must point at the x86_64 Linux archive: {url_amd64}"
+    );
+    assert!(
+        url_arm64.starts_with("https://cdn.pyke.io/")
+            && url_arm64.ends_with("/aarch64-unknown-linux-gnu.tar.lzma2"),
+        "ORT_URL_ARM64 must point at the aarch64 Linux archive: {url_arm64}"
+    );
+    assert!(is_sha256(sha_amd64), "bad ORT_SHA256_AMD64: {sha_amd64}");
+    assert!(is_sha256(sha_arm64), "bad ORT_SHA256_ARM64: {sha_arm64}");
+    assert_ne!(sha_amd64, sha_arm64, "amd64 and arm64 hashes must differ");
+    let ort_tag = url_amd64
+        .split("/ms@")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .expect("ms@<version> in ORT_URL_AMD64");
+    assert!(
+        url_arm64.contains(&format!("/ms@{ort_tag}/")),
+        "ORT_URL_ARM64 version must match ORT_URL_AMD64 ({ort_tag})"
+    );
+    assert!(containerfile.contains("ENV ORT_CACHE_DIR=/opt/ort-cache"));
+}
+
+/// ONNX Runtime's MIT license requires distributing its copyright and third-party notices
+/// alongside `libonnxruntime.a` in the session image (#4900).
+#[test]
+fn the_image_carries_ort_sys_license_and_third_party_notices() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let containerfile = std::fs::read_to_string(root.join("image/Containerfile")).unwrap();
+    let args: BTreeMap<&str, &str> = containerfile
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ARG "))
+        .filter_map(|rest| rest.split_once('='))
+        .collect();
+    let is_sha256 = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let url_amd64 = args.get("ORT_URL_AMD64").copied().expect("ORT_URL_AMD64");
+    let ort_tag = url_amd64
+        .split("/ms@")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .expect("ms@<version> in ORT_URL_AMD64");
+    assert_eq!(
+        args.get("ORT_LICENSE_URL").copied(),
+        Some(
+            format!("https://raw.githubusercontent.com/microsoft/onnxruntime/v{ort_tag}/LICENSE")
+                .as_str()
+        )
+    );
+    assert_eq!(
+        args.get("ORT_NOTICES_URL").copied(),
+        Some(
+            format!(
+                "https://raw.githubusercontent.com/microsoft/onnxruntime/v{ort_tag}/ThirdPartyNotices.txt"
+            )
+            .as_str()
+        )
+    );
+    assert!(is_sha256(
+        args.get("ORT_LICENSE_SHA256")
+            .copied()
+            .expect("ORT_LICENSE_SHA256")
+    ));
+    assert!(is_sha256(
+        args.get("ORT_NOTICES_SHA256")
+            .copied()
+            .expect("ORT_NOTICES_SHA256")
+    ));
+    assert!(containerfile.contains("/opt/ort-cache/licenses"));
+}
+
 #[test]
 fn the_dialer_of_a_test_reaches_only_its_own_listener() {
     // A guard on the harness itself: a seeded host never dials out of the test.

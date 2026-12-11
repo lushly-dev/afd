@@ -13,9 +13,10 @@
  * click (a tab, a menu, a demo's output) is still afd-site-design's checklist to check by hand.
  *
  * A measurement fails as unmeasured when the page did not answer 200, when a request failed or
- * answered an error, when a request left the local server for anything but the site's web fonts
- * (which change text widths), or when a web font did not load: each would measure a page other
- * than the one a visitor gets.
+ * answered an error, when a request left the local server for anything but the site's cached web
+ * fonts (served from scripts/fixtures/site-fonts/ by default so the check needs no network, #4900;
+ * `--live-fonts` reaches Google Fonts on scheduled runs), or when a web font did not load: each
+ * would measure a page other than the one a visitor gets.
  *
  * The public pages are those afd-site-design names, every indexable page (no `noindex`, not a
  * redirect); 404.html is measured with them because any mistyped address shows it. Working pages
@@ -29,9 +30,11 @@
  * Playwright is Specimen's (its exact pin), as in `scripts/build-site-og.mjs`; install its
  * Chromium with `pnpm -F @lushly-dev/specimen exec playwright install chromium`.
  *
- * Usage: node scripts/check-site-width.mjs [--site <dir>]
- *   --site  a copy of site/ to check instead (its pages are still reconciled with git's list of
- *           site/, so a copy must hold every tracked page)
+ * Usage: node scripts/check-site-width.mjs [--site <dir>] [--live-fonts]
+ *   --site        a copy of site/ to check instead (its pages are still reconciled with git's list of
+ *                 site/, so a copy must hold every tracked page)
+ *   --live-fonts  fetch web fonts from Google Fonts instead of scripts/fixtures/site-fonts/ (for
+ *                 scheduled drift checks)
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -42,15 +45,128 @@ import { htmlPages, isIndexable, pageUrl, sitemapUrls } from './check-site.mjs';
 import { startSiteServer } from './factory-site-server.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const FONT_CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'site-fonts');
+const LOCAL_FONT_PREFIX = '/afd-local/';
+const FONT_DISPLAY_VALUES = new Set(['auto', 'block', 'swap', 'fallback', 'optional']);
+const ALLOWED_FONT_PARAMS = new Set(['family', 'display']);
 
 /** Phone widths in CSS pixels: the narrowest phones in use, and the most common small one. */
 export const WIDTHS = [320, 375];
 export const SCHEMES = ['light', 'dark'];
-/** The hosts of the site's web fonts, the only requests allowed off the local server. */
+/** The hosts of the site's web fonts, fulfilled locally from `scripts/fixtures/site-fonts/`. */
 export const FONT_HOSTS = new Set(['fonts.googleapis.com', 'fonts.gstatic.com']);
 /** How long a page's width is sampled once its network is idle; scripts render after `load`. */
 export const SETTLE_MS = 1000;
 const SAMPLE_MS = 100;
+
+/**
+ * Parses a Google Fonts CSS2 request URL and returns `@font-face` CSS backed by `manifest`,
+ * or `{ error }` when any requested family, style, weight or axis is missing from the cache.
+ */
+export function googleFontsCss(url, manifest) {
+	let parsed;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return { error: 'invalid Google Fonts URL' };
+	}
+	if (parsed.pathname !== '/css2') {
+		return { error: `unsupported Google Fonts path ${parsed.pathname}` };
+	}
+	for (const key of parsed.searchParams.keys()) {
+		if (!ALLOWED_FONT_PARAMS.has(key)) {
+			return { error: `unsupported Google Fonts query parameter "${key}"` };
+		}
+	}
+	const display = parsed.searchParams.get('display') ?? 'swap';
+	if (!FONT_DISPLAY_VALUES.has(display)) {
+		return { error: `unsupported Google Fonts display value "${display}"` };
+	}
+	const specs = parsed.searchParams.getAll('family');
+	if (specs.length === 0) {
+		return { error: 'Google Fonts request lists no family' };
+	}
+	const families = manifest.families ?? {};
+	const blocks = [];
+	for (const spec of specs) {
+		const colon = spec.indexOf(':');
+		const family = (colon === -1 ? spec : spec.slice(0, colon)).trim();
+		const axesPart = colon === -1 ? '' : spec.slice(colon + 1);
+		const familyEntry = Object.hasOwn(families, family) ? families[family] : null;
+		if (!familyEntry) {
+			return {
+				error: `font family "${family}" is not cached in scripts/fixtures/site-fonts/manifest.json`,
+			};
+		}
+		const requests = [];
+		if (!axesPart) {
+			requests.push({ style: 'normal', weight: '400' });
+		} else {
+			const at = axesPart.indexOf('@');
+			if (at === -1) {
+				return { error: `invalid Google Fonts axis specification "${spec}"` };
+			}
+			const axes = axesPart.slice(0, at).split(',');
+			const tuples = axesPart.slice(at + 1).split(';');
+			if (
+				axes.some((axis) => axis !== 'wght' && axis !== 'ital') ||
+				tuples.some((tuple) => !tuple)
+			) {
+				return { error: `unsupported Google Fonts axes in "${spec}"` };
+			}
+			for (const tuple of tuples) {
+				const parts = tuple.split(',');
+				if (parts.length !== axes.length) {
+					return { error: `invalid Google Fonts axis tuple "${tuple}" in "${spec}"` };
+				}
+				let style = 'normal';
+				let weight = '400';
+				for (let i = 0; i < axes.length; i++) {
+					if (axes[i] === 'ital') {
+						if (parts[i] === '0') style = 'normal';
+						else if (parts[i] === '1') style = 'italic';
+						else return { error: `unsupported Google Fonts ital value "${parts[i]}" in "${spec}"` };
+					} else {
+						weight = parts[i];
+					}
+				}
+				requests.push({ style, weight });
+			}
+		}
+		for (const { style, weight } of requests) {
+			const styleEntry = Object.hasOwn(familyEntry, style) ? familyEntry[style] : null;
+			const face = styleEntry && Object.hasOwn(styleEntry, weight) ? styleEntry[weight] : null;
+			if (!face) {
+				return {
+					error: `font "${family}" (${style} ${weight}) is not cached in scripts/fixtures/site-fonts/manifest.json`,
+				};
+			}
+			const range = face.unicodeRange ? `\n\tunicode-range: ${face.unicodeRange};` : '';
+			blocks.push(
+				`@font-face {\n\tfont-family: ${JSON.stringify(family)};\n\tfont-style: ${style};\n\tfont-weight: ${weight};\n\tfont-display: ${display};\n\tsrc: url(https://fonts.gstatic.com${LOCAL_FONT_PREFIX}${encodeURIComponent(face.file)}) format('woff2');${range}\n}`
+			);
+		}
+	}
+	return { css: blocks.join('\n') };
+}
+
+/** Loads `manifest.json` and its `.woff2` buffers from `dir`. */
+export function loadFontCache(dir = FONT_CACHE_DIR) {
+	const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+	const files = new Map();
+	for (const styles of Object.values(manifest.families ?? {})) {
+		for (const weights of Object.values(styles ?? {})) {
+			for (const face of Object.values(weights ?? {})) {
+				if (files.has(face.file)) continue;
+				if (!face.file || /[\\/]|\.\./.test(face.file)) {
+					throw new Error(`invalid cached font filename: ${face.file}`);
+				}
+				files.set(face.file, readFileSync(join(dir, face.file)));
+			}
+		}
+	}
+	return { manifest, files };
+}
 
 /** The path a page is served at, each segment encoded: `index.html` at `/`, `a/index.html` at `/a/`. */
 export function servedPath(page) {
@@ -224,9 +340,22 @@ export async function measureSite({
 	widths = WIDTHS,
 	schemes = SCHEMES,
 	chromium = loadChromium(),
+	liveFonts = false,
+	fontCache = liveFonts ? null : loadFontCache(),
 }) {
 	const site = await startSiteServer(siteDir);
-	const browser = await chromium.launch();
+	// In cached mode, disable proxies and block DNS for Google Fonts hosts so speculative
+	// `<link rel="preconnect">` hints cannot reach the network or emit proxy refusals in Loam OS.
+	const browser = await chromium.launch(
+		liveFonts
+			? undefined
+			: {
+					args: [
+						'--no-proxy-server',
+						'--host-resolver-rules=MAP fonts.googleapis.com ~NOTFOUND,MAP fonts.gstatic.com ~NOTFOUND',
+					],
+				}
+	);
 	const measureAt = async (width, scheme) => {
 		const context = await browser.newContext({
 			viewport: { width, height: 800 },
@@ -243,9 +372,46 @@ export async function measureSite({
 			const faults = [];
 			await tab.route('**/*', (route) => {
 				const url = route.request().url();
-				const { hostname, origin } = new URL(url);
-				if (origin === site.url || FONT_HOSTS.has(hostname)) return route.continue();
-				faults.push(`refused ${url}: only the local server and the web fonts are reached`);
+				const { hostname, origin, pathname } = new URL(url);
+				if (origin === site.url) return route.continue();
+				if (liveFonts && FONT_HOSTS.has(hostname)) return route.continue();
+				if (!liveFonts && hostname === 'fonts.googleapis.com') {
+					const result = googleFontsCss(url, fontCache.manifest);
+					if (result.error) {
+						faults.push(`refused ${url}: ${result.error}`);
+						return route.abort();
+					}
+					return route.fulfill({
+						status: 200,
+						contentType: 'text/css; charset=utf-8',
+						headers: { 'access-control-allow-origin': '*' },
+						body: result.css,
+					});
+				}
+				if (!liveFonts && hostname === 'fonts.gstatic.com') {
+					let file = '';
+					if (pathname.startsWith(LOCAL_FONT_PREFIX)) {
+						try {
+							file = decodeURIComponent(pathname.slice(LOCAL_FONT_PREFIX.length));
+						} catch {
+							file = '';
+						}
+					}
+					const body = fontCache.files.get(file);
+					if (body) {
+						return route.fulfill({
+							status: 200,
+							contentType: 'font/woff2',
+							headers: { 'access-control-allow-origin': '*' },
+							body,
+						});
+					}
+					faults.push(`refused ${url}: not in local font cache (scripts/fixtures/site-fonts/)`);
+					return route.abort();
+				}
+				faults.push(
+					`refused ${url}: only the local server and the ${liveFonts ? '' : 'cached '}web fonts are reached`
+				);
 				return route.abort();
 			});
 			tab.on('requestfailed', (request) => {
@@ -295,6 +461,7 @@ export async function checkSiteWidth({
 	widths = WIDTHS,
 	schemes = SCHEMES,
 	chromium,
+	liveFonts = false,
 }) {
 	const sitemapPath = join(siteDir, 'sitemap.xml');
 	const sitemap = existsSync(sitemapPath) ? sitemapUrls(readFileSync(sitemapPath, 'utf8')) : [];
@@ -305,6 +472,7 @@ export async function checkSiteWidth({
 		pages: population.pages,
 		widths,
 		schemes,
+		liveFonts,
 		...(chromium ? { chromium } : {}),
 	});
 	return {
@@ -316,14 +484,16 @@ export async function checkSiteWidth({
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const at = process.argv.indexOf('--site');
+	const liveFonts = process.argv.includes('--live-fonts');
 	const siteDir = at === -1 ? join(REPO_ROOT, 'site') : resolve(process.argv[at + 1] ?? '');
-	if (at !== -1 && !process.argv[at + 1]) {
+	if (at !== -1 && (!process.argv[at + 1] || process.argv[at + 1].startsWith('--'))) {
 		console.error('✗ --site needs a folder.');
 		process.exit(2);
 	}
 	const { pages, measurements, problems } = await checkSiteWidth({
 		siteDir,
 		tracked: trackedPages(),
+		liveFonts,
 	});
 	if (problems.length) {
 		for (const problem of problems) console.error(`✗ ${problem}`);

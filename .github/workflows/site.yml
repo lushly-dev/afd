@@ -10,6 +10,7 @@ on:
       - 'site/**'
       - 'scripts/check-site-width.mjs'
       - 'scripts/check-site-width.browser.test.mjs'
+      - 'scripts/fixtures/site-fonts/**'
       - 'scripts/check-site.mjs'
       - 'scripts/factory-site-server.mjs'
       - 'foundations/specimen/package.json'
@@ -25,6 +26,7 @@ on:
       - 'site/**'
       - 'scripts/check-site-width.mjs'
       - 'scripts/check-site-width.browser.test.mjs'
+      - 'scripts/fixtures/site-fonts/**'
       - 'scripts/check-site.mjs'
       - 'scripts/factory-site-server.mjs'
       - 'foundations/specimen/package.json'
@@ -74,3 +76,8 @@ jobs:
         run: node --test scripts/check-site-width.browser.test.mjs
       - name: No public page scrolls sideways at 320 or 375px, light or dark
         run: node scripts/check-site-width.mjs
+      # Scheduled and manual runs also measure against Google Fonts directly so live font updates
+      # that widen a page are still caught while pull requests and Loam OS stay offline (#4900).
+      - name: No public page scrolls sideways with live Google Fonts (scheduled/manual)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: node scripts/check-site-width.mjs --live-fonts

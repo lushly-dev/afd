@@ -356,6 +356,7 @@ export const WORKFLOW_GRAPH = {
 			'site/**',
 			'scripts/check-site-width.mjs',
 			'scripts/check-site-width.browser.test.mjs',
+			'scripts/fixtures/site-fonts/**',
 			// check-site-width.mjs imports its page rules and its server.
 			'scripts/check-site.mjs',
 			'scripts/factory-site-server.mjs',

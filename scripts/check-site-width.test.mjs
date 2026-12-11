@@ -8,7 +8,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after, describe } from 'node:test';
-import { overflowProblems, servedPath, widthPages } from './check-site-width.mjs';
+import {
+	googleFontsCss,
+	loadFontCache,
+	overflowProblems,
+	servedPath,
+	widthPages,
+} from './check-site-width.mjs';
 
 const temps = [];
 after(() => {
@@ -202,4 +208,70 @@ test('servedPath follows GitHub Pages and encodes each segment', () => {
 	assert.equal(servedPath('fast-af/review/spinner.html'), '/fast-af/review/spinner.html');
 	assert.equal(servedPath('c#guide.html'), '/c%23guide.html');
 	assert.equal(servedPath('a b/index.html'), '/a%20b/');
+});
+
+describe('googleFontsCss', () => {
+	const cache = loadFontCache();
+
+	test('synthesizes @font-face rules for every cached site font family and weight (#4900)', () => {
+		const url =
+			'https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Grotesk:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap';
+		const result = googleFontsCss(url, cache.manifest);
+		assert.equal(result.error, undefined);
+		assert.match(result.css, /font-family: "Archivo Black"/);
+		assert.match(result.css, /font-family: "Space Grotesk"/);
+		assert.match(result.css, /font-family: "IBM Plex Mono"/);
+		assert.match(result.css, /font-family: "Inter"/);
+		assert.match(result.css, /https:\/\/fonts\.gstatic\.com\/afd-local\/archivo-black-400\.woff2/);
+		assert.equal(cache.files.size, 6);
+	});
+
+	test('refuses uncached families, weights, paths, and axes rather than passing silently', () => {
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css2?family=Not+Cached', cache.manifest).error ??
+				'',
+			/not cached/
+		);
+		assert.match(
+			googleFontsCss(
+				'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@900',
+				cache.manifest
+			).error ?? '',
+			/not cached/
+		);
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css?family=Inter', cache.manifest).error ?? '',
+			/unsupported Google Fonts path/
+		);
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css2?family=Inter:opsz@14', cache.manifest)
+				.error ?? '',
+			/unsupported Google Fonts axes/
+		);
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css2?display=swap', cache.manifest).error ?? '',
+			/lists no family/
+		);
+	});
+
+	test('refuses unsupported Google Fonts query parameters such as text=', () => {
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css2?family=Inter&text=A', cache.manifest)
+				.error ?? '',
+			/unsupported Google Fonts query parameter "text"/
+		);
+	});
+
+	test('refuses Object.prototype keys in manifest lookups', () => {
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css2?family=toString', cache.manifest).error ??
+				'',
+			/not cached/
+		);
+		assert.match(
+			googleFontsCss('https://fonts.googleapis.com/css2?family=Inter:wght@toString', cache.manifest)
+				.error ?? '',
+			/not cached/
+		);
+	});
 });

@@ -164,6 +164,8 @@ impl SmtpServer {
 }
 
 async fn serve(stream: TcpStream, world: Arc<Mutex<SmtpWorld>>) {
+    // Avoid Linux Nagle + 40 ms delayed-ACK stalls on loopback SMTP exchanges (#4870).
+    let _ = stream.set_nodelay(true);
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let queued_fault = world.lock().unwrap().faults.pop_front();

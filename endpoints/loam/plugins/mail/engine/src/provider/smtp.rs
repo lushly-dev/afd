@@ -458,6 +458,8 @@ async fn send_smtp(
             ));
         }
     };
+    // SMTP is a line-oriented request-response protocol; disable Nagle to avoid delayed-ACK stalls (#4870).
+    let _ = tcp.set_nodelay(true);
 
     let stream = match endpoint.tls {
         TlsMode::Implicit => match tls(&endpoint.host, tcp).await {

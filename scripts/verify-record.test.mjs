@@ -4,7 +4,13 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { cleanHookEnvironment, decide, onlyFactoryRefs, runPrePushChecks } from './pre-push.mjs';
+import {
+	cleanHookEnvironment,
+	decide,
+	onlyDeletions,
+	onlyFactoryRefs,
+	runPrePushChecks,
+} from './pre-push.mjs';
 import {
 	acceptRecord,
 	buildRecord,
@@ -311,6 +317,34 @@ describe('in a repository', () => {
 		assert.equal(onlyFactoryRefs(push(OTHER, 'refs/heads/factory/queue/x')), false);
 		assert.equal(onlyFactoryRefs(''), false);
 		assert.equal(decide({ updates: push(OTHER), git, read, now: NOW }).accepted, false);
+	});
+
+	it('pre-push accepts a push of only ref deletions, without a record (#4819)', () => {
+		const del = (ref = 'refs/heads/t3/old', zero = ZERO) => `(delete) ${zero} ${ref} ${OTHER}\n`;
+		const git = () => {
+			throw new Error('git must not run for a deletion-only push');
+		};
+		const read = () => null;
+		const single = decide({ updates: del(), git, read, now: NOW });
+		assert.equal(single.accepted, true);
+		assert.match(single.reason, /ref deletions/);
+		const multiple = decide({
+			updates: del('refs/heads/a') + del('refs/heads/b'),
+			git,
+			read,
+			now: NOW,
+		});
+		assert.equal(multiple.accepted, true);
+		// SHA-256 repositories use 64 zeros for deletions.
+		assert.equal(onlyDeletions(del('refs/heads/sha256', '0'.repeat(64))), true);
+		// A deletion mixed with a real branch push still requires a verify record.
+		assert.equal(onlyDeletions(del() + push(OTHER)), false);
+		assert.equal(decide({ updates: del() + push(OTHER), git, read, now: NOW }).accepted, false);
+		// Short zeros, non-zero SHAs, malformed lines, and empty input are not deletions.
+		assert.equal(onlyDeletions(`(delete) 0 refs/heads/x ${OTHER}\n`), false);
+		assert.equal(onlyDeletions(push(OTHER)), false);
+		assert.equal(onlyDeletions(`${del()}malformed line\n`), false);
+		assert.equal(onlyDeletions(''), false);
 	});
 
 	it('pre-push strips GIT_* hook variables before running pre-push-checks so suites cannot write to a decoy repo (#2257)', (t) => {
