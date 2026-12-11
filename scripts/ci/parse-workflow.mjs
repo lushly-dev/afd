@@ -133,6 +133,21 @@ function parseSteps(lines) {
 }
 
 /**
+ * A job's `timeout-minutes`: a number, or an expression that picks one by event, such as
+ * `${{ <condition> && <minutes> || <minutes> }}` (#4778). An expression must end in a numeric
+ * fallback (`|| <minutes> }}`), and reads as the smallest of the limits it can pick, each number
+ * after a `&&` or `||`, which is the one a job can count on every run. Any other expression, such
+ * as one with no fallback, reads as NaN, and a negative limit as itself, both of which the
+ * contract test refuses.
+ */
+function parseTimeout(raw) {
+	if (!raw.startsWith('${{')) return Number(raw);
+	if (!/\|\|\s*-?\d+\s*\}\}$/.test(raw)) return Number.NaN;
+	const limits = [...raw.matchAll(/(?:&&|\|\|)\s*(-?\d+)\b/g)].map((match) => Number(match[1]));
+	return Math.min(...limits);
+}
+
+/**
  * Parse a GitHub Actions workflow YAML text into a structured object.
  */
 export function parseWorkflow(text) {
@@ -197,7 +212,7 @@ export function parseWorkflow(text) {
 				matrix:
 					fields.has('strategy') &&
 					blockEntries(fields.get('strategy').lines, 6).some((entry) => entry.key === 'matrix'),
-				timeoutMinutes: timeoutRaw !== undefined ? Number(timeoutRaw) : undefined,
+				timeoutMinutes: timeoutRaw !== undefined ? parseTimeout(timeoutRaw) : undefined,
 				needs: fields.has('needs')
 					? parseStringList(fields.get('needs').value, fields.get('needs').lines)
 					: [],

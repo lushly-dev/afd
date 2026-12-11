@@ -59,6 +59,33 @@ jobs:
 	assert.equal(wf.jobs.check.steps[0].run, 'cargo fmt --check\ncargo test --locked');
 });
 
+test('parseWorkflow reads an event-dependent timeout as its smaller limit, and nothing else (#4778)', () => {
+	const job = (name, limit) =>
+		`  ${name}:\n    timeout-minutes: ${limit}\n    steps:\n      - run: echo\n`;
+	const wf = parseWorkflow(
+		`name: Timeouts\non:\n  schedule:\n    - cron: '0 6 * * *'\njobs:\n${[
+			job(
+				'long',
+				"${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 150 || 90 }}"
+			),
+			job('quoted', "${{ matrix.os == 'macos-14' && 60 || 30 }}"),
+			job('noFallback', "${{ github.event_name == 'schedule' && 150 }}"),
+			job('negative', "${{ github.event_name == 'schedule' && 150 || -10 }}"),
+			job('inputs', "${{ matrix.pg == '16' && inputs.limit }}"),
+			job('unnumbered', '${{ inputs.limit }}'),
+			job('chain', '${{ x && 5 || y && 170 || 170 }}'),
+		].join('')}`
+	);
+	assert.equal(wf.jobs.long.timeoutMinutes, 90);
+	assert.equal(wf.jobs.quoted.timeoutMinutes, 30);
+	assert.equal(wf.jobs.chain.timeoutMinutes, 5);
+	// Each of these is refused by the contract's positive, finite limit.
+	for (const name of ['noFallback', 'negative', 'inputs', 'unnumbered']) {
+		const minutes = wf.jobs[name].timeoutMinutes;
+		assert.ok(!(Number.isFinite(minutes) && minutes > 0), `${name}: ${minutes}`);
+	}
+});
+
 test('resolveWorkflowPaths includes own workflow, queue.yml, and setup action when enabled', () => {
 	const rustPaths = resolveWorkflowPaths('rust.yml');
 	assert.ok(rustPaths.includes('.github/workflows/rust.yml'));
