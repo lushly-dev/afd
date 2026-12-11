@@ -684,25 +684,38 @@ mod tests {
     #[test]
     fn a_set_in_use_keeps_its_lease_and_a_full_set_closes_what_is_put_back() {
         let dir = tempfile::tempdir().unwrap();
-        let idle = Idle::<u32>::with_lease(dir.path(), 2, Duration::from_secs(4), true);
+        let idle = lapsing_on_call(dir.path());
+        let mut prior_due = None;
         for round in 0..6 {
             idle.put(round);
             idle.put(round + 100);
             idle.put(round + 200);
             assert_eq!(kept(&idle), 2);
-            // Used again well inside its 500 ms, the set keeps its lease the whole time.
-            std::thread::sleep(Duration::from_millis(20));
+            // Each put moves the deadline on, so the previous round's deadline does not lapse
+            // the set, and a check before the current deadline keeps the lease (#4855).
+            let check_at = prior_due.unwrap_or_else(Instant::now);
+            let due = idle
+                .inner
+                .lapse(check_at)
+                .expect("a set in use moves its deadline on and keeps its lease");
             assert!(leased(&idle));
             assert!(exclusive_elsewhere(dir.path(), Duration::ZERO).is_none());
             assert!(idle.take().is_some());
             assert!(idle.take().is_some());
+            // Wait for the monotonic clock to advance so the next put's `last_used` is strictly
+            // later, whatever the clock's resolution.
+            let used = idle.inner.lock().last_used;
+            while Instant::now() <= used {
+                std::thread::yield_now();
+            }
+            prior_due = Some(due);
         }
     }
 
     #[test]
     fn this_process_closes_its_own_sets_before_it_deletes() {
         let dir = tempfile::tempdir().unwrap();
-        let idle = Idle::<u32>::with_lease(dir.path(), 2, Duration::from_secs(60), true);
+        let idle = lapsing_on_call(dir.path());
         idle.put(1);
         assert!(leased(&idle));
         let lock = crate::move_state::lock_handle_exclusive(dir.path(), Duration::from_millis(50))
