@@ -21,7 +21,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from afd.core.result import CommandResult, error, success
-from afd.lushx_ext.linters import AFDLinter
 
 from alfred.commands._error_contracts_ts import (
     _TsSymbols,
@@ -34,6 +33,7 @@ from alfred.commands.result_guards import (
     is_js_test_file,
     is_py_test_file,
 )
+from alfred.linter import AFDLinter
 
 RULE_ID = "undeclared-error-code"
 

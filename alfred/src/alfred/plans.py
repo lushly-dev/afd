@@ -84,7 +84,7 @@ def prepare_plan(host, checks):
                         raise ValueError("AFD check paths must be directories")
                     kwargs[key] = resolved
             if name == "alfred_lint":
-                from afd.lushx_ext.linters import AFDLinter
+                from alfred.linter import AFDLinter
 
                 AFDLinter(
                     **{

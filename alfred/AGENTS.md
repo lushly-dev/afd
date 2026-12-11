@@ -51,7 +51,7 @@ uv run python -m alfred.mcp_server --workspace /path/to/worktree # stdio only; -
 
 ### `alfred lint` — Architecture Compliance
 
-Wraps the `AFDLinter` from the `afd` Python package. Scans Python, TypeScript, Rust and C++ files for AFD anti-patterns.
+Wraps `AFDLinter` from `alfred.linter`. Scans Python, TypeScript, Rust and C++ files for AFD anti-patterns.
 
 | Rule | Language | Severity | Description |
 |------|----------|----------|-------------|
@@ -65,7 +65,7 @@ Wraps the `AFDLinter` from the `afd` Python package. Scans Python, TypeScript, R
 | `afd-no-ambient-random` | All | Warning | No ambient randomness inside a command handler; read the context's random source (table below) |
 
 
-**Ambient rules by language.** Detection is heuristic (`python/src/afd/lushx_ext/ambient.py`); handlers passed by reference across files are not followed, and parameter lists that also name a `Next` type are middleware and skipped. Known false negatives: Rust handlers written as methods of a plain `impl` (registered through a wrapper) and untyped Rust closures.
+**Ambient rules by language.** Detection is heuristic (`alfred/src/alfred/linter/ambient.py`); handlers passed by reference across files are not followed, and parameter lists that also name a `Next` type are middleware and skipped. Known false negatives: Rust handlers written as methods of a plain `impl` (registered through a wrapper) and untyped Rust closures.
 
 | Language | Handler scope | `afd-no-ambient-time` | `afd-no-ambient-random` | Use instead |
 |----------|---------------|-----------------------|-------------------------|-------------|
@@ -76,7 +76,7 @@ Wraps the `AFDLinter` from the `afd` Python package. Scans Python, TypeScript, R
 
 **Skipped directories:** `node_modules`, `.venv`, `__pycache__`, `.git`, `dist`, `build`, `target`, `.pytest_cache`, `.claude`, `.agent`, `chrome-profile`
 
-**Options:** `exclude_story_test_files`, `rule_path_excludes` (rule id → path substrings) and `rule_severity_overrides` (rule id → `"error"`, `"warning"` or `"off"`) pass through to `AFDLinter`; unset options keep the linter's defaults. An unknown rule id or severity returns `INVALID_INPUT`; an option the installed afd does not support returns `UNSUPPORTED_OPTION`.
+**Options:** `exclude_story_test_files`, `rule_path_excludes` (rule id → path substrings) and `rule_severity_overrides` (rule id → `"error"`, `"warning"` or `"off"`) pass through to `AFDLinter`; unset options keep the linter's defaults. An unknown rule id or severity returns `INVALID_INPUT`; an unsupported option returns `UNSUPPORTED_OPTION`.
 
 **Returns:** `{ passed, files_checked, error_count, warning_count, issues[], suppressed: { total, by_rule, by_reason } }`. `reasoning` appends `(N suppressed)` when anything was suppressed, so "0 errors" from a clean tree can be told apart from "0 errors" because findings were suppressed.
 
@@ -192,6 +192,11 @@ alfred/
 │   ├── npm_fragments.mjs   # Static structured-stdin fragment bridge
 │   ├── plugin.py           # BotCorePlugin (auto-discovered)
 │   ├── mcp_server.py       # MCP server entry point
+│   ├── linter/
+│   │   ├── __init__.py     # Re-exports AFDLinter, LintIssue, LintResult, Severity, Language
+│   │   ├── ambient.py      # Ambient time/randomness scanners (Python, Rust, C++)
+│   │   ├── linters.py      # AFDLinter multi-language architecture linter
+│   │   └── ts_scan.py      # TypeScript source masking and handler span scanner
 │   └── commands/
 │       ├── __init__.py             # Re-exports all commands
 │       ├── _error_contracts_ts.py  # TypeScript/JS parser for alfred_error_contracts
@@ -202,7 +207,8 @@ alfred/
 │       └── result_guards.py        # alfred_result_guards — no silent early returns in tests
 └── tests/
     ├── test_error_contracts.py # Error contract tests (red/green/control + real repo)
-    ├── test_lint.py            # Lint tests
+    ├── test_lint.py            # Lint command tests
+    ├── test_linters.py         # AFDLinter rule, calibration and suppression tests
     ├── test_measures.py        # Health 1.0 measures & CLI workspace-write guards
     ├── test_parity.py          # Parity tests
     ├── test_quality.py         # Description quality tests

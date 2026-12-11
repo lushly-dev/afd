@@ -89,9 +89,6 @@ default-groups = ["api-break"]
 [project.scripts]
 afd = "afd.cli:main"
 
-[project.entry-points."lushx.extensions"]
-afd = "afd.lushx_ext:register"
-
 [project.urls]
 Homepage = "https://github.com/lushly-dev/afd"
 Documentation = "https://github.com/lushly-dev/afd/tree/main/python"
@@ -129,7 +126,6 @@ module = [
     "afd.direct",
     "afd.direct_registry",
     "afd.handoff_client",
-    "afd.lushx_ext.*",
     "afd.platform",
     "afd.testing.*",
     "afd.transports.*",

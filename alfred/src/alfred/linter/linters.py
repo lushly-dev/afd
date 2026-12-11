@@ -12,8 +12,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, ClassVar
 
-from afd.lushx_ext.ambient import cpp_ambient_calls, python_ambient_calls, rust_ambient_calls
-from afd.lushx_ext.ts_scan import _mask_ts_source, _ts_handler_spans
+from alfred.linter.ambient import cpp_ambient_calls, python_ambient_calls, rust_ambient_calls
+from alfred.linter.ts_scan import _mask_ts_source, _ts_handler_spans
 
 logger = logging.getLogger("afd.lint")
 
@@ -836,7 +836,7 @@ class AFDLinter:
     ) -> None:
         """Flag ambient time and randomness in Python, Rust and C++ handlers.
 
-        Handler scope per language is described in ``afd.lushx_ext.ambient``.
+        Handler scope per language is described in ``alfred.linter.ambient``.
         """
         finder, time_hint, random_hint = _AMBIENT_OTHER[language.value]
         for line_num, kind, name in finder(content):

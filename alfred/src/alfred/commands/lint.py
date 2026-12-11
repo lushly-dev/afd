@@ -1,6 +1,6 @@
 """alfred_lint — AFD architecture compliance validation.
 
-Wraps the existing AFDLinter from afd.lushx_ext.linters to provide
+Wraps AFDLinter from alfred.linter to provide
 deterministic lint checks as a CommandResult-returning command.
 """
 
@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from afd.core.result import CommandResult, error, success
-from afd.lushx_ext.linters import AFDLinter
+
+from alfred.linter import AFDLinter
 
 
 async def alfred_lint(
@@ -65,11 +66,11 @@ async def alfred_lint(
             suggestion="Use a known rule id and one of 'error', 'warning' or 'off'",
         )
     except TypeError as exc:
-        # The installed afd predates one of these options.
+        # Defensive guard if the linter rejects an option.
         return error(
             "UNSUPPORTED_OPTION",
-            f"The installed afd package does not support this lint option: {exc}",
-            suggestion="Upgrade afd (pip install -U afd), or omit the option",
+            f"The linter does not support this lint option: {exc}",
+            suggestion="Check the supported lint options or omit the option",
         )
     result = linter.lint(target)
     suppressed = result.suppressed_summary()

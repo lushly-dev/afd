@@ -99,7 +99,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1758](https://github.com/lushly-dev/afd/issues/1758) python: afd.testing installs and imports alone, transports load lazily, root names stop colliding
 
-- [#1759](https://github.com/lushly-dev/afd/issues/1759) python: move the multi-language linter (lushx_ext) out of the runtime wheel
+- [#1759](https://github.com/lushly-dev/afd/issues/1759) python: move the multi-language linter (lushx_ext) out of the runtime wheel; on branch `fleet/1759-python-lushx-ext-out` (the lane opens the pull request)
 
 - [#1760](https://github.com/lushly-dev/afd/issues/1760) python: per-call schema work cached, one result rule for raw returns, one telemetry type; merged in #2646
 

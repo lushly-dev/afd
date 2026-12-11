@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from afd.core.result import CommandResult, error, success
-from afd.lushx_ext.linters import AFDLinter
+
+from alfred.linter import AFDLinter
 
 RULE_ID = "no-result-guard-early-return"
 

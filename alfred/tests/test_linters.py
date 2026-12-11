@@ -8,12 +8,13 @@ asserted against the transparent LintResult bookkeeping.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
 
-from afd.lushx_ext.ambient import cpp_ambient_calls, mask_c_like
-from afd.lushx_ext.linters import (
+from alfred.linter.ambient import cpp_ambient_calls, mask_c_like
+from alfred.linter.linters import (
     AFDLinter,
     Severity,
     _is_comment_line,
@@ -1342,3 +1343,23 @@ def test_crypto_import_scan_is_linear_on_long_whitespace(tmp_dir: Path) -> None:
     start = time.perf_counter()
     AFDLinter().lint(tmp_dir)
     assert time.perf_counter() - start < 2
+
+
+class TestLinterFailures:
+    def test_a_rule_failure_is_logged_not_silently_skipped(self, tmp_path, caplog, monkeypatch):
+        (tmp_path / "commands.py").write_text("def x():\n    return 1\n")
+        linter = AFDLinter()
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("rule bug")
+
+        monkeypatch.setattr(linter, "_lint_file", broken)
+        with caplog.at_level(logging.WARNING, logger="afd.lint"):
+            result = linter.lint(tmp_path)
+
+        assert result.files_checked == 1
+        assert any("commands.py" in r.getMessage() for r in caplog.records)
+
+    def test_class_constants_are_immutable(self):
+        assert isinstance(AFDLinter.SKIP_DIRS, frozenset)
+        assert isinstance(AFDLinter.SKIP_PATH_PATTERNS, frozenset)
