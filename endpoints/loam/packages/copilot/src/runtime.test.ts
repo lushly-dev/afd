@@ -3,7 +3,7 @@
  * the TanStack runtime over real `MessagePort`s, with a hand-written kernel side.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { composeOf, oneAtATime, UNIT_COMPOSE_KEY } from './compose.js';
 import {
 	contentBlock,
@@ -247,6 +247,7 @@ describe('the test provider', () => {
 
 describe('a turn of the runtime over its ports (4.3)', () => {
 	it('lists tools, calls one through the agent port, crosses the model port and ends once', async () => {
+		const released = vi.spyOn(ReadableStreamDefaultReader.prototype, 'releaseLock');
 		const launcher = createInProcessLauncher();
 		const provider = createTestProvider({
 			scripts: {
@@ -256,79 +257,85 @@ describe('a turn of the runtime over its ports (4.3)', () => {
 		const agent = new MessageChannel();
 		const model = new MessageChannel();
 		const panel = new MessageChannel();
-		const calls: unknown[] = [];
-		agent.port1.onmessage = ({ data }) => {
-			const message = data as { id: number; key: string; name?: string; input?: unknown };
-			if (message.key === 'listCommands')
-				agent.port1.postMessage({
-					id: message.id,
-					result: [
-						{
-							name: 'note-list',
-							description: 'List notes',
-							inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
-						},
-					],
-				});
-			if (message.key === 'call') {
-				calls.push({ name: message.name, input: message.input });
-				agent.port1.postMessage({
-					id: message.id,
-					result: { success: true, data: { notes: ['A', 'B'] } },
-				});
-			}
-		};
-		const sent: Array<Record<string, unknown>> = [];
-		model.port1.onmessage = async ({ data }) => {
-			const message = data as { id: number; key: string; body: Record<string, unknown> };
-			if (message.key !== 'send') return;
-			sent.push(message);
-			model.port1.postMessage({ id: message.id, stream: `s${sent.length}` });
-			const { body } = await provider.send(message.body, new AbortController().signal);
-			for await (const chunk of body)
-				model.port1.postMessage({ key: 'chunk', stream: `s${sent.length}`, chunk });
-			model.port1.postMessage({ key: 'done', stream: `s${sent.length}`, status: 200 });
-		};
-		const heard: Array<Record<string, unknown>> = [];
-		const ended = new Promise<Record<string, unknown>>((resolve) => {
-			panel.port1.onmessage = ({ data }) => {
-				const message = data as Record<string, unknown>;
-				if (message.key === 'end') resolve(message);
-				else heard.push(message);
+		try {
+			const calls: unknown[] = [];
+			agent.port1.onmessage = ({ data }) => {
+				const message = data as { id: number; key: string; name?: string; input?: unknown };
+				if (message.key === 'listCommands')
+					agent.port1.postMessage({
+						id: message.id,
+						result: [
+							{
+								name: 'note-list',
+								description: 'List notes',
+								inputSchema: { type: 'object', properties: { limit: { type: 'number' } } },
+							},
+						],
+					});
+				if (message.key === 'call') {
+					calls.push({ name: message.name, input: message.input });
+					agent.port1.postMessage({
+						id: message.id,
+						result: { success: true, data: { notes: ['A', 'B'] } },
+					});
+				}
 			};
-		});
-		launcher.launch('test', {
-			agent: agent.port2,
-			model: model.port2,
-			panel: panel.port2,
-		} as unknown as RuntimePortsV1);
-		panel.port1.postMessage({
-			key: 'run',
-			runId: 'run_1',
-			threadId: 'cps_0000000000000001',
-			text: 'script:read',
-			history: [],
-			provider: { id: 'test', kind: 'test', model: 'scripted' },
-		});
-		const end = await ended;
-		expect(end).toMatchObject({ key: 'end', runId: 'run_1', state: 'done' });
-		expect(calls).toEqual([{ name: 'note-list', input: { limit: 2 } }]);
-		// Only the body crosses: never a URL, a header or the placeholder key.
-		expect(
-			sent.every((message) => Object.keys(message).sort().join() === 'body,id,key,provider')
-		).toBe(true);
-		expect(JSON.stringify(sent)).not.toContain('loam-model-port');
-		expect(sent[0]?.body).toMatchObject({ max_tokens: 16_384 });
-		// The tool's result reached the model as data in a result block (5.2).
-		expect(JSON.stringify(sent[1]?.body)).toContain('loam-result command=\\"note-list\\"');
-		const text = heard
-			.map((message) => message.event as { type: string; delta?: string })
-			.filter((event) => event.type === 'TEXT_MESSAGE_CONTENT')
-			.map((event) => event.delta)
-			.join('');
-		expect(text).toBe('Two notes.');
-		launcher.reset();
-		for (const channel of [agent, model, panel]) channel.port1.close();
+			const sent: Array<Record<string, unknown>> = [];
+			model.port1.onmessage = async ({ data }) => {
+				const message = data as { id: number; key: string; body: Record<string, unknown> };
+				if (message.key !== 'send') return;
+				sent.push(message);
+				model.port1.postMessage({ id: message.id, stream: `s${sent.length}` });
+				const { body } = await provider.send(message.body, new AbortController().signal);
+				for await (const chunk of body)
+					model.port1.postMessage({ key: 'chunk', stream: `s${sent.length}`, chunk });
+				model.port1.postMessage({ key: 'done', stream: `s${sent.length}`, status: 200 });
+			};
+			const heard: Array<Record<string, unknown>> = [];
+			const ended = new Promise<Record<string, unknown>>((resolve) => {
+				panel.port1.onmessage = ({ data }) => {
+					const message = data as Record<string, unknown>;
+					if (message.key === 'end') resolve(message);
+					else heard.push(message);
+				};
+			});
+			launcher.launch('test', {
+				agent: agent.port2,
+				model: model.port2,
+				panel: panel.port2,
+			} as unknown as RuntimePortsV1);
+			panel.port1.postMessage({
+				key: 'run',
+				runId: 'run_1',
+				threadId: 'cps_0000000000000001',
+				text: 'script:read',
+				history: [],
+				provider: { id: 'test', kind: 'test', model: 'scripted' },
+			});
+			const end = await ended;
+			expect(end).toMatchObject({ key: 'end', runId: 'run_1', state: 'done' });
+			expect(calls).toEqual([{ name: 'note-list', input: { limit: 2 } }]);
+			// Only the body crosses: never a URL, a header or the placeholder key.
+			expect(
+				sent.every((message) => Object.keys(message).sort().join() === 'body,id,key,provider')
+			).toBe(true);
+			expect(JSON.stringify(sent)).not.toContain('loam-model-port');
+			expect(sent[0]?.body).toMatchObject({ max_tokens: 16_384 });
+			// The tool's result reached the model as data in a result block (5.2).
+			expect(JSON.stringify(sent[1]?.body)).toContain('loam-result command=\\"note-list\\"');
+			const text = heard
+				.map((message) => message.event as { type: string; delta?: string })
+				.filter((event) => event.type === 'TEXT_MESSAGE_CONTENT')
+				.map((event) => event.delta)
+				.join('');
+			expect(text).toBe('Two notes.');
+			// The adapter releases each answer's reader, which can hang WebKit's worker and page for good (#4432).
+			expect(released).not.toHaveBeenCalled();
+		} finally {
+			released.mockRestore();
+			launcher.reset();
+			for (const channel of [agent, model, panel]) channel.port1.close();
+		}
 	});
 
 	it('delivers chunks and done sent synchronously after the stream id without dropping them (#2811)', async () => {

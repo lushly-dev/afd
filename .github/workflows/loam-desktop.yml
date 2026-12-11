@@ -136,7 +136,7 @@ jobs:
       - name: Install WebKitGTK, its WebDriver and a display
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils file xvfb dbus-x11 gnome-keyring libsecret-tools
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils file xvfb dbus-x11 gnome-keyring libsecret-tools elfutils
           # WebKitWebDriver: `webkitgtk-webdriver` from Ubuntu 24.04 on, `webkit2gtk-driver` before it.
           sudo apt-get install -y --no-install-recommends webkitgtk-webdriver || sudo apt-get install -y --no-install-recommends webkit2gtk-driver
           command -v WebKitWebDriver

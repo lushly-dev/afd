@@ -92,19 +92,16 @@ async function readBoundedBytes(
 	const reader = response.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			total += value.byteLength;
-			if (total > maxBytes) {
-				await reader.cancel();
-				throw new Error(`Response exceeds ${maxBytes} bytes`);
-			}
-			chunks.push(value);
+	// The reader keeps its lock, as nothing reads the body again: WebKit before 2.55.1 can hang in `releaseLock()` (#4432).
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel();
+			throw new Error(`Response exceeds ${maxBytes} bytes`);
 		}
-	} finally {
-		reader.releaseLock();
+		chunks.push(value);
 	}
 	const out = new Uint8Array(new ArrayBuffer(total));
 	let offset = 0;

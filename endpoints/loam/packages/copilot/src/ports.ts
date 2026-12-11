@@ -203,6 +203,28 @@ interface Answer {
 	reject(error: Error): void;
 }
 
+/**
+ * A streamed response whose body's reader does nothing on `releaseLock()`, which TanStack AI calls at the end of every
+ * answer (#4432). WebKit before 2.55.1 (https://bugs.webkit.org/show_bug.cgi?id=330031) holds a lock there while its
+ * JavaScript allocates; when that allocation starts a garbage collection, marking waits for the same lock and the
+ * worker never runs again. If it was also compiling, its collection holds the JIT's process-wide lock, and the page
+ * freezes at its own next collection. Nothing reads a body again once its reader ends, so its lock can stay held.
+ * Remove this when every WebKit that Loam supports has the fix.
+ */
+function withoutReleaseLock(response: Response): Response {
+	const body = response.body;
+	if (!body) return response;
+	const getReader = body.getReader.bind(body) as (
+		...args: unknown[]
+	) => ReadableStreamDefaultReader<Uint8Array>;
+	// Set on this body alone: `Response.body` answers the same object each time.
+	Object.defineProperty(body, 'getReader', {
+		value: (...args: unknown[]) =>
+			Object.defineProperty(getReader(...args), 'releaseLock', { value: () => undefined }),
+	});
+	return response;
+}
+
 /** The model port's runtime half: `send({ provider, body })` gives a stream id, and its chunks arrive by id. */
 export class ModelPort implements ModelPortV1 {
 	#next = 1;
@@ -400,10 +422,12 @@ export class ModelPort implements ModelPortV1 {
 			else signal?.addEventListener('abort', abort, { once: true });
 			// The answer's status is the provider's, known before its first chunk only to the trusted host; a stream
 			// that ends in an error carries an `error` event, which the provider adapter reads as a failure.
-			return new Response(readable, {
-				status: 200,
-				headers: { 'content-type': 'text/event-stream' },
-			});
+			return withoutReleaseLock(
+				new Response(readable, {
+					status: 200,
+					headers: { 'content-type': 'text/event-stream' },
+				})
+			);
 		};
 	}
 }

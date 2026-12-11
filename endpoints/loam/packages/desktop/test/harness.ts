@@ -12,8 +12,8 @@
  * drops a message for its key, and on WebKitGTK that key is the copilot frame's barrier (phase 5 specification, D153),
  * so no CI log holds it. Each refusal is still counted, in `Desktop.stderr`.
  */
-import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,7 +21,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { appPack } from '@lushly-dev/loam-cli';
 import { writeDeployment } from '@lushly-dev/loam-cli/deployment';
-import { type DesktopBrowser, startDesktopSession } from './driver-lifecycle';
+import {
+	activeDriverRoots,
+	type DesktopBrowser,
+	type DriverRoot,
+	startDesktopSession,
+} from './driver-lifecycle';
 import { INVOKE_KEY_LINE, pipeRedactedStderr, redactInvokeKey } from './stderr-filter';
 
 export { INVOKE_KEY_LINE, pipeRedactedStderr, redactInvokeKey };
@@ -119,7 +124,7 @@ export interface ScriptExecutor {
  * time one command gets, or for most of the budget, so the session, not the page's job, is what stopped. WebKitWebDriver
  * queues every later command behind it, so a suite that keeps one session fails the rest at once on this error rather
  * than waiting each out. `boundMs` is the bound it hit: the budget, `timeoutMs`, or the time one command gets. `note`
- * says, on Linux, what the app's and the drivers' processes were doing when it was raised (`processNote`).
+ * says, on Linux, what the app's and the drivers' processes were doing when it was raised (`stallSample`).
  */
 export class WebDriverStallError extends Error {
 	constructor(
@@ -146,8 +151,10 @@ const STALL_PROCESSES = new Set([
 	'tauri-driver',
 ]);
 
-/** `/proc/<pid>/stat`'s state and CPU ticks (utime + stime), or undefined once the process is gone. */
-function procStat(pid: string): { comm: string; state: string; ticks: number } | undefined {
+/** `/proc/<pid>/stat`'s state, lineage and CPU ticks (utime + stime), or undefined once the process is gone. */
+function procStat(
+	pid: string
+): { comm: string; state: string; ppid: number; pgrp: number; ticks: number } | undefined {
 	try {
 		const text = readFileSync(`/proc/${pid}/stat`, 'utf8');
 		// `comm` is in parentheses and may hold spaces or parentheses: the fields follow the last `)`.
@@ -157,6 +164,8 @@ function procStat(pid: string): { comm: string; state: string; ticks: number } |
 		return {
 			comm: text.slice(open + 1, close),
 			state: fields[0] ?? '?',
+			ppid: Number(fields[1]),
+			pgrp: Number(fields[2]),
 			ticks: Number(fields[11]) + Number(fields[12]),
 		};
 	} catch {
@@ -179,25 +188,86 @@ export function mainWait(pid: string): string | undefined {
 }
 
 /**
+ * Which PIDs in a `/proc` snapshot belong to a tracked desktop session (by detached process group or verified
+ * parent-PID lineage) and match `STALL_PROCESSES` (#4432). Returns empty when `roots` is empty so stack capture
+ * never attaches as root to unrelated WebKit or app processes on a shared Linux machine.
+ */
+export function sessionProcessIds(
+	stats: ReadonlyMap<string, { comm: string; ppid: number; pgrp: number }>,
+	roots: readonly DriverRoot[]
+): Set<string> {
+	const matched = new Set<string>();
+	if (roots.length === 0) return matched;
+	const rootPids = new Set<number>();
+	const rootPgrps = new Set<number>();
+	for (const root of roots) {
+		if (Number.isInteger(root.pid) && root.pid > 0) {
+			rootPids.add(root.pid);
+			if (root.detached) rootPgrps.add(root.pid);
+		}
+		if (root.appPid !== undefined && Number.isInteger(root.appPid) && root.appPid > 0) {
+			rootPids.add(root.appPid);
+		}
+	}
+	if (rootPids.size === 0) return matched;
+	for (const [pid, stat] of stats) {
+		if (!STALL_PROCESSES.has(stat.comm)) continue;
+		const visited = new Set<string>();
+		let current: string | undefined = pid;
+		while (current && !visited.has(current)) {
+			visited.add(current);
+			const numeric = Number(current);
+			const entry = stats.get(current);
+			if (rootPids.has(numeric) || (entry && rootPgrps.has(entry.pgrp))) {
+				matched.add(pid);
+				break;
+			}
+			if (!entry || !Number.isInteger(entry.ppid) || entry.ppid <= 1) break;
+			current = String(entry.ppid);
+		}
+	}
+	return matched;
+}
+
+/** The stalled session's processes on Linux by pid, each with its first CPU reading; none elsewhere. */
+function stallProcesses(
+	roots: readonly DriverRoot[] = activeDriverRoots()
+): Map<string, { comm: string; ticks: number }> {
+	const found = new Map<string, { comm: string; ticks: number }>();
+	if (process.platform !== 'linux' || roots.length === 0) return found;
+	let pids: string[];
+	try {
+		pids = readdirSync('/proc').filter((entry) => /^\d+$/.test(entry));
+	} catch {
+		return found;
+	}
+	const all = new Map<
+		string,
+		{ comm: string; state: string; ppid: number; pgrp: number; ticks: number }
+	>();
+	for (const pid of pids) {
+		const stat = procStat(pid);
+		if (stat) all.set(pid, stat);
+	}
+	for (const pid of sessionProcessIds(all, roots)) {
+		const stat = all.get(pid);
+		if (stat) found.set(pid, stat);
+	}
+	return found;
+}
+
+/**
  * On Linux, what the app, its WebKit processes and the drivers are doing, over `sampleMs`: each one's state (`R`
  * running, `S` sleeping, `D` in I/O, `Z` gone), its share of one CPU and where its main thread sleeps, with the host's
  * load average. A web process near 100% points at a page whose main thread is busy, every one asleep in its poll at a
  * driver that stopped answering, a main thread asleep elsewhere at a process blocked on a call, and a load average far
  * over the CPUs at the runner. Empty elsewhere, or when nothing is found.
  */
-export async function processNote(sampleMs = 500): Promise<string> {
-	if (process.platform !== 'linux') return '';
-	let pids: string[];
-	try {
-		pids = readdirSync('/proc').filter((entry) => /^\d+$/.test(entry));
-	} catch {
-		return '';
-	}
-	const first = new Map<string, { comm: string; ticks: number }>();
-	for (const pid of pids) {
-		const stat = procStat(pid);
-		if (stat && STALL_PROCESSES.has(stat.comm)) first.set(pid, stat);
-	}
+export async function processNote(
+	sampleMs = 500,
+	roots: readonly DriverRoot[] = activeDriverRoots()
+): Promise<string> {
+	const first = stallProcesses(roots);
 	if (first.size === 0) return '';
 	await new Promise((resolve) => setTimeout(resolve, sampleMs));
 	// USER_HZ is 100 on every Linux the runners use.
@@ -215,13 +285,126 @@ export async function processNote(sampleMs = 500): Promise<string> {
 	return `processes: ${rows.join(', ')};${load}`;
 }
 
+/** Where a stall's stacks are kept: `loam-desktop.yml` uploads this directory with the test results. */
+const STALL_STACKS = join(PACKAGE, 'test-results');
+
 /**
- * Combines `processNote()` with the tail of the redacted driver/app stderr captured by `openDesktop`,
+ * The main thread's innermost frames in `eu-stack -b -m`'s text, innermost first: the symbol, or the module and its
+ * offset where the module exports none, which its build ID and the distribution's debug symbols name afterwards.
+ */
+export function mainThreadFrames(stack: string, max = 24): string[] {
+	// The main thread is the first `TID` block; a frame is `#n 0xpc [symbol] - module`, then `[build id]@0xbase+0xoffset`.
+	const main = stack.split(/^TID \d+:$/m)[1] ?? '';
+	const frames: string[] = [];
+	for (const each of main.matchAll(
+		/^#\d+\s+(0x[0-9a-f]+)(?: (.+?))??(?: - (\S+)\n\s+\[[^\]]+\]@0x[0-9a-f]+\+(0x[0-9a-f]+))?$/gm
+	)) {
+		const [, pc, symbol, module, offset] = each;
+		frames.push(
+			symbol ?? (module ? `${module.slice(module.lastIndexOf('/') + 1)}+${offset}` : `${pc}`)
+		);
+	}
+	return frames.slice(0, max);
+}
+
+/** Runs a program for its output and never rejects: `out` is empty when it failed, and `why` says how. */
+function outputOf(
+	command: string,
+	args: string[],
+	timeoutMs: number
+): Promise<{ out: string; why: string }> {
+	return new Promise((resolve) => {
+		execFile(
+			command,
+			args,
+			{ timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024 },
+			(cause, out, err) => {
+				const why = cause
+					? err.trim().split('\n')[0] || cause.message.split('\n')[0] || 'failed'
+					: '';
+				resolve({ out, why });
+			}
+		);
+	});
+}
+
+/**
+ * On Linux, every thread's native stack in the stalled processes, written to one file in `directory`, and the web
+ * process's main-thread frames for the message (#4432): a wait channel says that thread is blocked, and only its stack
+ * says on what. `eu-stack` (elfutils) reads them without symbols in well under a second each; Yama allows that only to
+ * root, so it runs under `sudo` where that needs no password, as on GitHub's runners. Says why when it cannot.
+ */
+export async function stackNote(
+	processes: ReadonlyMap<string, { comm: string }> = stallProcesses(),
+	directory = STALL_STACKS,
+	timeoutMs = 4_000,
+	run: (
+		command: string,
+		args: string[],
+		timeoutMs: number
+	) => Promise<{ out: string; why: string }> = outputOf
+): Promise<string> {
+	if (process.platform !== 'linux' || processes.size === 0) return '';
+	const stacks = await Promise.all(
+		[...processes].map(async ([pid, { comm }]) => {
+			const args = ['-b', '-m', '-p', pid];
+			let read = await run('eu-stack', args, timeoutMs);
+			if (!read.out.includes('#0')) {
+				const elevated = await run('sudo', ['-n', 'eu-stack', ...args], timeoutMs);
+				if (elevated.out.includes('#0') || !read.why) read = elevated;
+				else if (elevated.why)
+					read = { out: elevated.out, why: `${read.why}; sudo: ${elevated.why}` };
+			}
+			return { pid, comm, ...read };
+		})
+	);
+	const notes = stacks
+		.filter(({ comm }) => comm === 'WebKitWebProces' || processes.size === 1)
+		.map(({ pid, comm, out, why }) => {
+			const frames = mainThreadFrames(out);
+			return `${comm}[${pid}] main thread: ${frames.length > 0 ? frames.join(' < ') : `no stack (${why || 'no frames'})`}`;
+		});
+	if (stacks.some(({ out }) => out.includes('#0'))) {
+		const file = join(directory, `webdriver-stall-${Date.now()}.txt`);
+		try {
+			mkdirSync(directory, { recursive: true });
+			writeFileSync(
+				file,
+				stacks
+					.map(({ pid, comm, out, why }) => `== ${comm}[${pid}]${why ? ` (${why})` : ''}\n${out}`)
+					.join('\n')
+			);
+			notes.push(`every thread's stack: ${file}`);
+		} catch (cause) {
+			const code =
+				cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
+					? cause.code
+					: cause instanceof Error
+						? cause.message
+						: String(cause);
+			notes.push(`stack file write failed (${file}: ${code})`);
+		}
+	}
+	return notes.join('; ');
+}
+
+/** What a stall's message says of the machine: `processNote()`, then `stackNote()`. At most about 9 s. */
+export async function stallSample(
+	roots: readonly DriverRoot[] = activeDriverRoots()
+): Promise<string> {
+	const processes = await processNote(500, roots);
+	return [processes, await stackNote(stallProcesses(roots)).catch(() => '')]
+		.filter(Boolean)
+		.join('; ');
+}
+
+/**
+ * Combines `stallSample()` with the tail of the redacted driver/app stderr captured by `openDesktop`,
  * so a WebDriver `start` or `poll` stall names any driver or WebKit error alongside process state (#4461).
  */
 export async function stallNote(
 	stderr: { readonly lines: readonly string[] },
-	sample: () => Promise<string> = () => processNote(),
+	sample: () => Promise<string> = stallSample,
 	maxLines = 8
 ): Promise<string> {
 	const proc = await sample().catch(() => '');
@@ -255,7 +438,7 @@ export async function pollPageJob(
 		 */
 		answerMs?: number;
 		signal?: AbortSignal;
-		/** What to add to a stall's message, read only once a stall is raised; `processNote` when not given. */
+		/** What to add to a stall's message, read only once a stall is raised; `stallSample` when not given. */
 		onStall?: () => Promise<string>;
 	}
 ): Promise<string> {
@@ -310,7 +493,7 @@ export async function pollPageJob(
 			if (answeredInGrace) return unsettled(Math.round(now() - sentAt));
 		}
 		const outstandingMs = Math.round(now() - sentAt);
-		const note = await (options.onStall ?? (() => processNote()))().catch(() => '');
+		const note = await (options.onStall ?? stallSample)().catch(() => '');
 		return new WebDriverStallError(
 			options.label,
 			stage,
