@@ -104,14 +104,7 @@
 			"family": "afd",
 			"layer": "foundation",
 			"pythonModules": ["afd"],
-			"publicSurfaces": [
-				"wheel",
-				"sdist",
-				"afd",
-				"afd.cli:main",
-				"afd.lushx_ext:register",
-				"py.typed"
-			]
+			"publicSurfaces": ["wheel", "sdist", "afd", "afd.cli:main", "py.typed"]
 		},
 		{
 			"manifest": "packages/rust/Cargo.toml",

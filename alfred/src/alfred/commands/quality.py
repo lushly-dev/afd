@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from afd.core.result import CommandResult, success
-from afd.lushx_ext.linters import AFDLinter
+
+from alfred.linter import AFDLinter
 
 
 @dataclass

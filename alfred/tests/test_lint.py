@@ -162,8 +162,8 @@ async def test_lint_unknown_rule_override_is_invalid_input(tmp_dir):
 
 
 @pytest.mark.asyncio
-async def test_lint_option_unsupported_by_installed_afd(tmp_dir, monkeypatch):
-    """An older afd without the option is reported, not raised."""
+async def test_lint_option_unsupported_by_linter(tmp_dir, monkeypatch):
+    """An unsupported linter option is reported as UNSUPPORTED_OPTION, not raised."""
 
     def old_linter(**kwargs):
         raise TypeError("unexpected keyword argument 'rule_severity_overrides'")

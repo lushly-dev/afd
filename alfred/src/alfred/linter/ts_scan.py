@@ -9,7 +9,7 @@ import re
 from collections.abc import Sequence
 
 # One bracket matcher for every masked-source scanner: the Rust and C++ scans in ambient.py use it too.
-from afd.lushx_ext.ambient import _CLOSERS, _OPENERS, _match_close
+from alfred.linter.ambient import _CLOSERS, _OPENERS, _match_close
 
 _DEFINE_COMMAND_RE = re.compile(r"\bdefineCommand\b")
 # A `handler` property at the start of an options-object property:

@@ -159,3 +159,17 @@ class TestLazyClientExports:
 
     def test_client_exports_listed_in_dir(self):
         assert {"McpClient", "McpClientConfig", "ClientStatus", "create_client"} <= set(dir(afd))
+
+
+class TestRemovedModules:
+    def test_lushx_ext_is_not_shipped_in_afd(self):
+        import importlib.util
+        import tomllib
+
+        lushx_dir = SRC_DIR / "afd" / "lushx_ext"
+        assert not list(lushx_dir.glob("*.py"))
+        spec = importlib.util.find_spec("afd.lushx_ext")
+        assert spec is None or spec.origin is None
+        pyproject = tomllib.loads((SRC_DIR.parent / "pyproject.toml").read_text(encoding="utf-8"))
+        entry_points = pyproject.get("project", {}).get("entry-points", {})
+        assert "lushx.extensions" not in entry_points
