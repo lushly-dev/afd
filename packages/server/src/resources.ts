@@ -57,6 +57,29 @@ export interface ResourceEntry {
 	content?: string | Uint8Array;
 }
 
+/**
+ * One item of `resources/templates/list` (`spec/mcp-resources.md`, R5): the form of URIs the
+ * provider reads without listing each one.
+ */
+export interface ResourceTemplate {
+	/**
+	 * An RFC 6570 URI template that starts with a literal scheme, unique in the server, such as
+	 * `notes://image/{id}`. It tells a client which URIs to ask for; the server does not match a
+	 * read against it, so {@link ResourceProvider.read} still checks every URI it is given.
+	 */
+	uriTemplate: string;
+	/** Non-empty. */
+	name: string;
+	title?: string;
+	description?: string;
+	icons?: unknown[];
+	annotations?: Record<string, unknown>;
+	/** Set only when every URI of this form has this type. A `ui://` template needs {@link MCP_APP_MIME_TYPE}. */
+	mimeType?: string;
+	/** Extra `_meta` entries under the key rule (T2), where `ui` is not allowed. */
+	_meta?: Record<string, unknown>;
+}
+
 /** What {@link ResourceProvider.read} returns: the bytes of one resource. */
 export interface ResourceContents {
 	/** Sent as `text` when valid UTF-8, otherwise as `blob` (standard base64). */
@@ -96,6 +119,12 @@ export interface ResourceProvider {
 	/** The entries, in the order `resources/list` returns them. */
 	list(caller?: ResourceCaller): readonly ResourceEntry[];
 	/**
+	 * The templates `resources/templates/list` answers, in this order. They are read and checked
+	 * once, when the server is built, and are the same for every caller: name nothing in them that
+	 * a caller may not know.
+	 */
+	readonly templates?: readonly ResourceTemplate[];
+	/**
 	 * The content at `uri`, or `undefined` when the provider serves nothing there (`-32602`). A
 	 * server MAY serve a URI it does not list, so this is called for every URI that is not a skill
 	 * file and not an entry with `content`. Return `undefined` for a resource `caller` may not
@@ -124,6 +153,80 @@ function schemeOf(uri: string): string | undefined {
 	return match[1];
 }
 
+/** The rules a resource entry and a resource template share (R2, R5). @throws What `fail` makes. */
+function checkDescription(
+	item: ResourceEntry | ResourceTemplate,
+	scheme: string,
+	fail: (rule: string) => Error
+): void {
+	if (typeof item.name !== 'string' || item.name === '') throw fail('the name must not be empty');
+	for (const field of ['title', 'description', 'mimeType'] as const) {
+		if (item[field] !== undefined && typeof item[field] !== 'string') {
+			throw fail(`${field} must be a string`);
+		}
+	}
+	if (scheme.toLowerCase() === 'skill') {
+		throw fail('the skill:// scheme belongs to the skill catalog (the skills option)');
+	}
+	if (scheme.toLowerCase() === 'ui' && item.mimeType !== MCP_APP_MIME_TYPE) {
+		throw fail(`a ui:// resource must have the mimeType ${MCP_APP_MIME_TYPE}`);
+	}
+	if (item._meta === undefined) return;
+	if (item._meta === null || typeof item._meta !== 'object' || Array.isArray(item._meta)) {
+		throw fail('_meta must be an object');
+	}
+	for (const [key, value] of Object.entries(item._meta)) {
+		const reason = checkMetaEntry(key, value, false);
+		if (reason) throw fail(reason);
+	}
+}
+
+const VARNAME = '(?:\\w|%[0-9A-Fa-f]{2})(?:\\.?(?:\\w|%[0-9A-Fa-f]{2}))*';
+const VARSPEC = `${VARNAME}(?::[1-9]\\d{0,3}|\\*)?`;
+/** RFC 6570 with its erratum 6937, which allows `'`: literals, and expressions with the operators of levels 1 to 4. */
+const URI_TEMPLATE = new RegExp(
+	`^(?:[^\\p{Cc}\\p{Cs}\\p{White_Space}"%<>\\\\^\`{|}]|%[0-9A-Fa-f]{2}|\\{[+#./;?&]?${VARSPEC}(?:,${VARSPEC})*\\})*$`,
+	'u'
+);
+
+/** Check a provider's templates against R5. @throws An error naming the template. */
+function checkTemplates(templates: readonly ResourceTemplate[]): void {
+	if (!Array.isArray(templates)) throw new Error('resources: templates must be an array');
+	const seen = new Set<string>();
+	for (const template of templates) {
+		const uri = (template as { uriTemplate?: unknown } | null)?.uriTemplate;
+		const fail = (rule: string) => new Error(`resource template "${String(uri)}": ${rule}`);
+		if (typeof uri !== 'string') throw fail('the uriTemplate must be a string');
+		if (!URI_TEMPLATE.test(uri)) throw fail('the uriTemplate must be an RFC 6570 URI template');
+		const scheme = schemeOf(uri);
+		if (scheme === undefined) throw fail('the uriTemplate must start with a literal scheme');
+		if (seen.has(uri)) throw fail('the uriTemplate is used by another template');
+		seen.add(uri);
+		checkDescription(template, scheme, fail);
+	}
+}
+
+/** The fields a resource entry and a resource template share, as their lists send them. */
+function descriptionOf(item: ResourceEntry | ResourceTemplate): Record<string, unknown> {
+	return {
+		name: item.name,
+		...(item.title !== undefined && { title: item.title }),
+		...(item.description !== undefined && { description: item.description }),
+		...(item.icons !== undefined && { icons: item.icons }),
+		...(item.annotations !== undefined && { annotations: item.annotations }),
+		...(item.mimeType !== undefined && { mimeType: item.mimeType }),
+	};
+}
+
+/** The `resources/templates/list` item of a template: a copy, so nothing changes it once it is checked. */
+function templateItem(template: ResourceTemplate): Record<string, unknown> {
+	return structuredClone({
+		uriTemplate: template.uriTemplate,
+		...descriptionOf(template),
+		...(template._meta && Object.keys(template._meta).length > 0 && { _meta: template._meta }),
+	});
+}
+
 /** Check a provider's entries against R2. @throws An error naming the entry. */
 export function checkEntries(entries: readonly ResourceEntry[]): void {
 	if (!Array.isArray(entries)) throw new Error('resources: list() must return an array of entries');
@@ -136,31 +239,9 @@ export function checkEntries(entries: readonly ResourceEntry[]): void {
 		if (scheme === undefined) throw fail('the uri must be an absolute URI with a scheme');
 		if (seen.has(uri)) throw fail('the uri is used by another entry');
 		seen.add(uri);
-		if (typeof entry.name !== 'string' || entry.name === '') {
-			throw fail('the name must not be empty');
-		}
-		for (const field of ['title', 'description', 'mimeType'] as const) {
-			if (entry[field] !== undefined && typeof entry[field] !== 'string') {
-				throw fail(`${field} must be a string`);
-			}
-		}
+		checkDescription(entry, scheme, fail);
 		if (entry.size !== undefined && !(Number.isSafeInteger(entry.size) && entry.size >= 0)) {
 			throw fail('the size must be a non-negative integer');
-		}
-		if (scheme.toLowerCase() === 'skill') {
-			throw fail('the skill:// scheme belongs to the skill catalog (the skills option)');
-		}
-		if (scheme.toLowerCase() === 'ui' && entry.mimeType !== MCP_APP_MIME_TYPE) {
-			throw fail(`a ui:// entry must have the mimeType ${MCP_APP_MIME_TYPE}`);
-		}
-		if (entry._meta !== undefined) {
-			if (entry._meta === null || typeof entry._meta !== 'object' || Array.isArray(entry._meta)) {
-				throw fail('_meta must be an object');
-			}
-			for (const [key, value] of Object.entries(entry._meta)) {
-				const reason = checkMetaEntry(key, value, false);
-				if (reason) throw fail(reason);
-			}
 		}
 		if (entry.content !== undefined) {
 			if (typeof entry.content !== 'string' && !(entry.content instanceof Uint8Array)) {
@@ -200,12 +281,7 @@ function listItem(entry: ResourceEntry): Record<string, unknown> {
 	};
 	return {
 		uri: entry.uri,
-		name: entry.name,
-		...(entry.title !== undefined && { title: entry.title }),
-		...(entry.description !== undefined && { description: entry.description }),
-		...(entry.icons !== undefined && { icons: entry.icons }),
-		...(entry.annotations !== undefined && { annotations: entry.annotations }),
-		...(entry.mimeType !== undefined && { mimeType: entry.mimeType }),
+		...descriptionOf(entry),
 		...((bytes ?? entry.size) !== undefined && { size: bytes ? bytes.length : entry.size }),
 		...(Object.keys(meta).length > 0 && { _meta: meta }),
 	};
@@ -266,7 +342,7 @@ function providerOf(option: ResourcesOption | undefined): ResourceProvider | und
  * Build the resource service, or `undefined` when the server was given neither a provider nor a
  * catalog.
  *
- * @throws An error naming the entry, when the provider's entries break a rule of R2.
+ * @throws An error naming the entry or template, when one breaks a rule of R2 or R5.
  */
 export function createResourceService(
 	option: ResourcesOption | undefined,
@@ -279,6 +355,9 @@ export function createResourceService(
 		throw new Error('resources: expected an array of entries or an object with list()');
 	}
 	if (provider) checkEntries(provider.list());
+	const declared = provider?.templates ?? [];
+	checkTemplates(declared);
+	const templates = declared.map(templateItem);
 
 	const entriesOf = (caller: ResourceCaller): readonly ResourceEntry[] => {
 		if (!provider) return [];
@@ -394,7 +473,7 @@ export function createResourceService(
 			server.setRequestHandler('resources/templates/list', (request) =>
 				guarded(() => {
 					refuseCursor(request.params?.cursor);
-					return { resourceTemplates: [] } as never;
+					return { resourceTemplates: templates } as never;
 				})
 			);
 			server.setRequestHandler('resources/read', (request) =>

@@ -23,6 +23,7 @@ import {
 	type ResourceEntry,
 	type ResourceProvider,
 	type ResourcesOption,
+	type ResourceTemplate,
 } from './resources.js';
 import { defineCommand } from './schema.js';
 import { createMcpHandler } from './server.js';
@@ -43,6 +44,7 @@ interface SpecFile {
 		skillsGet: Array<{ uri: string; skillsListIndex: number }>;
 	};
 	catalogFailures: Array<{ name: string; skills: SpecFile['catalog']['skills']; entry: string }>;
+	resourceTemplates: Array<{ name: string; template: ResourceTemplate; allowed: boolean }>;
 }
 const spec = loadVectors<SpecFile>('mcp-resources');
 
@@ -585,6 +587,52 @@ describe('a resource provider', () => {
 			const { resources } = await client.listResources();
 			expect(resources[0]).toEqual({ uri: 'file:///a', name: 'A' });
 			expect(resources.slice(1)).toEqual(spec.catalog.resourcesList.resources);
+		});
+	});
+
+	describe('resource templates (R5)', () => {
+		const allowed = spec.resourceTemplates.filter((each) => each.allowed);
+		const provide = (templates: readonly ResourceTemplate[]): ResourceProvider => ({
+			list: () => [],
+			templates,
+			read: (uri) => (uri === 'notes://image/7' ? { content: binary } : undefined),
+		});
+
+		it.each(ERAS)('lists them in order, and reads a URI one describes (%s)', async (era) => {
+			const templates = allowed.map((each) => each.template);
+			const given = structuredClone(templates);
+			const { url } = await serve({ resources: provide(given), toolsListTtlMs: 12_345 });
+			// Fixed when the server is built.
+			given.pop();
+			Object.assign(given[0]?._meta ?? {}, { ui: {} });
+			const client = await connect(url, era);
+			expect((await client.listResourceTemplates()).resourceTemplates).toEqual(templates);
+			expect((await client.listResources()).resources).toEqual([]);
+			expect((await client.readResource({ uri: 'notes://image/7' })).contents).toEqual([
+				{ uri: 'notes://image/7', blob: Buffer.from(binary).toString('base64') },
+			]);
+			expect((await failure(client.readResource({ uri: 'notes://image/8' }))).code).toBe(-32602);
+			expect((await failure(call(client, 'resources/templates/list', { cursor: 'x' }))).code).toBe(
+				-32602
+			);
+			if (era === 'modern')
+				expect((await modernPost(url, 'resources/templates/list')).body.result).toMatchObject({
+					ttlMs: 12_345,
+					cacheScope: 'public',
+				});
+		});
+
+		const build = (templates: readonly ResourceTemplate[]) => () =>
+			createResourceService(provide(templates), undefined, 0);
+
+		it.each(spec.resourceTemplates)('$name: allowed $allowed', ({ template, allowed: ok }) => {
+			if (ok) expect(build([template])).not.toThrow();
+			else expect(build([template])).toThrow(`resource template "${template.uriTemplate}"`);
+		});
+
+		it('refuses two with one uriTemplate', () => {
+			const { template } = allowed[0] as (typeof allowed)[number];
+			expect(build([template, { ...template, name: 'Again' }])).toThrow('used by another template');
 		});
 	});
 

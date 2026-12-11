@@ -497,6 +497,7 @@
 			"exec.timeout-progress",
 			"hts.handoff-client",
 			"mcp.raw-json-schema",
+			"mcp.resource-templates",
 			"mcp.jsonrpc-types",
 			"pc.client-negotiation",
 			"tooling.mcp-client",

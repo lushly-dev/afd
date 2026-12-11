@@ -635,6 +635,11 @@
 				"packages/rust/tests/server_auth_hardening.rs"
 			]
 		},
+		"mcp.resource-templates": {
+			"status": "planned",
+			"note": "(#4941; answers an empty list)",
+			"evidence": []
+		},
 		"mcp.skills": {
 			"status": "yes",
 			"note": "(`McpServer::with_skills`, `SkillCatalog`, optional `with_directory_read`)",
