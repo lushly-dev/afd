@@ -16,15 +16,17 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 
-# PluginRegistry.add_policy, catalog input schemas, named refusals and the Windows file checks
-# (botcore._windows_security) land after botcore 0.7.0; 0.13.0 ships them all, and the
-# plugin declares botcore_plugin_api 1. The failing-test reader (botcore.failures,
-# lushly-dev/afd#3182) lands after 0.13.0; the floor rises with the release that ships it. The
-# lane's fold also imports gate_outcome's Found-by: reader (squash.py: FIX, FOUND_BY, found_by,
-# CHANNELS, CLASSES), there since 0.10.0.
+# lushly-botcore 0.24.0 is the first published release with every Botcore module and symbol
+# botcore-factory imports (botcore.failures, botcore.host.is_human_confirmed,
+# botcore.host_client.{load_token,resolve_remote_client}, botcore.host_http.current_token,
+# botcore.commands.gate_outcome, botcore._windows_security; 0.23.0 was not published), and 0.25.0
+# adds "instance" to botcore.host_tokens.SCOPE_KEYS (lushly-dev/afd#4829), which gateway/writers.py
+# passes to TokenStore.issue; the plugin declares botcore_plugin_api 1. afd 0.14.0 is the first
+# published release shipping afd.Recovery and CommandError.recovery (lushly-dev/afd#2607), used by
+# runtime.Refusal and command refusals, as well as afd.core.open_dispatch required by Botcore.
 dependencies = [
-    "lushly-botcore>=0.13.0",
-    "afd>=0.9.0",
+    "lushly-botcore>=0.25.0",
+    "afd>=0.14.0",
     "pydantic>=2.5.0",
     "platformdirs>=4.0.0",
 ]
