@@ -24,6 +24,7 @@ from botcore_factory.world import (
     GatewayError,
     GatewayUnavailable,
     Issue,
+    IssueNotFound,
     MergeProgress,
     PrChange,
     PullRequest,
@@ -32,6 +33,9 @@ from botcore_factory.world import (
 )
 
 READ_LIMIT = 2000  # Issues or PRs per read; a read that reaches it may be cut short.
+AUTHOR_BATCH = 100  # Issues per GraphQL author read.
+_ISSUE_URL = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/issues/(\d+)$")
+_AUTHOR_FIELDS = "__typename login ... on User { databaseId } ... on Bot { databaseId }"
 ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt,author,url,parent"
 _GITHUB_ORIGIN = re.compile(
     r"^(?:https?://(?:[^/@\s]+@)?github\.com/|ssh://(?:[^/@\s]+@)?github\.com/"
@@ -52,6 +56,65 @@ def _issue(raw: dict[str, Any]) -> Issue:
         author=author_identity(raw.get("author")),
         parent=_local_parent(raw),
     )
+
+
+def _rest_author(actor: Any) -> dict[str, Any] | None:
+    """A GraphQL actor with its login spelt as REST spells it (a bot's with ``[bot]``), or None."""
+    if not isinstance(actor, dict) or not isinstance(actor.get("login"), str):
+        return None
+    login = actor["login"]
+    if actor.get("__typename") == "Bot" and not login.endswith("[bot]"):
+        login = f"{login}[bot]"
+    return {**actor, "login": login}
+
+
+def with_authors(run: Run, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows with each author replaced by GraphQL's, which carries the actor type and the
+    numeric id ``gh --json author`` leaves out (#4168), as scripts/issue-labels.mjs reads them.
+    An author GraphQL did not give, or a row whose URL names no issue, is left with none, which
+    reads as outside; a failed read raises WorldError."""
+    by_repository: dict[tuple[str, str], list[int]] = {}
+    for row in rows:
+        found = _ISSUE_URL.match(str(row.get("url") or ""))
+        if found:
+            by_repository.setdefault((found[1], found[2]), []).append(int(found[3]))
+    authors: dict[str, dict[str, Any] | None] = {}
+    for (owner, name), numbers in by_repository.items():
+        for start in range(0, len(numbers), AUTHOR_BATCH):
+            batch = numbers[start : start + AUTHOR_BATCH]
+            fields = " ".join(
+                f"i{n}: issue(number: {n}) {{ author {{ {_AUTHOR_FIELDS} }} }}" for n in batch
+            )
+            query = (
+                "query($owner: String!, $name: String!) { "
+                f"repository(owner: $owner, name: $name) {{ {fields} }} }}"
+            )
+            data = parse_json(
+                run(
+                    [
+                        "gh",
+                        "api",
+                        "graphql",
+                        "-f",
+                        f"query={query}",
+                        "-f",
+                        f"owner={owner}",
+                        "-f",
+                        f"name={name}",
+                    ]
+                ),
+                "gh api graphql",
+            )
+            repository = ((data or {}).get("data") or {}).get("repository") or {}
+            for n in batch:
+                issue = repository.get(f"i{n}") or {}
+                authors[f"{owner}/{name}#{n}"] = _rest_author(issue.get("author"))
+    out = []
+    for row in rows:
+        found = _ISSUE_URL.match(str(row.get("url") or ""))
+        key = f"{found[1]}/{found[2]}#{found[3]}" if found else None
+        out.append({**row, "author": authors.get(key) if key else None})
+    return out
 
 
 def _local_parent(raw: dict[str, Any]) -> int | None:
@@ -158,10 +221,16 @@ class GhGitHub(GitHubRerunMixin):
         )
         if len(rows) >= READ_LIMIT:
             raise WorldError(f"gh returned {len(rows)} issues, the read limit; the list may be cut")
-        return [_issue(row) for row in rows]
+        return [_issue(row) for row in with_authors(self.run, rows)]
 
     def get_issue(self, number: int) -> Issue:
-        data = self._gateway.call("issue-get", {"repo": self.repository(), "number": number})
+        try:
+            data = self._gateway.call("issue-get", {"repo": self.repository(), "number": number})
+        except GatewayError as exc:
+            # The gateway answers NOT_FOUND for a number with no issue and for a deleted one.
+            if exc.code == "NOT_FOUND":
+                raise IssueNotFound(number, exc.error_message) from exc
+            raise
         # A read of another issue would lend this one its labels and acceptance (#4343).
         if type(data.get("number")) is not int or data["number"] != number:
             raise WorldError(f"issue-get for issue {number} answered for {data.get('number')!r}")

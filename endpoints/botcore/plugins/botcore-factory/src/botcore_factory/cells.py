@@ -370,7 +370,7 @@ def _check_issues(
     branch: str | None = None,
     machine: str | None = None,
 ) -> Backlog:
-    backlog = read_backlog(factory, issues)
+    backlog = read_backlog(factory, issues, from_base=True)
     by_number = {issue.number: issue for issue in backlog.issues}
     for number in issues:
         issue = by_number[number]
@@ -413,17 +413,29 @@ def _check_issues(
             backlog, issue, allow_own_claim=own_partial, branch=branch
         )
         if reasons:
+            outside = any(ACCEPTED in reason for reason in reasons)
+            trust = backlog.trust
             raise Refusal(
                 "NOT_DISPATCHABLE",
-                f"Issue #{number} cannot be taken: {'; '.join(reasons)}",
+                f"Issue #{number} cannot be taken: {'; '.join(reasons)}"
+                + (
+                    f" (judged by the trusted-author list on {trust.source})"
+                    if outside and trust is not None and trust.source
+                    else ""
+                ),
                 "Leave it to the owner: only the owner adds intake:accepted, after reading the "
                 "issue as it now stands. Defer it with needs:decision, assigned to the owner, and "
                 "take another issue from issue-check's dispatchable list"
-                if any(ACCEPTED in reason for reason in reasons)
+                if outside
                 else "Run triage-issues to plan it (one execution profile, no open owner "
                 "question), or take an issue from issue-check's dispatchable list",
                 recovery=call("issue-check"),
                 reasons=reasons,
+                **(
+                    {"trustedAuthors": trust.details()}
+                    if outside and trust is not None and trust.details()
+                    else {}
+                ),
             )
     return backlog
 

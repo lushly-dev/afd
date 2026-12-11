@@ -23,6 +23,7 @@ says no status is published: this machine's store is not the lane's (#3966).
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import re
@@ -44,10 +45,18 @@ from botcore_factory.gateway.secrets import (
     STATELESS_GITHUB_TOKEN,
     ref_is_well_formed,
 )
+from botcore_factory.handoff_intake import (
+    _admits_its_issues,
+    _drop_inbox_ref,
+    _forget_waiting,
+    _record_ingested_id,
+    _settle_same_head,
+    _waiting_map,
+)
 from botcore_factory.lane_base import MERGE_QUEUED, first_lines, log_path
 from botcore_factory.lane_host import read_lane_host
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
-from botcore_factory.status import _cell_view
+from botcore_factory.status import _cell_view, waiting_handoffs
 from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, WorldError
 
 #: Bound embedded PR body text, review records and synced attempt logs on origin.
@@ -55,8 +64,6 @@ MAX_HANDOFF_BODY_BYTES = 256 * 1024
 MAX_HANDOFF_REVIEW_BYTES = 64 * 1024
 MAX_HANDOFF_LOG_BYTES = 256 * 1024
 REVIEW_RECORD_FILE = "afd-review-record.json"
-#: Bounded history of already-ingested inbox request ids to guarantee idempotency on delete retry.
-MAX_INGESTED_IDS = 200
 #: Snapshot-mode watch cadence: never poll GitHub faster than the lane's 5 s step loop.
 REMOTE_POLL_SECONDS = 5.0
 MAX_REMOTE_POLL_SECONDS = 15.0
@@ -272,6 +279,12 @@ def build_status_snapshot(
         "held": held_rows,
         "cells": cells_rows,
         "events": event_rows,
+        # Without ticks or the failure text, so a wait that goes on does not republish each tick.
+        "handoffsWaiting": [
+            {key: row[key] for key in ("id", "branch", "machine", "issue", "since") if key in row}
+            for row in waiting_handoffs(state["lane"])
+            if row.get("machine") and str(row["machine"]) not in my_names
+        ],
         "publishedAt": at,
     }
 
@@ -502,20 +515,6 @@ def _admit_handoff_into_state(
     }
 
 
-def _drop_inbox_ref(factory: Factory, req_id: str) -> None:
-    if req_id:
-        with contextlib.suppress(WorldError):
-            factory.world.git.delete_handoff_inbox(req_id)
-
-
-def _record_ingested_id(state: dict[str, Any], req_id: str) -> None:
-    seen = state["lane"].setdefault("ingestedHandoffs", [])
-    if req_id not in seen:
-        seen.append(req_id)
-        if len(seen) > MAX_INGESTED_IDS:
-            del seen[:-MAX_INGESTED_IDS]
-
-
 def _validate_inbox_issues(req: dict[str, Any]) -> tuple[bool, list[int] | None]:
     """Validate untrusted inbox ``issues`` before deduplication so non-hashable elements never
     raise TypeError. Returns ``None`` when ``issues`` is omitted or null so callers can distinguish
@@ -626,6 +625,12 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
     ingested = 0
     seen_ids = set(state["lane"].get("ingestedHandoffs", []))
     eligible = _select_eligible_inbox_requests(factory, state, requests, seen_ids, actions)
+    # A request that left the inbox (superseded, dropped, taken in) waits on nothing now.
+    live_ids = {str(req["id"]) for req, _ in eligible}
+    for req_id in [rid for rid in _waiting_map(state) if rid not in live_ids]:
+        _forget_waiting(state, req_id, at, "inbox")
+    # One read of the base's list per tick, not one fetch per request, made only if needed.
+    trust_once = functools.cache(factory.base_trust)
     # Read once, after the inbox: a request is pushed after its ref, so every ref read here
     # is as new as the requests (#4673). Unread, session requests wait for the next tick.
     queue_heads = (
@@ -670,6 +675,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                     req_id,
                     actions,
                     at,
+                    trust_once,
                 )
                 and cell is not None
                 and isinstance(req.get("requestedAt"), str)
@@ -679,7 +685,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         judged = req_issues if is_session and req_issues is not None else None
         if judged is None:
             judged = list((cell or {}).get("issues", []))
-        if not _admits_its_issues(factory, branch, head, judged, req_id, state, actions):
+        if not _admits_its_issues(factory, req, head, judged, state, at, actions, trust_once):
             continue
         if is_session:
             req_title = req.get("title") if isinstance(req.get("title"), str) else None
@@ -698,6 +704,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
                 cell["issues"] = req_issues
         elif cell is None:
             _drop_inbox_ref(factory, req_id)
+            _forget_waiting(state, req_id, at, "dropped")
             actions.append(f"dropped handoff {req_id} (no cell for {branch})")
             continue
         profile = str(req.get("profile") or "unknown")
@@ -739,6 +746,7 @@ def ingest_inbox(factory: Factory, state: dict[str, Any], at: str, actions: list
         _record_ingested_id(state, req_id)
         seen_ids.add(req_id)
         _drop_inbox_ref(factory, req_id)
+        _forget_waiting(state, req_id, at, "lane-handoff")
         actions.append(f"ingested handoff {branch} from {machine}")
         ingested += 1
     return ingested
@@ -796,136 +804,6 @@ def _parsed(value: Any) -> datetime | None:
         return None
 
 
-def _settle_same_head(
-    factory: Factory,
-    state: dict[str, Any],
-    waiting: dict[str, Any],
-    cell: dict[str, Any] | None,
-    issues: list[int] | None,
-    req_id: str,
-    actions: list[str],
-    at: str,
-) -> bool:
-    """A request for the head already waiting (#4673): a recovery between the sender's ref and
-    its request queued the head without the request's issues. Those it adds are judged with
-    the entry's: accepted, they join the entry and its cell; refused, the hand-off is refused
-    as ingest refuses any, the entry going if the lane has not started it. A failed read, or
-    an entry the lane has started, leaves the request for a later tick; whether it was taken."""
-    branch, head = str(waiting["branch"]), str(waiting["head"])
-    have = _int_issues(waiting.get("issues"))
-    added = [n for n in issues or [] if n not in have]
-    if added:
-        union = [*have, *added]
-        refusal = _judge_issues(factory, branch, union)
-        if refusal is None:
-            return False
-        if refusal:
-            if waiting.get("state") not in ("queued", "held"):
-                actions.append(f"kept the refused hand-off {req_id} while {branch} runs")
-                return False
-            for key in ("queue", "held"):
-                state[key] = [e for e in state[key] if e is not waiting]
-            if cell is not None and cell.get("state") in ("queued", "held"):
-                cell["state"] = "working"
-            # A gate-change hold on the attempt now gone waits for no one.
-            answer(state, "lane-drop", at, branch=branch)
-            actions.append(f"dequeued {branch} at {head}: {refusal}")
-            if not _forget_refused_head(factory, state, branch, head, actions):
-                return False
-            actions.append(f"dropped handoff {req_id}: {refusal}")
-        else:
-            waiting["issues"] = union
-            if cell is not None:
-                cell["issues"] = sorted({*_int_issues(cell.get("issues")), *added})
-            actions.append(f"added issues {added} to {branch} from hand-off {req_id}")
-    _record_ingested_id(state, req_id)
-    _drop_inbox_ref(factory, req_id)
-    return True
-
-
-def _int_issues(value: Any) -> list[int]:
-    return [n for n in value if type(n) is int] if isinstance(value, list) else []
-
-
-def _judge_issues(factory: Factory, branch: str, issues: list[int]) -> str | None:
-    """The author rule's refusal of ``issues`` for ``branch``, ``""`` when it admits them, or
-    ``None`` when they cannot be read, or when the trusted-author list cannot: judged by it,
-    the owner's own work would be refused."""
-    trust = factory.trust()
-    if trust is None or not issues:
-        return ""
-    if trust.problem:
-        return None
-    try:
-        rows = [factory.world.github.get_issue(number) for number in issues]
-    except WorldError:
-        return None
-    try:
-        queue._check_outside_work(factory, branch, {"issues": issues}, rows)
-    except Refusal as refused:
-        return refused.message
-    return ""
-
-
-def _admits_its_issues(
-    factory: Factory,
-    branch: str,
-    head: str,
-    issues: list[int],
-    req_id: str,
-    state: dict[str, Any],
-    actions: list[str],
-) -> bool:
-    """Judge a request's issues by the author rule again, on the lane host, with its own list:
-    the sending machine's check ran on that machine's tree (#4149). A failed read leaves the
-    request for the next tick; outside work the owner has not accepted drops it. A list that
-    cannot be read trusts no one, so it judges nothing: the request waits, as a failed read's
-    does, rather than lose the owner's own work to a broken file (#4813)."""
-    trust = factory.trust()
-    if trust is None or not issues:
-        return True
-    if trust.problem:
-        actions.append(f"held handoff {req_id} for {branch}: {trust.problem}")
-        return False
-    try:
-        rows = [factory.world.github.get_issue(number) for number in issues]
-    except WorldError:
-        return False
-    try:
-        queue._check_outside_work(factory, branch, {"issues": issues}, rows)
-    except Refusal as refused:
-        # The request goes only once its head is secured: else it waits for the next tick.
-        if _forget_refused_head(factory, state, branch, head, actions):
-            _record_ingested_id(state, req_id)
-            _drop_inbox_ref(factory, req_id)
-            actions.append(f"dropped handoff {req_id}: {refused.message}")
-        return False
-    return True
-
-
-def _forget_refused_head(
-    factory: Factory,
-    state: dict[str, Any],
-    branch: str,
-    head: str,
-    actions: list[str],
-) -> bool:
-    """Leave no trace of a refused head that lane-host recovery could queue (#4343), and say
-    whether the request may go. The sender pushed it to the branch's queue ref before its
-    request: with nothing of the branch waiting, the ref is deleted (only while it still names
-    ``head``). With an older entry waiting on that ref, the request stays on origin, where a
-    recovery reads its issues, until that entry has gone and the ref can be deleted."""
-    if any(e.get("branch") == branch for e in [*state["queue"], *state["held"]]):
-        actions.append(f"kept the refused hand-off for {branch} while an older entry waits")
-        return False
-    try:
-        factory.world.git.delete_queue_ref(branch, head)
-    except WorldError as exc:
-        actions.append(f"kept the refused hand-off for {branch} until its queue ref goes: {exc}")
-        return False
-    return True
-
-
 def _read_snapshot_or_none(factory: Factory) -> dict[str, Any] | None:
     try:
         return factory.world.git.handoff_status()
@@ -959,6 +837,7 @@ def lane_handoff_status(
             "pauseReason": None,
             "draining": None,
             "cellsActive": None,
+            "handoffsWaiting": [],
             **paginate({"queue": [], "cells": []}, limit, cursor),
         }
     if snap is not None:
@@ -966,6 +845,8 @@ def lane_handoff_status(
         all_cells = list(snap.get("cells", []))
         cells_active = _safe_int(snap.get("cellsActive"), len(all_cells), minimum=0)
         my_cells = [cell for cell in all_cells if cell.get("machine") in my_names]
+        raw_waiting = snap.get("handoffsWaiting")
+        waiting_rows = list(raw_waiting) if isinstance(raw_waiting, list) else []
         lane_meta = {
             "running": bool(snap.get("running")),
             "paused": bool(snap.get("paused")),
@@ -982,6 +863,7 @@ def lane_handoff_status(
             for cell in state["cells"]
             if cell.get("state") != "parked" and cell.get("machine") in my_names
         ]
+        waiting_rows = waiting_handoffs(state["lane"])
         lane_meta = {
             "running": bool(lane.get("running")),
             "paused": bool(lane.get("paused")),
@@ -993,6 +875,12 @@ def lane_handoff_status(
         "statusPublished": True,
         **lane_meta,
         "cellsActive": cells_active,
+        # This machine's requests the lane has not taken in while an issue read fails (#4166).
+        "handoffsWaiting": [
+            {key: row[key] for key in ("id", "branch", "issue", "since") if key in row}
+            for row in waiting_rows
+            if isinstance(row, dict) and row.get("machine") in my_names
+        ],
         **paginate({"queue": queue_list, "cells": my_cells}, limit, cursor),
     }
 
@@ -1154,7 +1042,6 @@ def lane_handoff(
     queue._check_gate(factory, worktree, branch, head, cell, gate_state)
     stages = queue._prequeue(factory, worktree)
     issue_rows = [world.github.get_issue(number) for number in cell.get("issues", [])]
-    queue._check_outside_work(factory, branch, cell, issue_rows)
     profile = queue._profile_from_issues(issue_rows)
     report, base = queue._read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
@@ -1169,6 +1056,8 @@ def lane_handoff(
                 "Check the network and origin, then lane-handoff again",
                 recovery=EXTERNAL,
             ) from exc
+    # After the gate's own read of the base, as lane-enqueue does (#4164).
+    queue._check_outside_work(factory, branch, cell, issue_rows)
     try:
         changed_paths = world.git.changed_files(worktree, base)
     except WorldError as exc:

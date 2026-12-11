@@ -91,6 +91,8 @@
 			"title": "Accept empty parser input",
 			"author": {
 				"login": "example-owner",
+				"type": "User",
+				"id": 501,
 				"association": "OWNER"
 			},
 			"labels": ["area:core"],
@@ -102,6 +104,8 @@
 			"title": "Choose the default for trailing commas",
 			"author": {
 				"login": "example-owner",
+				"type": "User",
+				"id": 501,
 				"association": "OWNER"
 			},
 			"labels": ["needs:decision"],

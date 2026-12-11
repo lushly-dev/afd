@@ -70,6 +70,14 @@ class GatewayUnavailable(GatewayError):
         )
 
 
+class IssueNotFound(WorldError):
+    """The issue does not exist, or was deleted: a read of it will not pass on a later try."""
+
+    def __init__(self, number: int, message: str | None = None) -> None:
+        super().__init__(message or f"Issue #{number} does not exist or was deleted")
+        self.number = number
+
+
 @dataclass(frozen=True)
 class Issue:
     """An issue as GitHub reports it."""
@@ -346,7 +354,10 @@ class GitHub(Protocol):
         """Every open issue. Raises WorldError on a failed or possibly truncated read."""
         ...
 
-    def get_issue(self, number: int) -> Issue: ...
+    def get_issue(self, number: int) -> Issue:
+        """One issue by number. Raises IssueNotFound when it does not exist or was deleted, and
+        WorldError on any other failed read."""
+        ...
 
     def comments(self, number: int) -> list[Comment]: ...
 
@@ -639,6 +650,16 @@ class Git(Protocol):
     def fetch_base(self, base: str) -> str:
         """Fetch origin and return the head of its ``base`` branch. Failing is the lane's
         trouble."""
+        ...
+
+    def default_branch(self) -> str:
+        """The branch origin's ``HEAD`` names (GitHub's default branch), read from origin, not
+        from this checkout's configuration. Raises WorldError when origin cannot say."""
+        ...
+
+    def file_at(self, commit: str, path: str) -> str | None:
+        """``path`` as ``commit`` holds it (``fetch_base``'s head), or None when it holds no
+        such file. Raises WorldError when the commit cannot be read."""
         ...
 
     def slots_dir(self) -> str:

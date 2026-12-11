@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f457031c074ab4d6596afde8025848f4d0caed0a62ffa56b4e65c43765ce16bd",
+  "current_import_sha256": "61806245755d976ea9f6356e9ca1bb83732d2938fdecd7d02574b07e7ff0b626",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Hold an outside account's issue at the gateway's issue-claim and count intake:accepted only from the owner or the App (#4343)"
+  "import_reason": "Hold an outside account's issue at the gateway's issue-claim and count intake:accepted only from the owner or the App (#4343); Factory trust by account id from the base, claim-time outside refusal, held hand-offs, Deno test binding (#4164 #4166 #4167 #4168 #4311); reviewed change: trust authors by account id, from the base (#4584)"
 }

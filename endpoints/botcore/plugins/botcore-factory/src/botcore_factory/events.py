@@ -52,6 +52,8 @@ ANSWERED_BY = {
         "cell-park",
         "measure-approve",
     ),
+    "handoff-dropped": ("lane-enqueue", "lane-handoff", "lane-drop", "cell-park"),
+    "handoff-waiting": ("lane-enqueue", "lane-handoff", "lane-drop", "cell-park"),
     "lane-error": ("lane-resume",),
     "queue-room": ("cell-register",),
 }

@@ -13,7 +13,7 @@ from botcore_factory.labels import (
     acceptance_from,
     author_identity,
     outside_reason,
-    trust_from_text,
+    trusted_authors_from,
 )
 
 
@@ -24,17 +24,19 @@ def read_trust(github: GitHub, config: GatewayConfig, repo: str) -> Trust | None
     path = config.trusted_authors.get(repo)
     if path is None:
         return None
+    source = f"the default branch of {repo}: {path}"
     try:
         text = github.file(repo, path)
     except UnusableFile as exc:  # An outage or a refusal still fails the call as itself.
-        return Trust(frozenset(), f"cannot use the trusted-author list: {exc}")
+        return Trust((), f"cannot use the trusted-author list: {exc}", source)
     if text is None:
         return Trust(
-            frozenset(),
+            (),
             f"cannot use the trusted-author list: {path} is not on the default branch, or the "
             "App cannot read it",
+            source,
         )
-    return trust_from_text(text)
+    return trusted_authors_from(text, source)
 
 
 def unaccepted(issue: dict[str, Any], trust: Trust | None) -> str | None:

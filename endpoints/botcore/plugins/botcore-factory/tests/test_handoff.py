@@ -58,6 +58,15 @@ async def test_factory_cell_host_serves_all_four_handoff_commands(make_run):
     assert status_res.data["cellsActive"] is None and status_res.data["running"] is None
 
 
+async def test_an_unpublished_status_still_lists_no_waiting_hand_offs(make_run):
+    """#4166: a sender iterating handoffsWaiting gets an empty list before the lane publishes."""
+    run = make_run("running", thisMachine="laptop")
+    res = await run.call("lane_handoff_status", run.host("factory-cell"))
+    assert res.success, res.error
+    assert res.data["statusPublished"] is False
+    assert res.data["handoffsWaiting"] == []
+
+
 async def test_lane_handoff_queues_branch_from_remote_machine_and_records_machine(make_run):
     """#3966: with no published status, nothing is read from or admitted into this machine's
     store: a session's request stays on origin for the lane host, and a fleet cell's refuses."""
@@ -404,7 +413,7 @@ def test_real_cli_git_handoff_refs_round_trip(tmp_path: Path, monkeypatch: pytes
     cell_repo = tmp_path / "cell"
 
     init_run = make_runner(str(tmp_path))
-    init_run(["git", "init", "--bare", str(origin)])
+    init_run(["git", "init", "--bare", "--initial-branch=main", str(origin)])
 
     lane_repo.mkdir()
     lane_run = make_runner(str(lane_repo))
@@ -714,7 +723,7 @@ def test_ingest_inbox_ordering_bad_sha_malformed_and_retry_idempotency(
     _clean_git_env(monkeypatch)
     origin, repo = tmp_path / "o.git", tmp_path / "r"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     repo.mkdir()
     run = make_runner(str(repo))
     run(["git", "init", "--initial-branch=main"])
@@ -931,7 +940,7 @@ def test_read_only_cell_handoff_and_queue_cleanup_never_run_git_push(tmp_path, m
     lane_repo = tmp_path / "lane"
     cell_repo = tmp_path / "cell"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
 
     seed = tmp_path / "seed"
     init(["git", "clone", str(origin), str(seed)])
@@ -1058,7 +1067,7 @@ def test_publish_remote_ejection_redacts_gateway_secret_patterns(make_run, tmp_p
     origin = tmp_path / "origin.git"
     repo = tmp_path / "lane"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
     gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
@@ -1124,7 +1133,7 @@ def test_publish_remote_ejection_redacts_entire_multiline_pem_block(
     origin = tmp_path / "origin.git"
     repo = tmp_path / "lane"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
     gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
@@ -1186,7 +1195,7 @@ def test_publish_remote_ejection_retries_with_bounded_tail_on_body_too_large(
     origin = tmp_path / "origin.git"
     repo = tmp_path / "lane"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
     gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
@@ -1240,7 +1249,7 @@ def test_step_eject_redacts_multiline_pem_from_both_ejection_json_and_attempt_lo
     origin = tmp_path / "origin.git"
     repo = tmp_path / "lane"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
     gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
@@ -1312,7 +1321,7 @@ def test_publish_remote_ejection_survives_small_body_max_with_long_detail(
         repo = case_dir / "lane"
         case_dir.mkdir(parents=True)
         init = make_runner(str(case_dir))
-        init(["git", "init", "--bare", str(origin)])
+        init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
         init(["git", "clone", str(origin), str(repo)])
         lane_run = make_runner(str(repo))
         gw = FakeGatewayHarness(
@@ -1375,7 +1384,7 @@ def test_publish_handoff_ejection_uploads_branch_bundle_once_across_size_retries
     repo = tmp_path / "lane"
     slot = tmp_path / "slot"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
     lane_run(["git", "config", "user.name", "Owner"])
@@ -1453,7 +1462,7 @@ def test_publish_remote_ejection_uses_compact_json_at_tight_body_max_boundary(
     origin = tmp_path / "origin.git"
     repo = tmp_path / "lane"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
 
@@ -1515,7 +1524,7 @@ def test_verifier_eject_publishes_redacted_diagnostic_not_earlier_passing_log(
     origin = tmp_path / "origin.git"
     repo = tmp_path / "lane"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(repo)])
     lane_run = make_runner(str(repo))
     gw = FakeGatewayHarness(tmp_path / "gw", origin=origin, owner_emails=["owner@example.com"])
@@ -1598,7 +1607,7 @@ def test_interactive_session_handoff_through_session_route_lands_behind_merge_qu
         tmp_path / "lane-wt",
     )
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(session_wt)])
     session_run = make_runner(str(session_wt))
     session_run(["git", "config", "user.name", "Jason Falk"])
@@ -2256,7 +2265,7 @@ def _setup_e2e_session_repos(tmp_path: Path) -> tuple[Path, Path, Path, str]:
     )
     review_script = Path(__file__).resolve().parents[5] / "scripts" / "review-record.mjs"
     init = make_runner(str(tmp_path))
-    init(["git", "init", "--bare", str(origin)])
+    init(["git", "init", "--bare", "--initial-branch=main", str(origin)])
     init(["git", "clone", str(origin), str(session_wt)])
     session_run = make_runner(str(session_wt))
     session_run(["git", "config", "user.name", "Jason Falk"])

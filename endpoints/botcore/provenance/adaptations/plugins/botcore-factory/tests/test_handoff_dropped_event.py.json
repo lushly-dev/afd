@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_handoff_dropped_event.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "95e87a6c79d654fec87493e3ff3227f5a37c731aca89c1d412cef6f84005baf9",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Factory trust by account id from the base, claim-time outside refusal, held hand-offs, Deno test binding (#4164 #4166 #4167 #4168 #4311); reviewed change: trust authors by account id, from the base (#4584)"
+}

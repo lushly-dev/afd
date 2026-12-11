@@ -48,6 +48,16 @@ CELL_FIELDS = (
 )
 
 
+def waiting_handoffs(lane: dict[str, Any]) -> list[dict[str, Any]]:
+    """Hand-offs the lane host left in its inbox while reading an issue they close fails, oldest
+    first: ``{id, branch, machine, issue, reason, since, lastAt, ticks, event?}`` (#4166)."""
+    waiting = lane.get("handoffsWaiting")
+    if not isinstance(waiting, dict):
+        return []
+    rows = [dict(row) for row in waiting.values() if isinstance(row, dict)]
+    return sorted(rows, key=lambda row: (str(row.get("since") or ""), str(row.get("id") or "")))
+
+
 def _cell_view(cell: dict[str, Any]) -> dict[str, Any]:
     view = {key: cell.get(key) for key in CELL_FIELDS if key in cell}
     issues = cell.get("issues") or []
@@ -189,6 +199,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "foremanHeld": foreman.live(lane.get("foreman"), world.clock.now()),
         "webhook": wake.summary(factory, state),
         "draining": bool(lane.get("draining")),
+        "handoffsWaiting": waiting_handoffs(lane),
         "slots": slots_view,
         **({"trunk": trunk_view} if trunk_view is not None else {}),
         **paginate(lists, limit, cursor),

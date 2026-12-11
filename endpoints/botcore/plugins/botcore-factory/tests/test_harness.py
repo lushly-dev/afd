@@ -29,7 +29,12 @@ def owned(world: dict) -> dict:
     """The fixture with every issue filed by the owner: the harness runs on AFD's own config,
     whose trusted-author list holds an issue with no author back as outside work (#4149)."""
     for issue in world["issues"]:
-        issue.setdefault("author", {"login": "Falkicon", "type": "User"})
+        issue.setdefault("author", {"login": "Falkicon", "type": "User", "id": 943328})
+    # cell-register judges by the base's adapter and list (#4164): here, AFD's own.
+    world["baseFiles"] = {
+        name: (REPO_ROOT / name).read_text(encoding="utf-8")
+        for name in ("botcore.toml", "scripts/policy/trusted-authors.json")
+    }
     return world
 
 

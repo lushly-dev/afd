@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "fa332193b0122c29b94cc10e5f734db9a850b40bb0daf237a0e5a3bf6b8a7066",
+  "current_import_sha256": "0beda41830b707421b6021e7bb8bbd4186f4bcab68d3a383d5840a19ebe0d406",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; Gateway tests move tmp_path off a %TEMP% the Windows token store refuses (#2696); Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713); gateway re-reads written issues instead of dropping its scan (#4844); portable no-op in factory tests (#4780)"
+  "import_reason": "Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; Gateway tests move tmp_path off a %TEMP% the Windows token store refuses (#2696); Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713); gateway re-reads written issues instead of dropping its scan (#4844); portable no-op in factory tests (#4780); reviewed change: trust authors by account id, from the base (#4584)"
 }

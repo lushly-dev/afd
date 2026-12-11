@@ -31,7 +31,8 @@
  *
  * Limits match the gateway: `--hours` must be in `(0, 168]`, and `claim` takes at most 20 issues.
  *
- * Exit codes: 0 done (free, the caller's own, or nothing to do); 3 held by someone else;
+ * Exit codes: 0 done (free, the caller's own, or nothing to do); 3 held by someone else, or
+ * an outside account's issue the owner has not accepted, which the gateway refuses (#4167);
  * 1 usage, unconfigured/unreachable gateway, or a failed read/write call.
  */
 
@@ -57,6 +58,7 @@ const SETUP_DOC = 'docs/operations/factory-gateway.md';
 /** Gateway refusal codes guaranteed to have written nothing before returning. */
 const PRE_WRITE_ERRORS = new Set([
 	'ALREADY_CLAIMED',
+	'NOT_DISPATCHABLE',
 	'ISSUE_CLOSED',
 	'NOT_FOUND',
 	'MISSING_CONFIG',
@@ -906,6 +908,14 @@ async function runClaim(ctx, numbers) {
 				ctx.log(res.error.message);
 			}
 			ctx.log(`Claimed none of ${all}: take other work, or ask the holder.`);
+			return EXIT_HELD;
+		}
+		if (code === 'NOT_DISPATCHABLE') {
+			// Outside work the owner has not accepted (#4167): the gateway judged the author by the
+			// trusted-author list on the default branch, and only the owner can change the answer.
+			ctx.log(res.error.message);
+			if (res.error.suggestion) ctx.log(res.error.suggestion);
+			ctx.log(`Claimed none of ${all}: leave it to the owner and take other work.`);
 			return EXIT_HELD;
 		}
 		const tail = PRE_WRITE_ERRORS.has(code)

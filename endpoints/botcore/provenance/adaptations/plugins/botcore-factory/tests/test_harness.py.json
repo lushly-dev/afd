@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f19933db4a4b970390869de6533072d82a62d6cb5976bd44b997599a93ae7045",
+  "current_import_sha256": "0f210a62019636119f662872bcaf5ddeaf7902904e0c56c69690fa3a2539135b",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule"
+  "import_reason": "Outside trust intake (lushly-dev/afd#4149): the author rule, issue authors and dated acceptance read from gh and the gateway, the gateway's refusal of intake:accepted on every route but owner, and the trusted-author list shared with ci-ok's pullRequests rule; Trusted authors by account id, judged from the base, at claim time (lushly-dev/afd#4168, #4164, #4167); held hand-offs shown and dropped when their issue is gone (#4166); defect-sweep binds deno only to the test file (#4311); Factory trust by account id from the base, claim-time outside refusal, held hand-offs, Deno test binding (#4164 #4166 #4167 #4168 #4311); reviewed change: trust authors by account id, from the base (#4584)"
 }

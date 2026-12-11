@@ -15,7 +15,7 @@ confirmations yet).
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from afd import Recovery
 
@@ -27,6 +27,9 @@ from botcore_factory.lane_host import host_lock
 from botcore_factory.lane_process import toolchain_mismatches
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
 from botcore_factory.world import LANE_HOST_VARIABLE, HostRecord, WorldError
+
+if TYPE_CHECKING:
+    from botcore_factory.labels import Trust
 
 #: A record older than this is from a machine that has stopped probing: not reachable.
 STALE_AFTER = timedelta(hours=24)
@@ -393,7 +396,7 @@ def _recover(factory: Factory, state: dict[str, Any]) -> tuple[dict[str, Any], l
     session cells from the published hand-off status snapshot. Nothing is written to origin
     here: the refused refs come back for :func:`_drop_refused` to take out once the lane host
     variable names this machine."""
-    trust = factory.trust()
+    trust = factory.base_trust()  # The base's list, not this checkout's (#4164).
     trusting = trust is not None
     refs, pending = _refs_and_pending(factory, trusting)
     backlog = read_backlog(factory)
@@ -437,13 +440,7 @@ def _recover(factory: Factory, state: dict[str, Any]) -> tuple[dict[str, Any], l
     if trust is not None and trust.problem and refs:
         # A list that cannot be read trusts no one: judged by it, every queued branch closing
         # the owner's own work would be dropped.
-        raise Refusal(
-            "READ_FAILED",
-            f"Recovery could not judge the queue by the author rule: {trust.problem}",
-            "Nothing was changed; fix the list of trusted authors, then retry lane-host-set with "
-            "recover",
-            recovery=EXTERNAL,
-        )
+        raise _unusable_list("Recovery could not judge the queue", trust)
     local_cells = {cell.get("branch"): cell for cell in state["cells"]}
     waiting = [*state["queue"], *state["held"]]
     # Ingest's own check, against the cells this recovery leaves: a request it would drop
@@ -483,7 +480,7 @@ def _recover(factory: Factory, state: dict[str, Any]) -> tuple[dict[str, Any], l
             if trusting
             else entry["issues"]
         )
-        reasons = _unaccepted_work(factory, branch, known)
+        reasons = _unaccepted_work(factory, branch, known, trust)
         if branch in by_branch:
             by_branch[branch]["issues"] = known
         if reasons:
@@ -542,7 +539,7 @@ def _retry_kept_refs(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
     kept = [k for k in state["lane"].get("keptRefs", []) if isinstance(k, dict)]
     if not kept:
         return {"judged": 0}
-    trust = factory.trust()
+    trust = factory.base_trust()  # The base's list, not this checkout's (#4164).
     refs, pending = _refs_and_pending(factory, trust is not None)
     heads = {str(r["branch"]): str(r["head"]).lower() for r in refs}
     live = [
@@ -554,13 +551,7 @@ def _retry_kept_refs(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
         )
     ]
     if trust is not None and trust.problem and live:
-        raise Refusal(
-            "READ_FAILED",
-            f"Could not judge the kept queue refs by the author rule: {trust.problem}",
-            "Nothing was changed; fix the list of trusted authors, then retry lane-host-set with "
-            "recover",
-            recovery=EXTERNAL,
-        )
+        raise _unusable_list("Could not judge the kept queue refs", trust)
     session_snaps, published = _read_session_snapshots(factory)
     requests, request_ids = _eligible_requests(
         factory, pending, _recovered_cells(state, session_snaps, published)
@@ -578,7 +569,7 @@ def _retry_kept_refs(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
                 *pending[1].get(branch, ()),
             }
         )
-        reasons = _unaccepted_work(factory, branch, known)
+        reasons = _unaccepted_work(factory, branch, known, trust)
         if reasons:
             refused.append({"branch": branch, "reasons": reasons})
             to_drop.append(
@@ -639,6 +630,21 @@ def _eligible_requests(
             key = (branch, str(req.get("head") or "").lower())
             by_head.setdefault(key, set()).update(issues)
     return by_head, ids
+
+
+def _unusable_list(what: str, trust: Trust) -> Refusal:
+    """The refusal for a base list that could not be fetched (``transient``) or used."""
+    fix = (
+        "check the network and origin"
+        if trust.transient
+        else "fix the list of trusted authors on the default branch"
+    )
+    return Refusal(
+        "READ_FAILED",
+        f"{what} by the author rule: {trust.problem}",
+        f"Nothing was changed; {fix}, then retry lane-host-set with recover",
+        recovery=EXTERNAL,
+    )
 
 
 def _recovery_read_failed(exc: WorldError) -> Refusal:
@@ -753,21 +759,24 @@ def _merge_queued_pulls(factory: Factory, branch: str) -> list[tuple[int, str]]:
     return found
 
 
-def _unaccepted_work(factory: Factory, branch: str, issues: list[int]) -> list[str]:
+def _unaccepted_work(
+    factory: Factory, branch: str, issues: list[int], trust: Trust | None
+) -> list[str]:
     """Why a recovered queue entry closes work the owner has not accepted, or an empty list
     (#4343): recovery rebuilds the queue from refs, so an acceptance withdrawn, or an issue
     edited, since the branch was queued is judged here, as lane-enqueue would. A read that
     fails stops the recovery (``READ_FAILED``) rather than queue or drop on a guess. An
     acceptance the gateway cannot date counts as not accepted, as wherever the rule runs: it
-    may be a collaborator's add, which only a refusal keeps out."""
-    if factory.trust() is None or not issues:
+    may be a collaborator's add, which only a refusal keeps out. ``trust`` is the base's list,
+    read once by the caller, which refuses to recover by one it could not read (#4164)."""
+    if trust is None or not issues:
         return []
     try:
         rows = [factory.world.github.get_issue(number) for number in issues]
     except WorldError as exc:
         raise _recovery_read_failed(exc) from exc
     try:
-        queue._check_outside_work(factory, branch, {"issues": issues}, rows)
+        queue._check_outside_work(factory, branch, {"issues": issues}, rows, trust)
     except Refusal as refused:
         return [refused.message]
     return []

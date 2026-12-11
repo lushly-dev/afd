@@ -27,10 +27,16 @@
  *
  * An issue's author is part of the rules: one filed by an account outside
  * `scripts/policy/trusted-authors.json` may not be planned or in progress until the owner adds
- * `intake:accepted` (#4149). The author is read as a kind and a login, so a user and an App
- * of the same name differ, and an author that cannot be read, like a list that cannot be
- * read, leaves the issue outside. `check --labels` takes the author as `--author <login>`,
- * spelt as `gh` (`app/<slug>`) or GitHub's REST API (`<slug>[bot]`) reports it.
+ * `intake:accepted` (#4149). The author is read as a kind, a login and GitHub's numeric account
+ * id, and is trusted only when all three match one entry of the list (#4168): a user and an App
+ * of the same name differ, an account that took a listed login after a rename is outside, and
+ * so is a listed account renamed since, until the list names its new login. `gh --json author`
+ * gives neither the id nor the actor type, so the authors are read again through GraphQL
+ * (`databaseId`, `__typename`); an author whose id or type cannot be read, or whose type is
+ * neither a user nor a bot (a mannequin from an import), like a list that cannot be read,
+ * leaves the issue outside. `check --labels` takes the author as `--author <login>`, spelt as
+ * `gh` (`app/<slug>`) or GitHub's REST API (`<slug>[bot]`) reports it, and reads its id and type
+ * from `gh api users/<login>`.
  * For an open outside issue carrying `intake:accepted`, `check` and `dispatch` date the label
  * through the factory gateway's `issue-get` (configured as for `scripts/issue-claim.mjs`); when
  * that read fails, the issue is held and stderr says why (#4343).
@@ -119,23 +125,34 @@ const TRUSTED_KEYS = ['schemaVersion', 'issues'];
 // judges pullRequests; this reader only checks that each of its entries is a flat object
 // (strings, numbers, booleans or null, so an account id can be added there).
 const SHARED_KEYS = ['$comment', 'pullRequests'];
-const ENTRY_KEYS = ['kind', 'login'];
+const ENTRY_KEYS = ['kind', 'login', 'id'];
+// GitHub's actor type for each kind; any other type (Mannequin, Organization, ...) is outside.
+const TYPES = { user: 'User', app: 'Bot' };
+
+/** A numeric account id as JSON gives one; a node id string or a non-positive number is none. */
+function accountId(value) {
+	return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
 
 /**
- * An author as `{ kind, login }`, from a login string or an author object, or null when it
+ * An author as `{ kind, login, id }`, from a login string or an author object, or null when it
  * cannot be read. `gh --json author` spells an App `app/<slug>` with `is_bot: true`; GitHub's
- * REST API (the factory gateway's) spells it `<slug>[bot]`, with `type: "Bot"` on a user object.
- * A flag that disagrees with the spelling, or is not a boolean or a known type, reads as null.
+ * REST API (the factory gateway's) spells it `<slug>[bot]`, with `type: "Bot"` on a user object,
+ * and GraphQL gives `__typename`. A flag or type that disagrees with the spelling, or is not a
+ * boolean or a user's or a bot's type, reads as null. The id (REST's `id`, GraphQL's
+ * `databaseId`) is kept only beside a type that was read; otherwise `id` is null, and the list
+ * never trusts an author without one.
  */
 export function authorIdentity(raw) {
 	if (typeof raw === 'string') return loginIdentity(raw);
 	if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
 	const identity = loginIdentity(raw.login);
 	if (identity === null) return null;
-	const app = identity.kind === 'app';
-	if ('is_bot' in raw && raw.is_bot !== app) return null;
-	if ('type' in raw && raw.type !== (app ? 'Bot' : 'User')) return null;
-	return identity;
+	if ('is_bot' in raw && raw.is_bot !== (identity.kind === 'app')) return null;
+	const types = ['type', '__typename'].filter((key) => key in raw).map((key) => raw[key]);
+	if (types.some((found) => found !== TYPES[identity.kind])) return null;
+	const id = accountId('databaseId' in raw ? raw.databaseId : raw.id);
+	return types.length > 0 && id !== null ? { ...identity, id } : identity;
 }
 
 function loginIdentity(login) {
@@ -145,10 +162,11 @@ function loginIdentity(login) {
 		: login.endsWith('[bot]')
 			? ['app', login.slice(0, -5)]
 			: ['user', login];
-	return LOGIN.test(name) ? { kind, login: name } : null;
+	return LOGIN.test(name) ? { kind, login: name, id: null } : null;
 }
 
 const identityKey = ({ kind, login }) => `${kind}:${login.toLowerCase()}`;
+const describe = ({ kind, login, id }) => `${kind} ${login}${id === null ? '' : ` (id ${id})`}`;
 
 // The list may hold no backslash, so no string in it can hide a quote and every key in it is a
 // literal `"name":`. Counting those finds a key given twice, which JSON.parse would silently
@@ -156,7 +174,8 @@ const identityKey = ({ kind, login }) => `${kind}:${login.toLowerCase()}`;
 const KEY = /"([^"]*)"\s*:/g;
 
 /**
- * Parse and validate the trusted-author list: `{ schemaVersion: 1, issues: [{ kind, login }] }`,
+ * Parse and validate the trusted-author list:
+ * `{ schemaVersion: 1, issues: [{ kind, login, id }] }`,
  * beside which only a `$comment` string and ci-ok's `pullRequests` list of flat objects may
  * stand. Throws on anything else.
  */
@@ -185,6 +204,7 @@ export function parseTrustedAuthors(text) {
 	if (data.schemaVersion !== 1) throw new Error('schemaVersion must be 1');
 	if (!Array.isArray(data.issues)) throw new Error('issues must be a list');
 	const keys = new Set();
+	const accounts = new Map();
 	for (const entry of data.issues) {
 		if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
 			throw new Error('an issues entry is not an object');
@@ -195,9 +215,13 @@ export function parseTrustedAuthors(text) {
 		if (typeof entry.login !== 'string' || !LOGIN.test(entry.login)) {
 			throw new Error('an issues entry has no valid login');
 		}
+		const id = accountId(entry.id);
+		if (id === null) throw new Error(`${entry.kind} ${entry.login} has no numeric account id`);
 		const key = identityKey(entry);
 		if (keys.has(key)) throw new Error(`${entry.kind} ${entry.login} is listed twice`);
+		if (accounts.has(id)) throw new Error(`account id ${id} is listed twice`);
 		keys.add(key);
+		accounts.set(id, { kind: entry.kind, login: entry.login, id });
 	}
 	const named = [...text.matchAll(KEY)].length;
 	const expected =
@@ -207,25 +231,44 @@ export function parseTrustedAuthors(text) {
 	if (named !== expected) {
 		throw new Error('a key is given twice');
 	}
-	return { keys, problem: null };
+	return { keys, accounts, problem: null };
 }
 
 /**
- * The trusted authors of issues, as `{ keys, problem }`. Never throws: a list that is missing,
+ * The trusted authors of issues, as `{ keys, accounts, problem }`. Never throws: a list that is missing,
  * unreadable or misshapen trusts no one, and `problem` says why.
  */
 export function loadTrustedAuthors(path = TRUSTED_AUTHORS_PATH) {
 	try {
-		return parseTrustedAuthors(readFileSync(path, 'utf8'));
+		// Fatal decoding, as the plugin's reader: a list that is not UTF-8 trusts no one.
+		const bytes = readFileSync(path);
+		let text;
+		try {
+			text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+		} catch {
+			throw new Error('it is not UTF-8');
+		}
+		return parseTrustedAuthors(text);
 	} catch (cause) {
 		const reason = cause instanceof Error ? cause.message : String(cause);
-		return { keys: new Set(), problem: `cannot use the trusted-author list: ${reason}` };
+		return {
+			keys: new Set(),
+			accounts: new Map(),
+			problem: `cannot use the trusted-author list: ${reason}`,
+		};
 	}
 }
 
-/** True only for an author that was read and is on the list. */
+/** The listed account with the author's id, whatever its login now is, or null. */
+function listedAccount(trust, author) {
+	if (author === null || author === undefined || author.id === null) return null;
+	return trust.accounts?.get(author.id) ?? null;
+}
+
+/** True only for an author whose kind, login and id were read and match one entry. */
 export function isTrustedAuthor(trust, author) {
-	return author !== null && author !== undefined && trust.keys.has(identityKey(author));
+	const listed = listedAccount(trust, author);
+	return listed !== null && identityKey(listed) === identityKey(author);
 }
 
 /** Parse and validate the definitions file text. */
@@ -257,6 +300,7 @@ function facts(issue, definitions, trust) {
 		author: issue.author ?? null,
 		acceptance: issue.acceptance ?? null,
 		trusted: isTrustedAuthor(trust, issue.author),
+		listed: listedAccount(trust, issue.author),
 		statuses: STATUSES.filter((name) => names.has(name)),
 		executions: [...names].filter((name) => name.startsWith('execution:')),
 		unknown: [...names].filter((name) => !defined.has(name)),
@@ -291,9 +335,14 @@ function executionRule(f) {
  */
 function outsideReason(f) {
 	if (f.trusted) return null;
-	const who = f.author
-		? `outside account ${f.author.kind} ${f.author.login}`
-		: 'an author that cannot be read';
+	let who = 'an author that cannot be read';
+	if (f.author && f.author.id === null) {
+		who = `account ${f.author.kind} ${f.author.login}, whose id or type cannot be read`;
+	} else if (f.author && f.listed) {
+		who = `account ${describe(f.author)}, which the trusted-author list names ${f.listed.kind} ${f.listed.login}: a renamed account is trusted again once the list names its new login`;
+	} else if (f.author) {
+		who = `outside account ${f.author.kind} ${f.author.login}`;
+	}
 	if (!f.has(ACCEPTED)) return `from ${who} without ${ACCEPTED}, which only the owner adds`;
 	const a = f.acceptance;
 	if (a !== null && !(typeof a.at === 'string' && a.at && !(a.editedAt && a.editedAt >= a.at))) {
@@ -559,13 +608,14 @@ async function readIssues(ctx, numbers = []) {
 
 function listIssues(ctx, numbers) {
 	if (numbers.length > 0) {
-		return numbers.map((n) => {
-			const issue = toIssue(JSON.parse(ctx.gh(['issue', 'view', n, '--json', FIELDS])));
+		const rows = numbers.map((n) => {
+			const row = JSON.parse(ctx.gh(['issue', 'view', n, '--json', FIELDS]));
 			// A read of another issue would be checked, and dated, in this one's place (#4343).
-			if (!Number.isInteger(issue.number) || issue.number !== Number(n))
-				throw new Error(`gh read #${issue.number} for #${n}`);
-			return issue;
+			if (!Number.isInteger(row.number) || row.number !== Number(n))
+				throw new Error(`gh read #${row.number} for #${n}`);
+			return row;
 		});
+		return withAuthors(ctx, rows).map(toIssue);
 	}
 	const rows = JSON.parse(
 		ctx.gh(['issue', 'list', '--state', 'open', '--limit', String(ISSUE_LIMIT), '--json', FIELDS])
@@ -573,7 +623,84 @@ function listIssues(ctx, numbers) {
 	if (rows.length >= ISSUE_LIMIT) {
 		throw new Error(`gh returned ${rows.length} issues, the read limit; the list may be cut short`);
 	}
-	return rows.map(toIssue);
+	return withAuthors(ctx, rows).map(toIssue);
+}
+
+const AUTHOR_BATCH = 100;
+const ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/;
+const AUTHOR_FIELDS = '__typename login ... on User { databaseId } ... on Bot { databaseId }';
+
+/**
+ * The rows with each author replaced by GraphQL's, which carries the actor type and the numeric
+ * id `gh --json author` leaves out (#4168). GraphQL spells a bot's login without `[bot]`, so it
+ * is added back as REST spells it. An author GraphQL did not give, or a row whose URL names no
+ * issue, is left with no author, which reads as outside; a failed read throws.
+ */
+function withAuthors(ctx, rows) {
+	const byRepository = new Map();
+	for (const row of rows) {
+		const found = ISSUE_URL.exec(row.url ?? '');
+		if (!found) continue;
+		const key = `${found[1]}/${found[2]}`;
+		if (!byRepository.has(key)) byRepository.set(key, []);
+		byRepository.get(key).push(Number(found[3]));
+	}
+	const authors = new Map();
+	for (const [repository, numbers] of byRepository) {
+		const [owner, name] = repository.split('/');
+		for (let start = 0; start < numbers.length; start += AUTHOR_BATCH) {
+			const batch = numbers.slice(start, start + AUTHOR_BATCH);
+			const fields = batch
+				.map((n) => `i${n}: issue(number: ${n}) { author { ${AUTHOR_FIELDS} } }`)
+				.join(' ');
+			const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
+			const data = JSON.parse(
+				ctx.gh([
+					'api',
+					'graphql',
+					'-f',
+					`query=${query}`,
+					'-f',
+					`owner=${owner}`,
+					'-f',
+					`name=${name}`,
+				])
+			);
+			const found = data?.data?.repository ?? {};
+			for (const n of batch) authors.set(`${repository}#${n}`, restAuthor(found[`i${n}`]?.author));
+		}
+	}
+	return rows.map((row) => {
+		const found = ISSUE_URL.exec(row.url ?? '');
+		const key = found ? `${found[1]}/${found[2]}#${found[3]}` : null;
+		return { ...row, author: key === null ? null : (authors.get(key) ?? null) };
+	});
+}
+
+/** A GraphQL actor with its login spelt as REST spells it, or null. */
+function restAuthor(actor) {
+	if (typeof actor !== 'object' || actor === null || typeof actor.login !== 'string') return null;
+	const bot = actor.__typename === 'Bot' && !actor.login.endsWith('[bot]');
+	return { ...actor, login: bot ? `${actor.login}[bot]` : actor.login };
+}
+
+/**
+ * The `--author` login with the id and type `gh api users/<login>` gives, or the login alone
+ * (which the list never trusts) when that read fails. An App's `app/<slug>` is read as
+ * `<slug>[bot]`.
+ */
+function readAuthor(ctx, login) {
+	const identity = loginIdentity(login);
+	if (identity === null) return null;
+	const rest = identity.kind === 'app' ? `${identity.login}[bot]` : identity.login;
+	let found;
+	try {
+		found = JSON.parse(ctx.gh(['api', `users/${rest}`]));
+	} catch {
+		return identity;
+	}
+	const spelt = typeof found?.login === 'string' ? found.login : rest;
+	return authorIdentity({ login: spelt, id: found?.id, type: found?.type }) ?? null;
 }
 
 function readOpenPrIssues(ctx) {
@@ -650,7 +777,7 @@ async function runCheck(ctx, values, positionals) {
 			.filter(Boolean);
 		// With --author the author is judged as check judges it; an unreadable one is outside.
 		const judgeAuthor = values.author !== undefined;
-		const author = judgeAuthor ? authorIdentity(values.author) : null;
+		const author = judgeAuthor ? readAuthor(ctx, values.author) : null;
 		const problems = issueViolations(
 			{ labels: proposed, assigned: Boolean(values.assigned), author },
 			ctx.definitions,

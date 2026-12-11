@@ -39,14 +39,14 @@ TRUST_TEXT = json.dumps(
     {
         "schemaVersion": 1,
         "issues": [
-            {"kind": "user", "login": "owner-person"},
-            {"kind": "app", "login": "factory-bot"},
+            {"kind": "user", "login": "owner-person", "id": 1},
+            {"kind": "app", "login": "factory-bot", "id": 2},
         ],
     }
 )
 TRUST = parse_trusted_authors(TRUST_TEXT)
-OWNER = Identity("user", "owner-person")
-MALLORY = Identity("user", "mallory")
+OWNER = Identity("user", "owner-person", 1)
+MALLORY = Identity("user", "mallory", 66)
 PLANNED_BOUNDED = ["status:planned", "execution:bounded"]
 
 
@@ -228,8 +228,28 @@ def test_dispatch_also_holds_issues_a_claim_comment_holds():
     assert ready == [] and held == [{"number": 20, "reasons": ["claimed"]}]
 
 
-#: Authors as gh and the gateway report them, and as nobody can read them.
+#: Authors as gh, GraphQL and the gateway report them, and as nobody can read them.
 RAW_AUTHORS = [
+    {"login": "owner-person", "type": "User", "id": 1},
+    {"login": "owner-person", "__typename": "User", "databaseId": 1},
+    {"login": "factory-bot[bot]", "type": "Bot", "id": 2},
+    {"login": "factory-bot[bot]", "__typename": "Bot", "databaseId": 2},
+    {"login": "Owner-Person", "type": "User", "id": 1},
+    {"login": "mallory", "type": "User", "id": 66},
+    # A listed login on another account (a login freed by a rename), and a listed account
+    # under a new login, or under the other kind.
+    {"login": "owner-person", "type": "User", "id": 99},
+    {"login": "new-name", "__typename": "User", "databaseId": 1},
+    {"login": "owner-person[bot]", "type": "Bot", "id": 1},
+    # A mannequin, and ids or types that cannot be read.
+    {"login": "owner-person", "__typename": "Mannequin", "databaseId": 1},
+    {"login": "owner-person", "type": "User", "id": "MDQ6VXNlcjE="},
+    {"login": "owner-person", "type": "User", "id": True},
+    {"login": "owner-person", "type": "User", "id": 0},
+    {"login": "owner-person", "type": "User"},
+    {"login": "owner-person", "id": 1},
+    {"login": "owner-person", "type": "User", "databaseId": None, "id": 1},
+    {"login": "owner-person", "type": "User", "__typename": "Bot", "id": 1},
     {"login": "owner-person", "is_bot": False},
     {"login": "app/factory-bot", "is_bot": True},
     {"login": "factory-bot[bot]", "association": "NONE"},
@@ -277,7 +297,7 @@ AGREEMENT = [
     *[([*PLANNED_BOUNDED, "intake:accepted"], False, raw) for raw in RAW_AUTHORS],
     *[(["status:in-progress", "execution:deep"], False, raw) for raw in RAW_AUTHORS],
     *[
-        ([*PLANNED_BOUNDED, "intake:accepted"], False, {"login": "mallory"}, accepted)
+        ([*PLANNED_BOUNDED, "intake:accepted"], False, RAW_AUTHORS[5], accepted)
         for accepted in ACCEPTANCES
     ],
 ]
@@ -296,6 +316,24 @@ LISTS = [
     json.dumps({"schemaVersion": 1, "issues": [], "pullRequests": [{"login": {"a": "b"}}]}),
     '{"schemaVersion": 1, "issues": [], "pullRequests": [{"login": "a", "login": "b"}]}',
     json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 1}]}),
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "a"}]}),
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": "1"}]}),
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": -1}]}),
+    # Ids both readers take alike: 501.0 is 501 to JavaScript, and 2**53 is past what it reads.
+    '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 501.0}]}',
+    '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 501.5}]}',
+    '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 9007199254740991}]}',
+    '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 9007199254740992}]}',
+    json.dumps(
+        {
+            "schemaVersion": 1,
+            "issues": [
+                {"kind": "user", "login": "a", "id": 1},
+                {"kind": "app", "login": "b", "id": 1},
+            ],
+        }
+    ),
+    json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "a", "id": 1, "x": 1}]}),
     json.dumps({"schemaVersion": 1, "issues": ["owner-person"]}),
     json.dumps({"schemaVersion": 1, "issues": [{"login": "owner-person"}]}),
     json.dumps({"schemaVersion": 1, "issues": [{"kind": "bot", "login": "owner-person"}]}),
@@ -340,7 +378,7 @@ console.log(JSON.stringify({ out, parsed, order: { ready: order.dispatchable.map
 
 def _identity(raw):
     found = author_identity(raw)
-    return None if found is None else {"kind": found.kind, "login": found.login}
+    return None if found is None else {"kind": found.kind, "login": found.login, "id": found.id}
 
 
 def _parsed(text):
@@ -628,11 +666,44 @@ def test_an_app_and_a_user_of_the_same_name_are_different_authors():
         "app", "factory-bot"
     )
     assert author_identity({"login": "factory-bot[bot]"}) == Identity("app", "factory-bot")
-    assert TRUST.trusts(author_identity({"login": "factory-bot[bot]"}))
-    assert not TRUST.trusts(author_identity({"login": "factory-bot", "is_bot": False}))
-    assert not TRUST.trusts(author_identity({"login": "app/owner-person", "is_bot": True}))
+    bot = {"login": "factory-bot[bot]", "type": "Bot", "id": 2}
+    assert TRUST.trusts(author_identity(bot))
+    assert not TRUST.trusts(author_identity({"login": "factory-bot", "type": "User", "id": 2}))
+    assert not TRUST.trusts(author_identity({"login": "owner-person[bot]", "type": "Bot", "id": 1}))
     assert not TRUST.trusts(author_identity("owner-person[bot]"))
-    assert TRUST.trusts(author_identity("Owner-Person"))  # GitHub logins ignore case.
+    # GitHub logins ignore case.
+    assert TRUST.trusts(author_identity({"login": "Owner-Person", "type": "User", "id": 1}))
+
+
+def test_an_author_is_trusted_only_by_kind_login_and_account_id_together():
+    """#4168: a login freed by a rename, a listed account renamed since and a mannequin with a
+    listed login are all outside, and so is an author whose id or type cannot be read."""
+    from botcore_factory.intake import check
+
+    squatter = author_identity({"login": "owner-person", "type": "User", "id": 99})
+    renamed = author_identity({"login": "new-name", "__typename": "User", "databaseId": 1})
+    unread = author_identity({"login": "owner-person", "is_bot": False})
+    mannequin = {"login": "owner-person", "__typename": "Mannequin", "databaseId": 1}
+    assert author_identity(mannequin) is None
+    issues = [
+        _issue(40, PLANNED_BOUNDED, squatter),
+        _issue(41, PLANNED_BOUNDED, renamed),
+        _issue(42, PLANNED_BOUNDED, unread),
+        _issue(43, PLANNED_BOUNDED, None),
+        _issue(44, PLANNED_BOUNDED, OWNER),
+    ]
+    report = check(_backlog(issues))
+    assert report["dispatchable"] == [44]
+    rules = {v["number"]: v["rule"] for v in report["violations"]}
+    assert rules[40].startswith("status:planned from outside account user owner-person without")
+    assert rules[41].startswith(
+        "status:planned from account user new-name (id 1), which the trusted-author list names "
+        "user owner-person: a renamed account is trusted again once the list names its new login"
+    )
+    assert rules[42].startswith(
+        "status:planned from account user owner-person, whose id or type cannot be read"
+    )
+    assert rules[43].startswith("status:planned from an author that cannot be read")
 
 
 @pytest.mark.parametrize(
@@ -644,10 +715,13 @@ def test_an_app_and_a_user_of_the_same_name_are_different_authors():
         json.dumps(
             {"schemaVersion": 1, "issues": [{"kind": "user", "login": "owner-person"}], "x": 1}
         ),
-        json.dumps({"schemaVersion": 1, "issues": [{"login": "owner-person"}]}),
-        json.dumps({"schemaVersion": 2, "issues": [{"kind": "user", "login": "owner-person"}]}),
+        json.dumps({"schemaVersion": 1, "issues": [{"login": "owner-person", "id": 1}]}),
+        json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "owner-person"}]}),
+        json.dumps(
+            {"schemaVersion": 2, "issues": [{"kind": "user", "login": "owner-person", "id": 1}]}
+        ),
     ],
-    ids=["missing", "not-json", "a-list", "unknown-key", "no-kind", "another-version"],
+    ids=["missing", "not-json", "a-list", "unknown-key", "no-kind", "no-id", "another-version"],
 )
 def test_a_missing_unreadable_or_misshapen_list_trusts_no_one(tmp_path, text):
     from botcore_factory.intake import check
@@ -677,7 +751,7 @@ def test_the_list_may_carry_a_comment_and_ci_ok_s_pull_request_list():
         {
             "$comment": "Who is trusted.",
             "schemaVersion": 1,
-            "issues": [{"kind": "user", "login": "owner-person"}],
+            "issues": [{"kind": "user", "login": "owner-person", "id": 1}],
             "pullRequests": [
                 {"login": "owner-person", "type": "User", "role": "owner", "id": 7, "x": None}
             ],
@@ -693,6 +767,11 @@ def test_afd_s_list_names_the_owner_the_gateway_app_and_github_actions():
         "app:github-actions",
         "app:lushly-factory-gateway",
         "user:falkicon",
+    ]
+    assert sorted((a.login, a.id) for a in trust.accounts) == [
+        ("Falkicon", 943328),
+        ("github-actions", 41898282),
+        ("lushly-factory-gateway", 357175431),
     ]
 
 
@@ -710,7 +789,9 @@ def test_the_hold_outside_work_job_s_fixture_gives_the_job_s_answers():
     )
     issues = [fixture_issue(raw) for raw in data["issues"]]
     trust = parse_trusted_authors(
-        json.dumps({"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner"}]})
+        json.dumps(
+            {"schemaVersion": 1, "issues": [{"kind": "user", "login": "example-owner", "id": 501}]}
+        )
     )
     backlog = _backlog(issues, trust)
     report = check(backlog)
@@ -725,9 +806,11 @@ def test_the_hold_outside_work_job_s_fixture_gives_the_job_s_answers():
 @pytest.mark.parametrize(
     "text",
     [
-        '{"schemaVersion": 1, "issues": [], "issues": [{"kind": "user", "login": "owner-person"}]}',
+        '{"schemaVersion": 1, "issues": [], '
+        '"issues": [{"kind": "user", "login": "owner-person", "id": 1}]}',
         '{"schemaVersion": 2, "schemaVersion": 1, "issues": []}',
-        '{"schemaVersion": 1, "issues": [{"kind": "user", "login": "x", "login": "owner-person"}]}',
+        '{"schemaVersion": 1, '
+        '"issues": [{"kind": "user", "login": "x", "login": "owner-person", "id": 1}]}',
         '{"schemaVersion": 1, "issues": [], "\\u0069ssues": [{"kind": "user", "login": "a"}]}',
     ],
     ids=["issues-twice", "version-twice", "login-twice", "escaped-key"],

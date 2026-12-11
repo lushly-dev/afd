@@ -293,7 +293,12 @@ class GitHubApp:
 
     def issue(self, repo: str, number: int) -> dict[str, Any] | None:
         data = self._graphql(_ISSUE_QUERY, **_owner_name(repo), number=number)
-        node = (data.get("repository") or {}).get("issue")
+        if data.get("repository") is None:
+            # Not "no such issue": the App could not see the repository (a lost installation,
+            # an outage), which may pass. Only a resolved repository answers that an issue is
+            # missing for good (lushly-dev/afd#4166).
+            raise GitHubRefused(404, f"GitHub did not resolve the repository {repo}")
+        node = data["repository"].get("issue")
         if node is None:
             return None
         issue = self._issue_shape(repo, node)
@@ -379,17 +384,7 @@ class GitHubApp:
             "assignees": [a["login"] for a in node["assignees"]["nodes"]],
             **({"createdAt": node["createdAt"]} if node.get("createdAt") else {}),
             **({"lastClosedAt": last_closed_at} if last_closed_at else {}),
-            "author": {
-                "login": _login(node.get("author")),
-                # GraphQL's actor type (User, Bot, Mannequin, ...): a reader that trusts an
-                # author by login must tell a user from any other actor of the same login.
-                **(
-                    {"type": node["author"]["__typename"]}
-                    if (node.get("author") or {}).get("__typename")
-                    else {}
-                ),
-                "association": node["authorAssociation"],
-            },
+            "author": _issue_author(node),
             "comments": rows,
         }
 
@@ -1005,6 +1000,22 @@ def _login(user: dict[str, Any] | None) -> str | None:
     return f"{login}[bot]" if bot and login and not login.endswith("[bot]") else login
 
 
+def _issue_author(node: dict[str, Any]) -> dict[str, Any]:
+    """An issue's author as REST spells it, with GraphQL's actor type (User, Bot, Mannequin,
+    ...) and a user's or a bot's numeric account id: a reader that trusts an author must tell a
+    user from any other actor of the same login, and an account from another that took its
+    login after a rename (#4168). A type or id GitHub does not give is left out."""
+    actor = node.get("author") or {}
+    found: dict[str, Any] = {"login": _login(actor or None)}
+    if actor.get("__typename"):
+        found["type"] = actor["__typename"]
+    number = actor.get("databaseId")
+    if isinstance(number, int) and not isinstance(number, bool):
+        found["id"] = number
+    found["association"] = node["authorAssociation"]
+    return found
+
+
 def _accepter(actor: object, owner: str | None, bot: str) -> bool:
     """Whether ``actor`` is the owner, as a ``User``, or the App, as a ``Bot``: a Mannequin or
     an organisation with the owner's login is not the owner, and no user's login is the App."""
@@ -1267,7 +1278,7 @@ _COMMENTS = """comments(last: 100) {
       nodes { databaseId createdAt body author { __typename login } }
     }"""
 _ISSUE_FIELDS = f"""number state title body createdAt closedAt authorAssociation
-    author {{ __typename login }}
+    author {{ __typename login ... on User {{ databaseId }} ... on Bot {{ databaseId }} }}
     labels(first: 100) {{ nodes {{ name }} }}
     assignees(first: 20) {{ nodes {{ login }} }}
     timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {{

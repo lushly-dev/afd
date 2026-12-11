@@ -8,6 +8,7 @@ that world; a host built without it uses the real world of its target checkout.
 from __future__ import annotations
 
 import contextlib
+import tomllib
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ from botcore_factory.labels import (
     load_definitions,
     load_trusted_authors,
     load_windows,
+    trusted_authors_from,
 )
 from botcore_factory.state import StateError, StateLocked, StateStore
 from botcore_factory.world import GatewayUnavailable, World, WorldError
@@ -183,11 +185,82 @@ class Factory:
             return None
         return load_trusted_authors(self.target / self.config.trusted_authors)
 
+    def base_trust(self) -> Trust | None:
+        """The trusted authors as origin's default branch names them: the branch is origin's
+        own (``git ls-remote --symref``), and the adapter's ``trusted_authors`` key and the list
+        it names are both read from its head, never from this checkout, whose adapter or list
+        an agent could have edited to lift its own hold (#4164). ``source`` names the copy read.
+        None only when that head's adapter names no list; one that cannot be parsed, or a list
+        that is missing or misshapen, trusts no one, and so does a base that cannot be read
+        (``transient``: it may pass). Never raises."""
+        try:
+            base = self.world.git.default_branch()
+            head = self.world.git.fetch_base(base)
+            path = _base_trusted_authors_key(self.world.git.file_at, head)
+        except WorldError as exc:
+            problem = f"cannot read the trusted-author list from origin's default branch: {exc}"
+            return Trust((), problem, "origin's default branch", transient=True)
+        except ValueError as exc:
+            problem = f"cannot read the trusted-author list from {base}: {exc}"
+            return Trust((), problem, f"{base} at {head[:12]}")
+        if path is None:
+            return None
+        source = f"{base} at {head[:12]}: {path}"
+        try:
+            text = self.world.git.file_at(head, path)
+        except WorldError as exc:
+            return Trust((), f"cannot use the trusted-author list: {exc}", source, transient=True)
+        if text is None:
+            return Trust((), f"cannot use the trusted-author list: {base} has no {path}", source)
+        if "\ufffd" in text:
+            # The runner decodes git's output leniently; a list that was not UTF-8 trusts no one,
+            # as scripts/issue-labels.mjs's strict reader holds.
+            return Trust((), "cannot use the trusted-author list: it is not UTF-8", source)
+        return trusted_authors_from(text, source)
+
     def windows(self) -> dict[str, Any] | None:
         """The major windows file the adapter names, as written; None when it names none, or the
         file is missing or unreadable: every ``breaking`` issue is then held."""
         path = self.config.major_windows
         return load_windows(self.target / path if path else None)
+
+
+def _base_trusted_authors_key(read: Callable[[str, str], str | None], head: str) -> str | None:
+    """The factory adapter's ``trusted_authors`` at ``head``, as Botcore finds the adapter:
+    ``[tool.botcore]`` in a ``pyproject.toml`` that parses wins wholesale, else ``botcore.toml``.
+    None when the adapter there names no list. Raises ValueError for a ``botcore.toml`` that does
+    not parse, a ``plugins`` or ``plugins.factory`` that is not a table, or a key that is not a
+    relative path inside the repository: a base whose adapter cannot be read trusts no one."""
+    for name, prefix in (("pyproject.toml", ("tool", "botcore")), ("botcore.toml", ())):
+        text = read(head, name)
+        if text is None:
+            continue
+        try:
+            table: Any = tomllib.loads(text)
+        except (tomllib.TOMLDecodeError, UnicodeError) as exc:
+            if name == "pyproject.toml":
+                continue  # Botcore falls through a pyproject.toml that does not parse.
+            raise ValueError(f"{name} does not parse: {exc}") from exc
+        for key in prefix:
+            table = table.get(key) if isinstance(table, dict) else None
+        if not isinstance(table, dict):
+            continue
+        plugins = table.get("plugins", {})
+        factory = plugins.get("factory", {}) if isinstance(plugins, dict) else None
+        if not isinstance(factory, dict):
+            raise ValueError(f"{name} has a plugins.factory that is not a table")
+        value = factory.get("trusted_authors")
+        if value is None:
+            return None
+        if (
+            not isinstance(value, str)
+            or not value
+            or value.startswith("/")
+            or ".." in value.split("/")
+        ):
+            raise ValueError(f"{name} names trusted_authors {value!r}, not a path inside it")
+        return value
+    return None
 
 
 def guarded(run: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:

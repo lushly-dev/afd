@@ -63,9 +63,9 @@ What was missing is a rule about who wrote the request:
 {
 	"schemaVersion": 1,
 	"issues": [
-		{ "kind": "user", "login": "Falkicon" },
-		{ "kind": "app", "login": "lushly-factory-gateway" },
-		{ "kind": "app", "login": "github-actions" }
+		{ "kind": "user", "login": "Falkicon", "id": 943328 },
+		{ "kind": "app", "login": "lushly-factory-gateway", "id": 357175431 },
+		{ "kind": "app", "login": "github-actions", "id": 41898282 }
 	]
 }
 ```
@@ -76,7 +76,8 @@ file carries a `$comment`. The intake readers take those two keys, check only th
 `pullRequests` entry is a flat object (no nested object or list), and count every key for
 duplicates.
 
-An account is a kind and a login, never a bare login, because a user and an App can share a name.
+An account is a kind, a login and GitHub's numeric account id, never a bare login, because a user
+and an App can share a name and a login can be renamed and then taken by someone else (#4168).
 `gh --json author` spells an App `app/<slug>` with `is_bot: true`; GitHub's REST API, which the
 gateway's `issue-get` follows, spells it `<slug>[bot]`. Both readers reduce what they read to the
 same kind and login before comparing (`authorIdentity`, `author_identity`): a user's login cannot
@@ -184,7 +185,7 @@ change.
 | Decision | Choice | Why |
 | --- | --- | --- |
 | Where trust is recorded | A checked-in list, in the factory's gate paths | One reviewable change; a repair cannot add an author (another branch can: a known gap) |
-| What an account is | A kind and a login | An App and a user may share a name; `gh` and REST spell an App differently |
+| What an account is | A kind, a login and the account id, all three matching one entry | An App and a user may share a name; `gh` and REST spell an App differently; a login can be renamed and reused (#4168) |
 | An author or list that cannot be read | Outside | The rule must not pass by a read failing |
 | The acceptance | `intake:accepted`, added by the owner only | A label is visible on the issue and readable by every checker; `status:accepted` is legacy |
 | Where the gateway refuses it | Inside its rule for `issue-label` and `issue-create`, on every route but `owner` | Route catalogues change; the rule does not depend on them |
@@ -216,24 +217,24 @@ up again, and the deferral in the gateway job, which first left the issue in `st
 
 ## Known gaps
 
-- **Renamed accounts.** The list holds logins, and a renamed account frees its old login for anyone
-  to take. Comparing GitHub's numeric account ids (`databaseId`, which `gh --json author` does not
-  return) would close it; until then, a rename of a listed account is a change to this list.
-- **Other author types in `gh`.** GraphQL can report an author that is neither a user nor a bot
-  (a mannequin, made by an import the owner runs). The gateway returns its type, so
-  `cell-register` and `lane-enqueue` read it as outside; `gh --json author` does not, so `check`,
-  `dispatch` and the issue lists would read it as a user of that login.
+- **Renamed accounts** (closed by #4168). The list names each account by its numeric id beside
+  its login, and an author is trusted only when both match, so a login freed by a rename trusts
+  no one. A listed account renamed since is held, its refusal naming the listed login, until the
+  list names the new one.
+- **Other author types in `gh`** (closed by #4168). The script and the plugin read each author's
+  `__typename` and `databaseId` through GraphQL, and any type but a user or a bot is outside.
 - **Restating as the gateway.** The gateway's App is trusted, so an issue any agent route files
   through `issue-create` is trusted as written. Restating an outside request is forbidden by the
   triage skill, not refused by a check.
 - **Sessions as the owner.** A session's `gh` is the owner's, so it can add `intake:accepted`
-  itself. The skill's sentence is the rule. A session can also claim an outside issue
-  (`issue-claim` does not judge the author) and build it; `lane-enqueue` then refuses the branch.
-- **The rule runs in the caller's tree.** `cell-register` and `lane-enqueue` run in the cell's or
-  session's checkout and read its `botcore.toml` and list, so an agent on the lane host that edits
-  either locally removes its own hold. A hand-off from another machine is judged again by the lane
-  host's checkout; nothing judges the author from the base. Running the rule in the lane's clean
-  slot, from the base's copy, would close it.
+  itself. The skill's sentence is the rule. Its claim is judged: since #4167 the gateway's
+  `issue-claim` refuses an outside issue the owner has not accepted, from the list on the default
+  branch, on every route but `owner`.
+- **The rule runs in the caller's tree** (closed by #4164). `cell-register`, `lane-enqueue` and the
+  lane host's intake of a hand-off fetch the base and read the adapter's `trusted_authors` key and
+  the list from its head, not the caller's checkout; a base that cannot be read trusts no one, and
+  the refusal names the copy it read. `issue-check` and `dispatch` still read the checkout's list:
+  they report and order, and the steps that take work judge again from the base.
 - **Other branches can change the list.** `gate_paths` holds repairs and factory branches only; a
   session's branch, or a cell's on a trusted issue, may edit `scripts/policy/trusted-authors.json`
   and merge on agent review alone. Holding any branch that touches the list for the owner would

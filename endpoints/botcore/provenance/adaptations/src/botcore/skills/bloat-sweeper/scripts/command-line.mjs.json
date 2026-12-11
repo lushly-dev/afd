@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "c8b2c7e374c5b96290b19f7bda1277aebda5f2ede1d6bc5642acc0fca58ff6a1",
+  "current_import_sha256": "b21bb979c926621580cc5028149c67a8fe62462a570d8176498aa7ef6f9900a3",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Bind runners, versioned interpreters and preloads in defect-sweep file; split command-line reading into command-line.mjs (#4231)"
+  "import_reason": "Bind runners, versioned interpreters and preloads in defect-sweep file; split command-line reading into command-line.mjs (#4231); Trusted authors by account id, judged from the base, at claim time (lushly-dev/afd#4168, #4164, #4167); held hand-offs shown and dropped when their issue is gone (#4166); defect-sweep binds deno only to the test file (#4311); Factory trust by account id from the base, claim-time outside refusal, held hand-offs, Deno test binding (#4164 #4166 #4167 #4168 #4311); reviewed change: trust authors by account id, from the base (#4584)"
 }

@@ -33,7 +33,7 @@ from botcore_factory.fixture_parts import (
 )
 from botcore_factory.fixture_trunk import FixtureTrunk
 from botcore_factory.state import StateStore
-from botcore_factory.world import World, WorldError
+from botcore_factory.world import IssueNotFound, World, WorldError
 
 #: Fixture keys the world answers for; the rest of a fixture is the lane's own state.
 WORLD_KEYS = frozenset(
@@ -41,6 +41,8 @@ WORLD_KEYS = frozenset(
         "repository",
         "issues",
         "claims",
+        "baseFiles",  # Files the base branch's head holds (Git.file_at), by path.
+        "defaultBranch",  # The branch origin's HEAD names (Git.default_branch); main when unset.
         "laneHost",
         "requiredCheckOnMain",
         "now",
@@ -301,7 +303,7 @@ class FixtureWorld:
         for issue in self.data.get("issues", []):
             if issue["number"] == number:
                 return cast("dict[str, Any]", issue)
-        raise WorldError(f"Issue #{number} not found")
+        raise IssueNotFound(number, f"Issue #{number} not found")
 
     def this_machine(self) -> dict[str, Any]:
         machine_id = self.data.get("thisMachine") or "workstation"
