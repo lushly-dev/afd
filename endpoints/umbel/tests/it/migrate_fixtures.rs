@@ -770,7 +770,9 @@ async fn a_plugin_the_host_refuses_is_upgraded_from_its_own_workspace() {
     copy_into(&root().join("manifest/v4"), &plugin);
     let migrated = migrate(dir.path(), "backup").await;
     assert_eq!(migrated["success"], true, "{migrated}");
-    let shown = plugin.display().to_string();
+    // The migrator names the plugin's canonical directory: on macOS a temporary directory under
+    // `/var` resolves to `/private/var`.
+    let shown = fs::canonicalize(&plugin).unwrap().display().to_string();
     let warning = migrated["warnings"]
         .as_array()
         .unwrap()

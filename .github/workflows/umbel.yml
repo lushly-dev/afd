@@ -650,9 +650,15 @@ jobs:
           && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"17"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
           || '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"}]') }}
     runs-on: ${{ matrix.os }}
-    # With the phase 6 exit step, green runs took 43-53 minutes on 2026-12-05 (run 47508608607),
-    # and PostgreSQL 16 hit a 60-minute cap mid-exit; 90 leaves room on a slow runner.
-    timeout-minutes: 90
+    # With the phase 6 exit step, pull request runs took 43-53 minutes on 2026-12-05 (run
+    # 47508608607), and PostgreSQL 16 hit a 60-minute cap mid-exit; 90 leaves room on a slow
+    # runner. Scheduled and manual runs add the full recall, host-state and archive-import
+    # differentials and the macOS leg: their legs took 61 to 90 minutes from 2026-12-07 to
+    # 2026-12-10, and six were cancelled at 90 (runs 48146776610, 48424207587, 48684560675). The
+    # macOS leg reached 90 minutes before its three differentials began, which took 25 minutes on
+    # a fast runner and project to about 55 on a slow one, so scheduled and manual runs get 180
+    # (#4778). Pull requests and merge groups keep 90, inside ci-ok's 120.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 180 || 90 }}
     defaults:
       run:
         working-directory: endpoints/umbel
