@@ -464,7 +464,7 @@ sequenceDiagram
 | Telemetry | `TelemetryEvent` and sinks, actor kind only | Exists |
 | Long jobs | MCP Tasks; MCP Progress; handoff | Tasks and Progress proposed; handoff exists. The Rust Tasks runtime over a `TaskStore` is step 0e of the phase 5 plan (D106, D127) |
 | Plugins in other languages | AFD's TypeScript, Python and C++ servers, mounted | Exists |
-| Distribution and authoring | `cargo-dist` and an `#[afd_command]` macro | Planned in Rust Support |
+| Distribution and authoring | An `#[afd_command]` macro. Distribution is Umbel's own release route, not `cargo-dist` ([D258](decisions.md)) | Planned in Rust Support |
 | Prior art for scoped memory | Botcore's memory store | Exists, in Python |
 
 ### Libraries and infrastructure
@@ -791,7 +791,8 @@ Phase specifications: [phase 0, host skeleton](phases/0-host-skeleton/spec.md)
 [phase 3, memory and context](phases/3-memory-context/spec.md) (approved 2026-11-02 under the owner's delegation, with the owner's answers; #685);
 [phase 4, curator](phases/4-curator/spec.md) (approved 2026-11-03 under the owner's delegation, with the owner's answers of 2026-11-03, after an independent review and a revision);
 [phase 5, auth and hosted](phases/5-auth-hosted/spec.md) (approved 2026-11-04 under the owner's delegation, with the owner's answers of 2026-11-04, after an independent review and a revision);
-[phase 6, backends](phases/6-backends/spec.md) (draft 2026-11-09, revised after its review; not approved).
+[phase 6, backends](phases/6-backends/spec.md) (approved 2026-11-09 with the owner's answers, after an independent review and a revision);
+[phase 7, distribution and guides](phases/7-distribution-guides/spec.md) (approved 2026-12-10).
 
 Sequencing: phases 0 and 1 are the core and come first. The knowledge plugin,
 phase 2, is the first plugin, because every deployment needs it first and it
@@ -942,4 +943,9 @@ document needs as an amendment.
 | Proposal | A knowledge-plugin record that proposes a change to the knowledge base and, once decided, is its decision trace |
 | Principal | The caller as the host sees it: AFD actor and credentials plus Umbel's extension fields |
 | Provenance envelope | The fields every stored record carries, listed in section 5 |
+| Release archive | *Phase 7.* The per-platform archive of one release, `umbel-<version>-<target>`, holding `umbel-first-party`, `umbel-hook`, the licence and the README |
+| Host skill | *Phase 7.* A skill the binary itself ships, served beside plugins' skills |
+| Guide | *Phase 7.* A page under `docs/guides/` whose every command block the guide-walk test runs |
+| Discovery document | *Phase 7.* The server card or the well-known catalog file, served without a bearer token |
+| Leaving preview | *Phase 7.* The first release whose maturity is not `preview` |
 | Extension | Only in MCP's sense: an optional protocol extension such as Skills over MCP or Tasks |
