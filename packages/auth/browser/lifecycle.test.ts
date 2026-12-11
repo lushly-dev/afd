@@ -16,9 +16,13 @@ for (const transport of ['BroadcastChannel', 'localStorage'] as const) {
 		onTestFinished(() => browser.close());
 		const context = await browser.newContext();
 		if (transport === 'localStorage') {
-			// Exercise the supported feature fallback with real storage events.
+			// Exercise both supported fallbacks: storage events and the localStorage refresh lock.
 			await context.addInitScript(() => {
 				Object.defineProperty(window, 'BroadcastChannel', { value: undefined });
+				Object.defineProperty(Navigator.prototype, 'locks', {
+					get: () => undefined,
+					configurable: true,
+				});
 			});
 		}
 		const first = await context.newPage();
@@ -60,13 +64,13 @@ for (const transport of ['BroadcastChannel', 'localStorage'] as const) {
 		await expectStatus(stranger, 'unauthenticated');
 		await isolated.close();
 
-		// Distinct tabs really coordinate the refresh lock through localStorage.
+		// Distinct tabs really coordinate the refresh lock.
 		expect(await first.evaluate(() => window.afdBrowser.acquireLock())).toBe(true);
 		expect(await second.evaluate(() => window.afdBrowser.acquireLock())).toBe(false);
 		await second.evaluate(() => window.afdBrowser.releaseLock());
 		expect(await second.evaluate(() => window.afdBrowser.acquireLock())).toBe(false);
 		await first.evaluate(() => window.afdBrowser.releaseLock());
-		expect(await second.evaluate(() => window.afdBrowser.acquireLock())).toBe(true);
+		await expect.poll(() => second.evaluate(() => window.afdBrowser.acquireLock())).toBe(true);
 		await second.evaluate(() => window.afdBrowser.releaseLock());
 
 		await first.evaluate(() => window.afdBrowser.signOut());
