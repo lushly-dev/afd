@@ -10,7 +10,7 @@ pull request does not merge, an outside comment is not direction, and a fork's w
 | --- | --- |
 | Asked for | 2026-12-04, by the owner, before AFD is publicised |
 | Trusted authors | `scripts/policy/trusted-authors.json`: `issues` names `Falkicon` (user), `lushly-factory-gateway` and `github-actions` (Apps) for intake, each with its account id; `pullRequests` names who may open a pull request that merges, for `ci-ok` |
-| Last verified | 2026-12-09 |
+| Last verified | 2026-12-11 |
 
 ## Done
 
@@ -109,6 +109,20 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   host's hand-off intake judge by the base's adapter key and list, and say which copy they read.
   #4552 made the gateway's `issue-claim` refuse an outside issue (#4167); with #4584
   `scripts/issue-claim.mjs` prints that refusal and exits 3.
+  Live on the gateway host since 2026-12-11T10:23:29Z (redeployed from `main` at
+  `cb243290c9e6d63a64663ad4424c1008bef6010e`, release `cb243290c-20261211T102322Z`; rollback
+  release `79b440087-20261211T082823Z`). `trustedAuthors` was off from 2026-12-11T09:31:11Z to
+  2026-12-11T10:26:09Z across the merge and redeploy window; `/etc/factory-gateway/gateway.json`
+  is now byte-identical to `gateway.json.prev` (`"trustedAuthors": {"lushly-dev/afd":
+  "scripts/policy/trusted-authors.json"}`), with `writers.required` still off. Only four claims
+  ran in that window (#4900, #4870, #4819 and #4861), all filed by the owner or the factory App;
+  no outside account has an open AFD issue. Verified on 2026-12-11: `issue-get` on #4817 returns
+  `author.id` `943328`; the live release parses `main`'s list cleanly and trusts the three listed
+  accounts, and its `outside_or_refuse` refuses a made-up account and the owner's login with a
+  wrong id; and two live claims passed after `trustedAuthors` was restored at 10:26:09Z — #4907
+  (owner-filed, claimed at 10:28:17Z) and #4015 (factory-App-filed, claimed at 10:28:26Z), neither
+  carrying `intake:accepted` — confirming the running service fetches and parses `main`'s list on
+  real claims. One live check remains open under **Not done** below.
 - **Held hand-offs** ([#4166](https://github.com/lushly-dev/afd/issues/4166), in #4584): a
   hand-off waiting on an issue read shows in `lane-status`, and one whose issue does not exist is
   dropped with an event the sender reads.
@@ -130,27 +144,9 @@ pull request does not merge, an outside comment is not direction, and a fork's w
   hand in the Development sidebar closes an issue the queue entry does not name, so the author
   rule never judges it.
 - **Tests for a cell's own breaking issue and a breaking issue from an outside account** ([#4457](https://github.com/lushly-dev/afd/issues/4457)).
-
-## Before account ids hold in production
-
-- The live gateway (release `339db7173`, rollback `9a2207de3`) already has `trustedAuthors` set,
-  and its parser refuses an entry key it does not know. Once #4584 puts `id` keys in `main`'s
-  list, that gateway reads the list as unusable and trusts no one: `issue-claim`, and `issue-label`
-  when it plans or starts an issue, refuse every unaccepted issue, the owner's too, until it is
-  redeployed. So either take `trustedAuthors` out of `/etc/factory-gateway/gateway.json` just
-  before #4584 merges and put it back after the redeploy, or redeploy from `main` straight after
-  the merge.
-
-- Between the merge and the redeploy, the running gateway's `issue-get` also returns no author
-  id, so `cell-register` and `lane-enqueue` hold a planned issue without a standing
-  `intake:accepted`, the owner's too, and the lane host drops such a hand-off with a
-  `handoff-dropped` event (send it again after the deploy). Do not run `lane-host-set <host>
-  recover` in that window: it judges the queue refs by the same rule, so it would refuse the
-  owner's own queued branches and take their refs out.
-
-- After the deploy, check that `issue-get` returns `author.id` for an issue, and that
-  `node scripts/issue-claim.mjs claim <n>` on an outside account's unaccepted issue exits 3 with
-  `NOT_DISPATCHABLE`.
+- **Live session claim refusal on an outside issue** (open): `node scripts/issue-claim.mjs claim
+  <n>` exiting 3 with `NOT_DISPATCHABLE` on an outside account's unaccepted issue is pending the
+  first outside-authored AFD issue (none is open).
 
 ## Known gaps
 
