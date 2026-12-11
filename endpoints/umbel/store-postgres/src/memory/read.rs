@@ -11,10 +11,11 @@ use umbel_store::memory::{
 };
 use umbel_store::{AccessSet, Authority, MemoryClass, ReaderFilter, Rev, StoreError};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{HeadRead, TxPlan};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, lookup_value, partition_lookup_value};
-use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, rev_to_i64, sorted_epochs};
-use crate::tx::{TxAccess, begin_read_tx};
+use crate::space::{EpochKeyMap, rev_to_i64};
+use crate::tx::TxAccess;
 
 use super::codec::{
     CHANGE_SELECT, KEY_SELECT, OpenedKeyRow, PARTITION_SELECT, RECORD_COL_COUNT,
@@ -1137,43 +1138,23 @@ impl PgMemoryStore {
         let hint = self.ctx.read_head_hint()?;
         require_provisioned(&hint)?;
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let owner_c = owner.to_owned();
-            let agent_c = agent.map(str::to_owned);
-            let ctx_c = self.ctx.clone();
-
-            let outcome: Result<MemoryUsage, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                    let head = ctx_c.check_readable_head_auth(&tx).await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
+        let owner_c = owner.to_owned();
+        let agent_c = agent.map(str::to_owned);
+        let tx_plan = TxPlan::read(TxAccess::Admin, HeadRead::Auth).check(require_provisioned);
+        self.ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
                     let (usage, _) = usage_and_oldest_in_tx(
                         &tx,
                         schema_c.as_str(),
                         &space_c,
                         &head.live_epochs,
-                        &keys_c,
+                        keys_c,
                         &owner_c,
                         agent_c.as_deref(),
                         since,
@@ -1181,20 +1162,9 @@ impl PgMemoryStore {
                     )
                     .await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok(usage))
-                })?;
-
-            match outcome {
-                Ok(usage) => return Ok(usage),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    Ok(usage)
+                })
+            })
     }
 
     pub(super) fn do_counts(

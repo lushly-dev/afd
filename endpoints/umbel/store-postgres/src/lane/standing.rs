@@ -18,7 +18,8 @@ use crate::documents_codec::{
     DOC_HEAD_SELECT, OpenedDocumentHead, StoredDocumentMeta, doc_meta_from_head,
     open_document_head, seal_change_row,
 };
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::lane::codec::{
     DOC_STANDING_SELECT, OpenedRecordLane, RECORD_DECISION_SELECT, RECORD_EVIDENCE_SELECT,
     RECORD_LANE_SELECT, StoredDocOwn, StoredDocStanding, StoredRecordDecision,
@@ -34,8 +35,7 @@ use crate::seal::{
     seal_value, wrap_data_key,
 };
 use crate::space::{
-    EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, many_epoch_lookups,
-    parse_rev_i64, rev_to_i64,
+    EpochKeyMap, PgSpaceContext, all_epoch_lookups, many_epoch_lookups, parse_rev_i64, rev_to_i64,
 };
 use crate::tx::{HeadRow, TxAccess, TxMode, next_doc_rev};
 
@@ -543,8 +543,6 @@ pub(crate) fn decide_record_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
@@ -553,40 +551,20 @@ pub(crate) fn decide_record_impl(
     let view_owned = view.clone();
     let reader_owned = reader.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let decl_c = decl_owned.clone();
-        let id_c = id_owned.clone();
-        let dec_c = decision.clone();
-        let view_c = view_owned.clone();
-        let reader_c = reader_owned.clone();
-        let keys_c = keys.clone();
-
-        let ctx_c = ctx.clone();
-        let outcome: Result<Decided, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = ctx_c
-                .begin_space_write_tx(&mut client, TxMode::Derivation)
-                .await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
+    let dec_c = decision.clone();
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let decl_c = decl_owned;
+        let id_c = id_owned;
+        let view_c = view_owned;
+        let reader_c = reader_owned;
+        Box::pin(async move {
             require_ready(&tx, &schema_c, &ns_c, &decl_c).await?;
 
-            let reader_tokens = reader_token_lookups(&reader_c, &head.live_epochs, &keys_c)?;
+            let reader_tokens = reader_token_lookups(&reader_c, &head.live_epochs, keys_c)?;
             if reader_tokens.is_empty() {
                 return Err(StoreError::NotFound);
             }
@@ -595,7 +573,7 @@ pub(crate) fn decide_record_impl(
                 LookupDomain::RecordId,
                 id_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let lane_rows = tx
@@ -615,7 +593,7 @@ pub(crate) fn decide_record_impl(
 
             let mut found_lane = None;
             for row in lane_rows {
-                let opened = open_record_lane_row(&row, &space_c, &keys_c)?;
+                let opened = open_record_lane_row(&row, &space_c, keys_c)?;
                 if opened.mirror.id == id_c {
                     found_lane = Some(opened);
                     break;
@@ -632,7 +610,7 @@ pub(crate) fn decide_record_impl(
                 &space_c,
                 &head,
                 &reader_tokens,
-                &keys_c,
+                keys_c,
                 &decl_c,
                 &view_c,
                 std::slice::from_ref(&opened_lane),
@@ -658,7 +636,7 @@ pub(crate) fn decide_record_impl(
                         &tx,
                         &schema_c,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         head.current_epoch,
                         opened_lane.mirror.lane,
                     )
@@ -674,7 +652,7 @@ pub(crate) fn decide_record_impl(
                         )
                         .await
                         .map_err(|e| map_pg_error(&e))?;
-                    opened_lane = open_record_lane_row(&reloaded, &space_c, &keys_c)?;
+                    opened_lane = open_record_lane_row(&reloaded, &space_c, keys_c)?;
                 }
 
                 let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
@@ -749,7 +727,7 @@ pub(crate) fn decide_record_impl(
                 &space_c,
                 &head,
                 &reader_tokens,
-                &keys_c,
+                keys_c,
                 &decl_c,
                 &view_c,
                 std::slice::from_ref(&opened_lane),
@@ -764,19 +742,13 @@ pub(crate) fn decide_record_impl(
                 })?;
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(Decided {
+            Ok(Decided {
                 label,
                 rev: taken,
                 access: access_tokens,
-            }))
-        })?;
-
-        match outcome {
-            Ok(decided) => return Ok(decided),
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+            })
+        })
+    })
 }
 
 /// `DocumentStore::mark_document_own` (section 6.2).
@@ -795,40 +767,18 @@ pub(crate) fn mark_document_own_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let reader_owned = reader.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let mark_c = mark.clone();
-        let reader_c = reader_owned.clone();
-        let keys_c = keys.clone();
-
-        let ctx_c = ctx.clone();
-        let outcome: Result<Marked, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = ctx_c
-                .begin_space_write_tx(&mut client, TxMode::Derivation)
-                .await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
-            let reader_tokens = reader_token_lookups(&reader_c, &head.live_epochs, &keys_c)?;
+    let mark_c = mark.clone();
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let reader_c = reader_owned;
+        Box::pin(async move {
+            let reader_tokens = reader_token_lookups(&reader_c, &head.live_epochs, keys_c)?;
             if reader_tokens.is_empty() {
                 return Err(StoreError::NotFound);
             }
@@ -837,7 +787,7 @@ pub(crate) fn mark_document_own_impl(
                 LookupDomain::DocId,
                 mark_c.doc.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let rows = tx
@@ -855,7 +805,7 @@ pub(crate) fn mark_document_own_impl(
 
             let mut matched = None;
             for row in rows {
-                let opened = open_document_head(&row, &space_c, &keys_c)?;
+                let opened = open_document_head(&row, &space_c, keys_c)?;
                 if opened.mirror.id == mark_c.doc {
                     matched = Some(opened);
                     break;
@@ -879,7 +829,7 @@ pub(crate) fn mark_document_own_impl(
             {
                 let rev = parse_rev_i64(existing_own.rev)?;
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                return Ok(Ok(Marked { rev, wrote: false }));
+                return Ok(Marked { rev, wrote: false });
             }
 
             let (rev, _) = next_doc_rev(&tx, &schema_c).await?;
@@ -919,7 +869,7 @@ pub(crate) fn mark_document_own_impl(
                 cur_ek,
                 cur_lk,
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
                 &opened,
             )
             .await?;
@@ -941,15 +891,9 @@ pub(crate) fn mark_document_own_impl(
             insert_sealed_change(&tx, &schema_c, &change).await?;
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(Marked { rev, wrote: true }))
-        })?;
-
-        match outcome {
-            Ok(marked) => return Ok(marked),
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+            Ok(Marked { rev, wrote: true })
+        })
+    })
 }
 
 /// `DocumentStore::unmark_document_own` / `unmark_document_own_by` (section 6.2, #3406).
@@ -971,8 +915,6 @@ pub(crate) fn unmark_document_own_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let doc_owned = doc.to_owned();
@@ -981,37 +923,17 @@ pub(crate) fn unmark_document_own_impl(
     let by_owned = by.map(str::to_owned);
     let reader_owned = reader.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let doc_c = doc_owned.clone();
-        let at_c = at_owned.clone();
-        let trace_c = trace_owned.clone();
-        let by_c = by_owned.clone();
-        let reader_c = reader_owned.clone();
-        let keys_c = keys.clone();
-
-        let ctx_c = ctx.clone();
-        let outcome: Result<Rev, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = ctx_c
-                .begin_space_write_tx(&mut client, TxMode::Derivation)
-                .await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
-            let reader_tokens = reader_token_lookups(&reader_c, &head.live_epochs, &keys_c)?;
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let doc_c = doc_owned;
+        let at_c = at_owned;
+        let trace_c = trace_owned;
+        let by_c = by_owned;
+        let reader_c = reader_owned;
+        Box::pin(async move {
+            let reader_tokens = reader_token_lookups(&reader_c, &head.live_epochs, keys_c)?;
             if reader_tokens.is_empty() {
                 return Err(StoreError::NotFound);
             }
@@ -1020,7 +942,7 @@ pub(crate) fn unmark_document_own_impl(
                 LookupDomain::DocId,
                 doc_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let rows = tx
@@ -1038,7 +960,7 @@ pub(crate) fn unmark_document_own_impl(
 
             let mut matched = None;
             for row in rows {
-                let opened = open_document_head(&row, &space_c, &keys_c)?;
+                let opened = open_document_head(&row, &space_c, keys_c)?;
                 if opened.mirror.id == doc_c {
                     matched = Some(opened);
                     break;
@@ -1078,7 +1000,7 @@ pub(crate) fn unmark_document_own_impl(
                 cur_ek,
                 cur_lk,
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
                 &opened,
             )
             .await?;
@@ -1100,15 +1022,9 @@ pub(crate) fn unmark_document_own_impl(
             insert_sealed_change(&tx, &schema_c, &change).await?;
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(rev))
-        })?;
-
-        match outcome {
-            Ok(rev) => return Ok(rev),
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+            Ok(rev)
+        })
+    })
 }
 
 /// `DocumentStore::document_own` (section 6.2).

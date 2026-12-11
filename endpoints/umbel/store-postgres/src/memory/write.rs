@@ -10,13 +10,14 @@ use umbel_store::memory::{
 };
 use umbel_store::{Authority, ContentHash, Millis, Rev, StoreError};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::mirrors::MemoryRecordMirror;
 use crate::seal::{
     AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey, canonical_access_tokens,
     derive_partition_lookup_key, lookup_value, partition_id_lookup, partition_lookup_value,
 };
-use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, parse_rev_i64, rev_to_i64, sorted_epochs};
+use crate::space::{EpochKeyMap, parse_rev_i64, rev_to_i64};
 use crate::tx::TxMode;
 
 use super::PgMemoryStore;
@@ -54,44 +55,24 @@ impl PgMemoryStore {
         }
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let batch_c = batch.clone();
-            let owner_c = owner.clone();
-            let hashes_c = hashes.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<MemoryReceipt, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) = ctx_c
-                        .begin_space_write_tx(&mut client, TxMode::Admin)
-                        .await?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
+        let batch_c = batch;
+        let owner_c = owner;
+        let hashes_c = hashes;
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live);
+        self.ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
                     let receipt = apply_batch(
                         &tx,
                         schema_c.as_str(),
                         &space_c,
                         &head,
-                        &keys_c,
+                        keys_c,
                         &batch_c,
                         &owner_c,
                         authority,
@@ -99,20 +80,9 @@ impl PgMemoryStore {
                     )
                     .await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok(receipt))
-                })?;
-
-            match outcome {
-                Ok(receipt) => return Ok(receipt),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    Ok(receipt)
+                })
+            })
     }
 }
 

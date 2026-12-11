@@ -11,6 +11,7 @@ use umbel_store::{
 };
 
 use crate::documents_codec::{DOC_HEAD_SELECT, open_document_head};
+use crate::epoch_retry::{EpochNeed, TxPlan};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::mirrors::{GraphEdgeMirror, GraphNodeMirror, composite_row_pk};
 use crate::schema::SchemaName;
@@ -20,8 +21,8 @@ use crate::seal::{
     seal_value, unwrap_data_key, wrap_data_key,
 };
 use crate::space::{
-    EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, many_epoch_lookups,
-    parse_epoch_i64, parse_rev_i64, rev_to_i64,
+    EpochKeyMap, PgSpaceContext, all_epoch_lookups, many_epoch_lookups, parse_epoch_i64,
+    parse_rev_i64, rev_to_i64,
 };
 use crate::tx::{TxAccess, TxMode, begin_read_tx};
 
@@ -624,38 +625,16 @@ impl GraphStore for PgGraphStore {
             needed.push(hint.current_epoch);
         }
         let mut keys = self.ctx.preload_epochs(&needed)?;
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let ctx_c = self.ctx.clone();
-            let batch_c = batch.clone();
-            let keys_c = keys.clone();
-
-            let outcome: Result<(), Vec<u64>> = self.ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let (tx, head) = ctx_c
-                    .begin_space_write_tx(&mut client, TxMode::Derivation)
-                    .await?;
-                let mut missing = Vec::new();
-                if !keys_c.contains_key(&head.current_epoch) {
-                    missing.push(head.current_epoch);
-                }
-                for &ep in &head.live_epochs {
-                    if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                        missing.push(ep);
-                    }
-                }
-                if !missing.is_empty() {
-                    return Ok(Err(missing));
-                }
-
-                check_graph_applied(&tx, &schema_c, head.doc_rev, applied).await?;
+        let batch_c = batch;
+        let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+        let () = self.ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+            let schema_c = schema;
+            let space_c = space_id;
+            Box::pin(async move {
+                    check_graph_applied(&tx, &schema_c, head.doc_rev, applied).await?;
 
                 // Verify every `Some` origin exists in `documents` across all live epochs and
                 // load its canonical access set, locking document rows in `id_lookup` order.
@@ -673,7 +652,7 @@ impl GraphStore for PgGraphStore {
                         LookupDomain::DocId,
                         origins_needing_doc.iter().map(|o| o.as_bytes()),
                         &head.live_epochs,
-                        &keys_c,
+                        keys_c,
                     )?;
                     let doc_rows = tx
                         .query(
@@ -687,7 +666,7 @@ impl GraphStore for PgGraphStore {
                         .await
                         .map_err(|e| map_pg_error(&e))?;
                     for row in doc_rows {
-                        let opened = open_document_head(&row, &space_c, &keys_c)?;
+                        let opened = open_document_head(&row, &space_c, keys_c)?;
                         origin_access.insert(opened.mirror.id, opened.mirror.access);
                     }
                     for origin in &origins_needing_doc {
@@ -706,7 +685,7 @@ impl GraphStore for PgGraphStore {
                         LookupDomain::GraphOrigin,
                         batch_c.entries.iter().map(|(o, _)| o.as_bytes()),
                         &head.live_epochs,
-                        &keys_c,
+                        keys_c,
                     )?;
                     tx.execute(
                         &format!(
@@ -779,15 +758,10 @@ impl GraphStore for PgGraphStore {
                 .map_err(|e| map_pg_error(&e))?;
 
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(Ok(()))
+                Ok(())
+            })
             })?;
-
-            match outcome {
-                Ok(()) => return Ok(()),
-                Err(missing) => self.ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-            }
-        }
-        Err(StoreError::Busy)
+        Ok(())
     }
 
     fn clear(&self, applied: Rev) -> Result<(), StoreError> {

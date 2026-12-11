@@ -13,30 +13,32 @@
 //!   before commit.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use tokio_postgres::Transaction;
-use umbel_store::archive::{ArchiveItem, ContentDigestHasher, base64url_encode};
-use umbel_store::memory::format_instant;
+use umbel_store::archive::{ArchiveItem, ContentDigestHasher};
 use umbel_store::{ContentHash, Edge, Node, StoreError, record_target};
 
+use crate::archive_stream::{decode_change_item, document_item, graph_item, record_item};
 use crate::documents_codec::{
-    CHANGE_FULL_SELECT, DOC_FULL_SELECT, RECORD_FULL_SELECT, StoredRecordMeta, open_change_full,
-    open_document_full, open_record_full,
+    CHANGE_FULL_SELECT, DOC_FULL_SELECT, RECORD_FULL_SELECT, StoredRecordMeta, open_document_full,
+    open_document_key_only, open_record_full,
 };
+use crate::epoch_retry::{EpochNeed, missing_epochs};
 use crate::error::{map_pg_error, map_pool_error};
 use crate::graph::{
     GRAPH_EDGE_SELECT, GRAPH_NODE_SELECT, open_graph_edge_row, open_graph_node_row,
 };
 use crate::memory::archive_stream::stream_memory_snapshot_to_channel;
-use crate::mirrors::{DocumentMirror, RecordMirror, composite_row_pk};
+use crate::mirrors::{RecordMirror, composite_row_pk};
 use crate::schema::SchemaName;
 use crate::seal::{
     AAD_VERSION_V2, PaddingBucket, ValueAad, open_mirror, open_value, unwrap_data_key,
 };
-use crate::space::{
-    EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, parse_epoch_i64, parse_rev_i64,
-};
+use crate::space::{EpochKeyMap, PgSpaceContext, parse_epoch_i64, parse_rev_i64};
 use crate::tx::{HeadRow, TxAccess, begin_read_tx, read_head_raw};
 
 pub(crate) const STREAM_BATCH_SIZE: usize = 64;
@@ -234,7 +236,7 @@ where
 fn stream_pg_export_checked<F>(
     ctx: &PgSpaceContext,
     mode: OwnedDigestMode,
-    mut transform: F,
+    transform: F,
     channel_tx: Option<tokio::sync::mpsc::Sender<Result<Option<ArchiveItem>, StoreError>>>,
 ) -> Result<ContentHash, StoreError>
 where
@@ -259,7 +261,8 @@ where
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
+    let transform = Arc::new(Mutex::new(transform));
+    ctx.retry_epochs(&mut keys, |keys| {
         let pool_c = pool.clone();
         let schema_c = schema.clone();
         let keys_c = keys.clone();
@@ -274,19 +277,13 @@ where
             let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
             let head = read_head_raw(&tx, &schema_c).await?;
             check_digest_mode_in_tx(&tx, &ctx_c, &head, &mode_c, move_auth_c.as_ref()).await?;
-            let missing: Vec<u64> = head
-                .live_epochs
-                .iter()
-                .copied()
-                .filter(|ep| !keys_c.contains_key(ep))
-                .collect();
+            let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(missing)
         });
         let missing = head_epochs?;
         if !missing.is_empty() {
-            ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-            continue;
+            return Ok(Err(missing));
         }
 
         let pool_c = pool.clone();
@@ -297,62 +294,49 @@ where
         let move_auth_c = move_auth.clone();
         let channel_tx_c = channel_tx.clone();
         let space_c = space_id.clone();
+        let transform_c = Arc::clone(&transform);
 
-        let outcome: Result<Result<ContentHash, (Vec<u64>, F)>, StoreError> =
-            ctx.pool.runtime().block_on(async move {
-                let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
-                // Disable `idle_in_transaction_session_timeout` locally so destination backpressure
-                // on the bounded move channel cannot trip the default 30s timeout while streaming.
-                tx.query_one(
-                    "SELECT pg_catalog.set_config('idle_in_transaction_session_timeout', '0', true)",
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?;
-                let head = read_head_raw(&tx, &schema_c).await?;
-                check_digest_mode_in_tx(&tx, &ctx_c, &head, &mode_c, move_auth_c.as_ref()).await?;
-                let missing: Vec<u64> = head
-                    .live_epochs
-                    .iter()
-                    .copied()
-                    .filter(|ep| !keys_c.contains_key(ep))
-                    .collect();
-                if !missing.is_empty() {
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(Err((missing, transform)));
-                }
-                let mut hasher = ContentDigestHasher::new();
-                stream_space_items_in_tx_to_channel(
-                    &tx,
-                    &schema_c,
-                    &space_c,
-                    &keys_c,
-                    &head,
-                    &mut |item, ph| {
-                        hasher.push(&item, ph)?;
-                        transform(item)
-                    },
-                    channel_tx_c.as_ref(),
-                )
-                .await?;
+        ctx.pool.runtime().block_on(async move {
+            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            // Disable `idle_in_transaction_session_timeout` locally so destination backpressure
+            // on the bounded move channel cannot trip the default 30s timeout while streaming.
+            tx.query_one(
+                "SELECT pg_catalog.set_config('idle_in_transaction_session_timeout', '0', true)",
+                &[],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+            let head = read_head_raw(&tx, &schema_c).await?;
+            check_digest_mode_in_tx(&tx, &ctx_c, &head, &mode_c, move_auth_c.as_ref()).await?;
+            let missing = missing_epochs(&head, &keys_c, EpochNeed::Live);
+            if !missing.is_empty() {
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                if let Some(ch) = channel_tx_c.as_ref() {
-                    ch.send(Ok(None)).await.map_err(|_| {
-                        StoreError::Io("move copy consumer stopped before EOF".to_owned())
-                    })?;
-                }
-                Ok(Ok(hasher.finish()))
-            });
-        match outcome? {
-            Ok(digest) => return Ok(digest),
-            Err((missing, returned_transform)) => {
-                transform = returned_transform;
-                ctx.ensure_epochs_loaded(&mut keys, &missing)?;
+                return Ok(Err(missing));
             }
-        }
-    }
-    Err(StoreError::Busy)
+            let mut hasher = ContentDigestHasher::new();
+            stream_space_items_in_tx_to_channel(
+                &tx,
+                &schema_c,
+                &space_c,
+                &keys_c,
+                &head,
+                &mut |item, ph| {
+                    hasher.push(&item, ph)?;
+                    (transform_c.lock().unwrap_or_else(PoisonError::into_inner))(item)
+                },
+                channel_tx_c.as_ref(),
+            )
+            .await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            if let Some(ch) = channel_tx_c.as_ref() {
+                ch.send(Ok(None)).await.map_err(|_| {
+                    StoreError::Io("move copy consumer stopped before EOF".to_owned())
+                })?;
+            }
+            Ok(Ok(hasher.finish()))
+        })
+    })
 }
 
 /// Stream all archive items in canonical order inside an open PostgreSQL transaction using
@@ -449,15 +433,7 @@ where
             break;
         }
         for row in rows {
-            let id_lookup: Vec<u8> = row.get(0);
-            let epoch = parse_epoch_i64(row.get(1))?;
-            let wrapped_key: Vec<u8> = row.get(2);
-            let sealed_mirror: Vec<u8> = row.get(3);
-            let (ek, _) = keys.get(&epoch).ok_or(StoreError::EpochMissing { epoch })?;
-            let dk = unwrap_data_key(ek, space_id, epoch, "documents", &id_lookup, &wrapped_key)?;
-            let (mirror, _): (DocumentMirror, _) =
-                open_mirror(&dk, space_id, "documents", AAD_VERSION_V2, &sealed_mirror)?;
-            doc_order.push((mirror.id, id_lookup));
+            doc_order.push(open_document_key_only(&row, space_id, keys)?);
         }
     }
     tx.execute("CLOSE umbel_doc_id_cur", &[])
@@ -480,39 +456,8 @@ where
         let mut batch: Vec<(String, ArchiveItem)> = Vec::with_capacity(rows.len());
         for row in rows {
             let (doc, opened) = open_document_full(&row, space_id, keys)?;
-            let mut record_obj: Map<String, Value> = serde_json::from_str(&opened.meta.record_json)
-                .map_err(|e| StoreError::Corrupt(format!("document record json: {e}")))?;
-            let envelope = record_obj.remove("envelope").ok_or_else(|| {
-                StoreError::Corrupt(format!("document `{}` has no envelope", doc.id))
-            })?;
-            record_obj.remove("access");
-            record_obj.remove("sensitivity");
-            record_obj.remove("flags");
-
-            let mut flags: Vec<String> = serde_json::to_value(&doc.flags)
-                .ok()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .ok_or_else(|| {
-                    StoreError::Corrupt("document flags did not serialise".to_owned())
-                })?;
-            flags.sort();
-
             let id = doc.id.clone();
-            batch.push((
-                id.clone(),
-                ArchiveItem::Document {
-                    id,
-                    rev: doc.rev,
-                    bytes: base64url_encode(&doc.bytes),
-                    metadata: Value::Object(record_obj),
-                    envelope,
-                    access: opened.mirror.access,
-                    sensitivity: opened.mirror.sensitivity,
-                    flags,
-                    own: opened.meta.own,
-                    held: opened.meta.held_hash,
-                },
-            ));
+            batch.push((id, document_item(doc, opened)?));
         }
         batch.sort_by(|a, b| a.0.cmp(&b.0));
         for (_, item) in batch {
@@ -644,42 +589,14 @@ where
             decoded.push((sort_key, rec, meta));
         }
         decoded.sort_by(|a, b| a.0.cmp(&b.0));
-        for (sort_key, rec, meta) in decoded {
-            let env_val = serde_json::to_value(&rec.envelope)
-                .map_err(|e| StoreError::Corrupt(format!("record envelope json: {e}")))?;
-            let nk = (rec.ns.clone(), rec.kind.clone());
-            let standing = if let Some(st) = batch_standings.remove(&sort_key) {
-                Some(st)
-            } else if let Some(Value::Object(mut map)) = meta.standing {
-                let snap_decl = snapshot_kind_decls.get(&nk).map(|(d, _)| d);
-                crate::lane::archive::normalize_legacy_standing_for_export(
-                    &rec.body, &mut map, snap_decl,
-                );
-                Some(Value::Object(map))
-            } else if let Some((decl_val, stale)) = snapshot_kind_decls.get(&nk) {
-                Some(crate::lane::archive::unindexed_standing_json(
-                    decl_val,
-                    *stale,
-                    Vec::new(),
-                ))
-            } else {
-                None
-            };
-            deliver_stream_item(
-                ArchiveItem::Record {
-                    ns: rec.ns,
-                    record_kind: rec.kind,
-                    id: rec.id,
-                    rev: rec.rev,
-                    body: rec.body,
-                    envelope: env_val,
-                    standing,
-                },
-                None,
-                emit,
-                channel_tx,
-            )
-            .await?;
+        for (_, rec, meta) in decoded {
+            let item = record_item(
+                rec,
+                meta,
+                |sort_key| batch_standings.remove(sort_key),
+                &snapshot_kind_decls,
+            )?;
+            deliver_stream_item(item, None, emit, channel_tx).await?;
         }
     }
 
@@ -702,24 +619,8 @@ where
             break;
         }
         for row in rows {
-            let (change, mirror) = open_change_full(&row, space_id, keys)?;
-            let access = (!mirror.access.is_empty()).then_some(mirror.access);
-            deliver_stream_item(
-                ArchiveItem::Change {
-                    rev: change.rev,
-                    change: mirror.kind,
-                    target: change.target,
-                    content_hash: change.content_hash,
-                    trace_id: change.trace_id,
-                    at: format_instant(mirror.at),
-                    access,
-                    principal: change.principal,
-                },
-                None,
-                emit,
-                channel_tx,
-            )
-            .await?;
+            let item = decode_change_item(&row, space_id, keys)?;
+            deliver_stream_item(item, None, emit, channel_tx).await?;
         }
     }
     tx.execute("CLOSE umbel_ch_cur", &[])
@@ -846,34 +747,8 @@ where
         let _ = tx.execute("CLOSE umbel_ge_one_cur", &[]).await;
         edge_res?;
 
-        nodes.sort_by(|a, b| a.id.cmp(&b.id));
-        edges.sort_by(|a, b| (&a.from, &a.to, &a.kind).cmp(&(&b.from, &b.to, &b.kind)));
-        let nodes_val: Vec<Value> = nodes
-            .into_iter()
-            .map(|n| json!({ "id": n.id, "kind": n.kind, "label": n.label }))
-            .collect();
-        let edges_val: Vec<Value> = edges
-            .into_iter()
-            .map(|e| {
-                json!({
-                    "from": e.from,
-                    "to": e.to,
-                    "kind": e.kind,
-                    "weight": e.weight,
-                })
-            })
-            .collect();
-        deliver_stream_item(
-            ArchiveItem::Graph {
-                origin,
-                rev: graph_rev,
-                contribution: json!({ "nodes": nodes_val, "edges": edges_val }),
-            },
-            None,
-            emit,
-            channel_tx,
-        )
-        .await?;
+        let item = graph_item(origin, graph_rev, nodes, edges);
+        deliver_stream_item(item, None, emit, channel_tx).await?;
     }
 
     // 5. Memory items streamed via bounded 64-row fetches.

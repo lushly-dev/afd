@@ -17,7 +17,8 @@ use crate::documents_codec::{
     CHANGE_FULL_SELECT, RECORD_FULL_SELECT, check_expect, open_change_full, open_record_full,
     seal_change_row, seal_record_row,
 };
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::lane::codec::{
     OpenedRecordLane, RECORD_LANE_SELECT, RecordLaneInput, StoredRecordEvidence,
     insert_record_lane, open_record_lane_row, update_record_lane, write_lane_charge,
@@ -30,7 +31,7 @@ use crate::lane::{
 };
 use crate::schema::SchemaName;
 use crate::seal::{EpochKey, LookupDomain, LookupKey};
-use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, PgSpaceContext, all_epoch_lookups, rev_to_i64};
+use crate::space::{EpochKeyMap, PgSpaceContext, all_epoch_lookups, rev_to_i64};
 use crate::tx::{HeadRow, TxMode, next_doc_rev};
 
 /// Step 7.1: ensure `record_kinds` holds a ready declaration row matching `decl`.
@@ -335,8 +336,6 @@ pub(crate) fn put_declared_record_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
@@ -344,42 +343,24 @@ pub(crate) fn put_declared_record_impl(
     let id_owned = id.to_owned();
     let writer_owned = writer.clone();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let decl_c = decl_owned.clone();
-        let id_c = id_owned.clone();
-        let body_c = body.clone();
-        let mut env_c = envelope.clone();
-        let expect_c = expect.clone();
-        let lane_c = lane.clone();
-        let writer_c = writer_owned.clone();
-        let hash_c = hash.clone();
-        let default_access_c = default_access.clone();
-        let found_c = found.clone();
-        let target_c = target.clone();
-        let keys_c = keys.clone();
-
-        let ctx_c = ctx.clone();
-        let outcome: Result<DeclaredPut, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) =
-                ctx_c.begin_space_write_tx(&mut client, TxMode::Derivation).await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
+    let body_c = body.clone();
+    let env_c = envelope.clone();
+    let expect_c = expect.clone();
+    let lane_c = lane.clone();
+    let hash_c = hash.clone();
+    let default_access_c = default_access.clone();
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    let put = ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let decl_c = decl_owned;
+        let id_c = id_owned;
+        let mut env_c = env_c;
+        let writer_c = writer_owned;
+        let found_c = found;
+        let target_c = target;
+        Box::pin(async move {
             // Step 7.1: claim or check kind declaration.
             claim_kind(&tx, &schema_c, &ns_c, &decl_c).await?;
 
@@ -388,7 +369,7 @@ pub(crate) fn put_declared_record_impl(
                 LookupDomain::RecordId,
                 id_c.as_bytes(),
                 &head.live_epochs,
-                &keys_c,
+                keys_c,
             )?;
             let s = schema_c.as_str();
             let rec_rows = tx
@@ -408,7 +389,7 @@ pub(crate) fn put_declared_record_impl(
             let mut existing_rec = None;
             for row in rec_rows {
                 let (rec, mirror, meta, old_lookup, _ep) =
-                    open_record_full(&row, &space_c, &keys_c)?;
+                    open_record_full(&row, &space_c, keys_c)?;
                 if rec.id == id_c {
                     if existing_rec.is_some() {
                         return Err(StoreError::Corrupt(format!(
@@ -441,7 +422,7 @@ pub(crate) fn put_declared_record_impl(
                 &schema_c,
                 &space_c,
                 &head,
-                &keys_c,
+                keys_c,
                 &ns_c,
                 &decl_c.kind,
                 &id_c,
@@ -455,7 +436,7 @@ pub(crate) fn put_declared_record_impl(
                 return Err(StoreError::WordingFixed);
             }
 
-            let writer_tokens = reader_token_lookups(&writer_c, &head.live_epochs, &keys_c)?;
+            let writer_tokens = reader_token_lookups(&writer_c, &head.live_epochs, keys_c)?;
 
             // Step 7.5: check cited document evidence.
             if let Some(evidence) = &lane_c.evidence {
@@ -464,7 +445,7 @@ pub(crate) fn put_declared_record_impl(
                     &schema_c,
                     &space_c,
                     &head,
-                    &keys_c,
+                    keys_c,
                     evidence,
                     &writer_tokens,
                 )
@@ -479,7 +460,7 @@ pub(crate) fn put_declared_record_impl(
                         &schema_c,
                         &space_c,
                         &head,
-                        &keys_c,
+                        keys_c,
                         &ns_c,
                         &lane_c.inherit_access_from,
                         &writer_c,
@@ -500,7 +481,7 @@ pub(crate) fn put_declared_record_impl(
                     &schema_c,
                     &space_c,
                     &head,
-                    &keys_c,
+                    keys_c,
                     quota,
                     &ns_c,
                     &decl_c.kind,
@@ -637,7 +618,7 @@ pub(crate) fn put_declared_record_impl(
                             &tx,
                             &schema_c,
                             &space_c,
-                            &keys_c,
+                            keys_c,
                             head.current_epoch,
                             lane_id,
                         )
@@ -728,7 +709,7 @@ pub(crate) fn put_declared_record_impl(
                 }
                 None => {
                     let (created_rev, created_at) = if existing_rec.is_some() {
-                        first_put(&tx, &schema_c, &space_c, &head, &keys_c, &target_c).await?
+                        first_put(&tx, &schema_c, &space_c, &head, keys_c, &target_c).await?
                     } else {
                         None
                     }
@@ -870,7 +851,7 @@ pub(crate) fn put_declared_record_impl(
             };
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(DeclaredPut {
+            Ok(DeclaredPut {
                 meta: RecordMeta {
                     ns: ns_c,
                     kind: decl_c.kind,
@@ -880,18 +861,11 @@ pub(crate) fn put_declared_record_impl(
                 },
                 embed,
                 access: final_tokens,
-            }))
+            })
+        })
         })?;
-
-        match outcome {
-            Ok(put) => {
-                ctx.id_cache.evict_below_rev(put.meta.rev);
-                return Ok(put);
-            }
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+    ctx.id_cache.evict_below_rev(put.meta.rev);
+    Ok(put)
 }
 
 /// `DocumentStore::put_record_vector` (section 4.2 step 8, section 11.1).
@@ -922,8 +896,6 @@ pub(crate) fn put_record_vector_impl(
         needed.push(hint.current_epoch);
     }
     let mut keys = ctx.preload_epochs(&needed)?;
-
-    let pool = ctx.pool.inner().clone();
     let schema = ctx.schema.clone();
     let space_id = ctx.space_id.clone();
     let ns_owned = ns.to_owned();
@@ -932,43 +904,23 @@ pub(crate) fn put_record_vector_impl(
     let digest_owned = *digest;
     let model_owned = model.as_str().to_owned();
 
-    for _ in 0..MAX_EPOCH_RETRIES {
-        let pool_c = pool.clone();
-        let schema_c = schema.clone();
-        let space_c = space_id.clone();
-        let ns_c = ns_owned.clone();
-        let decl_c = decl_owned.clone();
-        let id_c = id_owned.clone();
-        let model_c = model_owned.clone();
-        let blob_c = blob.clone();
-        let keys_c = keys.clone();
-
-        let ctx_c = ctx.clone();
-        let outcome: Result<bool, Vec<u64>> = ctx.pool.runtime().block_on(async move {
-            let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-            let (tx, head) = ctx_c
-                .begin_space_write_tx(&mut client, TxMode::Derivation)
-                .await?;
-            let mut missing = Vec::new();
-            if !keys_c.contains_key(&head.current_epoch) {
-                missing.push(head.current_epoch);
-            }
-            for &ep in &head.live_epochs {
-                if !keys_c.contains_key(&ep) && !missing.contains(&ep) {
-                    missing.push(ep);
-                }
-            }
-            if !missing.is_empty() {
-                return Ok(Err(missing));
-            }
-
+    let tx_plan = TxPlan::write(TxMode::Derivation, EpochNeed::LiveAndCurrent);
+    ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+        let schema_c = schema;
+        let space_c = space_id;
+        let ns_c = ns_owned;
+        let decl_c = decl_owned;
+        let id_c = id_owned;
+        let model_c = model_owned;
+        let blob_c = blob;
+        Box::pin(async move {
             require_ready(&tx, &schema_c, &ns_c, &decl_c).await?;
             let Some(row) = find_lane_row(
                 &tx,
                 &schema_c,
                 &space_c,
                 &head,
-                &keys_c,
+                keys_c,
                 &ns_c,
                 &decl_c.kind,
                 &id_c,
@@ -976,11 +928,11 @@ pub(crate) fn put_record_vector_impl(
             .await?
             else {
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                return Ok(Ok(false));
+                return Ok(false);
             };
             if row.mirror.match_digest.as_ref() != Some(&digest_owned) {
                 tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                return Ok(Ok(false));
+                return Ok(false);
             }
 
             if row.epoch != head.current_epoch {
@@ -990,7 +942,7 @@ pub(crate) fn put_record_vector_impl(
                     &tx,
                     &schema_c,
                     &space_c,
-                    &keys_c,
+                    keys_c,
                     head.current_epoch,
                     row.mirror.lane,
                 )
@@ -1018,15 +970,9 @@ pub(crate) fn put_record_vector_impl(
             .await?;
 
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(Ok(true))
-        })?;
-
-        match outcome {
-            Ok(stored) => return Ok(stored),
-            Err(missing) => ctx.ensure_epochs_loaded(&mut keys, &missing)?,
-        }
-    }
-    Err(StoreError::Busy)
+            Ok(true)
+        })
+    })
 }
 
 /// Restore one record's lane metadata and derived index rows inside an archive import transaction.

@@ -12,9 +12,10 @@ use umbel_store::memory::{
 };
 use umbel_store::{Rev, StoreError};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::seal::{LookupDomain, lookup_value};
-use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, crash_point, sorted_epochs};
+use crate::space::{EpochKeyMap, crash_point};
 use crate::tx::TxMode;
 
 use super::codec::{
@@ -54,117 +55,84 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let req_c = req.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(ForgetReceipt, bool), Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) = ctx_c
-                        .begin_space_write_tx(&mut client, TxMode::Erase)
+        let req_c = req;
+        let tx_plan = TxPlan::write(TxMode::Erase, EpochNeed::Live).check(require_provisioned);
+        let (receipt, did_erase) =
+            self.ctx
+                .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                    let schema_c = schema;
+                    let space_c = space_id;
+                    Box::pin(async move {
+                        let s = schema_c.as_str();
+                        let (targets, not_found) = resolve_forget_targets(
+                            &tx,
+                            s,
+                            &space_c,
+                            &head.live_epochs,
+                            keys_c,
+                            &req_c,
+                        )
                         .await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
 
-                    let s = schema_c.as_str();
-                    let (targets, not_found) = resolve_forget_targets(
-                        &tx,
-                        s,
-                        &space_c,
-                        &head.live_epochs,
-                        &keys_c,
-                        &req_c,
-                    )
-                    .await?;
+                        crash_point("erasure-before-keys");
 
-                    crash_point("erasure-before-keys");
+                        if targets.is_empty() {
+                            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                            return Ok((
+                                ForgetReceipt {
+                                    erased: 0,
+                                    ids: Vec::new(),
+                                    not_found,
+                                    wal: WalState::Clean,
+                                },
+                                false,
+                            ));
+                        }
 
-                    if targets.is_empty() {
+                        let session_forget = matches!(req_c.selector, ForgetSelector::Session(_));
+                        let mut rev = head.memory_rev;
+                        commit_erasure_in_tx(
+                            &tx,
+                            s,
+                            &space_c,
+                            &head.live_epochs,
+                            head.current_epoch,
+                            keys_c,
+                            &targets,
+                            session_forget,
+                            req_c.at,
+                            req_c.trace_id.as_deref(),
+                            Some(&req_c.owner),
+                            MARKER_TOMBSTONE_FORGET,
+                            "forget",
+                            &mut rev,
+                        )
+                        .await?;
+                        update_memory_rev(&tx, s, rev).await?;
                         tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                        return Ok(Ok((
-                            ForgetReceipt {
-                                erased: 0,
-                                ids: Vec::new(),
-                                not_found,
-                                wal: WalState::Clean,
-                            },
-                            false,
-                        )));
-                    }
 
-                    let session_forget = matches!(req_c.selector, ForgetSelector::Session(_));
-                    let mut rev = head.memory_rev;
-                    commit_erasure_in_tx(
-                        &tx,
-                        s,
-                        &space_c,
-                        &head.live_epochs,
-                        head.current_epoch,
-                        &keys_c,
-                        &targets,
-                        session_forget,
-                        req_c.at,
-                        req_c.trace_id.as_deref(),
-                        Some(&req_c.owner),
-                        MARKER_TOMBSTONE_FORGET,
-                        "forget",
-                        &mut rev,
-                    )
-                    .await?;
-                    update_memory_rev(&tx, s, rev).await?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-
-                    let receipt = ForgetReceipt {
-                        erased: targets.len() as u64,
-                        ids: targets
-                            .iter()
-                            .take(MAX_FORGET_IDS)
-                            .map(|t| t.record_id.clone())
-                            .collect(),
-                        not_found,
-                        wal: WalState::Clean,
-                    };
-                    Ok(Ok((receipt, true)))
+                        let receipt = ForgetReceipt {
+                            erased: targets.len() as u64,
+                            ids: targets
+                                .iter()
+                                .take(MAX_FORGET_IDS)
+                                .map(|t| t.record_id.clone())
+                                .collect(),
+                            not_found,
+                            wal: WalState::Clean,
+                        };
+                        Ok((receipt, true))
+                    })
                 })?;
-
-            match outcome {
-                Ok((receipt, did_erase)) => {
-                    if did_erase {
-                        // Phase 6 step 2 amendment: a backend that destroys keys and removes rows
-                        // in one atomic transaction stops just after commit.
-                        crash_point("forget-keys");
-                    }
-                    return Ok(receipt);
-                }
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
+        if did_erase {
+            // Phase 6 step 2 amendment: a backend that destroys keys and removes rows
+            // in one atomic transaction stops just after commit.
+            crash_point("forget-keys");
         }
-        Err(StoreError::Busy)
+        Ok(receipt)
     }
 
     pub(super) fn do_sweep(&self, req: Sweep) -> Result<SweepReceipt, StoreError> {
@@ -203,39 +171,17 @@ impl PgMemoryStore {
         }
         require_provisioned(&hint)?;
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<(u64, u64), Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        ctx_c.begin_space_write_tx(&mut client, TxMode::Erase).await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
-                    let s = schema_c.as_str();
-                    let ep_line = now.saturating_sub(retention.purge_after_ms(MemoryClass::Episodic));
-                    let sem_line = now.saturating_sub(retention.purge_after_ms(MemoryClass::Semantic));
+        let tx_plan = TxPlan::write(TxMode::Erase, EpochNeed::Live).check(require_provisioned);
+        self.ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+            let schema_c = schema;
+            let space_c = space_id;
+            Box::pin(async move {
+                let s = schema_c.as_str();
+                let ep_line = now.saturating_sub(retention.purge_after_ms(MemoryClass::Episodic));
+                let sem_line = now.saturating_sub(retention.purge_after_ms(MemoryClass::Semantic));
                     let proc_line =
                         now.saturating_sub(retention.purge_after_ms(MemoryClass::Procedural));
                     let lim_i64 = i64::from(limit);
@@ -267,27 +213,27 @@ impl PgMemoryStore {
                         .map_err(|e| map_pg_error(&e))?;
 
                     let lookups: Vec<Vec<u8>> = rows.iter().map(|r| r.get(0)).collect();
-                    let key_map = load_keys_by_lookup(&tx, s, &space_c, &keys_c, &lookups).await?;
+                    let key_map = load_keys_by_lookup(&tx, s, &space_c, keys_c, &lookups).await?;
 
                     let mut purged = 0u64;
                     let mut rev = head.memory_rev;
-                    let (ek_cur, lk_cur) = lookup_epoch(&keys_c, head.current_epoch)?;
+                    let (ek_cur, lk_cur) = lookup_epoch(keys_c, head.current_epoch)?;
 
                     for row in &rows {
                         let rec_lookup: Vec<u8> = row.get(0);
                         let sealed_mirror: Vec<u8> = row.get(21);
                         let (rec, ver) = if is_pending_mirror(&sealed_mirror) {
-                            let rec = open_pending_record_row(row, 0, &space_c, &keys_c)?;
+                            let rec = open_pending_record_row(row, 0, &space_c, keys_c)?;
                             let ver =
-                                open_pending_version_row(row, RECORD_COL_COUNT, &space_c, &keys_c)?;
+                                open_pending_version_row(row, RECORD_COL_COUNT, &space_c, keys_c)?;
                             (rec, ver)
                         } else if let Some((_, _, rk)) = key_map.get(&rec_lookup) {
-                            let rec = open_memory_record_row(row, 0, &space_c, &keys_c, rk)?;
+                            let rec = open_memory_record_row(row, 0, &space_c, keys_c, rk)?;
                             let ver = open_memory_version_row(
                                 row,
                                 RECORD_COL_COUNT,
                                 &space_c,
-                                &keys_c,
+                                keys_c,
                                 rk,
                             )?;
                             (rec, ver)
@@ -313,7 +259,7 @@ impl PgMemoryStore {
                         delete_erase_target_marker(
                             &tx,
                             s,
-                            &keys_c,
+                            keys_c,
                             &head.live_epochs,
                             &rec.mirror.record_id,
                         )
@@ -362,7 +308,7 @@ impl PgMemoryStore {
                             .await
                             .map_err(|e| map_pg_error(&e))?;
                         for mrow in &idem_rows {
-                            let (mirror, _) = open_marker_row(mrow, &space_c, &keys_c)?;
+                            let (mirror, _) = open_marker_row(mrow, &space_c, keys_c)?;
                             if mirror.kind != MARKER_IDEMPOTENCY || mirror.created_at >= idem_cutoff
                             {
                                 return Err(StoreError::Corrupt(
@@ -399,20 +345,9 @@ impl PgMemoryStore {
                     }
 
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok((purged, remaining)))
-                })?;
-
-            match outcome {
-                Ok(pair) => return Ok(pair),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    Ok((purged, remaining))
+            })
+            })
     }
 
     pub(super) fn do_reindex(&self, remove_orphans: bool) -> Result<ReindexReceipt, StoreError> {
@@ -424,37 +359,15 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<ReindexReceipt, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
-                    let s = schema_c.as_str();
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live).check(require_provisioned);
+        self.ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, _head, keys_c| {
+            let schema_c = schema;
+            let space_c = space_id;
+            Box::pin(async move {
+                let s = schema_c.as_str();
                     // Rebuild all `memory_terms` rows from scratch.
                     tx.execute(&format!("DELETE FROM {s}.memory_terms"), &[])
                         .await
@@ -476,7 +389,7 @@ impl PgMemoryStore {
                     let mut key_map = std::collections::HashMap::with_capacity(key_rows.len());
                     for kr in &key_rows {
                         let lookup: Vec<u8> = kr.get(0);
-                        if let Ok((mirror, ep, rk, _)) = open_memory_key_row(kr, &space_c, &keys_c)
+                        if let Ok((mirror, ep, rk, _)) = open_memory_key_row(kr, &space_c, keys_c)
                         {
                             key_map.insert(lookup, (mirror, ep, rk));
                         }
@@ -493,7 +406,7 @@ impl PgMemoryStore {
                             unreadable += 1;
                             continue;
                         };
-                        let Ok(rec) = open_memory_record_row(row, 0, &space_c, &keys_c, rk) else {
+                        let Ok(rec) = open_memory_record_row(row, 0, &space_c, keys_c, rk) else {
                             unreadable += 1;
                             continue;
                         };
@@ -501,7 +414,7 @@ impl PgMemoryStore {
                             unreadable += 1;
                             continue;
                         };
-                        let (_, lk) = lookup_epoch(&keys_c, rec.epoch)?;
+                        let (_, lk) = lookup_epoch(keys_c, rec.epoch)?;
                         let pk = rec.mirror.partition_key(lk);
                         let pid: Vec<u8> = row.get(1);
                         let ep_i64: i64 = row.get(2);
@@ -559,25 +472,14 @@ impl PgMemoryStore {
                     }
 
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    Ok(Ok(ReindexReceipt {
+                    Ok(ReindexReceipt {
                         reindexed,
                         unreadable,
                         orphans,
                         orphans_removed,
-                    }))
-                })?;
-
-            match outcome {
-                Ok(receipt) => return Ok(receipt),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    })
+            })
+            })
     }
 }
 

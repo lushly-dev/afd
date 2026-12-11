@@ -8,10 +8,11 @@ use umbel_store::memory::{
 };
 use umbel_store::{Authority, Confirmation, Millis, ReaderFilter, Rev, StoreError};
 
-use crate::error::{map_pg_error, map_pool_error};
+use crate::epoch_retry::{EpochNeed, TxPlan};
+use crate::error::map_pg_error;
 use crate::mirrors::{MemoryKeyMirror, MemoryVersionMirror};
 use crate::seal::{AAD_VERSION_V2, DataKey, EpochKey, LookupDomain, LookupKey};
-use crate::space::{EpochKeyMap, MAX_EPOCH_RETRIES, rev_to_i64, sorted_epochs};
+use crate::space::{EpochKeyMap, rev_to_i64};
 use crate::tx::TxMode;
 
 use super::codec::{
@@ -41,45 +42,23 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let req_c = req.clone();
-            let reader_c = reader.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<MemoryVersionMeta, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) = ctx_c
-                        .begin_space_write_tx(&mut client, TxMode::Admin)
-                        .await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
+        let req_c = req.clone();
+        let reader_c = reader.clone();
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live).check(require_provisioned);
+        self.ctx
+            .with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+                let schema_c = schema;
+                let space_c = space_id;
+                Box::pin(async move {
                     let s = schema_c.as_str();
                     let (rec_lookup, rk, rec, cur_row, current) = load_changeable_record(
                         &tx,
                         s,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         &head.live_epochs,
                         &req_c.id,
                         &reader_c,
@@ -108,7 +87,7 @@ impl PgMemoryStore {
                         &tx,
                         s,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         head.current_epoch,
                         &rec_lookup,
                         &rec,
@@ -125,7 +104,7 @@ impl PgMemoryStore {
                     .await?;
 
                     let mut rev = head.memory_rev;
-                    let (ek, lk) = lookup_epoch(&keys_c, head.current_epoch)?;
+                    let (ek, lk) = lookup_epoch(keys_c, head.current_epoch)?;
                     rev += 1;
                     let change = seal_memory_change_row(
                         &space_c,
@@ -152,7 +131,7 @@ impl PgMemoryStore {
                         &tx,
                         s,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         &head.live_epochs,
                         head.current_epoch,
                         &rec.mirror.record_id,
@@ -167,26 +146,15 @@ impl PgMemoryStore {
                     update_memory_rev(&tx, s, rev).await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
 
-                    Ok(Ok(MemoryVersionMeta {
+                    Ok(MemoryVersionMeta {
                         id: rec.mirror.record_id,
                         record_version: next_num,
                         valid_until: Some(req_c.valid_until),
                         recorded_at: recorded,
                         rev,
-                    }))
-                })?;
-
-            match outcome {
-                Ok(meta) => return Ok(meta),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    })
+                })
+            })
     }
 
     pub(super) fn do_confirm(
@@ -204,44 +172,22 @@ impl PgMemoryStore {
         require_provisioned(&hint)?;
 
         let mut keys = self.ctx.preload_epochs(&hint.live_epochs)?;
-        let mut preloaded = sorted_epochs(&hint.live_epochs);
-
-        let pool = self.ctx.pool.inner().clone();
         let schema = self.ctx.schema.clone();
         let space_id = self.ctx.space_id.clone();
 
-        for _ in 0..MAX_EPOCH_RETRIES {
-            let pool_c = pool.clone();
-            let schema_c = schema.clone();
-            let space_c = space_id.clone();
-            let keys_c = keys.clone();
-            let preloaded_c = preloaded.clone();
-            let req_c = req.clone();
-            let reader_c = reader.clone();
-
-            let ctx_c = self.ctx.clone();
-            let outcome: Result<MemoryVersionMeta, Vec<u64>> =
-                self.ctx.pool.runtime().block_on(async move {
-                    let mut client = pool_c.get().await.map_err(|e| map_pool_error(&e))?;
-                    let (tx, head) =
-                        ctx_c.begin_space_write_tx(&mut client, TxMode::Admin).await?;
-                    require_provisioned(&head)?;
-                    let missing: Vec<u64> = head
-                        .live_epochs
-                        .iter()
-                        .copied()
-                        .filter(|ep| !preloaded_c.contains(ep))
-                        .collect();
-                    if !missing.is_empty() {
-                        return Ok(Err(missing));
-                    }
-
-                    let s = schema_c.as_str();
+        let req_c = req.clone();
+        let reader_c = reader.clone();
+        let tx_plan = TxPlan::write(TxMode::Admin, EpochNeed::Live).check(require_provisioned);
+        self.ctx.with_epoch_tx(tx_plan, &mut keys, move |tx, head, keys_c| {
+            let schema_c = schema;
+            let space_c = space_id;
+            Box::pin(async move {
+                let s = schema_c.as_str();
                     let (rec_lookup, rk, rec, cur_row, current) = load_changeable_record(
                         &tx,
                         s,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         &head.live_epochs,
                         &req_c.id,
                         &reader_c,
@@ -281,7 +227,7 @@ impl PgMemoryStore {
                         &tx,
                         s,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         head.current_epoch,
                         &rec_lookup,
                         &rec,
@@ -307,7 +253,7 @@ impl PgMemoryStore {
                     .await?;
 
                     let mut rev = head.memory_rev;
-                    let (ek, lk) = lookup_epoch(&keys_c, head.current_epoch)?;
+                    let (ek, lk) = lookup_epoch(keys_c, head.current_epoch)?;
                     rev += 1;
                     let change = seal_memory_change_row(
                         &space_c,
@@ -334,7 +280,7 @@ impl PgMemoryStore {
                         &tx,
                         s,
                         &space_c,
-                        &keys_c,
+                        keys_c,
                         &head.live_epochs,
                         head.current_epoch,
                         &rec.mirror.record_id,
@@ -349,26 +295,15 @@ impl PgMemoryStore {
                     update_memory_rev(&tx, s, rev).await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
 
-                    Ok(Ok(MemoryVersionMeta {
+                    Ok(MemoryVersionMeta {
                         id: rec.mirror.record_id,
                         record_version: next_num,
                         valid_until: current.valid_until,
                         recorded_at: recorded,
                         rev,
-                    }))
-                })?;
-
-            match outcome {
-                Ok(meta) => return Ok(meta),
-                Err(missing) => {
-                    self.ctx.ensure_epochs_loaded(&mut keys, &missing)?;
-                    preloaded.extend(missing);
-                    preloaded.sort_unstable();
-                    preloaded.dedup();
-                }
-            }
-        }
-        Err(StoreError::Busy)
+                    })
+            })
+            })
     }
 }
 
