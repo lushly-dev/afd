@@ -228,7 +228,7 @@ The factory issues them for itself:
   falling back to the machine's token (#4829). A writer naming no instance, issued before
   instances, is replaced by its session while `writers.required` is off, so revoke those
   (`writer-list` shows no `instance`) before turning it on. Lushly's `scripts/review-record.mjs`
-  will read the same file once its change lands (the gateway status's 2026-12-10 entry).
+  reads the same file ([lushly#4136](https://github.com/lushly-dev/lushly/pull/4136)).
 - **Revoked:** by `lane-drop` and `cell-park` (the foreman's), and by the lane when the branch
   lands. A gateway that issues no writer (one older than `writer-issue`, or a token that names
   no machine) leaves both on their route's own token, and `gateway-audit`'s `withoutWriter`
