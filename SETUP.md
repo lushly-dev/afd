@@ -22,7 +22,7 @@ Add these for the area you touch:
 | uv | Latest | The Python projects above | `uv --version` |
 | Rust | 1.100.0 for Umbel, Loam Mail and Specimen's host (each has a `rust-toolchain.toml` that pins it, and Umbel's adds the `wasm32-wasip2` target; `rustup` installs what they name); the `afd` crate supports 1.85+ | `packages/rust/`, `endpoints/umbel/`, `endpoints/loam/plugins/`, Specimen's native host | `rustc --version` |
 | CMake and a C++20 compiler | CMake 3.25+; GCC 12+, Clang 16+, Apple Clang 15+ or MSVC 2022 | `packages/cpp/` | `cmake --version` |
-| Chromium | The build Playwright names; install it with `pnpm -F <package> exec playwright install chromium` | The browser suites of Specimen, FAST-AF, Violet, Loam and the Health dashboard | |
+| Playwright browsers (Chromium, Firefox) | The builds Playwright names; install with `pnpm -F <package> exec playwright install chromium` (and `pnpm -F @lushly-dev/loam-web exec playwright install firefox` for Loam) | Chromium: the browser suites of Specimen, FAST-AF, Violet, Loam and the Health dashboard; Firefox: Loam's Firefox suites (`@lushly-dev/loam-web` and `@lushly-dev/loam-renderer`) | |
 | OpenSSL | Any recent | Loam's hosted suite and `pnpm test:hosted:local` | `openssl version` |
 | PostgreSQL | 16+ (CI tests 16, 18 and 19 on Linux, and 17 there daily; 18 on macOS) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_PG_BIN_DIR` if `initdb`, `postgres` and `psql` are keg-only / off `PATH` (Linux: `postgresql-16`/`17`/`18`/`19` from PGDG apt; macOS: `brew install postgresql@18`) | `postgres --version && initdb --version && psql --version` |
 | SoftHSM 2 | 2.6+ (Ubuntu `softhsm2`, Homebrew `softhsm`) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_SOFTHSM2_UTIL` / `UMBEL_SOFTHSM2_MODULE` if off default search paths | `softhsm2-util --version` |
@@ -43,6 +43,35 @@ On Windows 11, use the tools above and run repository commands from Git Bash. Th
 - **A fresh worktree** needs `pnpm install --frozen-lockfile` and `pnpm build` before the first commit: the hooks neither install nor build, and packages import each other's `dist`.
 
 Windows runtime and test gaps are tracked in [Specimen #1262](https://github.com/lushly-dev/afd/issues/1262), [Loam's status](endpoints/loam/docs/STATUS.md) and [Umbel's status](endpoints/umbel/docs/STATUS.md). Installing the toolchain alone does not make `pnpm verify --all` green.
+
+### Linux (Loam desktop and lane hosts)
+
+Ubuntu/Debian machines that run Loam's desktop suite or host a factory merge lane (`pnpm verify` when Loam is affected) need the Tauri/WebKitGTK system libraries from [`loam-desktop.yml`](.github/workflows/loam-desktop.yml) and Playwright Firefox beside Chromium:
+
+- **Loam desktop (Tauri) system libraries.** Without these, `cargo build`, `cargo clippy`, `cargo test` and `pnpm -F @lushly-dev/loam-desktop test:store` fail in `libdbus-sys` / `pkg-config`:
+
+  ```bash
+  sudo apt-get update
+  sudo apt-get install -y --no-install-recommends \
+    libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils \
+    file xvfb dbus-x11 gnome-keyring libsecret-tools elfutils
+  # WebKitWebDriver (for test:desktop under tauri-driver):
+  # webkitgtk-webdriver on Ubuntu 24.04+, webkit2gtk-driver on earlier Ubuntu.
+  sudo apt-get install -y --no-install-recommends webkitgtk-webdriver || \
+    sudo apt-get install -y --no-install-recommends webkit2gtk-driver
+  ```
+
+  Confirm the libraries with `pkg-config --modversion dbus-1 webkit2gtk-4.1 gtk+-3.0 javascriptcoregtk-4.1 libsoup-3.0 librsvg-2.0` (and `command -v WebKitWebDriver` when running `test:desktop`).
+- **Playwright Firefox (and Chromium).** After `pnpm install`, install Firefox's system dependencies (Playwright runs `apt-get` as root via `sudo`; only pass `sudo env "PATH=$PATH"` if an operator must run it directly as root), then install Firefox at the repository's pinned Playwright version as the lane user so it sits beside Chromium in `~/.cache/ms-playwright`:
+
+  ```bash
+  # System dependencies (Playwright invokes sudo for apt-get):
+  pnpm -F @lushly-dev/loam-web exec playwright install-deps firefox
+  # Browser binary as the lane user:
+  pnpm -F @lushly-dev/loam-web exec playwright install firefox
+  ```
+
+  On a fresh host, pass `chromium firefox` to both commands.
 
 ## Install
 
@@ -99,7 +128,7 @@ cd alfred && uv run alfred --workspace .. lint
 | Violet | `foundations/violet/`, `integrations/violet-afd/`, `endpoints/violet-*` | `pnpm test:violet` (Chromium) |
 | Umbel | `endpoints/umbel/` | `cargo fmt`, `cargo clippy`, the WebAssembly component builds, `cargo test --locked --workspace` and `cargo test --locked -p umbel-testkit-pg` (PostgreSQL 16+ and SoftHSM 2 on Linux/macOS); its [README](endpoints/umbel/README.md) has the commands |
 | Loam OS | `endpoints/loam-os/` | `cd endpoints/loam-os && cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --no-fail-fast --locked`; its [README](endpoints/loam-os/README.md) and [operator runbook](docs/operations/loam-os.md) cover the host service and session image |
-| Loam | `endpoints/loam/` | Its browser, walk and hosted suites; the [packages README](endpoints/loam/packages/README.md) has the commands (Chromium, Rust, OpenSSL) |
+| Loam | `endpoints/loam/` | Its browser, walk and hosted suites; the [packages README](endpoints/loam/packages/README.md) has the commands (Chromium, Firefox, Rust, OpenSSL; Linux desktop libraries above) |
 | Botcore | `endpoints/botcore/` | Its own [SETUP.md](endpoints/botcore/SETUP.md) |
 | Health | `endpoints/health/`, `endpoints/health-dashboard/` | `cd endpoints/health && uv sync --frozen --extra dev && uv run --frozen pytest -q`; `pnpm -F @lushly-dev/health-dashboard test:browser` (Chromium) |
 
@@ -107,11 +136,45 @@ cd alfred && uv run alfred --workspace .. lint
 
 Rust builds across this repository's worktrees share one target directory, which grows quickly; `pnpm rust:sweep` evicts builds nothing has read for three days.
 
-## Factory gateway (operators only)
+## Factory gateway
 
-The software factory's GitHub writes are moving behind the Factory Gateway, a service on the
-always-on Mac that writes as the `lushly-factory-gateway` GitHub App. Nothing changes for agents
-or sessions yet. Whoever operates it reads the [runbook](docs/operations/factory-gateway.md):
+The software factory's GitHub writes go through the Factory Gateway, a service on the tailnet that
+writes as the `lushly-factory-gateway` GitHub App.
+
+**Interactive sessions.** Every interactive session claims its issues with `scripts/issue-claim.mjs`
+(`start-session`), which calls the gateway's `/session` route and fails with `MISSING_CONFIG` when
+the gateway is not configured. A machine that runs interactive sessions needs:
+
+- `FACTORY_GATEWAY_URL` set to `http://<address>:<port>` (brackets around an IPv6 address; no path,
+  credentials, query or fragment), kept outside any checkout
+  ([Where callers keep the address](docs/operations/factory-gateway.md#where-callers-keep-the-address)).
+- A `/session` token at `~/.config/factory-gateway/session.token` (mode `0600` in a mode `0700`
+  directory) or at the path in `FACTORY_GATEWAY_TOKEN_FILE` (or inline in `FACTORY_GATEWAY_TOKEN`).
+  `scripts/issue-claim.mjs` defaults `FACTORY_GATEWAY_ROUTE` to `session` and reads
+  `~/.config/factory-gateway/<route>.token` when neither token variable is set. Issue the token on
+  the gateway host as in [Callers and tokens](docs/operations/factory-gateway.md#callers-and-tokens)
+  with `--route session --kind agent --actor "session@<machine>"`, written to `session.token`.
+
+Check the setup from a shell before starting a session:
+
+```bash
+: "${FACTORY_GATEWAY_URL:?is not set}" && FACTORY_GATEWAY_ROUTE=session node scripts/issue-claim.mjs stale
+```
+
+The parameter check fails with a message if `FACTORY_GATEWAY_URL` is unset (otherwise `stale` falls
+back to `gh`), and `FACTORY_GATEWAY_ROUTE=session` tests `/session` even on a host that exports
+another route. With both set, `stale` makes a read-only `claim-list` call on `/session` and reads
+open pull requests with `gh` (which must be signed in), exiting `0` only when the URL, token,
+gateway connection and `gh` sign-in work (otherwise exiting `1` with `MISSING_CONFIG`,
+`TOKEN_UNREADABLE`, `INVALID_CONFIG`, `UNAUTHORIZED`, `FORBIDDEN`, `GATEWAY_UNAVAILABLE` or a `gh`
+error).
+
+To also enable `.mcp.json`'s `"gateway"` MCP server, set `FACTORY_GATEWAY_URL`,
+`FACTORY_GATEWAY_ROUTE` and `FACTORY_GATEWAY_TOKEN_FILE` (or `FACTORY_GATEWAY_TOKEN`) explicitly
+and check it with `uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-gateway mcp --check`
+([Enable MCP on a machine](docs/operations/factory-gateway.md#enable-mcp-on-a-machine)).
+
+**Operators.** Whoever operates the gateway reads the [runbook](docs/operations/factory-gateway.md):
 checking it with `gateway-status`, tokens, configuration, updates, the App's key and recovery.
 
 ## Loam OS (operators and cells)
