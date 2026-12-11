@@ -1173,4 +1173,43 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4723',
 		approvedOn: '2026-12-09',
 	},
+	{
+		row: 'rendererBootstrapMinified',
+		from: 17_290,
+		to: 19_400,
+		measured: 19_140,
+		reason:
+			"#4858: the allow-list's seven new worker-kit tags with their attributes, events and four enum types, the `open` of a dialog's `open-change`, and the focus rule for closing a dialog",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1425-amended-2026-12-10-the-renderer-frames-ceilings-for-4858s-elements',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4889#issuecomment-7602970447',
+		approvedOn: '2026-12-10',
+	},
+	{
+		row: 'rendererKitGzip',
+		from: 36_000,
+		to: 41_400,
+		measured: 40_607,
+		reason:
+			"#4858: the seven worker-kit elements' definitions, styles and templates in the renderer frame's `kit.js`, and the `violet-card` an alert draws in",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1425-amended-2026-12-10-the-renderer-frames-ceilings-for-4858s-elements',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4889#issuecomment-7602970447',
+		approvedOn: '2026-12-10',
+	},
+	{
+		row: 'copilotBuilderMinified',
+		from: 21_020,
+		to: 22_820,
+		measured: 22_452,
+		reason:
+			"#4858: the builder's generated preamble gains the worker-views reference's rows and event rules for the seven new elements, which a builder must know to draw them",
+		amendment:
+			'endpoints/loam/docs/phases/7-builder/spec.md#1425-amended-2026-12-10-the-renderer-frames-ceilings-for-4858s-elements',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4889#issuecomment-7602970447',
+		approvedOn: '2026-12-10',
+	},
 ]);

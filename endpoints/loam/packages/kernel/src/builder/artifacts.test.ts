@@ -13,7 +13,7 @@
  * - `app-artifact-delete`: `APP_ARTIFACT_INSTALLED` while an approved team version is live, cleanup
  *   of author namespaces and previews while keeping other people's installed copy data and team versions,
  *   destructive ask bound on the agent interface.
- * - `app-kit-list`: default allow-list (11 Violet elements first, no `autocomplete`, 16 plain tags)
+ * - `app-kit-list`: default allow-list (18 Violet elements first, no `autocomplete`, 16 plain tags)
  *   and injected `kitAllowList` seam for step 2's renderer allow-list.
  * - Taint (3.7): `app-draft-read`, `app-artifact-get` and `app-artifact-list` taint by `artifact:<id>`.
  * - D219 optional `artifact` input shape, D221 `isWorkerAppManifest` guard, exposure invariants.
@@ -1280,15 +1280,15 @@ describe('P7-A1: app artifacts, draft store and commands', () => {
 });
 
 describe('app-kit-list allow-list and injection seam', () => {
-	it('returns the 11 Violet elements first (without autocomplete) and 16 plain HTML tags by default', async () => {
+	it('returns the 18 Violet elements first (without autocomplete) and 16 plain HTML tags by default', async () => {
 		const { kernel } = await makeKernel();
 		const res = await kernel.call<{ elements: KitElementV1[] }>('app-kit-list', {});
 		expect(res.success, JSON.stringify(res.error)).toBe(true);
 		const elements = must(res.data, 'res.data').elements;
 		expect(elements[0]?.tag).toMatch(/^violet-/);
 		const violet = elements.filter((e) => e.tag.startsWith('violet-'));
-		expect(violet).toHaveLength(11);
-		expect(elements).toHaveLength(27);
+		expect(violet).toHaveLength(18);
+		expect(elements).toHaveLength(34);
 		const textField = elements.find((e) => e.tag === 'violet-text-field');
 		expect(textField?.attributes).not.toContain('autocomplete');
 		for (const el of elements) {

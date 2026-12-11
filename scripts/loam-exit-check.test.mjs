@@ -3213,7 +3213,7 @@ const P7_BUDGET_TEXT = [
 	'JavaScript, gzip                                     110,041    of 112,170    98%',
 	"The kernel's `late` chunk and its imports, minified  203,948    of 204,830    100%",
 	"The renderer frame's `bootstrap.js`, minified        16,944     of 17,290     98%",
-	"The renderer frame's `kit.js`, the 11 Violet elements, gzip 33,544     of 36,000     93%",
+	"The renderer frame's `kit.js`, the 18 Violet elements, gzip 33,544     of 36,000     93%",
 	"The chrome's `worker` chunk, a worker app's view and handlers, minified 4,144      of 4,400      94%",
 	"The chrome's `builder` chunk, the builder section, minified 21,589     of 22,030     98%",
 	"The builder stage's `stage-export` and `preview-surface` chunks, minified 8,035      of 8,135      99%",

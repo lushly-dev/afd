@@ -23,9 +23,9 @@ describe('P7-A2: the allow-list is generated from Violet’s manifest (4.2)', ()
 		expect(list).toEqual(generateAllowList(manifest));
 	});
 
-	it('P7-A2: the tags are the 11 Violet kit elements and 4.2’s plain tags, and nothing that loads', () => {
+	it('P7-A2: the tags are the 18 Violet kit elements and 4.2’s plain tags, and nothing that loads', () => {
 		expect(Object.keys(list.tags).sort()).toEqual([...WORKER_KIT_TAGS, ...PLAIN_TAGS].sort());
-		expect(WORKER_KIT_TAGS).toHaveLength(11);
+		expect(WORKER_KIT_TAGS).toHaveLength(18);
 		for (const tag of [
 			'img',
 			'video',

@@ -83,6 +83,17 @@ describe("violet-slider", () => {
     expect(slider.controlStyle).toContain("--_slider-percent");
   });
 
+  it("keeps its fill and ticks in step with its value (Loam's renderer frame tests them under a strict CSP)", async () => {
+    const slider = await renderSlider({ value: "30", min: "0", max: "100", step: "10" });
+    slider.setAttribute("show-ticks", "");
+    const shell = slider.shadowRoot?.querySelector(".control-shell") as HTMLElement;
+    const ticks = slider.shadowRoot?.querySelector(".ticks") as HTMLElement;
+    expect(shell.style.getPropertyValue("--_slider-percent")).toBe("30%");
+    expect(ticks.style.backgroundImage).toContain("linear-gradient");
+    slider.value = "70";
+    expect(shell.style.getPropertyValue("--_slider-percent")).toBe("70%");
+  });
+
   it("updates value from the native range input and emits commit state", async () => {
     const slider = await renderSlider();
     const input = slider.shadowRoot?.querySelector(

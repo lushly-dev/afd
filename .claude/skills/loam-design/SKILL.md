@@ -34,7 +34,7 @@ not in the contract and fails the lint.
 | [references/patterns.md](references/patterns.md) | CSS for parts, focus, states, reduced motion, forced colors and icons |
 | [references/checklist.md](references/checklist.md) | The component checklist, its evidence, and the verification commands |
 | [references/history.md](references/history.md) | The dated decisions, including the resting field border |
-| [references/worker-views.md](references/worker-views.md) | A builder app's worker view: the 11 kit elements, plain tags, labels and focus, with no class or style |
+| [references/worker-views.md](references/worker-views.md) | A builder app's worker view: the 18 kit elements, plain tags, labels and focus, with no class or style |
 
 ## Principles
 

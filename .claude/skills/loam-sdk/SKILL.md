@@ -183,8 +183,9 @@ connectWorkerView((root) => {
   `setAttribute`, `removeAttribute`, `setValue`, `setChecked`, `setText`,
   `append`, `remove`, `on(event, listener)` and `call(method)`. A removed
   element is never used again. The root takes `append` only.
-- An event's payload is `{ value?, checked?, detail? }`: no event object or
-  node crosses, so keep the field's value from its `input` events.
+- An event's payload is `{ value?, checked?, detail?, open? }` (`open` only on
+  a dialog's `open-change`): no event object or node crosses, so keep the
+  field's value from its `input` events.
 - `client.call(name, input)` reaches the app's own command by its name
   without the domain, and any other name as a shell command under the app's
   grants. `context.current` holds the theme; `context.on` reports changes.

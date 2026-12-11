@@ -216,7 +216,7 @@ describe(`P7-A2: the renderer in ${ENGINE} (phase 7 specification, section 4)`, 
 				'hasOwnProperty',
 				'VIOLET-BUTTON',
 				'loam-embed',
-				'violet-dialog',
+				'violet-popover',
 			].map((tag, index) => ['tag', ['c', 1000 + index, tag]] as [string, unknown[]]),
 			// Attributes outside the list, on a kit element and a plain tag.
 			...[
@@ -927,6 +927,268 @@ describe(`P7-A2: the 11 kit elements’ events, methods and properties in ${ENGI
 	it('P7-A2: axe finds nothing on the full kit form inside the frame', async () => {
 		const require = createRequire(import.meta.url);
 		await view.frame.evaluate(await readFile(require.resolve('axe-core/axe.min.js'), 'utf8'));
+		const violations = await view.frame.evaluate(async () => {
+			const result = await (
+				window as unknown as {
+					axe: {
+						run(
+							context: Document,
+							options: object
+						): Promise<{ violations: Array<{ id: string; nodes: Array<{ target: unknown }> }> }>;
+					};
+				}
+			).axe.run(document, {
+				runOnly: {
+					type: 'tag',
+					values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'],
+				},
+			});
+			return result.violations.map(({ id, nodes }) => ({
+				id,
+				targets: nodes.map((node) => node.target),
+			}));
+		});
+		expect(violations).toEqual([]);
+	});
+});
+
+/** #4858's elements for an editing app: a slider, a segmented control, an icon button, an alert, a spinner and a dialog. */
+function editingForm(o: Ops) {
+	const ids = {
+		heading: o.el('h1', {}, 'Editor'),
+		slider: o.el('violet-slider', {
+			label: 'Brush size',
+			min: '1',
+			max: '100',
+			step: '1',
+			value: '10',
+			'data-part': 'slider',
+		}),
+		layers: o.el('violet-segment', { value: 'layers', checked: '' }, 'Layers'),
+		history: o.el('violet-segment', { value: 'history', 'data-part': 'history' }, 'History'),
+		panel: 0,
+		tool: o.el(
+			'violet-icon-button',
+			{ label: 'Brush', 'data-part': 'tool' },
+			o.el('violet-icon', { icon: 'system/search', decorative: '' })
+		),
+		alert: o.el(
+			'violet-alert',
+			{ tone: 'danger', dismissible: '', 'data-part': 'alert' },
+			o.el('span', { slot: 'title' }, 'Refused'),
+			'The spending limit is reached.'
+		),
+		spinner: o.el('violet-spinner', { label: 'Generating', 'data-part': 'spinner' }),
+		dialog: o.el(
+			'violet-dialog',
+			{ 'data-part': 'dialog' },
+			o.el('span', { slot: 'title' }, 'Export'),
+			o.el('p', {}, 'Choose a format.')
+		),
+	};
+	ids.panel = o.el(
+		'violet-segmented-control',
+		{ label: 'Panel', value: 'layers', 'data-part': 'panel' },
+		ids.layers,
+		ids.history
+	);
+	const section = o.el(
+		'section',
+		{},
+		ids.heading,
+		ids.slider,
+		ids.panel,
+		ids.tool,
+		ids.alert,
+		ids.spinner,
+		ids.dialog
+	);
+	o.push(['i', 0, section, null]);
+	return ids;
+}
+
+describe(`P7-A2: the editing elements’ events in ${ENGINE} (#4858; 4.2, 4.3)`, () => {
+	let view: RendererPage;
+	let ids: ReturnType<typeof editingForm>;
+	beforeAll(async () => {
+		view = await openRenderer(browser, origins, {
+			context: { theme: 'light', 'dev.loam/tokens': tokens },
+		});
+		const o = new Ops();
+		ids = editingForm(o);
+		for (const [id, type] of [
+			[ids.slider, 'input'],
+			[ids.slider, 'change'],
+			[ids.panel, 'change'],
+			[ids.tool, 'click'],
+			[ids.alert, 'dismiss'],
+			[ids.dialog, 'open-change'],
+			[ids.dialog, 'request-close'],
+		] as const)
+			o.push(['l', id, type]);
+		await view.post([o.batch(1)]);
+		await view.frame.waitForSelector('violet-slider[data-part=slider]');
+		await view.frame.waitForFunction(() => customElements.get('violet-dialog') !== undefined);
+	}, 60_000);
+	afterAll(async () => {
+		await view?.close();
+	});
+
+	const events = async () =>
+		(await view.answers()).filter((message) => message[0] === 'e') as Array<
+			['e', number, string, Record<string, unknown>]
+		>;
+	const last = async (id: number, type: string) =>
+		(await events()).filter(([, node, kind]) => node === id && kind === type).at(-1)?.[3];
+
+	it('P7-A2: nothing was refused, and the seven elements are defined with their shadow roots', async () => {
+		expect(await refusals(view)).toEqual([]);
+		const defined = await view.frame.evaluate(() =>
+			[...document.querySelectorAll('main *')]
+				.filter((element) => element.localName.startsWith('violet-'))
+				.map((element) => [
+					element.localName,
+					!!customElements.get(element.localName),
+					!!element.shadowRoot,
+				])
+		);
+		expect(new Set(defined.map(([tag]) => tag))).toEqual(
+			new Set([
+				'violet-slider',
+				'violet-segmented-control',
+				'violet-segment',
+				'violet-icon-button',
+				'violet-icon',
+				'violet-alert',
+				'violet-spinner',
+				'violet-dialog',
+			])
+		);
+		for (const [tag, isDefined, hasShadow] of defined)
+			expect([tag, isDefined, hasShadow]).toEqual([tag, true, true]);
+	});
+
+	it('P7-A2: a slider’s value, a segment’s choice, an icon button’s click and an alert’s dismissal reach the worker', async () => {
+		await view.frame.locator('violet-slider[data-part=slider]').click();
+		await view.page.keyboard.press('Home');
+		await view.page.keyboard.press('ArrowRight');
+		await view.frame.locator('violet-segment[data-part=history]').click();
+		await view.frame.locator('violet-icon-button[data-part=tool]').click();
+		await view.frame.locator('violet-alert [part=dismiss-button]').click();
+		await expect
+			.poll(async () => ({
+				slider: (await last(ids.slider, 'input'))?.value,
+				panel: (await last(ids.panel, 'change'))?.value,
+				tool: (await last(ids.tool, 'click')) !== undefined,
+				alert: (await last(ids.alert, 'dismiss')) !== undefined,
+			}))
+			.toEqual({ slider: '2', panel: 'history', tool: true, alert: true });
+	});
+
+	it('P7-A2: a dialog the worker opens and the person closes with Escape says it closed, as `open`', async () => {
+		await view.frame.locator('h1').click();
+		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(true);
+		await view.post([{ seq: 2, ops: [['a', ids.dialog, 'open', '']] }]);
+		await expect.poll(async () => (await last(ids.dialog, 'open-change'))?.open).toBe(true);
+		await view.page.keyboard.press('Escape');
+		await expect.poll(async () => (await last(ids.dialog, 'open-change'))?.open).toBe(false);
+		expect(await last(ids.dialog, 'request-close')).toBeDefined();
+		// The attribute is reflected after the event, a moment later in Firefox and WebKit.
+		await expect
+			.poll(() =>
+				view.frame.evaluate(() => document.querySelector('violet-dialog')?.hasAttribute('open'))
+			)
+			.toBe(false);
+		// A payload holds only `value`, `checked`, a primitive `detail` and a dialog's `open`.
+		for (const [, , , payload] of await events())
+			for (const key of Object.keys(payload))
+				expect(['value', 'checked', 'detail', 'open']).toContain(key);
+		expect(await refusals(view)).toEqual([]);
+	});
+
+	it('P7-A2: closing an open dialog while the shell has focus is refused, as opening is, and the shell keeps focus (T13)', async () => {
+		await view.frame.locator('h1').click();
+		await view.post([{ seq: 3, ops: [['a', ids.dialog, 'open', '']] }]);
+		const open = () =>
+			view.frame.evaluate(
+				() => (document.querySelector('violet-dialog') as unknown as { open: boolean }).open
+			);
+		await expect.poll(open).toBe(true);
+		await view.page.locator('#shell-button').focus();
+		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(false);
+		const before = (await refusals(view)).length;
+		const ops = [
+			['m', 700, ids.dialog, 'hide'],
+			['a', ids.dialog, 'open', null],
+		];
+		await view.post([{ seq: 4, ops }]);
+		await expect
+			.poll(async () => (await refusals(view)).slice(before))
+			.toEqual([
+				['focus', ops[0]],
+				['focus', ops[1]],
+			]);
+		await view.frame.evaluate(
+			() =>
+				new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null))))
+		);
+		expect(await view.frame.evaluate(() => document.hasFocus())).toBe(false);
+		expect(await view.page.evaluate(() => document.activeElement?.id)).toBe('shell-button');
+		expect(await open()).toBe(true);
+		// Back in the frame, the worker's close runs and says so.
+		await view.frame.locator('violet-dialog p').click();
+		await view.post([{ seq: 5, ops: [['a', ids.dialog, 'open', null]] }]);
+		await expect.poll(open).toBe(false);
+		// The event follows the property: in WebKit it can land a moment later.
+		await expect.poll(async () => (await last(ids.dialog, 'open-change'))?.open).toBe(false);
+	});
+
+	it('P7-A2: the slider draws its value and ticks under the frame’s policy, which refuses inline styles', async () => {
+		await view.post([
+			{
+				seq: 6,
+				ops: [
+					['p', ids.slider, 'value', '75'],
+					['a', ids.slider, 'show-ticks', ''],
+					['a', ids.slider, 'step', '9'],
+				],
+			},
+		]);
+		const drawn = () =>
+			view.frame.evaluate(() => {
+				const slider = document.querySelector('violet-slider') as unknown as HTMLElement & {
+					percent: string;
+				};
+				const part = (name: string) => slider.shadowRoot?.querySelector(`.${name}`) as HTMLElement;
+				return {
+					// The fill's share of the rail, which a refused inline style leaves at the default 50%.
+					fill:
+						part('fill').getBoundingClientRect().width / part('rail').getBoundingClientRect().width,
+					expected: Number.parseFloat(slider.percent) / 100,
+					ticks: getComputedStyle(part('ticks')).backgroundImage.startsWith('linear-gradient'),
+				};
+			});
+		await expect.poll(async () => (await drawn()).ticks).toBe(true);
+		const { fill, expected } = await drawn();
+		expect(expected).toBeCloseTo(0.727, 2);
+		expect(fill).toBeCloseTo(expected, 1);
+		expect(await refusals(view)).not.toContainEqual(expect.arrayContaining(['value']));
+	});
+
+	it('P7-A2: axe finds nothing on the editing elements inside the frame', async () => {
+		const require = createRequire(import.meta.url);
+		await view.frame.evaluate(await readFile(require.resolve('axe-core/axe.min.js'), 'utf8'));
+		// The dialog closed above fades out, still drawn while it does: read the page once it is gone.
+		await expect
+			.poll(() =>
+				view.frame.evaluate(() => {
+					const shell = document
+						.querySelector('violet-dialog')
+						?.shadowRoot?.querySelector('dialog');
+					return shell ? getComputedStyle(shell).display : 'missing';
+				})
+			)
+			.toBe('none');
 		const violations = await view.frame.evaluate(async () => {
 			const result = await (
 				window as unknown as {

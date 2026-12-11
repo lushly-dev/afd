@@ -13,14 +13,21 @@ type Loader = () => Promise<unknown>;
 const loaded: Loader = () => Promise.resolve();
 
 const LOADERS: Readonly<Record<KitElementNameV1, Loader>> = {
+	'violet-alert': () => import('@lushly-dev/violet-elements/alert/define'),
 	'violet-badge': () => import('@lushly-dev/violet-elements/badge/define'),
 	'violet-button': () => import('@lushly-dev/violet-elements/button/define'),
 	'violet-checkbox': () => import('@lushly-dev/violet-elements/checkbox/define'),
+	'violet-dialog': () => import('@lushly-dev/violet-elements/dialog/define'),
 	'violet-divider': () => import('@lushly-dev/violet-elements/divider/define'),
 	'violet-empty-state': loaded,
 	'violet-icon': loaded,
+	'violet-icon-button': () => import('@lushly-dev/violet-elements/icon-button/define'),
 	'violet-option': () => import('@lushly-dev/violet-elements/option/define'),
+	'violet-segment': () => import('@lushly-dev/violet-elements/segment/define'),
+	'violet-segmented-control': () => import('@lushly-dev/violet-elements/segmented-control/define'),
 	'violet-select': () => import('@lushly-dev/violet-elements/select/define'),
+	'violet-slider': () => import('@lushly-dev/violet-elements/slider/define'),
+	'violet-spinner': () => import('@lushly-dev/violet-elements/spinner/define'),
 	'violet-switch': () => import('@lushly-dev/violet-elements/switch/define'),
 	'violet-text-area': () => import('@lushly-dev/violet-elements/text-area/define'),
 	'violet-text-field': () => import('@lushly-dev/violet-elements/text-field/define'),

@@ -4,7 +4,7 @@
  *
  * {@link DEFAULT_KIT_ELEMENTS} is what the renderer frame applies (`@lushly-dev/loam-renderer`'s
  * `RENDERER_ALLOW_LIST`, generated from Violet's custom-elements manifest) in section 6's shape: 4.2's
- * 11 Violet elements (without `autocomplete`) and 16 plain HTML tags, with 4.3's events and the methods
+ * 18 Violet elements (without `autocomplete`) and 16 plain HTML tags, with 4.3's events and the methods
  * of 4.4 each element has. P7-A2 holds the two equal (`kit-list.test.ts`); the list is written out here
  * because the kernel's bundle has no room for the generated file. An injected {@link KitAllowListSource}
  * replaces it.
@@ -58,11 +58,12 @@ const entry = (
 	});
 
 /**
- * Default worker-view allow-list (4.2, 4.3, 4.4): the 11 Violet kit elements first (matching
+ * Default worker-view allow-list (4.2, 4.3, 4.4): the 18 Violet kit elements first (matching
  * `draft-checked-before-run`'s `elements[0].tag` match `^violet-`), followed by the 16 plain text
  * and container tags. `autocomplete` is excluded from `violet-text-field` (4.2, T13).
  */
 export const DEFAULT_KIT_ELEMENTS: readonly KitElementV1[] = Object.freeze([
+	entry('violet-alert', ['announcement', 'dismissible', 'tone'], ['click', 'dismiss'], ['focus']),
 	entry(
 		'violet-badge',
 		['appearance', 'color', 'decorative', 'icon', 'label', 'size'],
@@ -86,6 +87,12 @@ export const DEFAULT_KIT_ELEMENTS: readonly KitElementV1[] = Object.freeze([
 		['change', 'click', 'input'],
 		['checkValidity', 'focus', 'reportValidity']
 	),
+	entry(
+		'violet-dialog',
+		['no-backdrop', 'no-close-button', 'open', 'padding', 'type'],
+		['click', 'open-change', 'request-close'],
+		['focus', 'hide', 'show']
+	),
 	entry('violet-divider', ['appearance', 'decorative', 'orientation'], ['click'], ['focus']),
 	entry(
 		'violet-empty-state',
@@ -94,11 +101,24 @@ export const DEFAULT_KIT_ELEMENTS: readonly KitElementV1[] = Object.freeze([
 		['focus']
 	),
 	entry('violet-icon', ['decorative', 'icon', 'label'], ['click'], ['focus']),
+	entry('violet-icon-button', ['appearance', 'disabled', 'label', 'type'], ['click'], ['focus']),
 	entry(
 		'violet-option',
 		['active', 'disabled', 'label', 'selected', 'value'],
 		['click', 'request-select'],
 		['focus']
+	),
+	entry(
+		'violet-segment',
+		['checked', 'disabled', 'value'],
+		['click', 'disabled-change', 'select-request'],
+		['focus']
+	),
+	entry(
+		'violet-segmented-control',
+		['disabled', 'error-text', 'invalid', 'label', 'name', 'required', 'supporting-text', 'value'],
+		['change', 'click'],
+		['checkValidity', 'focus', 'reportValidity']
 	),
 	entry(
 		'violet-select',
@@ -117,6 +137,29 @@ export const DEFAULT_KIT_ELEMENTS: readonly KitElementV1[] = Object.freeze([
 		['change', 'click', 'input'],
 		['checkValidity', 'focus', 'hide', 'reportValidity', 'show']
 	),
+	entry(
+		'violet-slider',
+		[
+			'disabled',
+			'error-text',
+			'invalid',
+			'label',
+			'max',
+			'min',
+			'name',
+			'orientation',
+			'required',
+			'show-fill',
+			'show-ticks',
+			'step',
+			'supporting-text',
+			'value',
+			'value-text',
+		],
+		['change', 'click', 'input'],
+		['checkValidity', 'focus', 'reportValidity']
+	),
+	entry('violet-spinner', ['decorative', 'label', 'size'], ['click'], ['focus']),
 	entry(
 		'violet-switch',
 		['checked', 'disabled', 'error-text', 'inline', 'invalid', 'name', 'required', 'value'],

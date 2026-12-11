@@ -900,14 +900,21 @@ export interface AppStoreV1 {
 
 /** The elements `kit.define` can load. More join by a new SDK minor, as apps need them. */
 export const KIT_ELEMENT_NAMES_V1 = [
+	'violet-alert',
 	'violet-badge',
 	'violet-button',
 	'violet-checkbox',
+	'violet-dialog',
 	'violet-divider',
 	'violet-empty-state',
 	'violet-icon',
+	'violet-icon-button',
 	'violet-option',
+	'violet-segment',
+	'violet-segmented-control',
 	'violet-select',
+	'violet-slider',
+	'violet-spinner',
 	'violet-switch',
 	'violet-text-area',
 	'violet-text-field',
@@ -920,20 +927,27 @@ export const KIT_ELEMENT_NAMES_V1 = [
 export type KitElementNameV1 = (typeof KIT_ELEMENT_NAMES_V1)[number];
 
 /**
- * The kit elements a worker view may draw (phase 7 specification, 4.2): `KIT_ELEMENT_NAMES_V1`'s 11 Violet elements,
+ * The kit elements a worker view may draw (phase 7 specification, 4.2): `KIT_ELEMENT_NAMES_V1`'s 18 Violet elements,
  * without `loam-list`, `loam-status-item`, `loam-embed` and `loam-batch-review` (0.5; F9 BR1). The renderer's
  * allow-list holds exactly these; one joins by an SDK minor, after a check that each of its inputs has an attribute
  * or JSON form.
  */
 export const WORKER_KIT_ELEMENT_NAMES_V1 = [
+	'violet-alert',
 	'violet-badge',
 	'violet-button',
 	'violet-checkbox',
+	'violet-dialog',
 	'violet-divider',
 	'violet-empty-state',
 	'violet-icon',
+	'violet-icon-button',
 	'violet-option',
+	'violet-segment',
+	'violet-segmented-control',
 	'violet-select',
+	'violet-slider',
+	'violet-spinner',
 	'violet-switch',
 	'violet-text-area',
 	'violet-text-field',

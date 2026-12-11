@@ -3,6 +3,14 @@
 	"scopedId": "[a-z][a-z0-9-]{0,63}",
 	"methods": ["focus", "checkValidity", "reportValidity", "show", "hide"],
 	"types": {
+		"alert-announcement": {
+			"type": "enum",
+			"values": ["off", "polite", "assertive"]
+		},
+		"alert-tone": {
+			"type": "enum",
+			"values": ["default", "info", "success", "warning", "danger"]
+		},
 		"autocomplete": {
 			"type": "enum",
 			"values": ["inline", "list", "both", "none"]
@@ -19,6 +27,14 @@
 		"current": {
 			"type": "enum",
 			"values": ["page", "step", "location", "date", "time", "true", "false"]
+		},
+		"dialog-padding": {
+			"type": "enum",
+			"values": ["none", "small", "medium", "large"]
+		},
+		"dialog-type": {
+			"type": "enum",
+			"values": ["modal", "non-modal", "alert"]
 		},
 		"dir": {
 			"type": "enum",
@@ -271,6 +287,22 @@
 		"violet-empty-state.orientation": {
 			"type": "enum",
 			"values": ["vertical", "horizontal"]
+		},
+		"violet-icon-button.appearance": {
+			"type": "enum",
+			"values": ["primary", "secondary", "quiet", "transparent"]
+		},
+		"violet-icon-button.type": {
+			"type": "enum",
+			"values": ["button", "submit", "reset"]
+		},
+		"violet-slider.orientation": {
+			"type": "enum",
+			"values": ["horizontal", "vertical"]
+		},
+		"violet-spinner.size": {
+			"type": "enum",
+			"values": ["sm", "md", "lg"]
 		}
 	},
 	"global": {
@@ -416,6 +448,15 @@
 			"events": ["click"],
 			"properties": []
 		},
+		"violet-alert": {
+			"attributes": {
+				"announcement": "alert-announcement",
+				"dismissible": "boolean",
+				"tone": "alert-tone"
+			},
+			"events": ["click", "dismiss"],
+			"properties": []
+		},
 		"violet-badge": {
 			"attributes": {
 				"appearance": "violet-badge.appearance",
@@ -452,6 +493,17 @@
 			"events": ["change", "click", "input"],
 			"properties": ["checked", "value"]
 		},
+		"violet-dialog": {
+			"attributes": {
+				"no-backdrop": "boolean",
+				"no-close-button": "boolean",
+				"open": "boolean",
+				"padding": "dialog-padding",
+				"type": "dialog-type"
+			},
+			"events": ["click", "open-change", "request-close"],
+			"properties": []
+		},
 		"violet-divider": {
 			"attributes": {
 				"appearance": "violet-divider.appearance",
@@ -480,6 +532,16 @@
 			"events": ["click"],
 			"properties": []
 		},
+		"violet-icon-button": {
+			"attributes": {
+				"appearance": "violet-icon-button.appearance",
+				"disabled": "boolean",
+				"label": "text",
+				"type": "violet-icon-button.type"
+			},
+			"events": ["click"],
+			"properties": []
+		},
 		"violet-option": {
 			"attributes": {
 				"active": "boolean",
@@ -489,6 +551,29 @@
 				"value": "text"
 			},
 			"events": ["click", "request-select"],
+			"properties": ["value"]
+		},
+		"violet-segment": {
+			"attributes": {
+				"checked": "boolean",
+				"disabled": "boolean",
+				"value": "text"
+			},
+			"events": ["click", "disabled-change", "select-request"],
+			"properties": ["checked", "value"]
+		},
+		"violet-segmented-control": {
+			"attributes": {
+				"disabled": "boolean",
+				"error-text": "text",
+				"invalid": "boolean",
+				"label": "text",
+				"name": "text",
+				"required": "boolean",
+				"supporting-text": "text",
+				"value": "text"
+			},
+			"events": ["change", "click"],
 			"properties": ["value"]
 		},
 		"violet-select": {
@@ -506,6 +591,36 @@
 			},
 			"events": ["change", "click", "input"],
 			"properties": ["value"]
+		},
+		"violet-slider": {
+			"attributes": {
+				"disabled": "boolean",
+				"error-text": "text",
+				"invalid": "boolean",
+				"label": "text",
+				"max": "quantity",
+				"min": "quantity",
+				"name": "text",
+				"orientation": "violet-slider.orientation",
+				"required": "boolean",
+				"show-fill": "boolean",
+				"show-ticks": "boolean",
+				"step": "step",
+				"supporting-text": "text",
+				"value": "quantity",
+				"value-text": "text"
+			},
+			"events": ["change", "click", "input"],
+			"properties": ["value"]
+		},
+		"violet-spinner": {
+			"attributes": {
+				"decorative": "boolean",
+				"label": "text",
+				"size": "violet-spinner.size"
+			},
+			"events": ["click"],
+			"properties": []
 		},
 		"violet-switch": {
 			"attributes": {

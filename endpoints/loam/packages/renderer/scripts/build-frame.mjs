@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Builds the renderer frame (phase 7 specification, 3.2 and 14.2) into `dist/sandbox/renderer/`: `index.html`,
- * `bootstrap.js` (the protocol, the allow-list and the worker start) and `kit.js` (the 11 Violet elements), and the
+ * `bootstrap.js` (the protocol, the allow-list and the worker start) and `kit.js` (the 18 Violet elements), and the
  * handler frame (3.4), `handlers.html` with `handlers.js` (the handler worker's start), each script a classic IIFE,
  * since a module script in an opaque-origin frame is fetched in CORS mode (0.3).
  * `dist/sandbox/renderer/sizes.json` records each script's size for `budget` (14.2), and `modules.json` every source

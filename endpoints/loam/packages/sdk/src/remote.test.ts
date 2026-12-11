@@ -536,6 +536,58 @@ describe('P7-A3: a worker view’s elements, events, methods and host context (4
 		]);
 	});
 
+	it('P7-A3: a dialog the person closed stays closed through a resync, and its open-change says so', async () => {
+		const t = harness();
+		t.startView();
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		const heard: unknown[] = [];
+		dialog.on('open-change', (payload) => heard.push(payload.open));
+		t.remote.connectWorkerView((root) => {
+			root.append(dialog);
+		});
+		await settle();
+		t.tree.deliver(['e', 1, 'open-change', { open: false }]);
+		t.tree.deliver(['x', 'rate', { seq: 1 }]);
+		await settle();
+		expect(heard).toEqual([false]);
+		const resync = t.batches().at(-1) as Batch;
+		expect(resync.part).toBe(1);
+		expect(resync.ops.filter((op) => op[0] === 'a' && op[1] === 1)).toEqual([]);
+	});
+
+	it('P7-A3: a close refused for focus leaves the dialog open in the copy a resync builds from (4.4)', async () => {
+		const t = harness();
+		t.startView();
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		t.remote.connectWorkerView((root) => {
+			root.append(dialog);
+		});
+		await settle();
+		dialog.removeAttribute('open');
+		await settle();
+		t.tree.deliver(['x', 'focus', ['a', 1, 'open', null]]);
+		t.tree.deliver(['x', 'rate', { seq: 2 }]);
+		await settle();
+		const resync = t.batches().at(-1) as Batch;
+		expect(resync.ops).toContainEqual(['a', 1, 'open', '']);
+	});
+
+	it('P7-A3: a dialog is heard closing even when the view never listens, so a resync leaves it closed', async () => {
+		const t = harness();
+		t.startView();
+		const dialog = t.remote.h('violet-dialog', { open: true });
+		t.remote.connectWorkerView((root) => {
+			root.append(dialog);
+		});
+		await settle();
+		expect(t.batches()[0]?.ops).toContainEqual(['l', 1, 'open-change']);
+		t.tree.deliver(['e', 1, 'open-change', { open: false }]);
+		t.tree.deliver(['x', 'rate', { seq: 1 }]);
+		await settle();
+		const resync = t.batches().at(-1) as Batch;
+		expect(resync.ops.filter((op) => op[0] === 'a' && op[1] === 1)).toEqual([]);
+	});
+
 	it('P7-A3: the console goes to the app port as log lines, held before the start, an error by its name and message, cut at 2,000 characters', async () => {
 		const t = harness();
 		(t.console.info as (...args: unknown[]) => void)('Added', 'milk', { count: 1 });

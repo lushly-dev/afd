@@ -68,6 +68,8 @@ export interface RefusedBatch {
 export interface EventPayload {
 	value?: string;
 	checked?: boolean;
+	/** Whether a dialog is open after its `open-change`, which a person's Escape or close button can cause. */
+	open?: boolean;
 	detail?: string | number | boolean | null;
 }
 

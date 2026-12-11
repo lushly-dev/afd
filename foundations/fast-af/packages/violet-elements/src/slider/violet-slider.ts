@@ -276,7 +276,7 @@ const template = html<VioletSlider>`
                 <label class="label" part="label" for="${(x) => x.inputId}">${(x) => x.label}</label>
             `,
         )}
-        <div class="control-shell" part="control-shell" style="${(x) => x.controlStyle}">
+        <div class="control-shell" part="control-shell">
             <input
                 id="${(x) => x.inputId}"
                 class="input"
@@ -300,7 +300,7 @@ const template = html<VioletSlider>`
                 @change="${(x, c) => x.handleCommit(c.event)}"
             />
             <div class="visual" part="visual" aria-hidden="true">
-                <div class="ticks" part="ticks" style="${(x) => x.tickStyle}"></div>
+                <div class="ticks" part="ticks"></div>
                 <div class="rail" part="rail">
                     <div class="fill" part="fill"></div>
                 </div>
@@ -511,6 +511,7 @@ export class VioletSlider extends FASTElement {
   public orientationChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
+      this.#syncStyles();
     }
   }
 
@@ -538,6 +539,12 @@ export class VioletSlider extends FASTElement {
   }
 
   public get tickStyle(): string {
+    const image = this.tickImage;
+    return image ? `background-image: ${image};` : "";
+  }
+
+  /** The ticks' `linear-gradient`, or `""` when the range takes none. */
+  public get tickImage(): string {
     const min = this.minAsNumber;
     const max = this.maxAsNumber;
     const step = this.stepAsNumber;
@@ -574,7 +581,7 @@ export class VioletSlider extends FASTElement {
     }
 
     const dir = this.orientation === "vertical" ? "to top" : "to right";
-    return `background-image: linear-gradient(${dir}, ${stops.join(", ")});`;
+    return `linear-gradient(${dir}, ${stops.join(", ")})`;
   }
 
   /**
@@ -654,6 +661,21 @@ export class VioletSlider extends FASTElement {
     const input = this.#inputControl;
     if (input && input.value !== this.value) {
       input.value = this.value;
+    }
+    this.#syncStyles();
+  }
+
+  /**
+   * Writes the fill's percent and the ticks through the CSSOM, never a `style` attribute, which a
+   * content security policy without `style-src 'unsafe-inline'` refuses (Loam's renderer frame, #4858).
+   */
+  #syncStyles(): void {
+    const root = this.shadowRoot;
+    const shell = root?.querySelector<HTMLElement>(".control-shell");
+    shell?.style.setProperty("--_slider-percent", this.percent);
+    const ticks = root?.querySelector<HTMLElement>(".ticks");
+    if (ticks) {
+      ticks.style.backgroundImage = this.tickImage;
     }
   }
 
