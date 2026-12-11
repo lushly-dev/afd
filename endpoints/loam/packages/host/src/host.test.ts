@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
+import { pbkdf2 } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -39,6 +40,8 @@ async function start(
 		server?: Partial<LoamHostConfig['server']>;
 		/** Adds files to the fixture's `dist` before the host writes its site. */
 		dist?: (dist: string) => Promise<void>;
+		/** Receives the host's request log lines. */
+		log?: (line: string) => void;
 	} = {}
 ) {
 	const root = await temporaryDirectory();
@@ -49,7 +52,9 @@ async function start(
 		dist: await fixtureDist(root),
 	};
 	await options.dist?.(config.dist);
-	const host = await createLoamHost(config);
+	const host = await createLoamHost(
+		options.log ? { ...config, [HOST_INTERNALS]: { log: options.log } } : config
+	);
 	hosts.push(host);
 	await host.listen();
 	const { shell, sandbox } = boundAddresses(host);
@@ -238,6 +243,83 @@ describe('P6-E2: the hosted shell, served (3.4, 3.5)', () => {
 		expect((await raw(port, '/loam/api/health', { host: SHELL_HOST })).status).toBe(200);
 		expect((await raw(port, '/loam/../loam/index.html', { host: SHELL_HOST })).status).toBe(404);
 		expect((await raw(port, '/loam/mcp', { host: SHELL_HOST, method: 'POST' })).status).toBe(404);
+	});
+
+	it('logs a shell page as 200 when the client leaves as soon as it holds every byte (#4868)', async () => {
+		// Request lines only: the same writer also carries the host's operational events.
+		const requests: { status: number }[] = [];
+		const { port } = await start({
+			log: (line) => {
+				const entry = JSON.parse(line) as { route?: unknown; status: number };
+				if (typeof entry.route === 'string') requests.push(entry);
+			},
+		});
+		// Keep libuv's threadpool busy, so any file read after the last byte waits behind it: a page whose
+		// response ended only after such a read was logged 499 by a client that closed once it had the body.
+		let busy = true;
+		let running = 0;
+		const occupy = (): void => {
+			if (!busy) return;
+			running++;
+			pbkdf2('p', 's', 20_000, 32, 'sha256', () => {
+				running--;
+				occupy();
+			});
+		};
+		// Twice the pool, so every thread stays busy whatever size a runner gives it.
+		const threads = Number(process.env.UV_THREADPOOL_SIZE) || 4;
+		for (let index = 0; index < 2 * threads; index++) occupy();
+		try {
+			for (let index = 0; index < 5; index++) {
+				const answer = await new Promise<{ status: number; body: string }>((done, fail) => {
+					const outgoing = httpRequest(
+						{
+							host: '127.0.0.1',
+							port,
+							path: '/acme/p/atlas',
+							agent: false,
+							headers: { host: SHELL_HOST, accept: HTML },
+						},
+						(incoming) => {
+							const chunks: Buffer[] = [];
+							incoming.on('data', (chunk: Buffer) => chunks.push(chunk));
+							incoming.on('end', () => {
+								incoming.socket.destroy();
+								done({ status: incoming.statusCode ?? 0, body: Buffer.concat(chunks).toString() });
+							});
+						}
+					);
+					outgoing.on('error', fail);
+					outgoing.end();
+				});
+				expect(answer.status).toBe(200);
+				expect(answer.body).toContain('<!doctype html>');
+			}
+			await expect.poll(() => requests.length, { timeout: 5_000 }).toBe(5);
+		} finally {
+			busy = false;
+			// Let the jobs still queued finish here, not in the next test's time.
+			await expect.poll(() => running, { timeout: 30_000 }).toBe(0);
+		}
+		expect(requests.map((entry) => entry.status)).toEqual([200, 200, 200, 200, 200]);
+	});
+
+	it('serves an empty file as a 200 with no body and logs it (#4868)', async () => {
+		const requests: { status: number }[] = [];
+		const { port } = await start({
+			dist: (dist) => writeFile(join(dist, 'assets', 'empty-d4e5f6.txt'), ''),
+			log: (line) => {
+				const entry = JSON.parse(line) as { route?: unknown; status: number };
+				if (typeof entry.route === 'string') requests.push(entry);
+			},
+		});
+		const answer = await raw(port, '/assets/empty-d4e5f6.txt', { host: SHELL_HOST });
+		expect(answer.status).toBe(200);
+		expect(answer.headers['content-length']).toBe('0');
+		expect(answer.body).toBe('');
+		await expect
+			.poll(() => requests.map((entry) => entry.status), { timeout: 5_000 })
+			.toEqual([200]);
 	});
 });
 
