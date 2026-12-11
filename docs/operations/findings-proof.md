@@ -6,7 +6,7 @@ writes the result in two places: the finding's `proof` slot in the branch's find
 which the Review block is rendered, [findings-block.md](findings-block.md)) and a line in the
 proof's own record on the machine, which Botcore's collector reads (lushly-dev/afd#3188). This page
 covers both the command and that record. The plan behind it is
-[the test-effectiveness proposal](../features/active/test-effectiveness/test-effectiveness.proposal.md),
+[the test-effectiveness proposal](../features/complete/test-effectiveness/test-effectiveness.proposal.md),
 "The proof".
 
 ## Running it

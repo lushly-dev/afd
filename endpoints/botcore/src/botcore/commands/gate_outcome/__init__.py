@@ -2,7 +2,7 @@
 GitHub into a record every machine shares, and the fix commits on the default branch with the
 escapes they close.
 
-Design and progress: docs/features/active/test-effectiveness/ in lushly-dev/afd.
+Design and progress: docs/features/complete/test-effectiveness/ in lushly-dev/afd.
 """
 
 from botcore.commands.gate_outcome.collect import gate_outcome_collect

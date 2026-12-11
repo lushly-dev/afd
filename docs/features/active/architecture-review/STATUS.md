@@ -18,7 +18,7 @@ These keep their own work; this review only cross-references them.
 - [#1551](https://github.com/lushly-dev/afd/issues/1551), parity closure (closed 2026-11-26; its remaining gaps are standalone issues)
 - [#1555](https://github.com/lushly-dev/afd/issues/1555), output budgets
 - [#1385](https://github.com/lushly-dev/afd/issues/1385), FAST-AF's place in AFD (closed 2026-12-02; Controls phases B–D continue under [#3741](https://github.com/lushly-dev/afd/issues/3741) and remaining follow-ups [#3710](https://github.com/lushly-dev/afd/issues/3710), [#2277](https://github.com/lushly-dev/afd/issues/2277), [#3271](https://github.com/lushly-dev/afd/issues/3271) and [#3273](https://github.com/lushly-dev/afd/issues/3273) are standalone issues)
-- [#1387](https://github.com/lushly-dev/afd/issues/1387), test integrity and trends
+- [#1387](https://github.com/lushly-dev/afd/issues/1387), test integrity and trends (closed 2026-12-11; remaining follow-ups [#4933](https://github.com/lushly-dev/afd/issues/4933), [#4952](https://github.com/lushly-dev/afd/issues/4952) and [#4953](https://github.com/lushly-dev/afd/issues/4953) are under [#1549](https://github.com/lushly-dev/afd/issues/1549))
 - [#1546](https://github.com/lushly-dev/afd/issues/1546), Umbel, and [#1541](https://github.com/lushly-dev/afd/issues/1541), Loam
 
 ## Issues

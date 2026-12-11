@@ -1,6 +1,6 @@
 /**
  * The fixed lists a review finding, its decision and a fix commit's `Found-by:` line are written
- * from (docs/features/active/test-effectiveness/test-effectiveness.proposal.md, "A finding, the
+ * from (docs/features/complete/test-effectiveness/test-effectiveness.proposal.md, "A finding, the
  * checks on its state, and a decision"). One module, so `findings.mjs`, the `Found-by:` check and
  * the decision files cannot drift apart; `findings-lists.test.mjs` holds them to Botcore's copy in
  * endpoints/botcore/src/botcore/commands/gate_outcome/record.py, which reads what they write.

@@ -156,7 +156,10 @@ export const WORKFLOW_GRAPH = {
 		groups: ['botcore', 'python', 'afdCore', 'afdServer', 'afdClient', 'afdTesting', 'pnpmLock'],
 		extra: [
 			'.github/workflows/publish-botcore.yml',
+			// Keep the historical active/ glob alongside complete/ so gate-decisions-workflows
+			// does not treat the archive move as a trigger narrowing.
 			'docs/features/active/test-effectiveness/scenarios/**',
+			'docs/features/complete/test-effectiveness/scenarios/**',
 		],
 	},
 	'conformance.yml': {

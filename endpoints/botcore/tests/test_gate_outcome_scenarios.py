@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-PLAN = ROOT / "docs/features/active/test-effectiveness/scenarios"
+PLAN = ROOT / "docs/features/complete/test-effectiveness/scenarios"
 RUNNER = Path(__file__).resolve().parent / "scenarios" / "gate_outcome" / "run.mjs"
 JOBS = (
     "01-see-what-ran-and-what-failed", "02-see-the-fix-commits", "03-never-a-silent-zero",

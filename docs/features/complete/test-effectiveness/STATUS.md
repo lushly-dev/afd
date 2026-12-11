@@ -1,8 +1,8 @@
 # Test effectiveness: status
 
-Epic: [#1387](https://github.com/lushly-dev/afd/issues/1387). File new work for this area as its sub-issue.
+Epic: [#1387](https://github.com/lushly-dev/afd/issues/1387) (closed 2026-12-11). File new work for this area as a sub-issue of Software Factory ([#1549](https://github.com/lushly-dev/afd/issues/1549)).
 
-Read this before the [proposal](test-effectiveness.proposal.md). Active since 2026-11-24.
+Read this before the [proposal](test-effectiveness.proposal.md). Active 2026-11-24; archived 2026-12-11 as a partially complete archive (Phase 3 is not finished: its blind re-read is still owed in [#4933](https://github.com/lushly-dev/afd/issues/4933) under [#1549](https://github.com/lushly-dev/afd/issues/1549)).
 
 ## How to keep this file
 
@@ -47,6 +47,13 @@ the decisions taken since.
   `check-unproven`.
 
 ## Findings
+
+### 2026-12-11: archived under #1387 close-out
+
+- Moved to `docs/features/complete/test-effectiveness/` as a partially complete archive when closing epic [#1387](https://github.com/lushly-dev/afd/issues/1387); new work for this area (including `scripts/triage-gate-decisions.mjs`) files under Software Factory ([#1549](https://github.com/lushly-dev/afd/issues/1549)).
+- **Phase 3 is not finished:** its blind re-read of every fifth failure-to-pass pair on the rebuilt record is still owed and tracked in [#4933](https://github.com/lushly-dev/afd/issues/4933) under [#1549](https://github.com/lushly-dev/afd/issues/1549).
+- **Gate-outcome Health measures producer dropped (not planned):** step 14 of #1387 noted that a producer could write `gate-outcome` figures as a Health measures file once step 8's dated history existed. Recorded as dropped on 2026-12-11: `.github/workflows/health-history.yml` runs on GitHub Actions, which cannot read the local/Drive-synced `gate-outcome` record, and Phase 5's `gate-outcome-report --compare-ending-days-ago` already covers period-over-period comparison. Can be reopened if someone later needs a dated gate-outcome trend on the Health dashboard.
+- **Open follow-ups under [#1549](https://github.com/lushly-dev/afd/issues/1549):** [#4933](https://github.com/lushly-dev/afd/issues/4933) (Phase 3 blind re-read), [#4952](https://github.com/lushly-dev/afd/issues/4952) (raising `botcore-factory`'s `lushly-botcore` floor to the lowest published release supplying every imported name; see also [#2607](https://github.com/lushly-dev/afd/issues/2607) for its `afd>=0.9.0` floor), and [#4953](https://github.com/lushly-dev/afd/issues/4953) (step 7's one-month cognitive complexity trend review on 2026-12-23).
 
 ### 2026-12-11: the collectors on 0.24.0 and the 7-day rebuild counts
 
@@ -712,7 +719,11 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   floor to it (the maintainer's): released in 0.15.0 (tag `botcore-v0.15.0`; the code first
   shipped in 0.14.0, so that is the lowest floor that carries it) and, as of 2026-11-30, installed
   on Hero, random, the MacBook Air, shadow-1 and shadow-3; Ghostwheel and shadow-2 are not yet
-  verified. Raising botcore-factory's Botcore floor is still open.
+  verified. Raising botcore-factory's Botcore floor to the lowest published release supplying every
+  imported name is tracked in [#4952](https://github.com/lushly-dev/afd/issues/4952) under
+  [#1549](https://github.com/lushly-dev/afd/issues/1549) (see also
+  [#2607](https://github.com/lushly-dev/afd/issues/2607), which covers the `afd>=0.9.0` floor in
+  the same file).
 
 - Three `prove` results that were wrong (#3539, #3665, #3696): merged.
   - A command whose runner ran no test is `failed-otherwise`, not a catch, whatever its exit
@@ -761,8 +772,9 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
   reader's error. The three causes are merged (#4549, #4579; see 2026-12-07's finding), shipped in
   Botcore `0.22.0` (#4676), and unblocked past the bare-404 job-log stop on all three collecting
   machines in `0.24.0` (#4820, carrying #4775; see 2026-12-11's finding for the rebuilt 7-day
-  counts). Phase 3 stays open until the blind re-read of every fifth pair runs again on the rebuilt
-  record.
+  counts). Phase 3 is not finished: the blind re-read of every fifth pair on the rebuilt record is
+  still owed and tracked in [#4933](https://github.com/lushly-dev/afd/issues/4933) under
+  [#1549](https://github.com/lushly-dev/afd/issues/1549).
 
 ## Phase 4. Replay and decisions
 
@@ -787,7 +799,8 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
   (#3492): merged in #3661; implemented in `scripts/triage-gate-decisions.mjs`,
   `scripts/triage-gate-decisions.test.mjs`, and `.claude/skills/triage-issues/SKILL.md` (`check`
   proposes read-only, `file` creates sub-issues under `#1387` with GraphQL `addSubIssue` readback
-  and exact marker/title deduplication, skipping cleanly when no gate-outcome record exists).
+  and exact marker/title deduplication, skipping cleanly when no gate-outcome record exists;
+  retargeted to `#1549` when `#1387` closed on 2026-12-11).
 
 ## Phase 5. Two periods and the models
 

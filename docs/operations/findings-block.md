@@ -4,7 +4,7 @@ A pull request's Review section ends with a fenced block that holds each review 
 class, file, line, disposition and decision, and the tree each reviewer read.
 `scripts/findings.mjs` writes it, and Botcore's collector reads it from merged pull requests
 (lushly-dev/afd#3188). This page is the format for both. The plan behind it is
-[the test-effectiveness proposal](../features/active/test-effectiveness/test-effectiveness.proposal.md),
+[the test-effectiveness proposal](../features/complete/test-effectiveness/test-effectiveness.proposal.md),
 "A finding, the checks on its state, and a decision".
 
 ## How a session makes it
