@@ -690,7 +690,11 @@ describe('F9a approval digest, between parts, Stop after, copy rule, reload and 
 			// Settled batch begun at or after firedAt arrives BEFORE done
 			ctrl.setBatch(makeBatch(20, { revision: 3, readAt: T0 + 1_500, itemOverrides: settled }));
 			ctrl.setOutcomes([{ part: 1, copy: 1, ids: p1, revision: 1, at: T0 + 2_000, kind: 'done' }]);
-			await new Promise((r) => setTimeout(r, 10));
+			// Wait for the async digest check to emit part 2 rather than a fixed delay, which a busy
+			// host can outlast (#4899, as #4822).
+			await vi.waitFor(() => expect(events.at(-1)?.name).toBe('batch-review-preview'), {
+				timeout: 5_000,
+			});
 			const p2Event = events.at(-1);
 			expect(p2Event?.name).toBe('batch-review-preview');
 			expect(p2Event?.detail.part).toBe(2);
