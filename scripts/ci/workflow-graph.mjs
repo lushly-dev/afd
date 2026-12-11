@@ -138,7 +138,9 @@ export const WORKFLOW_GRAPH = {
 		extra: [
 			'docs/features/active/software-factory/scenarios/**',
 			'docs/features/active/factory-gateway/scenarios/**',
+			// The folder moved to complete/; removing the old active/ line needs an owner-approved gate decision.
 			'docs/features/active/outside-trust/scenarios/**',
+			'docs/features/complete/outside-trust/scenarios/**',
 			'scripts/issue-labels.mjs',
 			'scripts/policy/trusted-authors.json',
 			'scripts/pre-push.mjs',

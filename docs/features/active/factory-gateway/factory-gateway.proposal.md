@@ -887,7 +887,7 @@ runs against.
 | 15 | 14 | Treat a GitHub Actions outage as a stall, not a failure | events |
 | 16 | 16 | See a stopped lane instead of waiting on it (added 2026-11-24 for the owner's 2026-11-15 decision that `gateway-status` reports the lane) | mvp |
 | 17 | 17 | File an epic and its parts, and move a part between epics (added 2026-11-27 with `issue-set` for the owner's 2026-11-26 decision, [#2729](https://github.com/lushly-dev/afd/issues/2729)) | mvp |
-| 18 | 20 | Leave an outside account's issue to the owner (added 2026-12-04 with the `intake:accepted` refusal, [#4149](https://github.com/lushly-dev/afd/issues/4149); [outside trust](../outside-trust/outside-trust.proposal.md)) | mvp |
+| 18 | 20 | Leave an outside account's issue to the owner (added 2026-12-04 with the `intake:accepted` refusal, [#4149](https://github.com/lushly-dev/afd/issues/4149); [outside trust](../../complete/outside-trust/outside-trust.proposal.md)) | mvp |
 | 19 | 21 | Give each writer its own credential, and keep a branch's review to its writer (added 2026-12-08 for the owner's decision on [#4365](https://github.com/lushly-dev/afd/issues/4365)) | records |
 
 ### What writing them changed

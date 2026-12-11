@@ -776,7 +776,7 @@ def test_afd_s_list_names_the_owner_the_gateway_app_and_github_actions():
 
 
 def test_the_hold_outside_work_job_s_fixture_gives_the_job_s_answers():
-    """docs/features/active/outside-trust/scenarios/hold-outside-work.scenario.yaml is checked,
+    """docs/features/complete/outside-trust/scenarios/hold-outside-work.scenario.yaml is checked,
     not run (the factory's example repository names no list): its rule runs here, on its fixture
     read as the fixture world reads it, with a list naming example-owner."""
     from botcore_factory.fixture_parts import _issue as fixture_issue
@@ -784,7 +784,7 @@ def test_the_hold_outside_work_job_s_fixture_gives_the_job_s_answers():
 
     data = json.loads(
         (
-            REPO_ROOT / "docs/features/active/outside-trust/scenarios/fixtures/outside-issue.json"
+            REPO_ROOT / "docs/features/complete/outside-trust/scenarios/fixtures/outside-issue.json"
         ).read_text(encoding="utf-8")
     )
     issues = [fixture_issue(raw) for raw in data["issues"]]

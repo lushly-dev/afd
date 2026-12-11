@@ -6,11 +6,11 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active. The owner asked for it on 2026-12-04, before AFD is publicised. Progress in [STATUS.md](./STATUS.md) |
+| Status | Complete (2026-12-11). The owner asked for it on 2026-12-04, before AFD is publicised. Progress and follow-ups in [STATUS.md](./STATUS.md) |
 | Author | The owner (drafted with Claude) |
 | Epic | [#4142](https://github.com/lushly-dev/afd/issues/4142) |
 | Code | `scripts/policy/trusted-authors.json`, `scripts/issue-labels.mjs`, the factory plugin's `labels.py` and `intake.py`, the gateway's `owner_labels_or_refuse` (`gateway/owner_holds.py`) |
-| Related | The [software factory](../software-factory/software-factory.proposal.md), the [factory gateway](../factory-gateway/factory-gateway.proposal.md) and its [runbook](../../../operations/factory-gateway.md), the `triage-issues` skill |
+| Related | The [software factory](../../active/software-factory/software-factory.proposal.md), the [factory gateway](../../active/factory-gateway/factory-gateway.proposal.md) and its [runbook](../../../operations/factory-gateway.md), the `triage-issues` skill |
 
 ## The problem
 
@@ -201,7 +201,7 @@ change.
   holds it, `cell-register` refuses it and takes the accepted one. It is checked, not run: the
   factory's scenario runner gives every job one example repository, which names no list. The
   plugin's `test_labels.py` runs the rule on its fixture and checks its answers.
-- [`factory-gateway/scenarios/20-leave-outside-work-to-the-owner.scenario.yaml`](../factory-gateway/scenarios/20-leave-outside-work-to-the-owner.scenario.yaml)
+- [`factory-gateway/scenarios/20-leave-outside-work-to-the-owner.scenario.yaml`](../../active/factory-gateway/scenarios/20-leave-outside-work-to-the-owner.scenario.yaml)
   (J3): on the foreman's route, `issue-label` and `issue-create` are refused the label and the issue
   is deferred and assigned instead. It runs in the plugin's tests. That the other routes do not serve
   `issue-label`, and that the owner's applies it, are unit tests, since a scenario runs on one route.
@@ -235,17 +235,17 @@ up again, and the deferral in the gateway job, which first left the issue in `st
   the list from its head, not the caller's checkout; a base that cannot be read trusts no one, and
   the refusal names the copy it read. `issue-check` and `dispatch` still read the checkout's list:
   they report and order, and the steps that take work judge again from the base.
-- **Other branches can change the list.** `gate_paths` holds repairs and factory branches only; a
-  session's branch, or a cell's on a trusted issue, may edit `scripts/policy/trusted-authors.json`
-  and merge on agent review alone. Holding any branch that touches the list for the owner would
-  close it (#4150's `ci-ok` step is the natural place).
-- **The owner token on the gateway host.** The owner route's token sits on the machine where the
-  foreman and the lane run (the [runbook](../../../operations/factory-gateway.md)). Whether agents
-  there can read it depends on the operating-system user and sandbox they run under, which this
-  change does not alter.
-- **Whole-set label writes.** The claim and its release still write the whole label set they
-  read, so an `intake:accepted` the owner removes in that moment could come back; `issue-label`
-  no longer does. Writing only the status labels they change would close it.
+- **Other branches can change the list** (closed by #4150, #4230; see [STATUS.md](./STATUS.md)).
+  `ci-ok` and the active organization ruleset "author gate" (`author-gate.yml`) hold any pull
+  request that touches `scripts/policy/trusted-authors.json` or `scripts/check-pr-author.mjs` for
+  the owner's approval comment at its head.
+- **The owner token on the gateway host** (closed by #4169, #4175; see [STATUS.md](./STATUS.md)).
+  The owner moved the token to their password manager and removed it from the gateway host on
+  2026-12-05; install and import leave no owner token on disk, and `lane-host-probe` checks for
+  any `owner.token` file left behind.
+- **Whole-set label writes** (closed by #4243, #4165; see [STATUS.md](./STATUS.md)). The claim's
+  and release's label writes became single-label writes in #4243, and #4165 closed once only the
+  owner route could add `intake:accepted`.
 - **Rollout order.** Done on 2026-12-07: the gateway was deployed from `main` (4b690249a), the
   foreman was refused the label, and `intake:accepted` exists on GitHub. A gateway older than
   #4375 lets any route add a label that exists, so a host restored from an older release needs
