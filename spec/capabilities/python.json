@@ -701,6 +701,11 @@
 				"python/tests/test_mcp_auth_resources.py"
 			]
 		},
+		"mcp.resource-templates": {
+			"status": "planned",
+			"note": "(#4940; answers an empty list)",
+			"evidence": []
+		},
 		"mcp.skills": {
 			"status": "yes",
 			"note": "([#1981](https://github.com/lushly-dev/afd/issues/1981): `skills=SkillCatalog(...)`, `skill_from_directory`, optional `directory_read`; YAML 1.2 core frontmatter via `pyyaml`)",

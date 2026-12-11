@@ -33,8 +33,9 @@ both.
 
 | Term | Meaning |
 | --- | --- |
-| Resource provider | What a server is given to serve resources: a list of resource entries and a read function. Its shape is per language (see [Options](#options)) |
+| Resource provider | What a server is given to serve resources: a list of resource entries, a read function and, optionally, resource templates. Its shape is per language (see [Options](#options)) |
 | Resource entry | One item of `resources/list`: `uri`, `name` and the optional MCP fields |
+| Resource template | One item of `resources/templates/list`: an [RFC 6570](https://datatracker.ietf.org/doc/html/rfc6570) `uriTemplate`, `name` and the optional MCP fields |
 | Skill catalog | What a server is given to serve skills: an ordered set of skills, each a skill path and its files' bytes, fixed when the server is built |
 | Skill path | The `/`-separated path that locates a skill: optional prefix segments, then the skill's `name` |
 | Skill file | One file of a skill, addressed by its path relative to the skill's root (`SKILL.md`, `references/STYLE.md`) |
@@ -48,7 +49,8 @@ both.
 | Skills | `skills: SkillCatalog` | `skills=SkillCatalog` | `with_skills(SkillCatalog)` | `StdioServerOptions::skills` (`SkillCatalog`, `skill_from_directory`) |
 | Directory reads | A catalog option, off by default | Same | `SkillCatalog::with_directory_read(true)` | `SkillCatalog::directory_read = true` |
 
-All four languages implement these options.
+All four languages implement these options. Resource templates (R5) are the provider's `templates`,
+in TypeScript alone so far.
 
 ## Resources
 
@@ -146,9 +148,29 @@ them each time it lists them and answers `-32603` for a list that breaks a rule.
   ([protocol conformance](./protocol-conformance.md#acceptance-index)). MCP requires the header only
   on `tools/call`, `resources/read` and `prompts/get`, so a server MUST NOT reject `skills/list`,
   `skills/get` or `resources/directory/read` for lacking it.
-- **Templates.** `resources/templates/list` answers an empty `resourceTemplates` list, with R3's
-  `ttlMs` and `cacheScope: "public"` on the modern era. Resource templates are not specified in this
-  version.
+- **Templates.** A resource provider MAY declare resource templates: the forms of the URIs it reads
+  without listing each one (R4). `resources/templates/list` answers them in the declared order, as
+  one page under R3's cursor rule, or an empty `resourceTemplates` list when there are none. They are
+  fixed when the server is built and MUST NOT vary by caller, so a modern-era result carries R3's
+  `ttlMs` and `cacheScope: "public"`, and a template names nothing a caller may not know.
+
+  | Field | Rule |
+  | --- | --- |
+  | `uriTemplate` | REQUIRED. An RFC 6570 URI template (with its verified [erratum 6937](https://www.rfc-editor.org/errata/eid6937), which allows `'` in a literal) that starts with a literal scheme, with no whitespace or control character; unique among the templates, compared as an exact string |
+  | `name`, `title`, `description`, `icons`, `annotations` | As for a resource entry (R2) |
+  | `mimeType` | Optional. The provider sets it only when every URI of that form has that type, which the server cannot check |
+  | `_meta` | Optional, as for a resource entry (R2); the server adds nothing |
+
+  The server MUST refuse to start, with an error naming the template, when one breaks a rule in this
+  table, uses the `skill://` scheme, or is a `ui://` template without the `mimeType`
+  `text/html;profile=mcp-app`. A template is a hint to the client and grants nothing: the server does
+  not match a read against it, and the provider decides every URI it is asked for (R4).
+
+  This rule is the capability `mcp.resource-templates`. It joins the profile at 1.1, once every
+  language has it (Python [#4940](https://github.com/lushly-dev/afd/issues/4940), Rust
+  [#4941](https://github.com/lushly-dev/afd/issues/4941), C++
+  [#4942](https://github.com/lushly-dev/afd/issues/4942)). Until then a server in one that has not
+  answers the empty list.
 - **Subscriptions.** None. `resources/subscribe` answers `-32601`, and a modern
   `subscriptions/listen` asking for `resourceSubscriptions` gets no resource notifications.
 
@@ -311,6 +333,11 @@ The file's sections and what a loader checks:
   The files of a skill are given out of order on purpose: the manifest sorts them.
 - **`catalogFailures`:** each catalog must fail when the server is built, with an error message
   containing `entry`.
+- **`resourceTemplates`** (R5): a server whose provider declares `template` is built when `allowed`
+  is `true`, and the allowed templates together come back from `resources/templates/list` unchanged
+  and in order; when it is `false`, building fails with an error message containing the
+  `uriTemplate`. Each case is one template, so a loader also checks that two with one `uriTemplate`
+  fail.
 
 Cache hints and `resultType` are not part of the expected results; R3 and S3 state them.
 
@@ -320,6 +347,7 @@ Cache hints and `resultType` are not part of the expected results; R3 and S3 sta
 | Rule | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
 | Resources (R1 to R6) | Yes (`resources` option; `/mcp` and stdio; per-caller `ResourceCaller` and `"private"` `cacheScope` under `auth`, #2265; not the deprecated `/sse` lane) | Yes (`resources` option; Streamable HTTP, SSE and stdio, both eras; per-caller `ResourceCaller` and `"private"` `cacheScope` under `auth`, #2266; #1981) | Yes (Umbel phase 1 step 0b; per-caller `list_for`/`read_for` and `"private"` `cacheScope` under `server-auth`, #1880) | Yes (`StdioServerOptions::resources` on `afd::mcp_stdio`, both eras; #1983) |
+| Resource templates (R5) | Yes (`templates` on a `ResourceProvider`, #4892) | Planned (#4940; answers an empty list) | Planned (#4941; answers an empty list) | Planned (#4942; answers an empty list) |
 | Skills extension (S1 to S6) | Yes (`skills: SkillCatalog`) | Yes (`skills=SkillCatalog`, `skill_from_directory`, optional `directory_read`; #1981) | Yes (step 0b) | Yes (`StdioServerOptions::skills`, `skill_from_directory`, optional `directory_read`; #1983) |
 | Loads [`vectors/mcp-resources.json`](./vectors/mcp-resources.json) | Yes (`mcp-resources-vectors.test.ts`, over Streamable HTTP and stdio) | Yes (`tests/test_mcp_resources_vectors.py` and `test_tool_meta.py`, over Streamable HTTP and stdio; #1981) | Yes (step 0b: `tests/mcp_resources_vectors.rs`) | Yes (`tests/mcp_resources_vectors_test.cpp` and `tests/tool_meta_test.cpp`, over stdio in both eras; #1983) |
 <!-- generated:capabilities:spec.mcp-resources.status:end -->
@@ -347,5 +375,6 @@ and C++ send
 in `packages/server/src/skills.ts`), Python (`SkillCatalog` in `python/src/afd/server/skills.py`),
 and C++ (`ResourceService` in `packages/cpp/src/mcp_stdio/resources.cpp`) — enforce the S2 RFC 3986
 manifest boundary when the catalog is built, and all four run every case in
-[`vectors/mcp-resources.json`](./vectors/mcp-resources.json). Progress is recorded in the
+[`vectors/mcp-resources.json`](./vectors/mcp-resources.json) except its `resourceTemplates` cases,
+which each language runs once it has R5's templates. Progress is recorded in the
 [status](../docs/features/complete/mcp-resources-skills/STATUS.md).

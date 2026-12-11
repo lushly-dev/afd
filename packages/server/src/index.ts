@@ -310,6 +310,7 @@ export {
 	type ResourceEntry,
 	type ResourceProvider,
 	type ResourcesOption,
+	type ResourceTemplate,
 } from './resources.js';
 // Schema and command definition
 export {

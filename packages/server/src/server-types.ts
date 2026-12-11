@@ -430,6 +430,7 @@ export interface McpServerOptions {
 	 * responses carry `cacheScope: "private"`. Entries are checked when the server is built, and
 	 * creation throws naming the entry that breaks a rule. A `ui://` entry needs the
 	 * `text/html;profile=mcp-app` MIME type; its `_meta.ui` goes on the content a read returns.
+	 * A provider's `templates` (R5) are read and checked once, when the server is built.
 	 * The deprecated `/sse` and `/message` lane serves none of this.
 	 */
 	resources?: ResourcesOption;

@@ -694,6 +694,14 @@
 				"packages/server/src/mcp-auth-resources.test.ts"
 			]
 		},
+		"mcp.resource-templates": {
+			"status": "yes",
+			"note": "(`templates` on a `ResourceProvider`, #4892)",
+			"evidence": [
+				"packages/server/src/resources.ts",
+				"packages/server/src/mcp-resources-vectors.test.ts"
+			]
+		},
 		"mcp.skills": {
 			"status": "yes",
 			"note": "(`skills: new SkillCatalog(...)`, `skillFromDirectory`, optional `directoryRead`)",

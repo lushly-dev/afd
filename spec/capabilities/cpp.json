@@ -677,6 +677,11 @@
 				"packages/cpp/tests/mcp_resources_vectors_test.cpp"
 			]
 		},
+		"mcp.resource-templates": {
+			"status": "planned",
+			"note": "(#4942; answers an empty list)",
+			"evidence": []
+		},
 		"mcp.skills": {
 			"status": "yes",
 			"note": "([#1983](https://github.com/lushly-dev/afd/issues/1983): `StdioServerOptions::skills`, `SkillCatalog`, `skill_from_directory`, optional `directory_read`; zero-dep YAML 1.2 core frontmatter parser)",

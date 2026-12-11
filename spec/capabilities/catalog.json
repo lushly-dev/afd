@@ -387,6 +387,10 @@
 			"label": "MCP resources ([`spec/mcp-resources.md`](../spec/mcp-resources.md#resources)): `resources/list` and `resources/read` from a provider, digests in `_meta[\"dev.afd/digest\"]`"
 		},
 		{
+			"id": "mcp.resource-templates",
+			"label": "MCP resource templates ([`spec/mcp-resources.md`](../spec/mcp-resources.md#r5-headers-templates-and-subscriptions), R5): a provider's templates in `resources/templates/list`"
+		},
+		{
 			"id": "mcp.skills",
 			"label": "Skills over MCP extension ([`spec/mcp-resources.md`](../spec/mcp-resources.md#skills)): `io.modelcontextprotocol/skills`, `skills/list`, `skills/get`, skill files as resources"
 		},
@@ -836,6 +840,9 @@
 				},
 				{
 					"capability": "mcp.resources"
+				},
+				{
+					"capability": "mcp.resource-templates"
 				},
 				{
 					"capability": "mcp.skills"
@@ -1304,6 +1311,10 @@
 					"capability": "mcp.resources",
 					"label": "Resources (R1 to R6)",
 					"view": "res-core"
+				},
+				{
+					"capability": "mcp.resource-templates",
+					"label": "Resource templates (R5)"
 				},
 				{
 					"capability": "mcp.skills",

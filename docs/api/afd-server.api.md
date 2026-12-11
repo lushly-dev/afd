@@ -719,7 +719,18 @@ export interface ResourceEntry {
 }
 export interface ResourceProvider {
 	list(caller?: ResourceCaller): readonly ResourceEntry[];
+	readonly templates?: readonly ResourceTemplate[];
 	read?(uri: string, caller?: ResourceCaller): ResourceContents | undefined | Promise<ResourceContents | undefined>;
+}
+export interface ResourceTemplate {
+	uriTemplate: string;
+	name: string;
+	title?: string;
+	description?: string;
+	icons?: unknown[];
+	annotations?: Record<string, unknown>;
+	mimeType?: string;
+	_meta?: Record<string, unknown>;
 }
 export type ResourcesOption = ResourceProvider | readonly ResourceEntry[];
 export interface RetryOptions {

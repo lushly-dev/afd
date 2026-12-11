@@ -1,5 +1,5 @@
 {
-	"description": "Cases for spec/mcp-resources.md: the tool _meta key rule, a skill catalog served through skills/list, resources/list and resources/read, and catalog checks that must fail. Written by hand; digests are SHA-256 of the exact bytes (text as UTF-8, base64 decoded).",
+	"description": "Cases for spec/mcp-resources.md: the tool _meta key rule, a skill catalog served through skills/list, resources/list and resources/read, catalog checks that must fail, and the resource template rules. Written by hand; digests are SHA-256 of the exact bytes (text as UTF-8, base64 decoded).",
 	"toolMetaKeys": [
 		{
 			"key": "dev.umbel/origin",
@@ -488,6 +488,222 @@
 				}
 			],
 			"entry": "A.md"
+		}
+	],
+	"resourceTemplates": [
+		{
+			"name": "an image by its id",
+			"template": {
+				"uriTemplate": "notes://image/{id}",
+				"name": "Image",
+				"title": "A note's image",
+				"description": "An image by the id a note gives.",
+				"mimeType": "image/png",
+				"_meta": {
+					"com.example/tag": "x"
+				}
+			},
+			"allowed": true
+		},
+		{
+			"name": "two expressions, with no type",
+			"template": {
+				"uriTemplate": "notes://{project}/image/{id}",
+				"name": "x"
+			},
+			"allowed": true
+		},
+		{
+			"name": "an operator, a list, a prefix and an explode",
+			"template": {
+				"uriTemplate": "file:///{+path}{?page:3,tags*}",
+				"name": "x"
+			},
+			"allowed": true
+		},
+		{
+			"name": "percent-encoded literals and names",
+			"template": {
+				"uriTemplate": "notes://a%20b/{a%20b.c}",
+				"name": "x"
+			},
+			"allowed": true
+		},
+		{
+			"name": "an apostrophe, which RFC 6570's erratum 6937 allows",
+			"template": {
+				"uriTemplate": "notes://o'brien/{id}",
+				"name": "x"
+			},
+			"allowed": true
+		},
+		{
+			"name": "the longest prefix",
+			"template": {
+				"uriTemplate": "notes://image/{id:9999}",
+				"name": "x"
+			},
+			"allowed": true
+		},
+		{
+			"name": "a ui:// template with the MCP Apps type",
+			"template": {
+				"uriTemplate": "ui://notes/{view}",
+				"name": "x",
+				"mimeType": "text/html;profile=mcp-app"
+			},
+			"allowed": true
+		},
+		{
+			"name": "no literal scheme",
+			"template": {
+				"uriTemplate": "{scheme}://image/{id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a relative template",
+			"template": {
+				"uriTemplate": "image/{id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "whitespace",
+			"template": {
+				"uriTemplate": "notes://an image/{id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "an expression left open",
+			"template": {
+				"uriTemplate": "notes://image/{id",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a brace with no expression",
+			"template": {
+				"uriTemplate": "notes://image/id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "an empty expression",
+			"template": {
+				"uriTemplate": "notes://image/{}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a variable name with a hyphen",
+			"template": {
+				"uriTemplate": "notes://image/{image-id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "an operator RFC 6570 reserves",
+			"template": {
+				"uriTemplate": "notes://image/{=id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a prefix of 0",
+			"template": {
+				"uriTemplate": "notes://image/{id:0}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a prefix past 9999",
+			"template": {
+				"uriTemplate": "notes://image/{id:10000}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a list with an empty item",
+			"template": {
+				"uriTemplate": "notes://image/{id,}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a variable name with two dots together",
+			"template": {
+				"uriTemplate": "notes://image/{note..id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a broken percent-encoding",
+			"template": {
+				"uriTemplate": "notes://image/%2/{id}",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "no name",
+			"template": {
+				"uriTemplate": "notes://image/{id}",
+				"name": ""
+			},
+			"allowed": false
+		},
+		{
+			"name": "the skill:// scheme",
+			"template": {
+				"uriTemplate": "skill://{name}/SKILL.md",
+				"name": "x"
+			},
+			"allowed": false
+		},
+		{
+			"name": "a ui:// template without the MCP Apps type",
+			"template": {
+				"uriTemplate": "ui://notes/{view}",
+				"name": "x",
+				"mimeType": "text/html"
+			},
+			"allowed": false
+		},
+		{
+			"name": "ui in _meta",
+			"template": {
+				"uriTemplate": "notes://image/{id}",
+				"name": "x",
+				"_meta": {
+					"ui": {}
+				}
+			},
+			"allowed": false
+		},
+		{
+			"name": "a reserved _meta key",
+			"template": {
+				"uriTemplate": "notes://image/{id}",
+				"name": "x",
+				"_meta": {
+					"dev.afd/digest": "x"
+				}
+			},
+			"allowed": false
 		}
 	]
 }
