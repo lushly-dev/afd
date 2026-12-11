@@ -6,11 +6,11 @@ The renderer frame for Loam's worker apps ([phase 7 specification](../../docs/ph
 
 | Part | Where | What |
 | --- | --- | --- |
-| The allow-list | `src/allow.generated.json`, `RENDERER_ALLOW_LIST` | Generated from `@lushly-dev/violet-elements/custom-elements.json` by `scripts/allow-list.mjs` (4.2, D202): the 11 Violet elements and the plain tags, each attribute with a closed value type, the events and the methods. Run `pnpm -F @lushly-dev/loam-renderer generate` after Violet's manifest changes; `test/allow.test.ts` fails while the checked-in file differs |
+| The allow-list | `src/allow.generated.json`, `RENDERER_ALLOW_LIST` | Generated from `@lushly-dev/violet-elements/custom-elements.json` by `scripts/allow-list.mjs` (4.2, D202): the 18 Violet elements and the plain tags, each attribute with a closed value type, the events and the methods. Run `pnpm -F @lushly-dev/loam-renderer generate` after Violet's manifest changes; `test/allow.test.ts` fails while the checked-in file differs |
 | The protocol | `src/protocol.ts` | The operations, answers, refusal reasons and limits of 4.1 and 4.5, the ordered batch of D203 and the two messages the frame takes from its parent (3.3) |
 | The renderer | `src/renderer.ts` | Applies batches on the tree port: `Map` lookups only, ids scoped with the tree's prefix, values admitted by type, the rate and refusal limits, and chunked resyncs |
 | The bootstrap | `src/bootstrap.ts` → `dist/sandbox/renderer/bootstrap.js` | Acts only on its parent's `loam.worker-view` and `loam.host-context`, starts one worker from a `blob:` of the view's code and hands it the tree port and the app port, nothing else (3.5) |
-| The kit | `src/kit.ts` → `dist/sandbox/renderer/kit.js` | Defines the 11 Violet elements |
+| The kit | `src/kit.ts` → `dist/sandbox/renderer/kit.js` | Defines the 18 Violet elements |
 | The module record | `scripts/module-record.mjs` | Writes a build's module record for the desktop's third-party notices: this frame's, the copilot frame's and the shell's |
 
 The root export has no DOM: a kernel command reads `RENDERER_ALLOW_LIST` from `@lushly-dev/loam-renderer`, or the raw file from `@lushly-dev/loam-renderer/allow.generated.json`.

@@ -46,7 +46,7 @@ describe('the SDK root', () => {
 	});
 
 	it('lists the kit named by the specification', () => {
-		expect(KIT_ELEMENT_NAMES_V1).toHaveLength(15);
+		expect(KIT_ELEMENT_NAMES_V1).toHaveLength(22);
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-list');
 		// The documents specification's 9.2: an editor embeds another document by name.
 		expect(KIT_ELEMENT_NAMES_V1).toContain('loam-embed');

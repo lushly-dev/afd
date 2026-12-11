@@ -43784,6 +43784,17 @@
             },
             {
               "kind": "method",
+              "name": "#syncStyles",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Writes the fill's percent and the ticks through the CSSOM, never a `style` attribute, which a\ncontent security policy without `style-src 'unsafe-inline'` refuses (Loam's renderer frame, #4858)."
+            },
+            {
+              "kind": "method",
               "name": "#syncValue",
               "privacy": "private",
               "return": {
@@ -44298,6 +44309,16 @@
               "privacy": "public",
               "readonly": true,
               "default": "`${this.inputId}-supporting`"
+            },
+            {
+              "kind": "field",
+              "name": "tickImage",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "description": "The ticks' `linear-gradient`, or `\"\"` when the range takes none.",
+              "readonly": true
             },
             {
               "kind": "field",

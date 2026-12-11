@@ -9,16 +9,23 @@
  * only after someone gives it a type here.
  */
 
-/** The 11 Violet elements of `KIT_ELEMENT_NAMES_V1` (the SDK's `WORKER_KIT_ELEMENT_NAMES_V1`, 4.2). */
+/** The 18 Violet elements of `KIT_ELEMENT_NAMES_V1` (the SDK's `WORKER_KIT_ELEMENT_NAMES_V1`, 4.2). */
 export const WORKER_KIT_TAGS = [
+	'violet-alert',
 	'violet-badge',
 	'violet-button',
 	'violet-checkbox',
+	'violet-dialog',
 	'violet-divider',
 	'violet-empty-state',
 	'violet-icon',
+	'violet-icon-button',
 	'violet-option',
+	'violet-segment',
+	'violet-segmented-control',
 	'violet-select',
+	'violet-slider',
+	'violet-spinner',
 	'violet-switch',
 	'violet-text-area',
 	'violet-text-field',
@@ -185,6 +192,10 @@ const TYPES = {
 		values: ['none', 'text', 'decimal', 'numeric', 'tel', 'search', 'email', 'url'],
 	},
 	pattern: { type: 'string', maxLength: 256 },
+	'alert-tone': { type: 'enum', values: ['default', 'info', 'success', 'warning', 'danger'] },
+	'alert-announcement': { type: 'enum', values: ['off', 'polite', 'assertive'] },
+	'dialog-type': { type: 'enum', values: ['modal', 'non-modal', 'alert'] },
+	'dialog-padding': { type: 'enum', values: ['none', 'small', 'medium', 'large'] },
 };
 
 /** Every ARIA 1.2 state and property, with ARIA 1.3's braille labels, by its value type. */
@@ -277,6 +288,14 @@ const TYPED = {
 	'violet-text-area rows': 'rows',
 	'violet-badge icon': 'icon',
 	'violet-icon icon': 'icon',
+	'violet-alert tone': 'alert-tone',
+	'violet-alert announcement': 'alert-announcement',
+	'violet-dialog type': 'dialog-type',
+	'violet-dialog padding': 'dialog-padding',
+	'violet-slider value': 'quantity',
+	'violet-slider min': 'quantity',
+	'violet-slider max': 'quantity',
+	'violet-slider step': 'step',
 };
 
 /** `"a" | "b"` as a list of string literals, or `undefined` when the text is anything else. */

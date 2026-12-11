@@ -61,6 +61,8 @@ export type WorkerChildV1 =
 export interface WorkerEventPayloadV1 {
 	value?: string;
 	checked?: boolean;
+	/** Whether a dialog is open after its `open-change`, which a person's Escape or close button can cause. */
+	open?: boolean;
 	detail?: string | number | boolean | null;
 }
 
@@ -519,6 +521,8 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 				if (typeof payload.value === 'string') node.value = payload.value;
 				if (typeof payload.checked === 'boolean') node.checked = payload.checked;
 			}
+			// A dialog the person closed stays closed when a resync builds the tree again.
+			if (node && b === 'open-change' && payload.open === false) node.attributes.delete('open');
 			for (const listener of listeners ?? []) {
 				try {
 					listener(payload);
@@ -548,6 +552,11 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 				}
 			} else {
 				log('warn', `The renderer refused an operation (${String(a)}): ${textOf(b)}`);
+				// A close refused for focus (4.4) leaves the dialog open in the frame, so the copy a resync builds from keeps it.
+				if (a === 'focus' && Array.isArray(b) && b[0] === 'a' && b[2] === 'open' && b[3] === null) {
+					const node = nodes.get(b[1] as number);
+					if (node?.tag !== undefined) node.attributes.set('open', '');
+				}
 			}
 		}
 	};
@@ -699,6 +708,8 @@ export function createRemote(scope: WorkerScopeV1, options: RemoteOptionsV1 = {}
 		queue(['c', id, tag]);
 		const element = new Element(id, tag);
 		for (const [name, value] of Object.entries(attributes ?? {})) element.setAttribute(name, value);
+		// Every dialog is heard closing, so the copy a resync builds from drops `open` whether the view listens or not.
+		if (tag === 'violet-dialog') element.on('open-change', () => {});
 		return element.append(...children);
 	};
 

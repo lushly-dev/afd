@@ -35,17 +35,21 @@ const TAGS = new Map<string, TagRule>(
 );
 const METHODS = new Set<string>(RENDERER_ALLOW_LIST.methods);
 /**
- * What moves focus (4.4, T13): `focus` itself; `reportValidity`, which focuses an invalid control; and
- * `violet-select`'s `show` and `open`, which focus its listbox on the next frame. Each runs only while the frame's
- * document has focus, and is otherwise refused with `focus`.
+ * What moves focus (4.4, T13): `focus` itself; `reportValidity`, which focuses an invalid control; `show` and
+ * setting `open` on `violet-select` and `violet-dialog`, which focus the listbox or the dialog; and `hide` and
+ * removing `open` from an open one, which move focus back to the control that opened it (#4858). Each runs only
+ * while the frame's document has focus, and is otherwise refused with `focus`.
  */
-const FOCUS_METHODS = new Set(['focus', 'reportValidity', 'show']);
+const FOCUS_METHODS = new Set(['focus', 'reportValidity', 'show', 'hide']);
 const FOCUS_ATTRIBUTES = new Set(['open']);
-/** The open elements in `node`'s subtree: attached, each focuses itself on the next frame, as `show` does (4.4). */
+/**
+ * The open elements in `node`'s subtree: attached, each focuses itself on the next frame, as `show` does (4.4). An
+ * element the kit has not upgraded yet holds only the attribute, and opens when it upgrades.
+ */
 const openIn = (node: Node): Array<Element & { open?: boolean }> =>
 	node instanceof Element
 		? [node, ...node.querySelectorAll('*')].filter(
-				(each) => (each as { open?: unknown }).open === true
+				(each) => (each as { open?: unknown }).open === true || each.hasAttribute('open')
 			)
 		: [];
 /** Fields the renderer sets `autocomplete="off"` on itself (4.2): a worker may not name `autocomplete`. */
@@ -239,11 +243,12 @@ export function startRenderer(
 	const full = () => tree.nodes.size - 1 >= RENDERER_LIMITS.nodes;
 
 	const forward = (target: Element, id: number, type: string) => (event: Event) => {
-		const source = target as Element & { value?: unknown; checked?: unknown };
+		const source = target as Element & { value?: unknown; checked?: unknown; open?: unknown };
 		const detail = (event as CustomEvent).detail as unknown;
 		const payload: EventPayload = {};
 		if (typeof source.value === 'string') payload.value = source.value;
 		if (typeof source.checked === 'boolean') payload.checked = source.checked;
+		if (type === 'open-change' && typeof source.open === 'boolean') payload.open = source.open;
 		if (
 			detail === null ||
 			typeof detail === 'string' ||
@@ -292,7 +297,15 @@ export function startRenderer(
 				if (!target || !rule) return refuseOp('node', op);
 				const typeName = rule.attributes.get(name) ?? GLOBAL.get(name);
 				if (typeName === undefined) return refuseOp('attr', op);
-				if (value === null) return target.removeAttribute(name);
+				if (value === null) {
+					// Closing an open select or dialog moves focus back to what opened it, as opening moves it in.
+					const closes =
+						FOCUS_ATTRIBUTES.has(name) &&
+						target.isConnected &&
+						(target as { open?: unknown }).open === true;
+					if (closes && !options.hasFocus()) return refuseOp('focus', op);
+					return target.removeAttribute(name);
+				}
 				if (typeof value !== 'string') return refuseOp('value', op);
 				if (FOCUS_ATTRIBUTES.has(name) && !options.hasFocus()) return refuseOp('focus', op);
 				const admitted = admitValue(typeName, value, prefix);
@@ -415,6 +428,7 @@ export function startRenderer(
 		// A resync that ends while the frame does not have focus attaches no open element: each closes, and is refused.
 		if (!options.hasFocus())
 			for (const open of openIn(built.root)) {
+				open.removeAttribute('open');
 				open.open = false;
 				refuse('focus', ['a', built.idOf.get(open) ?? null, 'open', '']);
 			}

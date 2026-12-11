@@ -1,7 +1,7 @@
 # Worker views
 
 A worker app's view is drawn by Loam's renderer from a tree the worker sends,
-so it uses only the allow-listed kit: 11 Violet elements and 16 plain tags.
+so it uses only the allow-listed kit: 18 Violet elements and 16 plain tags.
 There is **no `class` and no `style`**: the chrome's CSS, tokens and patterns
 in this skill do not apply. The frame's own sheet sets the page surface, text,
 body type, heading font, body padding and the focus ring, in every theme,
@@ -25,6 +25,12 @@ runs, and `app-check` warns of a literal one (`APP_KIT_UNKNOWN`).
 | A symbol | `violet-icon` | `icon`, a registered icon's name; `label`, or `decorative` when text beside it says the same |
 | A break between groups | `violet-divider` | `appearance` `subtle` or `strong`; `orientation` |
 | Nothing to show yet | `violet-empty-state` | `heading`, `message`; `appearance` `plain`, `subtle` or `outline` |
+| A number on a range: a size, an opacity | `violet-slider` | `label`, `min`, `max`, `step`, `value`; `value-text` when the number alone does not say it ("40%"); `show-ticks` |
+| One of a few views or modes, side by side | `violet-segmented-control` with `violet-segment` children | Control: `label`, `value`. Segment: text child, `value`, `disabled` |
+| An action shown as a symbol: a toolbar, a row's hide or delete | `violet-icon-button` with a `violet-icon` child (`decorative`) | `label` (required: the button's name); `appearance` `primary`, `secondary`, `quiet` or `transparent`; `disabled` |
+| A message that stays until it is dealt with: a refusal, a warning | `violet-alert` | Text child; a `span` with `slot="title"`; `tone` `default`, `info`, `success`, `warning` or `danger`; `announcement` `off`, `polite` or `assertive`; `dismissible` |
+| Work under way | `violet-spinner` | `label` ("Generating"), or `decorative` when text beside it says the same; `size` `sm`, `md` or `lg` |
+| A task that interrupts the view: a form, a confirmation | `violet-dialog` | A `span` with `slot="title"`, then its body and a `slot="footer"` group of buttons; `open`; `type` `modal`, `non-modal` or `alert`; `padding`; `no-close-button` |
 
 Every element also takes the global attributes: `id`, `role`, `hidden`,
 `title`, `lang`, `dir`, `tabindex`, `slot`, `data-part` and the `aria-*`
@@ -33,15 +39,22 @@ number or a bounded string, never a URL); a value outside it is refused.
 
 ## Events, values and methods
 
-- Fields and a select send `input` and `change` with `{ value }`; a checkbox
-  and a switch add `{ checked }`. Every tag sends
-  `click`. A `form` sends no `submit`: put the action on its button's `click`.
+- Fields, a select and a slider send `input` and `change` with `{ value }`; a
+  checkbox and a switch add `{ checked }`; a segmented control sends `change`
+  with the chosen segment's `{ value }`. Every tag sends `click`. A `form`
+  sends no `submit`: put the action on its button's `click`.
+- An alert sends `dismiss` when the person dismisses it: remove it then. A
+  dialog sends `open-change` with `{ open }` after any open or close, the
+  view's own included; a close the person made with Escape or the close
+  button comes after a `request-close`, and the view treats it as cancelled.
 - Set what a person sees with `setValue` and `setChecked`; the `value`
   attribute is for the first render.
 - Methods are `focus`, `checkValidity`, `reportValidity`, `show` and `hide`.
-  `focus`, `reportValidity` and `show` (and setting a select's `open`) run only
+  `focus`, `reportValidity`, `show` and `hide` (and setting or removing a
+  select's or a dialog's `open`) run only
   while the view's frame has focus, and are refused otherwise, so move focus
-  only in answer to the person's own action.
+  only in answer to the person's own action. A refused close leaves the
+  dialog open: close it from the click or `change` that ends its task.
 - Never name `autocomplete`: the renderer turns autofill off on text fields
   itself.
 

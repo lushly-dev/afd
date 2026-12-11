@@ -50,8 +50,8 @@ export const CEILINGS = Object.freeze({
 	copilotPanelGzip: 72_800,
 	copilotRuntimeAnthropicGzip: 120_000,
 	copilotRuntimeOpenaiGzip: 120_000,
-	rendererBootstrapMinified: 17_290, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 17,000 → 17,290, measured 16,944. After D115 (D161): phase 7's new row, 14.2's 8,000 from a prototype before D202; step 2 measured 16,231 (its 14.4), and 16,942 with its review's fixes.
-	rendererKitGzip: 36_000, // Phase 7's new row (14.2), measured 33,526 by step 2.
+	rendererBootstrapMinified: 19_400, // #4858's seven worker-kit elements in the allow-list, and a dialog's `open` (phase 7 specification, 14.25), 17,290 → 19,400, measured 19,140. Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 17,000 → 17,290, measured 16,944. After D115 (D161): phase 7's new row, 14.2's 8,000 from a prototype before D202; step 2 measured 16,231 (its 14.4), and 16,942 with its review's fixes.
+	rendererKitGzip: 41_400, // #4858's seven worker-kit elements (phase 7 specification, 14.25), 36,000 → 41,400, measured 40,607. Phase 7's new row (14.2), measured 33,526 by step 2.
 	authMinified: 74_600, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 73,200 → 74,600, measured 73,130.
 	signInMinified: 12_300,
 	accountMenuMinified: 6_000,
@@ -81,7 +81,7 @@ export const CEILINGS = Object.freeze({
 	overlaysMinified: 12_200, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 11,304 to 11,808.
 	inboxMinified: 13_550, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 13,400 → 13,550, measured 13,276. D115: #2801's cut preview, shown whole before Confirm: 12,366 to 13,076.
 	builderMinified: 22_030, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 21,690 → 22,030, measured 21,589. After D115 (D161): phase 7 step 11's Team apps and the Team view's load, 21,330 → 21,690, measured 21,589 (spec 14.11); phase 7 step 9's "Ask the builder to fix", 20,800 → 21,330, measured 21,262 (spec 14.9); step 7's builder section, new, measured 20,398 (spec 14.7).
-	copilotBuilderMinified: 21_020, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 20,810 → 21,020, measured 20,607. After D115 (D161): phase 7 step 9's `builder` profile and its preamble, new, measured 20,450 (spec 14.9).
+	copilotBuilderMinified: 22_820, // #4858's seven worker-kit elements in the builder's preamble (phase 7 specification, 14.25), 21,020 → 22,820, measured 22,452. Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 20,810 → 21,020, measured 20,607. After D115 (D161): phase 7 step 9's `builder` profile and its preamble, new, measured 20,450 (spec 14.9).
 	builderStageMinified: 8_135, // After D115 (D161): phase 7 step 11's Offer to the team, 7,780 → 8,135, measured 8,035 (spec 14.11); #4592's Export tab and the preview's console and view, chunks the stage loads, new, measured 7,622 (spec 14.10).
 	builderTeamMinified: 9_200, // After D115 (D161): phase 7 step 13's Revoke, with its reason and the confirmation naming what stops, 8,025 → 9,200, measured 9,095 (spec 14.16); phase 7 step 12's Install, 7,860 → 8,025, measured 7,924 (spec 14.14); phase 7 step 11's Team view and approval view (10.5), new, approved at 7,760, measured 7,780 after its review's fixes (spec 14.11).
 	kitContentMinified: 8_540, // After D115 (D161): phase 7 step 15's `document-content-get` and `-set`, new, measured 8,370 (spec 14.15).
@@ -599,7 +599,7 @@ const ROWS = [
 	['copilotRuntimeAnthropicGzip', 'The copilot runtime for `anthropic` and `test`, gzip'],
 	['copilotRuntimeOpenaiGzip', 'The copilot runtime for the OpenAI kinds, gzip'],
 	['rendererBootstrapMinified', "The renderer frame's `bootstrap.js`, minified"],
-	['rendererKitGzip', "The renderer frame's `kit.js`, the 11 Violet elements, gzip"],
+	['rendererKitGzip', "The renderer frame's `kit.js`, the 18 Violet elements, gzip"],
 	['authMinified', "The `auth` chunk, Better Auth's client and `SessionSync`, minified"],
 	['signInMinified', 'The `sign-in` chunk, `loam-sign-in-dialog`, minified'],
 	['accountMenuMinified', 'The `account-menu` chunk, `loam-account-menu`, minified'],

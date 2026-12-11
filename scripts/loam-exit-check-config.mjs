@@ -659,7 +659,7 @@ export const P7_BUDGET_ROWS = [
 	'JavaScript, minified',
 	'JavaScript, gzip',
 	"The renderer frame's `bootstrap.js`, minified",
-	"The renderer frame's `kit.js`, the 11 Violet elements",
+	"The renderer frame's `kit.js`, the 18 Violet elements",
 	"The chrome's `worker` chunk",
 	"The chrome's `builder` chunk",
 	"The builder stage's `stage-export` and `preview-surface` chunks",
