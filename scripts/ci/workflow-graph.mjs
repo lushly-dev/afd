@@ -413,6 +413,8 @@ export const WORKFLOW_GRAPH = {
 			'scripts/pack-umbel-release.py',
 			'scripts/release-native.py',
 			'scripts/release/inventory.json',
+			'scripts/release/umbel-targets.json',
+			'scripts/release/umbel_targets.py',
 		],
 	},
 	'umbel.yml': {

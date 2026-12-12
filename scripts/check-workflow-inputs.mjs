@@ -55,6 +55,7 @@ export const WORKFLOW_UNITS = {
 	'umbel-release-build.yml': {
 		dirs: [
 			'endpoints/umbel/first-party',
+			'endpoints/umbel/adapters/hook',
 			'endpoints/umbel/src',
 			'endpoints/umbel/sdk',
 			'endpoints/umbel/store',
@@ -66,6 +67,7 @@ export const WORKFLOW_UNITS = {
 			'endpoints/umbel/plugins/components',
 			'endpoints/umbel/plugins/context',
 			'endpoints/umbel/plugins/curator',
+			'endpoints/umbel/plugins/hello',
 			'endpoints/umbel/plugins/ideas',
 			'endpoints/umbel/plugins/knowledge',
 			'endpoints/umbel/plugins/memory',

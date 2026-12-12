@@ -1,0 +1,79 @@
+{
+	"schemaVersion": 1,
+	"archivePrefix": "umbel",
+	"binaries": ["umbel-first-party", "umbel-hook"],
+	"files": ["LICENSE", "README.md"],
+	"image": {
+		"repository": "ghcr.io/lushly-dev/umbel-first-party",
+		"indexFilePrefix": "umbel-first-party",
+		"binary": "umbel-first-party",
+		"binaryPath": "usr/local/bin/umbel-first-party",
+		"entrypoint": ["/usr/local/bin/umbel-first-party"],
+		"user": "10001:10001",
+		"env": ["UMBEL_WORKSPACE=/data"],
+		"labels": {
+			"io.modelcontextprotocol.server.name": "io.github.lushly-dev/umbel"
+		},
+		"exposedPorts": ["7410/tcp"]
+	},
+	"targets": [
+		{
+			"target": "x86_64-unknown-linux-gnu",
+			"enabled": true,
+			"runner": "ubuntu-24.04",
+			"smokeRunners": ["ubuntu-24.04"],
+			"archiveFormat": "tar.gz",
+			"binaryFormat": "elf-x86_64",
+			"exeSuffix": "",
+			"cargoTargets": ["x86_64-unknown-linux-gnu"],
+			"features": ["store-postgres"],
+			"ociPlatform": {
+				"os": "linux",
+				"architecture": "amd64"
+			},
+			"notes": "glibc 2.39+, built on ubuntu-24.04"
+		},
+		{
+			"target": "aarch64-unknown-linux-gnu",
+			"enabled": true,
+			"runner": "ubuntu-24.04-arm",
+			"smokeRunners": ["ubuntu-24.04-arm"],
+			"archiveFormat": "tar.gz",
+			"binaryFormat": "elf-aarch64",
+			"exeSuffix": "",
+			"cargoTargets": ["aarch64-unknown-linux-gnu"],
+			"features": ["store-postgres"],
+			"ociPlatform": {
+				"os": "linux",
+				"architecture": "arm64"
+			},
+			"notes": "glibc 2.39+, built on ubuntu-24.04-arm"
+		},
+		{
+			"target": "universal-apple-darwin",
+			"enabled": true,
+			"runner": "macos-15",
+			"smokeRunners": ["macos-15", "macos-15-intel"],
+			"archiveFormat": "tar.gz",
+			"binaryFormat": "macho-universal",
+			"exeSuffix": "",
+			"cargoTargets": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+			"features": ["store-postgres"],
+			"ociPlatform": null,
+			"notes": "Universal macOS binary (aarch64-apple-darwin + x86_64-apple-darwin joined with lipo)"
+		},
+		{
+			"target": "x86_64-pc-windows-msvc",
+			"enabled": false,
+			"runner": "windows-2025",
+			"smokeRunners": ["windows-2025"],
+			"archiveFormat": "zip",
+			"binaryFormat": "pe32plus-x86_64",
+			"exeSuffix": ".exe",
+			"cargoTargets": ["x86_64-pc-windows-msvc"],
+			"features": [],
+			"ociPlatform": null,
+			"notes": "Built without store-postgres (D263); enabled once phase 7 section 3.4 (#4918) holds"
+		}
+	]
+}

@@ -1,10 +1,10 @@
-# Build and smoke-test the umbel-first-party preview binary archive and OCI container image
-# (first-hosted-release.spec.md, step R2; #3625).
+# Build and smoke-test the multi-platform Umbel release archives and two-platform OCI image index
+# (first-hosted-release.spec.md, #3625; phase 7 distribution spec sections 3.1 to 3.3, #4917).
 #
 # Runs on pull requests, merge groups, pushes to main, workflow_dispatch, and via workflow_call
 # from publish-umbel.yml on `umbel-v*` tags. Never publishes anything: all outputs stay attached
-# to the workflow run as artifacts so `smoke` (and, on tags, `publish-umbel.yml`'s `publish` job)
-# consumes the exact built bytes.
+# to the workflow run as artifacts so `smoke`, `assemble` and (on tags) `publish-umbel.yml`
+# consume the exact built bytes.
 name: Umbel Release Build
 
 on:
@@ -20,6 +20,8 @@ on:
       - 'scripts/pack-umbel-release.py'
       - 'scripts/release-native.py'
       - 'scripts/release/inventory.json'
+      - 'scripts/release/umbel-targets.json'
+      - 'scripts/release/umbel_targets.py'
       - '.github/workflows/umbel-release-build.yml'
       - '.github/workflows/queue.yml'
   # The merge queue. No path filter applies to it: the `queue` job below does that work.
@@ -36,6 +38,8 @@ on:
       - 'scripts/pack-umbel-release.py'
       - 'scripts/release-native.py'
       - 'scripts/release/inventory.json'
+      - 'scripts/release/umbel-targets.json'
+      - 'scripts/release/umbel_targets.py'
       - '.github/workflows/umbel-release-build.yml'
       - '.github/workflows/queue.yml'
   workflow_dispatch:
@@ -49,19 +53,16 @@ on:
     outputs:
       version:
         description: Built umbel-first-party crate version
-        value: ${{ jobs.build.outputs.version }}
+        value: ${{ jobs.assemble.outputs.version }}
       commit:
         description: Built git commit SHA
-        value: ${{ jobs.build.outputs.commit }}
-      tarball_name:
-        description: Packed binary tarball filename
-        value: ${{ jobs.build.outputs.tarball_name }}
-      tarball_sha256:
-        description: Packed binary tarball SHA-256 hex digest
-        value: ${{ jobs.build.outputs.tarball_sha256 }}
-      oci_tar_name:
-        description: Saved OCI image tarball filename
-        value: ${{ jobs.build.outputs.oci_tar_name }}
+        value: ${{ jobs.assemble.outputs.commit }}
+      oci_index_tar_name:
+        description: Merged two-platform OCI image index tarball filename
+        value: ${{ jobs.assemble.outputs.oci_index_tar_name }}
+      oci_index_digest:
+        description: Merged two-platform OCI image index digest
+        value: ${{ jobs.assemble.outputs.oci_index_digest }}
   # A push to main the merge queue already passed skips its suites (#4030), so this daily run
   # is the backstop: it re-saves main's caches after eviction and catches drift.
   schedule:
@@ -87,19 +88,18 @@ jobs:
     with:
       workflow: umbel-release-build.yml
 
-  build:
-    name: Build binary archive and OCI image
+  plan:
+    name: Plan release target matrix
     needs: queue
     if: needs.queue.outputs.run == 'true'
-    # ubuntu-24.04 pins the glibc 2.39 build floor, compatible with debian:trixie-slim (glibc 2.41).
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.pack.outputs.version }}
-      commit: ${{ steps.pack.outputs.commit }}
-      tarball_name: ${{ steps.pack.outputs.tarball_name }}
-      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
-      oci_tar_name: ${{ steps.pack.outputs.oci_tar_name }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      source_date_epoch: ${{ steps.plan.outputs.source_date_epoch }}
+      build_matrix: ${{ steps.plan.outputs.build_matrix }}
+      smoke_matrix: ${{ steps.plan.outputs.smoke_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,22 +119,8 @@ jobs:
           python3 scripts/release-native.py --root .
           --unit umbel-first-party --route github-release-oci --tag "$RELEASE_TAG"
 
-      - name: Install Rust toolchain
-        working-directory: endpoints/umbel
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: endpoints/umbel
-          key: umbel-first-party-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build umbel-first-party release binary
-        working-directory: endpoints/umbel
-        run: cargo build --locked --release -p umbel-first-party --features store-postgres --bin umbel-first-party
-
-      - name: Pack tarball, checksums and OCI image from the exact built binary
-        id: pack
+      - name: Emit target matrices and version metadata
+        id: plan
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
@@ -146,42 +132,505 @@ jobs:
             exit 1
           fi
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
-          ARTIFACT_DIR="$RUNNER_TEMP/umbel-release-artifacts"
-          DOCKER_CTX="$RUNNER_TEMP/umbel-docker-ctx"
-          rm -rf "$ARTIFACT_DIR" "$DOCKER_CTX"
-          mkdir -p "$ARTIFACT_DIR"
-
-          PACK_OUT=$(python3 scripts/pack-umbel-release.py pack \
-            --root . \
-            --binary endpoints/umbel/target/release/umbel-first-party \
-            --version "$VERSION" \
-            --output-dir "$ARTIFACT_DIR" \
-            --stage-docker "$DOCKER_CTX" \
-            --source-date-epoch "$SOURCE_DATE_EPOCH")
-          echo "$PACK_OUT"
-          TARBALL_NAME=$(printf '%s\n' "$PACK_OUT" | sed -n 's/^tarball=//p')
-          TARBALL_SHA256=$(printf '%s\n' "$PACK_OUT" | sed -n 's/^tarball_sha256=//p')
-
-          IMAGE_REF="ghcr.io/lushly-dev/umbel-first-party:${VERSION}"
-          OCI_TAR_NAME="umbel-first-party-${VERSION}-linux-amd64.oci.tar"
-          docker build \
-            --platform linux/amd64 \
-            --provenance=false \
-            --sbom=false \
-            -f endpoints/umbel/first-party/Containerfile \
-            --build-arg "UMBEL_VERSION=${VERSION}" \
-            --build-arg "UMBEL_REVISION=${COMMIT}" \
-            -t "$IMAGE_REF" \
-            "$DOCKER_CTX"
-          docker save -o "$ARTIFACT_DIR/$OCI_TAR_NAME" "$IMAGE_REF"
-          (cd "$ARTIFACT_DIR" && sha256sum "$OCI_TAR_NAME" > "${OCI_TAR_NAME}.sha256")
-
+          BUILD_MATRIX=$(python3 scripts/pack-umbel-release.py matrix --root . --only build)
+          SMOKE_MATRIX=$(python3 scripts/pack-umbel-release.py matrix --root . --only smoke)
           {
             echo "version=$VERSION"
             echo "commit=$COMMIT"
-            echo "tarball_name=$TARBALL_NAME"
-            echo "tarball_sha256=$TARBALL_SHA256"
-            echo "oci_tar_name=$OCI_TAR_NAME"
+            echo "source_date_epoch=$SOURCE_DATE_EPOCH"
+            echo "build_matrix=$BUILD_MATRIX"
+            echo "smoke_matrix=$SMOKE_MATRIX"
+          } >> "$GITHUB_OUTPUT"
+
+  hello-component:
+    name: Build hello wasm32-wasip2 smoke component
+    needs: queue
+    if: needs.queue.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        working-directory: endpoints/umbel
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: endpoints/umbel
+          key: umbel-release-hello-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build hello component for wasm32-wasip2
+        working-directory: endpoints/umbel
+        run: >-
+          cargo build --locked --release --target wasm32-wasip2
+          -p umbel-plugin-hello --features component
+
+      - name: Stage hello component plugin bundle
+        run: |
+          set -euo pipefail
+          BUNDLE="$RUNNER_TEMP/hello-component"
+          rm -rf "$BUNDLE"
+          mkdir -p "$BUNDLE"
+          cp endpoints/umbel/plugins/hello/manifests/component.toml "$BUNDLE/umbel-plugin.toml"
+          cp endpoints/umbel/target/wasm32-wasip2/release/umbel_plugin_hello.wasm "$BUNDLE/hello.wasm"
+          cp -r endpoints/umbel/plugins/hello/packs "$BUNDLE/packs"
+          cp -r endpoints/umbel/plugins/hello/skills "$BUNDLE/skills"
+          cp -r endpoints/umbel/plugins/hello/schemas "$BUNDLE/schemas"
+
+      - name: Upload hello component bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: umbel-smoke-hello-component
+          path: ${{ runner.temp }}/hello-component/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.build_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust toolchain
+        working-directory: endpoints/umbel
+        shell: bash
+        env:
+          IS_UNIVERSAL_MACOS: ${{ matrix.is_universal_macos }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          if [ "$IS_UNIVERSAL_MACOS" = "true" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: endpoints/umbel
+          key: umbel-release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build umbel-first-party release binary (store-postgres)
+        if: ${{ !matrix.is_universal_macos && matrix.features == 'store-postgres' }}
+        working-directory: endpoints/umbel
+        shell: bash
+        run: cargo build --locked --release -p umbel-first-party --features store-postgres --bin umbel-first-party
+
+      - name: Build umbel-first-party release binary (no store-postgres)
+        if: ${{ !matrix.is_universal_macos && matrix.features == '' }}
+        working-directory: endpoints/umbel
+        shell: bash
+        run: cargo build --locked --release -p umbel-first-party --bin umbel-first-party
+
+      - name: Build umbel-hook release binary
+        if: ${{ !matrix.is_universal_macos }}
+        working-directory: endpoints/umbel
+        shell: bash
+        run: cargo build --locked --release -p umbel-hook --bin umbel-hook
+
+      - name: Build universal macOS release binaries
+        if: ${{ matrix.is_universal_macos }}
+        working-directory: endpoints/umbel
+        shell: bash
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          set -euo pipefail
+          for arch_target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --locked --release --target "$arch_target" -p umbel-first-party --features "$FEATURES" --bin umbel-first-party
+            cargo build --locked --release --target "$arch_target" -p umbel-hook --bin umbel-hook
+          done
+          mkdir -p "$RUNNER_TEMP/universal-bin"
+          lipo -create \
+            target/aarch64-apple-darwin/release/umbel-first-party \
+            target/x86_64-apple-darwin/release/umbel-first-party \
+            -output "$RUNNER_TEMP/universal-bin/umbel-first-party"
+          lipo -create \
+            target/aarch64-apple-darwin/release/umbel-hook \
+            target/x86_64-apple-darwin/release/umbel-hook \
+            -output "$RUNNER_TEMP/universal-bin/umbel-hook"
+          chmod 0755 "$RUNNER_TEMP/universal-bin/umbel-first-party" "$RUNNER_TEMP/universal-bin/umbel-hook"
+
+      - name: Pack target archive and record binary sizes
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXE_SUFFIX: ${{ matrix.exe_suffix }}
+          IS_UNIVERSAL_MACOS: ${{ matrix.is_universal_macos }}
+          OCI_OS: ${{ matrix.oci_os }}
+          OCI_ARCH: ${{ matrix.oci_arch }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          ARTIFACT_DIR="$RUNNER_TEMP/umbel-target-artifacts"
+          METRICS_DIR="$RUNNER_TEMP/umbel-target-metrics"
+          DOCKER_CTX="$RUNNER_TEMP/umbel-docker-ctx"
+          rm -rf "$ARTIFACT_DIR" "$METRICS_DIR" "$DOCKER_CTX"
+          mkdir -p "$ARTIFACT_DIR" "$METRICS_DIR"
+
+          if [ "$IS_UNIVERSAL_MACOS" = "true" ]; then
+            BIN_PATH="$RUNNER_TEMP/universal-bin/umbel-first-party"
+            HOOK_PATH="$RUNNER_TEMP/universal-bin/umbel-hook"
+          else
+            BIN_PATH="endpoints/umbel/target/release/umbel-first-party${EXE_SUFFIX}"
+            HOOK_PATH="endpoints/umbel/target/release/umbel-hook${EXE_SUFFIX}"
+          fi
+
+          PACK_ARGS=(
+            scripts/pack-umbel-release.py pack
+            --root .
+            --target "$TARGET"
+            --binary "$BIN_PATH"
+            --hook-binary "$HOOK_PATH"
+            --version "$VERSION"
+            --output-dir "$ARTIFACT_DIR"
+            --source-date-epoch "$SOURCE_DATE_EPOCH"
+          )
+          if [ -n "$OCI_ARCH" ]; then
+            PACK_ARGS+=(--stage-docker "$DOCKER_CTX")
+          fi
+
+          PACK_OUT=$(python "${PACK_ARGS[@]}")
+          echo "$PACK_OUT"
+
+          ARCHIVE_NAME=$(printf '%s\n' "$PACK_OUT" | tr -d '\r' | sed -n 's/^archive=//p')
+          BINARY_BYTES=$(printf '%s\n' "$PACK_OUT" | tr -d '\r' | sed -n 's/^binary_bytes=//p')
+          HOOK_BYTES=$(printf '%s\n' "$PACK_OUT" | tr -d '\r' | sed -n 's/^hook_bytes=//p')
+
+          python - "$METRICS_DIR/size-${TARGET}.json" "$TARGET" "$ARCHIVE_NAME" "$ARTIFACT_DIR/$ARCHIVE_NAME" "$BINARY_BYTES" "$HOOK_BYTES" <<'PY'
+          import json, pathlib, sys
+          out, target, archive_name, archive_path, bin_bytes, hook_bytes = sys.argv[1:7]
+          payload = {
+              "target": target,
+              "archive": archive_name,
+              "archive_bytes": pathlib.Path(archive_path).stat().st_size,
+              "first_party_bytes": int(bin_bytes),
+              "hook_bytes": int(hook_bytes),
+          }
+          pathlib.Path(out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          if [ -n "$OCI_ARCH" ]; then
+            IMAGE_REF="ghcr.io/lushly-dev/umbel-first-party:${VERSION}"
+            OCI_TAR_NAME="umbel-first-party-${VERSION}-${OCI_OS}-${OCI_ARCH}.oci.tar"
+            docker build \
+              --platform "${OCI_OS}/${OCI_ARCH}" \
+              --provenance=false \
+              --sbom=false \
+              -f endpoints/umbel/first-party/Containerfile \
+              --build-arg "UMBEL_VERSION=${VERSION}" \
+              --build-arg "UMBEL_REVISION=${COMMIT}" \
+              -t "$IMAGE_REF" \
+              "$DOCKER_CTX"
+            docker save -o "$ARTIFACT_DIR/$OCI_TAR_NAME" "$IMAGE_REF"
+            (cd "$ARTIFACT_DIR" && sha256sum "$OCI_TAR_NAME" > "${OCI_TAR_NAME}.sha256")
+          fi
+
+      - name: Upload target artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: umbel-target-${{ matrix.target }}
+          path: ${{ runner.temp }}/umbel-target-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload target size metrics
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: umbel-metrics-${{ matrix.target }}
+          path: ${{ runner.temp }}/umbel-target-metrics/
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: Smoke (${{ matrix.target }} on ${{ matrix.runner }})
+    needs: [plan, build, hello-component]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.smoke_matrix) }}
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Download target artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: umbel-target-${{ matrix.target }}
+          path: ${{ runner.temp }}/umbel-dist
+
+      - name: Download hello component bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: umbel-smoke-hello-component
+          path: ${{ runner.temp }}/hello-component
+
+      - name: Native smoke test (checksum, versions, init, workspace doctor, hello component)
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SMOKE_RUNNER: ${{ matrix.runner }}
+          ARCHIVE_FORMAT: ${{ matrix.archive_format }}
+          EXE_SUFFIX: ${{ matrix.exe_suffix }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/umbel-smoke-metrics"
+          python - <<'PY'
+          import hashlib, json, os, pathlib, shutil, subprocess, tarfile, tempfile, time, zipfile
+
+          dist = pathlib.Path(os.environ["RUNNER_TEMP"]) / "umbel-dist"
+          hello_src = pathlib.Path(os.environ["RUNNER_TEMP"]) / "hello-component"
+          metrics_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "umbel-smoke-metrics"
+          target = os.environ["TARGET"]
+          runner = os.environ["SMOKE_RUNNER"]
+          archive_format = os.environ["ARCHIVE_FORMAT"]
+          exe_suffix = os.environ["EXE_SUFFIX"]
+          version = os.environ["VERSION"]
+
+          stem = f"umbel-{version}-{target}"
+          archive_name = f"{stem}.{archive_format}"
+          archive_path = dist / archive_name
+          sha_path = dist / f"{archive_name}.sha256"
+
+          # 1. Verify archive checksum sidecar.
+          actual_sha = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          expected_line = f"{actual_sha}  {archive_name}\n"
+          recorded = sha_path.read_text(encoding="utf-8")
+          assert recorded == expected_line, f"Checksum mismatch: {recorded!r} != {expected_line!r}"
+
+          with tempfile.TemporaryDirectory(prefix="umbel-smoke-") as tmp:
+              tmp_path = pathlib.Path(tmp)
+              unpack_dir = tmp_path / "unpack"
+              unpack_dir.mkdir()
+              if archive_format == "tar.gz":
+                  with tarfile.open(archive_path, "r:gz") as tf:
+                      tf.extractall(unpack_dir, filter="data")
+              elif archive_format == "zip":
+                  with zipfile.ZipFile(archive_path, "r") as zf:
+                      zf.extractall(unpack_dir)
+              else:
+                  raise RuntimeError(f"Unsupported archive_format: {archive_format}")
+
+              root = unpack_dir / stem
+              first_party = root / f"umbel-first-party{exe_suffix}"
+              hook_bin = root / f"umbel-hook{exe_suffix}"
+              for required in (first_party, hook_bin, root / "LICENSE", root / "README.md"):
+                  assert required.is_file(), f"Missing expected archive member: {required}"
+
+              def run_cmd(argv, *, cwd=None):
+                  res = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+                  assert res.returncode == 0, (
+                      f"Command failed ({res.returncode}): {argv}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+                  )
+                  return res.stdout
+
+              def run_cmd_bytes(argv, *, cwd=None):
+                  res = subprocess.run(argv, cwd=cwd, capture_output=True)
+                  assert res.returncode == 0, (
+                      f"Command failed ({res.returncode}): {argv}\nstdout:\n{res.stdout!r}\nstderr:\n{res.stderr!r}"
+                  )
+                  return res.stdout
+
+              # 2. Exact --version for both binaries (raw bytes: LF or CRLF only, never bare CR).
+              fp_ver = run_cmd_bytes([str(first_party), "--version"])
+              assert fp_ver in (
+                  f"umbel-first-party {version}\n".encode("utf-8"),
+                  f"umbel-first-party {version}\r\n".encode("utf-8"),
+              ), f"Unexpected first-party --version: {fp_ver!r}"
+              hook_ver = run_cmd_bytes([str(hook_bin), "--version"])
+              assert hook_ver in (
+                  f"umbel-hook {version}\n".encode("utf-8"),
+                  f"umbel-hook {version}\r\n".encode("utf-8"),
+              ), f"Unexpected hook --version: {hook_ver!r}"
+
+              # 3. Workspace init and workspace doctor healthy.
+              ws = tmp_path / "ws"
+              run_cmd([str(first_party), "init", str(ws)])
+              doctor_out = run_cmd([str(first_party), "--workspace", str(ws), "workspace", "doctor"])
+              doctor = json.loads(doctor_out)
+              assert doctor.get("success") is True, f"workspace doctor failed: {doctor}"
+              assert doctor.get("data", {}).get("healthy") is True, f"workspace doctor unhealthy: {doctor}"
+
+              # 4. Install hello wasm32-wasip2 component, enable it, measure load+call time, verify hello greet.
+              hello_dest = ws / "plugins" / "hello"
+              shutil.copytree(hello_src, hello_dest)
+              cfg_path = ws / "umbel.toml"
+              cfg_text = cfg_path.read_text(encoding="utf-8")
+              cfg_path.write_text(
+                  cfg_text
+                  + '\n[plugins]\nenabled = ["hello"]\n\n[plugins.hello]\nsource = "plugins/hello"\n',
+                  encoding="utf-8",
+              )
+
+              t0 = time.perf_counter()
+              greet_out = run_cmd(
+                  [str(first_party), "--workspace", str(ws), "hello", "greet", "name=Smoke"],
+                  cwd=ws,
+              )
+              elapsed_ms = (time.perf_counter() - t0) * 1000.0
+              greet = json.loads(greet_out)
+              assert greet.get("success") is True, f"hello greet failed: {greet}"
+              assert greet.get("data", {}).get("greeting") == "Hello, Smoke!", f"Unexpected greeting: {greet}"
+
+              print(f"Native smoke passed for {target} on {runner}: hello component load+greet = {elapsed_ms:.1f} ms")
+              metric = {
+                  "target": target,
+                  "runner": runner,
+                  "hello_component_call_ms": round(elapsed_ms, 1),
+              }
+              (metrics_dir / f"smoke-{target}-{runner}.json").write_text(
+                  json.dumps(metric, indent=2) + "\n", encoding="utf-8"
+              )
+          PY
+
+      - name: Verify Linux OCI container image (version, init, doctor, serve --stdio --init-if-empty)
+        if: matrix.is_linux
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          OCI_OS: ${{ matrix.oci_os }}
+          OCI_ARCH: ${{ matrix.oci_arch }}
+        run: |
+          set -euo pipefail
+          OCI_TAR_NAME="umbel-first-party-${VERSION}-${OCI_OS}-${OCI_ARCH}.oci.tar"
+          (cd "$RUNNER_TEMP/umbel-dist" && sha256sum -c "${OCI_TAR_NAME}.sha256")
+          docker load -i "$RUNNER_TEMP/umbel-dist/$OCI_TAR_NAME"
+          IMAGE_REF="ghcr.io/lushly-dev/umbel-first-party:${VERSION}"
+
+          # Verify Containerfile label, exposed port, user, and absence of HEALTHCHECK.
+          inspect_file="$RUNNER_TEMP/oci-inspect.json"
+          docker inspect "$IMAGE_REF" > "$inspect_file"
+          python - "$inspect_file" <<'PY'
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          assert len(data) == 1
+          cfg = data[0]["Config"]
+          assert cfg.get("User") == "10001:10001", cfg.get("User")
+          assert cfg.get("Labels", {}).get("io.modelcontextprotocol.server.name") == "io.github.lushly-dev/umbel", cfg.get("Labels")
+          assert "7410/tcp" in (cfg.get("ExposedPorts") or {}), cfg.get("ExposedPorts")
+          assert cfg.get("Healthcheck") is None, cfg.get("Healthcheck")
+          PY
+
+          got=$(docker run --rm "$IMAGE_REF" --version)
+          expected="umbel-first-party ${VERSION}"
+          if [ "$got" != "$expected" ]; then
+            echo "OCI --version mismatch: got [$got], expected [$expected]" >&2
+            exit 1
+          fi
+
+          # Fresh volume for init + workspace doctor (both explicit --workspace and default UMBEL_WORKSPACE=/data).
+          vol="umbel-oci-smoke-$$"
+          vol_init="umbel-oci-init-empty-$$"
+          trap 'docker volume rm -f "$vol" "$vol_init" >/dev/null 2>&1 || true' EXIT
+          docker volume create "$vol" >/dev/null
+          docker run --rm -v "$vol:/data" "$IMAGE_REF" init /data
+          doctor=$(docker run --rm -v "$vol:/data" "$IMAGE_REF" --workspace /data workspace doctor)
+          echo "$doctor"
+          echo "$doctor" | grep -q '"healthy": true'
+          doctor_default=$(docker run --rm -v "$vol:/data" "$IMAGE_REF" workspace doctor)
+          echo "$doctor_default" | grep -q '"healthy": true'
+
+          # Spec 9.4: serve --stdio --init-if-empty on an empty volume answers MCP initialize.
+          docker volume create "$vol_init" >/dev/null
+          init_req='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"0.1.0"}}}'
+          init_resp=$(printf '%s\n' "$init_req" | docker run --rm -i -v "$vol_init:/data" "$IMAGE_REF" serve --stdio --init-if-empty)
+          echo "$init_resp"
+          VERSION="$VERSION" python - "$init_resp" <<'PY'
+          import json, os, sys
+          lines = [line for line in sys.argv[1].splitlines() if line.strip()]
+          assert lines, "Empty MCP initialize response"
+          resp = json.loads(lines[0])
+          info = resp.get("result", {}).get("serverInfo", {})
+          assert info.get("name") == "umbel-first-party", resp
+          assert info.get("version") == os.environ["VERSION"], resp
+          PY
+
+      - name: Upload smoke timing metrics
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: umbel-smoke-metrics-${{ matrix.target }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/umbel-smoke-metrics/
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble:
+    name: Assemble SHA256SUMS, two-platform OCI index and inspect
+    needs: [plan, build, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ needs.plan.outputs.version }}
+      commit: ${{ needs.plan.outputs.commit }}
+      oci_index_tar_name: ${{ steps.assemble.outputs.oci_index_tar }}
+      oci_index_digest: ${{ steps.assemble.outputs.oci_index_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Download all target artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: umbel-target-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/umbel-raw
+
+      - name: Download build and smoke metrics
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: umbel-*metrics-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/umbel-metrics
+
+      - name: Write SHA256SUMS and merge two-platform OCI image index
+        id: assemble
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/umbel-release-artifacts"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          OUT=$(python3 scripts/pack-umbel-release.py assemble \
+            --root . \
+            --version "$VERSION" \
+            --input-dir "$RUNNER_TEMP/umbel-raw" \
+            --output-dir "$OUT_DIR" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH")
+          echo "$OUT"
+          {
+            echo "oci_index_tar=$(printf '%s\n' "$OUT" | sed -n 's/^oci_index_tar=//p')"
+            echo "oci_index_digest=$(printf '%s\n' "$OUT" | sed -n 's/^oci_index_digest=//p')"
           } >> "$GITHUB_OUTPUT"
 
       - name: Inspect built release artifacts (PR / main / dispatch)
@@ -202,11 +651,77 @@ jobs:
           --artifacts "$RUNNER_TEMP/umbel-release-artifacts"
           --receipt "$RUNNER_TEMP/native-umbel-receipt.json"
 
-      - name: Upload release artifacts
+      - name: Record binary sizes and component compile times
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          OCI_INDEX_DIGEST: ${{ steps.assemble.outputs.oci_index_digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/umbel-summary"
+          python3 - "$RUNNER_TEMP/umbel-metrics" "$RUNNER_TEMP/umbel-summary/sizes.json" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os, pathlib, sys
+          metrics_dir = pathlib.Path(sys.argv[1])
+          sizes_out = pathlib.Path(sys.argv[2])
+          summary_path = pathlib.Path(sys.argv[3])
+
+          sizes = {}
+          for path in sorted(metrics_dir.glob("size-*.json")):
+              item = json.loads(path.read_text(encoding="utf-8"))
+              sizes[item["target"]] = item
+          sizes_out.write_text(json.dumps(sizes, indent=2) + "\n", encoding="utf-8")
+
+          smokes = [
+              json.loads(path.read_text(encoding="utf-8"))
+              for path in sorted(metrics_dir.glob("smoke-*.json"))
+          ]
+
+          lines = [
+              f"### Umbel release build `{os.environ['VERSION']}`",
+              "",
+              f"- Multi-platform OCI index digest: `{os.environ['OCI_INDEX_DIGEST']}`",
+              "",
+              "#### Binary and archive sizes",
+              "",
+              "| Target | `umbel-first-party` | `umbel-hook` | Archive |",
+              "| --- | ---: | ---: | ---: |",
+          ]
+          for target, item in sorted(sizes.items()):
+              fp_mb = item["first_party_bytes"] / (1024 * 1024)
+              hook_kb = item["hook_bytes"] / 1024
+              arch_mb = item["archive_bytes"] / (1024 * 1024)
+              lines.append(
+                  f"| `{target}` | {fp_mb:.2f} MiB ({item['first_party_bytes']:,} B) | "
+                  f"{hook_kb:.1f} KiB ({item['hook_bytes']:,} B) | {arch_mb:.2f} MiB |"
+              )
+          lines.extend([
+              "",
+              "#### Native smoke & component compile/call timing (`hello greet`)",
+              "",
+              "| Target | Runner | `hello greet` (wasm32-wasip2 compile + call) |",
+              "| --- | --- | ---: |",
+          ])
+          for item in smokes:
+              lines.append(
+                  f"| `{item['target']}` | `{item['runner']}` | {item['hello_component_call_ms']:.1f} ms |"
+              )
+          lines.append("")
+          with summary_path.open("a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines))
+          PY
+
+      - name: Upload assembled release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: umbel-first-party-release-artifacts
           path: ${{ runner.temp }}/umbel-release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload release size metrics
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: umbel-first-party-release-metrics
+          path: ${{ runner.temp }}/umbel-summary/sizes.json
           if-no-files-found: error
           retention-days: 7
 
@@ -218,79 +733,3 @@ jobs:
           path: ${{ runner.temp }}/native-umbel-receipt.json
           if-no-files-found: error
           retention-days: 7
-
-  smoke:
-    name: Smoke-test tarball and OCI image in clean containers
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Download release artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: umbel-first-party-release-artifacts
-          path: ${{ runner.temp }}/umbel-dist
-
-      - name: Verify binary tarball in clean container (no toolchain, no checkout)
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-          TARBALL_NAME: ${{ needs.build.outputs.tarball_name }}
-        run: |
-          set -euo pipefail
-          # Same pinned debian:trixie-slim base as Containerfile; zero Rust toolchain and zero checkout.
-          docker run --rm \
-            -e "VERSION=$VERSION" \
-            -e "TARBALL_NAME=$TARBALL_NAME" \
-            -v "$RUNNER_TEMP/umbel-dist:/dist:ro" \
-            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
-            sh -eu -c '
-              cd /dist
-              sha256sum -c "${TARBALL_NAME}.sha256"
-              sha256sum -c SHA256SUMS
-              mkdir -p /tmp/unpack /tmp/ws
-              tar -xzf "/dist/${TARBALL_NAME}" -C /tmp/unpack
-              root="/tmp/unpack/umbel-first-party-${VERSION}-x86_64-unknown-linux-gnu"
-              test -f "$root/LICENSE"
-              test -f "$root/README.md"
-              test -x "$root/umbel-first-party"
-              got=$("$root/umbel-first-party" --version)
-              expected="umbel-first-party ${VERSION}"
-              if [ "$got" != "$expected" ]; then
-                echo "Tarball --version mismatch: got [$got], expected [$expected]" >&2
-                exit 1
-              fi
-              "$root/umbel-first-party" init /tmp/ws
-              doctor=$("$root/umbel-first-party" --workspace /tmp/ws workspace doctor)
-              echo "$doctor"
-              echo "$doctor" | grep -q "\"healthy\": true"
-            '
-
-      - name: Verify OCI container image (version, init and workspace doctor)
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-          OCI_TAR_NAME: ${{ needs.build.outputs.oci_tar_name }}
-        run: |
-          set -euo pipefail
-          (cd "$RUNNER_TEMP/umbel-dist" && sha256sum -c "${OCI_TAR_NAME}.sha256")
-          docker load -i "$RUNNER_TEMP/umbel-dist/$OCI_TAR_NAME"
-          IMAGE_REF="ghcr.io/lushly-dev/umbel-first-party:${VERSION}"
-
-          got=$(docker run --rm "$IMAGE_REF" --version)
-          expected="umbel-first-party ${VERSION}"
-          if [ "$got" != "$expected" ]; then
-            echo "OCI --version mismatch: got [$got], expected [$expected]" >&2
-            exit 1
-          fi
-
-          # Use a fresh Docker volume so Docker inherits Containerfile's /data ownership (10001:10001, 0700)
-          # without needing root on the runner or leaving non-runner-owned files in $RUNNER_TEMP.
-          vol="umbel-oci-smoke-$$"
-          trap 'docker volume rm -f "$vol" >/dev/null 2>&1 || true' EXIT
-          docker volume create "$vol" >/dev/null
-          docker run --rm -v "$vol:/data" "$IMAGE_REF" init /data
-          doctor=$(docker run --rm -v "$vol:/data" "$IMAGE_REF" --workspace /data workspace doctor)
-          echo "$doctor"
-          echo "$doctor" | grep -q '"healthy": true'
-          # Also confirm default UMBEL_WORKSPACE=/data works without --workspace.
-          doctor_default=$(docker run --rm -v "$vol:/data" "$IMAGE_REF" workspace doctor)
-          echo "$doctor_default" | grep -q '"healthy": true'
