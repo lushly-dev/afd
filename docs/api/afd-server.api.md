@@ -221,6 +221,27 @@ export interface DirectRegistryOptions {
 	maxBatchParallelism?: number;
 	maxValidationIssues?: number;
 }
+export interface DirectSkillCapabilities {
+	resources: { subscribe: false; listChanged: false; };
+	extensions: { "io.modelcontextprotocol/skills": { directoryRead?: true; }; };
+}
+export interface DirectSkillCatalog {
+	readonly directoryRead: boolean;
+	readonly size: number;
+	readonly capabilities: DirectSkillCapabilities;
+	entries(): SkillEntry[];
+	entry(uri: string): SkillEntry | undefined;
+	resources(): SkillResource[];
+	file(uri: string): { bytes: Uint8Array; mimeType: string; } | undefined;
+	read(uri: string): SkillResourceContent | undefined;
+	directory(uri: string): Array<SkillResource | SkillDirectoryEntry> | undefined;
+	handleRequest(method: string, params?: unknown, options?: DirectSkillRequestOptions): DirectSkillResponse;
+}
+export interface DirectSkillRequestOptions {
+	modern?: boolean;
+	ttlMs?: number;
+}
+export type DirectSkillResponse = { ok: true; result: Record<string, unknown>; } | { ok: false; code: number; message: string; data?: Record<string, unknown>; };
 export interface DirectToolSurface {
 	readonly strategy: ToolStrategy;
 	attach(host: DirectToolHost): DirectToolBinding;
@@ -510,6 +531,7 @@ export type McpHandlerOptions = {
 	bootstrap?: boolean | undefined;
 	resources?: ResourcesOption | undefined;
 	skills?: SkillCatalog | undefined;
+	authorize?: ResourceAuthorizer | undefined;
 	taskStore?: TaskStore | undefined;
 	taskOptions?: TaskOptions | undefined;
 	defaultTimeoutMs?: number | null | undefined;
@@ -564,6 +586,7 @@ export interface McpServerOptions {
 	bootstrap?: boolean;
 	resources?: ResourcesOption;
 	skills?: SkillCatalog;
+	authorize?: ResourceAuthorizer;
 	taskStore?: TaskStore;
 	taskOptions?: TaskOptions;
 	idempotency?: IdempotencyOptions;
@@ -697,6 +720,8 @@ export interface ReplayReport {
 }
 export type ReplayStatus = 'error' | 'same' | 'different';
 export type RequestDecision = 'proceed' | { forbidden: readonly string[]; };
+export type ResourceAuthorization = { ok: true; } | { ok: false; code: string; message: string; };
+export type ResourceAuthorizer = (credentials: Credentials) => ResourceAuthorization | Promise<ResourceAuthorization>;
 export interface ResourceCaller {
 	readonly credentials?: Credentials;
 }
@@ -781,6 +806,30 @@ export class SkillCatalog {
 export interface SkillCatalogOptions {
 	directoryRead?: boolean;
 }
+export interface SkillDirectoryEntry {
+	uri: string;
+	name: string;
+	mimeType: 'inode/directory';
+}
+export interface SkillEntry {
+	uri: string;
+	frontmatter: Record<string, unknown>;
+	resources: SkillManifestFile[];
+}
+export interface SkillManifestFile {
+	uri: string;
+	digest: string;
+	size: number;
+}
+export interface SkillResource {
+	uri: string;
+	name: string;
+	description?: string;
+	mimeType: string;
+	size: number;
+	_meta: { "dev.afd/digest": string; };
+}
+export type SkillResourceContent = { uri: string; mimeType: string; text: string; } | { uri: string; mimeType: string; blob: string; };
 export type Sorting = {
 	sortBy: string;
 	sortDirection: 'asc' | 'desc';
@@ -1044,6 +1093,7 @@ export function createAutoTraceIdMiddleware(options?: TraceIdOptions): CommandMi
 export function createClaimProfile(options?: ClaimProfileOptions): ClaimProfile;
 export function createContextState(options?: { maxDepth?: number; persistent?: boolean; }): ContextState;
 export function createDirectRegistry(commands: AnyZodCommandDefinition[], options?: DirectRegistryOptions): DirectCommandRegistry;
+export function createDirectSkillCatalog(skills: readonly Skill[], options?: SkillCatalogOptions): Promise<DirectSkillCatalog>;
 export function createDirectToolSurface(options?: DirectToolSurfaceOptions): DirectToolSurface;
 export function createHandoff(options: CreateHandoffOptions): HandoffResult;
 export function createIdempotencyStep(given?: IdempotencyOptions, deps?: IdempotencyStepDeps): IdempotencyStep;
@@ -1869,6 +1919,72 @@ export function isSuccess<T>(result: CommandResult<T>): result is CommandResult<
 export function replayJournal(registry: JournalReplayTarget, entries: readonly JournalEntry[], options?: ReplayJournalOptions): Promise<ReplayReport>;
 export function success<T>(data: T, options?: Omit<CommandResult<T>, 'success' | 'data' | 'error'>): CommandResult<T>;
 export function zodToJsonSchema(schema: $ZodType, options?: ZodToJsonSchemaOptions): JsonSchema;
+```
+
+## `./direct-skills`
+
+```ts
+export const DIGEST_META_KEY: 'dev.afd/digest';
+export const DIRECTORY_MIME_TYPE: 'inode/directory';
+export interface DirectSkillCapabilities {
+	resources: { subscribe: false; listChanged: false; };
+	extensions: { "io.modelcontextprotocol/skills": { directoryRead?: true; }; };
+}
+export interface DirectSkillCatalog {
+	readonly directoryRead: boolean;
+	readonly size: number;
+	readonly capabilities: DirectSkillCapabilities;
+	entries(): SkillEntry[];
+	entry(uri: string): SkillEntry | undefined;
+	resources(): SkillResource[];
+	file(uri: string): { bytes: Uint8Array; mimeType: string; } | undefined;
+	read(uri: string): SkillResourceContent | undefined;
+	directory(uri: string): Array<SkillResource | SkillDirectoryEntry> | undefined;
+	handleRequest(method: string, params?: unknown, options?: DirectSkillRequestOptions): DirectSkillResponse;
+}
+export interface DirectSkillRequestOptions {
+	modern?: boolean;
+	ttlMs?: number;
+}
+export type DirectSkillResponse = { ok: true; result: Record<string, unknown>; } | { ok: false; code: number; message: string; data?: Record<string, unknown>; };
+export const MAX_SKILL_BYTES: number;
+export const MAX_SKILL_FILES: 512;
+export const SKILLS_EXTENSION_ID: 'io.modelcontextprotocol/skills';
+export interface Skill {
+	path: string;
+	files: Record<string, string | Uint8Array<ArrayBufferLike>>;
+}
+export interface SkillCatalogOptions {
+	directoryRead?: boolean;
+}
+export interface SkillDirectoryEntry {
+	uri: string;
+	name: string;
+	mimeType: 'inode/directory';
+}
+export interface SkillEntry {
+	uri: string;
+	frontmatter: Record<string, unknown>;
+	resources: SkillManifestFile[];
+}
+export interface SkillManifestFile {
+	uri: string;
+	digest: string;
+	size: number;
+}
+export interface SkillResource {
+	uri: string;
+	name: string;
+	description?: string;
+	mimeType: string;
+	size: number;
+	_meta: { "dev.afd/digest": string; };
+}
+export type SkillResourceContent = { uri: string; mimeType: string; text: string; } | { uri: string; mimeType: string; blob: string; };
+export function createDirectSkillCatalog(skills: readonly Skill[], options?: SkillCatalogOptions): Promise<DirectSkillCatalog>;
+export function parseFrontmatter(text: string): Record<string, unknown>;
+export function sha256Digest(bytes: Uint8Array): Promise<string>;
+export function skillMimeType(path: string): string;
 ```
 
 ## `(not exported)`

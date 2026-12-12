@@ -19,7 +19,7 @@ import type { HumanRelay } from './human-relay.js';
 import type { IdempotencyOptions } from './idempotency-step.js';
 import type { McpAuthOptions, PreDispatchCheck, PreDispatchCheckOptions } from './mcp-auth.js';
 import type { Credentials } from './mcp-auth-rules.js';
-import type { ResourcesOption } from './resources.js';
+import type { ResourceAuthorizer, ResourcesOption } from './resources.js';
 import type { ZodCommandDefinition } from './schema.js';
 import type { SkillCatalog } from './skills.js';
 import type { TaskOptions, TaskStore } from './tasks.js';
@@ -443,6 +443,16 @@ export interface McpServerOptions {
 	 * directoryRead: true })` also serves `resources/directory/read`.
 	 */
 	skills?: SkillCatalog;
+
+	/**
+	 * Optional per-request authorization check for MCP resources and skills (`resources/list`,
+	 * `resources/templates/list`, `resources/read`, `skills/list`, `skills/get`, and
+	 * `resources/directory/read`), invoked with the request's verified {@link Credentials} after
+	 * bearer verification and scope checks. Hosts use this to reject callers whose standing changed
+	 * while a JWT is still valid (such as a disconnected agent or removed workspace member).
+	 * Requires `auth`; unaffected on stdio.
+	 */
+	authorize?: ResourceAuthorizer;
 
 	/**
 	 * Durable store for MCP Tasks (`spec/tasks.md`). Defaults to an in-process

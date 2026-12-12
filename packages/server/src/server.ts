@@ -184,6 +184,16 @@ function createServerCore(options: McpHandlerOptions) {
 	// state (or none), bound to their command context by the HTTP handler.
 	const contextState = contexts?.length ? createContextState() : undefined;
 	const { clock } = options;
+	if (options.authorize !== undefined) {
+		if (typeof options.authorize !== 'function') {
+			throw new TypeError('authorize must be a function');
+		}
+		if (!options.auth) {
+			throw new Error(
+				'authorize needs auth: without it HTTP requests carry no verified credentials'
+			);
+		}
+	}
 	if (options.maxSessionsPerOwner !== undefined) {
 		if (!options.auth) {
 			throw new Error(
@@ -547,6 +557,7 @@ function createServerCore(options: McpHandlerOptions) {
 		identifiesHttpCaller,
 		resources,
 		resourcesTtlMs,
+		authorize: options.authorize,
 		tasks: taskRuntime,
 		authConfigured: Boolean(options.auth),
 		hasApprovals: middleware.some((mw) => approvalProcessState(mw) !== undefined),

@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import * as define from './define.js';
 import * as direct from './direct.js';
+import * as directSkills from './direct-skills.js';
 import * as root from './index.js';
 
 // ─── Minimal esbuild API surface used here ───────────────────────────────────
@@ -215,6 +216,103 @@ describe('@lushly-dev/afd-server/credentials', () => {
 				'src/credentials.ts',
 				'src/verified-credentials.ts',
 			]);
+		},
+		BUNDLE_TIMEOUT_MS
+	);
+});
+
+/**
+ * Minified browser bundle budget for `@lushly-dev/afd-server/direct-skills` (including the YAML 1.2
+ * parser used for S2 frontmatter validation). Measured 2026-12-12 on `main` at `eb1190071` with
+ * esbuild 0.28.2: 109,991 bytes minified; ceiling set at 112,500 (~2.3% headroom).
+ */
+const DIRECT_SKILLS_BUDGET_BYTES = 112_500;
+
+describe('@lushly-dev/afd-server/direct-skills', () => {
+	it('declares the subpath with the same conditions as the root export', () => {
+		expect(manifest.exports['./direct-skills']).toEqual({
+			types: './dist/direct-skills.d.ts',
+			import: './dist/direct-skills.js',
+		});
+	});
+
+	it('re-exports createDirectSkillCatalog identically to the root entry', () => {
+		expect(directSkills.createDirectSkillCatalog).toBe(root.createDirectSkillCatalog);
+	});
+
+	it(
+		'bundles for the browser with no MCP SDK, Node builtin, Zod or auth layer in its module graph',
+		async () => {
+			const result = await bundleForBrowser(`${PACKAGE_NAME}/direct-skills`, { minify: true });
+
+			expect(result.errors.map((message) => message.text)).toEqual([]);
+			const inputs = Object.keys(result.metafile?.inputs ?? {});
+			expect(inputs.some((input) => input.endsWith('src/direct-skills.ts'))).toBe(true);
+			expect(inputs.some((input) => input.endsWith('src/skills-core.ts'))).toBe(true);
+			expect(inputs.filter((input) => /modelcontextprotocol|^node:/.test(input))).toEqual([]);
+			expect(inputs.filter((input) => MCP_AUTH_LAYER.test(input))).toEqual([]);
+			expect(inputs.filter((input) => NODE_ONLY_CORE.test(input))).toEqual([]);
+			expect(inputs.filter((input) => /\/zod\//.test(input))).toEqual([]);
+
+			const size = result.outputFiles?.[0]?.contents.length ?? Number.POSITIVE_INFINITY;
+			expect(size).toBeLessThanOrEqual(DIRECT_SKILLS_BUDGET_BYTES);
+		},
+		BUNDLE_TIMEOUT_MS
+	);
+
+	it(
+		'runs in a Buffer-free runtime using WebCrypto for digests and base64 for binary resources',
+		async () => {
+			const result = await bundleForBrowser(`${PACKAGE_NAME}/direct-skills`, {
+				stdin: {
+					contents: `
+					import { createDirectSkillCatalog } from '${PACKAGE_NAME}/direct-skills';
+
+					// Verify no runtime dependency on Node's Buffer global.
+					const Buffer = undefined;
+					void Buffer;
+
+					const catalog = await createDirectSkillCatalog([
+						{
+							path: 'acme/hello',
+							files: {
+								'SKILL.md': '---\\nname: hello\\ndescription: Say hello.\\n---\\n\\nHi.\\n',
+								'bin/raw.bin': new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
+							},
+						},
+					]);
+					console.log(JSON.stringify({
+						listed: catalog.handleRequest('skills/list'),
+						got: catalog.handleRequest('skills/get', { uri: 'skill://acme/hello/SKILL.md' }),
+						resources: catalog.handleRequest('resources/list'),
+						readText: catalog.handleRequest('resources/read', { uri: 'skill://acme/hello/SKILL.md' }),
+						readBin: catalog.handleRequest('resources/read', { uri: 'skill://acme/hello/bin/raw.bin' }),
+					}));
+				`,
+					resolveDir: packageRoot,
+					sourcefile: 'browser-entry.js',
+				},
+			});
+			expect(result.errors.map((message) => message.text)).toEqual([]);
+
+			const code = new TextDecoder().decode(result.outputFiles?.[0]?.contents);
+			// Shadow Buffer on globalThis before evaluating the browser bundle.
+			const wrapped = `globalThis.Buffer = undefined;\n${code}`;
+			const printed = JSON.parse(
+				execFileSync(process.execPath, ['--input-type=module'], {
+					input: wrapped,
+					encoding: 'utf8',
+				})
+			);
+			expect(printed.listed.ok).toBe(true);
+			expect(printed.listed.result.skills).toHaveLength(1);
+			expect(printed.got.ok).toBe(true);
+			expect(printed.resources.ok).toBe(true);
+			expect(printed.resources.result.resources[0]._meta['dev.afd/digest']).toMatch(
+				/^sha256:[0-9a-f]{64}$/
+			);
+			expect(printed.readText.result.contents[0].text).toContain('Say hello.');
+			expect(printed.readBin.result.contents[0].blob).toBe('//4AAQ==');
 		},
 		BUNDLE_TIMEOUT_MS
 	);

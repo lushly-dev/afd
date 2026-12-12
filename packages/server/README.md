@@ -441,6 +441,31 @@ const auth = createAuthMiddleware(adapter, { isVerifiedCredentials });
 The entry loads nothing else of the server and is held browser-safe by
 `entry-points.test.ts`. The root entry exports the same function.
 
+### Direct skills: `@lushly-dev/afd-server/direct-skills`
+
+`createDirectSkillCatalog(skills, options?)` is a browser-safe, pure-TypeScript
+implementation of the Skills over MCP extension (`spec/mcp-resources.md`, S2 to
+S8) backed by WebCrypto (`crypto.subtle.digest('SHA-256', ...)`) with zero
+`node:*`, MCP SDK or Zod imports. In-process hosts such as browser or desktop
+webview MCP dispatchers can dynamically import `@lushly-dev/afd-server/direct-skills`
+without growing `@lushly-dev/afd-server/direct`, and forward `skills/list`,
+`skills/get`, `resources/list`, `resources/templates/list`, `resources/read` and
+`resources/directory/read` to `catalog.handleRequest(method, params, options?)`.
+
+### Resource and skill authorization (`authorize`)
+
+On HTTP servers with `auth`, `createMcpHandler` and `createMcpServer` also
+accept `authorize?: (credentials: Credentials) => Promise<{ ok: true } | { ok: false; code: string; message: string }>`
+(sync or async). It runs inside `resources.ts`'s shared guard after bearer
+verification and scope checks across all six handlers (`resources/list`,
+`resources/templates/list`, `resources/read`, `skills/list`, `skills/get` and
+`resources/directory/read`), letting hosts reject callers whose standing changed
+while a JWT is still valid (such as a disconnected agent or removed workspace
+member). Refusals return JSON-RPC `-32600` (`InvalidRequest`) with
+`data: { code }`; modern-era responses under `authorize` carry `ttlMs: 0` and
+`cacheScope: "private"` so shared client caches never serve across credential
+partitions or after revocation; stdio is unaffected.
+
 ### MCP authorization
 
 With `auth`, `createMcpHandler` (and `createMcpServer` over HTTP) is an OAuth 2.1

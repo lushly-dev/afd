@@ -18,6 +18,10 @@
 			"types": "./dist/direct.d.ts",
 			"import": "./dist/direct.js"
 		},
+		"./direct-skills": {
+			"types": "./dist/direct-skills.d.ts",
+			"import": "./dist/direct-skills.js"
+		},
 		"./credentials": {
 			"types": "./dist/credentials.d.ts",
 			"import": "./dist/credentials.js"

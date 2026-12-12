@@ -128,6 +128,18 @@ export {
 	type DirectToolSurface,
 	type ExposeInterface,
 } from './direct-registry.js';
+export {
+	createDirectSkillCatalog,
+	type DirectSkillCapabilities,
+	type DirectSkillCatalog,
+	type DirectSkillRequestOptions,
+	type DirectSkillResponse,
+	type SkillDirectoryEntry,
+	type SkillEntry,
+	type SkillManifestFile,
+	type SkillResource,
+	type SkillResourceContent,
+} from './direct-skills.js';
 export { createDirectToolSurface, type DirectToolSurfaceOptions } from './direct-tool-surface.js';
 // Handoff schemas
 export {
@@ -305,6 +317,8 @@ export {
 } from './principal-binding.js';
 export {
 	MCP_APP_MIME_TYPE,
+	type ResourceAuthorization,
+	type ResourceAuthorizer,
 	type ResourceCaller,
 	type ResourceContents,
 	type ResourceEntry,
