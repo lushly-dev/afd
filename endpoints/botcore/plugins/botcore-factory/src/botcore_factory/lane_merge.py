@@ -94,6 +94,7 @@ MERGED_SETTLE_MINUTES = 5.0
 #: GitHub's word for a removal because the required check failed on the queue's commit.
 FAILED_CHECKS = "failed_checks"
 _CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+_UNSET: Any = object()
 
 
 def _call_merge_op(op: Any, pr: int, head: str, allowed_closes: list[int]) -> None:
@@ -199,15 +200,18 @@ class Merging(Advancing):
                 self.eject(entry, "pr-failed", str(exc))
                 return
             raise LaneTrouble(f"Giving the open PR for {branch} its body failed: {exc}") from exc
+        lease = self._push_lease(branch, cell, edited_pr)
         use_machine = bool(entry.get("machineRun")) or lane_machine.is_machine_mode(self.config)
-        if use_machine and not self._verify_machine_before_push(entry, cell, branch, head):
+        if use_machine and not self._verify_machine_before_push(
+            entry, cell, branch, head, lease=lease
+        ):
             return
         try:
             self.world.git.push_head(
                 entry["path"],
                 branch,
                 head,
-                cell.get("pushedHead"),
+                lease,
                 no_verify=use_machine and bool(self.config.machine_verify_record),
             )
         except WorldError as exc:
@@ -229,6 +233,9 @@ class Merging(Advancing):
         entry.pop("cancelledRerunPending", None)
         if cell:
             cell["pushedHead"] = head
+            if edited_pr is None:
+                cell["prUnopened"] = True
+        self._clear_dropped_pushed_head(branch)
         try:
             self.world.github.record_verification(head, True, self._verification_summary(entry))
         except WorldError as exc:
@@ -244,6 +251,8 @@ class Merging(Advancing):
                 self.eject(entry, "pr-failed", str(exc))
                 return
             raise LaneTrouble(f"Opening the PR for {branch} failed: {exc}") from exc
+        if cell:
+            cell.pop("prUnopened", None)
         if entry.get("isUi"):
             experience.record_experience(
                 self.state,
@@ -282,8 +291,64 @@ class Merging(Advancing):
             except WorldError as exc:
                 self.actions.append(f"could not comment the flake on PR {entry['pr']}: {exc}")
 
+    def _dropped_pushed_head(self, branch: str) -> str | None:
+        saved = self.lane.get("pushedHeads")
+        if isinstance(saved, dict):
+            entry = saved.get(branch)
+            if isinstance(entry, dict):
+                head = entry.get("head")
+                if isinstance(head, str) and head:
+                    return head
+            elif isinstance(entry, str) and entry:
+                return entry
+        return None
+
+    def _clear_dropped_pushed_head(self, branch: str) -> None:
+        saved = self.lane.get("pushedHeads")
+        if isinstance(saved, dict) and branch in saved:
+            saved.pop(branch, None)
+            if not saved:
+                self.lane.pop("pushedHeads", None)
+
+    def _push_lease(self, branch: str, cell: dict[str, Any], edited_pr: int | None) -> str | None:
+        """The commit SHA the lane expects ``refs/heads/<branch>`` to hold before pushing.
+
+        With no open gateway PR (``edited_pr is None``), returns None—even for a live cell—so a
+        closed PR whose remote branch was deleted is never refused ``HEAD_MOVED`` (and a closed PR
+        whose branch remains takes the gateway's abandoned-PR path). When a gateway PR is open,
+        uses the live cell's ``pushedHead`` if present; after ``lane-drop`` and re-register,
+        prefers the lease saved on drop (so an external commit pushed onto that PR is refused
+        ``HEAD_MOVED`` instead of overwritten) and falls back to the open PR's head when no local
+        drop record remains (lushly-dev/afd#4864).
+        """
+        if edited_pr is None:
+            if cell.get("prUnopened"):
+                unopened_lease = cell.get("pushedHead")
+                if isinstance(unopened_lease, str) and unopened_lease:
+                    return unopened_lease
+            return None
+        lease = cell.get("pushedHead")
+        if isinstance(lease, str) and lease:
+            return lease
+        saved = self._dropped_pushed_head(branch)
+        if saved:
+            return saved
+        try:
+            progress = self.world.github.merge_progress(edited_pr)
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Reading open PR {edited_pr} for {branch} before push failed: {exc}"
+            ) from exc
+        return progress.head if progress.state == "OPEN" and progress.head else None
+
     def _verify_machine_before_push(
-        self, entry: dict[str, Any], cell: dict[str, Any], branch: str, head: str
+        self,
+        entry: dict[str, Any],
+        cell: dict[str, Any],
+        branch: str,
+        head: str,
+        *,
+        lease: Any = _UNSET,
     ) -> bool:
         """Run the two-part Loam OS verify-record check before hook-free push."""
         run_id = entry.get("machineRun")
@@ -301,6 +366,7 @@ class Merging(Advancing):
                 f"Preparing the review slot at {expected_base} for verify-record check failed: "
                 f"{exc}"
             ) from exc
+        resolved_lease = cell.get("pushedHead") if lease is _UNSET else lease
         try:
             verdict = loam_os.verify_machine_push(
                 host,
@@ -315,7 +381,7 @@ class Merging(Advancing):
                     expected_head=head,
                     expected_tree=str(entry.get("tree") or ""),
                     expected_base=expected_base,
-                    lease=cell.get("pushedHead"),
+                    lease=resolved_lease,
                     prior_run=str(entry["carryRun"]) if entry.get("carryFrom") else None,
                     prior_head=str(entry["carryFrom"]) if entry.get("carryFrom") else None,
                 ),
@@ -990,6 +1056,7 @@ class Merging(Advancing):
         ev_machine = (cell or {}).get("machine") or entry.get("machine")
         if cell is not None:
             self.state["cells"].remove(cell)
+        self._clear_dropped_pushed_head(branch)
         through = ", through the merge queue" if waited else ""
         self.event("merged", branch=branch, machine=ev_machine, detail=f"PR {pr}{through}")
         if without_check:

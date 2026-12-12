@@ -29,6 +29,25 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Push lease survives `lane-drop` and re-register with an open gateway PR, 2026-12-12
+
+Issue [#4864](https://github.com/lushly-dev/afd/issues/4864): dropping and re-registering a branch
+with an open gateway pull request erased `cell["pushedHead"]`, so the lane's next validated fold
+went out with `expected_head=None` and the gateway refused `NOT_FAST_FORWARD` instead of taking
+`leased_replace`. `cells.drop` now preserves the branch's last `pushedHead` (from the cell or its
+queued/held entry, keeping an earlier saved lease across a double-drop before pushing) as
+`{head, at}` in `lane.pushedHeads`, pruning past 50 only closed/abandoned branches oldest-first by
+`at` while retaining still-open PRs and active cells across `StateStore`'s `sort_keys=True`
+persistence, and clearing on a successful push or landing. `Merging._push_lease` resolves the push lease for both `push_head` and machine-mode
+`_verify_machine_before_push`: with no open gateway PR it returns `None` (including on a live cell
+whose PR was closed and branch deleted, so it is never refused `HEAD_MOVED`), unless `prUnopened`
+marks a live cell whose prior push succeeded before `open_pr` opened a PR; when `set_open_pr_body` confirmed an open gateway PR, it uses the live
+cell's `pushedHead`, else the saved `lane.pushedHeads` entry (so an external commit pushed onto
+the open PR is refused `HEAD_MOVED` rather than overwritten), falling back to
+`merge_progress(edited_pr).head` when no local record remains (after recovery or a pre-fix drop).
+Covered by `test_lane_push_lease.py`; takes effect once the foreman fast-forwards the lane
+checkout and restarts the lane.
+
 #### Narrow lane-package gate paths out of shared inputs (`unshared_gate_paths`), 2026-12-11
 
 Issue [#4906](https://github.com/lushly-dev/afd/issues/4906) (merged in

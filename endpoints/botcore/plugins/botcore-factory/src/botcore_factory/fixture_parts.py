@@ -859,8 +859,10 @@ class FixtureGit:
             for pr in self.store.data.get("prs", {}).values()
         ):  # GitHub locks the head branch of a pull request in a merge queue.
             raise WorldError(f"! [remote rejected] {branch} (protected branch hook declined)")
-        if lease and remote not in (None, lease):
-            raise WorldError(f"! [rejected] {branch} (stale info): origin has {remote}")
+        if lease and remote != lease:
+            raise WorldError(
+                f"! [rejected] {branch} (stale info): origin has {remote or 'nothing'}"
+            )
         if no_verify:
             self.store.data.setdefault("pushedNoVerify", []).append(
                 {"branch": branch, "head": head, "path": path}
