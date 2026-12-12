@@ -890,3 +890,265 @@ describe('authorization enforcement and error handling on resources', () => {
 		expect((skillRead.result as { cacheScope?: string })?.cacheScope).toBe('public');
 	});
 });
+
+describe('resource and skill authorize hook (T7)', () => {
+	it.each(['modern', 'legacy'] as const)(
+		'gates all six resource and skill handlers uniformly and rejects revoked callers with a still-valid JWT (%s)',
+		async (era) => {
+			let standing: { ok: true } | { ok: false; code: string; message: string } = { ok: true };
+			const seenCreds: Credentials[] = [];
+			const listSpy = vi.fn((): ResourceEntry[] => [
+				{ uri: 'file:///note.txt', name: 'note', content: 'hello' },
+			]);
+			const readSpy = vi.fn(() => ({ content: 'dynamic' }));
+			const url = await listenHandler({
+				auth: authOptions(),
+				resources: {
+					list: listSpy,
+					read: readSpy,
+					templates: [{ uriTemplate: 'notes://item/{id}', name: 'note-item' }],
+				},
+				skills: SKILL_CATALOG,
+				authorize: async (credentials) => {
+					seenCreds.push(credentials);
+					return standing;
+				},
+			});
+			listSpy.mockClear();
+
+			const token = await as.issue({ claims: { sub: 'member-1', client_id: 'agent-1' } });
+			const send = (method: string, params: Record<string, unknown> = {}, mcpName?: string) =>
+				era === 'modern'
+					? postModern(url, method, params, { token, ...(mcpName ? { mcpName } : {}) })
+					: postLegacy(url, method, params, { token });
+
+			const calls: ReadonlyArray<{
+				method: string;
+				params?: Record<string, unknown>;
+				mcpName?: string;
+			}> = [
+				{ method: 'resources/list' },
+				{ method: 'resources/templates/list' },
+				{ method: 'resources/read', params: { uri: SKILL_URI }, mcpName: SKILL_URI },
+				{
+					method: 'resources/read',
+					params: { uri: 'file:///dynamic.txt' },
+					mcpName: 'file:///dynamic.txt',
+				},
+				{ method: 'skills/list' },
+				{ method: 'skills/get', params: { uri: SKILL_URI } },
+				{ method: 'resources/directory/read', params: { uri: 'skill://demo' } },
+			];
+
+			// 1. Admitted: all six handlers (including provider-backed read) succeed, authorize receives
+			// verified credentials, and modern-era responses disable public/TTL caching (T7).
+			for (const entry of calls) {
+				const res = await send(entry.method, entry.params, entry.mcpName);
+				expect(res.body.error, `${era} ${entry.method}`).toBeUndefined();
+				expect(res.body.result, `${era} ${entry.method}`).toBeDefined();
+				if (era === 'modern') {
+					expect(res.body.result?.ttlMs, `${era} ${entry.method}`).toBe(0);
+					expect(res.body.result?.cacheScope, `${era} ${entry.method}`).toBe('private');
+				}
+			}
+			expect(seenCreds).toHaveLength(calls.length);
+			expect(readSpy).toHaveBeenCalledTimes(1);
+			for (const creds of seenCreds) {
+				expect(creds.subject).toBe('member-1');
+				expect(creds.clientId).toBe('agent-1');
+			}
+
+			// 2. Same valid JWT after agent disconnect: all six handlers refuse before touching providers/catalog.
+			listSpy.mockClear();
+			readSpy.mockClear();
+			standing = {
+				ok: false,
+				code: 'AGENT_NOT_CONNECTED',
+				message: 'Agent connection has been revoked',
+			};
+			for (const entry of calls) {
+				const res = await send(entry.method, entry.params, entry.mcpName);
+				expect(res.body.result, `${era} ${entry.method}`).toBeUndefined();
+				expect(res.body.error?.code, `${era} ${entry.method}`).toBe(
+					ProtocolErrorCode.InvalidRequest
+				);
+				expect(res.body.error?.message, `${era} ${entry.method}`).toContain(
+					'Agent connection has been revoked'
+				);
+				expect(res.body.error?.data, `${era} ${entry.method}`).toEqual({
+					code: 'AGENT_NOT_CONNECTED',
+				});
+			}
+			expect(listSpy).not.toHaveBeenCalled();
+			expect(readSpy).not.toHaveBeenCalled();
+
+			// 3. Same valid JWT after workspace member removal: all six handlers refuse with WORKSPACE_NOT_MEMBER.
+			standing = {
+				ok: false,
+				code: 'WORKSPACE_NOT_MEMBER',
+				message: 'Caller is no longer a workspace member',
+			};
+			for (const entry of calls) {
+				const res = await send(entry.method, entry.params, entry.mcpName);
+				expect(res.body.error?.code, `${era} ${entry.method}`).toBe(
+					ProtocolErrorCode.InvalidRequest
+				);
+				expect(res.body.error?.data, `${era} ${entry.method}`).toEqual({
+					code: 'WORKSPACE_NOT_MEMBER',
+				});
+			}
+		}
+	);
+
+	it('runs requiredScopes before authorize, and applies authorize to host-admitted requests too', async () => {
+		const authorizeSpy = vi.fn(async (_credentials: Credentials) => ({
+			ok: false as const,
+			code: 'WORKSPACE_NOT_MEMBER',
+			message: 'Removed member',
+		}));
+		const url = await listenHandler(
+			{
+				auth: authOptions({ requiredScopes: ['api:access'] }),
+				skills: SKILL_CATALOG,
+				authorize: authorizeSpy,
+			},
+			(handler) => async (req, res) => {
+				const scopeHeader = req.headers['x-test-scope'];
+				const scopes = typeof scopeHeader === 'string' && scopeHeader ? [scopeHeader] : [];
+				handler.admit(req, makeCredentials(scopes, 'admitted-user'));
+				await handler(req, res);
+			}
+		);
+
+		// Missing required scope is refused before authorize runs.
+		const missingScope = await postModern(url, 'skills/list');
+		expect(missingScope.body.error?.data).toMatchObject({ code: 'INSUFFICIENT_SCOPE' });
+		expect(authorizeSpy).not.toHaveBeenCalled();
+
+		// With required scope present, authorize runs on the host-admitted credentials.
+		const withScope = await postModern(
+			url,
+			'skills/list',
+			{},
+			{ headers: { 'x-test-scope': 'api:access' } }
+		);
+		expect(authorizeSpy).toHaveBeenCalledTimes(1);
+		expect(authorizeSpy.mock.calls[0]?.[0]?.subject).toBe('admitted-user');
+		expect(withScope.body.error?.code).toBe(ProtocolErrorCode.InvalidRequest);
+		expect(withScope.body.error?.data).toEqual({ code: 'WORKSPACE_NOT_MEMBER' });
+	});
+
+	it('fails closed with -32603 and reports onError when authorize throws or returns a malformed decision', async () => {
+		const errors: Error[] = [];
+		let mode: 'throw' | 'null' | 'empty-code' = 'throw';
+		const url = await listenHandler({
+			auth: authOptions(),
+			skills: SKILL_CATALOG,
+			onError: (err) => errors.push(err),
+			authorize: async () => {
+				if (mode === 'throw') throw new Error('internal sqlite lock error');
+				if (mode === 'null') return null as never;
+				return { ok: false, code: '', message: '' };
+			},
+		});
+		const token = await as.issue({ claims: { sub: 'u1' } });
+
+		for (const nextMode of ['throw', 'null', 'empty-code'] as const) {
+			mode = nextMode;
+			const res = await postModern(url, 'skills/list', {}, { token });
+			expect(res.body.error?.code, nextMode).toBe(-32603);
+			expect(res.body.error?.message, nextMode).toBe('Internal error');
+			expect(res.body.error?.message, nextMode).not.toContain('sqlite');
+		}
+		expect(errors).toHaveLength(3);
+	});
+
+	it('validates authorize at server creation and fails closed when install has authorize without credentials', async () => {
+		expect(() =>
+			createMcpHandler({
+				name: 'no-auth',
+				version: '1.0.0',
+				commands: [ping],
+				skills: SKILL_CATALOG,
+				authorize: async () => ({ ok: true }),
+			})
+		).toThrow(/authorize needs auth/);
+
+		expect(() =>
+			createMcpHandler({
+				name: 'bad-authorize',
+				version: '1.0.0',
+				commands: [ping],
+				auth: authOptions(),
+				authorize: 'not-a-function' as never,
+			})
+		).toThrow(TypeError);
+
+		// Direct service.install with authorize and no requestView fails closed with UNAUTHORIZED.
+		const service = createResourceService(undefined, SKILL_CATALOG, 5_000);
+		if (!service) throw new Error('expected resource service');
+		const authorizeSpy = vi.fn(async () => ({ ok: true as const }));
+		const server = new Server(
+			{ name: 'unit', version: '1' },
+			{ capabilities: service.capabilities as never, cacheHints: resourceCacheHints(5_000, false) }
+		);
+		service.install(server, {
+			modern: true,
+			internalError: (err) => new Error(String(err)) as never,
+			authorize: authorizeSpy,
+		});
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await server.connect(serverTransport);
+		cleanups.push(() => server.close());
+		const denied = await new Promise<Record<string, unknown>>((resolve) => {
+			clientTransport.onmessage = (msg) => resolve(msg as unknown as Record<string, unknown>);
+			void clientTransport.send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'skills/list',
+				params: { _meta: META },
+			} as never);
+		});
+		expect((denied.error as { code?: number; data?: { code?: string } })?.code).toBe(
+			ProtocolErrorCode.InvalidRequest
+		);
+		expect((denied.error as { data?: { code?: string } })?.data?.code).toBe('UNAUTHORIZED');
+		expect(authorizeSpy).not.toHaveBeenCalled();
+
+		// Stdio transport ignores HTTP authorize hook even when present on ModernMcpDeps.
+		const [stdioClient, stdioServer] = InMemoryTransport.createLinkedPair();
+		const stdioAuthorize = vi.fn(async () => ({
+			ok: false as const,
+			code: 'SHOULD_NOT_RUN',
+			message: 'stdio is unaffected by HTTP authorize',
+		}));
+		const stdioHandle = serveModernStdio(
+			{
+				name: 'stdio-authorize-test',
+				version: '1.0.0',
+				instructions: 'test',
+				getToolsList: () => [],
+				routeToolCall: async () => ({ content: [{ type: 'text', text: '{}' }], isError: false }),
+				resources: service,
+				resourcesTtlMs: 5_000,
+				authConfigured: true,
+				authorize: stdioAuthorize,
+				devMode: false,
+			},
+			undefined,
+			stdioServer
+		);
+		cleanups.push(() => stdioHandle.close());
+		const stdioListed = await new Promise<Record<string, unknown>>((resolve) => {
+			stdioClient.onmessage = (msg) => resolve(msg as unknown as Record<string, unknown>);
+			void stdioClient.send({
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'skills/list',
+				params: { _meta: META },
+			} as never);
+		});
+		expect(stdioListed.error).toBeUndefined();
+		expect(stdioAuthorize).not.toHaveBeenCalled();
+	});
+});

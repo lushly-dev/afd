@@ -299,9 +299,10 @@ function refuseCursor(cursor: unknown): void {
 	);
 }
 
-/** The cache fields of a modern-era result (R3): the `tools/list` TTL option, `cacheScope: "public"`. */
-function hints(modern: boolean, ttlMs: number): Record<string, unknown> {
-	return modern ? { ttlMs, cacheScope: 'public' } : {};
+/** The cache fields of a modern-era result (R3/S3): private & uncached when `authorize` gates admission. */
+function hints(modern: boolean, ttlMs: number, hasAuthorize = false): Record<string, unknown> {
+	if (!modern) return {};
+	return hasAuthorize ? { ttlMs: 0, cacheScope: 'private' } : { ttlMs, cacheScope: 'public' };
 }
 
 /** What a server serves beyond tools. */
@@ -313,6 +314,19 @@ export interface ResourceService {
 	/** Install the handlers on one `Server` instance. */
 	install(server: Server, options: ResourceServing): void;
 }
+
+/** Decision returned by {@link ResourceAuthorizer}. */
+export type ResourceAuthorization = { ok: true } | { ok: false; code: string; message: string };
+
+/**
+ * Optional per-request authorization check for MCP resources and skills (`resources/list`,
+ * `resources/templates/list`, `resources/read`, `skills/list`, `skills/get`, and
+ * `resources/directory/read`), invoked with the request's verified {@link Credentials} inside the
+ * shared `guarded(...)` wrapper after bearer verification and scope checks.
+ */
+export type ResourceAuthorizer = (
+	credentials: Credentials
+) => ResourceAuthorization | Promise<ResourceAuthorization>;
 
 /** How one `Server` instance serves resources. */
 export interface ResourceServing {
@@ -326,6 +340,8 @@ export interface ResourceServing {
 	authConfigured?: boolean;
 	/** Whether requests must carry an admitted scope view (HTTP with `auth`, M1 fail-closed). */
 	requireView?: boolean;
+	/** Optional per-request authorization hook on verified credentials for resources and skills. */
+	authorize?: ResourceAuthorizer;
 }
 
 /** Look up the provider's entries, checked again each time because a provider may change them. */
@@ -414,10 +430,13 @@ export function createResourceService(
 			}),
 		},
 		hasProvider: provider !== undefined,
-		install(server, { modern, internalError, requestView, authConfigured, requireView }) {
+		install(
+			server,
+			{ modern, internalError, requestView, authConfigured, requireView, authorize }
+		) {
 			const checkRequestScope = (): ScopeView | undefined => {
 				const view = requestView?.();
-				if (requireView && !view) {
+				if (requireView && !view?.credentials) {
 					// M1 fail-closed: an authorized HTTP lane never serves resources without admitted credentials.
 					throw new ProtocolError(
 						ProtocolErrorCode.InvalidRequest,
@@ -447,6 +466,33 @@ export function createResourceService(
 			): Promise<T> => {
 				try {
 					const view = checkRequestScope();
+					if (authorize) {
+						if (!view?.credentials) {
+							throw new ProtocolError(
+								ProtocolErrorCode.InvalidRequest,
+								'This server requires a verified access token',
+								{ code: 'UNAUTHORIZED' }
+							);
+						}
+						const authorized = await authorize(view.credentials);
+						if (!authorized || typeof authorized !== 'object') {
+							throw new Error('authorize hook returned an invalid decision');
+						}
+						if (authorized.ok !== true) {
+							if (
+								authorized.ok === false &&
+								typeof authorized.code === 'string' &&
+								authorized.code.length > 0 &&
+								typeof authorized.message === 'string' &&
+								authorized.message.length > 0
+							) {
+								throw new ProtocolError(ProtocolErrorCode.InvalidRequest, authorized.message, {
+									code: authorized.code,
+								});
+							}
+							throw new Error('authorize hook returned an invalid decision');
+						}
+					}
 					return await work(view);
 				} catch (error) {
 					throw error instanceof ProtocolError ? error : internalError(error);
@@ -456,34 +502,50 @@ export function createResourceService(
 				result: T
 			): T & Record<string, unknown> => ({
 				...result,
-				...hints(modern, ttlMs),
+				...hints(modern, ttlMs, Boolean(authorize)),
 			});
 
 			server.setRequestHandler('resources/list', (request) =>
 				guarded((view) => {
 					refuseCursor(request.params?.cursor);
 					const caller = callerFor(view);
-					const cacheScope = providerIsPrivate(caller) ? 'private' : 'public';
+					const cache = authorize
+						? { ttlMs: 0, cacheScope: 'private' as const }
+						: {
+								ttlMs,
+								cacheScope: providerIsPrivate(caller) ? ('private' as const) : ('public' as const),
+							};
 					return {
 						resources: [...entriesOf(caller).map(listItem), ...(skills?.resources() ?? [])],
-						...(modern && { ttlMs, cacheScope }),
+						...(modern && cache),
 					} as never;
 				})
 			);
 			server.setRequestHandler('resources/templates/list', (request) =>
 				guarded(() => {
 					refuseCursor(request.params?.cursor);
-					return { resourceTemplates: templates } as never;
+					return {
+						resourceTemplates: templates,
+						...(modern && authorize && { ttlMs: 0, cacheScope: 'private' }),
+					} as never;
 				})
 			);
 			server.setRequestHandler('resources/read', (request) =>
 				guarded(async (view) => {
 					const caller = callerFor(view);
 					const { item, fromProvider } = await readItem(request.params.uri, caller);
-					const cacheScope = fromProvider && providerIsPrivate(caller) ? 'private' : 'public';
+					const cache = authorize
+						? { ttlMs: 0, cacheScope: 'private' as const }
+						: {
+								ttlMs,
+								cacheScope:
+									fromProvider && providerIsPrivate(caller)
+										? ('private' as const)
+										: ('public' as const),
+							};
 					return {
 						contents: [item],
-						...(modern && { ttlMs, cacheScope }),
+						...(modern && cache),
 					} as never;
 				})
 			);
@@ -516,7 +578,15 @@ export function createResourceService(
 }
 
 /** The cache hints the SDK applies to the standard resource results of a modern-era server. */
-export function resourceCacheHints(ttlMs: number, privateProvider = false) {
+export function resourceCacheHints(ttlMs: number, privateProvider = false, hasAuthorize = false) {
+	if (hasAuthorize) {
+		const gated = { ttlMs: 0, cacheScope: 'private' } as const;
+		return {
+			'resources/list': gated,
+			'resources/templates/list': gated,
+			'resources/read': gated,
+		} as const;
+	}
 	const publicHint = { ttlMs, cacheScope: 'public' } as const;
 	const providerHint = { ttlMs, cacheScope: privateProvider ? 'private' : 'public' } as const;
 	return {

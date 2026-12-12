@@ -336,7 +336,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - **Step 2, authoring skills and CI watch (`P8-S1`, D240):** open.
 
-  - **Step 3a, AFD resource/skill `authorize` hook and `/direct-skills` subpath (D15, D241):** open.
+  - **Step 3a, AFD resource/skill `authorize` hook and `/direct-skills` subpath (D15, D241, [#4988](https://github.com/lushly-dev/afd/issues/4988)):** merged in [#5020](https://github.com/lushly-dev/afd/pull/5020), 2026-12-12 (`authorize` inside `resources.ts` `guarded(...)` across all six handlers with `ttlMs: 0, cacheScope: 'private'`, browser-safe `@lushly-dev/afd-server/direct-skills` over WebCrypto with shared S2–S8 conformance and `DIRECT_SKILLS_BUDGET_BYTES = 112_500`, `/direct` +0 B; [session](sessions/2026-12-12-t3-loam-phase-eight-collaboration.md)).
 
   - **Step 3b, shell-emitted skills on hosted `<base>mcp` and desktop `loam-inbound` (`P8-S2`, `P8-S3`, D241):** open.
 

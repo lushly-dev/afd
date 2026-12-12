@@ -80,7 +80,7 @@ import { bindHumanRelayChannel, RELAY_INPUT_KEY } from './human-relay.js';
 import type { AuthLayer } from './mcp-auth.js';
 import { type PrincipalCredentials, principalBinding } from './principal-binding.js';
 import { requestContextValues } from './request-context.js';
-import { type ResourceService, resourceCacheHints } from './resources.js';
+import { type ResourceAuthorizer, type ResourceService, resourceCacheHints } from './resources.js';
 import { bindScopeView, type ScopeView } from './scope-view.js';
 import type { ContextConfig, CreateRequestContext, ToolStrategy } from './server-types.js';
 import { bindTaskDispatch } from './task-dispatch.js';
@@ -152,6 +152,8 @@ export interface ModernMcpDeps {
 	resources?: ResourceService;
 	/** `ttlMs` of resource and skill results: the `tools/list` TTL option, never lowered by contexts. */
 	resourcesTtlMs?: number;
+	/** Optional per-request authorization check on verified credentials for resources and skills. */
+	authorize?: ResourceAuthorizer;
 	/** MCP Tasks runtime (`spec/tasks.md`). */
 	tasks?: TaskRuntime;
 	/** Whether MCP authorization is configured on this server (R3/R4 `cacheScope` on HTTP and stdio). */
@@ -178,6 +180,8 @@ interface FactoryOptions {
 	requestView?: () => ScopeView | undefined;
 	/** Whether requests must carry an admitted HTTP scope view (HTTP with `auth`, M1 fail-closed). */
 	requireView?: boolean;
+	/** Optional per-request authorization check on verified credentials for resources and skills. */
+	authorize?: ResourceAuthorizer;
 	/** Whether `tools/list` varies by the caller's authorization (`filterToolsByScope`). */
 	privateToolsList?: boolean;
 }
@@ -726,7 +730,8 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 		...(deps.resources &&
 			resourceCacheHints(
 				deps.resourcesTtlMs ?? ttlMs,
-				Boolean(authConfigured && deps.resources.hasProvider)
+				Boolean(authConfigured && deps.resources.hasProvider),
+				Boolean(options.authorize)
 			)),
 	};
 	/**
@@ -751,6 +756,7 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 			requestView: options.requestView,
 			authConfigured,
 			requireView: options.requireView,
+			authorize: options.authorize,
 		});
 		if (deps.tasks?.servesTasks) {
 			patchToolsCallForTasks(server);
@@ -926,6 +932,7 @@ export function createModernHttpLane(
 			return req ? deps.auth?.viewFor(req) : undefined;
 		},
 		requireView: Boolean(deps.auth),
+		authorize: deps.authorize,
 		privateToolsList: deps.auth?.filterToolsByScope === true,
 	});
 	// The SDK reports rejected requests (bad headers, unsupported versions) through `onerror`;
