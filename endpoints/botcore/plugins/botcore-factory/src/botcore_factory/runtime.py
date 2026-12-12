@@ -28,6 +28,7 @@ from botcore_factory.labels import (
     trusted_authors_from,
 )
 from botcore_factory.state import StateError, StateLocked, StateStore
+from botcore_factory.trunk_results import ResultStore
 from botcore_factory.world import GatewayUnavailable, World, WorldError
 
 DEFAULT_LIMIT = 100
@@ -128,6 +129,7 @@ class Factory:
     state_base: Path | None = None
     _store: StateStore | None = field(default=None, repr=False)
     _changes: ChangeStore | None = field(default=None, repr=False)
+    _results: ResultStore | None = field(default=None, repr=False)
 
     @property
     def trunk_mode(self) -> bool:
@@ -140,6 +142,13 @@ class Factory:
         if self._changes is None:
             self._changes = ChangeStore(self.store.root)
         return self._changes
+
+    @property
+    def results(self) -> ResultStore:
+        """The digest-keyed unit-check result store beside ``changes.sqlite3``."""
+        if self._results is None:
+            self._results = ResultStore(self.store.root)
+        return self._results
 
     @property
     def store(self) -> StateStore:

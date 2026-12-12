@@ -274,7 +274,8 @@ class FixtureGitHub(FixtureWriters):
         ``outcomes.checksByHead[head]`` wins over ``outcomes.checks[branch]``; a list value
         yields one status per read and sticks on its last element."""
         found = self._prs()[str(pr)]
-        by_head = self.store.data.get("outcomes", {}).get("checksByHead", {})
+        outcomes = self.store.data.get("outcomes")
+        by_head = outcomes.get("checksByHead", {}) if isinstance(outcomes, dict) else {}
         if head in by_head:  # Also a merge queue's commit, which is no head of the PR.
             value = by_head[head]
             if isinstance(value, list):
@@ -317,7 +318,8 @@ class FixtureGitHub(FixtureWriters):
         found = self._prs()[str(pr)]
         branch = found["branch"]
         _fail(self.store, "cancelledSiblings", branch)
-        raw = self.store.data.get("outcomes", {}).get("cancelledSiblings")
+        outcomes = self.store.data.get("outcomes")
+        raw = outcomes.get("cancelledSiblings") if isinstance(outcomes, dict) else None
         has_cancelled = bool(raw.get(branch, False)) if isinstance(raw, dict) else bool(raw)
         if not has_cancelled:
             return False
@@ -597,7 +599,9 @@ class FixtureGit:
         matters, the rest (``changed``); ``since`` is not modelled."""
         if worktree.startswith("slots/"):  # A lane slot: what its branch's merge changed.
             branch = self._slot(worktree)["branch"]
-            return list(self.store.data.get("outcomes", {}).get("changed", {}).get(branch, []))
+            outcomes = self.store.data.get("outcomes")
+            changed = outcomes.get("changed", {}) if isinstance(outcomes, dict) else {}
+            return list(changed.get(branch, []))
         found = self._worktree(worktree)
         return [*found.get("gatePathsChanged", []), *found.get("changed", [])]
 
@@ -1298,7 +1302,10 @@ class FixtureProcesses:
 
 def _outcome(store: FixtureWorld, kind: str, key: str | None = None, default: str = "pass") -> str:
     """The fixture's scripted outcome (``outcomes``): per key (a branch), or one for all."""
-    found = store.data.get("outcomes", {}).get(kind)
+    outcomes = store.data.get("outcomes")
+    if not isinstance(outcomes, dict):
+        return default
+    found = outcomes.get(kind)
     if isinstance(found, dict):
         return str(found.get(key, default))
     return default if found is None else str(found)
@@ -1419,7 +1426,8 @@ def _test_changes_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> C
         if matched_wt is not None:
             worktree = matched_wt
             branch = matched_wt.get("branch")
-    scripted = store.data.get("outcomes", {}).get("testChanges")
+    outcomes = store.data.get("outcomes")
+    scripted = outcomes.get("testChanges") if isinstance(outcomes, dict) else None
     if isinstance(scripted, dict) and branch in scripted:
         value = scripted[branch]
     elif scripted is not None and not isinstance(scripted, dict):

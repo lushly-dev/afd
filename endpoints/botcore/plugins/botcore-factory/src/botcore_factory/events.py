@@ -29,6 +29,7 @@ EVENT_FIELDS = (
     "machineId",
     "machineRun",
     "reason",
+    "unit",
     "detail",
     "lines",
     "logPath",

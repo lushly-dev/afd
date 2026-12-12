@@ -122,6 +122,47 @@ class Regenerate(BaseModel):
         return [_relative(glob, "paths") for glob in value]
 
 
+class UnitCheck(BaseModel):
+    """One fast-tier unit check run on each affected unit in a candidate checkout."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$", description="Check name (e.g. 'unit')")
+    run: Argv = Field(
+        description=(
+            "Argument list run in the candidate slot for each affected unit; "
+            "'{unit}' is substituted with the unit name"
+        )
+    )
+    timeout_seconds: int = Field(
+        default=600,
+        ge=1,
+        le=MAX_MACHINE_TIMEOUT_SECONDS,
+        description="Per-unit check timeout in seconds",
+    )
+
+    @field_validator("run")
+    @classmethod
+    def _run(cls, value: list[str]) -> list[str]:
+        return _required_argv(value, "run")
+
+
+class TreeCheck(BaseModel):
+    """One whole-tree check run on the exact candidate just before landing, within a budget."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$", description="Tree check name")
+    run: Argv = Field(
+        description="Argument list run on the exact candidate checkout before landing"
+    )
+
+    @field_validator("run")
+    @classmethod
+    def _run(cls, value: list[str]) -> list[str]:
+        return _required_argv(value, "run")
+
+
 @lru_cache(maxsize=256)
 def _pattern(glob: str) -> re.Pattern[str]:
     """``**`` crosses directories, ``*`` and ``?`` stay within one."""
@@ -394,6 +435,27 @@ class FactoryConfig(BaseModel):
             "Owner email addresses allowed to author and commit folded commits on the local trunk"
         ),
     )
+    checks: list[UnitCheck] = Field(
+        default_factory=list,
+        description=(
+            "Fast-tier unit checks run on affected units in local trunk mode, keyed by input digest"
+        ),
+    )
+    tree_checks: list[TreeCheck] = Field(
+        default_factory=list,
+        description=(
+            "Whole-tree checks run on the exact candidate just before landing on the local trunk"
+        ),
+    )
+    tree_check_budget_seconds: float = Field(
+        default=15.0,
+        gt=0,
+        le=300.0,
+        description=(
+            "Total wall-clock time budget in seconds for all tree_checks on one candidate; "
+            "a check that exceeds it belongs in the slow tier"
+        ),
+    )
 
     @field_validator("trunk_repo")
     @classmethod
@@ -551,6 +613,22 @@ class FactoryConfig(BaseModel):
         names = [spec.name for spec in value]
         if len(set(names)) != len(names):
             raise ValueError("regenerate names must be unique")
+        return value
+
+    @field_validator("checks")
+    @classmethod
+    def _check_names(cls, value: list[UnitCheck]) -> list[UnitCheck]:
+        names = [spec.name for spec in value]
+        if len(set(names)) != len(names):
+            raise ValueError("checks names must be unique")
+        return value
+
+    @field_validator("tree_checks")
+    @classmethod
+    def _tree_check_names(cls, value: list[TreeCheck]) -> list[TreeCheck]:
+        names = [spec.name for spec in value]
+        if len(set(names)) != len(names):
+            raise ValueError("tree_checks names must be unique")
         return value
 
     @field_validator("slot_clean_paths")

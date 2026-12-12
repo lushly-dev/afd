@@ -452,6 +452,7 @@ class StepBase:
         *,
         machine_run: str | None = None,
         diagnostic: str | None = None,
+        unit: str | None = None,
     ) -> None:
         self.world.git.delete_queue_ref(entry["branch"], entry["head"])
         was_validating = entry.get("state") == "validating"
@@ -481,6 +482,7 @@ class StepBase:
             logPath=log,
             detail=lines[0],
             counted=excuse is None,
+            **({"unit": unit} if unit else {}),
             **({"excuse": excuse} if excuse else {}),
             **({"machineRun": run_ref} if run_ref else {}),
             **({"failures": tests[:FAILURES_KEPT], "failureCount": len(tests)} if tests else {}),
@@ -501,6 +503,7 @@ class StepBase:
                 at=self.at,
                 log=log,
                 excused=excuse,
+                unit=unit,
             )
         ev_machine = (cell or {}).get("machine") or entry.get("machine")
         self.event(
@@ -509,6 +512,7 @@ class StepBase:
             branch=branch,
             machine=ev_machine,
             reason=cause,
+            unit=unit,
             detail=lines[0],
             lines=lines,
             logPath=log,

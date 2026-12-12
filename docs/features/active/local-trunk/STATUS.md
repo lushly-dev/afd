@@ -119,8 +119,9 @@ One line for each job, in build order. The number is the scenario file's.
   bare-repo git/CAS race tests and `botcore-factory` unit tests.
 
 - **Job 02, get a failing change back with the failing unit and its log.** Unit checks stored
-  by input digest. [#3849](https://github.com/lushly-dev/afd/issues/3849). Open; waits for
-  job 01.
+  by input digest. [#3849](https://github.com/lushly-dev/afd/issues/3849). Done in
+  [#5021](https://github.com/lushly-dev/afd/pull/5021): scenario 02 via `scenarios/run.mjs`,
+  real-git digest, base-declaration, tree-check and `botcore-factory` unit tests.
 
 - **Job 03, undo a landed change the full suite rejects.** The slow tier, the culprit search
   and the revert. [#3850](https://github.com/lushly-dev/afd/issues/3850). Open; waits for
