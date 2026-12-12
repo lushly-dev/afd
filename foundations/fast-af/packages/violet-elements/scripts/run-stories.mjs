@@ -92,6 +92,13 @@ try {
   } catch {
     process.exitCode = 1;
   }
+  try {
+    execFileSync(process.execPath, [join(import.meta.dirname, "state-contracts.mjs"), "--check"], {
+      stdio: "inherit",
+    });
+  } catch {
+    process.exitCode = 1;
+  }
 } finally {
   await bench.close();
   await rm(site, { recursive: true, force: true });

@@ -4,12 +4,12 @@ Written by `node scripts/pack-gaps.mjs` from the committed records in this direc
 This is the backlog of guidance and evidence the pack does not have yet. `pnpm test:stories`
 fails when it is not the report the records give.
 
-- **Components:** 83, 64 with a guide.
+- **Components:** 83, 74 with a guide.
 - **Statements:** 300 in component guides, 2 verified by a claim's check.
 
 | Gap | Components |
 | --- | --- |
-| No summary | 19 |
+| No summary | 9 |
 | No usage statement | 22 |
 | No accessibility statement | 26 |
 | No role, observed or authored | 50 |
@@ -36,24 +36,24 @@ fails when it is not the report the records give.
 | `violet-checkbox` | role | - | - |
 | `violet-collection-state` | role | - | - |
 | `violet-color-picker` | - | `size` | - |
-| `violet-color-swatch` | summary, usage, a11y-statement | - | - |
+| `violet-color-swatch` | usage, a11y-statement | - | - |
 | `violet-combobox` | - | `open-on-focus`, `value` | - |
 | `violet-conversation-thread` | summary, usage, a11y-statement, role | - | - |
-| `violet-data-grid-attachment-cell` | summary, usage, a11y-statement | - | - |
-| `violet-data-grid-multi-picker` | summary, usage, a11y-statement | - | - |
-| `violet-data-grid-persona-picker` | summary, usage, a11y-statement, example | - | - |
-| `violet-data-grid-pill-select` | summary, usage, a11y-statement | `error-announcement`, `invalid` | - |
-| `violet-data-grid-rating` | summary, usage, a11y-statement, role | - | - |
-| `violet-data-grid-reference-picker` | summary, usage, a11y-statement | - | - |
-| `violet-data-grid` | summary, usage, a11y-statement, role | `selection-label`, `sort-mode` | - |
+| `violet-data-grid-attachment-cell` | usage, a11y-statement | - | - |
+| `violet-data-grid-multi-picker` | usage, a11y-statement | - | - |
+| `violet-data-grid-persona-picker` | usage, a11y-statement, example | - | - |
+| `violet-data-grid-pill-select` | usage, a11y-statement | `error-announcement`, `invalid` | - |
+| `violet-data-grid-rating` | usage, a11y-statement, role | - | - |
+| `violet-data-grid-reference-picker` | usage, a11y-statement | - | - |
+| `violet-data-grid` | usage, a11y-statement, role | `selection-label`, `sort-mode` | - |
 | `violet-date-picker` | - | `open` | - |
 | `violet-date-range-picker` | usage, a11y-statement, role | `open` | - |
 | `violet-dialog` | - | `no-backdrop`, `padding` | - |
 | `violet-empty-state` | role | - | - |
 | `violet-error-notice` | role | - | - |
-| `violet-file-explorer` | summary, usage, a11y-statement, role, example | `load-error` | - |
+| `violet-file-explorer` | usage, a11y-statement, role, example | `load-error` | - |
 | `violet-file-upload` | - | `required`, `size` | - |
-| `violet-gantt` | summary, usage, a11y-statement, role | `aria-label`, `locale` | - |
+| `violet-gantt` | usage, a11y-statement, role | `aria-label`, `locale` | - |
 | `violet-icon-button` | - | `type` | - |
 | `violet-icon` | role | - | - |
 | `violet-image` | summary, usage, a11y-statement, role | `loading` | - |

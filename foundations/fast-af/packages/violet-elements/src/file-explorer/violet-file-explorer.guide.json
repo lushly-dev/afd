@@ -1,0 +1,5 @@
+{
+  "tag": "violet-file-explorer",
+  "summary": "File explorer for browsing hierarchical folders and files.",
+  "stateless": "Composite widget holding selection and expansion across a folder hierarchy; deferred to #4977."
+}

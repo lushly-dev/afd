@@ -1,0 +1,5 @@
+{
+  "tag": "violet-color-swatch",
+  "summary": "Small color preview swatch displaying a CSS color value.",
+  "stateless": "Shows a color value a person does not edit or choose."
+}

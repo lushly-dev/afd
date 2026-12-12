@@ -1,0 +1,5 @@
+{
+  "tag": "violet-data-grid",
+  "summary": "Virtualized data grid with sorting, selection and inline cell editing.",
+  "stateless": "Composite widget holding selection, sorting and editing across many rows and cells; deferred to #4977."
+}

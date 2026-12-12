@@ -117,9 +117,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -138,6 +135,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Small color preview swatch displaying a CSS color value.",
 	"tag": "violet-color-swatch",
 	"usage": []
 }

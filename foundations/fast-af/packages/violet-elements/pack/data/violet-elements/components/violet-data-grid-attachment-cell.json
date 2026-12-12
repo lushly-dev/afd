@@ -149,9 +149,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -167,6 +164,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Compact attachment renderer and editor for dense violet-data-grid cells.",
 	"tag": "violet-data-grid-attachment-cell",
 	"usage": []
 }

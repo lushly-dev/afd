@@ -120,6 +120,7 @@ assert.deepEqual(Object.keys(component.exports), [
 	'./theme-runtime',
 	'./theme-builtin',
 	'./custom-elements.json',
+	'./state-contracts.json',
 	'./tokens/*',
 	'./pack/*',
 	'./package.json',
@@ -270,6 +271,7 @@ const resolveFrom = createRequire(join(components.root, 'package.json'));
 const assets = {};
 for (const asset of [
 	'custom-elements.json',
+	'state-contracts.json',
 	'tokens/interface.json',
 	'tokens/raw-palette.proposal.jsonc',
 	'tokens/violet-theme.export.json',
@@ -302,8 +304,17 @@ assert.deepEqual(tokenInterface.tokens['font.family.body'], {
 	property: '--violet-font-family-body',
 	type: 'fontFamily',
 });
+const stateContracts = JSON.parse(
+	await readFile(resolveFrom.resolve(`${componentName}/state-contracts.json`), 'utf8')
+);
+assert.equal(stateContracts.version, 1, 'state-contracts.json has version 1');
+assert.equal(stateContracts.library, 'violet-elements', 'state-contracts.json names library');
+assert(
+	Object.keys(stateContracts.components ?? {}).length > 0,
+	'state-contracts.json declares component contracts'
+);
 passed(
-	`components: manifest, package.json, 3 token assets and the pack catalog resolve (${declared.length} tags)`
+	`components: manifest, state-contracts.json (${Object.keys(stateContracts.components).length} components), package.json, 3 token assets and the pack catalog resolve (${declared.length} tags)`
 );
 
 // Vite treats port 0 as its default 5173, which other local suites use; reserve a free port.

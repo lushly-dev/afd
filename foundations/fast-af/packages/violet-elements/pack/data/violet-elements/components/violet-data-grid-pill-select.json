@@ -206,9 +206,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -240,6 +237,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Compact single-select pill editor for violet-data-grid cells.",
 	"tag": "violet-data-grid-pill-select",
 	"usage": []
 }
