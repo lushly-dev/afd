@@ -12,7 +12,7 @@ repository = "https://github.com/lushly-dev/afd"
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.63"
+wit-bindgen = "0.64"
 
 # The workspace lints, with one scoped exception: wit-bindgen's generated glue uses `unsafe`
 # (exported symbols, the canonical ABI), so `unsafe_code` is `deny` here, not `forbid`, and the
