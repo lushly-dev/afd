@@ -421,6 +421,28 @@ class ChangeStore:
             record["updatedAt"] = at
             return self._write_row(conn, record)
 
+    def record_evidence(
+        self,
+        change_id: str,
+        evidence: Sequence[dict[str, Any]],
+        *,
+        at: str,
+        units: Sequence[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Store the affected units' check evidence on ``change_id``."""
+        with self._connect(write=True) as conn:
+            row = conn.execute(
+                "SELECT data FROM changes WHERE change_id = ?", (change_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            record = self._decode(row)
+            record["evidence"] = [dict(item) for item in evidence]
+            if units is not None:
+                record["units"] = list(units)
+            record["updatedAt"] = at
+            return self._write_row(conn, record)
+
     def set_state(
         self, change_id: str, state: str, *, at: str, **extra: Any
     ) -> dict[str, Any] | None:

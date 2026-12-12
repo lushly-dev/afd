@@ -24,7 +24,8 @@ if TYPE_CHECKING:
 
 
 def _fail_host_lock(store: FixtureWorld) -> None:
-    found = store.data.get("outcomes", {}).get("hostLock")
+    outcomes = store.data.get("outcomes")
+    found = outcomes.get("hostLock") if isinstance(outcomes, dict) else None
     result = "ok" if found is None else str(found)
     if result.startswith("fail"):
         raise WorldError(result.removeprefix("fail").lstrip(": ") or "hostLock failed")

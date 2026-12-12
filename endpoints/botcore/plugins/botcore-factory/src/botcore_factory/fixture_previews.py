@@ -12,9 +12,14 @@ if TYPE_CHECKING:
     from botcore_factory.fixture_world import FixtureWorld
 
 
+def _outcomes_dict(store: FixtureWorld) -> dict[str, object]:
+    raw = store.data.get("outcomes")
+    return raw if isinstance(raw, dict) else {}
+
+
 def screens_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
     """Answer a ``screens`` run in a fixture world from ``outcomes.screens``."""
-    outcome = store.data.get("outcomes", {}).get("screens", "ok")
+    outcome = _outcomes_dict(store).get("screens", "ok")
     if isinstance(outcome, str):
         if outcome.startswith("error"):
             raise WorldError(outcome.removeprefix("error").lstrip(": ") or "screens error")
@@ -41,7 +46,7 @@ def screens_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
 
 def preview_run(store: FixtureWorld, args: tuple[str, ...], side: str) -> Completed:
     """Answer a ``preview:before`` or ``preview:after`` run in a fixture world."""
-    outcome = store.data.get("outcomes", {}).get("preview", "ok")
+    outcome = _outcomes_dict(store).get("preview", "ok")
     if isinstance(outcome, str) and outcome.startswith("fail"):
         return Completed(args, 1, "", outcome.removeprefix("fail").lstrip(": ") or "preview failed")
     port = 4101 if side == "before" else 4102

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -1172,6 +1173,27 @@ class Trunk(Protocol):
 
         Returns ``CasOutcome(landed=False, current=<actual>)`` when ``ref`` moved first.
         """
+        ...
+
+    def object_id(self, ref: str, path: str, *, worktree: str | None = None) -> str | None:
+        """Read the git object id of ``path`` at commit or tree ``ref`` (no checkout).
+
+        Returns ``None`` when ``path`` does not exist in ``ref``'s tree; raises ``WorldError``
+        when ``ref`` itself cannot be read.
+        """
+        ...
+
+    def list_tree(self, ref: str, *, worktree: str | None = None) -> list[tuple[str, str]]:
+        """List ``(path, blob_oid)`` entries in ``ref``'s tree without a checkout."""
+        ...
+
+    def prepare_slot(self, slot: str, commit: str) -> str:
+        """Check ``commit`` out detached and clean into a lane slot worktree; return its path."""
+        ...
+
+    def with_slot(self, slot: str, commit: str) -> AbstractContextManager[str]:
+        """Acquire a cross-process lock on ``slot``, check ``commit`` out cleanly, and yield its
+        path until the caller finishes reading or running commands inside it."""
         ...
 
 

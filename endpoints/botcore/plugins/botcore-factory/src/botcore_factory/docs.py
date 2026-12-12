@@ -78,7 +78,9 @@ unless it left a `lane_wait`.
 
 ## Events
 
-`ejected` (`reason`: `conflict`, `entry-invalid`, `final-failed`, `push-failed`, `pr-failed`,
+`ejected` (`reason`: `conflict`, `check-failed` (Local Trunk: a unit check or tree check failed;
+carries `unit`, the failing line in `detail` and `logPath`), `entry-invalid`, `final-failed`,
+`push-failed`, `pr-failed`,
 `pr-closed`, `ci-failed` (the required check failed on the pull request's head or, behind a
 merge queue, on the commit the queue built for it: `detail` names that commit, and a
 `Co-authored-by:` line that commit carries when there is one: the branch's own under a queue
@@ -419,7 +421,9 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
   `trustedAuthors {source, problem?}`, the copy of the list read from the base branch's head
   (never this checkout) and why it cannot be used; a session's hand-off meets the author rule
   here, having had no `cell_register`), `TEST_CHANGES_FAILED`
-  (the adapter's `test_changes` command failed or printed invalid JSON), `MERGE_QUEUED` (the
+  (the adapter's `test_changes` command failed or printed invalid JSON), `CONFLICT` (in trunk mode,
+  the worktree conflicts with the base tip, naming the files and tip), `UNITS_FAILED` (in trunk
+  mode, the base's `units` declaration could not be read or is invalid), `MERGE_QUEUED` (the
   branch's pull request is in GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the
   worktree changed while the checks ran; they run outside the state lock), `WRITE_FAILED`. A
   refusal writes nothing.
@@ -692,10 +696,19 @@ and `state/keys/http.token`), `machine_url` (optional explicit loopback `http://
 required non-empty when `validate_in = "machine"`), `verify_record_check` (argument list run
 from the clean `review` slot at `base` with `{record_file}`, `{worktree}` and `{updates}`; a
 rerun that carried steps appends `--prior <earlier record> --prior-head <its head>`),
-and the local trunk keys: `landing` (`"github"` by default, or `"trunk"`) and `trunk_repo`
-(path to the bare trunk repository, required when `landing = "trunk"`).
-Local Trunk commands: `check_plan(worktree)` returns `{tip, mergeable, conflicts, units, reused,
-toRun}`; `change_get(change|branch|issue|commit|pr, include?, limit?)` reads one permanent change
-record from `changes.sqlite3`.
+and the local trunk keys: `landing` (`"github"` by default, or `"trunk"`), `trunk_repo`
+(path to the bare trunk repository, required when `landing = "trunk"`), the second form of
+`units` (invoked with `--commit <base>` in a clean checkout of the base, never the change,
+printing `[{unit, paths, dependsOn}]`), `checks` (`[{name, run, timeout_seconds?}]` fast-tier
+unit checks with `{unit}` substitution, stored by `(check, digest)` in `results.sqlite3`, reused
+only within the same change in T1), `tree_checks` (`[{name, run}]` run on the exact candidate
+just before landing) and `tree_check_budget_seconds` (default 15s total wall-clock budget).
+Local Trunk commands: `lane_enqueue` returns `change` and affected `units[]` (capped at 20 with
+`unitsTotal`), and refuses `CONFLICT` or `UNITS_FAILED`; `check_plan(worktree)` returns `{tip,
+mergeable, conflicts, units: [{unit, result: passed|failed|unknown}], reused, toRun}` (each list
+capped at 20 with `conflictsTotal`, `unitsTotal`, `reusedTotal`, `toRunTotal`) and refuses
+`NOT_CONFIGURED`, `NOT_FOUND`, `DIRTY_WORKTREE` or `UNITS_FAILED`; `change_get(change|branch|issue|
+commit|pr, include?, limit?)` reads one permanent change record (including `evidence[]` and
+`ejections[]`) from `changes.sqlite3`.
 Commands are argument lists, never shell strings.
 """

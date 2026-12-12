@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "e0ba663b32760fdc41dd2f389ba00b7ab6fc920a029484be69c03ca119f2c858",
+  "current_import_sha256": "ed3d24a9e414341f70f2445639bde8c61ff0bcd2fc911d30b7724be1523c1cb7",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands"
+  "import_reason": "Local Trunk T1 job 01 (#3848): trunk protocol, bare-repo compare-and-swap landing, SQLite change record store, check-plan and change-get commands; Implement Local Trunk T1 job 02 digest-keyed unit checks and failing-change ejection (#3849)"
 }

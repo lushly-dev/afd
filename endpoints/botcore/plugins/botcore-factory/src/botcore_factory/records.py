@@ -175,6 +175,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 #: Why the lane ejects a branch (the proposal's list).
 EJECT_CAUSES = (
     "conflict",
+    "check-failed",
     "entry-invalid",
     "final-failed",
     "push-failed",
@@ -188,7 +189,9 @@ EJECT_CAUSES = (
     "body-invalid",
 )
 #: Ejection causes that mean a check failed; a repair after one may not edit a gate.
-FAILING_CHECK_CAUSES = frozenset({"entry-invalid", "final-failed", "ci-failed", "coverage-failed"})
+FAILING_CHECK_CAUSES = frozenset(
+    {"check-failed", "entry-invalid", "final-failed", "ci-failed", "coverage-failed"}
+)
 #: Kinds an attempt row counts, as the field it counts them in.
 _COUNTS = {
     "rerun": "reruns",

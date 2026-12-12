@@ -40,6 +40,11 @@ from botcore_factory.lane_host import read_lane_host
 from botcore_factory.real_gateway import strip_closing_lines
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
 from botcore_factory.trunk_commands import CONFLICT_LIST_LIMIT, format_conflict_list
+from botcore_factory.trunk_units import (
+    CandidateContext,
+    UnitDeclarationError,
+    plan_candidate_units,
+)
 from botcore_factory.world import GatewayError, GatewayUnavailable, Issue, WorldError
 
 FIRST_LINES = 20
@@ -711,8 +716,10 @@ def _ensure_locked_cell(
     return existing_dict
 
 
-def _check_trunk_conflict(factory: Factory, worktree: str, branch: str, head: str) -> str | None:
-    """In trunk mode, verify ``head`` merges onto ``main`` before accepting; returns the tip."""
+def _check_trunk_conflict(
+    factory: Factory, worktree: str, branch: str, head: str
+) -> tuple[str, str] | None:
+    """In trunk mode, verify ``head`` merges onto ``main`` before accepting; ``(tip, tree)``."""
     trunk = factory.world.trunk
     if trunk is None:
         return None
@@ -734,7 +741,44 @@ def _check_trunk_conflict(factory: Factory, worktree: str, branch: str, head: st
                 else {}
             ),
         )
-    return tip
+    return tip, merged.head
+
+
+def _plan_trunk_units(
+    factory: Factory,
+    worktree: str,
+    branch: str,
+    head: str,
+    tip: str,
+    merged_tree: str,
+    changed_paths: list[str],
+) -> list[str]:
+    """Compute affected units for ``branch`` against ``tip`` using the base's declaration."""
+    trunk = factory.world.trunk
+    if trunk is None:
+        return []
+    try:
+        plan = plan_candidate_units(
+            trunk,
+            factory.world.processes,
+            factory.config,
+            CandidateContext(
+                tip=tip,
+                candidate_ref=merged_tree,
+                changed_paths=changed_paths,
+                head=head,
+                worktree=worktree,
+            ),
+        )
+    except (UnitDeclarationError, WorldError) as exc:
+        raise Refusal(
+            "UNITS_FAILED",
+            f"Could not determine affected units for {branch}: {exc}",
+            "Fix the base branch's units declaration or check the trunk repository, then run "
+            "lane-enqueue again",
+            recovery=EXTERNAL,
+        ) from exc
+    return list(plan.affected)
 
 
 def _read_enqueue_issues(factory: Factory, cell: dict[str, Any]) -> list[Issue]:
@@ -816,6 +860,7 @@ def _record_trunk_enqueue(
     if not factory.trunk_mode:
         return None
     branch = entry["branch"]
+    units = list(entry.get("units") or [])
     resolved_body = _read_body_text_quiet(factory, worktree, entry.get("bodyFile"))
     change_record = factory.changes.create_or_reuse_for_branch(
         ChangeSubmission(
@@ -826,6 +871,7 @@ def _record_trunk_enqueue(
             issues=cell.get("issues", []),
             title=entry.get("title"),
             body=resolved_body,
+            units=units,
             run_id=state["lane"].get("runId"),
             at=now,
             change_id=cell.get("change"),
@@ -833,8 +879,10 @@ def _record_trunk_enqueue(
     )
     change_id = str(change_record["change"])
     entry["change"] = change_id
+    entry["units"] = units
     if placed == "held" and state["held"] and state["held"][-1].get("branch") == branch:
         state["held"][-1]["change"] = change_id
+        state["held"][-1]["units"] = units
     cell["change"] = change_id
     return change_id
 
@@ -886,7 +934,9 @@ def enqueue(
     )
     _check_gate(factory, worktree, branch, head, cell, snapshot_state)
     stages = _prequeue(factory, worktree)
-    trunk_tip = _check_trunk_conflict(factory, worktree, branch, head)
+    trunk_merge = _check_trunk_conflict(factory, worktree, branch, head)
+    trunk_tip = trunk_merge[0] if trunk_merge is not None else None
+    trunk_tree = trunk_merge[1] if trunk_merge is not None else None
     issue_rows = _read_enqueue_issues(factory, cell)
     profile = _profile_from_issues(issue_rows)
     report, base = _read_test_changes(factory, worktree, branch, head)
@@ -909,6 +959,11 @@ def enqueue(
     # GATE_CHECK_FAILED, its cause, before the author rule reads the list from it (#4164).
     _check_outside_work(factory, branch, cell, issue_rows)
     changed_paths = _changed_files(factory, worktree, branch, base)
+    trunk_units = (
+        _plan_trunk_units(factory, worktree, branch, head, trunk_tip, trunk_tree, changed_paths)
+        if trunk_tip is not None and trunk_tree is not None
+        else []
+    )
     if is_factory:
         changed_gate = [path for path in changed_paths if matches(path, factory.config.gate_paths)]
         hold_reasons = change_report.check_less_reasons(report, gate_paths=changed_gate)
@@ -974,6 +1029,7 @@ def enqueue(
             "title": title,
             "bodyFile": body_file,
             "issues": cell.get("issues", []),
+            **({"units": trunk_units, "changed": changed_paths} if factory.trunk_mode else {}),
             **({"session": True} if session else {}),
             **({"testChanges": report} if report is not None else {}),
         }
@@ -1029,23 +1085,51 @@ def enqueue(
             **({"testChanges": report} if report is not None else {}),
         )
         factory.store.append_record(record)
-    result = {
-        "state": placed,
+    return _enqueue_result(
+        entry,
+        state=placed,
+        position=position,
+        stages=stages,
+        answered=answered,
+        trunk_units=trunk_units if factory.trunk_mode else None,
+        hold_reason=hold_reason,
+        hold_reasons=hold_reasons,
+    )
+
+
+def _enqueue_result(
+    entry: dict[str, Any],
+    *,
+    state: str,
+    position: int,
+    stages: list[dict[str, Any]],
+    answered: list[str],
+    trunk_units: list[str] | None,
+    hold_reason: str | None,
+    hold_reasons: list[str],
+) -> dict[str, Any]:
+    change_id = entry.get("change")
+    result: dict[str, Any] = {
+        "state": state,
         "position": position,
-        "head": head,
-        "branch": branch,
-        "attempt": attempt,
+        "head": entry["head"],
+        "branch": entry["branch"],
+        "attempt": entry["attempt"],
         "prequeue": {"stages": stages},
         "answered": answered,
         **({"change": change_id} if change_id is not None else {}),
-        **({"session": True} if session else {}),
+        **({"session": True} if entry.get("session") else {}),
     }
+    if trunk_units is not None:
+        result["units"] = trunk_units[:CONFLICT_LIST_LIMIT]
+        if len(trunk_units) > CONFLICT_LIST_LIMIT:
+            result["unitsTotal"] = len(trunk_units)
     if hold_reason is not None:
         result["holdReason"] = hold_reason
     if hold_reasons:
         detail, lines = change_report.summarize_hold(hold_reasons)
         result["holdReasons"] = lines
         result["holdDetail"] = detail
-    if report is not None:
-        result["testChanges"] = report
+    if entry.get("testChanges") is not None:
+        result["testChanges"] = entry["testChanges"]
     return result

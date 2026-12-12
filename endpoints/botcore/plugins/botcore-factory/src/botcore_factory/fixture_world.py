@@ -33,6 +33,7 @@ from botcore_factory.fixture_parts import (
 )
 from botcore_factory.fixture_trunk import FixtureTrunk
 from botcore_factory.state import StateStore
+from botcore_factory.trunk_results import ResultStore
 from botcore_factory.world import IssueNotFound, World, WorldError
 
 #: Fixture keys the world answers for; the rest of a fixture is the lane's own state.
@@ -181,6 +182,9 @@ def open_run(world_path: Path, state_base: Path, fixture: dict[str, Any]) -> tup
         world.github.repository(), world.processes, world.clock, base=state_base
     )
     at = world.clock.now().isoformat().replace("+00:00", "Z")
+    raw_results = world_part.get("results")
+    if isinstance(raw_results, list) and raw_results:
+        ResultStore(store.root).seed(raw_results, at=at)
     if raw_changes:
         seeded = ChangeStore(store.root).seed(raw_changes, at=at)
         queue_entries = list(state_part.get("queue") or [])

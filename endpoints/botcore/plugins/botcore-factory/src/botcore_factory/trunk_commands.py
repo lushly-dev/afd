@@ -10,8 +10,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from botcore_factory.changes import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT
+from botcore_factory.changes import (
+    DEFAULT_LIST_LIMIT,
+    MAX_LIST_LIMIT,
+    TERMINAL_CHANGE_STATES,
+)
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input
+from botcore_factory.trunk_units import (
+    CandidateContext,
+    UnitDeclarationError,
+    plan_candidate_units,
+)
 from botcore_factory.world import WorldError
 
 #: Cap nested lists in command outputs (Local Trunk proposal: Lists inside a result are capped
@@ -69,16 +78,68 @@ def check_plan(factory: Factory, worktree: str) -> dict[str, Any]:
     tip = trunk.tip(base_ref)
     outcome = trunk.check_merge(head, tip, worktree=worktree)
     conflicts = list(outcome.conflicts)
+    unit_rows: list[dict[str, str]] = []
+    reused: list[str] = []
+    to_run: list[str] = []
+    if outcome.clean:
+        try:
+            changed_paths = trunk.changed_files(worktree, tip)
+            plan = plan_candidate_units(
+                trunk,
+                factory.world.processes,
+                factory.config,
+                CandidateContext(
+                    tip=tip,
+                    candidate_ref=outcome.head,
+                    changed_paths=changed_paths,
+                    head=head,
+                    worktree=worktree,
+                ),
+            )
+        except (UnitDeclarationError, WorldError) as exc:
+            raise Refusal(
+                "UNITS_FAILED",
+                f"Could not compute unit check plan for {branch}: {exc}",
+                "Fix the base branch's units declaration or check the trunk repository, then run "
+                "check-plan again",
+                recovery=EXTERNAL,
+            ) from exc
+        active_change: str | None = None
+        for existing in factory.changes.find_by_branch(branch):
+            if existing.get("state") not in TERMINAL_CHANGE_STATES:
+                active_change = str(existing["change"])
+                break
+        for unit in plan.affected:
+            statuses: list[str] = []
+            for check in plan.checks:
+                digest = plan.candidate_digests[(unit, check.name)]
+                stored = factory.results.get(check.name, digest, change_id=active_change)
+                statuses.append(stored.result if stored is not None else "unknown")
+            if statuses and all(s == "passed" for s in statuses):
+                unit_status = "passed"
+                reused.append(unit)
+            else:
+                unit_status = "failed" if any(s == "failed" for s in statuses) else "unknown"
+                if any(s == "unknown" for s in statuses):
+                    to_run.append(unit)
+            unit_rows.append({"unit": unit, "result": unit_status})
+
     data: dict[str, Any] = {
         "tip": tip,
         "mergeable": outcome.clean,
         "conflicts": conflicts[:CONFLICT_LIST_LIMIT],
-        "units": [],
-        "reused": [],
-        "toRun": [],
+        "units": unit_rows[:CONFLICT_LIST_LIMIT],
+        "reused": reused[:CONFLICT_LIST_LIMIT],
+        "toRun": to_run[:CONFLICT_LIST_LIMIT],
     }
     if len(conflicts) > CONFLICT_LIST_LIMIT:
         data["conflictsTotal"] = len(conflicts)
+    if len(unit_rows) > CONFLICT_LIST_LIMIT:
+        data["unitsTotal"] = len(unit_rows)
+    if len(reused) > CONFLICT_LIST_LIMIT:
+        data["reusedTotal"] = len(reused)
+    if len(to_run) > CONFLICT_LIST_LIMIT:
+        data["toRunTotal"] = len(to_run)
     return data
 
 

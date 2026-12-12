@@ -14,14 +14,27 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
+import shutil
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from botcore_factory.lock import (
+    WRITING_GRACE_SECONDS,
+    LockSnapshot,
+    read_lock_snapshot,
+    replace_stale_lock,
+    unlink_if_unchanged,
+    write_exclusive_lock,
+)
 from botcore_factory.real_run import diagnostics, run_process
+from botcore_factory.real_system import OsProcesses
 from botcore_factory.squash import (
     clean_message,
     fold_message,
@@ -39,6 +52,20 @@ CHANGE_TRAILER = "Change"
 #: Maximum CAS lock-contention retries before reporting the current ref.
 _LOCK_RETRIES = 10
 _LOCK_SLEEP_SECONDS = 0.015
+#: Seconds to wait for a per-slot worktree lock before raising ``WorldError``.
+_SLOT_LOCK_TIMEOUT_SECONDS = 30.0
+_THREAD_SLOT_LOCKS_GUARD = threading.Lock()
+_THREAD_SLOT_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _thread_slot_lock(path: Path) -> threading.Lock:
+    with _THREAD_SLOT_LOCKS_GUARD:
+        lock = _THREAD_SLOT_LOCKS.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _THREAD_SLOT_LOCKS[path] = lock
+        return lock
+
 
 _CAS_MISMATCH = re.compile(
     r"is at [0-9a-f]+ but expected [0-9a-f]+|cannot lock ref|Unable to create .+\.lock",
@@ -97,10 +124,16 @@ class BareTrunk:
         *,
         owner_emails: Sequence[str] = (),
         enforce_found_by: bool = True,
+        slots_dir: Path | str | None = None,
     ) -> None:
         self.bare_dir = Path(bare_dir).resolve()
         self.owner_emails = frozenset(e.strip().lower() for e in owner_emails if e.strip())
         self.enforce_found_by = enforce_found_by
+        self._slots_dir = (
+            Path(slots_dir).resolve()
+            if slots_dir is not None
+            else (self.bare_dir.parent / f".{self.bare_dir.name}-slots").resolve()
+        )
 
     def _git(
         self,
@@ -363,6 +396,153 @@ class BareTrunk:
                 continue
             return CasOutcome(False, current=current)
         return CasOutcome(False, current=self.tip(ref))
+
+    def _run_in_ref_scope(
+        self, args: Sequence[str], *, worktree: str | None = None
+    ) -> tuple[int, str, str]:
+        if worktree is not None:
+            return self._git(
+                ["-C", worktree, *args],
+                env=self._bare_objects_env(),
+                cwd=worktree,
+                git_dir=False,
+            )
+        return self._git(args)
+
+    def object_id(self, ref: str, path: str, *, worktree: str | None = None) -> str | None:
+        """Read the git object id of ``path`` at ``ref`` via ``git rev-parse`` (no checkout)."""
+        spec = f"{ref}^{{tree}}" if not path else f"{ref}:{path}"
+        code, stdout, stderr = self._run_in_ref_scope(
+            ["rev-parse", "--verify", spec], worktree=worktree
+        )
+        if code == 0:
+            return stdout.strip()
+        if path:
+            tree_code, _, _ = self._run_in_ref_scope(
+                ["rev-parse", "--verify", f"{ref}^{{tree}}"], worktree=worktree
+            )
+            if tree_code == 0:
+                return None
+        detail = "\n".join(filter(None, (diagnostics(stderr), diagnostics(stdout))))
+        raise WorldError(f"git rev-parse {spec} failed: {detail or code}")
+
+    def list_tree(self, ref: str, *, worktree: str | None = None) -> list[tuple[str, str]]:
+        """List ``(path, blob_oid)`` entries in ``ref`` via ``git ls-tree -r -z`` (no checkout)."""
+        code, stdout, stderr = self._run_in_ref_scope(
+            ["-c", "core.quotePath=false", "ls-tree", "-r", "-z", ref],
+            worktree=worktree,
+        )
+        if code != 0:
+            detail = "\n".join(filter(None, (diagnostics(stderr), diagnostics(stdout))))
+            raise WorldError(f"git ls-tree {ref} failed: {detail or code}")
+        entries: list[tuple[str, str]] = []
+        for raw in stdout.split("\0"):
+            if not raw:
+                continue
+            header, sep, rel = raw.partition("\t")
+            if not sep:
+                continue
+            parts = header.split()
+            if len(parts) >= 3:
+                entries.append((rel, parts[2]))
+        entries.sort(key=lambda item: item[0])
+        return entries
+
+    def prepare_slot(self, slot: str, commit: str) -> str:
+        """Check ``commit`` out detached and clean into a lane slot worktree of the bare repo."""
+        if not slot or "/" in slot or "\\" in slot or ".." in slot:
+            raise WorldError(f"Invalid trunk slot name: {slot!r}")
+        commit_sha = self._git_ok(["rev-parse", "--verify", f"{commit}^{{commit}}"]).strip()
+        self._slots_dir.mkdir(parents=True, exist_ok=True)
+        slot_path = self._slots_dir / slot
+        if (slot_path / ".git").exists():
+            code, _, _ = self._git(
+                ["-C", str(slot_path), "checkout", "--detach", "--force", commit_sha],
+                cwd=str(slot_path),
+                git_dir=False,
+            )
+            if code == 0:
+                clean_code, _, clean_err = self._git(
+                    ["-C", str(slot_path), "clean", "-fdx"],
+                    cwd=str(slot_path),
+                    git_dir=False,
+                )
+                if clean_code == 0:
+                    return str(slot_path)
+                raise WorldError(
+                    f"git clean in trunk slot {slot} failed: {diagnostics(clean_err) or clean_code}"
+                )
+            self._git(["worktree", "remove", "--force", str(slot_path)])
+        if slot_path.exists():
+            shutil.rmtree(slot_path)
+        self._git(["worktree", "prune"])
+        self._git_ok(["worktree", "add", "--detach", "--force", str(slot_path), commit_sha])
+        return str(slot_path)
+
+    @contextlib.contextmanager
+    def _slot_lock(self, slot: str) -> Iterator[None]:
+        if not slot or "/" in slot or "\\" in slot or ".." in slot:
+            raise WorldError(f"Invalid trunk slot name: {slot!r}")
+        self._slots_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = (self._slots_dir / f".{slot}.lock").resolve()
+        tlock = _thread_slot_lock(lock_path)
+        deadline = time.monotonic() + _SLOT_LOCK_TIMEOUT_SECONDS
+        if not tlock.acquire(timeout=_SLOT_LOCK_TIMEOUT_SECONDS):
+            raise WorldError(f"Timed out waiting for trunk slot lock {lock_path}")
+        mine: LockSnapshot | None = None
+        processes = OsProcesses()
+        try:
+            pid = os.getpid()
+            raw = json.dumps(
+                {"pid": pid, "startedAt": processes.start_time(pid), "slot": slot}
+            ).encode("utf-8")
+            while True:
+                try:
+                    mine = write_exclusive_lock(lock_path, raw)
+                    break
+                except FileExistsError:
+                    try:
+                        snapshot = read_lock_snapshot(lock_path)
+                    except OSError:
+                        snapshot = None
+                    if snapshot is not None:
+                        holder = snapshot.holder()
+                        stale = False
+                        if holder is None:
+                            stale = (time.time() - snapshot.mtime) >= WRITING_GRACE_SECONDS
+                        else:
+                            holder_pid = holder.get("pid")
+                            holder_started = holder.get("startedAt")
+                            stale = not (
+                                isinstance(holder_pid, int)
+                                and processes.alive(
+                                    holder_pid,
+                                    float(holder_started)
+                                    if isinstance(holder_started, (int, float))
+                                    else None,
+                                )
+                            )
+                        if stale:
+                            taken = replace_stale_lock(lock_path, snapshot, raw, processes)
+                            if taken is not None:
+                                mine = taken
+                                break
+                    if time.monotonic() >= deadline:
+                        raise WorldError(
+                            f"Timed out waiting for trunk slot lock {lock_path}"
+                        ) from None
+                    time.sleep(0.05)
+            yield
+        finally:
+            if mine is not None:
+                unlink_if_unchanged(lock_path, mine)
+            tlock.release()
+
+    @contextlib.contextmanager
+    def with_slot(self, slot: str, commit: str) -> Iterator[str]:
+        """Serialize access to ``slot`` across threads and processes while using its checkout."""
+        with self._slot_lock(slot):
+            yield self.prepare_slot(slot, commit)
 
 
 def land_candidate(
