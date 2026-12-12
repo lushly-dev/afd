@@ -923,14 +923,14 @@
     "README.md"
   ],
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@custom-elements-manifest/analyzer": "^0.11.0",
     "@lushly-dev/fast-element": "workspace:*",
     "@lushly-dev/specimen": "workspace:*",
     "@lushly-dev/specimen-fast-af": "workspace:*",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "6.9.1",
-    "@testing-library/user-event": "^14.6.13",
+    "@testing-library/user-event": "^14.6.14",
     "@types/chai": "^5.2.2",
     "@typescript/typescript6": "^6.0.2",
     "@vitest/browser-playwright": "^5.1.2",

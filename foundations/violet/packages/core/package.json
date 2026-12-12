@@ -86,7 +86,7 @@
 		"@lushly-dev/violet-runtime": "workspace:^"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.9",
+		"@biomejs/biome": "^2.6.10",
 		"@neondatabase/serverless": "^1.2.2",
 		"@types/better-sqlite3": "^9.6.0",
 		"@types/node": "^26.6.11",
