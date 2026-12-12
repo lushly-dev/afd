@@ -2618,7 +2618,9 @@ fn still_running(code: i32) -> Value {
 /// [`still_running`]'s machine with a run of the steps `labels`, the second still running for
 /// `elapsed_ms` and ending with `code` (`null`: the machine keeps none).
 fn still_running_in(code: Value, elapsed_ms: u64, labels: &[&str]) -> Value {
-    left(json!([
+    // Pin the 2 h default timeout these elapsed-time boundary tests measure against, independent
+    // of host.json's steps.maxTimeoutSeconds (raised to 18,000 s for M2 warm checkpoints).
+    let mut fixture = left(json!([
         {
             "id": "m-01", "repository": "example-repo", "for": "fix/a", "size": "standard",
             "runtime": {
@@ -2628,7 +2630,9 @@ fn still_running_in(code: Value, elapsed_ms: u64, labels: &[&str]) -> Value {
             },
             "runs": [{ "id": "r-01", "head": PASSES, "stateBeforeRestart": "running", "steps": steps(labels) }],
         },
-    ]))
+    ]));
+    fixture["steps"]["maxTimeoutSeconds"] = json!(7_200);
+    fixture
 }
 
 async fn settled(seeded: &Seeded, run: &str) -> Value {

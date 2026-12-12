@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use loam_os_host::LoamOs;
 use loam_os_host::records::{
-    ActorRecord, ImageRecord, MachineRecord, MachineState, RECORD_VERSION, Records, RunRecord,
-    RunState, StepRecord, instant_text,
+    ActorRecord, CheckpointRecord, CheckpointState, ImageRecord, MachineRecord, MachineState,
+    RECORD_VERSION, Records, RunRecord, RunState, StepRecord, instant_text,
 };
 use loam_os_host::runtime::{
-    CACHE_LABEL, RunningStep, SHARED_MOUNT, container_name, machine_volumes,
+    CACHE_LABEL, RunningStep, SHARED_MOUNT, checkpoint_volumes, container_name, machine_volumes,
 };
 use serde_json::{Map, Value, json};
 
@@ -26,8 +26,8 @@ pub(crate) fn scenarios_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/features/active/loam-os/scenarios")
 }
 
-/// The fixtures the `m1` scenarios use; `warm` and `warm-red` are M2's.
-pub(crate) const M1_FIXTURES: [&str; 7] = [
+/// Every fixture the scenarios use (`m1` and `warm`).
+pub(crate) const FIXTURES: [&str; 9] = [
     "host",
     "full",
     "restart",
@@ -35,6 +35,8 @@ pub(crate) const M1_FIXTURES: [&str; 7] = [
     "leftovers",
     "runtime-down",
     "ejected",
+    "warm",
+    "warm-red",
 ];
 
 /// The fixture file `name` (`full`, or `full.json`), as JSON.
@@ -84,15 +86,13 @@ pub(crate) fn load(file: &str, base: Option<&str>) -> Value {
 pub(crate) enum Use {
     /// It seeds the host from it, as the note says.
     Applied(&'static str),
-    /// A later step's harness applies it, the step named.
-    Later(&'static str),
     /// Prose for the reader, or a name the host does not show.
     Note,
 }
 
 /// Each part of a fixture, as a path of keys (`*` for any key, `[]` for any item of a list),
 /// and what the harness does with it. The longest matching path decides.
-pub(crate) const PARTS: [(&str, Use); 55] = [
+pub(crate) const PARTS: [(&str, Use); 66] = [
     ("/app", Use::Note),
     ("/now", Use::Applied("the host's clock")),
     ("/host/name", Use::Note),
@@ -127,6 +127,11 @@ pub(crate) const PARTS: [(&str, Use); 55] = [
         "/repositories",
         Use::Applied("the configuration's repositories"),
     ),
+    ("/repositories[]/note", Use::Note),
+    (
+        "/repositories[]/checkpointSteps",
+        Use::Applied("the repository's configured checkpoint steps"),
+    ),
     (
         "/images",
         Use::Applied("the configuration's images, pinned by digest"),
@@ -149,7 +154,10 @@ pub(crate) const PARTS: [(&str, Use); 55] = [
         Use::Applied("the configuration's ttl_minutes"),
     ),
     ("/outputs", Use::Applied("outputs.max_bytes")),
-    ("/checkpoints", Use::Later("M2")),
+    (
+        "/checkpoints",
+        Use::Applied("the configuration's checkpoints"),
+    ),
     (
         "/steps/maxTimeoutSeconds",
         Use::Applied("steps.max_timeout_seconds"),
@@ -187,6 +195,14 @@ pub(crate) const PARTS: [(&str, Use); 55] = [
     ("/machines[]/reason", Use::Applied("a machine's record")),
     ("/machines[]/note", Use::Note),
     (
+        "/machines[]/lastRun",
+        Use::Applied("the machine's recorded last run"),
+    ),
+    (
+        "/machines[]/runsTotal",
+        Use::Applied("verified against the machine's seeded runs"),
+    ),
+    (
         "/machines[]/runtime/present",
         Use::Applied("whether the fake runtime holds its container and volumes"),
     ),
@@ -206,6 +222,28 @@ pub(crate) const PARTS: [(&str, Use); 55] = [
     ("/machines[]/runs[]/failed", Use::Applied("a run's record")),
     ("/machines[]/runs[]/steps", Use::Applied("a run's record")),
     ("/machines[]/runs[]/note", Use::Note),
+    (
+        "/checkpointList[]/id",
+        Use::Applied("a checkpoint's record and its runtime volumes"),
+    ),
+    (
+        "/checkpointList[]/repository",
+        Use::Applied("a checkpoint's record"),
+    ),
+    (
+        "/checkpointList[]/head",
+        Use::Applied("a checkpoint's record"),
+    ),
+    (
+        "/checkpointList[]/digest",
+        Use::Applied("a checkpoint's record"),
+    ),
+    (
+        "/checkpointList[]/image",
+        Use::Applied("a checkpoint's record"),
+    ),
+    ("/checkpointList[]/current", Use::Note),
+    ("/checkpointList[]/stale", Use::Note),
     (
         "/runtime/unlisted",
         Use::Applied("labelled objects the fake runtime holds and no record names"),
@@ -319,12 +357,38 @@ pub(crate) fn config(fixture: &Value) -> Value {
             "disk_gb": size["diskGb"],
         })),
         "policies": named(fixture, "policies", |policy| json!({ "hosts": policy["hosts"] })),
-        "repositories": named(fixture, "repositories", |repository| json!({
-            "source": format!("fixture:{}", repository["name"].as_str().unwrap()),
-            "base": repository["base"],
-            "image": repository["image"],
-            "size": repository.get("size").unwrap_or_else(|| panic!("a fixture repository names no size: {repository}")),
-        })),
+        "repositories": named(fixture, "repositories", |repository| {
+            let mut entry = json!({
+                "source": format!("fixture:{}", repository["name"].as_str().unwrap()),
+                "base": repository["base"],
+                "image": repository["image"],
+                "size": repository.get("size").unwrap_or_else(|| panic!("a fixture repository names no size: {repository}")),
+            });
+            if let Some(steps) = repository.get("checkpointSteps").and_then(Value::as_array) {
+                let converted: Vec<Value> = steps
+                    .iter()
+                    .map(|step| {
+                        let mut out = json!({
+                            "label": step["label"],
+                            "args": step["args"],
+                            "network": step["network"],
+                        });
+                        if let Some(timeout) = step.get("timeoutSeconds") {
+                            out["timeout_seconds"] = timeout.clone();
+                        }
+                        if let Some(env) = step.get("env") {
+                            out["env"] = env.clone();
+                        }
+                        if let Some(pass_line) = step.get("passLine") {
+                            out["pass_line"] = pass_line.clone();
+                        }
+                        out
+                    })
+                    .collect();
+                entry["checkpoint_steps"] = Value::Array(converted);
+            }
+            entry
+        }),
         "capacity": capacity,
         "ttl_minutes": {
             "default": fixture["ttlMinutes"]["default"],
@@ -340,6 +404,18 @@ pub(crate) fn config(fixture: &Value) -> Value {
     }
     if let Some(max) = fixture["outputs"].get("maxBytes") {
         config["outputs"] = json!({ "max_bytes": max });
+    }
+    if let Some(checkpoints) = fixture.get("checkpoints").and_then(Value::as_object) {
+        let mut out = Map::new();
+        if let Some(keep) = checkpoints.get("keep") {
+            out.insert("keep".to_owned(), keep.clone());
+        }
+        if let Some(path) = checkpoints.get("path") {
+            out.insert("path".to_owned(), path.clone());
+        }
+        if !out.is_empty() {
+            config["checkpoints"] = Value::Object(out);
+        }
     }
     if let Some(patterns) = fixture.get("secretPatterns") {
         config["secret_patterns"] = patterns.clone();
@@ -387,7 +463,10 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         .map(|step| StepRecord {
             label: text(&step["label"]).unwrap(),
             args: parse(&step["args"]),
-            env: None,
+            env: step
+                .get("env")
+                .filter(|v| !v.is_null())
+                .map(parse::<BTreeMap<String, String>>),
             timeout_seconds: step["timeoutSeconds"].as_u64(),
             pass_line: step["passLine"].as_str().map(str::to_owned),
             network: text(&step["network"]).unwrap(),
@@ -716,23 +795,74 @@ fn seed_from(
         .map(|repository| (repository["name"].as_str().unwrap(), repository))
         .collect();
 
+    let now = fixture["now"]
+        .as_str()
+        .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     let records = Arc::new(records);
     for machine in fixture["machines"].as_array().into_iter().flatten() {
         let id = text(&machine["id"]).unwrap();
-        let runs: Vec<RunRecord> = machine["runs"]
+        let repository = text(&machine["repository"]).unwrap();
+        let repo_entry = repositories.get(repository.as_str()).copied();
+        let mut runs: Vec<RunRecord> = machine["runs"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|run| run_record(&id, run))
             .collect();
+        let mut last_run_id: Option<String> = None;
+        if let Some(last_run) = machine.get("lastRun").filter(|v| v.is_object()) {
+            let mut expanded = last_run.clone();
+            if expanded.get("steps").and_then(Value::as_str) == Some("checkpointSteps") {
+                let state = parse::<RunState>(&expanded["state"]);
+                let configured = repo_entry
+                    .and_then(|repo| repo.get("checkpointSteps"))
+                    .and_then(Value::as_array)
+                    .expect(
+                        "lastRun.steps=\"checkpointSteps\" requires repository.checkpointSteps",
+                    );
+                let last_index = configured.len().saturating_sub(1);
+                let steps: Vec<Value> = configured
+                    .iter()
+                    .enumerate()
+                    .map(|(index, step)| {
+                        let mut item = step.clone();
+                        let code = match state {
+                            RunState::Passed => Some(0),
+                            RunState::Failed if index < last_index => Some(0),
+                            RunState::Failed => Some(1),
+                            _ => None,
+                        };
+                        if let Some(code) = code {
+                            item["code"] = json!(code);
+                        }
+                        item
+                    })
+                    .collect();
+                expanded["steps"] = Value::Array(steps);
+            }
+            if expanded.get("base").is_none()
+                && let Some(base_branch) = repo_entry.and_then(|repo| repo["base"].as_str())
+                && let Some(base_commit) = fixture["branches"][base_branch].as_str()
+            {
+                expanded["base"] = json!(base_commit);
+            }
+            let record = run_record(&id, &expanded);
+            last_run_id = Some(record.id.clone());
+            runs.push(record);
+        }
+        if let Some(total) = machine["runsTotal"].as_u64() {
+            assert_eq!(
+                runs.len(),
+                usize::try_from(total).unwrap(),
+                "machine {id}: runsTotal does not match seeded runs"
+            );
+        }
         let state = match machine.get("state") {
             Some(state) => parse::<MachineState>(state),
             None if runs.iter().any(|run| run.state == RunState::Running) => MachineState::Busy,
             None => MachineState::Ready,
         };
-        let repository = text(&machine["repository"]).unwrap();
-        let image = repositories
-            .get(repository.as_str())
+        let image = repo_entry
             .and_then(|found| found["image"].as_str())
             .and_then(|name| {
                 images.get(name).map(|digest| ImageRecord {
@@ -827,13 +957,58 @@ fn seed_from(
                 // A test's own fixture may name the call that made it; the scenarios' do not.
                 dispatch_id: text(&machine["dispatchId"]),
                 stop_pending: false,
-                last_run: None,
+                last_run: last_run_id,
                 settling: None,
             })
             .unwrap();
         for run in runs {
             records.put_run(&run).unwrap();
         }
+    }
+
+    for (index, cp) in fixture["checkpointList"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let id = text(&cp["id"]).unwrap();
+        let head = text(&cp["head"]).unwrap();
+        let volumes = checkpoint_volumes(&id);
+        for vol in volumes.values() {
+            runtime.hold_volume(vol, &id, 0);
+        }
+        let created_at = text(&cp["createdAt"]).or_else(|| {
+            now.map(|instant| {
+                instant_text(instant.as_millis() - i64::try_from(index + 1).unwrap() * 3_600_000)
+            })
+        });
+        let size_bytes = cp["sizeGb"].as_f64().map(|gb| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let bytes = (gb * 1e9) as u64;
+            bytes
+        });
+        records
+            .put_checkpoint(&CheckpointRecord {
+                v: RECORD_VERSION,
+                id,
+                repository: text(&cp["repository"]).unwrap(),
+                base: text(&cp["base"]).unwrap_or_else(|| head.clone()),
+                head,
+                image: ImageRecord {
+                    name: text(&cp["image"]["name"]).unwrap(),
+                    digest: text(&cp["image"]["digest"]).unwrap(),
+                },
+                digest: text(&cp["digest"]),
+                size_bytes: size_bytes.or(Some(0)),
+                volumes,
+                machine: text(&cp["machine"]),
+                run: text(&cp["run"]),
+                dispatch_id: text(&cp["dispatchId"]),
+                created_at,
+                state: CheckpointState::Ready,
+            })
+            .unwrap();
     }
 
     for object in fixture["runtime"]["unlisted"]
@@ -871,9 +1046,6 @@ fn seed_from(
         gb(&fixture["capacity"]["usedGb"]),
     );
 
-    let now = fixture["now"]
-        .as_str()
-        .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     prepare(&runtime);
     let (dir, root) = super::workspace(&umbel_toml(fixture));
     seed_expired(fixture, &records, &root, now);

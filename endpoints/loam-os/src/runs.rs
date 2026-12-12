@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, Outcome, failure, success};
 
-use crate::config::Config;
+use crate::config::{Config, ENV_MAX, PASS_LINE_MAX, is_env_name};
 use crate::machines::{
     container_spec, draw, iso, naming, now_ms, parse, records_unreadable, records_unwritable,
     runtime_unavailable,
@@ -102,9 +102,6 @@ const LINE_MAX: usize = 2_000;
 
 /// How much of a log the tail reads back from its end.
 const TAIL_BYTES: u64 = 64 * 1024;
-
-/// The longest pass line a step may name, in characters.
-const PASS_LINE_MAX: usize = 200;
 
 /// The most lines one `run-log` page holds, and the default; and the most bytes it reads.
 const PAGE_MAX: usize = 1_000;
@@ -252,17 +249,6 @@ fn machine_not_found(id: &str) -> Outcome {
         "Call machine-list for the host's machines, or machine-create for a new one.",
     )
     .with_error_details(json!({ "machine": id }))
-}
-
-/// The most environment variables one step may add.
-const ENV_MAX: usize = 64;
-
-/// Whether `name` is an environment variable's name: letters, digits and `_`, not starting with
-/// a digit, at most 128, so `name=value` always splits where the caller meant.
-fn is_env_name(name: &str) -> bool {
-    name.len() <= 128
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && name.bytes().next().is_some_and(|b| !b.is_ascii_digit())
 }
 
 /// Whether `path`, relative to the workspace, stays inside it: not absolute, no `..` part and no

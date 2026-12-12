@@ -63,6 +63,28 @@ base = "main"
 image = "session"
 size = "lane"
 
+# The steps a checkpoint run executes on main (M2): measured in M2 step 1 (#4873), a cold
+# `pnpm verify --all` took 11,143 s (~3 h 06 min) and fetches uv/Cargo dependencies that
+# `pnpm install` alone does not prefetch, so build runs under `registries` with a 5 h timeout.
+[[plugins.loamos.config.repositories.afd.checkpoint_steps]]
+label = "install"
+args = ["pnpm", "install", "--frozen-lockfile"]
+timeout_seconds = 1800
+network = "registries"
+
+[[plugins.loamos.config.repositories.afd.checkpoint_steps]]
+label = "build"
+args = ["pnpm", "verify", "--all"]
+timeout_seconds = 18000
+network = "registries"
+pass_line = "[verify] summary"
+
+# How many checkpoints are kept per repository (M2). On a Linux lane host whose Docker data root
+# lives on a dedicated XFS reflink volume, set `path` to that mount (e.g. "/dev-work").
+[plugins.loamos.config.checkpoints]
+keep = 3
+# path = "/dev-work"
+
 [plugins.loamos.config.capacity]
 machines = 3
 disk_gb = 400

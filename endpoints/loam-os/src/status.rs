@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use umbel::JournalHealth;
 use umbel_sdk::{Outcome, success};
 
-use crate::config::Config;
+use crate::config::{CheckpointStep, Config};
 use crate::disk::DiskGauge;
 use crate::machines::gb;
 use crate::records::Records;
@@ -53,6 +53,9 @@ pub(crate) fn listed(
     let machines = records
         .machines()
         .map_err(|error| format!("the host's records cannot be read: {error}"))?;
+    let checkpoints = records
+        .checkpoints()
+        .map_err(|error| format!("the host's records cannot be read: {error}"))?;
     let active: Vec<_> = machines
         .iter()
         .filter(|machine| machine.state.is_active())
@@ -77,6 +80,11 @@ pub(crate) fn listed(
         volumes: active
             .iter()
             .flat_map(|machine| machine.volumes.values().cloned())
+            .chain(
+                checkpoints
+                    .iter()
+                    .flat_map(|checkpoint| checkpoint.volumes.values().cloned()),
+            )
             .chain(caches)
             .collect(),
     })
@@ -163,6 +171,7 @@ pub(crate) fn host_status(
                 "size": repository.size,
             });
             if let Some(steps) = &repository.checkpoint_steps {
+                let steps: Vec<Value> = steps.iter().map(CheckpointStep::to_value).collect();
                 entry["checkpointSteps"] = json!(steps);
             }
             entry
@@ -203,6 +212,10 @@ pub(crate) fn host_status(
     if let Some(at) = restarted_at {
         host["restartedAt"] = json!(at);
     }
+    let mut checkpoints = json!({ "keep": config.checkpoints.keep });
+    if let Some(path) = &config.checkpoints.path {
+        checkpoints["path"] = json!(path);
+    }
     let outcome = success(json!({
         "host": host,
         "runtime": {
@@ -231,6 +244,7 @@ pub(crate) fn host_status(
             "recordsDays": config.retention.records_days,
             "logsDays": config.retention.logs_days,
         },
+        "checkpoints": checkpoints,
     }));
     let outcome = match measured {
         Some(Ok(None)) => outcome.with_warning(

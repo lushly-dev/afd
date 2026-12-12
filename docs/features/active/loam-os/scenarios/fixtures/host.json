@@ -83,7 +83,7 @@
 		"logsDays": 30
 	},
 	"steps": {
-		"maxTimeoutSeconds": 7200
+		"maxTimeoutSeconds": 18000
 	},
 	"secretPatterns": ["EXAMPLE-SECRET-[0-9]+"],
 	"branches": {

@@ -39,8 +39,48 @@ pub struct Config {
     pub steps: StepsConfig,
     /// The files a run hands back.
     pub outputs: OutputsConfig,
+    /// Checkpoint retention and on-disk storage configuration (M2).
+    pub checkpoints: CheckpointsConfig,
     /// Regular expressions for values that look like a credential, which `run-start` refuses.
     pub secret_patterns: Vec<String>,
+}
+
+/// How many checkpoints the host keeps per repository when the operator names no count.
+pub const DEFAULT_CHECKPOINTS_KEEP: u32 = 3;
+
+/// The most environment variables one step may add (shared by `run-start` and `checkpoint_steps`).
+pub(crate) const ENV_MAX: usize = 64;
+
+/// The longest pass line a step may name, in characters (shared by `run-start` and
+/// `checkpoint_steps`).
+pub(crate) const PASS_LINE_MAX: usize = 200;
+
+/// Whether `name` is an environment variable's name: letters, digits and `_`, not starting with
+/// a digit, at most 128, so `name=value` always splits where the caller meant.
+pub(crate) fn is_env_name(name: &str) -> bool {
+    name.len() <= 128
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.bytes().next().is_some_and(|b| !b.is_ascii_digit())
+}
+
+/// Checkpoint retention and host-disk configuration (M2).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CheckpointsConfig {
+    /// How many checkpoints are kept for each repository.
+    pub keep: u32,
+    /// Where on the host's disk the runtime stores checkpoint volumes (e.g. `/dev-work` on an
+    /// XFS volume on Linux), used for physical disk accounting and doctor reflink checks.
+    pub path: Option<String>,
+}
+
+impl Default for CheckpointsConfig {
+    fn default() -> Self {
+        Self {
+            keep: DEFAULT_CHECKPOINTS_KEEP,
+            path: None,
+        }
+    }
 }
 
 /// The longest a step may run, in seconds, when the operator names none: six hours, since a cold
@@ -218,6 +258,48 @@ pub struct Policy {
     pub hosts: Vec<String>,
 }
 
+/// One configured step a repository's checkpoint run executes, in `run-start`'s shape (M2 step 2).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointStep {
+    /// The step's name, as results and `run-log` name it.
+    pub label: String,
+    /// The program and its arguments, each passed as it is.
+    pub args: Vec<String>,
+    /// One of the host's network policies by name.
+    pub network: String,
+    /// How long the step may run before it is killed; at most `steps.max_timeout_seconds`.
+    #[serde(default)]
+    pub timeout_seconds: Option<u64>,
+    /// Environment added for this step.
+    #[serde(default)]
+    pub env: Option<BTreeMap<String, String>>,
+    /// A line the step must print to pass.
+    #[serde(default)]
+    pub pass_line: Option<String>,
+}
+
+impl CheckpointStep {
+    /// As `host-status` returns it, in `run-start`'s camelCase shape.
+    pub fn to_value(&self) -> Value {
+        let mut value = json!({
+            "label": self.label,
+            "args": self.args,
+            "network": self.network,
+        });
+        if let Some(timeout) = self.timeout_seconds {
+            value["timeoutSeconds"] = json!(timeout);
+        }
+        if let Some(env) = &self.env {
+            value["env"] = json!(env);
+        }
+        if let Some(pass_line) = &self.pass_line {
+            value["passLine"] = json!(pass_line);
+        }
+        value
+    }
+}
+
 /// A repository.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,7 +315,7 @@ pub struct Repository {
     pub size: String,
     /// The steps a checkpoint is made from (M2).
     #[serde(default)]
-    pub checkpoint_steps: Option<Vec<String>>,
+    pub checkpoint_steps: Option<Vec<CheckpointStep>>,
 }
 
 fn main() -> String {
@@ -421,10 +503,15 @@ impl Config {
             .collect()
     }
 
-    /// Every semantic problem, in a stable order: images, repositories, capacity, time to live,
-    /// mounts, policies' hosts, then secret patterns.
+    /// Every semantic problem, in a stable order: images, repositories (with their checkpoint
+    /// steps), checkpoints, capacity, time to live, mounts, policies' hosts, then secret patterns.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
+        let compiled_secrets: Vec<regex::Regex> = self
+            .secret_patterns
+            .iter()
+            .filter_map(|pattern| regex::Regex::new(pattern).ok())
+            .collect();
         for (name, image) in &self.images {
             if image.digest().is_none() {
                 problems.push(Problem::new(
@@ -458,6 +545,169 @@ impl Config {
                     ),
                 ));
             }
+            if let Some(steps) = &repository.checkpoint_steps {
+                let repo_ptr = pointer(name);
+                if steps.is_empty() {
+                    problems.push(Problem::new(
+                        "CHECKPOINT_STEPS_EMPTY",
+                        format!("/repositories/{repo_ptr}/checkpoint_steps"),
+                        format!("repository `{name}` sets checkpoint_steps to an empty list"),
+                    ));
+                }
+                let mut labels = std::collections::BTreeSet::new();
+                let max_timeout = self.steps.max_timeout_seconds;
+                for (index, step) in steps.iter().enumerate() {
+                    let step_ptr = format!("/repositories/{repo_ptr}/checkpoint_steps/{index}");
+                    if !labels.insert(step.label.as_str()) {
+                        problems.push(Problem::new(
+                            "CHECKPOINT_STEP_LABEL_DUPLICATE",
+                            format!("{step_ptr}/label"),
+                            format!(
+                                "repository `{name}` checkpoint_steps[{index}] repeats label `{}`",
+                                step.label
+                            ),
+                        ));
+                    }
+                    if step.args.is_empty() {
+                        problems.push(Problem::new(
+                            "CHECKPOINT_STEP_ARGS_EMPTY",
+                            format!("{step_ptr}/args"),
+                            format!(
+                                "repository `{name}` checkpoint_steps[{index}] (`{}`) has empty args",
+                                step.label
+                            ),
+                        ));
+                    }
+                    if !self.policies.contains_key(&step.network) {
+                        problems.push(Problem::new(
+                            "POLICY_UNKNOWN",
+                            format!("{step_ptr}/network"),
+                            format!(
+                                "repository `{name}` checkpoint_steps[{index}] (`{}`) names policy `{}`, which is not under policies",
+                                step.label, step.network
+                            ),
+                        ));
+                    }
+                    if let Some(env) = &step.env
+                        && (env.len() > ENV_MAX || env.keys().any(|key| !is_env_name(key)))
+                    {
+                        problems.push(Problem::new(
+                            "CHECKPOINT_STEP_ENV_INVALID",
+                            format!("{step_ptr}/env"),
+                            format!(
+                                "repository `{name}` checkpoint_steps[{index}] (`{}`) env has more than {ENV_MAX} variables or an invalid variable name",
+                                step.label
+                            ),
+                        ));
+                    }
+                    if step.pass_line.as_ref().is_some_and(|line| {
+                        line.trim().is_empty()
+                            || line.chars().count() > PASS_LINE_MAX
+                            || line.contains(['\r', '\n'])
+                    }) {
+                        problems.push(Problem::new(
+                            "CHECKPOINT_STEP_PASS_LINE_INVALID",
+                            format!("{step_ptr}/pass_line"),
+                            format!(
+                                "repository `{name}` checkpoint_steps[{index}] (`{}`) pass_line is blank, longer than {PASS_LINE_MAX} characters or more than one line",
+                                step.label
+                            ),
+                        ));
+                    }
+                    if let Some(timeout) = step.timeout_seconds {
+                        if timeout == 0 {
+                            problems.push(Problem::new(
+                                "CHECKPOINT_STEP_TIMEOUT_INVALID",
+                                format!("{step_ptr}/timeout_seconds"),
+                                format!(
+                                    "repository `{name}` checkpoint_steps[{index}] (`{}`) timeout_seconds must be at least 1",
+                                    step.label
+                                ),
+                            ));
+                        } else if timeout > max_timeout {
+                            problems.push(Problem::new(
+                                "CHECKPOINT_STEP_TIMEOUT_OVER_MAX",
+                                format!("{step_ptr}/timeout_seconds"),
+                                format!(
+                                    "repository `{name}` checkpoint_steps[{index}] (`{}`) timeout_seconds ({timeout}) is more than steps.max_timeout_seconds ({max_timeout})",
+                                    step.label
+                                ),
+                            ));
+                        }
+                    }
+                    if !compiled_secrets.is_empty() {
+                        let hit = |text: &str| compiled_secrets.iter().any(|re| re.is_match(text));
+                        if hit(&step.label) {
+                            problems.push(Problem::new(
+                                "SECRET_IN_CONFIG",
+                                format!("{step_ptr}/label"),
+                                format!(
+                                    "repository `{name}` checkpoint_steps[{index}].label matches a configured secret_pattern"
+                                ),
+                            ));
+                        }
+                        for (arg_idx, arg) in step.args.iter().enumerate() {
+                            if hit(arg) {
+                                problems.push(Problem::new(
+                                    "SECRET_IN_CONFIG",
+                                    format!("{step_ptr}/args/{arg_idx}"),
+                                    format!(
+                                        "repository `{name}` checkpoint_steps[{index}].args[{arg_idx}] matches a configured secret_pattern"
+                                    ),
+                                ));
+                            }
+                        }
+                        if step.pass_line.as_deref().is_some_and(hit) {
+                            problems.push(Problem::new(
+                                "SECRET_IN_CONFIG",
+                                format!("{step_ptr}/pass_line"),
+                                format!(
+                                    "repository `{name}` checkpoint_steps[{index}].pass_line matches a configured secret_pattern"
+                                ),
+                            ));
+                        }
+                        for (env_name, env_value) in step.env.iter().flatten() {
+                            if hit(env_name) {
+                                problems.push(Problem::new(
+                                    "SECRET_IN_CONFIG",
+                                    format!("{step_ptr}/env"),
+                                    format!(
+                                        "repository `{name}` checkpoint_steps[{index}].env has a key matching a configured secret_pattern"
+                                    ),
+                                ));
+                            } else if hit(env_value) {
+                                problems.push(Problem::new(
+                                    "SECRET_IN_CONFIG",
+                                    format!("{step_ptr}/env/{}", pointer(env_name)),
+                                    format!(
+                                        "repository `{name}` checkpoint_steps[{index}].env matches a configured secret_pattern"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.checkpoints.keep == 0 {
+            problems.push(Problem::new(
+                "CHECKPOINTS_KEEP_INVALID",
+                "/checkpoints/keep",
+                "checkpoints.keep must be at least 1",
+            ));
+        }
+        if let Some(path) = &self.checkpoints.path
+            && (!path.starts_with('/')
+                || path.split('/').any(|part| part == "..")
+                || path.chars().any(char::is_control))
+        {
+            problems.push(Problem::new(
+                "CHECKPOINTS_PATH_INVALID",
+                "/checkpoints/path",
+                format!(
+                    "checkpoints.path is `{path}`, which is not an absolute path without `..` or control characters"
+                ),
+            ));
         }
         let largest = self
             .sizes
@@ -720,5 +970,194 @@ mod tests {
             })
         );
         assert!(Config::from_value(json!({ "runtime": { "vm": { "kind": "lima" } } })).is_err());
+    }
+
+    #[test]
+    fn checkpoint_steps_and_checkpoints_config_are_checked_like_run_start() {
+        let hex = "a".repeat(64);
+        let valid = Config::from_value(json!({
+            "images": { "session": { "reference": format!("session@sha256:{hex}") } },
+            "sizes": { "lane": { "cpus": 4.0, "memory_gb": 8.0, "disk_gb": 60.0 } },
+            "policies": { "registries": { "hosts": ["registry.npmjs.org"] } },
+            "steps": { "max_timeout_seconds": 18000 },
+            "checkpoints": { "keep": 3, "path": "/dev-work" },
+            "repositories": {
+                "afd": {
+                    "source": "/srv/afd",
+                    "image": "session",
+                    "size": "lane",
+                    "checkpoint_steps": [
+                        {
+                            "label": "install",
+                            "args": ["pnpm", "install", "--frozen-lockfile"],
+                            "network": "registries",
+                            "timeout_seconds": 1800,
+                            "env": { "CI": "1" },
+                        },
+                        {
+                            "label": "build",
+                            "args": ["pnpm", "verify", "--all"],
+                            "network": "registries",
+                            "timeout_seconds": 18000,
+                            "pass_line": "[verify] summary",
+                        },
+                    ],
+                },
+            },
+        }))
+        .unwrap();
+        assert!(valid.problems().is_empty(), "{:?}", valid.problems());
+        assert_eq!(valid.checkpoints.keep, 3);
+        assert_eq!(valid.checkpoints.path.as_deref(), Some("/dev-work"));
+        let steps = valid.repositories["afd"].checkpoint_steps.as_ref().unwrap();
+        assert_eq!(
+            steps[1].to_value(),
+            json!({
+                "label": "build",
+                "args": ["pnpm", "verify", "--all"],
+                "network": "registries",
+                "timeoutSeconds": 18000,
+                "passLine": "[verify] summary",
+            })
+        );
+
+        let broken = Config::from_value(json!({
+            "images": { "session": { "reference": format!("session@sha256:{hex}") } },
+            "sizes": { "lane": { "cpus": 4.0, "memory_gb": 8.0, "disk_gb": 60.0 } },
+            "policies": { "none": { "hosts": [] } },
+            "steps": { "max_timeout_seconds": 7200 },
+            "checkpoints": { "keep": 0, "path": "relative/../dir" },
+            "repositories": {
+                "empty": {
+                    "source": "/srv/empty",
+                    "image": "session",
+                    "size": "lane",
+                    "checkpoint_steps": [],
+                },
+                "bad": {
+                    "source": "/srv/bad",
+                    "image": "session",
+                    "size": "lane",
+                    "checkpoint_steps": [
+                        {
+                            "label": "build",
+                            "args": [],
+                            "network": "missing",
+                            "timeout_seconds": 18000,
+                            "env": { "1BAD": "v" },
+                            "pass_line": "line1\nline2",
+                        },
+                        {
+                            "label": "build",
+                            "args": ["pnpm", "test"],
+                            "network": "none",
+                            "timeout_seconds": 0,
+                        },
+                    ],
+                },
+            },
+        }))
+        .unwrap();
+        let found: Vec<(&str, String)> = broken
+            .problems()
+            .into_iter()
+            .map(|problem| (problem.code, problem.at))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "CHECKPOINT_STEP_ARGS_EMPTY",
+                    "/repositories/bad/checkpoint_steps/0/args".to_owned()
+                ),
+                (
+                    "POLICY_UNKNOWN",
+                    "/repositories/bad/checkpoint_steps/0/network".to_owned()
+                ),
+                (
+                    "CHECKPOINT_STEP_ENV_INVALID",
+                    "/repositories/bad/checkpoint_steps/0/env".to_owned()
+                ),
+                (
+                    "CHECKPOINT_STEP_PASS_LINE_INVALID",
+                    "/repositories/bad/checkpoint_steps/0/pass_line".to_owned()
+                ),
+                (
+                    "CHECKPOINT_STEP_TIMEOUT_OVER_MAX",
+                    "/repositories/bad/checkpoint_steps/0/timeout_seconds".to_owned()
+                ),
+                (
+                    "CHECKPOINT_STEP_LABEL_DUPLICATE",
+                    "/repositories/bad/checkpoint_steps/1/label".to_owned()
+                ),
+                (
+                    "CHECKPOINT_STEP_TIMEOUT_INVALID",
+                    "/repositories/bad/checkpoint_steps/1/timeout_seconds".to_owned()
+                ),
+                (
+                    "CHECKPOINT_STEPS_EMPTY",
+                    "/repositories/empty/checkpoint_steps".to_owned()
+                ),
+                ("CHECKPOINTS_KEEP_INVALID", "/checkpoints/keep".to_owned()),
+                ("CHECKPOINTS_PATH_INVALID", "/checkpoints/path".to_owned()),
+            ]
+        );
+
+        let leaked = Config::from_value(json!({
+            "images": { "session": { "reference": format!("session@sha256:{hex}") } },
+            "sizes": { "lane": { "cpus": 4.0, "memory_gb": 8.0, "disk_gb": 60.0 } },
+            "policies": { "none": { "hosts": [] } },
+            "secret_patterns": ["EXAMPLE-SECRET-[0-9]+"],
+            "repositories": {
+                "afd": {
+                    "source": "/srv/afd",
+                    "image": "session",
+                    "size": "lane",
+                    "checkpoint_steps": [{
+                        "label": "build",
+                        "args": ["pnpm", "EXAMPLE-SECRET-42"],
+                        "network": "none",
+                        "env": {
+                            "TOKEN": "EXAMPLE-SECRET-99",
+                            "EXAMPLE-SECRET-77": "safe",
+                        },
+                    }],
+                },
+            },
+        }))
+        .unwrap();
+        let secret_problems = leaked.problems();
+        assert_eq!(
+            secret_problems
+                .iter()
+                .map(|p| (p.code, p.at.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "CHECKPOINT_STEP_ENV_INVALID",
+                    "/repositories/afd/checkpoint_steps/0/env"
+                ),
+                (
+                    "SECRET_IN_CONFIG",
+                    "/repositories/afd/checkpoint_steps/0/args/1"
+                ),
+                (
+                    "SECRET_IN_CONFIG",
+                    "/repositories/afd/checkpoint_steps/0/env"
+                ),
+                (
+                    "SECRET_IN_CONFIG",
+                    "/repositories/afd/checkpoint_steps/0/env/TOKEN"
+                ),
+            ]
+        );
+        for problem in &secret_problems {
+            assert!(
+                !problem.message.contains("EXAMPLE-SECRET"),
+                "{}",
+                problem.message
+            );
+            assert!(!problem.at.contains("EXAMPLE-SECRET"), "{}", problem.at);
+        }
     }
 }

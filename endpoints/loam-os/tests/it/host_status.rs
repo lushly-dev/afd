@@ -134,8 +134,29 @@ async fn host_status_names_the_host_its_runtime_and_the_image_by_digest() {
     assert_eq!(image["toolchain"]["node"], "26.13.1");
     assert_eq!(
         data["repositories"],
-        json!([{ "name": "afd", "base": "main", "image": "session", "size": "lane" }])
+        json!([{
+            "name": "afd",
+            "base": "main",
+            "image": "session",
+            "size": "lane",
+            "checkpointSteps": [
+                {
+                    "label": "install",
+                    "args": ["pnpm", "install", "--frozen-lockfile"],
+                    "network": "registries",
+                    "timeoutSeconds": 1800,
+                },
+                {
+                    "label": "build",
+                    "args": ["pnpm", "verify", "--all"],
+                    "network": "registries",
+                    "timeoutSeconds": 18000,
+                    "passLine": "[verify] summary",
+                },
+            ],
+        }])
     );
+    assert_eq!(data["checkpoints"], json!({ "keep": 3 }));
     assert_eq!(
         data["sizes"],
         json!([{ "name": "lane", "cpus": 8.0, "memoryGb": 16.0, "diskGb": 60.0 }])

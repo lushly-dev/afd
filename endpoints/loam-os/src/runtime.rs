@@ -15,16 +15,21 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+mod checkpoint;
 mod copy;
+mod error;
 mod measure;
 mod names;
 mod parse;
 mod relay;
 mod step;
 
+pub use checkpoint::{CheckpointCreated, CheckpointMount, CheckpointSpec, CloneCheckpointSpec};
+pub use error::RuntimeError;
 pub use names::{
     CACHE_LABEL, HOST_LABEL, LABEL, MADE_BY_LABEL, MOUNTS, SHARED_MOUNT, STEP_EXITS_LABEL,
-    STEP_WAIT_LABEL, cache_volume_name, container_name, machine_volumes, volume_name,
+    STEP_WAIT_LABEL, cache_volume_name, checkpoint_helper_name, checkpoint_volume_name,
+    checkpoint_volumes, container_name, machine_volumes, volume_name,
 };
 pub use names::{
     CONTAINER_FOREIGN, CONTAINER_UNOWNED, ContainerOwner, OwnedContainer, Owner, SameStop,
@@ -63,104 +68,6 @@ const MISSING: [&str; 4] = [
 /// What the error line says when the container is already being removed: Docker's restart
 /// refusal, and a second removal's ("removal of container ... is already in progress") (#4321).
 const REMOVING: [&str; 2] = ["marked for removal", "is already in progress"];
-
-/// Why the runtime did not do what it was asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeError {
-    /// What happened, in a sentence.
-    pub message: String,
-    /// Whether the runtime answered that the object it was asked about does not exist.
-    missing: bool,
-    /// Whether the host itself refused: an object by the name is another workspace's, so the
-    /// host made nothing on it and removed what it had made for it ([`Self::is_foreign`]).
-    foreign: bool,
-    /// The warning's code when nothing was stopped because the container is not this
-    /// workspace's ([`stop_container`]).
-    warning: Option<&'static str>,
-    /// Whether the container is already being removed ([`Self::is_removing`]).
-    removing: bool,
-}
-
-impl RuntimeError {
-    /// An error saying `message`.
-    pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            missing: false,
-            foreign: false,
-            warning: None,
-            removing: false,
-        }
-    }
-
-    /// An error saying `message`, from a runtime that answered that the object it was asked about
-    /// does not exist ([`Self::is_missing`]).
-    pub fn missing(message: impl Into<String>) -> Self {
-        Self {
-            missing: true,
-            ..Self::new(message)
-        }
-    }
-
-    /// An error saying `message`, from the host's own refusal of an object by the name that is
-    /// not the workspace's, after which nothing it made for it is left ([`Self::is_foreign`]).
-    pub fn foreign(message: impl Into<String>) -> Self {
-        Self {
-            foreign: true,
-            ..Self::new(message)
-        }
-    }
-
-    /// An error saying `message`: nothing was stopped, as the container is not this workspace's,
-    /// with the warning's `code` ([`Self::warning`]).
-    pub fn not_ours(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            warning: Some(code),
-            ..Self::new(message)
-        }
-    }
-
-    /// The warning's code when nothing was stopped because the container is not this
-    /// workspace's (`CONTAINER_UNOWNED`, `CONTAINER_FOREIGN`).
-    pub fn warning(&self) -> Option<&'static str> {
-        self.warning
-    }
-
-    /// Whether the host refused because an object by the name is another workspace's, and left
-    /// nothing it made for it: an end the host saw, not the runtime's going.
-    pub fn is_foreign(&self) -> bool {
-        self.foreign
-    }
-
-    /// Whether the runtime ran and answered that the object it was asked about does not exist,
-    /// as opposed to not answering at all.
-    pub fn is_missing(&self) -> bool {
-        self.missing
-    }
-
-    /// An error saying `message`, the container already being removed ([`Self::is_removing`]).
-    pub fn removing(message: impl Into<String>) -> Self {
-        Self {
-            removing: true,
-            ..Self::new(message)
-        }
-    }
-
-    /// Whether the runtime refused because the container is already being removed (Docker's
-    /// "marked for removal" and "removal of container ... is already in progress"): it is on its
-    /// way out, and an inspection that answers it missing confirms it gone (#4321).
-    pub fn is_removing(&self) -> bool {
-        self.removing
-    }
-}
-
-impl std::fmt::Display for RuntimeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for RuntimeError {}
 
 /// What carries the host's label, by name, each list sorted: this workspace's own (its
 /// [`HOST_LABEL`] is the workspace's id), and those of another workspace or of a host from before
@@ -629,6 +536,50 @@ pub trait Runtime: Send + Sync {
         target: &Path,
         max_bytes: u64,
     ) -> Result<Copied, RuntimeError>;
+
+    /// Whether this runtime supports checkpoints (`true` on Docker, `false` on Podman; M2 step 2).
+    fn supports_checkpoints(&self) -> bool {
+        false
+    }
+
+    /// Copy a stopped machine's volumes into new checkpoint volumes (`cp -a --reflink=always` on
+    /// Docker; refused as unsupported on Podman).
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime keeps no checkpoint, does not answer, or the copy fails.
+    fn create_checkpoint(&self, spec: &CheckpointSpec) -> Result<CheckpointCreated, RuntimeError> {
+        let _ = spec;
+        Err(RuntimeError::unsupported(format!(
+            "the {} runtime keeps no checkpoint",
+            self.kind()
+        )))
+    }
+
+    /// Clone a checkpoint's volumes into a new machine's private volumes (`cp -a --reflink=always`
+    /// on Docker; refused as unsupported on Podman).
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime keeps no checkpoint, does not answer, or the clone fails.
+    fn clone_checkpoint(&self, spec: &CloneCheckpointSpec) -> Result<(), RuntimeError> {
+        let _ = spec;
+        Err(RuntimeError::unsupported(format!(
+            "the {} runtime keeps no checkpoint",
+            self.kind()
+        )))
+    }
+
+    /// Remove a checkpoint's backing volumes if they carry workspace `host`'s label (`false` when
+    /// none existed; refused as unsupported on Podman).
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime keeps no checkpoint or a volume could not be removed.
+    fn remove_checkpoint(&self, volumes: &[String], host: &str) -> Result<bool, RuntimeError> {
+        let _ = (volumes, host);
+        Err(RuntimeError::unsupported(format!(
+            "the {} runtime keeps no checkpoint",
+            self.kind()
+        )))
+    }
 }
 
 /// The Docker or Podman command line, and the virtual machine its engine runs in when the host
@@ -773,6 +724,7 @@ impl CliRuntime {
                     let first = first.to_ascii_lowercase();
                     first.contains("container") && REMOVING.iter().any(|p| first.contains(p))
                 },
+                unsupported: false,
             }
         }
     }
@@ -1442,6 +1394,22 @@ impl Runtime for CliRuntime {
         max_bytes: u64,
     ) -> Result<Copied, RuntimeError> {
         self.copy_file_out(container, root, path, target, max_bytes)
+    }
+
+    fn supports_checkpoints(&self) -> bool {
+        self.supports_checkpoints_impl()
+    }
+
+    fn create_checkpoint(&self, spec: &CheckpointSpec) -> Result<CheckpointCreated, RuntimeError> {
+        self.create_checkpoint_impl(spec)
+    }
+
+    fn clone_checkpoint(&self, spec: &CloneCheckpointSpec) -> Result<(), RuntimeError> {
+        self.clone_checkpoint_impl(spec)
+    }
+
+    fn remove_checkpoint(&self, volumes: &[String], host: &str) -> Result<bool, RuntimeError> {
+        self.remove_checkpoint_impl(volumes, host)
     }
 }
 

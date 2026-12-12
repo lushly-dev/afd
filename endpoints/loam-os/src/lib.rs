@@ -17,6 +17,7 @@
 //! values reach it only as arguments of their own (Umbel D226).
 #![forbid(unsafe_code)]
 
+mod checkpoints;
 pub mod config;
 mod disk;
 pub mod forward;
@@ -76,7 +77,7 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// the handler has judged them (D224), so it keeps only values of a fixed shape no caller can
 /// write words into ([`REQUIRED_KEEP_ALLOWED`]): `machine-create` its time to live, and
 /// `run-start` its commits (`head`, `base`), so a refused `run-start` writes its steps nowhere.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 14] = [
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 15] = [
     ("host-status", JournalPolicy::Droppable),
     ("host-prune", JournalPolicy::Buffered),
     ("machine-create", JournalPolicy::Required),
@@ -91,6 +92,7 @@ pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 14] = [
     ("run-log", JournalPolicy::Droppable),
     ("run-settle", JournalPolicy::Buffered),
     ("host-recover", JournalPolicy::Buffered),
+    ("checkpoint-list", JournalPolicy::Droppable),
 ];
 
 pub use prune::PRUNE_BUDGET;
@@ -109,7 +111,7 @@ pub const REQUIRED_KEEP_ALLOWED: [&str; 3] = ["ttlMinutes", "head", "base"];
 /// command's are [`REQUIRED_KEEP_ALLOWED`]'s; the others' entries are written after the handler,
 /// and keep no input when it refused, so theirs are a record id, a state or a number the call was
 /// answered for. A test holds the manifest to this list, command by command.
-pub const DIGEST_KEEP: [(&str, &[&str]); 14] = [
+pub const DIGEST_KEEP: [(&str, &[&str]); 15] = [
     ("host-status", &[]),
     ("host-prune", &["dryRun"]),
     ("machine-create", &["ttlMinutes"]),
@@ -124,6 +126,7 @@ pub const DIGEST_KEEP: [(&str, &[&str]); 14] = [
     ("run-log", &["id"]),
     ("run-settle", &["id"]),
     ("host-recover", &["after"]),
+    ("checkpoint-list", &[]),
 ];
 
 /// What a `JOURNAL_UNAVAILABLE` refusal tells the caller to do.
@@ -520,6 +523,13 @@ impl Plugin for LoamOs {
                 },
             }
             .recover(input, cx);
+        }
+        if name == "checkpoint-list" {
+            return checkpoints::Checkpoints {
+                config: &config,
+                records,
+            }
+            .list(input);
         }
         if name.starts_with("run-") {
             let Some(source) = self.source(&config) else {

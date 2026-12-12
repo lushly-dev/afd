@@ -1,0 +1,12 @@
+{
+	"type": "object",
+	"properties": {
+		"repository": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$",
+			"description": "A repository the host offers (host-status lists them)"
+		}
+	},
+	"required": ["repository"],
+	"additionalProperties": false
+}

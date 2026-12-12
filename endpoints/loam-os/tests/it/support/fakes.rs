@@ -8,11 +8,12 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
+use loam_os_host::records::{CheckpointRecord, MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
-    CHECKOUT_LABEL, ContainerOwner, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk,
-    Memory, Omission, OwnedContainer, Owner, Process, RelayIo, RunningStep, Runtime, RuntimeError,
-    StepExit, StepSpec, Usage,
+    CHECKOUT_LABEL, CheckpointCreated, CheckpointSpec, CloneCheckpointSpec, ContainerOwner,
+    ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk, Memory, Omission,
+    OwnedContainer, Owner, Process, RelayIo, RunningStep, Runtime, RuntimeError, StepExit,
+    StepSpec, Usage,
 };
 
 use super::fixture::HOST_ID;
@@ -198,6 +199,9 @@ struct RuntimeState {
     copied_in: Vec<(String, String)>,
     /// How many times each volume was made.
     made: BTreeMap<String, usize>,
+    /// Optional per-volume simulated file contents (`path -> bytes`), copied privately on
+    /// checkpoint create and clone so fake-runtime tests can assert isolation and digests.
+    volume_contents: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     /// Every caller's step run, as `(container, label, timeout)`.
     ran: Vec<(String, String, Duration)>,
     /// The volumes whose checkout's git directory a step wrote hooks into.
@@ -752,6 +756,26 @@ impl FakeRuntime {
             .volume_owners
             .insert(name.to_owned(), Some(HOST_ID.to_owned()));
         state.sizes.insert(name.to_owned(), bytes);
+    }
+
+    /// Write simulated file content into `volume` so checkpoint copy/clone tests can verify
+    /// isolation and deterministic digests.
+    pub(crate) fn write_volume_file(&self, volume: &str, path: &str, bytes: &[u8]) {
+        let mut state = locked(&self.state);
+        state
+            .volume_contents
+            .entry(volume.to_owned())
+            .or_default()
+            .insert(path.to_owned(), bytes.to_vec());
+    }
+
+    /// Read simulated file content from `volume`, if present.
+    pub(crate) fn volume_file(&self, volume: &str, path: &str) -> Option<Vec<u8>> {
+        locked(&self.state)
+            .volume_contents
+            .get(volume)
+            .and_then(|files| files.get(path))
+            .cloned()
     }
 
     /// Hold a labelled container and volume of `owner`'s workspace (an empty `owner`: the host's
@@ -2035,6 +2059,161 @@ impl Runtime for FakeRuntime {
                 .collect(),
         })
     }
+
+    fn supports_checkpoints(&self) -> bool {
+        self.kind != "podman"
+    }
+
+    fn create_checkpoint(&self, spec: &CheckpointSpec) -> Result<CheckpointCreated, RuntimeError> {
+        if !self.supports_checkpoints() {
+            return Err(RuntimeError::unsupported(format!(
+                "the {} runtime keeps no checkpoint",
+                self.kind
+            )));
+        }
+        let mut state = self.reach()?;
+        if spec.mounts.is_empty() {
+            return Err(RuntimeError::new("a checkpoint names no mounts"));
+        }
+        for mount in &spec.mounts {
+            if !state.volumes.contains_key(&mount.source) {
+                return Err(RuntimeError::missing(format!(
+                    "no such volume: {}",
+                    mount.source
+                )));
+            }
+            if !owned(&state.volume_owners, &mount.source, &spec.host) {
+                return Err(RuntimeError::foreign(format!(
+                    "volume `{}` is not this workspace's",
+                    mount.source
+                )));
+            }
+            if state.volumes.contains_key(&mount.target)
+                && !owned(&state.volume_owners, &mount.target, &spec.host)
+            {
+                return Err(RuntimeError::foreign(format!(
+                    "volume `{}` exists and is not this workspace's",
+                    mount.target
+                )));
+            }
+        }
+        use sha2::Digest;
+        let mut hasher = sha2::Sha256::new();
+        let mut total_bytes: u64 = 0;
+        let mut sorted_mounts = spec.mounts.clone();
+        sorted_mounts.sort_by(|a, b| a.mount.cmp(&b.mount));
+        for mount in &sorted_mounts {
+            let size = state.sizes.get(&mount.source).copied().unwrap_or(0);
+            let files = state
+                .volume_contents
+                .get(&mount.source)
+                .cloned()
+                .unwrap_or_default();
+            state
+                .volumes
+                .insert(mount.target.clone(), spec.checkpoint.clone());
+            state
+                .volume_owners
+                .insert(mount.target.clone(), Some(spec.host.clone()));
+            if let Some(dispatch) = &spec.made_by {
+                state.made_by.insert(mount.target.clone(), dispatch.clone());
+            }
+            state.sizes.insert(mount.target.clone(), size);
+            *state.made.entry(mount.target.clone()).or_default() += 1;
+            hasher.update(mount.mount.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(size.to_le_bytes());
+            for (path, bytes) in &files {
+                hasher.update(path.as_bytes());
+                hasher.update(b"\0");
+                hasher.update(bytes);
+                hasher.update(b"\0");
+            }
+            if !files.is_empty() {
+                state.volume_contents.insert(mount.target.clone(), files);
+            }
+            total_bytes = total_bytes.saturating_add(size);
+        }
+        let digest = format!("sha256:{}", loam_os_host::runtime::hex(&hasher.finalize()));
+        Ok(CheckpointCreated {
+            digest,
+            size_bytes: total_bytes,
+        })
+    }
+
+    fn clone_checkpoint(&self, spec: &CloneCheckpointSpec) -> Result<(), RuntimeError> {
+        if !self.supports_checkpoints() {
+            return Err(RuntimeError::unsupported(format!(
+                "the {} runtime keeps no checkpoint",
+                self.kind
+            )));
+        }
+        let mut state = self.reach()?;
+        if spec.mounts.is_empty() {
+            return Err(RuntimeError::new("a checkpoint clone names no mounts"));
+        }
+        for mount in &spec.mounts {
+            if !state.volumes.contains_key(&mount.source) {
+                return Err(RuntimeError::missing(format!(
+                    "no such volume: {}",
+                    mount.source
+                )));
+            }
+            if !owned(&state.volume_owners, &mount.source, &spec.host) {
+                return Err(RuntimeError::foreign(format!(
+                    "volume `{}` is not this workspace's",
+                    mount.source
+                )));
+            }
+            if state.volumes.contains_key(&mount.target)
+                && !owned(&state.volume_owners, &mount.target, &spec.host)
+            {
+                return Err(RuntimeError::foreign(format!(
+                    "volume `{}` exists and is not this workspace's",
+                    mount.target
+                )));
+            }
+        }
+        for mount in &spec.mounts {
+            let size = state.sizes.get(&mount.source).copied().unwrap_or(0);
+            let files = state
+                .volume_contents
+                .get(&mount.source)
+                .cloned()
+                .unwrap_or_default();
+            state
+                .volumes
+                .insert(mount.target.clone(), spec.machine.clone());
+            state
+                .volume_owners
+                .insert(mount.target.clone(), Some(spec.host.clone()));
+            if let Some(dispatch) = &spec.made_by {
+                state.made_by.insert(mount.target.clone(), dispatch.clone());
+            }
+            state.sizes.insert(mount.target.clone(), size);
+            *state.made.entry(mount.target.clone()).or_default() += 1;
+            if !files.is_empty() {
+                state.volume_contents.insert(mount.target.clone(), files);
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_checkpoint(&self, volumes: &[String], host: &str) -> Result<bool, RuntimeError> {
+        if !self.supports_checkpoints() {
+            return Err(RuntimeError::unsupported(format!(
+                "the {} runtime keeps no checkpoint",
+                self.kind
+            )));
+        }
+        let mut removed = false;
+        for volume in volumes {
+            if self.remove_volume(volume, host)? {
+                removed = true;
+            }
+        }
+        Ok(removed)
+    }
 }
 
 /// A repository's commits: its branches and the commits it holds.
@@ -2232,6 +2411,7 @@ impl Source for FakeSource {
 struct RecordsState {
     machines: BTreeMap<String, MachineRecord>,
     runs: BTreeMap<String, RunRecord>,
+    checkpoints: BTreeMap<String, CheckpointRecord>,
     unreadable: Option<String>,
     unwritable: Option<String>,
     runs_unwritable: Option<String>,
@@ -2296,6 +2476,7 @@ impl MemoryRecords {
             state: Mutex::new(RecordsState {
                 machines: state.machines.clone(),
                 runs: state.runs.clone(),
+                checkpoints: state.checkpoints.clone(),
                 ..RecordsState::default()
             }),
             after_run_removal: Mutex::default(),
@@ -2403,6 +2584,25 @@ impl Records for MemoryRecords {
 
     fn remove_machine(&self, id: &str) -> Result<bool, RecordsError> {
         Ok(self.write()?.machines.remove(id).is_some())
+    }
+
+    fn checkpoints(&self) -> Result<Vec<CheckpointRecord>, RecordsError> {
+        Ok(self.open()?.checkpoints.values().cloned().collect())
+    }
+
+    fn checkpoint(&self, id: &str) -> Result<Option<CheckpointRecord>, RecordsError> {
+        Ok(self.open()?.checkpoints.get(id).cloned())
+    }
+
+    fn put_checkpoint(&self, record: &CheckpointRecord) -> Result<(), RecordsError> {
+        self.write()?
+            .checkpoints
+            .insert(record.id.clone(), record.clone());
+        Ok(())
+    }
+
+    fn remove_checkpoint(&self, id: &str) -> Result<bool, RecordsError> {
+        Ok(self.write()?.checkpoints.remove(id).is_some())
     }
 }
 

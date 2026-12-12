@@ -133,8 +133,50 @@
 					},
 					"checkpoint_steps": {
 						"type": "array",
-						"description": "The steps a checkpoint is made from (M2), by label",
-						"items": { "type": "string", "minLength": 1 }
+						"minItems": 1,
+						"maxItems": 32,
+						"description": "The full steps a checkpoint run executes, in run-start's shape (M2)",
+						"items": {
+							"type": "object",
+							"properties": {
+								"label": {
+									"type": "string",
+									"pattern": "^[a-z][a-z0-9-]{0,62}$",
+									"description": "The step's name, as results and run-log name it"
+								},
+								"args": {
+									"type": "array",
+									"minItems": 1,
+									"maxItems": 256,
+									"items": { "type": "string", "maxLength": 4096 },
+									"description": "The program and its arguments, each passed as it is"
+								},
+								"network": {
+									"type": "string",
+									"pattern": "^[a-z][a-z0-9-]{0,62}$",
+									"description": "One of the host's network policies by name"
+								},
+								"timeout_seconds": {
+									"type": "integer",
+									"minimum": 1,
+									"description": "How long the step may run before it is killed; at most steps.max_timeout_seconds"
+								},
+								"pass_line": {
+									"type": "string",
+									"minLength": 1,
+									"maxLength": 200,
+									"pattern": "^[^\\r\\n]+$",
+									"description": "A line the step must print to pass"
+								},
+								"env": {
+									"type": "object",
+									"additionalProperties": { "type": "string", "maxLength": 32768 },
+									"description": "Environment added for this step"
+								}
+							},
+							"required": ["label", "args", "network"],
+							"additionalProperties": false
+						}
 					}
 				},
 				"required": ["source", "image", "size"],
@@ -264,6 +306,27 @@
 					"minimum": 0,
 					"default": 104857600,
 					"description": "The largest output the host copies out of a machine; a larger one is listed as omitted (too-large) with its size"
+				}
+			},
+			"additionalProperties": false,
+			"default": {}
+		},
+		"checkpoints": {
+			"type": "object",
+			"description": "Checkpoint retention and host filesystem location (M2)",
+			"properties": {
+				"keep": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 100,
+					"default": 3,
+					"description": "How many checkpoints are kept for each repository"
+				},
+				"path": {
+					"type": "string",
+					"minLength": 1,
+					"pattern": "^/",
+					"description": "Host filesystem path where the runtime stores checkpoint volumes (for example /dev-work on a Linux XFS volume), used for physical disk accounting and doctor reflink checks"
 				}
 			},
 			"additionalProperties": false,
