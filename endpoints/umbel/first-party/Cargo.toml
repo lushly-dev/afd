@@ -91,10 +91,10 @@ umbel-hook = { path = "../adapters/hook" }
 # `curator_drafts.rs` (phase 4 step 4) drafts with the curator's own code and submits the drafts
 # to the knowledge plugin; the curator itself is a dependency of the binary above.
 umbel-okf = { path = "../okf" }
-umbel-sdk = { path = "../sdk" }
+umbel-sdk = { version = "0.2.0", path = "../sdk" }
 # The digest across write orders (section 9.6): two stores written through the store API with
 # fixed ids and a fixed clock.
-umbel-store = { path = "../store", features = ["conformance"] }
+umbel-store = { version = "0.1.0", path = "../store", features = ["conformance"] }
 umbel-store-embedded = { path = "../store-embedded" }
 
 [lints]

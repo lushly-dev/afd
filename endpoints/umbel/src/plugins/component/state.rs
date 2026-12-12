@@ -14,25 +14,25 @@ use umbel_sdk::{
 };
 
 /// The bindings of the WIT world `umbel:plugin/plugin@1.0.0`, generated from
-/// `wit/umbel-plugin-1.0.0/world.wit`, the normative file, which is frozen. The host imports of
+/// `sdk/wit/umbel-plugin-1.0.0/world.wit`, the normative file, which is frozen. The host imports of
 /// the world are traits implemented on [`CallState`]; the export is called dynamically (see
 /// `call.rs`), so any `umbel:plugin/command@1.x` export is served.
 #[allow(missing_docs, unreachable_pub, clippy::all)]
 pub(super) mod bindings_1_0 {
     wasmtime::component::bindgen!({
-        path: "wit/umbel-plugin-1.0.0",
+        path: "sdk/wit/umbel-plugin-1.0.0",
         world: "plugin",
         imports: { default: trappable },
     });
 }
 
-/// The bindings of the WIT world `umbel:plugin/plugin@1.1.0` (`wit/umbel-plugin-1.1.0/world.wit`;
+/// The bindings of the WIT world `umbel:plugin/plugin@1.1.0` (`sdk/wit/umbel-plugin-1.1.0/world.wit`;
 /// the world 1.1.0 specification, D190). Only the interfaces that differ from 1.0.0 are linked
 /// from here: `types` and the `host-error` users `packs` and `events`, and the new `call`.
 #[allow(missing_docs, unreachable_pub, dead_code, clippy::all)]
 pub(super) mod bindings_1_1 {
     wasmtime::component::bindgen!({
-        path: "wit/umbel-plugin-1.1.0",
+        path: "sdk/wit/umbel-plugin-1.1.0",
         world: "plugin",
         imports: { default: trappable },
     });

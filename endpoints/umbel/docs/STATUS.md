@@ -253,7 +253,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 4, Windows readiness ([#4918](https://github.com/lushly-dev/afd/issues/4918)): not started.
 
-  - 5a, SDK packaging and `umbel_sdk::testing` ([#4919](https://github.com/lushly-dev/afd/issues/4919)): not started (unblocked).
+  - 5a, SDK packaging and `umbel_sdk::testing` ([#4919](https://github.com/lushly-dev/afd/issues/4919)): merged in [#4999](https://github.com/lushly-dev/afd/pull/4999) (WIT worlds moved to `sdk/wit/`, `version` added beside `path` for `umbel-store`/`umbel-sdk`/`afd`, `umbel_sdk::testing` behind `testing`, `plugin-isolation` covers `sdk/wit`, and `cargo package` checks wired in `umbel.yml`; [session](sessions/2026-12-12-t3-umbel-p7-step5a-4919.md)).
 
   - 5b, scaffold dependencies, compiled host binary, `plugin new`/`check` fixes and `hello` ([#4920](https://github.com/lushly-dev/afd/issues/4920)): not started (blocked on step 5a).
 

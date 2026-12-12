@@ -22,7 +22,7 @@ use crate::{CallContext, Cx, HostError, Level, Plugin, failure};
 #[allow(unsafe_code, missing_docs, unreachable_pub, clippy::all)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../wit/umbel-plugin-1.1.0",
+        path: "wit/umbel-plugin-1.1.0",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "__umbel_export_plugin",

@@ -34,10 +34,10 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 # The command line, the embedded stores and the HTTP surface, and no loader (so no wasmtime), as
 # `umbel-first-party` builds it.
 umbel = { path = "../umbel", default-features = false, features = ["auth", "cli", "store-embedded"] }
-umbel-sdk = { path = "../umbel/sdk" }
+umbel-sdk = { version = "0.2.0", path = "../umbel/sdk" }
 
 [build-dependencies]
-umbel-sdk = { path = "../umbel/sdk" }
+umbel-sdk = { version = "0.2.0", path = "../umbel/sdk" }
 
 [dev-dependencies]
 tempfile = "3"
