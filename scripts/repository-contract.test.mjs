@@ -133,11 +133,23 @@ test('publish workflows check the tag against the manifest before publishing', (
 	const rust = read('.github/workflows/publish-rust.yml');
 	const rustCheck = rust.indexOf('- name: Validate version matches tag');
 	const rustCi = rust.indexOf('uses: ./.github/workflows/rust.yml');
+	const umbelCi = rust.indexOf('uses: ./.github/workflows/umbel.yml');
+	const rustPackage = rust.indexOf(
+		'- name: Package and inspect the candidate before authentication'
+	);
 	const rustPublish = rust.indexOf('- name: Publish to crates.io');
 	assert.ok(rustCheck >= 0, 'publish-rust.yml must compare the tag with Cargo.toml');
-	assert.ok(rustCi > rustCheck && rustPublish > rustCi, 'publish-rust.yml must run rust.yml first');
-	assert.match(rust, /needs: \[version, check\]/);
+	assert.ok(
+		rustCi > rustCheck &&
+			umbelCi > rustCheck &&
+			rustPackage > rustCi &&
+			rustPackage > umbelCi &&
+			rustPublish > rustPackage,
+		'publish-rust.yml must run rust.yml or umbel.yml before packaging and publishing'
+	);
+	assert.match(rust, /needs: \[version, check, check-umbel, package\]/);
 	assert.match(read('.github/workflows/rust.yml'), /^ {2}workflow_call:/m);
+	assert.match(read('.github/workflows/umbel.yml'), /^ {2}workflow_call:/m);
 });
 
 test('npm publication requires durable ownership before upload and completion after finalization', () => {
@@ -1221,11 +1233,27 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 	for (const workflow of readdirSync(join(repoRoot, '.github/workflows'))) {
 		if (workflow === 'umbel.yml') continue;
 		let text = read(`.github/workflows/${workflow}`);
-		// Step R2 (#3625) admitted `umbel-first-party` alone on `github-release-oci`; its two
+		// Step R2 (#3625) admitted `umbel-first-party` on `github-release-oci`; its two
 		// workflows may target only `umbel-first-party`, never the quarantined `umbel` library crate.
 		if (workflow === 'umbel-release-build.yml' || workflow === 'publish-umbel.yml') {
 			assert.doesNotMatch(text, /--unit umbel(?!-first-party)\b/, workflow);
 			continue;
+		}
+		// Phase 7 step 5c (#4921, D269) admitted `umbel-store` and `umbel-sdk` on `crates-tag`:
+		// strip only those exact allow-listed substrings so the closing `endpoints/umbel|unit umbel`
+		// check still catches any quarantined Umbel crate or unexpected path.
+		if (workflow === 'publish-rust.yml') {
+			const publishRustUmbel = [
+				'endpoints/umbel/store/Cargo.toml',
+				'endpoints/umbel/sdk/Cargo.toml',
+				'WORKDIR="endpoints/umbel"',
+			];
+			for (const allowed of publishRustUmbel) {
+				assert.ok(text.includes(allowed), `publish-rust.yml has lost ${allowed}`);
+				text = text.replaceAll(allowed, '');
+			}
+			assert.doesNotMatch(text, /\bumbel-v\*|umbel-first-party|umbel-hook\b/, workflow);
+			assert.doesNotMatch(text, /(?:UNIT|CRATE)=['"]umbel(?!(?:-store|-sdk)['"])/, workflow);
 		}
 		if (workflow === 'loam.yml') {
 			for (const allowed of loamMounted) {
@@ -1253,9 +1281,11 @@ test('Umbel is a private, route-less endpoint over the afd crate', async () => {
 		}
 		assert.doesNotMatch(text, /endpoints\/umbel|unit umbel/, workflow);
 	}
-	// Every other Umbel unit besides `umbel-first-party` stays quarantined with no route.
+	// Every other Umbel unit besides the admitted release units (`umbel-first-party`, `umbel-store`,
+	// `umbel-sdk`) stays quarantined with no route.
+	const admittedUmbel = new Set(['umbel-first-party', 'umbel-store', 'umbel-sdk']);
 	for (const other of inventory.units.filter(
-		(entry) => entry.family === 'umbel' && entry.id !== 'umbel-first-party'
+		(entry) => entry.family === 'umbel' && !admittedUmbel.has(entry.id)
 	)) {
 		assert.equal(other.state, 'quarantined', other.id);
 		assert.deepEqual(other.routes, [], other.id);

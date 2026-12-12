@@ -159,8 +159,9 @@ This policy is [D218](../docs/decisions.md). It applies from 0.2.0.
   path or git dependency on the same checkout, as the plugins under
   `plugins/` have: `umbel-sdk = { path = "../../sdk" }`.
 - **Releases.** Every version bump adds an entry to the changelog below. The
-  crate stays `publish = false`. Publishing it is the maintainer's decision, at
-  phase 7, Distribution and guides.
+  crate admits crates.io publication (`publish = ["crates-io"]`) on the
+  `umbel-sdk-v<version>` tag track (`crates-tag`, D269); each tag and upload is
+  the maintainer's step, scheduled when Umbel leaves preview.
 
 ## Changelog
 

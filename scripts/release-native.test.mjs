@@ -109,6 +109,30 @@ const tracks = {
 		next: '0.1.0-preview.1',
 		publishFalse: true,
 	},
+	umbelStore: {
+		unit: 'umbel-store',
+		route: 'crates-tag',
+		prefix: 'umbel-store-v',
+		format: 'rust',
+		manifest: 'endpoints/umbel/store/Cargo.toml',
+		name: 'umbel-store',
+		version: '0.1.0',
+		previous: '0.0.9',
+		next: '0.1.1',
+		publishList: true,
+	},
+	umbelSdk: {
+		unit: 'umbel-sdk',
+		route: 'crates-tag',
+		prefix: 'umbel-sdk-v',
+		format: 'rust',
+		manifest: 'endpoints/umbel/sdk/Cargo.toml',
+		name: 'umbel-sdk',
+		version: '0.2.0',
+		previous: '0.1.9',
+		next: '0.2.1',
+		publishList: true,
+	},
 };
 
 function run(command, args, options = {}) {
@@ -120,14 +144,29 @@ function run(command, args, options = {}) {
 function fixture(t, track = 'python', change = () => {}, candidateVersion, manifestName) {
 	const root = mkdtempSync(join(tmpdir(), 'afd-native-boundary-'));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
-	const { unit: id, route, prefix, format, manifest, name, publishFalse } = tracks[track];
+	const {
+		unit: id,
+		route,
+		prefix,
+		format,
+		manifest,
+		name,
+		publishFalse,
+		publishList,
+	} = tracks[track];
 	const unit = structuredClone(inventory.units.find((item) => item.id === id));
 	const selected = { units: [unit] };
 	change(unit, selected);
 	const version = candidateVersion ?? tracks[track].version;
 	// Wheel and sdist file names and the sdist root use the normalized stem, metadata the name.
 	const stem = `${name.replace(/[-_.]+/g, '_').toLowerCase()}-${version}`;
-	const manifestText = `# name = "decoy"\n[${format === 'python' ? 'project' : 'package'}]\nname = '${manifestName ?? name}'\nversion = '${version}'\n${publishFalse ? 'publish = false\n' : ''}`;
+	const publishLine = publishFalse
+		? 'publish = false\n'
+		: publishList
+			? 'publish = ["crates-io"]\n'
+			: '';
+	const manifestDir = manifest.slice(0, manifest.lastIndexOf('/'));
+	const manifestText = `# name = "decoy"\n[${format === 'python' ? 'project' : 'package'}]\nname = '${manifestName ?? name}'\nversion = '${version}'\n${publishLine}`;
 	function write(file, text) {
 		mkdirSync(dirname(join(root, file)), { recursive: true });
 		writeFileSync(join(root, file), text);
@@ -138,7 +177,7 @@ function fixture(t, track = 'python', change = () => {}, candidateVersion, manif
 		write('LICENSE', 'MIT Fixture License\n');
 		write('endpoints/umbel/first-party/src/main.rs', 'fn main() {}\n');
 	} else if (format === 'rust') {
-		write('packages/rust/src/lib.rs', 'pub fn example() {}\n');
+		write(`${manifestDir}/src/lib.rs`, 'pub fn example() {}\n');
 	}
 	function git(...args) {
 		const result = run('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', ...args]);
@@ -381,23 +420,25 @@ function fixture(t, track = 'python', change = () => {}, candidateVersion, manif
 		]);
 	}
 	function rustArtifacts({
-		name = 'afd',
+		crateName = name,
 		crateVersion = version,
 		sha = source,
 		payload = 'pub fn example() {}\n',
+		publish = publishList ? '["crates-io"]' : null,
 		extra = [],
 	} = {}) {
-		archive(`afd-${version}.crate`, [
+		const publishEntry = publish ? `publish = ${publish}\n` : '';
+		archive(`${name}-${version}.crate`, [
 			{
-				name: `afd-${version}/Cargo.toml`,
-				text: `[package]\nname='${name}'\nversion='${crateVersion}'\n`,
+				name: `${name}-${version}/Cargo.toml`,
+				text: `[package]\nname='${crateName}'\nversion='${crateVersion}'\n${publishEntry}`,
 			},
-			{ name: `afd-${version}/Cargo.toml.orig`, text: manifestText },
+			{ name: `${name}-${version}/Cargo.toml.orig`, text: manifestText },
 			{
-				name: `afd-${version}/.cargo_vcs_info.json`,
-				text: JSON.stringify({ git: { sha1: sha }, path_in_vcs: 'packages/rust' }),
+				name: `${name}-${version}/.cargo_vcs_info.json`,
+				text: JSON.stringify({ git: { sha1: sha }, path_in_vcs: manifestDir }),
 			},
-			{ name: `afd-${version}/src/lib.rs`, text: payload },
+			{ name: `${name}-${version}/src/lib.rs`, text: payload },
 			...extra,
 		]);
 	}
@@ -853,50 +894,120 @@ for (const manifestName of ['botcore', 'lushly_botcore', 'afd']) {
 	});
 }
 
-test('Rust: actual packaged manifest, source payload and candidate revision produce a receipt', (t) => {
-	const candidate = fixture(t, 'rust');
-	candidate.rustArtifacts();
-	const result = candidate.check([
-		'--artifacts',
-		candidate.artifacts,
-		'--receipt',
-		candidate.receipt,
-	]);
-	assert.equal(result.status, 0, result.stderr);
-	assert.equal(JSON.parse(result.stdout).artifacts.length, 1);
-	assert.equal(
-		candidate.check(['--artifacts', candidate.artifacts, '--verify-receipt', candidate.receipt])
-			.status,
-		0
-	);
-	candidate.rustArtifacts({
-		extra: [{ name: 'afd-0.2.1/Cargo.lock', text: '# generated lock changed\n' }],
+for (const track of ['rust', 'umbelStore', 'umbelSdk']) {
+	const info = tracks[track];
+	const manifestDir = info.manifest.slice(0, info.manifest.lastIndexOf('/'));
+	test(`Rust (${info.unit}): actual packaged manifest, source payload and candidate revision produce a receipt`, (t) => {
+		const candidate = fixture(t, track);
+		candidate.rustArtifacts();
+		const result = candidate.check([
+			'--artifacts',
+			candidate.artifacts,
+			'--receipt',
+			candidate.receipt,
+		]);
+		assert.equal(result.status, 0, result.stderr);
+		const receipt = JSON.parse(result.stdout);
+		assert.equal(receipt.unit, info.unit);
+		assert.equal(receipt.name, info.name);
+		assert.equal(receipt.artifacts.length, 1);
+		assert.equal(receipt.artifacts[0].file, `${info.name}-${info.version}.crate`);
+		assert.equal(
+			candidate.check(['--artifacts', candidate.artifacts, '--verify-receipt', candidate.receipt])
+				.status,
+			0
+		);
+		candidate.rustArtifacts({
+			extra: [
+				{ name: `${info.name}-${info.version}/Cargo.lock`, text: '# generated lock changed\n' },
+			],
+		});
+		rejected(
+			candidate.check(['--artifacts', candidate.artifacts, '--verify-receipt', candidate.receipt]),
+			/receipt no longer matches/
+		);
 	});
-	rejected(
-		candidate.check(['--artifacts', candidate.artifacts, '--verify-receipt', candidate.receipt]),
-		/receipt no longer matches/
-	);
-});
 
-for (const [label, options, pattern] of [
-	['wrong crate identity', { name: 'foreign' }, /identity\/version mismatch/],
-	['wrong crate version', { crateVersion: '9.9.9' }, /identity\/version mismatch/],
-	['wrong candidate revision', { sha: '0'.repeat(40) }, /source revision/],
-	['changed source payload', { payload: '// injected\n' }, /payload differs/],
-	['unsafe member', { extra: [{ name: '/outside', text: 'bad' }] }, /Unsafe archive member/],
-]) {
-	test(`Rust: ${label} rejects before token acquisition`, (t) => {
-		const candidate = fixture(t, 'rust');
-		candidate.rustArtifacts(options);
-		rejected(candidate.check(['--artifacts', candidate.artifacts]), pattern);
+	for (const [label, options, pattern] of [
+		['wrong crate identity', { crateName: 'foreign' }, /identity\/version mismatch/],
+		['wrong crate version', { crateVersion: '9.9.9' }, /identity\/version mismatch/],
+		[
+			'disallowed registry publish list',
+			{ publish: '["other-registry"]' },
+			/does not admit crates\.io/,
+		],
+		['wrong candidate revision', { sha: '0'.repeat(40) }, /source revision/],
+		['changed source payload', { payload: '// injected\n' }, /payload differs/],
+		['unsafe member', { extra: [{ name: '/outside', text: 'bad' }] }, /Unsafe archive member/],
+	]) {
+		test(`Rust (${info.unit}): ${label} rejects before token acquisition`, (t) => {
+			const candidate = fixture(t, track);
+			candidate.rustArtifacts(options);
+			rejected(candidate.check(['--artifacts', candidate.artifacts]), pattern);
+		});
+	}
+
+	test(`Rust (${info.unit}): source edits after packaging invalidate the pre-upload check`, (t) => {
+		const candidate = fixture(t, track);
+		candidate.rustArtifacts();
+		candidate.write(`${manifestDir}/src/lib.rs`, '// changed after archive inspection\n');
+		rejected(candidate.check(['--artifacts', candidate.artifacts]), /uncommitted changes/);
+	});
+
+	test(`Rust (${info.unit}): publish = false in Cargo.toml rejects on crates-tag`, (t) => {
+		const candidate = fixture(t, track);
+		candidate.write(
+			info.manifest,
+			`[package]\nname = '${info.name}'\nversion = '${info.version}'\npublish = false\n`
+		);
+		candidate.git('add', info.manifest);
+		candidate.git(
+			'-c',
+			'user.name=Fixture',
+			'-c',
+			'user.email=fixture@example.test',
+			'commit',
+			'-qm',
+			'set publish=false'
+		);
+		candidate.git('tag', '-f', candidate.tag);
+		candidate.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+		rejected(candidate.check(), /does not admit crates\.io/);
 	});
 }
 
-test('Rust: source edits after packaging invalidate the pre-upload check', (t) => {
-	const candidate = fixture(t, 'rust');
-	candidate.rustArtifacts();
-	candidate.write('packages/rust/src/lib.rs', '// changed after archive inspection\n');
-	rejected(candidate.check(['--artifacts', candidate.artifacts]), /uncommitted changes/);
+test('Umbel crates: inventory admits umbel-store (0.1.0) and umbel-sdk (0.2.0) on crates-tag and guard rejects quarantined crates', (t) => {
+	const store = inventory.units.find((unit) => unit.id === 'umbel-store');
+	const sdk = inventory.units.find((unit) => unit.id === 'umbel-sdk');
+	assert.equal(store.state, 'admitted');
+	assert.equal(store.authority, 'github: lushly-dev/afd');
+	assert.deepEqual(store.routes, ['crates-tag']);
+	assert.equal(store.distributions[0].initialVersion, '0.1.0');
+	assert.equal(store.distributions[0].private, undefined);
+	assert.equal(sdk.state, 'admitted');
+	assert.equal(sdk.authority, 'github: lushly-dev/afd');
+	assert.deepEqual(sdk.routes, ['crates-tag']);
+	assert.equal(sdk.distributions[0].initialVersion, '0.2.0');
+	assert.equal(sdk.distributions[0].private, undefined);
+	const candidate = fixture(t, 'umbelStore');
+	const admitted = new Set(['umbel-first-party', 'umbel-store', 'umbel-sdk']);
+	for (const unit of inventory.units.filter(
+		(item) => item.family === 'umbel' && !admitted.has(item.id)
+	)) {
+		const result = run(python3().file, [
+			...python3().args,
+			guard,
+			'--root',
+			candidate.root,
+			'--unit',
+			unit.id,
+			'--route',
+			'crates-tag',
+			'--tag',
+			candidate.tag,
+		]);
+		rejected(result, /Unknown native release unit/);
+	}
 });
 
 test('Native publisher workflow contracts preserve events, pins, gates and guard ordering', () => {
@@ -966,17 +1077,21 @@ test('Native publisher workflow contracts preserve events, pins, gates and guard
 	// The same action pins as the Python publisher.
 	const pins = (workflow) => new Set(workflow.match(/uses: [\w./-]+@[a-f0-9]{40} # v[\d.]+/g));
 	assert.deepEqual(pins(botcore), pins(python));
-	assert.match(rust, /needs: \[version, check\]/);
-	assert.match(rust, /uses: \.\/\.github\/workflows\/rust.yml/);
-	assert.ok(
-		rust.indexOf('--receipt "$RUNNER_TEMP/native-rust-receipt.json"') <
-			rust.indexOf('uses: rust-lang/crates-io-auth-action')
+	assert.match(rust, /tags:\n\s+- 'rust-v\*'\n\s+- 'umbel-store-v\*'\n\s+- 'umbel-sdk-v\*'/);
+	assert.match(rust, /needs: \[version, check, check-umbel, package\]/);
+	assert.match(rust, /uses: \.\/\.github\/workflows\/rust\.yml/);
+	assert.match(rust, /uses: \.\/\.github\/workflows\/umbel\.yml/);
+	const receiptWritePos = rust.indexOf('--receipt "$RUNNER_TEMP/native-rust-receipt.json"');
+	const authActionPos = rust.indexOf('uses: rust-lang/crates-io-auth-action');
+	const verifyReceiptPos = rust.lastIndexOf(
+		'--verify-receipt "$RUNNER_TEMP/native-rust-receipt/native-rust-receipt.json"'
 	);
-	assert.ok(
-		rust.indexOf('--verify-receipt "$RUNNER_TEMP/native-rust-receipt.json"') <
-			rust.lastIndexOf('          cargo publish')
+	const publishCmdPos = rust.lastIndexOf(
+		'cargo publish --no-verify -p "$CRATE" --registry crates-io'
 	);
-	assert.match(rust, /if: steps.registry.outputs.published == 'false'/);
+	assert.ok(receiptWritePos >= 0 && authActionPos > receiptWritePos);
+	assert.ok(verifyReceiptPos >= 0 && publishCmdPos > verifyReceiptPos);
+	assert.match(rust, /if: steps\.registry\.outputs\.published == 'false'/);
 	// Every checkout takes the exact tag ref, never a same-named branch, with main's history for
 	// the guard. Each step runs from its `uses:` line to the next step.
 	for (const workflow of [python, botcore, rust]) {
@@ -988,6 +1103,124 @@ test('Native publisher workflow contracts preserve events, pins, gates and guard
 			assert.match(block, /^ {10}fetch-depth: 0$/m);
 		}
 	}
+});
+
+test('Publish Rust workflow isolates cargo package from OIDC and routes each tag to its gate', () => {
+	const rust = readFileSync('.github/workflows/publish-rust.yml', 'utf8');
+	const rustJobBlock = (jobId) => {
+		const start = rust.indexOf(`\n  ${jobId}:\n`);
+		assert.ok(start >= 0, `publish-rust.yml is missing job ${jobId}`);
+		const rest = rust.slice(start + 1);
+		const next = rest.search(/\n {2}[a-z][\w-]*:\n/);
+		return next < 0 ? rest : rest.slice(0, next);
+	};
+	const versionJob = rustJobBlock('version');
+	const checkJob = rustJobBlock('check');
+	const checkUmbelJob = rustJobBlock('check-umbel');
+	const packageJob = rustJobBlock('package');
+	const publishJob = rustJobBlock('publish');
+
+	// Verify exact tag-to-(unit, crate, version prefix, gate/workdir) routing in every job.
+	assert.match(
+		versionJob,
+		/rust-v\*\) UNIT="afd-rust"; CRATE="afd"; VERSION="\$\{RELEASE_TAG#rust-v\}"; GATE="rust" ;;/
+	);
+	assert.match(
+		versionJob,
+		/umbel-store-v\*\) UNIT="umbel-store"; CRATE="umbel-store"; VERSION="\$\{RELEASE_TAG#umbel-store-v\}"; GATE="umbel" ;;/
+	);
+	assert.match(
+		versionJob,
+		/umbel-sdk-v\*\) UNIT="umbel-sdk"; CRATE="umbel-sdk"; VERSION="\$\{RELEASE_TAG#umbel-sdk-v\}"; GATE="umbel" ;;/
+	);
+	assert.match(
+		versionJob,
+		/\*\) echo "::error::Unsupported Rust release tag: \$RELEASE_TAG"; exit 1 ;;/
+	);
+	for (const [label, block] of [
+		['package', packageJob],
+		['publish', publishJob],
+	]) {
+		assert.match(
+			block,
+			/rust-v\*\) UNIT="afd-rust"; CRATE="afd"; VERSION="\$\{RELEASE_TAG#rust-v\}"; WORKDIR="packages\/rust" ;;/,
+			label
+		);
+		assert.match(
+			block,
+			/umbel-store-v\*\) UNIT="umbel-store"; CRATE="umbel-store"; VERSION="\$\{RELEASE_TAG#umbel-store-v\}"; WORKDIR="endpoints\/umbel" ;;/,
+			label
+		);
+		assert.match(
+			block,
+			/umbel-sdk-v\*\) UNIT="umbel-sdk"; CRATE="umbel-sdk"; VERSION="\$\{RELEASE_TAG#umbel-sdk-v\}"; WORKDIR="endpoints\/umbel" ;;/,
+			label
+		);
+		assert.match(
+			block,
+			/\*\) echo "::error::Unsupported Rust release tag: \$RELEASE_TAG"; exit 1 ;;/,
+			label
+		);
+	}
+
+	assert.match(checkJob, /if: needs\.version\.outputs\.gate == 'rust'/);
+	assert.match(checkJob, /uses: \.\/\.github\/workflows\/rust\.yml/);
+	assert.match(checkUmbelJob, /if: needs\.version\.outputs\.gate == 'umbel'/);
+	assert.match(checkUmbelJob, /issues: read/);
+	assert.match(checkUmbelJob, /uses: \.\/\.github\/workflows\/umbel\.yml/);
+
+	// Packaging compiles and verifies dependencies in a read-only job with no OIDC or environment.
+	assert.match(packageJob, /needs: \[version, check, check-umbel\]/);
+	assert.match(
+		packageJob,
+		/needs\.version\.result == 'success' &&\s+\(\(needs\.version\.outputs\.gate == 'rust' && needs\.check\.result == 'success'\) \|\|\s+\(needs\.version\.outputs\.gate == 'umbel' && needs\.check-umbel\.result == 'success'\)\)/
+	);
+	assert.doesNotMatch(packageJob, /id-token|environment:|crates-io-auth-action|cargo publish/);
+	const cargoPackageIdx = packageJob.indexOf('cargo package -p "$CRATE" --registry crates-io');
+	const receiptWriteIdx = packageJob.indexOf('--receipt "$RUNNER_TEMP/native-rust-receipt.json"');
+	assert.ok(cargoPackageIdx >= 0, 'package job must run cargo package');
+	assert.ok(
+		receiptWriteIdx > cargoPackageIdx,
+		'package job must write receipt after cargo package'
+	);
+
+	// Publishing runs in `crates-io` with the sole `id-token: write`, verifies the downloaded receipt
+	// before OIDC authentication and again before `cargo publish --no-verify`, and never compiles.
+	assert.match(publishJob, /needs: \[version, check, check-umbel, package\]/);
+	assert.match(publishJob, /needs\.package\.result == 'success'/);
+	assert.match(publishJob, /needs\.package\.outputs\.published == 'false'/);
+	assert.match(
+		publishJob,
+		/needs\.version\.result == 'success' &&[\s\S]*\(\(needs\.version\.outputs\.gate == 'rust' && needs\.check\.result == 'success'\) \|\|\s+\(needs\.version\.outputs\.gate == 'umbel' && needs\.check-umbel\.result == 'success'\)\)/
+	);
+	assert.match(
+		publishJob,
+		/environment:\n\s+name: crates-io\n\s+url: https:\/\/crates\.io\/crates\/\$\{\{ needs\.version\.outputs\.crate \}\}/
+	);
+	assert.equal(rust.match(/id-token: write/g)?.length, 1);
+	assert.ok(rust.indexOf('id-token: write') > rust.indexOf('\n  publish:'));
+	assert.doesNotMatch(publishJob, /cargo package/);
+	const verifyBeforeAuthIdx = publishJob.indexOf(
+		'--verify-receipt "$RUNNER_TEMP/native-rust-receipt/native-rust-receipt.json"'
+	);
+	const authIdx = publishJob.indexOf('uses: rust-lang/crates-io-auth-action');
+	const verifyBeforePublishIdx = publishJob.lastIndexOf(
+		'--verify-receipt "$RUNNER_TEMP/native-rust-receipt/native-rust-receipt.json"'
+	);
+	const cargoPublishIdx = publishJob.indexOf(
+		'cargo publish --no-verify -p "$CRATE" --registry crates-io'
+	);
+	assert.ok(verifyBeforeAuthIdx >= 0, 'publish job must verify receipt before auth');
+	assert.ok(authIdx > verifyBeforeAuthIdx, 'auth must follow receipt verification');
+	assert.ok(
+		verifyBeforePublishIdx > authIdx,
+		'publish job must re-verify receipt before cargo publish'
+	);
+	assert.ok(
+		cargoPublishIdx > verifyBeforePublishIdx,
+		'cargo publish --no-verify must follow receipt re-verification'
+	);
+	assert.match(publishJob, /if: steps\.registry\.outputs\.published == 'false'/);
 });
 
 test('Umbel: valid tarball, checksums and OCI tarball bind into a verifiable receipt', (t) => {

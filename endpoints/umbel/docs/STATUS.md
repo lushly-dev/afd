@@ -257,7 +257,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 5b, scaffold dependencies, compiled host binary, `plugin new`/`check` fixes and `hello` ([#4920](https://github.com/lushly-dev/afd/issues/4920)): not started (blocked on step 5a).
 
-  - 5c, `crates-tag` dry-run route and inventory units ([#4921](https://github.com/lushly-dev/afd/issues/4921)): not started (blocked on step 5a).
+  - 5c, `crates-tag` dry-run route and inventory units ([#4921](https://github.com/lushly-dev/afd/issues/4921)): merged 2026-12-12 in [#5003](https://github.com/lushly-dev/afd/pull/5003) (`umbel-store` `0.1.0` and `umbel-sdk` `0.2.0` admitted on `crates-tag` with `publish = ["crates-io"]`, `release-native.py` tracks and `publish-rust.yml` generalized to `rust-v*`/`umbel-store-v*`/`umbel-sdk-v*` with read-only `package` isolation and expiring `PENDING_FIRST_PUBLISH` maturity guard, dry-run verified with real `cargo package` receipts; [session](sessions/2026-12-12-t3-umbel-p7-step5c-4921.md)).
 
   - 6, host skills, reserved names and `skill-profiles` export ([#4922](https://github.com/lushly-dev/afd/issues/4922)): not started (blocked on step 5b).
 

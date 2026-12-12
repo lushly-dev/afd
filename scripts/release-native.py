@@ -56,6 +56,24 @@ TRACKS = {
         "manifest": "endpoints/umbel/first-party/Cargo.toml",
         "section": "package",
     },
+    "umbel-store": {
+        "name": "umbel-store",
+        "route": "crates-tag",
+        "prefix": "umbel-store-v",
+        "registry": "crates",
+        "format": "rust",
+        "manifest": "endpoints/umbel/store/Cargo.toml",
+        "section": "package",
+    },
+    "umbel-sdk": {
+        "name": "umbel-sdk",
+        "route": "crates-tag",
+        "prefix": "umbel-sdk-v",
+        "registry": "crates",
+        "format": "rust",
+        "manifest": "endpoints/umbel/sdk/Cargo.toml",
+        "section": "package",
+    },
 }
 AUTHORITY = "github: lushly-dev/afd"
 # A release tag publishes only a commit that `main` already contains.

@@ -514,7 +514,7 @@ describe('checkRegistries', () => {
 						}),
 					],
 				},
-				{ releaseLag: {} }
+				{ releaseLag: {}, pendingFirstPublish: {} }
 			);
 		} finally {
 			globalThis.fetch = realFetch;
@@ -537,7 +537,7 @@ describe('checkRegistries', () => {
 							}),
 						],
 					},
-					{ releaseLag }
+					{ releaseLag, pendingFirstPublish: {} }
 				);
 			} finally {
 				globalThis.fetch = realFetch;
@@ -622,11 +622,115 @@ describe('checkRegistries', () => {
 					}),
 				],
 			},
-			{ releaseLag: {} }
+			{ releaseLag: {}, pendingFirstPublish: {} }
 		);
 		assert.deepEqual(result.errors, []);
 		assert.match(result.unchecked[0], /GitHub Releases and GHCR/);
 		assert.doesNotMatch(result.unchecked[0], /a git tag/);
+	});
+
+	it('excuses a crate awaiting its first publish only while crates.io returns 404, and expires once published', async () => {
+		const realFetch = globalThis.fetch;
+		const cratesCheck = async (statusByCrate, pendingFirstPublish) => {
+			globalThis.fetch = async (url) => {
+				const name = String(url).split('/').pop();
+				const status = statusByCrate[name] ?? 404;
+				return status === 200
+					? new Response(JSON.stringify({ crate: { max_stable_version: '0.1.0' } }), {
+							status: 200,
+						})
+					: new Response('not found', { status });
+			};
+			try {
+				return await checkRegistries(
+					{
+						units: [
+							unit('umbel-store', {
+								maturity: 'preview',
+								routes: ['crates-tag'],
+								distributions: [
+									{
+										name: 'umbel-store',
+										registry: 'crates',
+										format: 'rust',
+										manifest: 'endpoints/umbel/store/Cargo.toml',
+									},
+								],
+							}),
+							unit('umbel-sdk', {
+								maturity: 'preview',
+								routes: ['crates-tag'],
+								distributions: [
+									{
+										name: 'umbel-sdk',
+										registry: 'crates',
+										format: 'rust',
+										manifest: 'endpoints/umbel/sdk/Cargo.toml',
+									},
+								],
+							}),
+						],
+					},
+					{ releaseLag: {}, pendingFirstPublish }
+				);
+			} finally {
+				globalThis.fetch = realFetch;
+			}
+		};
+		const excused = await cratesCheck({ 'umbel-store': 404, 'umbel-sdk': 404 });
+		assert.deepEqual(excused.errors, []);
+		assert.equal(excused.warnings.length, 2);
+		assert.match(excused.warnings[0], /umbel-store: not on crates\.io yet.*#4927/);
+		assert.match(excused.warnings[1], /umbel-sdk: not on crates\.io yet.*#4927/);
+
+		const unexcused = await cratesCheck({ 'umbel-store': 404, 'umbel-sdk': 404 }, {});
+		assert.deepEqual(unexcused.errors, [
+			'umbel-store: not on crates.io',
+			'umbel-sdk: not on crates.io',
+		]);
+
+		const published = await cratesCheck({ 'umbel-store': 200, 'umbel-sdk': 404 });
+		assert.equal(published.errors.length, 1);
+		assert.match(
+			published.errors[0],
+			/umbel-store: crates\.io now serves this crate; remove its pending-first-publish exemption/
+		);
+
+		const stale = await cratesCheck(
+			{ 'umbel-store': 200, 'umbel-sdk': 200 },
+			{ 'crates:removed-crate': { issue: '#1' } }
+		);
+		assert.match(
+			stale.errors[0],
+			/^crates:removed-crate: the pending-first-publish exemption names no published crates\.io unit/
+		);
+	});
+
+	it('rejects non-crates keys in pendingFirstPublish even when that unit is published', async () => {
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = async () =>
+			new Response(JSON.stringify({ 'dist-tags': { latest: '1.0.0' }, versions }), { status: 200 });
+		try {
+			const result = await checkRegistries(
+				{
+					units: [
+						unit('p', {
+							maturity: 'beta',
+							distributions: [
+								{ name: '@x/p', registry: 'npm', format: 'npm', manifest: 'p/package.json' },
+							],
+						}),
+					],
+				},
+				{ releaseLag: {}, pendingFirstPublish: { 'npm:@x/p': { issue: '#1' } } }
+			);
+			assert.match(
+				result.errors[0],
+				/^npm:@x\/p: the pending-first-publish exemption names no published crates\.io unit/
+			);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
 	});
 });
 

@@ -38,7 +38,9 @@ proposals that a person approves at a terminal ([below](#run-the-curator)). Both
 `umbel-first-party` binary. Phase 5, hosted auth and exact access filtering, exited on 2026-11-30
 (see [below](#access-is-not-a-security-boundary-yet)). The `umbel-first-party` binary and OCI
 image preview route (`github-release-oci`, `0.1.0-preview.0`) is admitted under the
-[platform migration](../../docs/features/complete/platform-monorepo/) rules while `umbel` and all
+[platform migration](../../docs/features/complete/platform-monorepo/) rules, and `umbel-store`
+(`0.1.0`) and `umbel-sdk` (`0.2.0`) are admitted on `crates-tag` (`publish = ["crates-io"]`,
+unpublished until Umbel leaves preview per [D269](docs/decisions.md)), while `umbel` and all
 other Umbel crates stay `publish = false` and quarantined with no route.
 [STATUS.md](docs/STATUS.md) says exactly what is done.
 

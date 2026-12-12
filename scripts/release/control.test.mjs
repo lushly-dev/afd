@@ -580,3 +580,62 @@ test('loadInventory enforces github-release-oci route-to-registry and non-privat
 	write(root, 'scripts/release/inventory.json', JSON.stringify(inventory));
 	assert.throws(() => loadInventory(root), /non-private rust binary/);
 });
+
+test('repository inventory admits umbel-store (0.1.0) and umbel-sdk (0.2.0) on crates-tag and enforces SDK prerequisites', () => {
+	const root = process.cwd();
+	const inventory = loadInventory(root);
+	const storeUnit = inventory.units.find((entry) => entry.id === 'umbel-store');
+	const sdkUnit = inventory.units.find((entry) => entry.id === 'umbel-sdk');
+	assert.equal(storeUnit.distributions[0].initialVersion, '0.1.0');
+	assert.equal(sdkUnit.distributions[0].initialVersion, '0.2.0');
+	const store = assertAdmission({ root, inventory, unit: 'umbel-store', route: 'crates-tag' });
+	const sdk = assertAdmission({ root, inventory, unit: 'umbel-sdk', route: 'crates-tag' });
+	assert.equal(store.length, 1);
+	assert.equal(store[0].name, 'umbel-store');
+	assert.equal(store[0].version, '0.1.0');
+	assert.equal(store[0].private, false);
+	assert.equal(sdk.length, 1);
+	assert.equal(sdk[0].name, 'umbel-sdk');
+	assert.equal(sdk[0].version, '0.2.0');
+	assert.equal(sdk[0].private, false);
+
+	assert.equal(
+		planRelease({ root, inventory, selectedUnits: ['umbel-store'] }).distributions.length,
+		1
+	);
+	assert.throws(
+		() => planRelease({ root, inventory, selectedUnits: ['umbel-sdk'] }),
+		/Unsatisfied prerequisite (umbel-store|afd)/
+	);
+	assert.throws(
+		() =>
+			planRelease({
+				root,
+				inventory,
+				selectedUnits: ['umbel-sdk'],
+				registryEvidence: [{ registry: 'crates', name: 'umbel-store', versions: ['0.1.0'] }],
+			}),
+		/Unsatisfied prerequisite afd@/
+	);
+	assert.throws(
+		() =>
+			planRelease({
+				root,
+				inventory,
+				selectedUnits: ['umbel-sdk'],
+				registryEvidence: [{ registry: 'crates', name: 'afd', versions: ['0.3.0'] }],
+			}),
+		/Unsatisfied prerequisite umbel-store@/
+	);
+	const sdkPlan = planRelease({
+		root,
+		inventory,
+		selectedUnits: ['umbel-sdk'],
+		registryEvidence: [
+			{ registry: 'crates', name: 'umbel-store', versions: ['0.1.0'] },
+			{ registry: 'crates', name: 'afd', versions: ['0.3.0'] },
+		],
+	});
+	assert.deepEqual(sdkPlan.selectedUnits, ['umbel-sdk']);
+	assert.equal(sdkPlan.distributions.length, 1);
+});
