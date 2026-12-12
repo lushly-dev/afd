@@ -332,7 +332,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 - **State:** **specification approved 2026-12-12** ([#4985](https://github.com/lushly-dev/afd/pull/4985); [phase 8 specification](phases/8-guides/spec.md)), D240 to D243 decided and [Q1 to Q5](phases/8-guides/spec.md#10-questions-for-the-owner) all answered **(a)** as recommended, after two-model independent review (Gemini 4 Neon `high` + GPT-6.2 Astra `high`; [review record](phases/8-guides/spec.md#review-2026-12-12)). Nothing built yet.
 - **Steps** ([plan](phases/8-guides/spec.md#9-implementation-plan), one line per step, separated by a blank line):
 
-  - **Step 1, scaffolds, test kit and README (`P8-G1`):** open.
+  - **Step 1, scaffolds, test kit and README (`P8-G1`, [#4987](https://github.com/lushly-dev/afd/issues/4987)):** merged in [#4997](https://github.com/lushly-dev/afd/pull/4997), 2026-12-12 (`loam app new` v5/`--runtime`/`--document-type`, `inProcessWorker` + `openHandlerWorker` in `createFixturePorts`, `workerHandlers` in `createAppTestKernel`, 6-shape offline `P8-G1` `scaffold.test.ts`, refreshed `endpoints/loam/README.md`; [session](sessions/2026-12-12-t3-loam-phase-8-step-1.md)).
 
   - **Step 2, authoring skills and CI watch (`P8-S1`, D240):** open.
 

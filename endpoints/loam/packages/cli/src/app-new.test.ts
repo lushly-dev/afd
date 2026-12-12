@@ -24,8 +24,12 @@ describe('loam app new', () => {
 		expect(files).toContain('vite.config.ts');
 		expect(existsSync(join(dir, 'tsconfig.json'))).toBe(true);
 		const toml = readFileSync(join(dir, 'loam-app.toml'), 'utf8');
+		expect(toml).toContain('manifest_version = 5');
 		expect(toml).not.toMatch(/^\[ui/m);
 		expect(toml).toContain('name = "demo-ping"');
+		expect(
+			JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).scripts.postinstall
+		).toBeUndefined();
 		expect(report.exposure).toEqual({
 			'demo-ping': { palette: true, agent: true, mcp: false, cli: false },
 		});
@@ -169,4 +173,117 @@ describe('loam app new', () => {
 		expect(report.refusals[0]?.code).toBe('APP_DIR_NOT_EMPTY');
 		expect(readdirSync(dir)).toEqual(['keep.txt']);
 	});
+
+	it('P8-G1: scaffolds a v5 worker view matching app-export layout with affordance prompts', async () => {
+		const dir = join(await temporaryDirectory(), 'demo');
+		const { report, files } = await appNew({ id: 'demo', kind: 'view', runtime: 'worker', dir });
+		expect(report.refusals).toEqual([]);
+		expect(report.ok).toBe(true);
+		expect(report.warnings.map(({ code }) => code)).toEqual(['ENTRY_NOT_BUILT', 'ENTRY_NOT_BUILT']);
+		expect(files).toEqual(
+			expect.arrayContaining([
+				'loam-app.toml',
+				'package.json',
+				'vite.config.js',
+				'src/handlers.js',
+				'src/view.js',
+				'tests/affordance.json',
+				'test/app.test.ts',
+			])
+		);
+		const toml = readFileSync(join(dir, 'loam-app.toml'), 'utf8');
+		expect(toml).toContain('manifest_version = 5');
+		expect(toml).toContain('runtime = "worker"');
+		expect(toml).toContain('handlers = "dist/handlers.js"');
+		expect(toml).toContain('path = "dist/view.js"');
+		expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).scripts.build).toBe(
+			'vite build'
+		);
+		expect(readFileSync(join(dir, 'README.md'), 'utf8')).toContain(report.trust?.line);
+	});
+
+	it('P8-G1: keeps worker scaffold handlers side-effect-free for Node tests and uses valid kit attributes', async () => {
+		const dir = join(await temporaryDirectory(), 'demo');
+		const { files } = await appNew({ id: 'demo', kind: 'view', runtime: 'worker', dir });
+		expect(files).toContain('src/app.js');
+		expect(readFileSync(join(dir, 'src/app.js'), 'utf8')).not.toContain('serveWorkerHandlers');
+		expect(readFileSync(join(dir, 'test/app.test.ts'), 'utf8')).toContain("'../src/app.js'");
+		expect(readFileSync(join(dir, 'src/view.js'), 'utf8')).toContain("appearance: 'primary'");
+		expect(readFileSync(join(dir, 'src/view.js'), 'utf8')).not.toContain("variant: 'primary'");
+	});
+
+	it('P8-G1: scaffolds native and kit document types across eligible kinds', async () => {
+		const root = await temporaryDirectory();
+		const nativeDoc = await appNew({
+			id: 'notesapp',
+			kind: 'native',
+			documentType: 'native',
+			dir: join(root, 'notesapp'),
+		});
+		expect(nativeDoc.report.refusals).toEqual([]);
+		expect(nativeDoc.report.ok).toBe(true);
+		expect(nativeDoc.files).toEqual(
+			expect.arrayContaining([
+				'src/editor.ts',
+				'schemas/notesapp.content.json',
+				'schemas/notesapp-content-get.input.json',
+				'schemas/notesapp-content-set.input.json',
+			])
+		);
+		const nativeToml = readFileSync(join(root, 'notesapp', 'loam-app.toml'), 'utf8');
+		expect(nativeToml).toContain('name = "documents"');
+		expect(nativeToml).toContain('name = "store"');
+		expect(nativeToml).toContain('content_version = 1');
+
+		const kitText = await appNew({
+			id: 'memo',
+			kind: 'native',
+			documentType: 'kit-text',
+			dir: join(root, 'memo'),
+		});
+		expect(kitText.report.refusals).toEqual([]);
+		expect(kitText.report.ok).toBe(true);
+		expect(readFileSync(join(root, 'memo', 'loam-app.toml'), 'utf8')).toContain(
+			'editor = { kit = "text" }'
+		);
+
+		const kitTable = await appNew({
+			id: 'tracker',
+			kind: 'view',
+			runtime: 'worker',
+			documentType: 'kit-table',
+			dir: join(root, 'tracker'),
+		});
+		expect(kitTable.report.refusals).toEqual([]);
+		expect(kitTable.report.ok).toBe(true);
+		const trackerToml = readFileSync(join(root, 'tracker', 'loam-app.toml'), 'utf8');
+		expect(trackerToml).toContain('editor = { kit = "table" }');
+		expect(trackerToml).toContain('row_schema =');
+	});
+
+	it.each([
+		[{ kind: 'native' as const, runtime: 'frame' as const }, '--runtime'],
+		[{ kind: 'native' as const, runtime: 'worker' as const }, '--runtime'],
+		[{ kind: 'mounted' as const, runtime: 'worker' as const }, '--runtime'],
+		[{ kind: 'view' as const, documentType: 'native' as const }, '--document-type'],
+		[{ kind: 'mounted' as const, documentType: 'native' as const }, '--document-type'],
+		[{ kind: 'mounted' as const, documentType: 'kit-text' as const }, '--document-type'],
+		[{ kind: 'mounted' as const, documentType: 'kit-table' as const }, '--document-type'],
+	])(
+		'P8-G1: refuses invalid option combination %j with CLI_USAGE before writing',
+		async (opts, key) => {
+			const root = await temporaryDirectory();
+			const { report, dir, files } = await appNew({
+				id: 'demo',
+				...opts,
+				dir: join(root, 'demo'),
+			});
+			expect(report.ok).toBe(false);
+			expect(report.refusals[0]?.code).toBe('CLI_USAGE');
+			expect(report.refusals[0]?.key).toBe(key);
+			expect(dir).toBeUndefined();
+			expect(files).toEqual([]);
+			expect(readdirSync(root)).toEqual([]);
+		}
+	);
 });

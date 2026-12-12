@@ -15,6 +15,7 @@ import { analyzeDeployment, type DeploymentFinding, writeDeployment } from './de
 import { checkPackDirectory, type PackCheckReport } from './pack-check.js';
 import { type PluginCheckReport, pluginCheck } from './plugin-check.js';
 import { pluginPack } from './plugin-pack.js';
+import { scaffoldOptionsProblem } from './templates.js';
 
 /** A CLI command is on no shell surface: there is no shell here to expose it to. */
 const EXPOSE = { cli: true, palette: false, agent: false, mcp: false };
@@ -44,12 +45,28 @@ export const appNewCommand = defineCommand({
 	name: 'app-new',
 	title: 'Create an app',
 	description: 'Write a new app of one kind, with no UI so the console is its first, and check it.',
-	input: z.object({
-		id: z.string(),
-		kind: z.enum(['native', 'view', 'mounted']),
-		dir: z.string().optional(),
-		depSpec: z.string().optional(),
-	}),
+	input: z
+		.object({
+			id: z.string(),
+			kind: z.enum(['native', 'view', 'mounted']),
+			runtime: z.enum(['frame', 'worker']).optional(),
+			documentType: z.enum(['none', 'native', 'kit-text', 'kit-table']).optional(),
+			dir: z.string().optional(),
+			depSpec: z.string().optional(),
+		})
+		.superRefine((value, ctx) => {
+			const problem = scaffoldOptionsProblem(value.kind, {
+				...(value.runtime !== undefined ? { runtime: value.runtime } : {}),
+				...(value.documentType !== undefined ? { documentType: value.documentType } : {}),
+			});
+			if (problem) {
+				ctx.addIssue({
+					code: 'custom',
+					path: [problem.key.replace(/^--/, '')],
+					message: problem.message,
+				});
+			}
+		}),
 	mutation: true,
 	expose: EXPOSE,
 	async handler(input) {

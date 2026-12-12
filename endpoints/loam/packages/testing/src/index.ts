@@ -23,6 +23,7 @@ import {
 	replayKernel,
 } from '@lushly-dev/loam-kernel/testing';
 import type { AppDefinitionV1, ManifestV5 } from '@lushly-dev/loam-sdk';
+import type { WorkerHandlersV1 } from '@lushly-dev/loam-sdk/remote';
 import { type RegistryScope, watchGlobalRegistry } from './global-registry.js';
 
 export {
@@ -56,10 +57,14 @@ export type AppDefinitionSource =
 	| AppDefinitionV1
 	| (() => Promise<AppDefinitionV1 | { default: AppDefinitionV1 }>);
 
-export interface AppTestKernelOptions {
+/** A worker app's handlers, or how to import them, for `[view] runtime = "worker"` apps. */
+export type WorkerHandlersSource =
+	| WorkerHandlersV1
+	| (() => Promise<WorkerHandlersV1 | { default: WorkerHandlersV1 }>);
+
+interface AppTestKernelBaseOptions {
 	/** A packed or scaffolded manifest: `readAppManifest` from `@lushly-dev/loam-cli` reads one. */
 	manifest: ManifestV5;
-	definition: AppDefinitionSource;
 	/** Keep only these of the manifest's grants, to test the app without the others. */
 	grants?: readonly string[];
 	/** The deployment entry's `config`. */
@@ -77,6 +82,10 @@ export interface AppTestKernelOptions {
 	agents?: 'act' | 'ask';
 }
 
+export type AppTestKernelOptions =
+	| (AppTestKernelBaseOptions & { definition: AppDefinitionSource; workerHandlers?: never })
+	| (AppTestKernelBaseOptions & { workerHandlers: WorkerHandlersSource; definition?: never });
+
 export interface AppTestKernel {
 	kernel: LoamKernel;
 	port: AppPort;
@@ -91,6 +100,16 @@ async function definitionOf(source: AppDefinitionSource): Promise<AppDefinitionV
 	return 'default' in imported ? imported.default : imported;
 }
 
+async function workerHandlersOf(source: WorkerHandlersSource): Promise<WorkerHandlersV1> {
+	if (typeof source !== 'function') return source;
+	const imported = await source();
+	return 'default' in imported &&
+		typeof (imported as { default?: unknown }).default === 'object' &&
+		(imported as { default?: unknown }).default !== null
+		? (imported as { default: WorkerHandlersV1 }).default
+		: (imported as WorkerHandlersV1);
+}
+
 /**
  * Boot a headless kernel with only the app. Scenarios run through `kernel.call` and `kernel.agent.call`,
  * and the layout through the view-state commands, as a person's and an agent's calls do.
@@ -99,9 +118,6 @@ async function definitionOf(source: AppDefinitionSource): Promise<AppDefinitionV
  *   the manifest's own refusal when the kernel refuses the app
  */
 export async function createAppTestKernel(options: AppTestKernelOptions): Promise<AppTestKernel> {
-	const definition = await definitionOf(options.definition);
-	refuseGlobalDefinitions();
-
 	// Kernel interface 2 holds a `ManifestV5` as the reader returns it (phase 2 specification, 8.1).
 	const manifest =
 		options.grants === undefined
@@ -111,13 +127,40 @@ export async function createAppTestKernel(options: AppTestKernelOptions): Promis
 					grants: options.manifest.grants?.filter((grant) => options.grants?.includes(grant.name)),
 				};
 	const { kind, id } = manifest.plugin;
+	const isWorker = kind === 'view' && manifest.view?.runtime === 'worker';
 	if (kind === 'mounted') {
+		refuseGlobalDefinitions();
 		throw new LoamKernelError({
 			code: 'MOUNT_TRANSPORT_UNAVAILABLE',
 			message: 'The test kit runs native and view apps, and a mounted app has no handler here',
 			suggestion: 'Test a mounted manifest with `loam app check`',
 		});
 	}
+	let definition: AppDefinitionV1 | undefined;
+	let workerHandlers: WorkerHandlersV1 | undefined;
+	if (isWorker) {
+		if (options.workerHandlers === undefined) {
+			refuseGlobalDefinitions();
+			throw new LoamKernelError({
+				code: 'APP_WORKER_UNAVAILABLE',
+				message: 'A worker app needs `workerHandlers` in `createAppTestKernel`',
+				suggestion:
+					'Pass `workerHandlers` (the object passed to `serveWorkerHandlers`) instead of `definition`.',
+			});
+		}
+		workerHandlers = await workerHandlersOf(options.workerHandlers);
+	} else {
+		if (options.definition === undefined) {
+			refuseGlobalDefinitions();
+			throw new LoamKernelError({
+				code: 'VALIDATION_ERROR',
+				message: 'A native or frame-view app needs `definition` in `createAppTestKernel`',
+				suggestion: 'Pass `definition` (from `defineApp(...)`) instead of `workerHandlers`.',
+			});
+		}
+		definition = await definitionOf(options.definition);
+	}
+	refuseGlobalDefinitions();
 	const directory = `apps/${id}/`;
 	const deployment = {
 		deployment_version: 2 as const,
@@ -133,13 +176,22 @@ export async function createAppTestKernel(options: AppTestKernelOptions): Promis
 			},
 		],
 	};
+	const stubContent = isWorker ? '' : '<!doctype html>';
 	const files: Record<string, string> = Object.fromEntries(
 		[
 			manifest.view?.handlers,
 			...(manifest.ui?.resources ?? []).map((resource) => resource.path),
-		].flatMap((path) => (path === undefined ? [] : [[path, '<!doctype html>']]))
+		].flatMap((path) => (path === undefined ? [] : [[path, stubContent]]))
 	);
-	const ports = () => createFixturePorts({ [directory]: { manifest, definition, files } });
+	const ports = () =>
+		createFixturePorts({
+			[directory]: {
+				manifest,
+				...(definition !== undefined ? { definition } : {}),
+				...(workerHandlers !== undefined ? { workerHandlers } : {}),
+				files,
+			},
+		});
 
 	const { kernel, journal } = await createTestKernel({
 		deployment,

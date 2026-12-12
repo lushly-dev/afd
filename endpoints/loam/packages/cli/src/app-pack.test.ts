@@ -35,13 +35,13 @@ describe('loam app pack', () => {
 	});
 
 	it('writes the manifest version its source has (D76)', async () => {
-		for (const version of [1, 2]) {
+		for (const version of [1, 2, 5]) {
 			const dir = await builtNative();
 			const source = join(dir, 'loam-app.toml');
 			await writeFile(
 				source,
 				readFileSync(source, 'utf8').replace(
-					'manifest_version = 1',
+					/manifest_version = \d+/,
 					`manifest_version = ${version}`
 				)
 			);
@@ -216,7 +216,7 @@ path = "dist/main.html"
 		const dir = await builtNative();
 		const manifestPath = join(dir, 'loam-app.toml');
 		const baseToml = (await readFile(manifestPath, 'utf8')).replace(
-			'manifest_version = 1',
+			/manifest_version = \d+/,
 			'manifest_version = 4'
 		);
 		const specialistBlock = (schemaPath: string) =>

@@ -35,8 +35,15 @@ interface Subcommand {
 const SUBCOMMANDS: Record<string, Subcommand> = {
 	'app new': {
 		command: appNewCommand,
-		usage: 'loam app new <id> --kind native|view|mounted [--dir <dir>] [--dep-spec <spec>]',
-		options: { kind: 'kind', dir: 'dir', 'dep-spec': 'depSpec' },
+		usage:
+			'loam app new <id> --kind native|view|mounted [--runtime frame|worker] [--document-type none|native|kit-text|kit-table] [--dir <dir>] [--dep-spec <spec>]',
+		options: {
+			kind: 'kind',
+			runtime: 'runtime',
+			'document-type': 'documentType',
+			dir: 'dir',
+			'dep-spec': 'depSpec',
+		},
 		positionals: ['id'],
 	},
 	'app check': {

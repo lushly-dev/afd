@@ -126,6 +126,13 @@ describe('the loam bin', () => {
 			[[], /Unknown command/],
 			[['app', 'new', 'demo'], /kind/],
 			[['app', 'new', 'demo', '--kind', 'compiled'], /kind/],
+			[['app', 'new', 'demo', '--kind', 'native', '--runtime', 'worker'], /runtime/],
+			[['app', 'new', 'demo', '--kind', 'view', '--document-type', 'native'], /document-type/],
+			[['app', 'new', 'demo', '--kind', 'mounted', '--document-type', 'kit-text'], /document-type/],
+			[
+				['app', 'new', 'demo', '--kind', 'mounted', '--document-type', 'kit-table'],
+				/document-type/,
+			],
 			[['app', 'new', 'demo', 'extra', '--kind', 'native'], /Unexpected argument: extra/],
 			[['app', 'check', '--nope', 'x'], /nope/],
 			[['app', 'pack'], /out/],
@@ -137,6 +144,28 @@ describe('the loam bin', () => {
 			expect(result.error.message).toMatch(message);
 			expect(result.error.suggestion).toMatch(/loam /);
 		});
+	});
+
+	it('P8-G1: scaffolds worker views and document types through the CLI flags', async () => {
+		const root = await temporaryDirectory();
+		const workerDir = join(root, 'workerapp');
+		const madeWorker = await loam(
+			'app',
+			'new',
+			'workerapp',
+			'--kind',
+			'view',
+			'--runtime',
+			'worker',
+			'--document-type',
+			'kit-table',
+			'--dir',
+			workerDir
+		);
+		expect(madeWorker.code).toBe(0);
+		expect(madeWorker.result.success).toBe(true);
+		expect(madeWorker.result.data.files).toContain('src/handlers.js');
+		expect(madeWorker.result.data.files).toContain('tests/affordance.json');
 	});
 
 	it('turns anything thrown into a failure', async () => {

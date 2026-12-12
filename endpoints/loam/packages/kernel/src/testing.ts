@@ -117,6 +117,7 @@ export {
 	createFixturePorts,
 	type FixturePackage,
 	type FixturePorts,
+	inProcessWorker,
 	PROBE_MANIFEST,
 	PROBE_SESSION,
 	probeDefinition,
