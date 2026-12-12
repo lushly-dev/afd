@@ -8,11 +8,21 @@ import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { appCheck } from './app-check.js';
 import { type AppCheckReport, checkApp } from './check.js';
-import { type AppKind, scaffold } from './templates.js';
+import {
+	type AppDocumentType,
+	type AppKind,
+	type AppRuntime,
+	scaffold,
+	scaffoldOptionsProblem,
+} from './templates.js';
 
 export interface AppNewOptions {
 	id: string;
 	kind: AppKind;
+	/** View runtime (`frame` default, or `worker` for v5 worker views); only valid with `kind: 'view'`. */
+	runtime?: AppRuntime;
+	/** Starter document type (`none` default); `native` requires `kind: 'native'`; kit types require non-mounted. */
+	documentType?: AppDocumentType;
 	/** The app's directory; `./<id>` when left out. */
 	dir?: string;
 	/** The dependency spec of the Loam units in `package.json`. */
@@ -28,7 +38,34 @@ export interface AppNewResult {
 }
 
 export async function appNew(options: AppNewOptions): Promise<AppNewResult> {
-	const files = scaffold(options.id, options.kind, options.depSpec ?? 'workspace:*');
+	const problem = scaffoldOptionsProblem(options.kind, {
+		...(options.runtime !== undefined ? { runtime: options.runtime } : {}),
+		...(options.documentType !== undefined ? { documentType: options.documentType } : {}),
+	});
+	if (problem) {
+		return {
+			report: {
+				ok: false,
+				kind: options.kind,
+				refusals: [
+					{
+						code: 'CLI_USAGE',
+						key: problem.key,
+						message: problem.message,
+						suggestion:
+							'Usage: loam app new <id> --kind native|view|mounted [--runtime frame|worker] [--document-type none|native|kit-text|kit-table] [--dir <dir>] [--dep-spec <spec>]',
+					},
+				],
+				warnings: [],
+				exposure: {},
+			},
+			files: [],
+		};
+	}
+	const files = scaffold(options.id, options.kind, options.depSpec ?? 'workspace:*', {
+		...(options.runtime !== undefined ? { runtime: options.runtime } : {}),
+		...(options.documentType !== undefined ? { documentType: options.documentType } : {}),
+	});
 	const planned = checkApp(files);
 	if (!planned.ok) return { report: planned, files: [] };
 	const dir = resolve(options.dir ?? options.id);

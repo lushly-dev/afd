@@ -20,8 +20,7 @@ Loam is the soil: the layer everything grows in and nothing is.
 
 ## Status
 
-In development. The shell runs in a browser today, and three of its phases
-have met their exit criteria on `main`:
+In development. Phases 0 to 7 have all met their exit criteria on `main`:
 
 - **Phase 0, kernel, chrome and design foundation.** The kernel with its
   command registries and journal, the chrome as FAST-AF elements, Loam's
@@ -33,20 +32,36 @@ have met their exit criteria on `main`:
 - **Phase 2, scope, projects and documents.** Workspaces and projects that
   scope what an app sees, and documents whose types an app contributes, open
   side by side in the editor area.
+- **Phase 3, identity.** Sign-in, account, personas, workspace membership
+  and agent members, verified on both the local and hosted lanes.
+- **Phase 4, settings, experiments, notifications and overlays.** Settings,
+  keybindings, experiments, notifications, autonomy confirmations and
+  app-owned overlays.
+- **Phase 5, bus, copilot and mounted servers.** Cross-app bus and events,
+  the in-shell copilot with untrusted-content labelling and taint, agent
+  packs, runs, mounted MCP servers and engine-backed `.loam-plugin` bundles.
+- **Phase 6, hosts and distribution.** Static, hosted (development,
+  production and OCI image) and signed Tauri desktop hosts, including
+  desktop inbound MCP and the SQLite store.
+- **Phase 7, builder.** In-shell worker apps (`runtime = "worker"`,
+  manifest version 5), live draft checking and preview, personal and team
+  publication, export/import, kit document types, automations and
+  affordance grading.
 
-Phases 3 to 6 are being built: identity; settings, notifications and
-overlays; the copilot; and hosts. Phases 7 and 8 (the builder, and guides)
-and the collaboration service have not started. [STATUS.md](docs/STATUS.md) says
-exactly what is done and what is not; this summary only orients.
+Phase 8 (authoring guides, shell-emitted MCP skills and the local desktop
+proof with Mail; epic [#4986](https://github.com/lushly-dev/afd/issues/4986))
+follows, and the collaboration service has not started.
+[STATUS.md](docs/STATUS.md) says exactly what is done and what is not; this
+summary only orients. See [docs/guides/](docs/guides/) for guides as they land.
 
 What is here:
 
 | Directory | What it holds |
 | --- | --- |
-| [`packages/`](packages/README.md) | The TypeScript packages: manifest, SDK, test kit, CLI, theme, kernel, console, chrome, the browser host, identity and the hosted server. Its README has the commands that build and test them |
+| [`packages/`](packages/README.md) | The TypeScript packages and Tauri desktop host: manifest, SDK, renderer, test kit, CLI, theme, kernel, console, copilot, chrome, the browser host, identity, deployment, the hosted server and desktop. Its README has the commands that build and test them |
 | `apps/` | Five small apps that prove the contract: `hello` (the reference app, in all three kinds), `tally`, `tasks` (scoped to a project), and `notes` and `checklist` (document types) |
-| [`plugins/mail/`](plugins/mail/README.md) | Loam Mail, a plugin with an engine of its own in Rust, under construction |
-| `docs/` | The design: architecture, decisions, phase specifications and status |
+| `plugins/` | Standalone plugins: [`mail/`](plugins/mail/README.md) (the first consumer, with its own Rust engine), `health`, and `violet` |
+| `docs/` | The design: architecture, decisions, phase specifications, [guides](docs/guides/) and [status](docs/STATUS.md) |
 
 Nothing is released. Every TypeScript package is `private: true`, and every
 release unit, the mail engine included, is quarantined with no route under the
@@ -84,7 +99,9 @@ codebase to learn what is current.
 | [Research](docs/research.md) | Synthesis of public sources on loved application layouts, plugin shells, isolation and overlays, client runtimes, identity and experiments |
 | [Landscape](docs/landscape.md) | The AI-first shells, platforms and operating systems of 2026, the gaps between them, and the opportunities Loam adopts, reserves or watches, closed as decisions D39 to D49 |
 | [Sources](docs/sources.md) | Annotated source ledger with dates and inference limits |
+| [Guides](docs/guides/) | Author, deployer and operator guides (starting with [deploy.md](docs/guides/deploy.md) and [desktop-store.md](docs/guides/desktop-store.md); full authoring guide set in phase 8) |
 | [Deployment guide](docs/guides/deploy.md) | How to deploy Loam as a static site, hosted server / OCI image (including `[discovery]` and secret permissions), or signed desktop installer |
+| [Desktop store guide](docs/guides/desktop-store.md) | How the desktop SQLite store works, automatic backups and the move from IndexedDB |
 
 The feature index in [docs/features](../../docs/features/README.md) lists Loam
 under active features and points here.

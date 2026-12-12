@@ -14,10 +14,11 @@ import {
 	defineApp,
 	type ScopeV1,
 } from '@lushly-dev/loam-sdk';
+import type { WorkerCallContextV1, WorkerHandlersV1 } from '@lushly-dev/loam-sdk/remote';
 import { mulberry32 } from '@lushly-dev/loam-sdk/view';
-import type { LoamKernelError } from './errors.js';
+import { LoamKernelError } from './errors.js';
 import type { SessionCall } from './session.js';
-import type { HandlerFrame, KernelPorts } from './types.js';
+import type { FrameAdmit, HandlerFrame, KernelPorts } from './types.js';
 
 const EMPTY_INPUT = { type: 'object', properties: {}, additionalProperties: false };
 
@@ -223,6 +224,8 @@ export interface FixturePackage {
 	/** Read as the raw `pack-manifest.json` for a stage-B agent pack (`packs/<id>/`). */
 	packManifest?: unknown;
 	definition?: AppDefinitionV1;
+	/** A worker app's handlers (`[view] runtime = "worker"`), named without the app's domain. */
+	workerHandlers?: WorkerHandlersV1;
 	/** Called for the import, in place of the definition. */
 	importError?: Error;
 	/** Files by their path in the package. */
@@ -234,6 +237,8 @@ export interface FixturePorts extends KernelPorts {
 	readonly imports: string[];
 	/** The handler frames opened, by instance. */
 	readonly framesOpened: string[];
+	/** The handler workers opened, by instance. */
+	readonly workersOpened: string[];
 }
 
 const BASE_URL = 'https://shell.loam.test/';
@@ -245,6 +250,8 @@ const BASE_URL = 'https://shell.loam.test/';
 export function createFixturePorts(packages: Record<string, FixturePackage>): FixturePorts {
 	const imports: string[] = [];
 	const framesOpened: string[] = [];
+	const workersOpened: string[] = [];
+	const hasWorker = Object.values(packages).some((pkg) => pkg.workerHandlers !== undefined);
 	const find = (url: string): { pkg: FixturePackage; path: string } | undefined => {
 		const path = url.slice(BASE_URL.length);
 		for (const [directory, pkg] of Object.entries(packages)) {
@@ -256,6 +263,7 @@ export function createFixturePorts(packages: Record<string, FixturePackage>): Fi
 		baseUrl: BASE_URL,
 		imports,
 		framesOpened,
+		workersOpened,
 		async fetchJson(url) {
 			const found = find(url);
 			if (found?.path === 'app-manifest.json' && found.pkg.manifest !== undefined) {
@@ -324,6 +332,23 @@ export function createFixturePorts(packages: Record<string, FixturePackage>): Fi
 			if (!definition) throw new Error(`No definition for ${instance}`);
 			return inProcessFrame(definition);
 		},
+		...(hasWorker
+			? {
+					async openHandlerWorker(
+						instance: string,
+						_code: string,
+						options: { admit?: FrameAdmit; onLog?(line: unknown): void }
+					) {
+						workersOpened.push(instance);
+						const entry = Object.entries(packages).find(([directory]) =>
+							directory.includes(`/${instance}/`)
+						);
+						const handlers = entry?.[1].workerHandlers;
+						if (!handlers) throw new Error(`No worker handlers for ${instance}`);
+						return inProcessWorker(handlers, options);
+					},
+				}
+			: {}),
 		mountTransport() {
 			return Promise.reject(new Error('The fixture has no mounted transport'));
 		},
@@ -418,6 +443,245 @@ export function inProcessFrame(definition: AppDefinitionV1): HandlerFrame {
 						"A handler returns `failure(...)`; read the handler frame's console, and fix the code that threw.",
 				});
 			}
+		},
+	};
+}
+
+/** A `CommandResult` as `serveWorkerHandlers` checks it: a failure carries a code and message. */
+function isWorkerResult(value: unknown): value is CommandResult {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+	const candidate = value as { success?: unknown; error?: { code?: unknown; message?: unknown } };
+	if (typeof candidate.success !== 'boolean') return false;
+	if (candidate.success) return true;
+	return typeof candidate.error?.code === 'string' && typeof candidate.error?.message === 'string';
+}
+
+/** What a thrown value says, for the worker's console: an error's name and message, never its stack. */
+function thrownWorkerText(value: unknown): string {
+	try {
+		if (value instanceof Error) return `${value.name}: ${value.message}`;
+		if (typeof value === 'string') return value;
+		if (
+			typeof value === 'object' &&
+			value !== null &&
+			typeof (value as { message?: unknown }).message === 'string'
+		) {
+			return (value as { message: string }).message;
+		}
+		return `a thrown ${value === null ? 'null' : typeof value}`;
+	} catch {
+		return 'a thrown object';
+	}
+}
+
+/** What `serveWorkerHandlers` does over the app port, in process, for v5 worker app tests. */
+export function inProcessWorker(
+	handlers: WorkerHandlersV1,
+	options: { admit?: FrameAdmit; onLog?(line: unknown): void } = {}
+): HandlerFrame {
+	let answer: (method: string, params: unknown) => Promise<unknown> = () =>
+		Promise.reject(new Error('No request handler'));
+	let nextRpcId = 1;
+	return {
+		ready: Promise.resolve(Object.keys(handlers)),
+		onRequest(handler) {
+			answer = handler;
+		},
+		close() {},
+		async call(request, _signal, onRequest) {
+			const askRaw = onRequest ?? answer;
+			const cloned = structuredClone(request);
+			const { callId, command, input, context } = cloned;
+			const { traceId, now, randomSeed, config, grants, scope } = context as FrameCallContext;
+			const granted = new Set(grants);
+			const ask = async (method: string, params: unknown): Promise<unknown> => {
+				const payload = structuredClone(params);
+				const envelope = { jsonrpc: '2.0', id: nextRpcId++, method, params: payload };
+				const refused = options.admit?.(envelope);
+				if (refused) {
+					throw new LoamKernelError({
+						code: refused.code as never,
+						message: refused.message,
+						suggestion: refused.suggestion,
+						...(refused.details !== undefined ? { details: refused.details } : {}),
+					});
+				}
+				return structuredClone(await askRaw(method, payload));
+			};
+			const storeRequest = (op: string, rest: Record<string, unknown>) =>
+				ask('dev.loam/store', { callId, op, ...rest });
+			const store: AppStoreV1 = {
+				get: async <T>(key: string) => (await storeRequest('get', { key })) as T | undefined,
+				put: async (key, value) => {
+					await storeRequest('put', { key, value });
+				},
+				delete: async (key) => {
+					await storeRequest('delete', { key });
+				},
+				list: async (prefix) =>
+					(await storeRequest('list', prefix === undefined ? {} : { prefix })) as Array<{
+						key: string;
+						value: unknown;
+					}>,
+			};
+			const client: WorkerCallContextV1['client'] = {
+				async call<T>(
+					name: string,
+					args?: unknown,
+					callOptions?: { signal?: AbortSignal; level?: 'workspace' }
+				) {
+					const signal = callOptions?.signal;
+					const abortedFailure = (): CommandResult<never> =>
+						failure({
+							code: 'CALL_ABORTED',
+							message: 'The request was cancelled before it answered.',
+							suggestion: 'Call again if the result is still wanted.',
+						});
+					if (signal?.aborted) return abortedFailure();
+					let onAbort: (() => void) | undefined;
+					try {
+						const rpc = ask('tools/call', {
+							name,
+							arguments: args ?? {},
+							_meta: {
+								'dev.loam/call': callId,
+								...(callOptions?.level === 'workspace' ? { 'dev.loam/level': 'workspace' } : {}),
+							},
+						});
+						if (signal) rpc.catch(() => {});
+						const reply = (await (signal
+							? Promise.race([
+									rpc,
+									new Promise<never>((_, reject) => {
+										onAbort = () => reject(new Error('CALL_ABORTED'));
+										signal.addEventListener('abort', onAbort, { once: true });
+									}),
+								])
+							: rpc)) as { structuredContent: CommandResult<T> };
+						return reply.structuredContent;
+					} catch (cause) {
+						if (signal?.aborted) return abortedFailure();
+						if (cause instanceof LoamKernelError) {
+							return failure({
+								code: cause.code,
+								message: cause.message,
+								suggestion: cause.suggestion,
+								...(cause.details !== undefined ? { details: cause.details } : {}),
+							});
+						}
+						throw cause;
+					} finally {
+						if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+					}
+				},
+			};
+			const handler = Object.hasOwn(handlers, command) ? handlers[command] : undefined;
+			if (typeof handler !== 'function') {
+				return failure({
+					code: 'APP_HANDLER_MISSING',
+					message: `The handlers have no \`${command}\`.`,
+					suggestion:
+						'Add it to `serveWorkerHandlers`, named without the app’s domain, or remove the command from the manifest.',
+				});
+			}
+			const ctx: WorkerCallContextV1 = {
+				traceId,
+				config,
+				scope: scope ?? { workspace: '' },
+				client,
+				...(granted.has('clock') && now !== undefined ? { now: () => now } : {}),
+				...(granted.has('random') && randomSeed !== undefined
+					? { random: mulberry32(randomSeed) }
+					: {}),
+				...(granted.has('store') ? { store } : {}),
+				...(granted.has('documents')
+					? {
+							documents: {
+								get: (document: string) => client.call('document-get', { document }),
+								list: (listOptions?: object) => client.call('document-list', listOptions ?? {}),
+								links: (document: string) => client.call('document-link-list', { document }),
+								content: (document: string) => client.call('document-content-get', { document }),
+							},
+						}
+					: {}),
+				...(granted.has('events')
+					? {
+							events: {
+								list: (listOptions?: object) => client.call('event-list', listOptions ?? {}),
+								publish: async (event: string, payload?: Record<string, unknown>) => {
+									try {
+										return (await ask('dev.loam/event', {
+											event,
+											payload: payload ?? {},
+										})) as { id: string };
+									} catch (cause) {
+										if (!(cause instanceof LoamKernelError)) throw cause;
+										throw Object.assign(new Error(cause.message, { cause }), {
+											code: cause.code,
+											suggestion: cause.suggestion,
+											...(cause.details !== undefined ? { details: cause.details } : {}),
+										});
+									}
+								},
+							},
+						}
+					: {}),
+			};
+			let result: unknown;
+			try {
+				result = await handler(input as never, ctx);
+			} catch (cause) {
+				const refused =
+					cause instanceof LoamKernelError
+						? cause
+						: (cause as { cause?: unknown } | null)?.cause instanceof LoamKernelError
+							? (cause as { cause: LoamKernelError }).cause
+							: undefined;
+				if (refused) {
+					return failure({
+						code: refused.code,
+						message: refused.message,
+						suggestion: refused.suggestion,
+						...(refused.details !== undefined ? { details: refused.details } : {}),
+					});
+				}
+				options.onLog?.({
+					level: 'error',
+					text: `The handler of \`${command}\` threw: ${thrownWorkerText(cause)}`,
+				});
+				(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);
+				return failure({
+					code: 'HANDLER_THREW',
+					message: `The handler of \`${command}\` threw.`,
+					suggestion:
+						"A handler returns `failure(...)`; read the app's console, and fix the code that threw.",
+				});
+			}
+			let reply: CommandResult;
+			if (isWorkerResult(result)) {
+				try {
+					reply = structuredClone(result);
+				} catch {
+					reply = failure({
+						code: 'HANDLER_RESULT_INVALID',
+						message: `The handler of \`${command}\` did not return a CommandResult that can be sent.`,
+						suggestion:
+							'Return `{ success: true, data }` or `{ success: false, error: { code, message } }`.',
+					});
+				}
+			} else {
+				reply = failure({
+					code: 'HANDLER_RESULT_INVALID',
+					message: `The handler of \`${command}\` did not return a CommandResult that can be sent.`,
+					suggestion:
+						'Return `{ success: true, data }` or `{ success: false, error: { code, message } }`.',
+				});
+			}
+			if (options.admit?.({ jsonrpc: '2.0', id: 1, result: reply })) {
+				// Matches `handlerFrameOver`'s `ChannelError` path when the channel refuses a reply envelope.
+				return undefined as unknown as CommandResult;
+			}
+			return reply;
 		},
 	};
 }

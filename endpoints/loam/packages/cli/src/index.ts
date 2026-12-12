@@ -28,3 +28,4 @@ export {
 	pluginCheck,
 } from './plugin-check.js';
 export { type PluginPackOptions, type PluginPackResult, pluginPack } from './plugin-pack.js';
+export type { AppDocumentType, AppKind, AppRuntime, ScaffoldOptions } from './templates.js';

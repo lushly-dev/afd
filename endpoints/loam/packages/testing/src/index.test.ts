@@ -1,6 +1,13 @@
 import { success } from '@lushly-dev/afd-core';
 import type { LayoutStateV0 } from '@lushly-dev/loam-kernel';
-import { type AppCallContextV1, defineApp, type ManifestV1 } from '@lushly-dev/loam-sdk';
+import { inProcessWorker } from '@lushly-dev/loam-kernel/testing';
+import {
+	type AppCallContextV1,
+	defineApp,
+	type ManifestV1,
+	type ManifestV5,
+} from '@lushly-dev/loam-sdk';
+import type { WorkerCallContextV1, WorkerHandlersV1 } from '@lushly-dev/loam-sdk/remote';
 import { describe, expect, it } from 'vitest';
 import { createAppTestKernel } from './index.js';
 
@@ -218,5 +225,140 @@ describe('createAppTestKernel', () => {
 				definition,
 			})
 		).rejects.toMatchObject({ code: 'MOUNT_TRANSPORT_UNAVAILABLE' });
+	});
+
+	it('P8-G1: runs a v5 worker app with workerHandlers in process and replays with zero differences', async () => {
+		const workerManifest = {
+			...manifest,
+			manifest_version: 5,
+			plugin: { ...manifest.plugin, kind: 'view' },
+			native: undefined,
+			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+			ui: {
+				resources: [{ uri: 'ui://greeter/main', path: 'dist/view.js', title: 'Greeter' }],
+				surfaces: { main: { resource: 'ui://greeter/main' } },
+			},
+		} as unknown as ManifestV5;
+		const workerHandlers: WorkerHandlersV1 = {
+			greet: async (input: { name: string }, ctx: WorkerCallContextV1) => {
+				await ctx.store?.put(input.name, { at: ctx.now?.() });
+				return success({ greeting: `Hello, ${input.name}!` });
+			},
+			list: async (_input: unknown, ctx: WorkerCallContextV1) => {
+				const names = (await ctx.store?.list()) ?? [];
+				return success({ items: names.map(({ key }) => ({ id: key, title: key })) });
+			},
+		};
+		const { kernel, replay } = await createAppTestKernel({
+			manifest: workerManifest,
+			workerHandlers: async () => ({ default: workerHandlers }),
+		});
+		const greeted = await kernel.call<{ greeting: string }>('greeter-greet', { name: 'Ada' });
+		expect(greeted.success).toBe(true);
+		expect(greeted.data?.greeting).toBe('Hello, Ada!');
+		const listed = await kernel.call<{ items: unknown[] }>('greeter-list');
+		expect(listed.data?.items).toHaveLength(1);
+		expect((await replay()).report.diverged).toBe(false);
+		await kernel.dispose();
+	});
+
+	it('P8-G1: enforces admit, clone isolation and AbortSignal on inProcessWorker', async () => {
+		const liveConfig: { nested: { label: string } } = { nested: { label: 'original' } };
+		let dispatched = 0;
+		let releasePending: (() => void) | undefined;
+		const admitted: unknown[] = [];
+		const worker = inProcessWorker(
+			{
+				mutate: async (_input: unknown, ctx: WorkerCallContextV1) => {
+					(ctx.config.nested as { label: string }).label = 'mutated';
+					const preAborted = new AbortController();
+					preAborted.abort();
+					const aborted = await ctx.client.call('greeter-list', {}, { signal: preAborted.signal });
+					const refusedReq = await ctx.client.call('greeter-list', { pad: 'y'.repeat(300) });
+					const inFlight = new AbortController();
+					const pendingCall = ctx.client.call('greeter-list', {}, { signal: inFlight.signal });
+					inFlight.abort();
+					const inFlightAborted = await pendingCall;
+					return success({
+						abortedCode: aborted.error?.code ?? null,
+						refusedReqCode: refusedReq.error?.code ?? null,
+						refusedReqLimit: (refusedReq.error?.details as { limit?: number } | undefined)?.limit,
+						inFlightAbortedCode: inFlightAborted.error?.code ?? null,
+					});
+				},
+				oversized: async () => success({ payload: 'x'.repeat(300) }),
+			},
+			{
+				admit(message) {
+					admitted.push(message);
+					if (JSON.stringify(message).length > 260) {
+						return {
+							rpcCode: -32000,
+							code: 'MESSAGE_TOO_LARGE',
+							message: 'Message exceeds limit',
+							suggestion: 'Return less data',
+							details: { limit: 260 },
+						};
+					}
+					return undefined;
+				},
+			}
+		);
+		const onRequest = async () => {
+			dispatched += 1;
+			await new Promise<void>((resolve) => {
+				releasePending = resolve;
+			});
+			return { structuredContent: success({}) };
+		};
+		const res = await worker.call(
+			{
+				callId: 'c1',
+				command: 'mutate',
+				input: {},
+				context: { traceId: 't1', config: liveConfig, grants: [] },
+			},
+			undefined,
+			onRequest
+		);
+		releasePending?.();
+		expect(res.success).toBe(true);
+		expect(res.data).toEqual({
+			abortedCode: 'CALL_ABORTED',
+			refusedReqCode: 'MESSAGE_TOO_LARGE',
+			refusedReqLimit: 260,
+			inFlightAbortedCode: 'CALL_ABORTED',
+		});
+		expect(liveConfig.nested.label).toBe('original');
+		expect(dispatched).toBe(1);
+		expect(admitted.length).toBeGreaterThanOrEqual(3);
+
+		const refused = await worker.call(
+			{
+				callId: 'c2',
+				command: 'oversized',
+				input: {},
+				context: { traceId: 't2', config: {}, grants: [] },
+			},
+			undefined,
+			onRequest
+		);
+		expect(refused).toBeUndefined();
+	});
+
+	it('P8-G1: refuses mismatched workerHandlers/definition options', async () => {
+		const workerManifest = {
+			...manifest,
+			manifest_version: 5,
+			plugin: { ...manifest.plugin, kind: 'view' },
+			native: undefined,
+			view: { runtime: 'worker', handlers: 'dist/handlers.js' },
+		} as unknown as ManifestV5;
+		await expect(
+			createAppTestKernel({ manifest: workerManifest, definition } as never)
+		).rejects.toMatchObject({ code: 'APP_WORKER_UNAVAILABLE' });
+		await expect(
+			createAppTestKernel({ manifest, workerHandlers: {} } as never)
+		).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
 	});
 });
