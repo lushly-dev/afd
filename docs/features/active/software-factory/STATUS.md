@@ -619,6 +619,30 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Machine overhead check (#4748) still waits on clean post-#4814 solo drops, 2026-12-12
+
+Checked ghostwheel (`host-0a77e34c`) live on 2026-12-12 for
+[#4748](https://github.com/lushly-dev/afd/issues/4748) (whose earlier deferral comments pointed to
+[#3457](https://github.com/lushly-dev/afd/issues/3457), closed 2026-12-10; also recorded on #4748):
+
+- **Records (`run-16`–`run-24`):** 35 passed machine-mode `validated` records carry
+  `memoryLimitGb: 16.0` (`oomKills: 0`, `peakAnonGb` 0.90–6.60 GB, `peakMemoryGb` 2.29–17.18 GB).
+  Only 6 carry `hostMemoryDropGb`, all from 2026-12-09 in `run-16`, `run-18` and `run-19` before
+  [#4814](https://github.com/lushly-dev/afd/pull/4814) deployed in `run-21` (`11.19`, `17.38`,
+  `6.48`, `1.62`, `18.56` and `24.54` GB; two readings — `6.48` on `#4414` and lightweight `1.62`
+  on `#4575` — were confirmed uncontended solo runs, while `17.38` predated the `Runner.Worker`
+  filter and `run-17`/`run-20` had 3 more pre-#4814 runs with no drop).
+- **Post-#4814 (`run-21`–`run-24`):** 0 of 26 passed machine validations recorded
+  `hostMemoryDropGb`, because every run overlapped a second slot (`lane.slots = 2`) or a GitHub
+  Actions `Runner.Worker` job on ghostwheel (or had no solo baseline). Ghostwheel's
+  `lane.hostMeasurement` (updated `2026-12-11T15:05:58Z`, `validations: 35`) has no
+  `hostMemoryDropGb` or `hostMemoryDrops`, so the slot budget remains on the `16.0 + 2.0 = 18.0` GB
+  fallback (`availableMemoryGb: 53.2`, `suggestedSlots: 2`).
+- **Waiting on:** clean, uncontended post-#4814 full (non-carried) solo machine-mode `validated`
+  records carrying `hostMemoryDropGb` (no concurrent slot, base coverage or `Runner.Worker` job)
+  to evaluate `MACHINE_OVERHEAD_GB = 2.0` (`capacity.py`), which now acts as both the fallback
+  ceiling and `_usable_drop`'s over-limit cutoff.
+
 #### A host drop beside other work no longer pins the machine slot budget, 2026-12-09
 
 Pull request [#4814](https://github.com/lushly-dev/afd/pull/4814), for [#4804](https://github.com/lushly-dev/afd/issues/4804), after #4777:
