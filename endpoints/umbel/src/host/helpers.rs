@@ -13,6 +13,42 @@ use super::{HostError, RESERVED_VERBS, journal_redact};
 use crate::plugins::{self, LoadedPlugins, LoadedSkill};
 use crate::workspace::Workspace;
 
+/// What workspace-free CLI commands (`plugin-new`, `plugin-check`) read from a binary's
+/// `HostBuilder` configuration without opening any workspace on disk.
+#[cfg(feature = "cli")]
+pub(crate) struct UnsealedSetup {
+    pub(crate) compiled: Vec<Arc<dyn plugins::CompiledPlugin>>,
+    pub(crate) release_tag: String,
+    pub(crate) journal: Option<crate::journal_policy::JournalPolicies>,
+}
+
+impl super::HostBuilder {
+    /// Pin the upstream Umbel release tag that `plugin-new` writes into generated scaffolds
+    /// (phase 7 specification, section 5.3). Independent of [`Self::with_server_identity`], so a
+    /// host binary with its own product version (such as a compiled plugin's `umbel-<id>` at
+    /// `0.1.0`) still pins generated scaffolds to the Umbel release tag it was built against.
+    #[must_use]
+    pub fn with_release_tag(mut self, tag: impl Into<String>) -> Self {
+        self.release_tag = Some(tag.into());
+        self
+    }
+
+    /// Consume a builder configured over an in-memory placeholder workspace to inspect its
+    /// compiled plugins, release tag and journal policies for workspace-free CLI commands
+    /// (`plugin-check` and `plugin-new`, phase 7 section 7.5).
+    #[cfg(feature = "cli")]
+    pub(crate) fn into_unsealed_setup(self) -> UnsealedSetup {
+        let release_tag = self
+            .release_tag
+            .unwrap_or_else(|| format!("umbel-v{}", env!("CARGO_PKG_VERSION")));
+        UnsealedSetup {
+            compiled: self.compiled,
+            release_tag,
+            journal: self.journal,
+        }
+    }
+}
+
 /// In a hosted mode, a task's lease (phase 5 section 12.2, ten seconds) must outlast the longest
 /// wait for another process's write by a clear margin.
 #[cfg(feature = "auth")]

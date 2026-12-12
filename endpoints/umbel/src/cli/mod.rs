@@ -199,9 +199,10 @@ pub fn with_test_plugins(builder: HostBuilder) -> HostBuilder {
 /// completed with failed commands.
 ///
 /// `configure` receives the builder before it is sealed; the binary passes the identity, and
-/// tests register fixtures through it. `init --plugins` also calls it, on a builder whose
-/// workspace is held in memory and not on disk yet, only to read the compiled plugins: it must
-/// add plugins and set options, and never read or write files under the builder's workspace.
+/// tests register fixtures through it. `init --plugins`, `plugin new` and `plugin check` also call
+/// it on a builder whose workspace is held in memory and not on disk yet, to read compiled plugins,
+/// the release tag and journal policies: it must add plugins and set options, and never read or
+/// write files under the builder's workspace.
 pub async fn run<I, T>(
     args: I,
     environment: &Environment,
@@ -608,7 +609,9 @@ where
             }
         }
     };
-    if let Some(forward) = forward.filter(|forward| !bootstrap && forward.forwards(&command)) {
+    if let Some(forward) = forward.filter(|forward| {
+        !bootstrap && !unsealed::is_workspace_free(&command) && forward.forwards(&command)
+    }) {
         let Some(workspace) = locate(&cli.workspace, environment, &mut writers) else {
             return 1;
         };
@@ -650,10 +653,12 @@ where
             suggestion,
         );
     }
+    let mut configure = Some(configure);
     let input = match Box::pin(unsealed::run(
         &command,
         &cli.workspace,
         input,
+        &mut configure,
         environment,
         &mut writers,
     ))
@@ -662,7 +667,6 @@ where
         Ok(code) => return code,
         Err(input) => input,
     };
-    let mut configure = Some(configure);
     if should_run_direct_cli(&command, &input)
         && let Some(code) = Box::pin(try_run_direct_cli_command(
             &cli.workspace,

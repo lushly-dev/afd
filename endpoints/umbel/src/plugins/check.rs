@@ -193,15 +193,17 @@ fn skip_rest(checks: &mut Vec<Check>, message: &str) {
     ));
 }
 
-/// Every grant against the host's catalog (section 7.1); the manifest's own rules (a reason, no
-/// grant on a mounted or pack plugin, no `allow`) were applied when it read.
+/// Every grant against the host's catalog and the plugin's kind (phase 1 section 10.3, phase 7
+/// section 7.5); the manifest's own rules (a reason, no grant on a mounted or pack plugin, no
+/// `allow`) were applied when it read.
 fn grants(manifest: &Manifest) -> Check {
     let id = manifest.plugin.id.as_str();
+    let kind = manifest.plugin.kind;
     let mut problems = Vec::new();
     let mut warned = false;
     for grant in &manifest.grants {
         let name = grant.name.as_str();
-        let Some(why) = super::unavailable_grant(name) else {
+        let Some(why) = super::unavailable_grant_for(name, kind) else {
             continue;
         };
         let error = PluginError::grant_unavailable(id, name, why);

@@ -97,3 +97,43 @@ fn server_info_names_first_party_and_its_version() {
     );
     assert!(ws.join("umbel.toml").is_file());
 }
+
+#[test]
+fn plugin_new_from_first_party_pins_its_release_tag_outside_a_workspace() {
+    let empty = tempfile::tempdir().expect("tempdir");
+    let target = empty.path().join("fpnotes");
+    let mut cmd = Command::new(BIN);
+    scrub(&mut cmd);
+    let output = cmd
+        .current_dir(empty.path())
+        .args([
+            "plugin",
+            "new",
+            "kind=compiled",
+            "id=fpnotes",
+            &format!("dir={}", target.display()),
+        ])
+        .output()
+        .expect("run umbel-first-party plugin new");
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected_tag = format!("umbel-v{}", env!("CARGO_PKG_VERSION"));
+    let cargo: toml::Value = toml::from_str(
+        &std::fs::read_to_string(target.join("Cargo.toml")).expect("read Cargo.toml"),
+    )
+    .expect("parse Cargo.toml");
+    assert_eq!(
+        cargo["dependencies"]["umbel-sdk"]["tag"].as_str(),
+        Some(expected_tag.as_str())
+    );
+    let host_main =
+        std::fs::read_to_string(target.join("host/src/main.rs")).expect("read host/src/main.rs");
+    assert!(
+        host_main.contains(&format!(".with_release_tag(\"{expected_tag}\")")),
+        "generated host must carry forward first-party's release tag: {host_main}"
+    );
+}

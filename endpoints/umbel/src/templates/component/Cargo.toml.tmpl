@@ -22,9 +22,8 @@ umbel-sdk = {{umbel_sdk}}
 umbel-sdk = {{umbel_sdk}}
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-# The test kit: an in-process host with only this plugin.
-umbel = {{umbel}}
+# In-memory test harness for plugin unit tests: no host crate needed.
+umbel-sdk = {{umbel_sdk_testing}}
 
 # The workspace lints, with one scoped exception: with the `component` feature `export_component!`
 # expands wit-bindgen's glue in this crate, and it uses `unsafe`. The glue is wrapped in

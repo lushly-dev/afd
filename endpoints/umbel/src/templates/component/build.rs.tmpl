@@ -1,0 +1,82 @@
+//! Embed the plugin's packs, skills and schemas, and derive the native test build's compiled
+//! manifest from `umbel-plugin.toml` (only one manifest file lives on disk).
+
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-changed=umbel-plugin.toml");
+    if let Err(error) = umbel_sdk::build::embed_assets(&["packs", "skills", "schemas"]) {
+        panic!("cannot embed the plugin's files: {error}");
+    }
+    let source = fs::read_to_string("umbel-plugin.toml")
+        .unwrap_or_else(|error| panic!("cannot read umbel-plugin.toml: {error}"));
+    let derived = to_compiled_manifest(&source);
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
+    fs::write(out_dir.join("compiled-manifest.toml"), derived)
+        .unwrap_or_else(|error| panic!("cannot write compiled-manifest.toml: {error}"));
+}
+
+/// Strip a `#` comment outside single- or double-quoted strings.
+fn strip_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..idx],
+                _ => {}
+            }
+        }
+    }
+    line
+}
+
+/// Derive a `kind = "compiled"` manifest from the single on-disk component manifest by overriding
+/// `[plugin].kind` and omitting the `[component]` table.
+fn to_compiled_manifest(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut in_component_table = false;
+    let mut in_plugin_table = false;
+    for line in source.lines() {
+        let code = strip_comment(line).trim();
+        if code.starts_with("[[") && code.ends_with("]]") {
+            in_component_table = false;
+            in_plugin_table = false;
+        } else if code.starts_with('[') && code.ends_with(']') {
+            let header = code[1..code.len() - 1].trim();
+            in_component_table = header == "component";
+            in_plugin_table = header == "plugin";
+        }
+        if in_component_table {
+            continue;
+        }
+        if in_plugin_table
+            && let Some((key, value)) = code.split_once('=')
+            && key.trim() == "kind"
+            && matches!(value.trim(), "\"component\"" | "'component'")
+        {
+            out.push_str("kind = \"compiled\"\n");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}

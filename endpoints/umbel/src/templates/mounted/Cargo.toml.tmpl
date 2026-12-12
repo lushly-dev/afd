@@ -1,0 +1,32 @@
+[package]
+name = "{{crate}}"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "{{title}}, an Umbel mounted MCP server"
+
+[[bin]]
+name = "{{id}}-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+umbel-sdk = {{umbel_sdk_mounted}}
+
+[build-dependencies]
+umbel-sdk = {{umbel_sdk}}
+
+[dev-dependencies]
+umbel-sdk = {{umbel_sdk_testing}}
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"

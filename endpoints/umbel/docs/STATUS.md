@@ -255,7 +255,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 5a, SDK packaging and `umbel_sdk::testing` ([#4919](https://github.com/lushly-dev/afd/issues/4919)): merged in [#4999](https://github.com/lushly-dev/afd/pull/4999) (WIT worlds moved to `sdk/wit/`, `version` added beside `path` for `umbel-store`/`umbel-sdk`/`afd`, `umbel_sdk::testing` behind `testing`, `plugin-isolation` covers `sdk/wit`, and `cargo package` checks wired in `umbel.yml`; [session](sessions/2026-12-12-t3-umbel-p7-step5a-4919.md)).
 
-  - 5b, scaffold dependencies, compiled host binary, `plugin new`/`check` fixes and `hello` ([#4920](https://github.com/lushly-dev/afd/issues/4920)): not started (blocked on step 5a).
+  - 5b, scaffold dependencies, compiled host binary, `plugin new`/`check` fixes and `hello` ([#4920](https://github.com/lushly-dev/afd/issues/4920)): host/template half in [#5004](https://github.com/lushly-dev/afd/pull/5004) ([session](sessions/2026-12-12-t3-umbel-p7-step5b-4920.md)): pinned release-tag scaffold dependencies, compiled `host/` binary (`umbel-<id>`), single-manifest component scaffold via `umbel_sdk::testing`, runnable mounted starter server, workspace-free `plugin new`/`check`, kind-aware `grants` check, and README/spec fixes (`hello` README + manifest in separate plugin-only PR).
 
   - 5c, `crates-tag` dry-run route and inventory units ([#4921](https://github.com/lushly-dev/afd/issues/4921)): not started (blocked on step 5a).
 

@@ -1739,7 +1739,7 @@ built three ways:
 | Build | How | Loaded as |
 | --- | --- | --- |
 | Compiled | The crate's library, `umbel_plugin_hello::plugin()`, wrapped by `umbel::plugins::sdk`; its `manifest()` is `include_str!("../manifests/compiled.toml")` | `source = "compiled:hello"` in a host built with `with_compiled` (the tests, and `TestHost::compiled`) |
-| Component | `cargo build --locked --release --target wasm32-wasip2 -p umbel-plugin-hello --features component`, giving `umbel_plugin_hello.wasm` | `source = "plugins/hello"`: the test copies `manifests/component.toml` as `umbel-plugin.toml`, the `.wasm` as `hello.wasm`, and the crate's `packs/` and `skills/` into `plugins/hello/` |
+| Component | `cargo build --locked --release --target wasm32-wasip2 -p umbel-plugin-hello --features component`, giving `umbel_plugin_hello.wasm` | `source = "plugins/hello"`: the test copies `manifests/component.toml` as `umbel-plugin.toml`, the `.wasm` as `hello.wasm`, and the crate's `packs/`, `skills/` and `schemas/` into `plugins/hello/` |
 | Mounted | The `hello-mcp` binary (`--features mounted`), `serve_mounted(plugin())` over stdio, built before the tests (section 1) | `source = "plugins/hello"`: the test copies `manifests/mounted.toml` as `umbel-plugin.toml`, the binary as `bin/hello-mcp`, and `packs/` and `skills/` |
 
 **One statement of how each manifest is produced** (revised 2026-11-01): the

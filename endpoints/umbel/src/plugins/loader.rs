@@ -1292,20 +1292,7 @@ fn decide_grants(
             granted: false,
             withheld: None,
         };
-        let unavailable = if let Some(problem) = super::unavailable_grant(name) {
-            Some(problem)
-        } else if crate::store::STORE_GRANTS.contains(&name)
-            && manifest.plugin.kind != PluginKind::Compiled
-        {
-            Some(format!(
-                "is held by compiled plugins only in protocol 1; no WIT world yet gives a component store imports (a later minor version of world 1 may), and a {} plugin never does",
-                manifest.plugin.kind.as_str()
-            ))
-        } else if crate::store::STORE_GRANTS.contains(&name) && !crate::store::AVAILABLE {
-            Some("needs a host built with the `store-embedded` feature".to_owned())
-        } else {
-            None
-        };
+        let unavailable = super::unavailable_grant_for(name, manifest.plugin.kind);
         if let Some(problem) = unavailable {
             let error = PluginError::grant_unavailable(&instance.id, name, &problem);
             if grant.required {

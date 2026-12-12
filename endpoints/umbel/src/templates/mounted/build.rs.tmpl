@@ -1,0 +1,7 @@
+//! Embed the starter pack and command schemas for `umbel_sdk::serve_mounted`.
+
+fn main() {
+    if let Err(error) = umbel_sdk::build::embed_assets(&["packs", "schemas"]) {
+        panic!("cannot embed the server's files: {error}");
+    }
+}

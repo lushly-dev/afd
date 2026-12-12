@@ -9,7 +9,7 @@ mod approvals;
 mod backends;
 mod digest;
 mod error;
-mod helpers;
+pub(crate) mod helpers;
 mod journal_redact;
 mod space;
 
@@ -69,7 +69,7 @@ impl Pending {
 pub struct HostBuilder {
     workspace: Workspace,
     commands: Vec<Pending>,
-    compiled: Vec<Arc<dyn CompiledPlugin>>,
+    pub(super) compiled: Vec<Arc<dyn CompiledPlugin>>,
     clock: Option<Arc<dyn Clock>>,
     mount_roots: Vec<Vec<u8>>,
     #[cfg(feature = "auth")]
@@ -85,9 +85,11 @@ pub struct HostBuilder {
     #[cfg(feature = "auth")]
     usage: crate::usage::Setup,
     /// The MCP server's announced name and version: Umbel's, unless the embedder sets its own.
-    server_identity: surfaces::mcp::ServerIdentity,
+    pub(super) server_identity: surfaces::mcp::ServerIdentity,
+    /// Upstream Umbel release tag pinned into scaffolds by `plugin-new` (phase 7 section 5.3).
+    pub(super) release_tag: Option<String>,
     /// The embedder's journal policies per command (D208, D221, D224); none by default.
-    journal: Option<crate::journal_policy::JournalPolicies>,
+    pub(super) journal: Option<crate::journal_policy::JournalPolicies>,
     /// Override the binary version registered in `deployment_instances` (`testkit` only).
     #[cfg(feature = "testkit")]
     binary_version: Option<String>,
@@ -129,6 +131,7 @@ impl HostBuilder {
             #[cfg(feature = "auth")]
             usage: crate::usage::Setup::default(),
             server_identity: surfaces::mcp::ServerIdentity::default(),
+            release_tag: None,
             journal: None,
             #[cfg(feature = "testkit")]
             binary_version: None,
@@ -148,8 +151,9 @@ impl HostBuilder {
     /// of machines and runs under [`Workspace::state_dir`], and sets journal policies only when
     /// its plugin is enabled).
     ///
-    /// Under `init --plugins` the CLI's `configure` gets a builder whose workspace exists only in
-    /// memory, to read the compiled plugins (see [`cli::run`](crate::cli::run)): compute paths from
+    /// Under `init --plugins`, `plugin new` and `plugin check`, the CLI's `configure` gets a
+    /// builder whose workspace exists only in memory, to inspect the binary's compiled plugins,
+    /// release tag and journal policies (see [`cli::run`](crate::cli::run)): compute paths from
     /// it, and open or create nothing there until the host is sealed.
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
@@ -527,7 +531,11 @@ impl HostBuilder {
             commands::plugin_show(Arc::clone(&workspace), Arc::clone(&loaded_cell)),
             commands::skill_list(Arc::clone(&workspace), Arc::clone(&loaded_cell)),
             commands::skill_export(Arc::clone(&loaded_cell)),
-            commands::plugin_new(),
+            commands::plugin_new(
+                self.release_tag
+                    .unwrap_or_else(|| format!("umbel-v{}", env!("CARGO_PKG_VERSION"))),
+                None,
+            ),
             commands::plugin_check(self.compiled.clone()),
             commands::plugin_manifest_upgrade(),
             commands::event_list(Arc::clone(&workspace), Arc::clone(&projector)),
