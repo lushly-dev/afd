@@ -334,7 +334,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - **Step 1, scaffolds, test kit and README (`P8-G1`, [#4987](https://github.com/lushly-dev/afd/issues/4987)):** merged in [#4997](https://github.com/lushly-dev/afd/pull/4997), 2026-12-12 (`loam app new` v5/`--runtime`/`--document-type`, `inProcessWorker` + `openHandlerWorker` in `createFixturePorts`, `workerHandlers` in `createAppTestKernel`, 6-shape offline `P8-G1` `scaffold.test.ts`, refreshed `endpoints/loam/README.md`; [session](sessions/2026-12-12-t3-loam-phase-8-step-1.md)).
 
-  - **Step 2, authoring skills and CI watch (`P8-S1`, D240):** open.
+  - **Step 2, authoring skills and CI watch (`P8-S1`, D240, [#4989](https://github.com/lushly-dev/afd/issues/4989)):** merged in [#5017](https://github.com/lushly-dev/afd/pull/5017), 2026-12-12 (`.claude/skills/loam-apps/SKILL.md` < 8 KiB, `skills/exports.json` within 7,300 listing budget, `CLI_SUBCOMMANDS`, `skills-links.test.ts`, `loam.yml` & `scope.mjs` skill/guide watch with `ownTests: true`; [session](sessions/2026-12-12-t3-loam-phase-8-step-2.md)).
 
   - **Step 3a, AFD resource/skill `authorize` hook and `/direct-skills` subpath (D15, D241):** open.
 

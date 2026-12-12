@@ -1,10 +1,9 @@
 ---
 name: afd-cpp
 description: >
-  Writes AFD commands in C++20 with afd-cpp (packages/cpp): designated-initializer definitions,
-  registry order, DirectClient, and the no-exceptions, no-RTTI and macro-hygiene rules. Use when
-  embedding AFD in a C++ application, engine or tool, or building or debugging afd-cpp; for Rust,
-  use afd-rust.
+  Writes AFD commands in C++20 (packages/cpp): designated-initializer defs,
+  registry order, DirectClient, no-exceptions, no-RTTI and macro hygiene. Use
+  when embedding, building or debugging afd-cpp; for Rust, use afd-rust.
 ---
 
 # AFD C++ Implementation

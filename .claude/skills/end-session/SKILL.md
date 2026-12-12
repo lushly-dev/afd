@@ -1,10 +1,9 @@
 ---
 name: end-session
 description: >
-  Closes an AFD session so it can be archived without losing work: checks each PR
-  landed by content, files untracked findings, captures knowledge and deletes
-  surviving remote branches last. Use when wrapping up ("end session", "close out",
-  "safe to archive?"); `check` is read-only, `park` pauses.
+  Closes an AFD session safely: checks PRs landed by content, files findings,
+  records knowledge and deletes remote branches last. Use when wrapping up
+  ("end session", "close out", "safe to archive?"); `check` reads, `park` pauses.
 argument-hint: check | park
 ---
 
