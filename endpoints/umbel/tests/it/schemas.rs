@@ -638,7 +638,7 @@ fn defs_holds_every_top_level_property_for_loam_to_reference() {
 #[test]
 fn the_wit_world_is_the_files_the_specification_prints() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let wit = fs::read_to_string(root.join("wit/umbel-plugin-1.0.0/world.wit")).unwrap();
+    let wit = fs::read_to_string(root.join("sdk/wit/umbel-plugin-1.0.0/world.wit")).unwrap();
     assert!(wit.starts_with("package umbel:plugin@1.0.0;"));
     // World 1.0.0 is frozen: its file never changes (the world 1.1.0 specification, D190).
     use sha2::Digest as _;
@@ -674,7 +674,7 @@ fn the_wit_world_is_the_files_the_specification_prints() {
 #[test]
 fn wit_world_1_1_0_is_the_file_its_specification_prints() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let wit = fs::read_to_string(root.join("wit/umbel-plugin-1.1.0/world.wit")).unwrap();
+    let wit = fs::read_to_string(root.join("sdk/wit/umbel-plugin-1.1.0/world.wit")).unwrap();
     assert!(wit.starts_with("package umbel:plugin@1.1.0;"));
     assert_eq!(umbel::WIT_WORLD, "umbel:plugin/plugin@1.1.0");
     for needed in [

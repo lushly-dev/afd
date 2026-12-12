@@ -19,7 +19,7 @@ onnx = ["dep:fastembed"]
 http = ["dep:reqwest", "dep:serde", "dep:serde_json"]
 
 [dependencies]
-umbel-store = { path = "../store" }
+umbel-store = { version = "0.1.0", path = "../store" }
 
 # Optional: static provider (records host specification, sections 1 and 9.2).
 model2vec-rs = { version = "0.5", default-features = false, features = ["local-only", "fancy-regex"], optional = true }

@@ -497,3 +497,17 @@ test("each local step with an origin runs a line of that step's command, adapted
 		}
 	}
 });
+
+test('umbel local host suite projects the all-features umbel-sdk clippy check', () => {
+	const umbel = SUITES.find((suite) => suite.workflow === 'umbel.yml');
+	assert.ok(umbel, 'umbel suite exists');
+	assert.ok(
+		umbel.steps.some(
+			(step) =>
+				step.gate === 'host' &&
+				step.run ===
+					'cargo clippy --locked -p umbel-sdk --all-features --all-targets -- -D warnings'
+		),
+		'umbel local host suite runs clippy on umbel-sdk with --all-features --all-targets'
+	);
+});

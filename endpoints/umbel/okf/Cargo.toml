@@ -17,7 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 serde_json = "1"
 umbel-scan = { path = "../scan" }
-umbel-store = { path = "../store" }
+umbel-store = { version = "0.1.0", path = "../store" }
 
 [lints]
 workspace = true

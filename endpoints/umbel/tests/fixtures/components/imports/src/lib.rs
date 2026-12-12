@@ -5,7 +5,7 @@
 mod glue {
     use serde_json::{Value, json};
 
-    wit_bindgen::generate!({ path: "../../../../wit/umbel-plugin-1.0.0", world: "plugin" });
+    wit_bindgen::generate!({ path: "../../../../sdk/wit/umbel-plugin-1.0.0", world: "plugin" });
 
     use umbel::plugin::{clock, config, events, log, packs, random};
 

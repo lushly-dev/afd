@@ -537,6 +537,20 @@ const SUITE_CONFIG = [
 			const buildHello = findStep(wf, 'check', (s) =>
 				s.run.startsWith('cargo build --locked -p umbel-plugin-hello')
 			);
+			const clippySdkAll = findStep(wf, 'check', (s) =>
+				s.run.includes('cargo clippy --locked -p umbel-sdk --all-features --all-targets')
+			);
+			const testSdkAll = findStep(wf, 'check', (s) =>
+				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel-sdk --all-features')
+			);
+			const pkgStore = findStep(wf, 'check', (s) =>
+				s.run.startsWith('cargo package --locked -p umbel-store')
+			);
+			const pkgSdk = findStep(
+				wf,
+				'check',
+				(s) => s.run.startsWith('cargo package --locked') && s.run.includes('-p umbel-sdk')
+			);
 			requireStepRun(wf, 'knowledge', 'umbel-store-embedded');
 			// The `hosted` job (phase 5's exit) runs `umbel-first-party`'s `exit_hosted` and
 			// `hosted_` tests, which the workspace test step below runs locally too.
@@ -605,6 +619,11 @@ const SUITE_CONFIG = [
 			return [
 				local(fmt, { gate: 'host', tools: ['cargo'], cwd }),
 				local(clippy, { gate: 'host', tools: ['cargo'], cwd }),
+				...clippySdkAll.run
+					.split('\n')
+					.map((run) => run.trim())
+					.filter((run) => run && !run.startsWith('#'))
+					.map((run) => local(clippySdkAll, { gate: 'host', tools: ['cargo'], cwd, run })),
 				// The rest but the two builds run what several jobs split between them, so they are
 				// checks of their own
 				{
@@ -620,6 +639,26 @@ const SUITE_CONFIG = [
 					tools: ['cargo'],
 					cwd,
 					run: 'cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg --exclude umbel-store-postgres',
+				},
+				local(testSdkAll, { gate: 'host', tools: ['cargo'], cwd }),
+				// Local packaging allows uncommitted working-tree edits, so these are checks of their own
+				{
+					gate: 'host',
+					tools: ['cargo'],
+					cwd,
+					run: pkgStore.run.replace(
+						'cargo package --locked ',
+						'cargo package --locked --allow-dirty '
+					),
+				},
+				{
+					gate: 'host',
+					tools: ['cargo'],
+					cwd,
+					run: pkgSdk.run.replace(
+						'cargo package --locked ',
+						'cargo package --locked --allow-dirty '
+					),
 				},
 				{
 					gate: 'host',

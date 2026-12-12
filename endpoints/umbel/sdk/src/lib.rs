@@ -6,6 +6,8 @@
 //!
 //! With the `component` feature, [`export_component!`] builds the plugin as a WebAssembly
 //! component for `wasm32-wasip2` (the host side is in the `umbel` crate's component loader).
+//! With the `testing` feature, [`testing`] provides an in-memory [`Cx`] implementing every grant
+//! family's trait so a plugin's unit tests need no host crate.
 //!
 //! A handler receives the validated input and a [`Cx`], the handle to the host services its
 //! plugin was granted, and answers an [`Outcome`], an AFD `CommandResult` as JSON.
@@ -49,6 +51,8 @@ mod outcome;
 mod records;
 mod services;
 mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub mod build;
 

@@ -1481,6 +1481,32 @@ export const SUITES = [
 					"cargo"
 				],
 				"cwd": "endpoints/umbel",
+				"run": "cargo clippy --locked -p umbel-sdk --all-features --all-targets -- -D warnings",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Clippy (SDK all features and hello-mcp)"
+				}
+			},
+			{
+				"gate": "host",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo clippy --locked -p umbel-plugin-hello --features mounted --all-targets -- -D warnings",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Clippy (SDK all features and hello-mcp)"
+				}
+			},
+			{
+				"gate": "host",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked --target wasm32-wasip2 -p umbel-plugin-components --features component -- -D warnings"
 			},
 			{
@@ -1516,6 +1542,35 @@ export const SUITES = [
 				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg --exclude umbel-store-postgres"
+			},
+			{
+				"gate": "host",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --no-fail-fast -p umbel-sdk --all-features",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Test (umbel-sdk all features)"
+				}
+			},
+			{
+				"gate": "host",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo package --locked --allow-dirty -p umbel-store --all-features"
+			},
+			{
+				"gate": "host",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo package --locked --allow-dirty --config 'patch.crates-io.umbel-store.path=\"store\"' --config 'patch.crates-io.afd.path=\"../../packages/rust\"' -p umbel-sdk --all-features"
 			},
 			{
 				"gate": "host",

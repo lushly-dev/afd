@@ -170,10 +170,10 @@ http-body-util = { version = "0.1", optional = true }
 # as the afd crate.
 rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
 tempfile = { version = "3", optional = true }
-umbel-sdk = { path = "sdk" }
+umbel-sdk = { version = "0.2.0", path = "sdk" }
 # The store traits and shared types, and the embedded backend: its state stores in every build, a
 # space's stores with the feature `store-embedded`.
-umbel-store = { path = "store" }
+umbel-store = { version = "0.1.0", path = "store" }
 umbel-store-embedded = { path = "store-embedded", default-features = false }
 # Optional: the PostgreSQL store backend (`store-postgres` feature).
 umbel-store-postgres = { path = "store-postgres", optional = true }
@@ -217,7 +217,7 @@ umbel = { path = ".", features = ["testkit"] }
 # `component_components.rs` holds the components plugin's component build to its compiled build.
 umbel-plugin-components = { path = "plugins/components" }
 umbel-plugin-hello = { path = "plugins/hello" }
-umbel-sdk = { path = "sdk", features = ["mounted"] }
+umbel-sdk = { version = "0.2.0", path = "sdk", features = ["mounted"] }
 # The auth tests' certificate authority, access tokens and assertions (phase 5 step 1b). Only ever
 # a dev-dependency: `tests/no_auth_server.rs` fails otherwise.
 umbel-testkit-idp = { path = "testkit-idp" }
@@ -227,7 +227,7 @@ umbel-testkit-pg = { path = "testkit-pg" }
 # `doctor_stores.rs` damages a store's tables, and `store_commands.rs` opens a backup.
 rusqlite = { version = "0.43", features = ["bundled"] }
 # The store tests build documents and chunks with the conformance suite's own samples.
-umbel-store = { path = "store", features = ["conformance"] }
+umbel-store = { version = "0.1.0", path = "store", features = ["conformance"] }
 # `records_scale.rs` times match parts, rebuild chunks and SQLite query plans through `testkit`.
 umbel-store-embedded = { path = "store-embedded", features = ["testkit"] }
 

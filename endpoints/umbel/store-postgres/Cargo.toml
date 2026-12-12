@@ -15,7 +15,7 @@ default = []
 testkit = []
 
 [dependencies]
-umbel-store = { path = "../store" }
+umbel-store = { version = "0.1.0", path = "../store" }
 umbel-store-lexical = { path = "../store-lexical" }
 tantivy = { version = "0.27", default-features = false }
 # Phase 6 specification, section 1 & 4.2: verified TLS 1.2/1.3 over rustls (`aws-lc-rs`),
@@ -51,9 +51,9 @@ umbel-windows = { path = "../windows" }
 umbel-store-postgres = { path = ".", features = ["testkit"] }
 umbel-store-embedded = { path = "../store-embedded" }
 umbel-testkit-pg = { path = "../testkit-pg" }
-umbel-store = { path = "../store", features = ["conformance"] }
+umbel-store = { version = "0.1.0", path = "../store", features = ["conformance"] }
 umbel-plugin-knowledge = { path = "../plugins/knowledge" }
-umbel-sdk = { path = "../sdk" }
+umbel-sdk = { version = "0.2.0", path = "../sdk" }
 umbel-okf = { path = "../okf" }
 tempfile = "3"
 

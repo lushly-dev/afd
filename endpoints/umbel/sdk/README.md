@@ -2,9 +2,11 @@
 
 The Umbel plugin SDK: the portable plugin API. One `Plugin` value serves every
 plugin kind. The host links it as a compiled plugin, `export_component!`
-builds it as a WebAssembly component (the `component` feature), and
-`serve_mounted` runs it as a stdio MCP server (the `mounted` feature). The
-crate does not depend on the host crate. The phase 1
+builds it as a WebAssembly component (the `component` feature, using the WIT
+worlds under `wit/`), `serve_mounted` runs it as a stdio MCP server (the
+`mounted` feature), and `umbel_sdk::testing` provides an in-memory `Cx` for
+unit tests without the host crate (the `testing` feature). The crate does not
+depend on the host crate. The phase 1
 [specification](../docs/phases/1-plugin-contract/spec.md), section 5, defines
 it.
 
@@ -81,6 +83,25 @@ family trait in scope (`use umbel_sdk::*`), a method call on the implementor
 itself, such as `stub.now_ms()`, is ambiguous (`E0034`), because both traits
 supply it. Import only `HostServices`, or write the call as
 `HostServices::now_ms(&stub)`.
+
+## Testing without a host
+
+Enable the `testing` feature to use `umbel_sdk::testing::TestCx` and
+`TestCxBuilder`, an in-memory `Cx` implementing every grant family trait with
+configurable spaces, packs, configuration, fixed clock, deterministic
+randomness, and optional grant restrictions:
+
+```rust
+use serde_json::json;
+use umbel_sdk::testing::TestCx;
+
+let mut cx = TestCx::builder()
+    .space("main")
+    .pack_text("greetings", "default.txt", "Hello, {name}")
+    .config(json!({ "excited": true }))
+    .clock_ms(1_700_000_000_000)
+    .build();
+```
 
 ## Versioning
 

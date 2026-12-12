@@ -9,7 +9,7 @@ description = "AFD Umbel embedded reference store backend: SQLite (WAL) document
 repository = "https://github.com/lushly-dev/afd"
 
 [dependencies]
-umbel-store = { path = "../store" }
+umbel-store = { version = "0.1.0", path = "../store" }
 umbel-store-lexical = { path = "../store-lexical", optional = true }
 # Bundled SQLite: no system library is needed (specification section 1). The backend is the only
 # crate that links it.
@@ -68,7 +68,7 @@ testkit = ["dep:umbel-process"]
 
 [dev-dependencies]
 # The conformance suite, and a directory per test.
-umbel-store = { path = "../store", features = ["conformance"] }
+umbel-store = { version = "0.1.0", path = "../store", features = ["conformance"] }
 tempfile = "3"
 # The crash tests drive the `testkit` points.
 umbel-store-embedded = { path = ".", features = ["testkit"] }
