@@ -1,23 +1,36 @@
-# Publish the Rust crate to crates.io
+# Publish admitted Rust crates to crates.io
 #
-# Triggers on a pushed tag matching 'rust-v*' (e.g., rust-v0.1.0). The tag must
-# match `version` in packages/rust/Cargo.toml, and `main` must contain its commit.
+# Triggers on a pushed tag matching one of the admitted `crates-tag` tracks:
+#   - 'rust-v*'        -> unit `afd-rust` (`afd`, packages/rust/Cargo.toml, gated by rust.yml)
+#   - 'umbel-store-v*' -> unit `umbel-store` (`umbel-store`, endpoints/umbel/store/Cargo.toml, gated by umbel.yml)
+#   - 'umbel-sdk-v*'   -> unit `umbel-sdk` (`umbel-sdk`, endpoints/umbel/sdk/Cargo.toml, gated by umbel.yml)
 #
-# Runs the same checks as rust.yml, then publishes with crates.io trusted
-# publishing (OIDC): rust-lang/crates-io-auth-action exchanges the job's GitHub
-# OIDC token for a short-lived crates.io token and revokes it when the job ends.
-# No long-lived token is stored.
+# The tag must match `[package].version` in the crate's Cargo.toml, and `main` must contain its
+# commit. Publish order when releasing Umbel crates: `afd` (if `umbel-sdk` needs a newer version),
+# then `umbel-store`, then `umbel-sdk` (Umbel phase 7 specification, section 5.2, D269).
 #
-# afd 0.1.0 is published and the GitHub trusted publisher is configured.
-# Subsequent versions use that existing publisher; no bootstrap token is needed.
-# Publisher identity:
+# Runs the crate's quality gate (`rust.yml` or `umbel.yml`), packages and compiles the verification
+# build in a read-only `package` job without OIDC or tokens, then publishes in `publish` with
+# `cargo publish --no-verify` and crates.io trusted publishing (OIDC): rust-lang/crates-io-auth-action
+# exchanges the job's GitHub OIDC token for a short-lived crates.io token and revokes it when the
+# job ends. No long-lived token is stored, and no dependency build script runs with OIDC or tokens.
+#
+# Publisher identity (configured per crate on crates.io):
 #   - Repository owner: lushly-dev
 #   - Repository name: afd
 #   - Workflow filename: publish-rust.yml
 #   - Environment: crates-io
 #
-# A version that is already on crates.io is not uploaded again, so the tag of a
-# hand-published release, or a re-run, passes its checks without publishing.
+# Maintainer prerequisites on GitHub before pushing `umbel-store-v*` or `umbel-sdk-v*` tags:
+#   1. Protect both tag patterns in the `native release tags` (admin-only creation) and
+#      `release tags are immutable` rulesets first.
+#   2. Only after tag protection is active, add `umbel-store-v*` and `umbel-sdk-v*` to the
+#      `crates-io` environment deployment tag policy (currently `rust-v*` only).
+#   3. Bootstrap each new crate's first version and link its crates.io trusted publisher
+#      (docs/operations/native-first-releases.md).
+#
+# A version that is already on crates.io is not uploaded again, so the tag of a hand-published
+# release, or a re-run, passes its checks without publishing.
 #
 name: Publish Rust Crate
 
@@ -25,6 +38,8 @@ on:
   push:
     tags:
       - 'rust-v*'
+      - 'umbel-store-v*'
+      - 'umbel-sdk-v*'
 
 permissions:
   contents: read
@@ -38,10 +53,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      unit: ${{ steps.version.outputs.unit }}
+      crate: ${{ steps.version.outputs.crate }}
       version: ${{ steps.version.outputs.version }}
-    defaults:
-      run:
-        working-directory: packages/rust
+      gate: ${{ steps.version.outputs.gate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,32 +73,169 @@ jobs:
       - name: Validate version matches tag
         id: version
         run: |
-          python ../../scripts/release-native.py --root ../.. --unit afd-rust --route crates-tag --tag "$RELEASE_TAG"
-          echo "version=${RELEASE_TAG#rust-v}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            rust-v*) UNIT="afd-rust"; CRATE="afd"; VERSION="${RELEASE_TAG#rust-v}"; GATE="rust" ;;
+            umbel-store-v*) UNIT="umbel-store"; CRATE="umbel-store"; VERSION="${RELEASE_TAG#umbel-store-v}"; GATE="umbel" ;;
+            umbel-sdk-v*) UNIT="umbel-sdk"; CRATE="umbel-sdk"; VERSION="${RELEASE_TAG#umbel-sdk-v}"; GATE="umbel" ;;
+            *) echo "::error::Unsupported Rust release tag: $RELEASE_TAG"; exit 1 ;;
+          esac
+          python scripts/release-native.py --root . --unit "$UNIT" --route crates-tag --tag "$RELEASE_TAG"
+          {
+            echo "unit=$UNIT"
+            echo "crate=$CRATE"
+            echo "version=$VERSION"
+            echo "gate=$GATE"
+          } >> "$GITHUB_OUTPUT"
 
   check:
     name: Rust checks
     needs: version
+    if: needs.version.outputs.gate == 'rust'
     # The called suite's queue job reads the merge queue's verdict on main pushes (#4030).
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/rust.yml
 
+  check-umbel:
+    name: Umbel checks
+    needs: version
+    if: needs.version.outputs.gate == 'umbel'
+    # The called suite's queue job reads the merge queue's verdict on main pushes (#4030), and its
+    # check job reads the issues the store capability register names (#4547).
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    uses: ./.github/workflows/umbel.yml
+
+  package:
+    name: Package and inspect candidate
+    needs: [version, check, check-umbel]
+    if: >-
+      !cancelled() &&
+      needs.version.result == 'success' &&
+      ((needs.version.outputs.gate == 'rust' && needs.check.result == 'success') ||
+       (needs.version.outputs.gate == 'umbel' && needs.check-umbel.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      published: ${{ steps.registry.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          # The release guard reads main's history to refuse a tag that main does not contain.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Validate package admission before registry lookup
+        id: target
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            rust-v*) UNIT="afd-rust"; CRATE="afd"; VERSION="${RELEASE_TAG#rust-v}"; WORKDIR="packages/rust" ;;
+            umbel-store-v*) UNIT="umbel-store"; CRATE="umbel-store"; VERSION="${RELEASE_TAG#umbel-store-v}"; WORKDIR="endpoints/umbel" ;;
+            umbel-sdk-v*) UNIT="umbel-sdk"; CRATE="umbel-sdk"; VERSION="${RELEASE_TAG#umbel-sdk-v}"; WORKDIR="endpoints/umbel" ;;
+            *) echo "::error::Unsupported Rust release tag: $RELEASE_TAG"; exit 1 ;;
+          esac
+          python scripts/release-native.py --root . --unit "$UNIT" --route crates-tag --tag "$RELEASE_TAG"
+          {
+            echo "unit=$UNIT"
+            echo "crate=$CRATE"
+            echo "version=$VERSION"
+            echo "workdir=$WORKDIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check whether crates.io has this version
+        id: registry
+        env:
+          CRATE: ${{ steps.target.outputs.crate }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          STATUS=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            --user-agent 'lushly-dev/afd publish-rust.yml (https://github.com/lushly-dev/afd)' \
+            "https://crates.io/api/v1/crates/$CRATE/$VERSION")
+          case "$STATUS" in
+            200)
+              echo "::notice::$CRATE $VERSION is already on crates.io; nothing to publish."
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::crates.io answered HTTP $STATUS for $CRATE $VERSION"
+              exit 1
+              ;;
+          esac
+
+      # rustup is preinstalled on GitHub-hosted runners; this installs the
+      # toolchain pinned in the crate's workspace rust-toolchain.toml.
+      - name: Install Rust toolchain
+        if: steps.registry.outputs.published == 'false'
+        env:
+          WORKDIR: ${{ steps.target.outputs.workdir }}
+        run: (cd "$WORKDIR" && rustup toolchain install)
+
+      - name: Package and inspect the candidate before authentication
+        if: steps.registry.outputs.published == 'false'
+        id: package
+        env:
+          UNIT: ${{ steps.target.outputs.unit }}
+          CRATE: ${{ steps.target.outputs.crate }}
+          VERSION: ${{ steps.target.outputs.version }}
+          WORKDIR: ${{ steps.target.outputs.workdir }}
+        run: |
+          set -euo pipefail
+          (cd "$WORKDIR" && cargo package -p "$CRATE" --registry crates-io)
+          TARGET_DIR="${CARGO_TARGET_DIR:-$WORKDIR/target}"
+          ARTIFACT_DIR=$(mktemp -d "$RUNNER_TEMP/${UNIT}-package.XXXXXX")
+          cp "${TARGET_DIR}/package/${CRATE}-${VERSION}.crate" "$ARTIFACT_DIR/"
+          python scripts/release-native.py --root . --unit "$UNIT" --route crates-tag --tag "$RELEASE_TAG" --artifacts "$ARTIFACT_DIR" --receipt "$RUNNER_TEMP/native-rust-receipt.json"
+          echo "directory=$ARTIFACT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Upload packaged crate
+        if: steps.registry.outputs.published == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-rust-crate
+          path: ${{ steps.package.outputs.directory }}/
+          retention-days: 7
+
+      - name: Upload inspection receipt
+        if: steps.registry.outputs.published == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-rust-receipt
+          path: ${{ runner.temp }}/native-rust-receipt.json
+          retention-days: 7
+
   publish:
     name: Publish to crates.io
-    needs: [version, check]
+    needs: [version, check, check-umbel, package]
+    if: >-
+      !cancelled() &&
+      needs.version.result == 'success' &&
+      needs.package.result == 'success' &&
+      needs.package.outputs.published == 'false' &&
+      ((needs.version.outputs.gate == 'rust' && needs.check.result == 'success') ||
+       (needs.version.outputs.gate == 'umbel' && needs.check-umbel.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
       name: crates-io
-      url: https://crates.io/crates/afd
+      url: https://crates.io/crates/${{ needs.version.outputs.crate }}
     permissions:
       contents: read
       id-token: write
-    defaults:
-      run:
-        working-directory: packages/rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,47 +250,74 @@ jobs:
           python-version: '3.12'
 
       - name: Validate publish admission before registry lookup
-        run: >-
-          python ../../scripts/release-native.py --root ../..
-          --unit afd-rust --route crates-tag --tag "$RELEASE_TAG"
+        id: target
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            rust-v*) UNIT="afd-rust"; CRATE="afd"; VERSION="${RELEASE_TAG#rust-v}"; WORKDIR="packages/rust" ;;
+            umbel-store-v*) UNIT="umbel-store"; CRATE="umbel-store"; VERSION="${RELEASE_TAG#umbel-store-v}"; WORKDIR="endpoints/umbel" ;;
+            umbel-sdk-v*) UNIT="umbel-sdk"; CRATE="umbel-sdk"; VERSION="${RELEASE_TAG#umbel-sdk-v}"; WORKDIR="endpoints/umbel" ;;
+            *) echo "::error::Unsupported Rust release tag: $RELEASE_TAG"; exit 1 ;;
+          esac
+          python scripts/release-native.py --root . --unit "$UNIT" --route crates-tag --tag "$RELEASE_TAG"
+          {
+            echo "unit=$UNIT"
+            echo "crate=$CRATE"
+            echo "version=$VERSION"
+            echo "workdir=$WORKDIR"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Check whether crates.io has this version
         id: registry
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          CRATE: ${{ steps.target.outputs.crate }}
+          VERSION: ${{ steps.target.outputs.version }}
         run: |
+          set -euo pipefail
           STATUS=$(curl --silent --output /dev/null --write-out '%{http_code}' \
             --user-agent 'lushly-dev/afd publish-rust.yml (https://github.com/lushly-dev/afd)' \
-            "https://crates.io/api/v1/crates/afd/$VERSION")
+            "https://crates.io/api/v1/crates/$CRATE/$VERSION")
           case "$STATUS" in
             200)
-              echo "::notice::afd $VERSION is already on crates.io; nothing to publish."
+              echo "::notice::$CRATE $VERSION is already on crates.io; nothing to publish."
               echo "published=true" >> "$GITHUB_OUTPUT"
               ;;
             404)
               echo "published=false" >> "$GITHUB_OUTPUT"
               ;;
             *)
-              echo "::error::crates.io answered HTTP $STATUS for afd $VERSION"
+              echo "::error::crates.io answered HTTP $STATUS for $CRATE $VERSION"
               exit 1
               ;;
           esac
 
-      # rustup is preinstalled on GitHub-hosted runners; this installs the
-      # toolchain pinned in packages/rust/rust-toolchain.toml.
+      - name: Download packaged crate
+        if: steps.registry.outputs.published == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-rust-crate
+          path: ${{ runner.temp }}/native-rust-crate/
+
+      - name: Download inspection receipt
+        if: steps.registry.outputs.published == 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-rust-receipt
+          path: ${{ runner.temp }}/native-rust-receipt/
+
+      - name: Verify downloaded artifact receipt before authentication
+        if: steps.registry.outputs.published == 'false'
+        env:
+          UNIT: ${{ steps.target.outputs.unit }}
+        run: |
+          set -euo pipefail
+          python scripts/release-native.py --root . --unit "$UNIT" --route crates-tag --tag "$RELEASE_TAG" --artifacts "$RUNNER_TEMP/native-rust-crate" --verify-receipt "$RUNNER_TEMP/native-rust-receipt/native-rust-receipt.json"
+
       - name: Install Rust toolchain
         if: steps.registry.outputs.published == 'false'
-        run: rustup toolchain install
-
-      - name: Package and inspect the candidate before authentication
-        if: steps.registry.outputs.published == 'false'
-        id: package
-        run: |
-          cargo package --registry crates-io
-          ARTIFACT_DIR=$(mktemp -d "$RUNNER_TEMP/afd-rust-package.XXXXXX")
-          cp "target/package/afd-${RELEASE_TAG#rust-v}.crate" "$ARTIFACT_DIR/"
-          python ../../scripts/release-native.py --root ../.. --unit afd-rust --route crates-tag --tag "$RELEASE_TAG" --artifacts "$ARTIFACT_DIR" --receipt "$RUNNER_TEMP/native-rust-receipt.json"
-          echo "directory=$ARTIFACT_DIR" >> "$GITHUB_OUTPUT"
+        env:
+          WORKDIR: ${{ steps.target.outputs.workdir }}
+        run: (cd "$WORKDIR" && rustup toolchain install)
 
       - name: Authenticate with crates.io
         if: steps.registry.outputs.published == 'false'
@@ -148,10 +327,15 @@ jobs:
       - name: Publish to crates.io
         if: steps.registry.outputs.published == 'false'
         env:
-          ARTIFACT_DIR: ${{ steps.package.outputs.directory }}
+          UNIT: ${{ steps.target.outputs.unit }}
+          CRATE: ${{ steps.target.outputs.crate }}
+          WORKDIR: ${{ steps.target.outputs.workdir }}
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
-          python ../../scripts/release-native.py --root ../.. --unit afd-rust --route crates-tag --tag "$RELEASE_TAG" --artifacts "$ARTIFACT_DIR" --verify-receipt "$RUNNER_TEMP/native-rust-receipt.json"
-          # Cargo repackages the checked source; this receipt is inspection trace,
+          set -euo pipefail
+          python scripts/release-native.py --root . --unit "$UNIT" --route crates-tag --tag "$RELEASE_TAG" --artifacts "$RUNNER_TEMP/native-rust-crate" --verify-receipt "$RUNNER_TEMP/native-rust-receipt/native-rust-receipt.json"
+          # Package verification already ran in the read-only `package` job; `--no-verify` avoids
+          # executing dependency build scripts or proc-macros while OIDC/registry tokens are in scope.
+          # Cargo still repackages the checked source; this receipt is inspection trace,
           # not evidence that these exact archive bytes reached the registry.
-          cargo publish --registry crates-io
+          (cd "$WORKDIR" && cargo publish --no-verify -p "$CRATE" --registry crates-io)

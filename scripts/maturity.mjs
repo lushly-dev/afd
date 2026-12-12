@@ -619,6 +619,17 @@ async function fetchJson(url) {
  */
 export const RELEASE_LAG = Object.freeze({});
 
+/**
+ * Units admitted to the inventory before their first upload to their registry (for example,
+ * crates.io tracks prepared and dry-run verified ahead of leaving preview). Each entry excuses
+ * only a registry 404 (not yet published) as a warning; once the registry serves the crate, or if
+ * the entry names no published unit, the check fails until the entry is removed.
+ */
+export const PENDING_FIRST_PUBLISH = Object.freeze({
+	'crates:umbel-store': { issue: '#4927' },
+	'crates:umbel-sdk': { issue: '#4927' },
+});
+
 /** The `0.0.0-*` version a maintainer publishes so npm holds the name; as in release-control.mjs. */
 export const isPlaceholder = (version) =>
 	typeof version === 'string' && version.startsWith('0.0.0-') && semver.valid(version) !== null;
@@ -627,11 +638,15 @@ export const isPlaceholder = (version) =>
  * Compares each published unit with its registry. Returns errors, warnings (a mismatch excused by
  * RELEASE_LAG) and unchecked items (a registry that could not be read).
  */
-export async function checkRegistries(inventory, { releaseLag = RELEASE_LAG } = {}) {
+export async function checkRegistries(
+	inventory,
+	{ releaseLag = RELEASE_LAG, pendingFirstPublish = PENDING_FIRST_PUBLISH } = {}
+) {
 	const errors = [];
 	const warnings = [];
 	const unchecked = [];
 	const visited = new Set();
+	const visitedCrates = new Set();
 	for (const unit of inventory.units) {
 		const word = rung(unit.maturity);
 		if (!word.published) continue;
@@ -688,15 +703,28 @@ export async function checkRegistries(inventory, { releaseLag = RELEASE_LAG } = 
 						);
 				}
 			} else if (registry === 'crates') {
+				visitedCrates.add(`crates:${name}`);
+				const pending = pendingFirstPublish[`crates:${name}`];
 				const result = await fetchJson(`https://crates.io/api/v1/crates/${name}`);
 				if (result.unreachable) unchecked.push(`${name}: ${result.unreachable}`);
-				else if (result.missing) errors.push(`${name}: not on crates.io`);
-				else if (word.id === 'beta' || word.id === 'stable') {
-					const newest = result.body.crate?.max_stable_version;
-					if (!newest || (word.id === 'stable' && semver.major(newest) < 1))
-						errors.push(
-							`${name}: ${word.label}, but crates.io's newest release is ${newest ?? 'missing'}`
+				else if (result.missing) {
+					if (pending)
+						warnings.push(
+							`${name}: not on crates.io yet (admitted before first publish, ${pending.issue})`
 						);
+					else errors.push(`${name}: not on crates.io`);
+				} else {
+					if (pending)
+						errors.push(
+							`${name}: crates.io now serves this crate; remove its pending-first-publish exemption from PENDING_FIRST_PUBLISH in scripts/maturity.mjs`
+						);
+					if (word.id === 'beta' || word.id === 'stable') {
+						const newest = result.body.crate?.max_stable_version;
+						if (!newest || (word.id === 'stable' && semver.major(newest) < 1))
+							errors.push(
+								`${name}: ${word.label}, but crates.io's newest release is ${newest ?? 'missing'}`
+							);
+					}
 				}
 			} else if (registry === 'github-release-oci')
 				unchecked.push(`${name}: GitHub Releases and GHCR (checked at release time)`);
@@ -707,6 +735,11 @@ export async function checkRegistries(inventory, { releaseLag = RELEASE_LAG } = 
 		if (!visited.has(key))
 			errors.push(
 				`${key}: the release-lag exemption names no published unit; remove it from RELEASE_LAG in scripts/maturity.mjs`
+			);
+	for (const key of Object.keys(pendingFirstPublish))
+		if (!visitedCrates.has(key))
+			errors.push(
+				`${key}: the pending-first-publish exemption names no published crates.io unit; remove it from PENDING_FIRST_PUBLISH in scripts/maturity.mjs`
 			);
 	return { errors, warnings, unchecked };
 }
