@@ -98,6 +98,12 @@ fn spec(request: &Request<'_>, mount: &MountDecl) -> Result<MountSpec, PluginErr
     let bad = |key: &str, problem: String| PluginError::config_invalid(&instance.id, key, problem);
     let endpoint = match mount.transport {
         Transport::Stdio => {
+            if request.workspace.config().auth.mode.is_hosted() {
+                return Err(PluginError::mount_unsandboxed(
+                    &instance.id,
+                    request.workspace.config().auth.mode.as_str(),
+                ));
+            }
             let first = mount.command.first().ok_or_else(|| {
                 PluginError::manifest_invalid(&request.manifest.file, "mount.command", "is empty")
             })?;

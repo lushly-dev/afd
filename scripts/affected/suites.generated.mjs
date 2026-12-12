@@ -1428,7 +1428,7 @@ export const SUITES = [
 					"cargo"
 				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo build --locked --release -p umbel-first-party --bin umbel-first-party",
+				"run": "cargo build --locked --release -p umbel-first-party --features store-postgres --bin umbel-first-party",
 				"origin": {
 					"job": "Build binary archive and OCI image",
 					"leg": "Build binary archive and OCI image",

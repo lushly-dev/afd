@@ -12,6 +12,7 @@ fn main() {
             // In a test build (`umbel`'s `testkit` feature), the hold plugin too, which only a
             // workspace that enables it serves (phase 5 step 12's exit test).
             umbel::cli::with_test_plugins(builder)
+                .with_server_identity("umbel-first-party", env!("CARGO_PKG_VERSION"))
                 .with_compiled(umbel::plugins::sdk(
                     umbel_plugin_sources_filesystem::plugin(),
                 ))

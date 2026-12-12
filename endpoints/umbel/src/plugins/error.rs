@@ -18,6 +18,9 @@ pub mod codes {
     pub const MANIFEST_VERSION_RETIRED: &str = "MANIFEST_VERSION_RETIRED";
     /// The host was built without that loader.
     pub const PLUGIN_KIND_UNAVAILABLE: &str = "PLUGIN_KIND_UNAVAILABLE";
+    /// A stdio mount was configured in a hosted mode (`auth.mode` `oauth` or `gateway`), where
+    /// unsandboxed child processes are refused (phase 7 specification section 2.1, D262).
+    pub const PLUGIN_MOUNT_UNSANDBOXED: &str = "PLUGIN_MOUNT_UNSANDBOXED";
     /// The instance configuration fails the schema, or a kind rule.
     pub const PLUGIN_CONFIG_INVALID: &str = "PLUGIN_CONFIG_INVALID";
     /// A grant this host does not provide yet.
@@ -348,6 +351,18 @@ impl PluginError {
             codes::PLUGIN_KIND_UNAVAILABLE,
             format!("plugins.{instance}: this build has no loader for `{kind}` plugins"),
             "Build umbel with the component or mounted feature.".to_owned(),
+        )
+    }
+
+    /// `PLUGIN_MOUNT_UNSANDBOXED`: a stdio mount is refused in hosted modes (`oauth` or `gateway`)
+    /// with no opt-out in phase 7 (D205 (1), D262).
+    pub(crate) fn mount_unsandboxed(instance: &str, mode: &str) -> Self {
+        Self::new(
+            codes::PLUGIN_MOUNT_UNSANDBOXED,
+            format!(
+                "plugins.{instance}: stdio mounts are refused in hosted mode (`auth.mode = \"{mode}\"`) because they spawn unsandboxed child processes"
+            ),
+            "Use an HTTP mount (`transport = \"http\"`) or a sandboxed WebAssembly component plugin (`kind = \"component\"`), or remove this stdio mount from `plugins.enabled` in hosted mode.".to_owned(),
         )
     }
 

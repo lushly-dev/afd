@@ -250,3 +250,50 @@ fn a_child_that_never_answers_is_killed() {
     let error = failed_open(&fx, &ran, "child-timeout", "session-start");
     assert_eq!(error["count"], 1);
 }
+
+#[test]
+fn version_flags_print_exact_line_exit_zero_and_record_nothing() {
+    let fx = Fx::new();
+    let expected = format!("umbel-hook {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let ran = hook(&fx, fixture_bin(), &[flag], b"");
+        assert_eq!(ran.code, Some(0), "{flag}");
+        assert_eq!(ran.stdout, expected, "{flag}");
+        assert_eq!(ran.stderr, "", "{flag}");
+        assert!(
+            !fx.state().exists(),
+            "{flag} must not create state directory or last-error.json"
+        );
+        assert!(fx.calls().is_empty(), "{flag} must not spawn UMBEL_BIN");
+    }
+
+    // An existing last-error.json is neither cleared nor modified by --version / -V.
+    let transcript = fx.transcript("session.jsonl", FIXTURE);
+    let _ = hook(
+        &fx,
+        fixture_bin(),
+        &["claude-code", "no-such-event"],
+        &stop_stdin(&fx, &transcript),
+    );
+    let before = last_error(&fx).expect("last-error.json recorded");
+    for flag in ["--version", "-V"] {
+        let ran = hook(&fx, fixture_bin(), &[flag], b"");
+        assert_eq!(ran.code, Some(0), "{flag}");
+        assert_eq!(ran.stdout, expected, "{flag}");
+        assert_eq!(ran.stderr, "", "{flag}");
+        assert_eq!(
+            last_error(&fx),
+            Some(before.clone()),
+            "{flag} must leave existing last-error.json untouched"
+        );
+    }
+
+    // Extra arguments after --version are not accepted as a version query.
+    let extra = hook(&fx, fixture_bin(), &["--version", "extra"], b"");
+    assert_eq!(extra.stdout, "");
+    assert!(
+        extra.stderr.starts_with("umbel-hook: invalid-arguments:"),
+        "{}",
+        extra.stderr
+    );
+}

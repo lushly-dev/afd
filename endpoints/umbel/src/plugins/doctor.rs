@@ -698,12 +698,15 @@ pub(crate) fn checks(
         .spaces()
         .map(|(spaces, _)| spaces.into_iter().map(|space| space.id).collect())
         .unwrap_or_default();
+    let hosted_mode = workspace_config
+        .filter(|config| config.auth.mode.is_hosted())
+        .map(|config| config.auth.mode.as_str());
     let loaded: Vec<Loaded<'_>> = config
         .instances
         .iter()
         .map(|instance| Loaded {
             instance,
-            found: load(root, instance, catalog),
+            found: load(root, instance, catalog, hosted_mode),
         })
         .collect();
 
@@ -734,7 +737,12 @@ fn failed(error: PluginError) -> Found {
     }
 }
 
-fn load(root: &Path, instance: &PluginInstance, catalog: Option<&CompiledCatalog>) -> Found {
+fn load(
+    root: &Path,
+    instance: &PluginInstance,
+    catalog: Option<&CompiledCatalog>,
+    hosted_mode: Option<&str>,
+) -> Found {
     let resolved = match resolve_source(root, &instance.id, instance.source.as_deref(), catalog) {
         Ok(resolved) => resolved,
         Err(error) => return failed(error),
@@ -763,6 +771,17 @@ fn load(root: &Path, instance: &PluginInstance, catalog: Option<&CompiledCatalog
         return Found::Failed {
             error,
             http_mount: manifest.is_http_mount(),
+        };
+    }
+    if let Some(mode) = hosted_mode
+        && manifest
+            .mount
+            .as_ref()
+            .is_some_and(|mount| mount.transport == Transport::Stdio)
+    {
+        return Found::Failed {
+            error: PluginError::mount_unsandboxed(&instance.id, mode),
+            http_mount: false,
         };
     }
     Found::Manifest {

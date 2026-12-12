@@ -101,6 +101,143 @@ mod stdio {
     }
 
     #[test]
+    fn init_if_empty_initializes_missing_or_empty_dir_and_keeps_existing_workspace() {
+        // 1. Missing directory via --workspace: initializes and serves.
+        let parent = tempfile::tempdir().unwrap();
+        let missing = parent.path().join("fresh-ws");
+        assert!(!missing.exists());
+        let mut server = Process::spawn(
+            parent.path(),
+            &[
+                "--workspace",
+                missing.to_str().unwrap(),
+                "serve",
+                "--stdio",
+                "--init-if-empty",
+            ],
+        );
+        server.send_line(&initialize());
+        let initialized = parse(&server.stdout_line());
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "umbel");
+        let (code, _, stderr) = server.finish();
+        assert_eq!(code, Some(0), "stderr: {stderr:?}");
+        assert!(missing.join("umbel.toml").is_file());
+        assert!(missing.join("spaces/main").is_dir());
+
+        // 2. Empty directory via UMBEL_WORKSPACE: initializes and serves.
+        let empty = tempfile::tempdir().unwrap();
+        let mut cmd = command(parent.path(), &["serve", "--stdio", "--init-if-empty"]);
+        cmd.env("UMBEL_WORKSPACE", empty.path());
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            writeln!(stdin, "{}", initialize()).unwrap();
+            stdin.flush().unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = String::from_utf8(output.stdout).unwrap();
+        let initialized = parse(line.lines().next().expect("initialize response"));
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "umbel");
+        assert!(empty.path().join("umbel.toml").is_file());
+
+        // 3. Already-initialized workspace: does not overwrite umbel.toml and serves.
+        let existing = workspace("config_version = 10\nname = \"kept\"\n");
+        let before = std::fs::read_to_string(existing.path().join("umbel.toml")).unwrap();
+        let mut server = Process::spawn(
+            parent.path(),
+            &[
+                "--workspace",
+                existing.path().to_str().unwrap(),
+                "serve",
+                "--stdio",
+                "--init-if-empty",
+            ],
+        );
+        server.send_line(&initialize());
+        let initialized = parse(&server.stdout_line());
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "umbel");
+        let (code, _, stderr) = server.finish();
+        assert_eq!(code, Some(0), "stderr: {stderr:?}");
+        assert_eq!(
+            std::fs::read_to_string(existing.path().join("umbel.toml")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn init_if_empty_handles_concurrent_first_launches() {
+        use std::io::Write;
+        use std::sync::{Arc, Barrier};
+
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("concurrent-ws");
+        let n = 4;
+        let barrier = Arc::new(Barrier::new(n));
+        let mut handles = Vec::with_capacity(n);
+        for _ in 0..n {
+            let barrier = Arc::clone(&barrier);
+            let cwd = parent.path().to_path_buf();
+            let ws = target.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let mut child = command(
+                    &cwd,
+                    &[
+                        "--workspace",
+                        ws.to_str().unwrap(),
+                        "serve",
+                        "--stdio",
+                        "--init-if-empty",
+                    ],
+                )
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+                {
+                    let mut stdin = child.stdin.take().unwrap();
+                    writeln!(stdin, "{}", initialize()).unwrap();
+                    stdin.flush().unwrap();
+                }
+                child.wait_with_output().unwrap()
+            }));
+        }
+        for (idx, handle) in handles.into_iter().enumerate() {
+            let output = handle.join().unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "client {idx} failed; stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let reply = parse(stdout.lines().next().expect("initialize response"));
+            assert_eq!(
+                reply["result"]["serverInfo"]["name"], "umbel",
+                "client {idx}: {reply}"
+            );
+        }
+        assert!(target.join("umbel.toml").is_file());
+        assert!(
+            !target.join(".umbel-init.lock").exists(),
+            "temporary init lock must be cleaned up"
+        );
+    }
+
+    #[test]
     fn logs_go_to_stderr_never_stdout() {
         let dir = minimal();
         let mut server = Process::spawn(dir.path(), &["--log", "debug", "serve", "--stdio"]);
@@ -283,11 +420,58 @@ mod startup_failures {
             vec!["serve", "--stdio", "--http"],
             vec!["serve", "--stdio", "--bind", "127.0.0.1:0"],
             vec!["serve", "--stdio", "--print-token"],
+            vec!["serve", "--http", "--init-if-empty"],
             vec!["serve", "--no-such-flag"],
         ] {
             let result = failure_of(dir.path(), &args);
             assert_eq!(result["error"]["code"], "INVALID_INPUT", "{args:?}");
         }
+    }
+
+    #[test]
+    fn init_if_empty_refuses_non_empty_dir_and_missing_explicit_workspace() {
+        // Non-empty directory without umbel.toml: refused with WORKSPACE_NOT_EMPTY, untouched.
+        let populated = tempfile::tempdir().unwrap();
+        let note = populated.path().join("notes.txt");
+        std::fs::write(&note, "keep me").unwrap();
+        let result = failure_of(
+            populated.path(),
+            &[
+                "--workspace",
+                populated.path().to_str().unwrap(),
+                "serve",
+                "--stdio",
+                "--init-if-empty",
+            ],
+        );
+        assert_eq!(result["error"]["code"], "WORKSPACE_NOT_EMPTY", "{result}");
+        assert!(!populated.path().join("umbel.toml").exists());
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "keep me");
+
+        // A missing intermediate segment followed by `..` resolves to the non-empty parent and
+        // must still be refused with WORKSPACE_NOT_EMPTY without creating the intermediate dir.
+        let through_missing = populated.path().join("missing").join("..");
+        let result = failure_of(
+            populated.path(),
+            &[
+                "--workspace",
+                through_missing.to_str().unwrap(),
+                "serve",
+                "--stdio",
+                "--init-if-empty",
+            ],
+        );
+        assert_eq!(result["error"]["code"], "WORKSPACE_NOT_EMPTY", "{result}");
+        assert!(!populated.path().join("umbel.toml").exists());
+        assert!(!populated.path().join("missing").exists());
+
+        // Neither --workspace nor UMBEL_WORKSPACE: refused even inside a workspace (never searches upward).
+        let ws = minimal();
+        let nested = ws.path().join("subdir");
+        std::fs::create_dir(&nested).unwrap();
+        let result = failure_of(&nested, &["serve", "--stdio", "--init-if-empty"]);
+        assert_eq!(result["error"]["code"], "INVALID_INPUT", "{result}");
+        assert!(!nested.join("umbel.toml").exists());
     }
 }
 

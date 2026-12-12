@@ -149,13 +149,15 @@ compiled one does. The host still loads components built against world 1.0.0. Bu
 names the target. A component keeps no state between calls and reads time and
 randomness only through `Cx`. Random bytes are written to the journal, so never use them for keys.
 
-**Mounting a server.** Any MCP server over stdio works; AFD's TypeScript (`@lushly-dev/afd-server`),
+**Mounting a server.** Any MCP server over stdio works locally; AFD's TypeScript (`@lushly-dev/afd-server`),
 Python (`afd` with the `mcp` SDK) and Rust (`afd` with its `server` feature, or `umbel-sdk`'s
 `serve_mounted`) servers all do. Mounting a stdio server in `umbel.toml` grants it the host
 operating-system user's file access (including `state/keys/` and every space) until OS sandboxing
 lands ([D205](docs/decisions.md)): clearing the environment, refusing paths under `state/`, and
 dropping extra descriptors on Unix prevent accidental leakage, not malicious reads, so hosted
-deployments should not allow stdio mounts until OS sandboxing is in place. `umbel plugin check path=<dir>` reads the manifest and does not
+modes (`auth.mode = "oauth"` and `auth.mode = "gateway"`) refuse stdio mounts at load with
+`PLUGIN_MOUNT_UNSANDBOXED` ([D262](docs/decisions.md)); use an HTTP mount (`transport = "http"`) or
+a sandboxed WebAssembly component in hosted deployments. `umbel plugin check path=<dir>` reads the manifest and does not
 start the server. `spawn=true` starts it, lists its tools and reports what mounts, what was skipped
 and which descriptions match the `description-injection` rule. It runs the plugin's own program, so
 it is off unless you ask for it.

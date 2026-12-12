@@ -31,6 +31,9 @@ pub mod codes {
     pub const WORKSPACE_UNHEALTHY: &str = "WORKSPACE_UNHEALTHY";
     /// `umbel serve` could not start serving: the address is in use, or stdio did not open.
     pub const SERVER_START_FAILED: &str = "SERVER_START_FAILED";
+    /// `umbel serve --init-if-empty` found a directory holding files and no `umbel.toml`
+    /// (phase 7 specification section 2.4).
+    pub const WORKSPACE_NOT_EMPTY: &str = "WORKSPACE_NOT_EMPTY";
     /// AFD's `ALREADY_EXISTS`, which `init` returns for a directory that holds a workspace.
     pub const ALREADY_EXISTS: &str = afd::error_codes::ALREADY_EXISTS;
 }
@@ -210,6 +213,22 @@ impl WorkspaceError {
             codes::ALREADY_EXISTS,
             format!("{dir} already holds a workspace (umbel.toml exists)"),
             "Choose another directory, or open this one with --workspace.".to_owned(),
+        )
+    }
+
+    /// `WORKSPACE_NOT_EMPTY`: `serve --stdio --init-if-empty` refused a directory that holds files
+    /// and no `umbel.toml` (phase 7 specification section 2.4).
+    #[cfg_attr(not(feature = "cli"), allow(dead_code))]
+    pub(crate) fn not_empty(dir: &Path) -> Self {
+        let dir = dir.display();
+        Self::new(
+            codes::WORKSPACE_NOT_EMPTY,
+            format!(
+                "{dir} is not empty and holds no umbel.toml; --init-if-empty will not write into an existing non-empty folder"
+            ),
+            format!(
+                "Point --workspace or UMBEL_WORKSPACE at an empty or missing directory, or initialize {dir} explicitly with `umbel init {dir}`."
+            ),
         )
     }
 }
