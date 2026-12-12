@@ -363,6 +363,24 @@
 			"publicSurfaces": ["rust-library"]
 		},
 		{
+			"manifest": "endpoints/umbel/embed/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
+			"manifest": "endpoints/umbel/process/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
+			"manifest": "endpoints/umbel/windows/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
 			"manifest": "endpoints/umbel/plugins/hello/Cargo.toml",
 			"family": "umbel",
 			"layer": "endpoint",
@@ -400,6 +418,18 @@
 		},
 		{
 			"manifest": "endpoints/umbel/plugins/context/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
+			"manifest": "endpoints/umbel/plugins/components/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
+			"manifest": "endpoints/umbel/plugins/ideas/Cargo.toml",
 			"family": "umbel",
 			"layer": "endpoint",
 			"publicSurfaces": ["rust-library"]

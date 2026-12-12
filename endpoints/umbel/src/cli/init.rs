@@ -611,6 +611,178 @@ pub(super) fn dir(
     }
 }
 
+/// The lock file coordinating concurrent `serve --stdio --init-if-empty` startups on one fresh
+/// directory, removed as soon as initialization finishes.
+const INIT_LOCK_NAME: &str = ".umbel-init.lock";
+const INIT_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn dir_has_other_entries(dir: &Path) -> Result<bool, WorkspaceError> {
+    let entries = std::fs::read_dir(dir).map_err(|error| WorkspaceError::unwritable(dir, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| WorkspaceError::unwritable(dir, error))?;
+        if entry.file_name() != INIT_LOCK_NAME {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn acquire_init_lock(
+    lock_path: &Path,
+    config_file: &Path,
+) -> Result<std::fs::File, WorkspaceError> {
+    let started = std::time::Instant::now();
+    let file = loop {
+        if std::fs::symlink_metadata(lock_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(WorkspaceError::unwritable(
+                lock_path,
+                "init lock path is a symbolic link",
+            ));
+        }
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)
+        {
+            Ok(file) => break file,
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && (config_file.is_file()
+                        || std::fs::symlink_metadata(lock_path).is_err_and(|meta_err| {
+                            meta_err.kind() == std::io::ErrorKind::PermissionDenied
+                        })) =>
+            {
+                if started.elapsed() >= INIT_LOCK_TIMEOUT {
+                    return Err(WorkspaceError::lock_timeout(
+                        u64::try_from(INIT_LOCK_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                    ));
+                }
+                // On Windows, unlinking the lock file while another waiting client still holds a
+                // handle leaves the path DELETE_PENDING briefly, returning PermissionDenied.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => return Err(WorkspaceError::unwritable(lock_path, error)),
+        }
+    };
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if started.elapsed() >= INIT_LOCK_TIMEOUT {
+                    return Err(WorkspaceError::lock_timeout(
+                        u64::try_from(INIT_LOCK_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(WorkspaceError::unwritable(lock_path, error));
+            }
+        }
+    }
+}
+
+/// For `serve --stdio --init-if-empty` (phase 7 specification section 2.4): resolve the effective
+/// directory from `--workspace` or `UMBEL_WORKSPACE` (never searching upward), and initialize it
+/// if missing or empty. Returns `(resolved_dir, from_flag)` so `serve` opens the exact directory
+/// that was checked while preserving `FoundBy::Flag` vs `FoundBy::Env`. Concurrent first launches
+/// on one fresh directory serialize on a temporary lock file until initialization completes. An
+/// existing workspace (`umbel.toml`) is left alone; a directory holding other files without
+/// `umbel.toml` is refused with `WORKSPACE_NOT_EMPTY`.
+pub(super) fn init_if_empty(
+    flag: &Option<PathBuf>,
+    environment: &super::Environment,
+    bin_name: &str,
+) -> Result<(PathBuf, bool), Refusal> {
+    let explicit = flag
+        .as_deref()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| (path, true))
+        .or_else(|| {
+            environment
+                .workspace
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .map(|value| (Path::new(value), false))
+        });
+    let Some((raw, from_flag)) = explicit else {
+        return Err(refusal(
+            error_codes::INVALID_INPUT,
+            "--init-if-empty requires --workspace <DIR> or UMBEL_WORKSPACE; it never searches upward"
+                .to_owned(),
+            format!(
+                "Pass --workspace <DIR> or set {} to a missing, empty, or initialized workspace directory, such as `{bin_name} --workspace <DIR> serve --stdio --init-if-empty`.",
+                crate::workspace::WORKSPACE_ENV
+            ),
+        ));
+    };
+    let joined = environment.cwd.join(raw);
+    let abs = std::path::absolute(&joined).unwrap_or(joined);
+    // Resolve the longest existing ancestor and collapse `..` so a spelling like
+    // `<nonempty>/missing/..` is checked as `<nonempty>`, never as a missing directory.
+    let dir = resolved(&abs).unwrap_or_else(|| lexical(&abs));
+    let config_file = Layout::new(&dir).config_file();
+    let lock_path = dir.join(INIT_LOCK_NAME);
+
+    // Pre-check before creating anything so a non-empty user folder or non-directory path is
+    // refused untouched.
+    match std::fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(WorkspaceError::unwritable(&dir, error).into_result());
+        }
+        Ok(_) => {
+            let meta = std::fs::metadata(&dir)
+                .map_err(|error| WorkspaceError::unwritable(&dir, error).into_result())?;
+            if !meta.is_dir() {
+                return Err(
+                    WorkspaceError::unwritable(&dir, "path exists and is not a directory")
+                        .into_result(),
+                );
+            }
+            if config_file.is_file() && std::fs::symlink_metadata(&lock_path).is_err() {
+                return Ok((dir, from_flag));
+            }
+            // Only refuse before locking when no concurrent `--init-if-empty` holds the init lock:
+            // a sibling initializer may create `umbel.toml` and workspace subdirectories between
+            // `!config_file.is_file()` and `read_dir`, so checking both lock and config before and
+            // after scanning closes that TOCTOU window while leaving non-empty user folders
+            // untouched.
+            if !config_file.is_file()
+                && std::fs::symlink_metadata(&lock_path).is_err()
+                && dir_has_other_entries(&dir).map_err(WorkspaceError::into_result)?
+                && std::fs::symlink_metadata(&lock_path).is_err()
+                && !config_file.is_file()
+            {
+                return Err(WorkspaceError::not_empty(&dir).into_result());
+            }
+        }
+    }
+
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| WorkspaceError::unwritable(&dir, error).into_result())?;
+    let outcome = {
+        let lock =
+            acquire_init_lock(&lock_path, &config_file).map_err(WorkspaceError::into_result)?;
+        let result = if config_file.is_file() {
+            Ok(())
+        } else if dir_has_other_entries(&dir).map_err(WorkspaceError::into_result)? {
+            Err(WorkspaceError::not_empty(&dir).into_result())
+        } else {
+            Workspace::init(&dir, None)
+                .map(|_| ())
+                .map_err(WorkspaceError::into_result)
+        };
+        let _ = lock.unlock();
+        result
+    };
+    let _ = std::fs::remove_file(&lock_path);
+    outcome.map(|()| (dir, from_flag))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -676,5 +848,47 @@ mod tests {
         let mut admitted = crate::commands::local_mcp_builtins();
         admitted.sort();
         assert_eq!(admitted, exposed);
+    }
+
+    #[test]
+    fn init_if_empty_serializes_concurrent_callers() {
+        let root = tempfile::tempdir().unwrap();
+        for round in 0..16 {
+            let dir = root.path().join(format!("ws-{round}"));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    let cwd = root.path().to_path_buf();
+                    let target = dir.clone();
+                    std::thread::spawn(move || {
+                        let mut env = crate::cli::Environment::from_process();
+                        env.cwd = cwd;
+                        env.workspace = None;
+                        barrier.wait();
+                        let res = super::init_if_empty(&Some(target.clone()), &env, "umbel");
+                        if res.is_ok() {
+                            assert!(
+                                crate::workspace::Workspace::open(&target).is_ok(),
+                                "workspace must be immediately openable after init_if_empty in round {round}"
+                            );
+                        }
+                        res
+                    })
+                })
+                .collect();
+            for handle in handles {
+                let outcome = handle.join().unwrap();
+                assert!(
+                    outcome.is_ok(),
+                    "concurrent --init-if-empty caller failed in round {round}: {:?}",
+                    outcome.err()
+                );
+            }
+            assert!(
+                crate::workspace::Workspace::open(&dir).is_ok(),
+                "workspace must be openable after concurrent init in round {round}"
+            );
+        }
     }
 }

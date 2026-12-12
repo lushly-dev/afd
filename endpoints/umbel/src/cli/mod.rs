@@ -47,6 +47,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use output::Format;
 use parse::{Cli, FormatArg, Verb};
 use serde_json::{Value, json};
+use serve::{fail_on_stderr, names_serve};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write;
@@ -392,12 +393,13 @@ where
         Verb::Serve {
             stdio,
             http,
+            init_if_empty,
             bind,
             person_bind,
             print_token,
             metrics_bind,
         } => {
-            let metrics = match serve_metrics(metrics_bind, environment) {
+            let metrics = match serve::metrics_bind(metrics_bind, environment) {
                 Ok(metrics) => metrics,
                 Err(message) => {
                     return fail_on_stderr(&output::pre_run_failure(
@@ -411,19 +413,38 @@ where
                 (true, false) if bind.is_none() && person_bind.is_none() && !print_token => {
                     serve::Mode::Stdio
                 }
-                (false, true) => serve::Mode::Http { print_token },
+                (false, true) if !init_if_empty => serve::Mode::Http { print_token },
+                (false, true) => {
+                    return fail_on_stderr(&output::pre_run_failure(
+                        error_codes::INVALID_INPUT,
+                        "--init-if-empty is only supported with --stdio; a hosted workspace is configured explicitly, not defaulted",
+                        &format!(
+                            "Run {bin_name} init <DIR> and configure umbel.toml before running {bin_name} serve --http."
+                        ),
+                    ));
+                }
                 _ => {
                     return fail_on_stderr(&output::pre_run_failure(
                         error_codes::INVALID_INPUT,
                         "Choose exactly one transport: --stdio, or --http with the optional --bind, --person-bind and --print-token",
                         &format!(
-                            "Run {bin_name} serve --stdio, or {bin_name} serve --http [--bind <addr>] [--person-bind <addr>] [--print-token]."
+                            "Run {bin_name} serve --stdio [--init-if-empty], or {bin_name} serve --http [--bind <addr>] [--person-bind <addr>] [--print-token]."
                         ),
                     ));
                 }
             };
+            let (workspace_flag, workspace_env) = if init_if_empty {
+                match init::init_if_empty(&cli.workspace, environment, bin_name) {
+                    Ok((dir, true)) => (Some(dir), None),
+                    Ok((dir, false)) => (None, Some(dir.into_os_string())),
+                    Err(failure) => return fail_on_stderr(&failure),
+                }
+            } else {
+                (cli.workspace, None)
+            };
             return Box::pin(serve_host(
-                &cli.workspace,
+                &workspace_flag,
+                workspace_env.as_ref(),
                 &cli.log,
                 (bind, person_bind),
                 environment,
@@ -865,30 +886,6 @@ where
     Some(writers.exit_for(&result))
 }
 
-/// The metrics listener's address (D217): `--metrics-bind`, else `UMBEL_METRICS_BIND` (an empty
-/// one is unset), else none, since metrics are off by default. Loopback only.
-fn serve_metrics(
-    flag: Option<String>,
-    environment: &Environment,
-) -> Result<Option<std::net::SocketAddr>, String> {
-    let chosen = flag.map(|value| (value, "--metrics-bind")).or_else(|| {
-        environment
-            .vars
-            .get("UMBEL_METRICS_BIND")
-            .filter(|value| !value.is_empty())
-            .map(|value| (value.clone(), "UMBEL_METRICS_BIND"))
-    });
-    chosen
-        .map(|(value, source)| crate::metrics::parse_bind(&value, source))
-        .transpose()
-}
-
-/// Whether the arguments name the `serve` verb, loosely: a startup failure of `serve` is written
-/// to stderr, never stdout, even when the arguments do not parse.
-fn names_serve(args: &[OsString]) -> bool {
-    args.iter().skip(1).any(|arg| arg == "serve")
-}
-
 /// Whether `umbel` is invoked as `umbel ... serve ...`. The binary does not turn Ctrl+C into exit
 /// code 130 for it: `serve` stops on SIGINT and SIGTERM with exit code 0.
 pub fn is_serve<I, T>(args: I) -> bool
@@ -899,16 +896,10 @@ where
     Cli::try_parse_from(args).is_ok_and(|cli| matches!(cli.command, Verb::Serve { .. }))
 }
 
-/// A startup failure of `serve`: one failure `CommandResult` as JSON on one line of stderr,
-/// nothing on stdout, exit code 1.
-fn fail_on_stderr(result: &CommandResult<Value>) -> i32 {
-    let line = serde_json::to_string(result).unwrap_or_else(|_| "null".to_owned());
-    let _ = writeln!(std::io::stderr(), "{line}");
-    1
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn serve_host(
     flag: &Option<PathBuf>,
+    workspace_env_override: Option<&OsString>,
     log: &Option<String>,
     bind: (Option<String>, Option<String>),
     environment: &Environment,
@@ -916,7 +907,15 @@ async fn serve_host(
     options: serve::Options,
     out: &mut dyn Write,
 ) -> i32 {
-    let (sealed, _, _) = build_host(flag, log, bind, environment, configure, false);
+    let (sealed, _, _) = build_host(
+        flag,
+        workspace_env_override.or(environment.workspace.as_ref()),
+        log,
+        bind,
+        environment,
+        configure,
+        false,
+    );
     let outcome = match sealed {
         Ok(host) => serve::serve(&host, options, out).await,
         Err(error) => Err(error),
@@ -957,6 +956,7 @@ async fn open_host(
     let read_only_state = command == Some("workspace-doctor");
     let (sealed, located, catalog) = build_host(
         flag,
+        environment.workspace.as_ref(),
         log,
         (None, None),
         environment,
@@ -984,6 +984,7 @@ async fn open_host(
 /// workspace never opened, so `configure` never ran.
 fn build_host(
     flag: &Option<PathBuf>,
+    workspace_env: Option<&OsString>,
     log: &Option<String>,
     bind: (Option<String>, Option<String>),
     environment: &Environment,
@@ -994,11 +995,7 @@ fn build_host(
     Result<Located, WorkspaceError>,
     Option<CompiledCatalog>,
 ) {
-    let located = discover(
-        flag.as_deref(),
-        environment.workspace.as_ref(),
-        &environment.cwd,
-    );
+    let located = discover(flag.as_deref(), workspace_env, &environment.cwd);
     let opened = open_with(&located, log, bind, environment);
     let mut catalog = None;
     let sealed = opened.and_then(|workspace| {
@@ -1333,28 +1330,28 @@ mod tests {
     fn the_metrics_address_comes_from_the_flag_then_the_variable() {
         let mut environment = Environment::from_process();
         environment.vars.remove("UMBEL_METRICS_BIND");
-        assert_eq!(serve_metrics(None, &environment), Ok(None));
+        assert_eq!(serve::metrics_bind(None, &environment), Ok(None));
         environment
             .vars
             .insert("UMBEL_METRICS_BIND".to_owned(), String::new());
-        assert_eq!(serve_metrics(None, &environment), Ok(None));
+        assert_eq!(serve::metrics_bind(None, &environment), Ok(None));
         environment
             .vars
             .insert("UMBEL_METRICS_BIND".to_owned(), "127.0.0.1:9100".to_owned());
         assert_eq!(
-            serve_metrics(None, &environment),
+            serve::metrics_bind(None, &environment),
             Ok(Some("127.0.0.1:9100".parse().unwrap()))
         );
         assert_eq!(
-            serve_metrics(Some("[::1]:9200".to_owned()), &environment),
+            serve::metrics_bind(Some("[::1]:9200".to_owned()), &environment),
             Ok(Some("[::1]:9200".parse().unwrap()))
         );
-        let flag = serve_metrics(Some("0.0.0.0:9200".to_owned()), &environment).unwrap_err();
+        let flag = serve::metrics_bind(Some("0.0.0.0:9200".to_owned()), &environment).unwrap_err();
         assert!(flag.starts_with("--metrics-bind"), "{flag}");
         environment
             .vars
             .insert("UMBEL_METRICS_BIND".to_owned(), "0.0.0.0:9100".to_owned());
-        let variable = serve_metrics(None, &environment).unwrap_err();
+        let variable = serve::metrics_bind(None, &environment).unwrap_err();
         assert!(variable.starts_with("UMBEL_METRICS_BIND"), "{variable}");
     }
 
@@ -1384,7 +1381,7 @@ mod tests {
         drop(run_with_future);
         let serve_host_size =
             future_size_of(|(flag, log, bind, env, mode, out): ServeHostArgs<'_>| {
-                serve_host(flag, log, bind, env, |builder| builder, mode, out)
+                serve_host(flag, None, log, bind, env, |builder| builder, mode, out)
             });
         let run_command_size = future_size_of(
             |(host, command, input, flags, env, writers): (

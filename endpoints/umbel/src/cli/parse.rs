@@ -88,6 +88,10 @@ pub(crate) enum Verb {
         /// Serve over Streamable HTTP on a loopback address.
         #[arg(long)]
         http: bool,
+        /// Initialize the workspace directory first when it is empty or missing (--stdio only;
+        /// requires --workspace or UMBEL_WORKSPACE, never searches upward).
+        #[arg(long)]
+        init_if_empty: bool,
         /// The loopback address to bind (overrides http.bind and UMBEL_HTTP_BIND).
         #[arg(long, value_name = "ADDR")]
         bind: Option<String>,

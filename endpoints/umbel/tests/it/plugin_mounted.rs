@@ -1533,3 +1533,116 @@ fn a_stdio_mount_busy_for_a_moment_starts_once_its_writer_lets_go() {
     release.join().unwrap();
     assert!(host.is_ok(), "{:?}", host.err());
 }
+
+#[tokio::test]
+async fn hosted_modes_refuse_stdio_mounts_and_allow_http_mounts() {
+    use support::gateway::{self, Channel, Setup};
+    use support::hosted::{oauth_config, tls_table, write_tls};
+    use umbel_testkit_idp::TestIdp;
+
+    let kit = TestIdp::start().await.unwrap();
+    let missing_stdio_manifest = fx_manifest(
+        "transport = \"stdio\"\ncommand = [\"bin/does-not-exist\"]",
+        "",
+        "",
+    );
+
+    let http_server = serve(
+        fixture_router(
+            mounted::mount_fixture::Fixture::from_config(&json!({})),
+            None,
+            Seen::default(),
+        ),
+        None,
+    );
+    let http_url = format!("http://127.0.0.1:{}/mcp", http_server.port);
+    let http_manifest = fx_manifest(FX_HTTP, "", "");
+    let http_plugin_cfg = format!(
+        "[plugins]\nenabled = [\"fx\"]\n\n[plugins.fx]\nsource = \"plugins/fx\"\nurl = \"{http_url}\"\nrequired = true\n"
+    );
+    let stdio_required_cfg =
+        "[plugins]\nenabled = [\"fx\"]\n\n[plugins.fx]\nsource = \"plugins/fx\"\n";
+    let stdio_optional_cfg = "[plugins]\nenabled = [\"fx\"]\n\n[plugins.fx]\nsource = \"plugins/fx\"\nrequired = false\n";
+
+    // Build both hosted mode configs (`oauth` and `gateway`) and verify:
+    // 1. Required stdio mount is refused at seal with PLUGIN_MOUNT_UNSANDBOXED (even before
+    //    checking whether the binary exists) and workspace doctor reports the same code.
+    // 2. Optional stdio mount records Status::Failed(PLUGIN_MOUNT_UNSANDBOXED) and spawns nothing.
+    // 3. HTTP mount loads and serves tools normally in both hosted modes.
+    for mode in ["oauth", "gateway"] {
+        let make_ws = |rest: &str| {
+            let text = if mode == "oauth" {
+                oauth_config(&kit, "", "", &format!("{}\n{rest}", tls_table("none")))
+            } else {
+                gateway::config(
+                    &kit,
+                    &Setup {
+                        channel: Channel::Loopback,
+                        rest,
+                        ..Setup::default()
+                    },
+                )
+                .replace(
+                    r#"first_class_tools = ["fixture-whoami", "fixture-touch", "event-list"]"#,
+                    r#"first_class_tools = ["event-list"]"#,
+                )
+            };
+            let dir = workspace(&text);
+            if mode == "oauth" {
+                write_tls(dir.path(), &kit);
+            } else {
+                gateway::write_keys(dir.path(), &kit);
+            }
+            dir
+        };
+
+        let required_ws = make_ws(stdio_required_cfg);
+        plugin_dir(required_ws.path(), "fx", &missing_stdio_manifest);
+        let err = error_of(open(required_ws.path()));
+        assert_eq!(err.code(), "PLUGIN_MOUNT_UNSANDBOXED", "{mode}: {err}");
+        assert!(err.message().contains(mode), "{mode}: {err}");
+
+        let report = umbel::doctor::inspect(umbel::workspace::discover(
+            Some(required_ws.path()),
+            None,
+            required_ws.path(),
+        ));
+        let sources = report
+            .checks
+            .iter()
+            .find(|c| c.id == "plugins.sources")
+            .expect("plugins.sources check");
+        assert_eq!(
+            sources.status,
+            umbel::doctor::CheckStatus::Fail,
+            "{mode}: {sources:?}"
+        );
+        assert!(
+            sources.message.contains("PLUGIN_MOUNT_UNSANDBOXED"),
+            "{mode}: {sources:?}"
+        );
+
+        let optional_ws = make_ws(stdio_optional_cfg);
+        plugin_dir(optional_ws.path(), "fx", &missing_stdio_manifest);
+        let ran = support::cli(optional_ws.path(), &["plugin", "show", "plugin=fx"]).await;
+        assert_eq!(ran.code, 0, "{mode} optional: {}", ran.stdout);
+        let details = ran.json()["data"].clone();
+        assert_eq!(details["instance"]["status"], "failed", "{mode}: {details}");
+        assert_eq!(
+            details["instance"]["error"]["code"], "PLUGIN_MOUNT_UNSANDBOXED",
+            "{mode}: {details}"
+        );
+        assert_eq!(details["commands"], json!([]), "{mode}: {details}");
+
+        let http_ws = make_ws(&http_plugin_cfg);
+        plugin_dir(http_ws.path(), "fx", &http_manifest);
+        let shown = support::cli(http_ws.path(), &["plugin", "show", "plugin=fx"]).await;
+        assert_eq!(shown.code, 0, "{mode} http show: {}", shown.stdout);
+        let details = shown.json()["data"].clone();
+        assert_eq!(details["instance"]["status"], "loaded", "{mode}: {details}");
+        let echo = support::cli(http_ws.path(), &["fx", "echo", "text=hosted-ok"]).await;
+        assert_eq!(echo.code, 0, "{mode} http call: {}", echo.stdout);
+        assert_eq!(echo.json()["success"], true, "{mode}: {}", echo.stdout);
+    }
+    drop(http_server);
+}

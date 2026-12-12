@@ -131,7 +131,7 @@ jobs:
 
       - name: Build umbel-first-party release binary
         working-directory: endpoints/umbel
-        run: cargo build --locked --release -p umbel-first-party --bin umbel-first-party
+        run: cargo build --locked --release -p umbel-first-party --features store-postgres --bin umbel-first-party
 
       - name: Pack tarball, checksums and OCI image from the exact built binary
         id: pack
