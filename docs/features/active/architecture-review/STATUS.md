@@ -77,7 +77,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1751](https://github.com/lushly-dev/afd/issues/1751) cli: output, errors and exit codes made for agents, opt-in through AFD_FORMAT; merged in #4424 (Python parity is #4198; the default flips in #4265)
 
-- [#4204](https://github.com/lushly-dev/afd/issues/4204) cli: JSON success output for connect, status and validate (follow-up to #1751)
+- [#4204](https://github.com/lushly-dev/afd/issues/4204) cli: JSON success output for connect, status and validate (follow-up to #1751); merged in #5024
 
 - [#4265](https://github.com/lushly-dev/afd/issues/4265) cli: make the agent output and exit codes the default; `breaking` under #4446, held until afd-npm's 4.0.0 window opens
 

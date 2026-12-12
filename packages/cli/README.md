@@ -342,6 +342,20 @@ comparison.
 | `--timeout <ms>` | Connection timeout. Default: 30000 |
 | `--no-reconnect` | Save the connection with auto-reconnect off, so `afd shell` does not reconnect it when it drops. One-shot commands never reconnect |
 | `-H, --header <header>` | Request header `"Name: value"`, repeatable. Not saved |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
+
+### disconnect
+
+| Option | Description |
+|--------|-------------|
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
+
+### status
+
+| Option | Description |
+|--------|-------------|
+| `-H, --header <header>` | Request header `"Name: value"`, repeatable |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 
 ### auth
 
@@ -405,6 +419,8 @@ comparison.
 | `--execute` | Also call read-only tools (`annotations.readOnlyHint: true` or `_meta.mutation: false`) and validate their result; skips mutation, destructive, and unmarked tools |
 | `--strict` | Treat warnings as errors |
 | `-v, --verbose` | Show detailed results |
+| `-H, --header <header>` | Request header `"Name: value"`, repeatable |
+| `-f, --format <format>` | Output format (json, text). Default: text, or `AFD_FORMAT` ([Output Formats](#output-formats)) |
 
 ### shell
 

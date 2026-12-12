@@ -55,12 +55,17 @@ export function getClient(): McpClient | null {
 	return activeClient;
 }
 
+/** Get the transport of the active in-process client, if opened through this module. */
+export function getActiveTransport(): CliTransport | undefined {
+	return activeClientAuth?.transport;
+}
+
 /** Replace the active in-process client. */
 export function setClient(client: McpClient | null): void {
-	activeClient = client;
-	if (!client) {
+	if (client !== activeClient) {
 		activeClientAuth = null;
 	}
+	activeClient = client;
 }
 
 /**

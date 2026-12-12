@@ -106,6 +106,26 @@ export function exitCodeFor(
 }
 
 /**
+ * Serialize `value` as JSON with DEL (`0x7f`) and C1 control characters (`0x80`–`0x9f`)
+ * escaped as `\u00xx`. `JSON.stringify` escapes C0 (`0x00`–`0x1f`) only, so without this
+ * server-controlled text could emit raw 8-bit CSI (`0x9b`) or OSC (`0x9d`) to a terminal,
+ * while `JSON.parse` still restores the exact original value.
+ */
+function safeJson(value: unknown, space?: number): string {
+	const json = JSON.stringify(value, null, space);
+	let out = '';
+	let start = 0;
+	for (let i = 0; i < json.length; i++) {
+		const code = json.charCodeAt(i);
+		if (code >= 0x7f && code <= 0x9f) {
+			out += `${json.slice(start, i)}\\u${code.toString(16).padStart(4, '0')}`;
+			start = i + 1;
+		}
+	}
+	return start === 0 ? json : out + json.slice(start);
+}
+
+/**
  * Print a failure the CLI raises itself (a refused argument, no connection) and exit. With
  * `json` it is a `CommandResult` failure on stdout, as a server's failure is, on one line so a
  * reader of `afd stream`'s one-chunk-per-line output can parse it too; otherwise the message
@@ -119,7 +139,7 @@ export function exitWithFailure(
 ): never {
 	// A command without -f follows the default, so a piped `afd connect` fails in JSON too.
 	if ((format ?? defaultFormat()) === 'json') {
-		console.log(JSON.stringify({ success: false, error }));
+		console.log(safeJson({ success: false, error }));
 	} else {
 		console.error(chalk.red('Error:'), sanitizeForTerminal(error.message));
 		console.error(chalk.dim('Suggestion:'), terminalText(error.suggestion ?? ''));
@@ -161,7 +181,7 @@ export function printResult<T>(result: CommandResult<T>, options: OutputOptions 
 	const { format = 'text', verbose = false } = options;
 
 	if (format === 'json') {
-		console.log(JSON.stringify(result, null, 2));
+		console.log(safeJson(result, 2));
 		return;
 	}
 
@@ -236,7 +256,7 @@ export function printTools(tools: McpTool[], options: OutputOptions = {}): void 
 	const { format = 'text' } = options;
 
 	if (format === 'json') {
-		console.log(JSON.stringify(tools, null, 2));
+		console.log(safeJson(tools, 2));
 		return;
 	}
 

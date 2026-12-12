@@ -18,6 +18,7 @@ import {
 	closeClient,
 	createCliClient,
 	ensureConnected,
+	getActiveTransport,
 	getClient,
 	headersOrExit,
 	inferTransport,
@@ -192,6 +193,18 @@ describe('tryConnect', () => {
 		expect(await tryConnect()).toEqual({ client: live });
 		expect(await tryConnect({ url: 'http://saved.example/mcp' })).toEqual({ client: live });
 		expect(mocks.createClient).not.toHaveBeenCalled();
+	});
+
+	it('clears the active transport when setClient replaces the client', async () => {
+		const first = makeClient();
+		const second = makeClient();
+		mocks.createClient.mockReturnValue(first);
+
+		await tryConnect();
+		expect(getActiveTransport()).toBe('sse');
+
+		setClient(second);
+		expect(getActiveTransport()).toBeUndefined();
 	});
 });
 
