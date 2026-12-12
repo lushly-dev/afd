@@ -81,6 +81,6 @@ fn greet(input: &Value, cx: &Cx) -> Outcome {
     success(json!({ "greeting": format!("{salutation}, {name}!"), "space": space, "at": at }))
 }
 
-// The component build: the exports of `umbel:plugin/plugin@1.0.0`, routed to `Hello`.
+// The component build: the exports of `umbel:plugin/plugin@1.1.0`, routed to `Hello`.
 #[cfg(feature = "component")]
 umbel_sdk::export_component!(Hello);

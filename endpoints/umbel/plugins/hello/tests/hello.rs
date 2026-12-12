@@ -91,3 +91,44 @@ async fn a_space_override_of_the_pack_changes_the_salutation_in_that_space_only(
         .await;
     assert_eq!(casual.data.unwrap()["greeting"], "Hey, Ada!");
 }
+
+#[test]
+fn component_manifest_matches_manifests_component_and_referenced_files_exist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root_manifest = std::fs::read_to_string(root.join("umbel-plugin.toml")).unwrap();
+    let canonical_manifest =
+        std::fs::read_to_string(root.join("manifests/component.toml")).unwrap();
+    assert_eq!(
+        root_manifest, canonical_manifest,
+        "umbel-plugin.toml must stay identical to manifests/component.toml"
+    );
+
+    let mut manifest =
+        umbel::plugins::Manifest::parse(&root_manifest, "umbel-plugin.toml").unwrap();
+    assert_eq!(manifest.plugin.id, "hello");
+    assert_eq!(manifest.plugin.kind, umbel::plugins::PluginKind::Component);
+    assert_eq!(
+        manifest.component.as_ref().map(|c| c.path.as_str()),
+        Some("hello.wasm")
+    );
+    assert!(!manifest.commands.is_empty());
+    assert!(!manifest.packs.is_empty());
+    assert!(!manifest.skills.is_empty());
+    assert!(manifest.config.is_some());
+
+    // `hello.wasm` is a build artifact, not committed; validate every other referenced file via
+    // the host's own file validator (schemas, packs, and skills).
+    manifest.component = None;
+    let files = umbel::plugins::DirFiles::new(root).unwrap();
+    manifest
+        .validate_files(&files)
+        .expect("referenced schemas, packs, and skills must exist and validate");
+
+    for pack in &manifest.packs {
+        assert!(
+            root.join(&pack.path).join("pack.toml").is_file(),
+            "missing pack.toml in {}",
+            pack.path
+        );
+    }
+}
