@@ -45,14 +45,14 @@ def owner_labels_or_refuse(
         )
 
 
-def parked_or_refuse(issue: dict[str, Any]) -> None:
-    """Refuse to claim an issue the owner parked, a renewal included, before any write."""
+def parked_or_refuse(issue: dict[str, Any], done: str = "claimed") -> None:
+    """Refuse to claim or reserve an issue the owner parked, before any write."""
     from botcore_factory.gateway.service import refuse
 
     if PARKED in issue.get("labels", []):
         raise refuse(
             "NOT_DISPATCHABLE",
-            f"Issue {issue['number']} is parked by the owner ({PARKED}); nothing was claimed",
+            f"Issue {issue['number']} is parked by the owner ({PARKED}); nothing was {done}",
             f"Leave it until the owner removes {PARKED}: no work and no questions on it",
             number=issue["number"],
         )

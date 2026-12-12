@@ -728,3 +728,66 @@ def test_a_writer_s_token_is_never_kept_in_the_gateway_s_files(gateway):
         path for path in data.rglob("*") if path.is_file() and secret.encode() in path.read_bytes()
     ]
     assert kept == []
+
+
+def test_issue_reservation_over_http_binds_bearer_token_and_redacts_receipt_from_journal(gateway):
+    client, tokens, data, _, _ = gateway
+    foreman_a = token_store(data).issue("foreman", "agent", "foreman@desk-a")[1]
+    foreman_b = token_store(data).issue("foreman", "agent", "foreman@desk-b")[1]
+
+    reserved = call(
+        client, foreman_a, "foreman", "issue-reserve", repo=REPO, number=104, scope="proposal"
+    )
+    assert reserved["success"], reserved
+    receipt = reserved["data"]["receipt"]
+    assert receipt["holder"]["actor"] == "foreman@desk-a"
+    assert receipt["holder"]["route"] == "foreman"
+    assert "tokenId" in receipt["holder"]
+
+    # Another bearer token on the same route cannot reserve or verify with foreman_a's receipt.
+    contended = call(
+        client, foreman_b, "foreman", "issue-reserve", repo=REPO, number=104, scope="proposal"
+    )
+    assert contended["error"]["code"] == "ALREADY_RESERVED"
+    wrong_caller = call(
+        client,
+        foreman_b,
+        "foreman",
+        "issue-reservation-verify",
+        repo=REPO,
+        number=104,
+        scope="proposal",
+        receipt=receipt,
+    )
+    assert wrong_caller["error"]["code"] == "RECEIPT_MISMATCH"
+
+    # Same bearer token verifies exact scope, and lane verifies with expected_holder.
+    verified = call(
+        client,
+        foreman_a,
+        "foreman",
+        "issue-reservation-verify",
+        repo=REPO,
+        number=104,
+        scope="proposal",
+        receipt=receipt,
+    )
+    assert verified["success"] and verified["data"]["admitted"] is True
+    lane_verified = call(
+        client,
+        tokens["lane"],
+        "lane",
+        "issue-reservation-verify",
+        repo=REPO,
+        number=104,
+        scope="proposal",
+        receipt=receipt,
+        expected_holder=receipt["holder"],
+    )
+    assert lane_verified["success"] and lane_verified["data"]["admitted"] is True
+
+    # Journal records issue-reserve without leaking the receipt signature.
+    journal_files = list((data / "journal").glob("*.jsonl"))
+    assert any(b'"issue-reserve"' in path.read_bytes() for path in journal_files)
+    sig = receipt["signature"].encode()
+    assert all(sig not in path.read_bytes() for path in journal_files)

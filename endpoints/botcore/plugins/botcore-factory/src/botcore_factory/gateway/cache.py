@@ -84,7 +84,15 @@ NUMBERED: dict[str, tuple[tuple[str, ...], tuple[int, ...] | None]] = {
 }
 
 #: Keys only the one-issue read carries; a patched row keeps a scan row's shape.
-_ISSUE_ONLY = ("closedBy", "type", "parent", "subIssues", "acceptedAt", "editedAt")
+_ISSUE_ONLY = (
+    "closedBy",
+    "closedByTruncated",
+    "type",
+    "parent",
+    "subIssues",
+    "acceptedAt",
+    "editedAt",
+)
 _ONE = {"issues": "issue", "pulls": "pull"}
 
 

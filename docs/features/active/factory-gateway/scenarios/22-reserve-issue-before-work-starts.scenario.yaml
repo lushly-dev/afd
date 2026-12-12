@@ -1,0 +1,164 @@
+# JTBD scenario for pre-start issue reservations (#4976).
+# Runs against the foreman endpoint (the `gateway-foreman` host). Every step runs as the foreman's
+# test actor, so this job shows acquiring, idempotent retry without lifetime extension, scope conflict,
+# authoritative readback without mutating GitHub, admission verification (matching vs mismatched scope),
+# and release invalidating the previous receipt. Multi-caller contention, concurrent threads, expiry
+# and safe reacquisition, changed ownership, and stale/unavailable ownership evidence are covered by
+# tests/test_gateway_reservations.py and tests/test_gateway_server.py.
+name: Reserve one issue before work starts and verify at admission
+description: >-
+  When staffing selects one repository issue for an exact scope before starting work, I want to
+  atomically reserve that issue and verify the authenticated receipt against live ownership at
+  admission, without claiming the issue or marking it in progress, so that stale generations,
+  mismatched scopes and conflicting ownership cannot admit work.
+job: reserve-issue-before-work-starts
+tags: [mvp]
+fixture:
+  file: fixtures/gateway.json
+steps:
+  - description: Reserve open, clear issue 104 for proposal scope and receive an authenticated receipt
+    command: issue-reserve
+    input:
+      repo: example-org/example-repo
+      number: 104
+      scope: proposal
+      ttl_seconds: 900
+    expect:
+      success: true
+      data:
+        created: true
+        reservation:
+          repo: example-org/example-repo
+          number: 104
+          scope: proposal
+          generation: 1
+          issuedAt: "2030-02-03T10:00:00Z"
+          expiresAt: "2030-02-03T10:15:00Z"
+          active: true
+        receipt:
+          version: 1
+          repo: example-org/example-repo
+          number: 104
+          scope: proposal
+          generation: 1
+          expiresAt: "2030-02-03T10:15:00Z"
+          signature: { matches: "^[0-9a-f]{64}$" }
+        ownership:
+          authoritative: true
+          clear: true
+  - description: An identical retry returns the same reservation without extending its lifetime
+    command: issue-reserve
+    input:
+      repo: example-org/example-repo
+      number: 104
+      scope: proposal
+      ttl_seconds: 1800
+    expect:
+      success: true
+      data:
+        created: false
+        reservation:
+          generation: 1
+          expiresAt: "2030-02-03T10:15:00Z"
+        receipt:
+          generation: 1
+          expiresAt: "2030-02-03T10:15:00Z"
+  - description: Reserving the same issue for a different scope while active is refused
+    command: issue-reserve
+    input:
+      repo: example-org/example-repo
+      number: 104
+      scope: implementation
+    expect:
+      success: false
+      error:
+        code: ALREADY_RESERVED
+        suggestion: { contains: issue-reservation-get }
+  - description: Reserving an issue that already has an open linked pull request is refused
+    command: issue-reserve
+    input:
+      repo: example-org/example-repo
+      number: 101
+      scope: proposal
+    expect:
+      success: false
+      error:
+        code: OWNERSHIP_CONFLICT
+  - description: Authoritative readback shows the active reservation and clear ownership without exposing the receipt signature
+    command: issue-reservation-get
+    input:
+      repo: example-org/example-repo
+      number: 104
+    expect:
+      success: true
+      data:
+        status: active
+        generation: 1
+        reservation:
+          scope: proposal
+          generation: 1
+          active: true
+        ownership:
+          authoritative: true
+          clear: true
+  - description: Reservation alone never claims the issue or sets status:in-progress on GitHub
+    command: issue-get
+    input:
+      repo: example-org/example-repo
+      number: 104
+    expect:
+      success: true
+      data:
+        labels: [needs:decision]
+  - description: Admission verification accepts the authenticated receipt for its exact proposal scope
+    command: issue-reservation-verify
+    input:
+      repo: example-org/example-repo
+      number: 104
+      scope: proposal
+      receipt: "${{ steps[0].data.receipt }}"
+    expect:
+      success: true
+      data:
+        admitted: true
+        reservation:
+          generation: 1
+          scope: proposal
+        ownership:
+          authoritative: true
+          clear: true
+  - description: A proposal receipt cannot authorize implementation at admission
+    command: issue-reservation-verify
+    input:
+      repo: example-org/example-repo
+      number: 104
+      scope: implementation
+      receipt: "${{ steps[0].data.receipt }}"
+    expect:
+      success: false
+      error:
+        code: RECEIPT_MISMATCH
+        details:
+          field: scope
+  - description: Releasing the reservation clears active hold while keeping its generation
+    command: issue-reservation-release
+    input:
+      repo: example-org/example-repo
+      number: 104
+    expect:
+      success: true
+      data:
+        released: true
+        changed: true
+        generation: 1
+  - description: After release, the previous receipt cannot admit work
+    command: issue-reservation-verify
+    input:
+      repo: example-org/example-repo
+      number: 104
+      scope: proposal
+      receipt: "${{ steps[0].data.receipt }}"
+    expect:
+      success: false
+      error:
+        code: RESERVATION_STALE

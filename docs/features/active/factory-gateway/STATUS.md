@@ -1883,6 +1883,38 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     ([#3472](https://github.com/lushly-dev/afd/issues/3472)) removes owner credentials from cell
     hosts.
 
+- 2026-12-12: pre-start issue reservations and authoritative admission verification
+  ([#4976](https://github.com/lushly-dev/afd/issues/4976), in
+  [#4998](https://github.com/lushly-dev/afd/pull/4998), branch
+  `t3/factory-gateway-security-admission`).
+  - **Gateway (`gateway/reservations.py`, `commands.py`, `config.py`, `records.py`, `state.py`,
+    `github_app.py`, `cache.py`, `owner_holds.py`, `docs.py`):** added `issue-reserve`,
+    `issue-reservation-get`, `issue-reservation-verify`, and `issue-reservation-release`.
+    Reservations live only in `state.json` (never writing to GitHub, never claiming an issue,
+    never setting `status:in-progress` or creating a lane entry) and issue an HMAC-SHA256
+    authenticated receipt signed with `<data_dir>/reservation.key` (owner-only file checks on
+    POSIX and `open_private` ACLs on Windows; read-only verify never creates the key) bound to
+    repository, issue number, exact scope, authenticated holder (`actor`, `route`, `tokenId`),
+    monotonic generation and expiry. Acquisition runs atomically under `state.lock`, returns the
+    same reservation without extending lifetime on identical retry, and enforces existing admission
+    gates and live ownership checks (closed, `status:parked`, unaccepted outside authors, live
+    claims, `status:in-progress`, assignees, open/merged closing PRs, stale or uncertain evidence
+    including `GitHubApp.issue` `closedByTruncated` on pagination or `null` nodes). Verification
+    authenticates the receipt, re-validates slot, expiry, active holder token (`HOLDER_REVOKED`)
+    and freshness under `state.lock` after live GitHub reads, and rejects tampered receipts,
+    mismatched fields (including a `proposal` receipt for `implementation`), stale generations,
+    expired holds, changed ownership (including intervening claim/release and close/reopen cycles),
+    and stale/uncertain/unavailable evidence. `GatewayState.put` now writes/fsyncs/replaces before
+    publishing to in-memory state. Journal redaction omits receipt signatures.
+  - **Checks:** JTBD scenario `22-reserve-issue-before-work-starts.scenario.yaml` (on the foreman
+    route), `tests/test_gateway_reservations.py`, `tests/test_github_app.py` (`closedByTruncated`),
+    and HTTP + journal-redaction tests in `tests/test_gateway_server.py`.
+  - **G4 blocker link:** linked G3 ([#3471](https://github.com/lushly-dev/afd/issues/3471)) as a
+    native GitHub `blocked_by` dependency on deferred G4
+    ([#3472](https://github.com/lushly-dev/afd/issues/3472)).
+  - **Open:** Botcore release and gateway deploy on `ghostwheel` (owner); Trillium consumption is
+    tracked separately.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |

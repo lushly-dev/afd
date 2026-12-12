@@ -307,14 +307,19 @@ class GitHubApp:
         issue["subIssues"] = int((node.get("subIssuesSummary") or {}).get("total") or 0)
         self._older_intake_events(repo, number, node)
         issue["acceptedAt"], issue["editedAt"] = _intake_times(node, self.owner, self.bot)
-        closing = (node.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+        closing_conn = node.get("closedByPullRequestsReferences") or {}
+        closing = closing_conn.get("nodes") or []
+        has_more = bool((closing_conn.get("pageInfo") or {}).get("hasNextPage"))
+        has_unreadable = any(not isinstance(pull, dict) for pull in closing)
         issue["closedBy"] = sorted(
             pull["number"]
             for pull in closing
             # A pull request the App may not read comes back as null.
-            if pull
+            if isinstance(pull, dict)
             and (pull.get("repository") or {}).get("nameWithOwner", "").lower() == repo.lower()
         )
+        if has_more or has_unreadable:
+            issue["closedByTruncated"] = True
         return issue
 
     def _older_intake_events(self, repo: str, number: int, node: dict[str, Any]) -> None:
@@ -1307,6 +1312,7 @@ _INTAKE_NODES = """pageInfo { hasPreviousPage startCursor }
         ... on RenamedTitleEvent { createdAt }
       }"""
 _CLOSED_BY = """closedByPullRequestsReferences(first: 50, includeClosedPrs: true) {
+      pageInfo { hasNextPage }
       nodes { number repository { nameWithOwner } }
     }
     lastEditedAt

@@ -2123,3 +2123,40 @@ def test_an_issue_without_the_label_costs_no_older_page(github):
     mock.graphql.append({"data": {"repository": {"issue": _issue(5) | page}}})
     assert app.issue(REPO, 5)["acceptedAt"] is None
     assert [r.url.path for r in mock.requests].count("/graphql") == 1
+
+
+def test_issue_marks_closed_by_truncated_on_has_next_page_or_null_node(github):
+    """#4976: incomplete closing-PR references propagate closedByTruncated so reservation
+    admission fails closed rather than treating the issue as clear."""
+    app, mock, _ = github
+    pr_node = {"number": 42, "repository": {"nameWithOwner": REPO}}
+
+    # Complete single page -> no truncation flag.
+    clean = _issue(10) | {
+        "closedByPullRequestsReferences": {"pageInfo": {"hasNextPage": False}, "nodes": [pr_node]}
+    }
+    mock.graphql.append({"data": {"repository": {"issue": clean}}})
+    got_clean = app.issue(REPO, 10)
+    assert got_clean["closedBy"] == [42]
+    assert "closedByTruncated" not in got_clean
+
+    # hasNextPage=True -> truncated.
+    paged = _issue(11) | {
+        "closedByPullRequestsReferences": {"pageInfo": {"hasNextPage": True}, "nodes": [pr_node]}
+    }
+    mock.graphql.append({"data": {"repository": {"issue": paged}}})
+    got_paged = app.issue(REPO, 11)
+    assert got_paged["closedBy"] == [42]
+    assert got_paged["closedByTruncated"] is True
+
+    # Null node (unreadable PR) -> truncated.
+    unreadable = _issue(12) | {
+        "closedByPullRequestsReferences": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [pr_node, None],
+        }
+    }
+    mock.graphql.append({"data": {"repository": {"issue": unreadable}}})
+    got_unreadable = app.issue(REPO, 12)
+    assert got_unreadable["closedBy"] == [42]
+    assert got_unreadable["closedByTruncated"] is True

@@ -69,6 +69,26 @@ class Writers(_Model):
     lease_hours: float = Field(default=168, gt=0, alias="leaseHours")
 
 
+class Reservations(_Model):
+    """Pre-start issue reservations bound to scope, holder, generation and expiry (#4976)."""
+
+    #: Default lifetime of a pre-start reservation in seconds.
+    ttl_seconds: int = Field(default=900, ge=1, le=86_400, alias="ttlSeconds")
+    #: Maximum lifetime a caller may ask for in seconds.
+    max_ttl_seconds: int = Field(default=3600, ge=1, le=86_400, alias="maxTtlSeconds")
+    #: Maximum age in seconds of upstream ownership evidence before admission rejects it as stale.
+    max_evidence_age_seconds: int = Field(default=30, ge=1, le=300, alias="maxEvidenceAgeSeconds")
+
+    @model_validator(mode="after")
+    def _ttl_within_max(self) -> Reservations:
+        if self.ttl_seconds > self.max_ttl_seconds:
+            raise ValueError(
+                f"reservations.ttlSeconds ({self.ttl_seconds}) cannot exceed "
+                f"reservations.maxTtlSeconds ({self.max_ttl_seconds})"
+            )
+        return self
+
+
 class GitHubAppConfig(_Model):
     """The App the gateway writes as. Neither id is secret; the private key is a file on the
     gateway's machine, passed to ``serve --app-key``."""
@@ -120,6 +140,7 @@ class GatewayConfig(_Model):
     cache: Cache = Field(default_factory=lambda: Cache())
     journal: Journal = Field(default_factory=lambda: Journal())
     writers: Writers = Field(default_factory=lambda: Writers())
+    reservations: Reservations = Field(default_factory=lambda: Reservations())
     #: Each repository's trusted-author list (#4343), a path the gateway reads from the
     #: repository's default branch, never a branch's copy: issue-claim holds an issue from an
     #: account not on it until the owner adds intake:accepted. A repository it does not name has
