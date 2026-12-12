@@ -169,9 +169,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -186,6 +183,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Compact multi-select picker editor for dense violet-data-grid cells.",
 	"tag": "violet-data-grid-multi-picker",
 	"usage": []
 }

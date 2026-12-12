@@ -199,9 +199,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -218,6 +215,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Compact linked-record reference picker editor for violet-data-grid cells.",
 	"tag": "violet-data-grid-reference-picker",
 	"usage": []
 }

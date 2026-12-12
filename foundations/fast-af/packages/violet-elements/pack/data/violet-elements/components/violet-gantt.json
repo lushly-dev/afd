@@ -247,9 +247,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -279,6 +276,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Virtualized calendar-day Gantt chart for scheduling timelines.",
 	"tag": "violet-gantt",
 	"usage": []
 }

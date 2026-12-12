@@ -878,6 +878,7 @@
       "default": "./dist/theme/violet-theme-builtin.js"
     },
     "./custom-elements.json": "./custom-elements.json",
+    "./state-contracts.json": "./state-contracts.json",
     "./tokens/*": "./tokens/*",
     "./pack/*": "./dist/pack/*",
     "./package.json": "./package.json"
@@ -892,7 +893,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.lib.json && node scripts/strip-style-comments.mjs && node scripts/export-pack.mjs",
+    "build": "tsc -p tsconfig.lib.json && node scripts/strip-style-comments.mjs && node scripts/state-contracts.mjs --check && node scripts/export-pack.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.spec.json",
     "dev": "tsc -p tsconfig.lib.json --watch",
     "clean": "rimraf dist",
@@ -905,8 +906,9 @@
     "theme:build": "node ./scripts/build-runtime-theme.mjs",
     "icons:build": "node ./scripts/build-icons.mjs",
     "cem:analyze": "cem analyze --config custom-elements-manifest.config.js && node ./scripts/normalize-custom-elements.mjs",
-    "verify:exports": "node ./scripts/verify-package-exports.mjs",
+    "verify:exports": "node --test scripts/state-contracts.test.mjs && node ./scripts/verify-package-exports.mjs",
     "taxonomy:check": "node --test scripts/check-attribute-taxonomy.test.mjs && node scripts/check-attribute-taxonomy.mjs",
+    "state-contracts:build": "node scripts/state-contracts.mjs",
     "pack:build": "node scripts/build-pack.mjs"
   },
   "dependencies": {
@@ -919,6 +921,7 @@
   "files": [
     "dist",
     "custom-elements.json",
+    "state-contracts.json",
     "tokens",
     "README.md"
   ],

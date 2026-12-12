@@ -1,6 +1,7 @@
 {
   "tag": "violet-tooltip",
   "summary": "Short plain-text hint shown on hover or focus of the element it wraps or is anchored to; never for essential or interactive content.",
+  "stateless": "Opens on hover and focus for a short hint; presentation, not a choice.",
   "usage": [
     {
       "id": "tooltip.trigger",

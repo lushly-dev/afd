@@ -1,0 +1,5 @@
+{
+  "tag": "violet-data-grid-pill-select",
+  "summary": "Compact single-select pill editor for violet-data-grid cells.",
+  "stateless": "Edits a cell inside violet-data-grid and is bound through the grid; deferred to #4977."
+}

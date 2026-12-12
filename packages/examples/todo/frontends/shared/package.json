@@ -8,6 +8,7 @@
 		"./styles.css": "./src/styles.css",
 		"./page-suite": "./test/page-suite.ts",
 		"./result-view-suite": "./test/result-view-suite.ts",
+		"./state-contracts-suite": "./test/state-contracts-suite.ts",
 		"./*": "./src/*.ts"
 	},
 	"scripts": {

@@ -198,9 +198,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -230,6 +227,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "File explorer for browsing hierarchical folders and files.",
 	"tag": "violet-file-explorer",
 	"usage": []
 }

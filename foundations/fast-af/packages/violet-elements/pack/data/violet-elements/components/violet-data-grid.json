@@ -513,9 +513,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -550,6 +547,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Virtualized data grid with sorting, selection and inline cell editing.",
 	"tag": "violet-data-grid",
 	"usage": []
 }
