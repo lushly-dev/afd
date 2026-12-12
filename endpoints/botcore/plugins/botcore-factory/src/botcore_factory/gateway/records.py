@@ -53,6 +53,8 @@ WRITE_COMMANDS = {
     "review-record",
     "writer-issue",
     "writer-revoke",
+    "issue-reserve",
+    "issue-reservation-release",
 }
 EVENT_KINDS = (
     "pr-merged",

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_reservations.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4a3da0f84910ec0f139d12cb1eacc6e4fcdfcd612e8973a6a9faad58e0d4c89e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Add pre-start issue reservations and authoritative admission verification (#4976); Add pre-start issue reservations, authoritative ownership checks, and fail-closed admission verification (#4976)"
+}

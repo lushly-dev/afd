@@ -17,7 +17,7 @@ from afd import CommandResult
 from botcore.host import CommandPolicy
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from botcore_factory.gateway import evidence, issue_tree, records, writers
+from botcore_factory.gateway import evidence, issue_tree, records, reservations, writers
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
 from botcore_factory.gateway.service import (
     Gateway,
@@ -42,6 +42,10 @@ Instance = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
 Number = Annotated[int, Field(ge=1)]
 #: A strictly positive integer (never coercing JSON booleans).
 StrictPositiveInt = Annotated[StrictInt, Field(ge=1)]
+#: Exact scope bound to a pre-start issue reservation (lowercase canonical identifier).
+ReservationScope = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9:_-]{0,63}$")]
+#: Hex-encoded HMAC-SHA256 signature on a reservation receipt.
+ReceiptSignature = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
 class Holder(BaseModel):
@@ -50,6 +54,31 @@ class Holder(BaseModel):
     model_config = ConfigDict(extra="forbid")
     branch: Name
     machine: Name
+
+
+class ReservationHolder(BaseModel):
+    """Authenticated holder bound to a pre-start issue reservation."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    actor: Name
+    route: Literal["foreman", "session", "owner"]
+    token_id: Name | None = Field(default=None, alias="tokenId")
+
+
+class ReservationReceipt(BaseModel):
+    """Authenticated receipt issued by issue-reserve and verified at admission."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    version: Literal[1]
+    id: Name
+    repo: Repo
+    number: StrictPositiveInt
+    scope: ReservationScope
+    holder: ReservationHolder
+    generation: StrictPositiveInt
+    issued_at: Name = Field(alias="issuedAt")
+    expires_at: Name = Field(alias="expiresAt")
+    signature: ReceiptSignature
 
 
 class ReviewLane(BaseModel):
@@ -64,8 +93,18 @@ class ReviewLane(BaseModel):
     deferred: int = Field(0, ge=0)
 
 
-READS = ("gateway-status", "issue-get", "comment-list", "claim-list", "pr-status", "review-get")
+READS = (
+    "gateway-status",
+    "issue-get",
+    "comment-list",
+    "claim-list",
+    "pr-status",
+    "review-get",
+    "issue-reservation-get",
+    "issue-reservation-verify",
+)
 CLAIMS = ("issue-claim", "issue-release")
+RESERVATIONS = ("issue-reserve", "issue-reservation-release")
 #: What each route serves. The foreman has no push, merge or validation, only pr-dequeue to take
 #: a pull request out of the merge queue (#4047); a cell pushes only its queue ref, records its
 #: review and files its follow-up issues (#4043). The lane also has pr-dequeue, to take out the
@@ -85,6 +124,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "session": (
         *READS,
         *CLAIMS,
+        *RESERVATIONS,
         "branch-push",
         "ref-publish",
         "ref-delete",
@@ -97,6 +137,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "foreman": (
         *READS,
         *CLAIMS,
+        *RESERVATIONS,
         "issue-label",
         "issue-set",
         "issue-state",
@@ -146,13 +187,23 @@ POLICIES: dict[str, CommandPolicy] = {
     **{
         name: _WRITE
         for name in records.WRITE_COMMANDS
-        if name not in ("review-record", "writer-issue", "writer-revoke")
+        if name
+        not in (
+            "review-record",
+            "writer-issue",
+            "writer-revoke",
+            "issue-reserve",
+            "issue-reservation-release",
+        )
     },
     "review-record": CommandPolicy(("history-write",)),
     # Writer tokens live in the gateway's own token store; nothing reaches GitHub (#4365).
     "writer-issue": CommandPolicy(("history-write",)),
     "writer-revoke": CommandPolicy(("history-write",)),
     "writer-list": _READ,
+    # Pre-start reservations inspect live GitHub ownership and write only gateway state (#4976).
+    "issue-reserve": CommandPolicy(("inspect", "history-write")),
+    "issue-reservation-release": CommandPolicy(("history-write",)),
     # Marks events delivered to its consumer.
     "gateway-wait": CommandPolicy(("history-write",)),
     # Keeps the lane's own report; nothing reaches GitHub.
@@ -805,6 +856,134 @@ def _writer_commands(get: Callable[[], Gateway]) -> dict[str, Any]:
     }
 
 
+def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, Any]:
+    """issue-reserve, issue-reservation-get, issue-reservation-verify and release (#4976)."""
+    run, write = _run, _writer(get)
+
+    async def issue_reserve(
+        repo: Repo,
+        number: StrictPositiveInt,
+        scope: ReservationScope,
+        ttl_seconds: Annotated[StrictInt, Field(ge=1, le=86_400)] | None = None,
+    ) -> CommandResult[Any]:
+        """Atomically reserve one repository issue for an exact scope before work starts.
+
+        Never claims the issue, adds status:in-progress, creates a lane entry, or writes to GitHub.
+        An identical retry by the same authenticated holder for the same scope returns the same
+        reservation without extending its lifetime.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The single issue number to reserve.
+            scope: Exact lowercase scope identifier (such as proposal or implementation).
+            ttl_seconds: Optional lifetime in seconds (bounded by reservations.maxTtlSeconds).
+        """
+        return await write(
+            lambda: reservations.issue_reserve(get(), repo, number, scope, ttl_seconds)
+        )
+
+    async def issue_reservation_get(
+        repo: Repo,
+        number: StrictPositiveInt,
+        max_evidence_age_seconds: Annotated[StrictInt, Field(ge=1, le=300)] | None = None,
+    ) -> CommandResult[Any]:
+        """Authoritatively read the current reservation and live GitHub ownership of an issue.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The issue number.
+            max_evidence_age_seconds: Optional freshness ceiling for upstream ownership evidence.
+        """
+        return await run(
+            lambda: reservations.issue_reservation_get(
+                get(), repo, number, max_evidence_age_seconds
+            )
+        )
+
+    async def issue_reservation_verify(
+        repo: Repo,
+        number: StrictPositiveInt,
+        scope: ReservationScope,
+        receipt: ReservationReceipt,
+        expected_holder: ReservationHolder | None = None,
+        max_evidence_age_seconds: Annotated[StrictInt, Field(ge=1, le=300)] | None = None,
+    ) -> CommandResult[Any]:
+        """Verify an authenticated reservation receipt against current state and live ownership.
+
+        Rejects tampered receipts, mismatched repository/issue/scope/holder, stale generations,
+        expired reservations, changed or conflicting ownership, and stale or uncertain evidence.
+
+        Args:
+            repo: owner/name of the repository being admitted.
+            number: The issue number being admitted.
+            scope: Exact scope being authorized (a proposal receipt cannot authorize
+                implementation).
+            receipt: The authenticated receipt returned by issue-reserve.
+            expected_holder: Optional expected authenticated holder (for lane/owner verification).
+            max_evidence_age_seconds: Optional freshness ceiling for upstream ownership evidence.
+        """
+        raw_receipt = receipt.model_dump(by_alias=True, exclude_none=True)
+        raw_expected = (
+            expected_holder.model_dump(by_alias=True, exclude_none=True)
+            if expected_holder is not None
+            else None
+        )
+        return await run(
+            lambda: reservations.issue_reservation_verify(
+                get(),
+                repo,
+                number,
+                scope,
+                raw_receipt,
+                raw_expected,
+                max_evidence_age_seconds,
+            )
+        )
+
+    async def issue_reservation_release(
+        repo: Repo,
+        number: StrictPositiveInt,
+        generation: StrictPositiveInt | None = None,
+    ) -> CommandResult[Any]:
+        """Release an active reservation held by this caller while keeping its generation counter.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The issue number.
+            generation: Optional expected generation to guard against releasing a newer hold.
+        """
+        return await write(
+            lambda: reservations.issue_reservation_release(get(), repo, number, generation, False)
+        )
+
+    async def issue_reservation_release_owner(
+        repo: Repo,
+        number: StrictPositiveInt,
+        generation: StrictPositiveInt | None = None,
+        force: bool = False,
+    ) -> CommandResult[Any]:
+        """Release an active reservation; with force, the owner clears any holder's reservation.
+
+        Args:
+            repo: owner/name of a repository this gateway serves.
+            number: The issue number.
+            generation: Optional expected generation to guard against releasing a newer hold.
+            force: Clear the reservation whoever holds it (owner only).
+        """
+        return await write(
+            lambda: reservations.issue_reservation_release(get(), repo, number, generation, force)
+        )
+
+    return {
+        "issue-reserve": issue_reserve,
+        "issue-reservation-get": issue_reservation_get,
+        "issue-reservation-verify": issue_reservation_verify,
+        "issue-reservation-release": (
+            issue_reservation_release_owner if route == "owner" else issue_reservation_release
+        ),
+    }
+
+
 def make_commands(
     route: str, get: Callable[[], Gateway], host: str
 ) -> dict[str, Callable[..., Any]]:
@@ -813,5 +992,6 @@ def make_commands(
         **_reads_claims_and_issues(route, get, host),
         **_lane_and_records(get),
         **_writer_commands(get),
+        **_reservation_commands(route, get),
     }
     return {name: handlers[name] for name in ROUTES[route]}

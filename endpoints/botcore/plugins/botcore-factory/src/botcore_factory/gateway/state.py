@@ -31,7 +31,7 @@ from afd.core.journal import (
 
 from botcore_factory.gateway.reviews import review_key
 
-STATE_KEYS = {"uploads", "reviews", "journal", "verifications", "lanes"}
+STATE_KEYS = {"uploads", "reviews", "journal", "verifications", "lanes", "reservationState"}
 
 
 class GatewayState:
@@ -58,6 +58,7 @@ class GatewayState:
             },
             "verifications": fixture.get("verifications", {}),
             "lanes": fixture.get("lanes", {}),
+            "reservations": fixture.get("reservationState", {}),
             "auditSeed": fixture["journal"] if isinstance(fixture.get("journal"), list) else [],
             "delivered": {},
             "writes": [],
@@ -81,16 +82,18 @@ class GatewayState:
         return self._data.get(key, default)
 
     def put(self, key: str, value: Any) -> None:
-        self._data[key] = value
+        candidate = {**self._data, key: value}
         self.directory.mkdir(parents=True, exist_ok=True)
         # Written beside it and moved over it, so a crash mid-write leaves the old file whole
-        # rather than JSON the next start cannot read.
+        # rather than JSON the next start cannot read, and in-memory state only publishes once
+        # the replace succeeds (#4976).
         partial = self.path.with_name(f"{self.path.name}.partial")
         with partial.open("w", encoding="utf-8") as file:
-            file.write(json.dumps(self._data, indent=2))
+            file.write(json.dumps(candidate, indent=2))
             file.flush()
             os.fsync(file.fileno())  # On disk before the rename, so a power cut keeps one.
         os.replace(partial, self.path)
+        self._data[key] = value
 
 
 def _journal_day(path: Path) -> date | None:

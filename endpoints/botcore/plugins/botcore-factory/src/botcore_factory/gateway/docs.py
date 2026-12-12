@@ -27,7 +27,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   issue-create for a follow-up only: a dedupe_key (a cell's keys are its own and never match
   another route's filing), a parent (normally your own issue) or the needs:repro label, and
   only needs:, type: and area: labels (NOT_A_FOLLOW_UP).
-- session: reads, issue-claim and issue-release for your own issues, branch-push to
+- session: reads, issue-claim and issue-release for your own issues, issue-reserve and
+  issue-reservation-release for pre-start holds, branch-push to
   refs/factory/queue/<branch> only, ref-publish to refs/factory/inbox/<id> only (hand your
   branch to the lane rather than merging it), review-record, evidence-publish for the
   issue you hold, and writer-issue, writer-revoke and writer-list for your own writer
@@ -36,7 +37,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   record, refs/factory/hosts/<alias> (host.json, whose id is the alias, at most 16 KiB). A
   record is bound to the machine the first writer's token names (its actor after `@`); another
   machine's record is FORBIDDEN, except to the owner.
-- foreman: reads, claims, issue-label, issue-set, issue-state, issue-comment, issue-create,
+- foreman: reads, claims, pre-start reservations (issue-reserve, issue-reservation-release),
+  issue-label, issue-set, issue-state, issue-comment, issue-create,
   ref-delete (factory queue and handoff ejection/branch refs only), pr-dequeue, pr-revert,
   variable-set, gateway-audit, gateway-wait, writer-issue (a cell's), writer-revoke (the
   writers it issued) and writer-list. No push, pr-merge or verification-record:
@@ -52,7 +54,8 @@ in `.mcp.json`; check with `factory-gateway mcp --check`). Exit 0 is success, 1 
   else.
 
 Reads on every route but heartbeat: gateway-status (heartbeat too), issue-get, comment-list,
-claim-list, pr-status, review-get. claim-list (and gateway-audit and gateway-wait) answer
+claim-list, pr-status, review-get, issue-reservation-get and issue-reservation-verify.
+claim-list (and gateway-audit and gateway-wait) answer
 from a scan of the repository that callers share for cache.graphqlSeconds (15): a write
 through the gateway shows at once (one naming an issue or pull request is re-read alone, others
 drop the scan), and one made elsewhere shows in the first scan that starts after it: one
@@ -160,6 +163,29 @@ issue the owner parked (status:parked) as NOT_DISPATCHABLE, a renewal included, 
 leaves status:parked on an issue the owner parked while it was claimed.
 pr-open and pr-merge refuse CLAIM_LOST when an issue in closes[] is held by another branch:
 stop, and let the foreman lane-drop the branch.
+
+## Reservations
+
+issue-reserve {repo, number, scope, ttl_seconds?} atomically reserves one open repository issue
+for an exact lowercase scope (such as proposal or implementation) before work starts (#4976),
+without claiming the issue, adding status:in-progress, creating a lane entry or writing to
+GitHub. Available on foreman, session and owner routes (writer tokens are refused). Two
+simultaneous contenders yield one winner (ALREADY_RESERVED); an identical retry by the same
+authenticated holder for the same scope returns the same reservation and HMAC-SHA256 receipt
+without extending its lifetime. Conflicting active ownership (live claim, status:in-progress,
+assignees, open/merged closing PR), existing holds (closed, status:parked, unaccepted outside
+issue) and stale or uncertain ownership evidence are refused before reserving.
+issue-reservation-get {repo, number} reads the current reservation (without exposing the signed
+receipt) and live GitHub ownership authoritatively (bypassing scan caches).
+issue-reservation-verify {repo, number, scope, receipt, expected_holder?} authenticates the
+receipt at admission and rejects tampered receipts (RECEIPT_INVALID), mismatched repo, issue,
+scope or holder (RECEIPT_MISMATCH — a proposal receipt cannot authorize implementation), revoked
+holder tokens (HOLDER_REVOKED), stale
+generations including after release or reacquisition (RESERVATION_STALE), expired reservations
+(RESERVATION_EXPIRED), changed or conflicting ownership (OWNERSHIP_CHANGED, OWNERSHIP_CONFLICT),
+and stale or uncertain ownership evidence (OWNERSHIP_EVIDENCE_STALE, OWNERSHIP_UNCERTAIN).
+issue-reservation-release {repo, number, generation?, force?} clears an active reservation while
+preserving its monotonic generation counter so previously issued receipts remain stale.
 
 ## Issue types and parents
 
