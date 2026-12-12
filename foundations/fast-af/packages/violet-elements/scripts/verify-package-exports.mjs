@@ -9,7 +9,7 @@
  *    (`./button/define`), and the `exports` map has no other element entries; each resolves at
  *    runtime to a packed file and to its `.d.ts` for TypeScript;
  *  - the other entries (`.`, `icon-registry`, `icons/*`, `theme`, `theme-css`, `theme-runtime`,
- *    `theme-builtin`, `custom-elements.json`, `tokens/*`, `package.json`) resolve;
+ *    `theme-builtin`, `custom-elements.json`, `state-contracts.json`, `tokens/*`, `package.json`) resolve;
  *  - non-published paths (`dist/*`, `src/*`, `scripts/*`) stay blocked;
  *  - `sideEffects` lists only the define modules, `all.js` and the root `index.js`;
  *  - every shipped source map carries `sourcesContent`;
@@ -61,6 +61,7 @@ try {
   for (const required of [
     "package.json",
     "custom-elements.json",
+    "state-contracts.json",
     "dist/index.js",
     "dist/button/violet-button.js",
     "dist/button/violet-button.d.ts",
@@ -77,7 +78,7 @@ try {
     files.some((file) => file.startsWith("tokens/")),
     "tarball is missing tokens/",
   );
-  const allowedTopLevel = ["package.json", "custom-elements.json", "README.md", "LICENSE"];
+  const allowedTopLevel = ["package.json", "custom-elements.json", "state-contracts.json", "README.md", "LICENSE"];
   const unexpected = files.filter(
     (file) =>
       !(file.startsWith("dist/") || file.startsWith("tokens/") || allowedTopLevel.includes(file)) ||
@@ -127,6 +128,7 @@ try {
     "./theme-runtime",
     "./theme-builtin",
     "./custom-elements.json",
+    "./state-contracts.json",
     "./tokens/*",
     "./pack/*",
     "./package.json",
@@ -146,6 +148,7 @@ try {
     [`${packageName}/icon-registry`]: "dist/icon/icon-registry.js",
     [`${packageName}/icons/system-close`]: "dist/icon/generated/icons/system-close.js",
     [`${packageName}/custom-elements.json`]: "custom-elements.json",
+    [`${packageName}/state-contracts.json`]: "state-contracts.json",
     [`${packageName}/package.json`]: "package.json",
     [`${packageName}/tokens/violet-theme.export.json`]: "tokens/violet-theme.export.json",
     [`${packageName}/tokens/interface.json`]: "tokens/interface.json",

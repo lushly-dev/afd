@@ -1,0 +1,527 @@
+{
+  "version": 1,
+  "library": "violet-elements",
+  "components": {
+    "violet-accordion-item": [
+      {
+        "binds": "view",
+        "property": "expanded",
+        "event": "change"
+      }
+    ],
+    "violet-calendar": [
+      {
+        "binds": "view",
+        "property": "value",
+        "event": "change",
+        "also": [
+          "input"
+        ]
+      },
+      {
+        "binds": "view",
+        "property": "start",
+        "event": "change",
+        "also": [
+          "input"
+        ]
+      },
+      {
+        "binds": "view",
+        "property": "end",
+        "event": "change",
+        "also": [
+          "input"
+        ]
+      }
+    ],
+    "violet-carousel": [
+      {
+        "binds": "view",
+        "property": "activeIndex",
+        "event": "change",
+        "personMethods": [
+          "goTo",
+          "next",
+          "previous"
+        ]
+      }
+    ],
+    "violet-chat-composer": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "kind": "text",
+        "label": {
+          "property": "label"
+        },
+        "disabledProperty": "disabled"
+      }
+    ],
+    "violet-checkbox": [
+      {
+        "binds": "control",
+        "property": "checked",
+        "event": "change",
+        "also": [
+          "input"
+        ],
+        "kind": "boolean",
+        "label": "slot",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-color-picker": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ],
+        "kind": "text",
+        "format": "color",
+        "label": {
+          "property": "label"
+        },
+        "personMethods": [
+          "applyPreset"
+        ],
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-combobox": [
+      {
+        "binds": "control",
+        "property": "selectedOptionValue",
+        "event": "change",
+        "also": [
+          "input"
+        ],
+        "kind": "choice",
+        "label": {
+          "property": "label"
+        },
+        "choices": {
+          "selector": "violet-option",
+          "labelProperty": "labelText"
+        },
+        "personMethods": [
+          "selectValue"
+        ],
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      },
+      {
+        "binds": "view",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ]
+      }
+    ],
+    "violet-confirm-dialog": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "cancel",
+          "keyboard",
+          "overlay",
+          "close-button"
+        ]
+      }
+    ],
+    "violet-date-picker": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ],
+        "kind": "text",
+        "format": "date",
+        "label": {
+          "property": "label"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-date-range-picker": [
+      {
+        "binds": "view",
+        "property": "start",
+        "event": "change",
+        "also": [
+          "input"
+        ]
+      },
+      {
+        "binds": "view",
+        "property": "end",
+        "event": "change",
+        "also": [
+          "input"
+        ]
+      }
+    ],
+    "violet-dialog": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "keyboard",
+          "overlay",
+          "close-button"
+        ],
+        "personMethods": [
+          "requestClose"
+        ]
+      }
+    ],
+    "violet-file-upload": [
+      {
+        "binds": "view",
+        "property": "files",
+        "event": "change",
+        "also": [
+          "input"
+        ],
+        "personMethods": [
+          "setFiles",
+          "clearFiles",
+          "removeFileAt"
+        ]
+      }
+    ],
+    "violet-listbox": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "change",
+        "also": [
+          "input"
+        ],
+        "kind": "choice",
+        "label": {
+          "property": "label"
+        },
+        "choices": {
+          "selector": "violet-option",
+          "labelProperty": "labelText"
+        },
+        "personMethods": [
+          "selectValue",
+          "toggleValue",
+          "toggleAll"
+        ],
+        "disabledProperty": "disabled"
+      }
+    ],
+    "violet-menu": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "keyboard",
+          "invoke",
+          "light-dismiss"
+        ]
+      }
+    ],
+    "violet-pagination": [
+      {
+        "binds": "view",
+        "property": "page",
+        "event": "change",
+        "personMethods": [
+          "goToPage",
+          "goPrevious",
+          "goNext"
+        ]
+      }
+    ],
+    "violet-popover": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "trigger",
+          "light-dismiss"
+        ]
+      }
+    ],
+    "violet-radio": [
+      {
+        "binds": "view",
+        "property": "checked",
+        "event": "change"
+      }
+    ],
+    "violet-radio-group": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "change",
+        "kind": "choice",
+        "label": {
+          "property": "label"
+        },
+        "choices": {
+          "selector": "violet-radio"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-range-slider": [
+      {
+        "binds": "view",
+        "property": "valueStart",
+        "event": "input",
+        "also": [
+          "change"
+        ]
+      },
+      {
+        "binds": "view",
+        "property": "valueEnd",
+        "event": "input",
+        "also": [
+          "change"
+        ]
+      }
+    ],
+    "violet-reasoning-block": [
+      {
+        "binds": "view",
+        "property": "expanded",
+        "event": "change"
+      }
+    ],
+    "violet-segmented-control": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "change",
+        "kind": "choice",
+        "label": {
+          "property": "label"
+        },
+        "choices": {
+          "selector": "violet-segment"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-select": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "change",
+        "also": [
+          "input"
+        ],
+        "kind": "choice",
+        "label": {
+          "property": "label"
+        },
+        "choices": {
+          "selector": "violet-option",
+          "labelProperty": "labelText"
+        },
+        "personMethods": [
+          "selectValue"
+        ],
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-slider": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ],
+        "kind": "number",
+        "label": {
+          "property": "label"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required",
+        "minProperty": "min",
+        "maxProperty": "max"
+      }
+    ],
+    "violet-snackbar": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "timeout",
+          "dismiss-button"
+        ],
+        "personMethods": [
+          "dismiss"
+        ]
+      }
+    ],
+    "violet-switch": [
+      {
+        "binds": "control",
+        "property": "checked",
+        "event": "change",
+        "also": [
+          "input"
+        ],
+        "kind": "boolean",
+        "label": "slot",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-tabs": [
+      {
+        "binds": "view",
+        "property": "activeid",
+        "event": "change"
+      }
+    ],
+    "violet-teaching-tip": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "close-button",
+          "light-dismiss"
+        ]
+      }
+    ],
+    "violet-text-area": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ],
+        "kind": "text",
+        "label": {
+          "property": "label"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "readOnlyProperty": "readonly",
+        "requiredProperty": "required",
+        "maxLengthProperty": "maxLength"
+      }
+    ],
+    "violet-text-field": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ],
+        "kind": "text",
+        "label": {
+          "property": "label"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "readOnlyProperty": "readonly",
+        "requiredProperty": "required",
+        "maxLengthProperty": "maxLength"
+      }
+    ],
+    "violet-time-picker": [
+      {
+        "binds": "control",
+        "property": "value",
+        "event": "input",
+        "also": [
+          "change"
+        ],
+        "kind": "text",
+        "format": "time",
+        "label": {
+          "property": "label"
+        },
+        "descriptionProperty": "supportingText",
+        "errorProperty": "displayErrorText",
+        "disabledProperty": "effectiveDisabled",
+        "requiredProperty": "required"
+      }
+    ],
+    "violet-toast": [
+      {
+        "binds": "view",
+        "property": "open",
+        "event": "open-change",
+        "lifecycle": true,
+        "reasons": [
+          "timeout",
+          "dismiss-button"
+        ],
+        "personMethods": [
+          "dismiss"
+        ]
+      }
+    ],
+    "violet-tool-result-card": [
+      {
+        "binds": "view",
+        "property": "expanded",
+        "event": "change"
+      }
+    ],
+    "violet-tree": [
+      {
+        "binds": "view",
+        "property": "value",
+        "event": "change"
+      }
+    ]
+  }
+}

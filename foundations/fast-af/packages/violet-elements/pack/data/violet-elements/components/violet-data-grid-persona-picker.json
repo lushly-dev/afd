@@ -158,9 +158,6 @@
 	"format": 2,
 	"gaps": [
 		{
-			"kind": "summary"
-		},
-		{
 			"kind": "usage"
 		},
 		{
@@ -179,6 +176,7 @@
 		"theme.install"
 	],
 	"status": "stable",
+	"summary": "Compact assignee picker editor for dense violet-data-grid cells.",
 	"tag": "violet-data-grid-persona-picker",
 	"usage": []
 }

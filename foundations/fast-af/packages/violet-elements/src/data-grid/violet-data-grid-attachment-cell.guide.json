@@ -1,0 +1,5 @@
+{
+  "tag": "violet-data-grid-attachment-cell",
+  "summary": "Compact attachment renderer and editor for dense violet-data-grid cells.",
+  "stateless": "Edits a cell inside violet-data-grid and is bound through the grid; deferred to #4977."
+}

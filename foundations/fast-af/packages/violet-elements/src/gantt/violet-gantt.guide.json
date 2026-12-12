@@ -1,0 +1,5 @@
+{
+  "tag": "violet-gantt",
+  "summary": "Virtualized calendar-day Gantt chart for scheduling timelines.",
+  "stateless": "Composite timeline widget holding selection and expansion across many rows; deferred to #4977."
+}

@@ -1,7 +1,7 @@
 {
   "tag": "violet-tree-item",
   "summary": "One node of a violet-tree; child violet-tree-item elements make it a branch.",
-  "stateless": "Its violet-tree holds the selection and announces value; its expanded is the tree's expansion, outside the state contract for now.",
+  "stateless": "Its violet-tree holds the selection and announces value; its expanded is the tree's expansion, tracked in #4977.",
   "usage": [
     {
       "id": "tree-item.structure",

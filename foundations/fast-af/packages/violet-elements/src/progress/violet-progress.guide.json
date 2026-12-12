@@ -1,6 +1,7 @@
 {
   "tag": "violet-progress",
   "summary": "Linear progress bar on the native progress element, determinate or indeterminate.",
+  "stateless": "Shows progress a person does not edit or choose.",
   "usage": [
     {
       "id": "progress.indeterminate",

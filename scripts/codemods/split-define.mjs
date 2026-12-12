@@ -525,6 +525,7 @@ Object.assign(exportsMap, {
 	'./theme-runtime': entry('theme/violet-theme-runtime'),
 	'./theme-builtin': entry('theme/violet-theme-builtin'),
 	'./custom-elements.json': './custom-elements.json',
+	'./state-contracts.json': './state-contracts.json',
 	'./tokens/*': './tokens/*',
 	'./pack/*': './dist/pack/*',
 	'./package.json': './package.json',

@@ -10,41 +10,7 @@
   "test": { "settledAccessibility": true, "workers": 4 },
   "contract": {
     "state": {
-      "error": [
-        "violet-accordion-item",
-        "violet-calendar",
-        "violet-carousel",
-        "violet-chat-composer",
-        "violet-checkbox",
-        "violet-color-picker",
-        "violet-combobox",
-        "violet-confirm-dialog",
-        "violet-date-picker",
-        "violet-date-range-picker",
-        "violet-dialog",
-        "violet-file-upload",
-        "violet-listbox",
-        "violet-menu",
-        "violet-pagination",
-        "violet-popover",
-        "violet-radio",
-        "violet-radio-group",
-        "violet-range-slider",
-        "violet-reasoning-block",
-        "violet-segmented-control",
-        "violet-select",
-        "violet-slider",
-        "violet-snackbar",
-        "violet-switch",
-        "violet-tabs",
-        "violet-teaching-tip",
-        "violet-text-area",
-        "violet-text-field",
-        "violet-time-picker",
-        "violet-toast",
-        "violet-tool-result-card",
-        "violet-tree"
-      ]
+      "default": "error"
     }
   },
   "pack": {
