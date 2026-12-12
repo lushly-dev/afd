@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
@@ -34,6 +34,12 @@ const complete = {
 	'llms.txt': 'a 50-case conformance suite runs in CI',
 	'robots.txt': 'User-agent: *\nAllow: /\nSitemap: https://afd.dev/sitemap.xml\n',
 	'sitemap.xml': sitemap('https://afd.dev/', 'https://afd.dev/tool/'),
+	'specimen/pack/data/bench/components/change-bar.json': '{"tag":"change-bar","radius":12}\n',
+	'specimen/pack/rules/bench.json': '{"rules":["change-bar.not-disabled"]}\n',
+	'umbel/pack/data/bench/components/change-bar.json': '{"tag":"change-bar","radius":12}\n',
+	'umbel/pack/data/bench/library.json': '{"library":"bench"}\n',
+	'umbel/pack/pack.toml': 'pack_version = 1\n',
+	'umbel/pack/rules/bench.json': '{"rules":["change-bar.not-disabled"]}\n',
 };
 
 test('a site that agrees with the repository has no problems', () => {
@@ -114,4 +120,57 @@ test('noindex reads the robots tag in any attribute order and quoting', () => {
 	assert.ok(!noindex('<meta name="description" content="noindex">'));
 	assert.ok(!noindex('<meta name="robots" content="index, follow">'));
 	assert.equal(isIndexable('a.html', page('', `<meta content="noindex" name="robots">`)), false);
+});
+
+test('umbel pack drift against specimen pack is refused byte for byte (#4851)', () => {
+	const dir = site({
+		...complete,
+		'umbel/pack/data/bench/components/change-bar.json': '{"tag":"change-bar","radius":0}\n',
+		// Same parsed JSON, differing only by its trailing newline, to enforce byte-for-byte parity.
+		'umbel/pack/rules/bench.json': '{"rules":["change-bar.not-disabled"]}',
+	});
+	const problems = checkSite({ siteDir: dir, caseCount: 50 });
+	assert.deepEqual(problems, [
+		'site/umbel/pack/data/bench/components/change-bar.json differs from site/specimen/pack/data/bench/components/change-bar.json. Re-run node scripts/build-site-umbel.mjs.',
+		'site/umbel/pack/rules/bench.json differs from site/specimen/pack/rules/bench.json. Re-run node scripts/build-site-umbel.mjs.',
+	]);
+});
+
+test('missing, stale, or symlinked files in site/umbel/pack are refused (#4851)', () => {
+	const { 'umbel/pack/rules/bench.json': _missingRule, ...withoutRule } = complete;
+	const dir = site({
+		...withoutRule,
+		'umbel/pack/data/bench/components/old-bar.json': '{"tag":"old-bar"}\n',
+	});
+	mkdirSync(join(dir, 'umbel/pack/rules'), { recursive: true });
+	symlinkSync(join(dir, 'specimen/pack/rules/bench.json'), join(dir, 'umbel/pack/rules/old.json'));
+	assert.deepEqual(checkSite({ siteDir: dir, caseCount: 50 }), [
+		'site/umbel/pack/rules/old.json is a symbolic link; pack entries must be regular files or directories. Re-run node scripts/build-site-umbel.mjs.',
+		'site/umbel/pack/rules/bench.json is missing (present in site/specimen/pack/rules/bench.json). Re-run node scripts/build-site-umbel.mjs.',
+		'site/umbel/pack/data/bench/components/old-bar.json is stale (not in site/specimen/pack). Re-run node scripts/build-site-umbel.mjs.',
+	]);
+});
+
+test('missing pack directories or an empty specimen pack fail closed (#4851)', () => {
+	const {
+		'specimen/pack/data/bench/components/change-bar.json': _sc,
+		'specimen/pack/rules/bench.json': _sr,
+		'umbel/pack/data/bench/components/change-bar.json': _uc,
+		'umbel/pack/rules/bench.json': _ur,
+		'umbel/pack/data/bench/library.json': _ul,
+		'umbel/pack/pack.toml': _ut,
+		...withoutPacks
+	} = complete;
+	const emptySpecimen = site({
+		...withoutPacks,
+		'specimen/pack/.keep': '',
+		'umbel/pack/pack.toml': 'pack_version = 1\n',
+	});
+	assert.deepEqual(checkSite({ siteDir: emptySpecimen, caseCount: 50 }), [
+		'site/specimen/pack: no component or rule files found.',
+	]);
+	assert.deepEqual(checkSite({ siteDir: site(withoutPacks), caseCount: 50 }), [
+		'site/specimen/pack is missing.',
+		'site/umbel/pack is missing.',
+	]);
 });
