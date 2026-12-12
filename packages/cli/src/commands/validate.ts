@@ -3,7 +3,7 @@
  */
 
 import type { McpClient } from '@lushly-dev/afd-client';
-import type { McpTool } from '@lushly-dev/afd-core';
+import { failure, type McpTool, success } from '@lushly-dev/afd-core';
 import {
 	type ValidationError,
 	type ValidationResult,
@@ -14,16 +14,20 @@ import chalk from 'chalk';
 import type { Command } from 'commander';
 import { type ConnectFlags, requireClient } from '../connection.js';
 import {
+	errorFromException,
+	exitCodes,
+	exitWithFailure,
 	exitWithUsageError,
-	printError,
+	type OutputFormat,
 	printInfo,
+	printResult,
 	printSuccess,
 	printWarning,
 	progress,
 } from '../output.js';
 import { terminalText } from '../terminal.js';
 import { matchesCategory } from '../tool-category.js';
-import { collectValues, headerOption } from './options.js';
+import { collectValues, formatOption, headerOption } from './options.js';
 import { runSurfaceValidation } from './validate-surface.js';
 
 /**
@@ -64,6 +68,7 @@ export function registerValidateCommand(program: Command): void {
 			[]
 		)
 		.addOption(headerOption())
+		.addOption(formatOption())
 		.addHelpText(
 			'after',
 			`
@@ -81,7 +86,7 @@ advertises one, otherwise {}.`
 			if (options.surface && options.execute) {
 				exitWithUsageError(
 					'--surface and --execute cannot be used together',
-					undefined,
+					options.format,
 					'Run afd validate --surface to lint the surface, or afd validate --execute to call read-only tools'
 				);
 				return;
@@ -103,6 +108,7 @@ interface PerCommandOptions extends ConnectFlags {
 	execute?: boolean;
 	strict?: boolean;
 	verbose?: boolean;
+	format: OutputFormat;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -257,11 +263,72 @@ async function validateTool(
 	}
 }
 
-async function runPerCommandValidation(options: PerCommandOptions): Promise<void> {
-	const client = await requireClient(options);
+interface CommandValidationEntry {
+	name: string;
+	valid: boolean;
+	errors: ValidationError[];
+	warnings: ValidationWarning[];
+	skipped?: string;
+	error?: string;
+}
 
-	const spinner = progress('Fetching tools...', undefined);
+interface CommandValidationReport {
+	mode: 'commands';
+	valid: boolean;
+	executed: boolean;
+	strict: boolean;
+	category?: string;
+	summary: {
+		total: number;
+		passed: number;
+		warnings: number;
+		failed: number;
+		skipped: number;
+	};
+	results: CommandValidationEntry[];
+}
+
+function summarizePerCommand(
+	results: ToolValidation[],
+	strict: boolean
+): {
+	passCount: number;
+	warnCount: number;
+	failCount: number;
+	skipCount: number;
+	valid: boolean;
+} {
+	let passCount = 0;
+	let warnCount = 0;
+	let failCount = 0;
+	const skipCount = results.filter((result) => result.skipped).length;
+
+	for (const result of results) {
+		if (result.error || !result.validation.valid) {
+			failCount++;
+		} else if (result.validation.warnings.length > 0) {
+			if (strict) failCount++;
+			else warnCount++;
+		} else if (!result.skipped) {
+			passCount++;
+		}
+	}
+
+	return {
+		passCount,
+		warnCount,
+		failCount,
+		skipCount,
+		valid: failCount === 0 && !(strict && warnCount > 0),
+	};
+}
+
+async function runPerCommandValidation(options: PerCommandOptions): Promise<void> {
+	const client = await requireClient(options, { format: options.format });
+
+	const spinner = progress('Fetching tools...', options.format);
 	const execute = options.execute === true;
+	const strict = options.strict === true;
 
 	try {
 		let tools = await client.refreshTools();
@@ -282,15 +349,60 @@ async function runPerCommandValidation(options: PerCommandOptions): Promise<void
 
 		spinner.stop();
 
+		const { passCount, warnCount, failCount, skipCount, valid } = summarizePerCommand(
+			results,
+			strict
+		);
+
+		if (options.format === 'json') {
+			const report: CommandValidationReport = {
+				mode: 'commands',
+				valid,
+				executed: execute,
+				strict,
+				...(category !== undefined ? { category } : {}),
+				summary: {
+					total: results.length,
+					passed: passCount,
+					warnings: warnCount,
+					failed: failCount,
+					skipped: skipCount,
+				},
+				results: results.map((result) => ({
+					name: result.name,
+					valid:
+						!result.error &&
+						result.validation.valid &&
+						!(strict && result.validation.warnings.length > 0),
+					errors: result.validation.errors,
+					warnings: result.validation.warnings,
+					...(result.skipped !== undefined ? { skipped: result.skipped } : {}),
+					...(result.error !== undefined ? { error: result.error } : {}),
+				})),
+			};
+			if (valid) {
+				printResult(success(report), { format: 'json' });
+			} else {
+				printResult(
+					failure({
+						code: 'VALIDATION_FAILED',
+						message: `Validation failed: ${failCount} failed${warnCount > 0 ? `, ${warnCount} warnings` : ''}`,
+						suggestion:
+							'Inspect error.details.results for the failing tools and fix the reported issues',
+						retryable: false,
+						details: report as unknown as Record<string, unknown>,
+					}),
+					{ format: 'json' }
+				);
+				process.exitCode = exitCodes().failure;
+			}
+			return;
+		}
+
 		// Print results
 		console.log();
 		console.log(chalk.bold('Validation Results:'));
 		console.log();
-
-		let passCount = 0;
-		let warnCount = 0;
-		let failCount = 0;
-		const skipCount = results.filter((result) => result.skipped).length;
 
 		for (const result of results) {
 			// Report every skip on the tool's own line, whatever its listing status.
@@ -298,13 +410,11 @@ async function runPerCommandValidation(options: PerCommandOptions): Promise<void
 			const name = terminalText(result.name);
 			const label = result.skipped ? `${name} ${chalk.dim(`skipped (${result.skipped})`)}` : name;
 			if (result.error) {
-				failCount++;
 				console.log(chalk.red('✗'), label);
 				if (options.verbose) {
 					console.log(chalk.dim(`  Error: ${terminalText(result.error)}`));
 				}
 			} else if (!result.validation.valid) {
-				failCount++;
 				console.log(chalk.red('✗'), label);
 				if (options.verbose) {
 					for (const err of result.validation.errors) {
@@ -312,11 +422,9 @@ async function runPerCommandValidation(options: PerCommandOptions): Promise<void
 					}
 				}
 			} else if (result.validation.warnings.length > 0) {
-				if (options.strict) {
-					failCount++;
+				if (strict) {
 					console.log(chalk.red('✗'), label);
 				} else {
-					warnCount++;
 					console.log(chalk.yellow('△'), label);
 				}
 				if (options.verbose) {
@@ -327,7 +435,6 @@ async function runPerCommandValidation(options: PerCommandOptions): Promise<void
 			} else if (result.skipped) {
 				console.log(chalk.dim('○'), label);
 			} else {
-				passCount++;
 				console.log(chalk.green('✓'), label);
 			}
 		}
@@ -354,7 +461,7 @@ async function runPerCommandValidation(options: PerCommandOptions): Promise<void
 				: 'Checked the tool listing only; no tools were executed. Use --execute to call them.'
 		);
 
-		if (failCount > 0 || (options.strict && warnCount > 0)) {
+		if (!valid) {
 			console.log();
 			printWarning('Validation failed. Fix the issues above.');
 			process.exit(1);
@@ -367,7 +474,15 @@ async function runPerCommandValidation(options: PerCommandOptions): Promise<void
 		}
 	} catch (error) {
 		spinner.fail('Validation failed');
-		printError('Could not complete validation', error instanceof Error ? error : undefined);
-		process.exit(1);
+		exitWithFailure(
+			errorFromException(
+				'Could not complete validation',
+				error,
+				'COMMAND_EXECUTION_ERROR',
+				'Check the connection with "afd status", then run "afd validate" again'
+			),
+			exitCodes().failure,
+			options.format
+		);
 	}
 }

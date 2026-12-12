@@ -3,11 +3,21 @@
  * server's tool listing.
  */
 
+import { failure, success } from '@lushly-dev/afd-core';
 import { type SurfaceFinding, validateCommandSurface } from '@lushly-dev/afd-testing';
 import chalk from 'chalk';
-import ora from 'ora';
 import { type ConnectFlags, requireClient } from '../connection.js';
-import { printError, printInfo, printSuccess, printWarning } from '../output.js';
+import {
+	errorFromException,
+	exitCodes,
+	exitWithFailure,
+	type OutputFormat,
+	printInfo,
+	printResult,
+	printSuccess,
+	printWarning,
+	progress,
+} from '../output.js';
 import { terminalText } from '../terminal.js';
 import { collectSurfaceCommands, type SurfaceCommandSet } from './surface-commands.js';
 import { checkSkillCatalog, type SkillCatalogCheck } from './surface-skills.js';
@@ -20,6 +30,7 @@ export interface SurfaceOptions extends ConnectFlags {
 	similarityThreshold: string;
 	skipCategory: string[];
 	suppress: string[];
+	format: OutputFormat;
 }
 
 /** Say where the validated commands came from; names come from the server. */
@@ -100,9 +111,9 @@ function printSkillFindings(check: SkillCatalogCheck, verbose: boolean): void {
 }
 
 export async function runSurfaceValidation(options: SurfaceOptions): Promise<void> {
-	const client = await requireClient(options);
+	const client = await requireClient(options, { format: options.format });
 
-	const spinner = ora('Fetching tools for surface validation...').start();
+	const spinner = progress('Fetching tools for surface validation...', options.format);
 
 	try {
 		const tools = await client.refreshTools();
@@ -132,6 +143,53 @@ export async function runSurfaceValidation(options: SurfaceOptions): Promise<voi
 
 		spinner.stop();
 
+		// --strict treats warnings as errors, the skill catalog's included.
+		const valid = result.valid && !(options.strict === true && skillWarnings > 0);
+		const totalWarnings = result.summary.warningCount + skillWarnings;
+		const suppressedCount = result.summary.suppressedCount + skillSuppressed;
+
+		if (options.format === 'json') {
+			const report = {
+				mode: 'surface' as const,
+				valid,
+				strict: options.strict === true,
+				summary: {
+					commandCount: result.summary.commandCount,
+					rulesEvaluated: result.summary.rulesEvaluated,
+					durationMs: result.summary.durationMs,
+					errorCount: result.summary.errorCount,
+					warningCount: totalWarnings,
+					infoCount: result.summary.infoCount,
+					suppressedCount,
+				},
+				source: {
+					discovered: surface.discovered,
+					expandedGroups: surface.expandedGroups,
+					skippedBuiltins: surface.skippedBuiltins,
+					warnings: surface.warnings,
+				},
+				findings: result.findings,
+				skills,
+			};
+			if (valid) {
+				printResult(success(report), { format: 'json' });
+			} else {
+				printResult(
+					failure({
+						code: 'VALIDATION_FAILED',
+						message: `Surface validation failed: ${report.summary.errorCount} errors, ${report.summary.warningCount} warnings`,
+						suggestion:
+							'Inspect error.details.findings and error.details.skills for the issues to fix',
+						retryable: false,
+						details: report as unknown as Record<string, unknown>,
+					}),
+					{ format: 'json' }
+				);
+				process.exitCode = exitCodes().failure;
+			}
+			return;
+		}
+
 		console.log();
 		console.log(chalk.bold('Surface Validation Results:'));
 		console.log();
@@ -141,7 +199,6 @@ export async function runSurfaceValidation(options: SurfaceOptions): Promise<voi
 		printSkillFindings(skills, options.verbose === true);
 
 		// Suppressed count
-		const suppressedCount = result.summary.suppressedCount + skillSuppressed;
 		if (suppressedCount > 0) {
 			console.log(chalk.dim(`  ${suppressedCount} finding(s) suppressed`));
 		}
@@ -153,15 +210,14 @@ export async function runSurfaceValidation(options: SurfaceOptions): Promise<voi
 			`  ${result.summary.rulesEvaluated.length} rules evaluated in ${result.summary.durationMs}ms`
 		);
 		console.log(`  ${chalk.red(result.summary.errorCount)} errors`);
-		console.log(`  ${chalk.yellow(result.summary.warningCount + skillWarnings)} warnings`);
+		console.log(`  ${chalk.yellow(totalWarnings)} warnings`);
 		console.log(`  ${chalk.blue(result.summary.infoCount)} info`);
 
-		// --strict treats warnings as errors, the skill catalog's included.
-		if (!result.valid || (options.strict === true && skillWarnings > 0)) {
+		if (!valid) {
 			console.log();
 			printWarning('Surface validation failed. Fix the issues above.');
 			process.exit(1);
-		} else if (result.summary.warningCount + skillWarnings > 0) {
+		} else if (totalWarnings > 0) {
 			console.log();
 			printInfo('Surface validation passed with warnings. Consider addressing them.');
 		} else {
@@ -170,7 +226,15 @@ export async function runSurfaceValidation(options: SurfaceOptions): Promise<voi
 		}
 	} catch (error) {
 		spinner.fail('Surface validation failed');
-		printError('Could not complete surface validation', error instanceof Error ? error : undefined);
-		process.exit(1);
+		exitWithFailure(
+			errorFromException(
+				'Could not complete surface validation',
+				error,
+				'COMMAND_EXECUTION_ERROR',
+				'Check the connection with "afd status", then run "afd validate --surface" again'
+			),
+			exitCodes().failure,
+			options.format
+		);
 	}
 }

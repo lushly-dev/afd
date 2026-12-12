@@ -954,6 +954,211 @@ describe('exit codes and JSON output for agents (#1751)', { timeout: 60_000 }, (
 		expectExit(run, 2);
 		expect(run.stderr.match(/unknown option/g)).toHaveLength(1);
 	});
+
+	it('outputs JSON CommandResults for connect, status, validate and disconnect while piped (#4204)', async () => {
+		const url = `${baseUrl}/mcp?token=e2e-secret-token&page=1`;
+		const redacted = `${baseUrl}/mcp?token=***&page=1`;
+
+		// connect: JSON success with redacted URL, transport, serverInfo and credentials warning.
+		const connect = await runCli(['connect', url], '', piped);
+		expectExit(connect, 0);
+		expect(connect.stderr).toBe('');
+		expect(connect.stdout).not.toContain('e2e-secret-token');
+		expect(JSON.parse(connect.stdout)).toMatchObject({
+			success: true,
+			data: {
+				connected: true,
+				url: redacted,
+				transport: 'streamable-http',
+				serverInfo: { name: 'cli-e2e', version: '1.0.0' },
+			},
+			warnings: [expect.objectContaining({ code: 'URL_CONTAINS_CREDENTIALS' })],
+		});
+
+		// status while connected: JSON success with redacted URL, transport and serverInfo.
+		const status = await runCli(['status'], '', piped);
+		expectExit(status, 0);
+		expect(status.stderr).toBe('');
+		expect(status.stdout).not.toContain('e2e-secret-token');
+		expect(JSON.parse(status.stdout)).toMatchObject({
+			success: true,
+			data: {
+				connected: true,
+				url: redacted,
+				transport: 'streamable-http',
+				serverInfo: { name: 'cli-e2e', version: '1.0.0' },
+			},
+		});
+
+		// status when the saved server refuses auth: JSON CommandResult reporting disconnected + error.
+		requiredAuth = 'Bearer other-secret';
+		const statusUnauth = await runCli(['status'], '', piped);
+		expectExit(statusUnauth, 0);
+		expect(statusUnauth.stderr).toBe('');
+		expect(statusUnauth.stdout).not.toContain('e2e-secret-token');
+		expect(JSON.parse(statusUnauth.stdout)).toMatchObject({
+			success: true,
+			data: {
+				connected: false,
+				url: redacted,
+				transport: 'streamable-http',
+				error: { code: 'UNAUTHORIZED' },
+			},
+		});
+		requiredAuth = null;
+
+		// validate (listing only): JSON success with report.
+		const validate = await runCli(['validate'], '', piped);
+		expectExit(validate, 0);
+		expect(validate.stderr).toBe('');
+		const validateJson = JSON.parse(validate.stdout) as {
+			success: boolean;
+			data: {
+				mode: string;
+				valid: boolean;
+				executed: boolean;
+				strict: boolean;
+				summary: { total: number; failed: number; skipped: number };
+				results: Array<{ name: string; valid: boolean }>;
+			};
+		};
+		expect(validateJson).toMatchObject({
+			success: true,
+			data: {
+				mode: 'commands',
+				valid: true,
+				executed: false,
+				strict: false,
+				summary: { failed: 0, skipped: 0 },
+				results: expect.arrayContaining([
+					expect.objectContaining({ name: 'health-ping', valid: true }),
+				]),
+			},
+		});
+		expect(validateJson.data.summary.total).toBeGreaterThanOrEqual(commands.length);
+
+		// validate --execute --category db: JSON success with skipped count.
+		const validateSkipped = await runCli(['validate', '--execute', '--category', 'db'], '', piped);
+		expectExit(validateSkipped, 0);
+		expect(validateSkipped.stderr).toBe('');
+		expect(JSON.parse(validateSkipped.stdout)).toMatchObject({
+			success: true,
+			data: {
+				mode: 'commands',
+				valid: true,
+				executed: true,
+				category: 'db',
+				summary: { total: 2, failed: 0, skipped: 2 },
+			},
+		});
+
+		// validate --execute (health-score returns confidence 1.5): JSON failure carrying the report.
+		const validateFail = await runCli(['validate', '--execute'], '', piped);
+		expectExit(validateFail, 1);
+		expect(validateFail.stderr).toBe('');
+		expect(JSON.parse(validateFail.stdout)).toMatchObject({
+			success: false,
+			error: {
+				code: 'VALIDATION_FAILED',
+				suggestion: expect.any(String),
+				details: {
+					mode: 'commands',
+					valid: false,
+					executed: true,
+					summary: { failed: 1 },
+					results: expect.arrayContaining([
+						expect.objectContaining({ name: 'health-score', valid: false }),
+					]),
+				},
+			},
+		});
+
+		// validate --surface: JSON success carrying the surface report, and --strict JSON failure.
+		const validateSurface = await runCli(['validate', '--surface'], '', piped);
+		expectExit(validateSurface, 0);
+		expect(validateSurface.stderr).toBe('');
+		expect(JSON.parse(validateSurface.stdout)).toMatchObject({
+			success: true,
+			data: {
+				mode: 'surface',
+				valid: true,
+				summary: { commandCount: expect.any(Number), errorCount: 0 },
+			},
+		});
+
+		const validateSurfaceStrict = await runCli(['validate', '--surface', '--strict'], '', piped);
+		expectExit(validateSurfaceStrict, 1);
+		expect(validateSurfaceStrict.stderr).toBe('');
+		expect(JSON.parse(validateSurfaceStrict.stdout)).toMatchObject({
+			success: false,
+			error: {
+				code: 'VALIDATION_FAILED',
+				suggestion: expect.any(String),
+				details: {
+					mode: 'surface',
+					valid: false,
+					strict: true,
+					summary: { commandCount: expect.any(Number) },
+				},
+			},
+		});
+
+		// validate --surface --execute: usage error (exit 2) in JSON, and text with -f text.
+		const conflictJson = await runCli(['validate', '--surface', '--execute'], '', piped);
+		expectExit(conflictJson, 2);
+		expect(conflictJson.stderr).toBe('');
+		expect(json(conflictJson)).toMatchObject({
+			success: false,
+			error: { code: 'INVALID_COMMAND_ARGS' },
+		});
+		const conflictText = await runCli(
+			['validate', '--surface', '--execute', '-f', 'text'],
+			'',
+			piped
+		);
+		expectExit(conflictText, 2);
+		expect(conflictText.stdout).toBe('');
+		expect(conflictText.stderr).toContain('--surface and --execute');
+
+		// disconnect: JSON success with redacted previous URL.
+		const disconnect = await runCli(['disconnect'], '', piped);
+		expectExit(disconnect, 0);
+		expect(disconnect.stderr).toBe('');
+		expect(disconnect.stdout).not.toContain('e2e-secret-token');
+		expect(JSON.parse(disconnect.stdout)).toMatchObject({
+			success: true,
+			data: { disconnected: true, url: redacted },
+		});
+
+		// status and disconnect when nothing is saved.
+		const statusNone = await runCli(['status'], '', piped);
+		expectExit(statusNone, 0);
+		expect(statusNone.stderr).toBe('');
+		expect(JSON.parse(statusNone.stdout)).toMatchObject({
+			success: true,
+			data: { connected: false },
+		});
+		const disconnectNone = await runCli(['disconnect'], '', piped);
+		expectExit(disconnectNone, 0);
+		expect(disconnectNone.stderr).toBe('');
+		expect(JSON.parse(disconnectNone.stdout)).toMatchObject({
+			success: true,
+			data: { disconnected: false },
+		});
+
+		// -f text overrides AFD_FORMAT=json, and -f json works without AFD_FORMAT.
+		const connectText = await runCli(['connect', `${baseUrl}/mcp`, '-f', 'text'], '', piped);
+		expectExit(connectText, 0);
+		expect(connectText.stdout).toContain('Connected');
+
+		const statusJsonExplicit = await runCli(['status', '-f', 'json'], '', { AFD_FORMAT: '' });
+		expectExit(statusJsonExplicit, 0);
+		expect(statusJsonExplicit.stderr).toBe('');
+		expect(JSON.parse(statusJsonExplicit.stdout)).toMatchObject({
+			success: true,
+			data: { connected: true, url: `${baseUrl}/mcp`, transport: 'streamable-http' },
+		});
+	});
 });
 
 describe('without AFD_FORMAT, the earlier output and exit codes (#1751, until #4265)', {

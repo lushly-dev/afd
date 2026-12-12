@@ -51,11 +51,15 @@ describe('CLI program', () => {
 		expect(commandNames).toContain('scenario');
 	});
 
-	it('connect command accepts url argument', () => {
+	it('connect, disconnect, status and validate commands expose the shared format option', () => {
 		const program = createCli();
+		for (const name of ['connect', 'disconnect', 'status', 'validate']) {
+			const cmd = program.commands.find((c) => c.name() === name);
+			expect(cmd, name).toBeDefined();
+			const options = cmd?.options.map((o) => o.long);
+			expect(options, name).toContain('--format');
+		}
 		const connectCmd = program.commands.find((c) => c.name() === 'connect');
-
-		expect(connectCmd).toBeDefined();
 		expect(connectCmd?.description()).toContain('Connect');
 	});
 
@@ -236,20 +240,25 @@ describe('Output formatting', () => {
 			logSpy.mockRestore();
 		});
 
-		it('outputs JSON format', () => {
+		it('outputs JSON format and escapes C1 control characters', () => {
 			const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-			const result: CommandResult<{ count: number }> = {
+			const result: CommandResult<{ count: number; label: string }> = {
 				success: true,
-				data: { count: 42 },
+				data: { count: 42, label: 'ok\x9b1m\x9d0;t\x9c\x7f' },
 			};
 
 			printResult(result, { format: 'json' });
 
 			const output = logSpy.mock.calls[0]?.[0] as string;
+			expect(output).not.toContain('\x9b');
+			expect(output).not.toContain('\x9d');
+			expect(output).not.toContain('\x9c');
+			expect(output).not.toContain('\x7f');
+			expect(output).toContain('\\u009b');
 			const parsed = JSON.parse(output);
 			expect(parsed.success).toBe(true);
-			expect(parsed.data.count).toBe(42);
+			expect(parsed.data).toEqual({ count: 42, label: 'ok\x9b1m\x9d0;t\x9c\x7f' });
 
 			logSpy.mockRestore();
 		});
