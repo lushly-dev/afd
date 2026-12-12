@@ -41,7 +41,7 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   `required` (`machine-create`, `run-start`), what stops or clears something `buffered`
   (`machine-destroy`, `run-stop`, `run-settle`, `host-prune`, and the supervisor's rebuild,
   `host-recover`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
-  `machine-inspect`, `run-get`, `run-wait`, `run-log`); a test fails when a command in the
+  `machine-inspect`, `run-get`, `run-wait`, `run-log`, `checkpoint-list`); a test fails when a command in the
   manifest has none. Every command is journaled in digest mode, keeping only the input keys
   `DIGEST_KEEP` lists ([Seeing](#seeing)). A
   required call's intent is written before its handler runs and keeps the input keys its
@@ -74,8 +74,11 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   mirror of each repository that fills it.
 
 There is no fake in `src/`: the fakes live in the test tree (`tests/it/support/fakes.rs`), so the
-shipped binary has one runtime and one configuration schema. `checkpoint-*` arrives in M2
-([the proposal](../../docs/features/active/loam-os/loam-os.proposal.md#m2-warm-starts)).
+shipped binary has one runtime and one configuration schema. M2 step 2 (`#4874`) adds checkpoint
+records, full `checkpoint_steps` and `[checkpoints]` configuration, `Runtime` XFS reflink
+checkpoint methods (Docker only; Podman refuses as unsupported), and `checkpoint-list` (droppable,
+reached through discovery); `checkpoint-create` and warm machine starts arrive in M2 steps 3–4
+([the M2 plan](../../docs/features/active/loam-os/m2.plan.md)).
 
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives
 reaches it only as arguments of their own, never through a shell (Umbel D226, the owner's
@@ -1148,7 +1151,12 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
 The host keeps a record of every machine and run it made, in the workspace's state and apart from
 the journal: `state/loamos/records/machines/<id>.json`, `state/loamos/records/runs/<id>.json`,
 and per-machine indexes at `state/loamos/records/by-machine/<id>.json` and
-`state/loamos/records/active/<id>.json` (so per-machine looks read only that machine's own runs).
+`state/loamos/records/active/<id>.json` (so per-machine looks read only that machine's own runs),
+plus checkpoint records at `state/loamos/records/checkpoints/<id>.json` (M2 step 2, `#4874`,
+holding `id`, `repository`, `head`, `base`, `image`, `digest` — a deterministic tree
+metadata-manifest SHA-256 digest over relative path, type, size, mode, mtime and symlink target,
+not a full byte-content hash — `sizeBytes`, `volumes`, `machine`, `run`, `dispatchId`, `createdAt`,
+and `state`).
 They outlive the process, so a restart rebuilds from them and the runtime
 ([Restart](#restart-and-a-journal-that-is-down)). Each record is one JSON object with `v: 1`, in
 the camelCase the commands return, and an unknown field or another version is an error that names
@@ -1184,8 +1192,8 @@ step 7 carries out a stop before its record and writes the record when the disk 
 
 ## The scenario harness
 
-`tests/it/scenarios.rs` runs the feature's `m1` scenarios
-(`docs/features/active/loam-os/scenarios/`) in process, as Umbel's ideas plugin runs its own. Each
+`tests/it/scenarios.rs` runs all 18 feature scenarios (`m1` and `warm`,
+`docs/features/active/loam-os/scenarios/`) in process, as Umbel's ideas plugin runs its own. Each
 file gets a fresh host built by `install`, seeded from its fixture merged over the fixture's
 `base` (`tests/it/support/fixture.rs`): the configuration in `umbel.toml`, a stopped clock at the
 fixture's `now`, and fakes for the runtime, the git source and the records. Umbel's journal is

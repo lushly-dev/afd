@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use loam_os_host::records::Records;
-use loam_os_host::runtime::{ContainerSpec, Mount, Runtime, StepSpec};
+use loam_os_host::runtime::{
+    CheckpointMount, CheckpointSpec, CloneCheckpointSpec, ContainerSpec, Mount, Runtime, StepSpec,
+};
 use loam_os_host::source::Source;
 
 use crate::support::fakes::{FakeRuntime, FakeSource, MemoryRecords, StepScript};
@@ -190,4 +192,96 @@ fn the_fake_source_and_records_answer_what_they_are_told() {
     assert_eq!(records.runs().unwrap_err().message, "gone");
     records.set_unreadable(None);
     assert!(records.runs().unwrap().is_empty());
+}
+
+#[test]
+fn the_fake_runtime_checkpoints_copy_privately_and_podman_refuses() {
+    let fake = FakeRuntime::reachable("docker", "29.10.1");
+    assert!(fake.supports_checkpoints());
+    fake.hold_volume("loam-os-m-1-work", "m-1", 10_000);
+    fake.hold_volume("loam-os-m-1-build", "m-1", 2_000);
+    fake.write_volume_file("loam-os-m-1-work", "dist/out.js", b"built");
+
+    let created = fake
+        .create_checkpoint(&CheckpointSpec {
+            checkpoint: "c-1".to_owned(),
+            host: HOST.to_owned(),
+            made_by: Some("d-1".to_owned()),
+            image: format!("session@sha256:{}", "a".repeat(64)),
+            mounts: vec![
+                CheckpointMount {
+                    mount: "work".to_owned(),
+                    source: "loam-os-m-1-work".to_owned(),
+                    target: "loam-os-cp-c-1-work".to_owned(),
+                },
+                CheckpointMount {
+                    mount: "build".to_owned(),
+                    source: "loam-os-m-1-build".to_owned(),
+                    target: "loam-os-cp-c-1-build".to_owned(),
+                },
+            ],
+        })
+        .unwrap();
+    assert!(created.digest.starts_with("sha256:"));
+    assert_eq!(created.digest.len(), 7 + 64);
+    assert_eq!(created.size_bytes, 12_000);
+
+    // Cloning into two machines gives each its own isolated copy.
+    for machine in ["m-2", "m-3"] {
+        fake.clone_checkpoint(&CloneCheckpointSpec {
+            machine: machine.to_owned(),
+            host: HOST.to_owned(),
+            made_by: None,
+            image: format!("session@sha256:{}", "a".repeat(64)),
+            mounts: vec![CheckpointMount {
+                mount: "work".to_owned(),
+                source: "loam-os-cp-c-1-work".to_owned(),
+                target: format!("loam-os-{machine}-work"),
+            }],
+        })
+        .unwrap();
+    }
+    fake.write_volume_file("loam-os-m-2-work", "branch-marker", b"dirty");
+    assert_eq!(
+        fake.volume_file("loam-os-m-2-work", "dist/out.js")
+            .as_deref(),
+        Some(b"built".as_slice())
+    );
+    assert_eq!(fake.volume_file("loam-os-m-3-work", "branch-marker"), None);
+    assert_eq!(
+        fake.volume_file("loam-os-cp-c-1-work", "branch-marker"),
+        None
+    );
+
+    // Removing the checkpoint removes its volumes while cloned machine volumes remain intact.
+    assert!(
+        fake.remove_checkpoint(
+            &[
+                "loam-os-cp-c-1-work".to_owned(),
+                "loam-os-cp-c-1-build".to_owned()
+            ],
+            HOST
+        )
+        .unwrap()
+    );
+    assert!(
+        !fake
+            .remove_checkpoint(&["loam-os-cp-c-1-work".to_owned()], HOST)
+            .unwrap()
+    );
+    assert_eq!(
+        fake.volume_file("loam-os-m-3-work", "dist/out.js")
+            .as_deref(),
+        Some(b"built".as_slice())
+    );
+
+    // Podman answers that it keeps no checkpoint.
+    let podman = FakeRuntime::reachable("podman", "5.0");
+    assert!(!podman.supports_checkpoints());
+    assert!(
+        podman
+            .remove_checkpoint(&["loam-os-cp-c-1-work".to_owned()], HOST)
+            .unwrap_err()
+            .is_unsupported()
+    );
 }

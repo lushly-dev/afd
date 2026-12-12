@@ -73,11 +73,12 @@ pub const LOCAL: [&str; 24] = [
 /// returns retryable `TIMEOUT` or `CONNECTION_ERROR` instead of `OUTCOME_UNKNOWN`
 /// (`spec/error-codes.md`, #3212). Any other command (mutations, batches, unknown names) fails
 /// closed to `OUTCOME_UNKNOWN`. A test pins this list to the sealed host's registry.
-pub const READ_ONLY: [&str; 19] = [
+pub const READ_ONLY: [&str; 20] = [
     "afd-docs",
     "afd-help",
     "afd-schema",
     "auth-show",
+    "checkpoint-list",
     "event-list",
     "host-status",
     "machine-get",

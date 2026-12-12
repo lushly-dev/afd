@@ -204,3 +204,14 @@ version = "1.0.0"
 expose = { mcp = false, agent = false, cli = false, palette = false }
 # A word of the host's own, never a caller's: start or runtime.
 journal = { mode = "digest", keep = ["after"] }
+
+[[commands]]
+name = "checkpoint-list"
+description = "List a repository's checkpoints, newest first, showing which one is current on the pinned image and which ones are stale."
+effects = ["inspect"]
+input_schema = "schemas/checkpoint-list.input.json"
+category = "checkpoint"
+version = "1.0.0"
+# The repository filter may be a refused caller-supplied name, kept by no entry.
+journal = { mode = "digest", keep = [] }
+examples = [{ title = "List a repository's checkpoints", input = { repository = "afd" } }]

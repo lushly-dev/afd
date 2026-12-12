@@ -479,6 +479,76 @@ pub fn run_of_dispatch(
         .find(|run| run.dispatch_id.as_deref() == Some(dispatch)))
 }
 
+/// A checkpoint's lifecycle state: written `creating` before the runtime copies volumes, then
+/// updated to `ready` once its volumes and digest are durable (M2 plan, "Records first").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckpointState {
+    /// Volumes are being copied; a restart removes an interrupted create.
+    #[default]
+    Creating,
+    /// Volumes and digest are complete and ready to start machines from.
+    Ready,
+}
+
+/// A checkpoint's record, kept under `state/loamos/records/checkpoints/<id>.json` apart from the
+/// journal (M2 step 2, #4874).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckpointRecord {
+    /// [`RECORD_VERSION`].
+    pub v: u32,
+    /// `c-…`.
+    pub id: String,
+    /// The repository's name in the configuration.
+    pub repository: String,
+    /// The base-branch commit captured in the checkpoint.
+    pub head: String,
+    /// The base commit when the checkpoint run started.
+    pub base: String,
+    /// The image the checkpoint was made on.
+    pub image: ImageRecord,
+    /// Tree metadata-manifest digest (`sha256:<64 hex>`), once copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// The checkpoint's apparent size in bytes, once copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// The checkpoint's volumes on the runtime by mount (`work`, `build`, `downloads`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub volumes: BTreeMap<String, String>,
+    /// The machine id the checkpoint was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// The run id the checkpoint was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// The dispatch id of the `checkpoint-create` call that made it ([`checkpoint_of_dispatch`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    /// When it was created (UTC ISO-8601).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// Whether the create finished (`ready`) or is still copying (`creating`). Required on disk
+    /// so a record missing `state` is never treated as usable.
+    pub state: CheckpointState,
+}
+
+/// The checkpoint that the call with dispatch id `dispatch` made, if any: how an unsettled
+/// `checkpoint-create` intent is tied to its record after a crash.
+///
+/// # Errors
+/// A [`RecordsError`] when the checkpoints' records cannot be read.
+pub fn checkpoint_of_dispatch(
+    records: &dyn Records,
+    dispatch: &str,
+) -> Result<Option<CheckpointRecord>, RecordsError> {
+    Ok(records
+        .checkpoints()?
+        .into_iter()
+        .find(|checkpoint| checkpoint.dispatch_id.as_deref() == Some(dispatch)))
+}
+
 /// The machine that the call with dispatch id `dispatch` made, if any: how an unsettled
 /// `machine-create` intent, which keeps no name or id, is tied to its machine (M1 step 7).
 ///
@@ -560,6 +630,30 @@ pub trait Records: Send + Sync {
     /// # Errors
     /// A [`RecordsError`] when it is still there.
     fn remove_machine(&self, id: &str) -> Result<bool, RecordsError>;
+
+    /// Every checkpoint's record, by id.
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when they cannot be read.
+    fn checkpoints(&self) -> Result<Vec<CheckpointRecord>, RecordsError>;
+
+    /// The checkpoint `id`'s record, if there is one.
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when it cannot be read.
+    fn checkpoint(&self, id: &str) -> Result<Option<CheckpointRecord>, RecordsError>;
+
+    /// Write a checkpoint's record, replacing the one with its id.
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when it may not be durable.
+    fn put_checkpoint(&self, record: &CheckpointRecord) -> Result<(), RecordsError>;
+
+    /// Remove the checkpoint `id`'s record. `false` when there was none.
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when it is still there.
+    fn remove_checkpoint(&self, id: &str) -> Result<bool, RecordsError>;
 }
 
 /// The host's records on disk (see the module's documentation for the layout).
@@ -579,6 +673,7 @@ static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 const MACHINES: &str = "machines";
 const RUNS: &str = "runs";
+const CHECKPOINTS: &str = "checkpoints";
 const BY_MACHINE: &str = "by-machine";
 const ACTIVE_BY_MACHINE: &str = "active";
 const INDEX_READY: &str = ".ready";
@@ -1169,6 +1264,27 @@ impl Records for FileRecords {
         Self::remove_locked(&self.file(BY_MACHINE, id)?, BY_MACHINE, id)?;
         Self::remove_locked(&self.file(ACTIVE_BY_MACHINE, id)?, ACTIVE_BY_MACHINE, id)?;
         Ok(removed)
+    }
+
+    fn checkpoints(&self) -> Result<Vec<CheckpointRecord>, RecordsError> {
+        self.read_all(CHECKPOINTS)
+    }
+
+    fn checkpoint(&self, id: &str) -> Result<Option<CheckpointRecord>, RecordsError> {
+        self.read(CHECKPOINTS, id)
+    }
+
+    fn put_checkpoint(&self, record: &CheckpointRecord) -> Result<(), RecordsError> {
+        self.write(CHECKPOINTS, &record.id, record)
+    }
+
+    fn remove_checkpoint(&self, id: &str) -> Result<bool, RecordsError> {
+        let path = self.file(CHECKPOINTS, id)?;
+        let _guard = self
+            .lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::remove_locked(&path, CHECKPOINTS, id)
     }
 }
 

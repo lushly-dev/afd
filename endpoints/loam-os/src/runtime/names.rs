@@ -69,6 +69,29 @@ pub fn volume_name(machine: &str, mount: &str) -> String {
     format!("loam-os-{machine}-{mount}")
 }
 
+/// The name of one of a checkpoint's volumes (M2 step 2).
+pub fn checkpoint_volume_name(checkpoint: &str, mount: &str) -> String {
+    format!("loam-os-cp-{checkpoint}-{mount}")
+}
+
+/// A checkpoint's volumes by mount (`work`, `build`, `downloads`).
+pub fn checkpoint_volumes(checkpoint: &str) -> BTreeMap<String, String> {
+    MOUNTS
+        .iter()
+        .map(|mount| {
+            (
+                (*mount).to_owned(),
+                checkpoint_volume_name(checkpoint, mount),
+            )
+        })
+        .collect()
+}
+
+/// The name of the short-lived helper container that reflink-copies a checkpoint's volumes.
+pub fn checkpoint_helper_name(operation: &str, id: &str) -> String {
+    format!("loam-os-cp-{operation}-{id}")
+}
+
 /// The name of a repository's shared `downloads` volume in the workspace `host`: its id is in
 /// the name, so two workspaces on one runtime never share a cache. A machine's id starts `m-`,
 /// so this never names one of a machine's own.

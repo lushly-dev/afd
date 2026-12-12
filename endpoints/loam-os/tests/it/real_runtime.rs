@@ -10,8 +10,9 @@
 //! Its first run checks the checkout, names a file, a link and a directory as outputs (the last
 //! two come back omitted), and plants a `post-checkout` hook, a `core.fsmonitor` setting and a
 //! global git setting that would each write a marker; its second run checks that the checkout
-//! ran none of them; its third is stopped from outside. `real_limits` and `real_inspect`, beside
-//! it, run the limits (step 5) and `machine-inspect` (step 9) the same way.
+//! ran none of them; its third is stopped from outside. `real_limits`, `real_inspect` and
+//! `real_checkpoint`, beside it, run the limits (step 5), `machine-inspect` (step 9) and XFS
+//! reflink checkpoint create/clone/remove (M2 step 2) the same way.
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -970,6 +971,227 @@ fn real_resumed_step() {
         assert_eq!(runtime.step_running(&name, run, "validate").unwrap(), None);
     }));
     let _ = runtime.remove_container(&name, host);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// XFS reflink checkpoint create, clone and remove on a real Docker runtime (M2 step 2, #4874):
+/// populates a machine's volumes with `agent`-owned files and a `0700`/`0600` private directory,
+/// copies them into a checkpoint with `CliRuntime::create_checkpoint`, clones that checkpoint into
+/// two independent machines with `CliRuntime::clone_checkpoint`, checks ownership, modes and
+/// cross-machine isolation, and removes the checkpoint. Run by hand on an XFS-backed Docker host
+/// (such as the lane host):
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> cargo test --test it real_checkpoint -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "needs a real Docker runtime on XFS (reflink) and LOAM_OS_TRIAL_IMAGE"]
+fn real_checkpoint() {
+    use loam_os_host::runtime::{
+        CheckpointMount, CheckpointSpec, CliRuntime, CloneCheckpointSpec, ContainerSpec, Mount,
+        Runtime, StepSpec,
+    };
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    let image =
+        std::env::var("LOAM_OS_TRIAL_IMAGE").expect("LOAM_OS_TRIAL_IMAGE=<name>@sha256:<hex>");
+    let runtime = CliRuntime::new("docker", "docker", Duration::from_secs(60));
+    let host = "h-0000000000004874";
+    let pid = std::process::id();
+    let src_machine = format!("m-cp-src-{pid}");
+    let src_container = format!("loam-os-cp-src-{pid}");
+    let cp_id = format!("c-real-{pid}");
+    let m1_id = format!("m-cp-a-{pid}");
+    let m1_container = format!("loam-os-cp-a-{pid}");
+    let m2_id = format!("m-cp-b-{pid}");
+    let m2_container = format!("loam-os-cp-b-{pid}");
+
+    let mount_names = ["work", "build", "downloads"];
+    let vol_names = |prefix: &str| -> Vec<(String, String)> {
+        mount_names
+            .iter()
+            .map(|m| ((*m).to_owned(), format!("loam-os-{prefix}-{pid}-{m}")))
+            .collect()
+    };
+    let src_vols = vol_names("src");
+    let cp_vols = vol_names("cp");
+    let m1_vols = vol_names("cpa");
+    let m2_vols = vol_names("cpb");
+
+    let run_sh = |container: &str, label: &str, cmd: &str, log: &Path| {
+        let exit = runtime
+            .run_step(
+                container,
+                &StepSpec {
+                    run: format!("r-cp-{pid}"),
+                    label: label.to_owned(),
+                    args: vec!["bash".to_owned(), "-ec".to_owned(), cmd.to_owned()],
+                    env: BTreeMap::new(),
+                    workdir: Some("/loam/work".to_owned()),
+                    timeout: Duration::from_secs(60),
+                },
+                log,
+            )
+            .unwrap();
+        assert_eq!(
+            exit.code,
+            Some(0),
+            "{label}: {}",
+            std::fs::read_to_string(log).unwrap_or_default()
+        );
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for (_, v) in &src_vols {
+            runtime.create_volume(v, &src_machine, host, None).unwrap();
+        }
+        let mounts_for = |vols: &[(String, String)]| -> Vec<Mount> {
+            vols.iter()
+                .map(|(m, v)| Mount {
+                    volume: v.clone(),
+                    target: format!("/loam/{m}"),
+                })
+                .collect()
+        };
+        runtime
+            .create_container(&ContainerSpec {
+                name: src_container.clone(),
+                machine: src_machine.clone(),
+                host: host.to_owned(),
+                image: image.clone(),
+                cpus: 1.0,
+                memory_gb: 1.0,
+                mounts: mounts_for(&src_vols),
+                user: None,
+                made_by: None,
+            })
+            .unwrap();
+        run_sh(
+            &src_container,
+            "seed",
+            "mkdir -m 0700 /loam/work/private && \
+             printf 'secret-data\\n' > /loam/work/private/token && \
+             chmod 0600 /loam/work/private/token && \
+             printf 'built\\n' > /loam/build/artifact && \
+             printf 'cached\\n' > /loam/downloads/pkg && \
+             id -u > /loam/work/owner-uid",
+            &dir.path().join("seed.log"),
+        );
+        runtime.remove_container(&src_container, host).unwrap();
+
+        let started = Instant::now();
+        let created = runtime
+            .create_checkpoint(&CheckpointSpec {
+                checkpoint: cp_id.clone(),
+                host: host.to_owned(),
+                made_by: Some(format!("d-cp-{pid}")),
+                image: image.clone(),
+                mounts: src_vols
+                    .iter()
+                    .zip(&cp_vols)
+                    .map(|((m, src), (_, dst))| CheckpointMount {
+                        mount: m.clone(),
+                        source: src.clone(),
+                        target: dst.clone(),
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        eprintln!(
+            "create_checkpoint in {:?}: digest={} size_bytes={}",
+            started.elapsed(),
+            created.digest,
+            created.size_bytes
+        );
+        assert!(created.digest.starts_with("sha256:"), "{created:?}");
+        assert_eq!(created.digest.len(), 7 + 64);
+        assert!(created.size_bytes > 0, "{created:?}");
+
+        for (mid, mvols) in [(&m1_id, &m1_vols), (&m2_id, &m2_vols)] {
+            let t = Instant::now();
+            runtime
+                .clone_checkpoint(&CloneCheckpointSpec {
+                    machine: mid.clone(),
+                    host: host.to_owned(),
+                    made_by: None,
+                    image: image.clone(),
+                    mounts: cp_vols
+                        .iter()
+                        .zip(mvols)
+                        .map(|((m, src), (_, dst))| CheckpointMount {
+                            mount: m.clone(),
+                            source: src.clone(),
+                            target: dst.clone(),
+                        })
+                        .collect(),
+                })
+                .unwrap();
+            eprintln!("clone_checkpoint into {mid} in {:?}", t.elapsed());
+        }
+
+        for (cname, mid, mvols) in [
+            (&m1_container, &m1_id, &m1_vols),
+            (&m2_container, &m2_id, &m2_vols),
+        ] {
+            runtime
+                .create_container(&ContainerSpec {
+                    name: cname.clone(),
+                    machine: mid.clone(),
+                    host: host.to_owned(),
+                    image: image.clone(),
+                    cpus: 1.0,
+                    memory_gb: 1.0,
+                    mounts: mounts_for(mvols),
+                    user: None,
+                    made_by: None,
+                })
+                .unwrap();
+        }
+
+        // Verify ownership, 0700/0600 modes, and writability on m1, then mutate m1.
+        run_sh(
+            &m1_container,
+            "verify-m1",
+            "uid=$(cat /loam/work/owner-uid) && \
+             test \"$(id -u)\" = \"$uid\" && \
+             test \"$(stat -c '%u %a' /loam/work/private)\" = \"$uid 700\" && \
+             test \"$(stat -c '%u %a' /loam/work/private/token)\" = \"$uid 600\" && \
+             test \"$(cat /loam/work/private/token)\" = 'secret-data' && \
+             test \"$(cat /loam/build/artifact)\" = 'built' && \
+             test \"$(cat /loam/downloads/pkg)\" = 'cached' && \
+             printf 'm1-only\\n' > /loam/work/m1-marker && \
+             printf 'mutated\\n' > /loam/work/private/token",
+            &dir.path().join("m1.log"),
+        );
+
+        // Verify m2 is completely isolated from m1's mutations and kept ownership/modes.
+        run_sh(
+            &m2_container,
+            "verify-m2",
+            "uid=$(cat /loam/work/owner-uid) && \
+             test \"$(stat -c '%u %a' /loam/work/private)\" = \"$uid 700\" && \
+             test \"$(stat -c '%u %a' /loam/work/private/token)\" = \"$uid 600\" && \
+             test \"$(cat /loam/work/private/token)\" = 'secret-data' && \
+             test ! -e /loam/work/m1-marker",
+            &dir.path().join("m2.log"),
+        );
+
+        let cp_vol_list: Vec<String> = cp_vols.iter().map(|(_, v)| v.clone()).collect();
+        runtime.remove_checkpoint(&cp_vol_list, host).unwrap();
+    }));
+
+    for c in [&src_container, &m1_container, &m2_container] {
+        let _ = runtime.remove_container(c, host);
+    }
+    for vols in [&src_vols, &cp_vols, &m1_vols, &m2_vols] {
+        for (_, v) in vols {
+            let _ = runtime.remove_volume(v, host);
+        }
+    }
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

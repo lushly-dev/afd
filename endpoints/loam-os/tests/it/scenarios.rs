@@ -1,7 +1,7 @@
-//! The feature's `m1` scenarios (`docs/features/active/loam-os/scenarios/`), read as written,
-//! as Umbel's ideas plugin reads its own: each file gets a fresh host seeded from its fixture
-//! merged over the fixture's `base` (`support::fixture`), with fakes for the runtime, the git
-//! source, the clock and the records. Umbel's journal is real; only the storage under its
+//! All 18 feature scenarios (`m1` and `warm`, `docs/features/active/loam-os/scenarios/`), read as
+//! written, as Umbel's ideas plugin reads its own: each file gets a fresh host seeded from its
+//! fixture merged over the fixture's `base` (`support::fixture`), with fakes for the runtime, the
+//! git source, the clock and the records. Umbel's journal is real; only the storage under its
 //! policies is faked, so it can fail writes. For each step the command is called as the test
 //! actor with its input after resolving `${{ steps[i].… }}` references, and `success`, `data` and
 //! `error` are checked with the runner's matchers, as `packages/testing`'s evaluator checks them.
@@ -14,7 +14,7 @@
 //! [The scenario harness]).
 //!
 //! [The scenario harness]: ../../../../docs/features/active/loam-os/m1.plan.md#the-scenario-harness
-use crate::support::fixture::{self, Use};
+use crate::support::fixture;
 
 use serde_json::{Map, Value, json};
 use yaml_rust2::{Yaml, YamlLoader};
@@ -39,7 +39,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 ///   built in steps 1 and 3, the runtime's refusals in steps 3 and 4, and a failed run with no
 ///   recorded fault reads as the branch's, the proposal's rule. Their fixtures hold nothing in
 ///   flight, so no rebuild runs there (`tests/it/recover.rs` tests it).
-const SCENARIOS: [(&str, usize, &[usize]); 16] = [
+const SCENARIOS: [(&str, usize, &[usize]); 18] = [
     ("01-validate-a-head-in-a-machine", 5, &[]),
     ("02-give-a-machine-no-credential", 5, &[]),
     ("03-reach-only-what-the-step-may", 5, &[]),
@@ -51,17 +51,13 @@ const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("09-refuse-what-is-not-offered", 10, &[]),
     ("10-restart-without-a-false-pass", 8, &[]),
     ("11-see-what-ran-and-who-asked", 6, &[]),
+    ("12-start-from-a-prepared-workspace", 0, &[]),
+    ("13-keep-a-branch-out-of-the-next", 0, &[6]),
     ("14-keep-stopping-when-the-record-is-down", 6, &[]),
     ("15-see-inside-without-touching", 6, &[]),
     ("16-clear-leftovers-and-old-records", 7, &[]),
     ("17-tell-host-trouble-from-a-branch-failure", 5, &[]),
     ("18-reproduce-a-failure-in-a-machine", 9, &[]),
-];
-
-/// The scenarios that are not M1's: the warm starts, M2's.
-const NOT_M1: [&str; 2] = [
-    "12-start-from-a-prepared-workspace",
-    "13-keep-a-branch-out-of-the-next",
 ];
 
 const MATCHERS: [&str; 10] = [
@@ -442,7 +438,7 @@ async fn each_scenario_runs_as_far_as_this_step_builds() {
 }
 
 #[test]
-fn the_table_lists_every_m1_scenario_and_only_those() {
+fn the_table_lists_every_scenario() {
     let mut found: Vec<String> = std::fs::read_dir(fixture::scenarios_dir())
         .unwrap()
         .filter_map(|entry| {
@@ -454,28 +450,20 @@ fn the_table_lists_every_m1_scenario_and_only_those() {
     let mut listed: Vec<String> = SCENARIOS
         .iter()
         .map(|(name, _, _)| (*name).to_owned())
-        .chain(NOT_M1.iter().map(|name| (*name).to_owned()))
         .collect();
     listed.sort();
     assert_eq!(found, listed);
     for (name, _, _) in SCENARIOS {
-        let tags = &load(name)["tags"];
+        let tags = load(name)["tags"].as_array().unwrap().clone();
         assert!(
-            tags.as_array().unwrap().contains(&json!("m1")),
-            "{name}: {tags}"
-        );
-    }
-    for name in NOT_M1 {
-        let tags = &load(name)["tags"];
-        assert!(
-            !tags.as_array().unwrap().contains(&json!("m1")),
-            "{name}: {tags}"
+            tags.contains(&json!("m1")) || tags.contains(&json!("warm")),
+            "{name}: {tags:?}"
         );
     }
 }
 
 #[test]
-fn the_harness_covers_the_fixtures_the_m1_scenarios_use() {
+fn the_harness_covers_the_fixtures_the_scenarios_use() {
     let mut used: Vec<String> = SCENARIOS
         .iter()
         .map(|(name, _, _)| {
@@ -487,7 +475,7 @@ fn the_harness_covers_the_fixtures_the_m1_scenarios_use() {
         .collect();
     used.sort();
     used.dedup();
-    let mut covered: Vec<String> = fixture::M1_FIXTURES
+    let mut covered: Vec<String> = fixture::FIXTURES
         .iter()
         .map(|name| (*name).to_owned())
         .collect();
@@ -498,7 +486,7 @@ fn the_harness_covers_the_fixtures_the_m1_scenarios_use() {
 #[test]
 fn every_part_of_every_fixture_is_applied_or_waits_for_its_step() {
     let mut seen = std::collections::BTreeSet::new();
-    for name in fixture::M1_FIXTURES {
+    for name in fixture::FIXTURES {
         let merged = if name == "host" {
             fixture::read(name)
         } else {
@@ -507,11 +495,8 @@ fn every_part_of_every_fixture_is_applied_or_waits_for_its_step() {
         let mut leaves = Vec::new();
         fixture::leaves(&merged, "", &mut leaves);
         for leaf in leaves {
-            let (part, use_) = fixture::part_of(&leaf)
+            let (part, _use) = fixture::part_of(&leaf)
                 .unwrap_or_else(|| panic!("{name}: `{leaf}` is in no row of fixture::PARTS"));
-            if let Use::Later(step) = use_ {
-                assert!(!step.is_empty(), "{part}");
-            }
             seen.insert(part);
         }
     }

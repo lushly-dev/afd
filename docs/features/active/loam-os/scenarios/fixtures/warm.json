@@ -8,7 +8,7 @@
 			"base": "main",
 			"image": "example-image",
 			"size": "standard",
-			"note": "M0 found that build runs under network: none, with UV_OFFLINE=1, after an online run has fetched and built; whether an install step alone prefetches enough is M1's to measure, and M2 chooses between none and registries for build here (STATUS, M0 measurements on the lane host).",
+			"note": "M2 step 1 (#4873) measured a cold pnpm verify --all at 11,143 s (3 h 06 min) and found pnpm install alone does not prefetch Python/Cargo dependencies, so build runs under network: registries with timeoutSeconds: 18000 (STATUS, M2 step 1 measurements).",
 			"checkpointSteps": [
 				{
 					"label": "install",
@@ -19,8 +19,8 @@
 				{
 					"label": "build",
 					"args": ["pnpm", "verify", "--all"],
-					"timeoutSeconds": 7200,
-					"network": "none"
+					"timeoutSeconds": 18000,
+					"network": "registries"
 				}
 			]
 		}

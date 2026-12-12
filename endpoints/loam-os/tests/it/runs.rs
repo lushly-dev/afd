@@ -552,14 +552,14 @@ async fn a_step_may_not_outlast_the_hosts_longest_and_one_that_names_none_gets_i
     let seeded = seeded();
     let id = machine(&seeded, "fix/tokens").await;
     let mut input = validate(PASSES, &id);
-    // host.json's steps.maxTimeoutSeconds is 7200.
-    input["steps"][0]["timeoutSeconds"] = json!(7201);
+    // host.json's steps.maxTimeoutSeconds is 18000 (raised in M2 step 2 to cover build).
+    input["steps"][0]["timeoutSeconds"] = json!(18001);
     let error = call(&seeded.host, "run-start", input.clone())
         .await
         .error
         .unwrap();
     assert_eq!(error.code, "VALIDATION_ERROR");
-    assert!(error.suggestion.unwrap().contains("7200"));
+    assert!(error.suggestion.unwrap().contains("18000"));
     input["steps"][0]
         .as_object_mut()
         .unwrap()
@@ -567,7 +567,7 @@ async fn a_step_may_not_outlast_the_hosts_longest_and_one_that_names_none_gets_i
     run_to_end(&seeded, input).await;
     let ran = seeded.runtime.ran();
     assert_eq!(ran.len(), 1);
-    assert_eq!(ran[0].2, Duration::from_secs(7200));
+    assert_eq!(ran[0].2, Duration::from_secs(18000));
 }
 
 #[test]

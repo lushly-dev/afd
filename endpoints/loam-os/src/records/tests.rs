@@ -453,3 +453,85 @@ fn a_usage_recorded_before_the_anon_peak_still_loads() {
     .unwrap();
     assert_eq!(new, r#"{"peakAnonBytes":2,"oomKills":0}"#);
 }
+
+fn checkpoint(id: &str) -> CheckpointRecord {
+    CheckpointRecord {
+        v: RECORD_VERSION,
+        id: id.to_owned(),
+        repository: "example-repo".to_owned(),
+        head: "1e".repeat(20),
+        base: "1e".repeat(20),
+        image: ImageRecord {
+            name: "example-image".to_owned(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+        },
+        digest: Some(format!("sha256:{}", "c".repeat(64))),
+        size_bytes: Some(50_000_000_000),
+        volumes: crate::runtime::checkpoint_volumes(id),
+        machine: Some("m-main".to_owned()),
+        run: Some("r-30".to_owned()),
+        dispatch_id: Some("d-checkpoint-1".to_owned()),
+        created_at: Some("2030-02-03T10:00:00Z".to_owned()),
+        state: CheckpointState::Ready,
+    }
+}
+
+#[test]
+fn checkpoint_records_survive_restart_serialize_camel_case_and_remove_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let records = FileRecords::in_state(dir.path());
+    assert!(records.checkpoints().unwrap().is_empty());
+    assert_eq!(records.checkpoint("c-1").unwrap(), None);
+
+    let first = checkpoint("c-01");
+    let mut second = checkpoint("c-02");
+    second.dispatch_id = Some("d-checkpoint-2".to_owned());
+    second.state = CheckpointState::Creating;
+    second.digest = None;
+    records.put_checkpoint(&first).unwrap();
+    records.put_checkpoint(&second).unwrap();
+    drop(records);
+
+    let again = FileRecords::in_state(dir.path());
+    assert_eq!(
+        again.checkpoints().unwrap(),
+        vec![first.clone(), second.clone()]
+    );
+    assert_eq!(again.checkpoint("c-01").unwrap(), Some(first.clone()));
+    assert_eq!(
+        checkpoint_of_dispatch(&again, "d-checkpoint-2").unwrap(),
+        Some(second)
+    );
+    assert_eq!(checkpoint_of_dispatch(&again, "d-none").unwrap(), None);
+
+    let text = fs::read_to_string(again.root().join("checkpoints").join("c-01.json")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["v"], 1);
+    assert_eq!(value["sizeBytes"], 50_000_000_000_u64);
+    assert_eq!(value["dispatchId"], "d-checkpoint-1");
+    assert_eq!(value["createdAt"], "2030-02-03T10:00:00Z");
+    assert_eq!(value["volumes"]["work"], "loam-os-cp-c-01-work");
+
+    assert!(again.remove_checkpoint("c-01").unwrap());
+    assert!(!again.remove_checkpoint("c-01").unwrap());
+    assert_eq!(again.checkpoint("c-01").unwrap(), None);
+    assert!(again.checkpoint("../c-01").is_err());
+    assert!(again.remove_checkpoint("../c-01").is_err());
+
+    // A checkpoint record missing `state` fails to load rather than defaulting to `ready`.
+    let missing_state = serde_json::json!({
+        "v": RECORD_VERSION,
+        "id": "c-bad",
+        "repository": "example-repo",
+        "head": "1e".repeat(20),
+        "base": "1e".repeat(20),
+        "image": { "name": "example-image", "digest": format!("sha256:{}", "a".repeat(64)) },
+    });
+    fs::write(
+        again.root().join("checkpoints").join("c-bad.json"),
+        serde_json::to_vec(&missing_state).unwrap(),
+    )
+    .unwrap();
+    assert!(again.checkpoint("c-bad").is_err());
+    assert_eq!(CheckpointState::default(), CheckpointState::Creating);
+}
