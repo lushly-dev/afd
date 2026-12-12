@@ -13,6 +13,7 @@ import {
 	DEV_API_KEY_TOKEN,
 	KNOWN_API_KEY_SCOPES,
 	MIN_API_KEY_TOKEN_LENGTH,
+	hasWriteScope,
 } from './scopes.js';
 import { isApiKeyExpired, parseExplicitUtcTimestamp } from './store.js';
 
@@ -23,6 +24,7 @@ export {
 	DEV_API_KEY_TOKEN,
 	KNOWN_API_KEY_SCOPES,
 	MIN_API_KEY_TOKEN_LENGTH,
+	hasWriteScope,
 } from './scopes.js';
 
 /** Hex SHA-256 of a token: the `token_hash` the API looks keys up by. */
@@ -428,6 +430,13 @@ function checkScopes(value: unknown, add: AddIssue): string[] {
 	const broad = scopes.filter((scope) =>
 		(BROAD_API_KEY_SCOPES as readonly string[]).includes(scope),
 	);
+	if (scopes.includes(API_KEY_SCOPES.changesApprove) && hasWriteScope(scopes)) {
+		add(
+			'error',
+			'APPROVE_WITH_WRITE',
+			`A key cannot hold '${API_KEY_SCOPES.changesApprove}' together with a write scope; the API skips this entry. Keep writing and approving on separate keys.`,
+		);
+	}
 	if (broad.length > 0) {
 		add(
 			'warning',

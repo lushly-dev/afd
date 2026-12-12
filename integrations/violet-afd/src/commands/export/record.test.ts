@@ -242,4 +242,11 @@ describe('violet-export-record command', () => {
 			ref: 'color.b.secret',
 		});
 	});
+
+	it('includes protected: true on protected nodes and omits it on unprotected ones (#3633)', async () => {
+		await context.db.updateNode('base', { protected: true });
+		const files = byNode(await record(context));
+		expect(files.base.node.protected).toBe(true);
+		expect(files.client.node.protected).toBeUndefined();
+	});
 });

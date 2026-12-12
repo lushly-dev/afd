@@ -216,4 +216,40 @@ describe('violet-token-override command', () => {
 		expect(res.error?.code).toBe('TOKEN_NOT_FOUND');
 		expect(res.error?.suggestion).not.toContain('violet-token-resolve');
 	});
+
+	it('serializes direct token overrides and protection toggles under lockTree: true (#3633)', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const localDb = createMemoryDatabase();
+		const lockCalls: Array<{ lockTree?: boolean }> = [];
+		const origTx = localDb.transaction.bind(localDb);
+		localDb.transaction = (fn, options) => {
+			lockCalls.push(options ?? {});
+			return origTx(fn, options);
+		};
+		const rootCtx: CommandContext = {
+			db: localDb,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		await registry.execute('violet-node-create', { id: 'base', name: 'Base' }, rootCtx);
+		await registry.execute(
+			'violet-token-add',
+			{ nodeId: 'base', tokenId: 'color.brand', value: '#111111' },
+			rootCtx,
+		);
+		lockCalls.length = 0;
+
+		await registry.execute(
+			'violet-token-override',
+			{ nodeId: 'base', tokenId: 'color.brand', value: '#222222' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-node-update',
+			{ id: 'base', updates: { protected: true } },
+			rootCtx,
+		);
+		expect(lockCalls.filter((o) => o.lockTree === true).length).toBeGreaterThanOrEqual(2);
+	});
 });

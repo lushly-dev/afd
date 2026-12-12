@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
 import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
+import { withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -70,24 +71,26 @@ export const nodeCreateCommand = defineVioletCommand<typeof InputSchema, Output>
 	async handler(rawInput, context: CommandContext) {
 		// Parse first, so the bound scope is resolved only for valid input
 		const input = InputSchema.parse(rawInput);
-		const bound = await resolveBoundScope(context);
-		try {
-			const { node, warnings } = await createNode(
-				coreScope(context, bound),
-				input,
-				mutationStamp(context),
-			);
-			return success(
-				{ node },
-				{
-					reasoning: describeNodeCreation(node),
-					sources: [{ type: 'node', id: node.id, title: node.name }],
-					...(warnings.length > 0 ? { warnings } : {}),
-				},
-			);
-		} catch (error) {
-			return analysisFailure(error, context, bound);
-		}
+		return withTreeWriteLock(context, async () => {
+			const bound = await resolveBoundScope(context);
+			try {
+				const { node, warnings } = await createNode(
+					coreScope(context, bound),
+					input,
+					mutationStamp(context),
+				);
+				return success(
+					{ node },
+					{
+						reasoning: describeNodeCreation(node),
+						sources: [{ type: 'node', id: node.id, title: node.name }],
+						...(warnings.length > 0 ? { warnings } : {}),
+					},
+				);
+			} catch (error) {
+				return analysisFailure(error, context, bound);
+			}
+		});
 	},
 
 	examples: [

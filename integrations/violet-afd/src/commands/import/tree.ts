@@ -8,6 +8,7 @@ import {
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
 import { analysisFailure, coreScope, resolveBoundScope } from '../node-scope.js';
+import { withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -32,17 +33,19 @@ export const importTreeCommand = defineVioletCommand<typeof InputSchema, Output>
 
 	async handler(rawInput, context: CommandContext) {
 		const input = InputSchema.parse(rawInput);
-		const bound = await resolveBoundScope(context);
-		try {
-			const report = await importTokenTree(
-				coreScope(context, bound),
-				input,
-				mutationStamp(context),
-			);
-			return success(report, { reasoning: describeTokenTreeImport(report) });
-		} catch (error) {
-			return analysisFailure(error, context, bound);
-		}
+		return withTreeWriteLock(context, async () => {
+			const bound = await resolveBoundScope(context);
+			try {
+				const report = await importTokenTree(
+					coreScope(context, bound),
+					input,
+					mutationStamp(context),
+				);
+				return success(report, { reasoning: describeTokenTreeImport(report) });
+			} catch (error) {
+				return analysisFailure(error, context, bound);
+			}
+		});
 	},
 
 	examples: [

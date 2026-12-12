@@ -1,4 +1,4 @@
-import { ROOT_SCOPE } from '@lushly-dev/violet-core/keys';
+import { API_KEY_SCOPES, ROOT_SCOPE, hasWriteScope } from '@lushly-dev/violet-core/keys';
 import type { AuditEvent } from '@lushly-dev/violet-core/types';
 import { z } from 'zod';
 import { type CommandResult, ErrorCodes, failure, success } from '../../types/command-result.js';
@@ -231,6 +231,15 @@ export const keyCreateCommand = defineVioletCommand<typeof InputSchema, Output>(
 
 		const pageKey = pageKeyRefusal(scopes, input.node ?? null, input.origins ?? []);
 		if (pageKey) return pageKey;
+
+		if (scopes.includes(API_KEY_SCOPES.changesApprove) && hasWriteScope(scopes)) {
+			return failure({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `A key cannot hold '${API_KEY_SCOPES.changesApprove}' together with a write scope`,
+				suggestion: `Make separate keys: one with write scopes to propose changes, and another with '${API_KEY_SCOPES.changesApprove}' to approve them`,
+				retryable: false,
+			});
+		}
 
 		const node = input.node ?? null;
 		const target = node === null ? null : await context.db.getNode(node);

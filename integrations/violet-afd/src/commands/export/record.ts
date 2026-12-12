@@ -192,6 +192,7 @@ export const exportRecordCommand = defineVioletCommand<typeof InputSchema, Outpu
 					includes: node.includes,
 					includePolicy: node.includePolicy,
 					tags: [...node.tags].sort(byCodePoint),
+					...(node.protected ? { protected: true } : {}),
 					createdAt: node.createdAt,
 					updatedAt: node.updatedAt,
 				},

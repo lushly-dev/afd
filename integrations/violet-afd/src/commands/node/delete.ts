@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { revokeKeysForNodes } from '../apikeys/store.js';
 import { contextId, contextNow } from '../context-sources.js';
-import { collectRefs } from '../node-scope.js';
+import { collectRefs, resolveBoundScope } from '../node-scope.js';
+import { refuseIfProtectedDelete, withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -50,71 +51,90 @@ export const nodeDeleteCommand = defineVioletCommand<typeof InputSchema, Output>
 		// Parse input to apply defaults
 		const input = InputSchema.parse(rawInput);
 
-		const node = await db.getNode(input.id);
+		// Run the node/descendant check, protected-node guard, and soft-delete atomically under the
+		// tree write lock so a concurrent `protected: true` toggle cannot slip between check and delete.
+		const now = contextNow(context);
+		const softDelete = await withTreeWriteLock(context, async () => {
+			const node = await db.getNode(input.id);
+			if (!node) {
+				return {
+					kind: 'refusal' as const,
+					refusal: failure({
+						code: ErrorCodes.NODE_NOT_FOUND,
+						message: `Node '${input.id}' not found`,
+						suggestion: `Use 'violet-node-list' to see available nodes`,
+					}),
+				};
+			}
 
-		if (!node) {
-			return failure({
-				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.id}' not found`,
-				suggestion: `Use 'violet-node-list' to see available nodes`,
-			});
-		}
+			if (node.deletedAt) {
+				return { kind: 'alreadyDeleted' as const, alreadyDeleted: node };
+			}
 
-		if (node.deletedAt) {
+			const descendants = await db.getDescendants(input.id);
+			const activeDescendants = descendants.filter((d) => !d.deletedAt);
+
+			if (activeDescendants.length > 0 && !input.force) {
+				return {
+					kind: 'refusal' as const,
+					refusal: failure(
+						{
+							code: ErrorCodes.NODE_HAS_CHILDREN,
+							message: `Node '${input.id}' has ${activeDescendants.length} child node(s)`,
+							suggestion: 'Delete child nodes first, or use --force to cascade delete',
+						},
+						{
+							warnings: [
+								{
+									code: 'HAS_CHILDREN',
+									message: `Child nodes: ${activeDescendants.map((d) => d.id).join(', ')}`,
+									severity: 'warning',
+								},
+							],
+						},
+					),
+				};
+			}
+
+			const affectedNodes: string[] = [
+				input.id,
+				...(input.force ? activeDescendants.map((d) => d.id) : []),
+			];
+
+			const bound = await resolveBoundScope(context);
+			const protectedRefusal = await refuseIfProtectedDelete(
+				context,
+				bound,
+				input.id,
+				affectedNodes,
+			);
+			if (protectedRefusal) return { kind: 'refusal' as const, refusal: protectedRefusal };
+
+			for (const id of affectedNodes) {
+				await db.updateNode(id, { deletedAt: now });
+			}
+			return { kind: 'deleted' as const, node, affectedNodes, activeDescendants };
+		});
+
+		if (softDelete.kind === 'refusal') return softDelete.refusal;
+		if (softDelete.kind === 'alreadyDeleted') {
 			// Self-heal any bound keys left live by a prior interrupted delete before answering
 			if (context.keys) {
 				const priorDescendants = await db.getDescendants(input.id);
 				await revokeKeysForNodes(
 					context.keys,
 					[input.id, ...priorDescendants.filter((d) => d.deletedAt).map((d) => d.id)],
-					contextNow(context),
+					now,
 				);
 			}
 			return failure({
 				code: ErrorCodes.NODE_NOT_FOUND,
 				message: `Node '${input.id}' is already deleted`,
-				suggestion: `The node was deleted at ${node.deletedAt}`,
+				suggestion: `The node was deleted at ${softDelete.alreadyDeleted.deletedAt}`,
 			});
 		}
 
-		// Check for children
-		const descendants = await db.getDescendants(input.id);
-		const activeDescendants = descendants.filter((d) => !d.deletedAt);
-
-		if (activeDescendants.length > 0 && !input.force) {
-			return failure(
-				{
-					code: ErrorCodes.NODE_HAS_CHILDREN,
-					message: `Node '${input.id}' has ${activeDescendants.length} child node(s)`,
-					suggestion: 'Delete child nodes first, or use --force to cascade delete',
-				},
-				{
-					warnings: [
-						{
-							code: 'HAS_CHILDREN',
-							message: `Child nodes: ${activeDescendants.map((d) => d.id).join(', ')}`,
-							severity: 'warning',
-						},
-					],
-				},
-			);
-		}
-
-		const now = contextNow(context);
-		const affectedNodes: string[] = [
-			input.id,
-			...(input.force ? activeDescendants.map((d) => d.id) : []),
-		];
-
-		// Soft-delete the whole subtree atomically first so concurrent violet-key-create calls
-		// see deletedAt before (or immediately after) insert, then revoke every bound key.
-		// If key revocation fails transiently, restore deletedAt so retrying cannot stop at
-		// "already deleted" with live keys still active.
-		await db.transaction(async () => {
-			for (const id of affectedNodes) {
-				await db.updateNode(id, { deletedAt: now });
-			}
-		});
+		const { node, affectedNodes, activeDescendants } = softDelete;
 
 		let revokedKeys: string[] | undefined;
 		if (context.keys) {

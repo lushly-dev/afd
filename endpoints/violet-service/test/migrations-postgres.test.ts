@@ -650,4 +650,194 @@ describe.skipIf(!baseTestNeonUrl)('Hosted SQL Migrations on disposable Postgres'
 			}
 		});
 	});
+
+	it('provisions migration 0008 (protected nodes & proposals) and serializes concurrent proposal apply on Postgres (#3633)', async () => {
+		await withDisposableDatabase(async (dbUrl) => {
+			await runNeonMigrations(dbUrl);
+			await resetDatabase();
+			const rootToken = generateKeyToken();
+			const env = {
+				ENVIRONMENT: 'production',
+				VIOLET_NEON_DATABASE_URL: dbUrl,
+				API_KEY_BOOTSTRAP: [
+					{
+						token: rootToken,
+						data: {
+							id: 'root-e2',
+							name: 'Root E2',
+							createdAt: '2026-12-12T00:00:00.000Z',
+							scopes: ['*'],
+							rateLimit: 10_000,
+						},
+					},
+				],
+			};
+			const app = createApp();
+			const call = async (command: string, input: Record<string, unknown>, token: string) => {
+				const res = await app.request(
+					'/api/v1/command',
+					{
+						method: 'POST',
+						headers: { 'X-API-Key': token, 'Content-Type': 'application/json' },
+						body: JSON.stringify({ command, input }),
+					},
+					env,
+				);
+				return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+			};
+
+			try {
+				await call('violet-node-create', { id: 'base', name: 'Base', type: 'shared' }, rootToken);
+				await call(
+					'violet-node-create',
+					{ id: 'client-a', name: 'Client A', parentId: 'base', type: 'custom' },
+					rootToken,
+				);
+				await call(
+					'violet-token-add',
+					{ nodeId: 'base', tokenId: 'color.brand', value: '#3355ff' },
+					rootToken,
+				);
+
+				const authorKey = await call(
+					'violet-key-create',
+					{ id: 'author-e2', name: 'Author', scopes: ['read', 'write'] },
+					rootToken,
+				);
+				const approverKey = await call(
+					'violet-key-create',
+					{ id: 'approver-e2', name: 'Approver', scopes: ['read', 'changes:approve'] },
+					rootToken,
+				);
+				const authorToken = (authorKey.body.data as { token: string }).token;
+				const approverToken = (approverKey.body.data as { token: string }).token;
+
+				// Protect base with approver key
+				const prot = await call(
+					'violet-node-update',
+					{ id: 'base', updates: { protected: true } },
+					approverToken,
+				);
+				expect(prot.status).toBe(200);
+				expect((prot.body.data as { node: { protected?: boolean } }).node.protected).toBe(true);
+
+				// Direct write refused
+				const direct = await call(
+					'violet-token-override',
+					{ nodeId: 'base', tokenId: 'color.brand', value: '#2244ee' },
+					authorToken,
+				);
+				expect(direct.status).toBe(400);
+				expect((direct.body.error as { code: string }).code).toBe('OPERATION_NOT_ALLOWED');
+
+				// Propose change
+				const created = await call(
+					'violet-proposal-create',
+					{
+						node: 'base',
+						reason: 'Postgres E2 proof',
+						changes: [{ type: 'override', tokenId: 'color.brand', value: '#2244ee' }],
+					},
+					authorToken,
+				);
+				expect(created.status).toBe(200);
+				const proposalId = (created.body.data as { id: string }).id;
+
+				// Two concurrent applies race: Postgres FOR UPDATE guarantees exactly one succeeds (200) and one conflicts (409)
+				const [r1, r2] = await Promise.all([
+					call('violet-proposal-apply', { id: proposalId }, approverToken),
+					call('violet-proposal-apply', { id: proposalId }, approverToken),
+				]);
+				const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+				expect(statuses).toEqual([200, 409]);
+
+				// Verify applied value and revert flow
+				const resolved = await call(
+					'violet-token-lineage',
+					{ nodeId: 'client-a', tokenId: 'color.brand' },
+					authorToken,
+				);
+				expect((resolved.body.data as { currentValue: string }).currentValue).toBe('#2244ee');
+
+				const reverted = await call(
+					'violet-proposal-revert',
+					{ id: proposalId, reason: 'Rollback test' },
+					authorToken,
+				);
+				expect(reverted.status).toBe(200);
+				const revertId = (reverted.body.data as { id: string }).id;
+				const appliedRevert = await call('violet-proposal-apply', { id: revertId }, approverToken);
+				expect(appliedRevert.status).toBe(200);
+
+				const afterRevert = await call(
+					'violet-token-lineage',
+					{ nodeId: 'client-a', tokenId: 'color.brand' },
+					authorToken,
+				);
+				expect((afterRevert.body.data as { currentValue: string }).currentValue).toBe('#3355ff');
+
+				// Two DIFFERENT proposals overlapping on the same token race under Postgres advisory lock:
+				// exactly one applies (200) and the second sees the committed write and turns stale (409).
+				const pOverlap1 = await call(
+					'violet-proposal-create',
+					{
+						node: 'base',
+						reason: 'Overlap A',
+						changes: [{ type: 'override', tokenId: 'color.brand', value: '#aa1111' }],
+					},
+					authorToken,
+				);
+				const pOverlap2 = await call(
+					'violet-proposal-create',
+					{
+						node: 'base',
+						reason: 'Overlap B',
+						changes: [{ type: 'override', tokenId: 'color.brand', value: '#11aa11' }],
+					},
+					authorToken,
+				);
+				expect(pOverlap1.status).toBe(200);
+				expect(pOverlap2.status).toBe(200);
+				const [o1, o2] = await Promise.all([
+					call(
+						'violet-proposal-apply',
+						{ id: (pOverlap1.body.data as { id: string }).id },
+						approverToken,
+					),
+					call(
+						'violet-proposal-apply',
+						{ id: (pOverlap2.body.data as { id: string }).id },
+						approverToken,
+					),
+				]);
+				expect([o1.status, o2.status].sort((a, b) => a - b)).toEqual([200, 409]);
+
+				// Structured composite token value survives Postgres JSONB key reordering without false staleness
+				const addComp = await call(
+					'violet-proposal-create',
+					{
+						node: 'base',
+						reason: 'Add composite token',
+						changes: [
+							{
+								type: 'add',
+								tokenId: 'typography.heading',
+								value: { fontFamily: 'Inter', fontSize: '24px', lineHeight: 1.2 },
+							},
+						],
+					},
+					authorToken,
+				);
+				expect(addComp.status).toBe(200);
+				const applyComp = await call(
+					'violet-proposal-apply',
+					{ id: (addComp.body.data as { id: string }).id },
+					approverToken,
+				);
+				expect(applyComp.status).toBe(200);
+			} finally {
+				await resetDatabase();
+			}
+		});
+	}, 30_000);
 });

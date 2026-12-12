@@ -1878,4 +1878,55 @@ describe('constraint audit history and DTCG round-trip (#2329, #2330)', () => {
 			]);
 		}
 	});
+
+	it('violet-change-preview pages past 200 affected nodes without truncating (#3633)', async () => {
+		const { kernel } = await bootKernel();
+		try {
+			const docBig = await createDoc(kernel, 'blank', 'Big 205 tree');
+			const files: Array<{ name: string; content: string }> = [
+				{
+					name: 'base.tokens.json',
+					content: JSON.stringify({
+						$extensions: { 'dev.lushly.violet': { node: 'base', type: 'root' } },
+						color: { $type: 'color', brand: { $value: '#112233' } },
+					}),
+				},
+			];
+			for (let i = 1; i <= 204; i++) {
+				const id = `leaf-${String(i).padStart(3, '0')}`;
+				files.push({
+					name: `${id}.tokens.json`,
+					content: JSON.stringify({
+						$extensions: { 'dev.lushly.violet': { node: id, parent: 'base', type: 'product' } },
+					}),
+				});
+			}
+			const imported1 = await kernel.call('violet-tree-import', {
+				document: docBig,
+				content: { files: files.slice(0, 200) },
+				replace: true,
+			});
+			expect(imported1.success, JSON.stringify(imported1.error)).toBe(true);
+			const imported2 = await kernel.call('violet-tree-import', {
+				document: docBig,
+				content: { files: files.slice(200) },
+			});
+			expect(imported2.success, JSON.stringify(imported2.error)).toBe(true);
+
+			const preview = await kernel.call<{
+				summary: { changed: number };
+				nodes: Array<{ id: string }>;
+			}>('violet-change-preview', {
+				document: docBig,
+				node: 'base',
+				changes: [{ operation: 'override', token: 'color.brand', value: '#445566' }],
+			});
+			expect(preview.success, JSON.stringify(preview.error)).toBe(true);
+			expect(preview.data?.summary.changed).toBe(205);
+			expect(preview.data?.nodes).toHaveLength(205);
+			expect(preview.data?.nodes.some((n) => n.id === 'leaf-204')).toBe(true);
+		} finally {
+			await kernel.dispose();
+		}
+	});
 });

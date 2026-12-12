@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { type CommandResult, success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
 import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
+import { refuseIfProtectedConstraintSet, withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -32,20 +33,24 @@ type Output = z.infer<typeof OutputSchema>;
 /** Sets the constraints through violet-core's `setConstraints` */
 async function handler(rawInput: Input, context: CommandContext): Promise<CommandResult<Output>> {
 	const input = InputSchema.parse(rawInput);
-	const bound = await resolveBoundScope(context);
-	try {
-		const result = await setConstraints(coreScope(context, bound), input, mutationStamp(context));
-		return success(
-			{
-				nodeId: result.nodeId,
-				constraintsSet: result.constraintsSet,
-				totalConstraints: result.totalConstraints,
-			},
-			{ reasoning: describeConstraintSet(result) },
-		);
-	} catch (error) {
-		return analysisFailure(error, context, bound);
-	}
+	return withTreeWriteLock(context, async () => {
+		const bound = await resolveBoundScope(context);
+		const protectedRefusal = await refuseIfProtectedConstraintSet(context, bound, input.nodeId);
+		if (protectedRefusal) return protectedRefusal;
+		try {
+			const result = await setConstraints(coreScope(context, bound), input, mutationStamp(context));
+			return success(
+				{
+					nodeId: result.nodeId,
+					constraintsSet: result.constraintsSet,
+					totalConstraints: result.totalConstraints,
+				},
+				{ reasoning: describeConstraintSet(result) },
+			);
+		} catch (error) {
+			return analysisFailure(error, context, bound);
+		}
+	});
 }
 
 // =============================================================================

@@ -769,10 +769,15 @@ const NO_TREE_CHANGE: Record<string, string> = {
 	'violet-specimen-set': "maps component roles to tokens; it changes no token's value",
 	'violet-key-create': 'adds an API key to the key store, not the tree',
 	'violet-key-revoke': 'revokes an API key in the key store, not the tree',
+	'violet-proposal-create': 'stages a proposal for review without writing to the token tree',
+	'violet-proposal-decline': 'closes a proposal without writing to the token tree',
+	'violet-proposal-revert': 'stages a revert proposal for review without writing to the token tree',
 };
 
+type WriteInput = Record<string, unknown> | (() => Promise<Record<string, unknown>>);
+
 /** An input for each mutating command that applies a write to the tree `seedTree` builds. */
-const WRITES: Record<string, Record<string, unknown>> = {
+const WRITES: Record<string, WriteInput> = {
 	'violet-node-create': { name: 'gamma', type: 'product', parentId: 'foundation' },
 	'violet-node-update': { id: 'division-alpha', updates: { status: 'deprecated' } },
 	'violet-node-delete': { id: 'borealis-web' },
@@ -798,6 +803,21 @@ const WRITES: Record<string, Record<string, unknown>> = {
 				content: JSON.stringify({ color: { walk: { $type: 'color', $value: '#0F0F0F' } } }),
 			},
 		],
+	},
+	'violet-proposal-apply': async () => {
+		const created = await runCommand(
+			'violet-proposal-create',
+			{
+				node: 'foundation',
+				reason: 'Webhook walk proposal',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#424242' }],
+			},
+			TOKENS.author,
+		);
+		expect(created.body.success, JSON.stringify(created.body.error)).toBe(true);
+		const id = (created.body as { data?: { id?: string } }).data?.id;
+		expect(id).toBeTypeOf('string');
+		return { id };
 	},
 };
 
@@ -839,7 +859,11 @@ describe('the registry walk: every mutating command delivers', () => {
 			await db.createWebhook(webhook('wh_all', ALL_TREE_EVENTS));
 			delivered = [];
 
-			const result = await runCommand(name, WRITES[name] as Record<string, unknown>, TOKENS.root);
+			const entry = WRITES[name];
+			const input =
+				typeof entry === 'function' ? await entry() : (entry as Record<string, unknown>);
+			delivered = [];
+			const result = await runCommand(name, input, TOKENS.root);
 			expect(result.body.success, JSON.stringify(result.body.error)).toBe(true);
 			expect(delivered.length, `${name} applied a write and delivered nothing`).toBeGreaterThan(0);
 			expect(await db.listDeliveries({ webhookId: 'wh_all' })).toHaveLength(delivered.length);

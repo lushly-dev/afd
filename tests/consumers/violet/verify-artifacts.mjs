@@ -751,7 +751,7 @@ run(integrationRoot, 'worker-cold.mjs');
 passed(
 	'cold import of violet-afd/worker loads no core root, Node store, key seeds, webhooks or driver'
 );
-assert.equal(integrationFacts.commands, 50);
+assert.equal(integrationFacts.commands, 56);
 assert.equal(integrationFacts.afdCore, packedManifest(AFD_CORE).version);
 // The packed afd-core is the workspace's: 2.x before the AFD 3 release, 3.x after it (#2885).
 assert(semver.satisfies(integrationFacts.afdCore, '^2.2.0 || ^3.0.0'), integrationFacts.afdCore);
@@ -914,13 +914,13 @@ const outputs = invocations.map((args) => {
 await writeFile(join(output, 'violet-cli-outputs.json'), `${JSON.stringify(outputs, null, 2)}\n`);
 // Upstream cli.ts hard-coded .version('0.1.0'); the CLI now reports its package version.
 assert.equal(outputs[0].stdout.trim(), VERSION);
-assert.equal(JSON.parse(outputs[1].stdout).data.commands.length, 50);
+assert.equal(JSON.parse(outputs[1].stdout).data.commands.length, 56);
 assert.equal(JSON.parse(outputs[2].stdout).success, true);
 assert.match(outputs[3].stdout, /--color-accent:\s*#4CC2FF/i);
 assert.equal(outputs[6].status, 1);
 assert.equal(JSON.parse(outputs[6].stdout).error.code, 'NODE_NOT_FOUND');
 passed(
-	`violet binary: --version (${VERSION}), 50 commands, --from resolve/export/validate, failure envelope and exit 1`
+	`violet binary: --version (${VERSION}), 56 commands, --from resolve/export/validate, failure envelope and exit 1`
 );
 if (baseline) {
 	const upstream = join(baseline, 'packages/cli/dist/bin.js');

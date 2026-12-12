@@ -1,3 +1,4 @@
+import { type ChangeImpactReport, impactsEqual } from '@lushly-dev/violet-core/analysis';
 import {
 	OverlayDatabase,
 	OverlayWriteError,
@@ -485,5 +486,55 @@ describe('OverlayDatabase', () => {
 		const ops = await overlay.getOperations('global');
 		expect(ops.map((op) => op.sequence)).toEqual([1, 2, 3]);
 		expect(new Set(ops.map((op) => op.sequence)).size).toBe(ops.length);
+	});
+
+	it('impactsEqual detects changed violation expected bounds even when violation messages match (#3633)', async () => {
+		const localDb = createMemoryDatabase();
+		const localContext: CommandContext = { db: localDb, actor: 'test' };
+		await nodeCreateCommand.handler({ name: 'global', parentId: null, type: 'root' }, localContext);
+		await tokenAddCommand.handler(
+			{ nodeId: 'global', tokenId: 'color.accent', value: '#111111' },
+			localContext,
+		);
+		const impactRes = await changesImpactCommand.handler(
+			{
+				nodeId: 'global',
+				changes: [{ type: 'override', tokenId: 'color.accent', value: '#222222' }],
+			},
+			localContext,
+		);
+		expect(impactRes.success).toBe(true);
+		const baseReport = impactRes.data as ChangeImpactReport;
+		const vA: ChangeImpactReport = structuredClone(baseReport);
+		const vB: ChangeImpactReport = structuredClone(baseReport);
+		vA.nodes[0]?.violations.introduced.push({
+			nodeId: 'global',
+			tokenId: 'spacing.gap',
+			value: 'auto',
+			source: 'global',
+			inherited: false,
+			constraintId: 'range-gap',
+			constraintName: 'Gap range',
+			severity: 'error',
+			code: 'RANGE_NON_NUMERIC',
+			message: 'Expected numeric value',
+			expected: '4..16',
+			actual: 'auto',
+		});
+		vB.nodes[0]?.violations.introduced.push({
+			nodeId: 'global',
+			tokenId: 'spacing.gap',
+			value: 'auto',
+			source: 'global',
+			inherited: false,
+			constraintId: 'range-gap',
+			constraintName: 'Gap range',
+			severity: 'error',
+			code: 'RANGE_NON_NUMERIC',
+			message: 'Expected numeric value',
+			expected: '8..32',
+			actual: 'auto',
+		});
+		expect(impactsEqual(vA, vB)).toBe(false);
 	});
 });

@@ -81,6 +81,7 @@ export function statusForErrorCode(code: string | undefined): 400 | 403 | 404 | 
 	switch (code) {
 		// The caller's key lacks a scope the command needs (spec/authorization.md, M6)
 		case 'INSUFFICIENT_SCOPE':
+		case 'FORBIDDEN':
 			return 403;
 		case 'NOT_FOUND':
 		case 'NODE_NOT_FOUND':

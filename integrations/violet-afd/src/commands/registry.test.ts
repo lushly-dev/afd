@@ -271,4 +271,44 @@ describe('defineVioletCommand and register (#1781)', () => {
 		expect(fresh.isExposed('violet-demo-quiet', 'mcp')).toBe(false);
 		expect(fresh.isExposed('violet-demo-quiet', 'palette')).toBe(true);
 	});
+
+	it('refuses non-root keys holding both changes:approve and a write scope across every command (#3633)', async () => {
+		initializeCore();
+		const db = createMemoryDatabase();
+		const rootCtx = { db, scope: LOCAL_ROOT_SCOPE, actor: 'root' };
+		await registry.execute(
+			'violet-node-create',
+			{ id: 'base', name: 'Base', type: 'root' },
+			rootCtx,
+		);
+		await registry.execute(
+			'violet-token-add',
+			{ nodeId: 'base', tokenId: 'color.brand', value: '#111111' },
+			rootCtx,
+		);
+		const created = await registry.execute(
+			'violet-proposal-create',
+			{
+				node: 'base',
+				reason: 'Test separation',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#222222' }],
+			},
+			{ db, scope: { key: 'author', node: null, scopes: ['read', 'write'] }, actor: 'author' },
+		);
+		expect(created.success).toBe(true);
+		const propId = (created.data as { id: string }).id;
+
+		const dualScope = {
+			key: 'bad-dual',
+			node: null,
+			scopes: ['read', 'tokens:write', 'changes:approve'],
+		};
+		const declineRes = await registry.execute(
+			'violet-proposal-decline',
+			{ id: propId, reason: 'No' },
+			{ db, scope: dualScope, actor: 'bad-dual' },
+		);
+		expect(declineRes.success).toBe(false);
+		expect(declineRes.error?.code).toBe('FORBIDDEN');
+	});
 });

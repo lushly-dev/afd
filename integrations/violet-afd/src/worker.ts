@@ -53,6 +53,7 @@ import { registerConstraintCommands } from './commands/constraints/index.js';
 import { registerExportCommands } from './commands/export/index.js';
 import { registerImportCommands } from './commands/import/index.js';
 import { registerNodeCommands } from './commands/node/index.js';
+import { registerProposalCommands } from './commands/proposals/index.js';
 import { registerSpecimenCommands } from './commands/specimen/index.js';
 import { registerTokenCommands } from './commands/token/index.js';
 
@@ -64,6 +65,7 @@ export function initializeWorkerCore(): void {
 	registerConstraintCommands();
 	registerAnalyzeCommands();
 	registerChangesCommands();
+	registerProposalCommands();
 	registerAuditCommands();
 	registerSpecimenCommands();
 	registerKeyCommands();

@@ -43,6 +43,15 @@ describe('the command route policy', () => {
 					expect(RESOURCE_SCOPES.has(scope), `${name}: ${scope}`).toBe(true);
 					expect(KNOWN_API_KEY_SCOPES).toContain(scope);
 				}
+			} else if ('anyOf' in policy) {
+				expect(policy.anyOf.length, name).toBeGreaterThan(0);
+				for (const option of policy.anyOf) {
+					expect(option.length, name).toBeGreaterThan(0);
+					for (const scope of option) {
+						expect(RESOURCE_SCOPES.has(scope), `${name}: ${scope}`).toBe(true);
+						expect(KNOWN_API_KEY_SCOPES).toContain(scope);
+					}
+				}
 			} else if ('refused' in policy) {
 				expect(policy.refused.length, name).toBeGreaterThan(20);
 			} else {
@@ -60,19 +69,25 @@ describe('the command route policy', () => {
 		}
 	});
 
-	it('needs a write scope for every command that writes, and only read scopes for the rest', () => {
+	it('needs a write or approve scope for every command that writes, and only read scopes for the rest', () => {
 		for (const cmd of registry.list()) {
 			const policy = commandRoutePolicy(cmd.name);
-			if (!policy || !('scopes' in policy)) continue;
+			if (!policy || 'refused' in policy || 'root' in policy) continue;
 			expect(cmd.mutation, `${cmd.name} declares whether it writes`).toBeTypeOf('boolean');
-			const actions = policy.scopes.map((scope) => scope.split(':').at(-1));
-			if (cmd.mutation) {
-				expect(actions, cmd.name).toContain('write');
-			} else {
-				expect(
-					actions.every((action) => action === 'read'),
-					cmd.name,
-				).toBe(true);
+			const scopeSets = 'scopes' in policy ? [policy.scopes] : policy.anyOf;
+			for (const set of scopeSets) {
+				const actions = set.map((scope) => scope.split(':').at(-1));
+				if (cmd.mutation) {
+					expect(
+						actions.some((action) => action === 'write' || action === 'approve'),
+						`${cmd.name}: ${set.join(', ')}`,
+					).toBe(true);
+				} else {
+					expect(
+						actions.every((action) => action === 'read'),
+						cmd.name,
+					).toBe(true);
+				}
 			}
 		}
 	});

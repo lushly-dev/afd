@@ -1,4 +1,4 @@
-import type { Database } from '../storage.js';
+import type { Database, TransactionOptions } from '../storage.js';
 import type { Constraint } from '../types/constraint.js';
 import type { Node } from '../types/node.js';
 import type {
@@ -10,6 +10,12 @@ import type {
 	NewOperationRecord,
 	OperationRecord,
 } from '../types/operation.js';
+import type {
+	Proposal,
+	ProposalListPage,
+	ProposalListQuery,
+	ProposalUpdate,
+} from '../types/proposal.js';
 import type { CheckSnapshot, CheckSnapshotQuery } from '../types/snapshot.js';
 import type { SpecimenMapRecord } from '../types/specimen.js';
 import type {
@@ -66,6 +72,10 @@ const GUARDED_MEMORY_METHODS: ReadonlyArray<Exclude<keyof Database, 'transaction
 	'updateDelivery',
 	'listDeliveries',
 	'getPendingDeliveries',
+	'createProposal',
+	'getProposal',
+	'updateProposal',
+	'listProposals',
 ];
 
 /**
@@ -102,6 +112,7 @@ export class MemoryDatabase implements Database {
 	private deliveries = new Map<string, WebhookDelivery>();
 	private checkSnapshots: CheckSnapshot[] = [];
 	private specimenMaps = new Map<string, SpecimenMapRecord>();
+	private proposals = new Map<string, Proposal>();
 	private readonly txContext = createMemoryAsyncContext<MemoryTxFrame>();
 	private txQueue: Promise<void> = Promise.resolve();
 	private txPending = 0;
@@ -268,19 +279,19 @@ export class MemoryDatabase implements Database {
 	}
 
 	async setConstraints(nodeId: string, constraints: Constraint[]): Promise<void> {
-		this.constraints.set(nodeId, constraints);
+		this.constraints.set(nodeId, [...constraints]);
 	}
 
 	async addConstraint(nodeId: string, constraint: Constraint): Promise<void> {
-		const existing = this.constraints.get(nodeId) || [];
+		const next = [...(this.constraints.get(nodeId) || [])];
 		// Replace if same ID, otherwise append
-		const index = existing.findIndex((c) => c.id === constraint.id);
+		const index = next.findIndex((c) => c.id === constraint.id);
 		if (index >= 0) {
-			existing[index] = constraint;
+			next[index] = constraint;
 		} else {
-			existing.push(constraint);
+			next.push(constraint);
 		}
-		this.constraints.set(nodeId, existing);
+		this.constraints.set(nodeId, next);
 	}
 
 	async removeConstraint(nodeId: string, constraintId: string): Promise<void> {
@@ -373,7 +384,7 @@ export class MemoryDatabase implements Database {
 	 * another caller's committed write. In browser runtimes without
 	 * `AsyncLocalStorage`, callers must not overlap concurrent transactions.
 	 */
-	async transaction<T>(fn: () => Promise<T>): Promise<T> {
+	async transaction<T>(fn: () => Promise<T>, _options?: TransactionOptions): Promise<T> {
 		if (!this.txContext) {
 			const snapshot = this.snapshot();
 			try {
@@ -471,17 +482,22 @@ export class MemoryDatabase implements Database {
 		deliveries: Map<string, WebhookDelivery>;
 		checkSnapshots: CheckSnapshot[];
 		specimenMaps: Map<string, SpecimenMapRecord>;
+		proposals: Map<string, Proposal>;
 	} {
+		// Every write replaces Map entries or pushes/splices top-level arrays without mutating stored
+		// records in place, so shallow container copies preserve full atomic rollback without O(n^2)
+		// deep cloning on sequences of write transactions.
 		return {
-			nodes: structuredClone(this.nodes),
-			operations: structuredClone(this.operations),
+			nodes: new Map(this.nodes),
+			operations: [...this.operations],
 			maxSequenceByNode: new Map(this.maxSequenceByNode),
-			auditEvents: structuredClone(this.auditEvents),
-			constraints: structuredClone(this.constraints),
-			webhooks: structuredClone(this.webhooks),
-			deliveries: structuredClone(this.deliveries),
-			checkSnapshots: structuredClone(this.checkSnapshots),
-			specimenMaps: structuredClone(this.specimenMaps),
+			auditEvents: [...this.auditEvents],
+			constraints: new Map(this.constraints),
+			webhooks: new Map(this.webhooks),
+			deliveries: new Map(this.deliveries),
+			checkSnapshots: [...this.checkSnapshots],
+			specimenMaps: new Map(this.specimenMaps),
+			proposals: new Map(this.proposals),
 		};
 	}
 
@@ -495,6 +511,7 @@ export class MemoryDatabase implements Database {
 		this.deliveries = snapshot.deliveries;
 		this.checkSnapshots = snapshot.checkSnapshots;
 		this.specimenMaps = snapshot.specimenMaps;
+		this.proposals = snapshot.proposals;
 	}
 
 	// Webhook operations
@@ -652,6 +669,45 @@ export class MemoryDatabase implements Database {
 			.map((d) => ({ ...d }));
 	}
 
+	async createProposal(proposal: Proposal): Promise<void> {
+		this.proposals.set(proposal.id, structuredClone(proposal));
+	}
+
+	async getProposal(id: string): Promise<Proposal | null> {
+		const found = this.proposals.get(id);
+		return found ? structuredClone(found) : null;
+	}
+
+	async updateProposal(id: string, updates: ProposalUpdate): Promise<void> {
+		const existing = this.proposals.get(id);
+		if (!existing) return;
+		this.proposals.set(id, structuredClone({ ...existing, ...updates }));
+	}
+
+	async listProposals(query?: ProposalListQuery): Promise<ProposalListPage> {
+		let rows = Array.from(this.proposals.values());
+		if (query?.status !== undefined) {
+			rows = rows.filter((p) => p.status === query.status);
+		}
+		if (query?.nodeIds !== undefined) {
+			const allowed = new Set(query.nodeIds);
+			rows = rows.filter((p) => allowed.has(p.nodeId));
+		}
+		if (query?.proposedBy !== undefined) {
+			rows = rows.filter((p) => p.proposedBy === query.proposedBy);
+		}
+		rows.sort(
+			(a, b) => Date.parse(b.proposedAt) - Date.parse(a.proposedAt) || b.id.localeCompare(a.id),
+		);
+		const total = rows.length;
+		const offset = query?.offset ?? 0;
+		const limit = query?.limit ?? 50;
+		return {
+			proposals: rows.slice(offset, offset + limit).map((p) => structuredClone(p)),
+			total,
+		};
+	}
+
 	/**
 	 * Clear all data (useful for testing)
 	 */
@@ -665,6 +721,7 @@ export class MemoryDatabase implements Database {
 		this.deliveries.clear();
 		this.checkSnapshots = [];
 		this.specimenMaps.clear();
+		this.proposals.clear();
 	}
 
 	/**
@@ -719,8 +776,13 @@ function matchesDeliveryStatus(
 
 /** A cleared sunset date or replacement is absent, as the SQL stores read it back */
 function withoutClearedPlan(node: Node): Node {
-	const { sunsetAt, replacedBy, ...rest } = node;
-	return { ...rest, ...(sunsetAt ? { sunsetAt } : {}), ...(replacedBy ? { replacedBy } : {}) };
+	const { sunsetAt, replacedBy, protected: isProtected, ...rest } = node;
+	return {
+		...rest,
+		...(sunsetAt ? { sunsetAt } : {}),
+		...(replacedBy ? { replacedBy } : {}),
+		...(isProtected ? { protected: true } : {}),
+	};
 }
 
 /**

@@ -112,6 +112,15 @@ drifts from the registry or names a CLI command that doesn't exist.
 - `violet-key-seed`: `violet apikeys create`, a hosted API key with its token, seed entry and insert/revoke SQL; offline, stores nothing
 - `violet-key-check`: `violet apikeys check [file]`, checks a `VIOLET_API_KEYS_JSON` value before it is saved; offline, never prints tokens
 
+### Proposals (`proposal`)
+
+- `violet-proposal-create`: `violet call violet-proposal-create`, proposes token changes on a node and records their whole-tree impact before anything applies
+- `violet-proposal-list`: `violet call violet-proposal-list`, lists proposals by status or target node
+- `violet-proposal-get`: `violet call violet-proposal-get`, reads one proposal and its recorded impact, a page of affected nodes at a time
+- `violet-proposal-apply`: `violet call violet-proposal-apply`, applies an open proposal with a `changes:approve` key after re-checking its impact
+- `violet-proposal-decline`: `violet call violet-proposal-decline`, declines an open proposal (with `changes:approve` or the proposing key)
+- `violet-proposal-revert`: `violet call violet-proposal-revert`, opens a compensating proposal that restores the previous values of an applied proposal
+
 ### Webhooks (`webhook`)
 
 - `violet-webhook-register`: `violet call violet-webhook-register`

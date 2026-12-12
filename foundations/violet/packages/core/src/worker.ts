@@ -10,7 +10,7 @@ export * from './constraint-mutations.js';
 export { createMemoryDatabase } from './db/memory.js';
 export * from './node-mutations.js';
 export * from './openapi/index.js';
-export type { Database } from './storage.js';
+export type { Database, TransactionOptions } from './storage.js';
 export * from './token-files/index.js';
 export * from './token-mutations.js';
 export * from './tokens.js';

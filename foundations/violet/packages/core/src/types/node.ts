@@ -67,6 +67,9 @@ export const NodeSchema = z.object({
 	// Tags for cross-cutting queries
 	tags: z.array(z.string()).default([]),
 
+	// Protected nodes require a proposal and second-key approval for token changes (Hosted Violet E2)
+	protected: z.boolean().optional(),
+
 	// Timestamps
 	createdAt: z.string().datetime(),
 	updatedAt: z.string().datetime(),
@@ -109,6 +112,8 @@ export const UpdateNodeInputSchema = z.object({
 	includes: z.array(z.string()).optional(),
 	includePolicy: IncludePolicySchema.optional(),
 	tags: z.array(z.string()).optional(),
+	/** Mark or unmark the node as protected (requires changes:approve scope) */
+	protected: z.boolean().optional(),
 });
 
 export type UpdateNodeInput = z.infer<typeof UpdateNodeInputSchema>;

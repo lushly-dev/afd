@@ -335,6 +335,10 @@ export function changeFromAuditEvent(event: AuditEvent): TreeChange | undefined 
 		case 'specimen_map_updated':
 		case 'api_key_created':
 		case 'api_key_revoked':
+		case 'proposal_created':
+		case 'proposal_applied':
+		case 'proposal_declined':
+		case 'proposal_stale':
 			return undefined;
 		default: {
 			const unmapped: never = event.eventType;
@@ -395,11 +399,11 @@ export function journalTreeChanges(db: Database): ChangeJournal {
 						if (change) keep(change);
 					};
 				case 'transaction':
-					return async <T>(fn: () => Promise<T>): Promise<T> => {
+					return async <T>(fn: () => Promise<T>, options?: { lockTree?: boolean }): Promise<T> => {
 						open.push([]);
 						let kept: TreeChange[] | undefined;
 						try {
-							const result = await target.transaction(fn);
+							const result = await target.transaction(fn, options);
 							kept = open.pop();
 							return result;
 						} finally {

@@ -1,3 +1,14 @@
+/** Options for `Database.transaction`. */
+export interface TransactionOptions {
+	/**
+	 * Serialize this transaction against other tree-writing transactions across connections
+	 * (Postgres acquires a transaction-scoped advisory lock; SQLite and Memory already serialize
+	 * top-level transactions). Used by proposal applies, protected-node guards, and protection
+	 * toggles so no concurrent tree write can slip between check and commit.
+	 */
+	lockTree?: boolean;
+}
+
 /**
  * Database interface (implemented by storage layer)
  */
@@ -73,6 +84,17 @@ export interface Database {
 	): Promise<import('./types/webhook.js').WebhookDelivery[]>;
 	getPendingDeliveries(): Promise<import('./types/webhook.js').WebhookDelivery[]>;
 
+	// Proposal operations (Hosted Violet phase E2, #3633)
+	createProposal(proposal: import('./types/proposal.js').Proposal): Promise<void>;
+	getProposal(
+		id: string,
+		options?: { forUpdate?: boolean },
+	): Promise<import('./types/proposal.js').Proposal | null>;
+	updateProposal(id: string, updates: import('./types/proposal.js').ProposalUpdate): Promise<void>;
+	listProposals(
+		query?: import('./types/proposal.js').ProposalListQuery,
+	): Promise<import('./types/proposal.js').ProposalListPage>;
+
 	// Utility
-	transaction<T>(fn: () => Promise<T>): Promise<T>;
+	transaction<T>(fn: () => Promise<T>, options?: TransactionOptions): Promise<T>;
 }

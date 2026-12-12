@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { ErrorCodes, type Warning, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
+import { refuseIfProtectedSpecimenSet, withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { SPECIMEN_INTERFACE_MAP, specimenRolesOf, specimenTakesRole } from './model.js';
@@ -116,108 +117,115 @@ export const specimenSetCommand = defineVioletCommand<typeof InputSchema, Output
 			});
 		}
 
-		const unknownComponents = Object.keys(input.map).filter(
-			(component) => !has(SPECIMEN_INTERFACE_MAP, component),
-		);
-		if (unknownComponents.length > 0) {
-			return failure({
-				code: ErrorCodes.VALIDATION_ERROR,
-				message: `Unknown component(s): ${unknownComponents.join(', ')}`,
-				suggestion: `Map one of: ${KNOWN_COMPONENTS.join(', ')}`,
-			});
-		}
-		const unknownRoles = Object.entries(input.map).flatMap(([component, roles]) =>
-			Object.keys(roles)
-				.filter((role) => !specimenTakesRole(component, role))
-				.map((role) => ({ component, role })),
-		);
-		if (unknownRoles.length > 0) {
-			const components = [...new Set(unknownRoles.map(({ component }) => component))];
-			return failure({
-				code: ErrorCodes.VALIDATION_ERROR,
-				message: `Role(s) the component does not take: ${unknownRoles.map(({ component, role }) => `${component}.${role}`).join(', ')}`,
-				suggestion: components
-					.map((component) => `${component} roles are: ${specimenRolesOf(component).join(', ')}`)
-					.join('; '),
-			});
-		}
+		return withTreeWriteLock(context, async () => {
+			const protectedRefusal = await refuseIfProtectedSpecimenSet(context, bound, tree.rootId);
+			if (protectedRefusal) return protectedRefusal;
 
-		const known = await treeTokenIds(db, tree.rootId);
-		const unknownTokens = Object.entries(input.map).flatMap(([component, roles]) =>
-			Object.entries(roles)
-				.filter(([, tokenId]) => tokenId !== null && !known.has(tokenId))
-				.map(([role, tokenId]) => `${component}.${role} → ${tokenId}`),
-		);
-		if (unknownTokens.length > 0) {
-			return failure({
-				code: ErrorCodes.TOKEN_NOT_FOUND,
-				message: `No token with these ids in the '${tree.rootId}' tree: ${unknownTokens.join(', ')}`,
-				suggestion: `Use 'violet-token-catalog' to find the token ids defined in the tree`,
-			});
-		}
-
-		const stored = await db.getSpecimenMap(tree.rootId);
-		const before = stored?.map ?? {};
-		const after = applyChanges(before, input.map, input.replace);
-		const changed = changedRoles(before, after);
-		if (changed.length === 0) {
-			return success(
-				{ rootId: tree.rootId, map: before, changed, updatedAt: stored?.updatedAt ?? null },
-				{ reasoning: 'No changes to the specimen map' },
+			const unknownComponents = Object.keys(input.map).filter(
+				(component) => !has(SPECIMEN_INTERFACE_MAP, component),
 			);
-		}
+			if (unknownComponents.length > 0) {
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: `Unknown component(s): ${unknownComponents.join(', ')}`,
+					suggestion: `Map one of: ${KNOWN_COMPONENTS.join(', ')}`,
+				});
+			}
+			const unknownRoles = Object.entries(input.map).flatMap(([component, roles]) =>
+				Object.keys(roles)
+					.filter((role) => !specimenTakesRole(component, role))
+					.map((role) => ({ component, role })),
+			);
+			if (unknownRoles.length > 0) {
+				const components = [...new Set(unknownRoles.map(({ component }) => component))];
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: `Role(s) the component does not take: ${unknownRoles.map(({ component, role }) => `${component}.${role}`).join(', ')}`,
+					suggestion: components
+						.map((component) => `${component} roles are: ${specimenRolesOf(component).join(', ')}`)
+						.join('; '),
+				});
+			}
 
-		// A mapped value that fails its validator on the root is drawn nowhere it is inherited
-		const warnings: Warning[] = [];
-		try {
-			const tokens = await resolveNodeTokenMap(db, tree.rootId);
-			for (const [component, roles] of Object.entries(after)) {
-				for (const [role, tokenId] of Object.entries(roles)) {
-					const resolved = tokens.get(tokenId);
-					// Named as a bound caller reads it: what another branch wrote stays withheld (#3929)
-					const token = resolved && scopeResolvedToken(resolved, bound);
-					if (token && specimenRoleDeclaration(role, token.resolvedValue) === null) {
-						warnings.push({
-							code: 'ROLE_VALUE_INVALID',
-							message: `${tokenId} (${String(token.resolvedValue)}) is not a valid ${role} on '${tree.rootId}', so ${component}.${role} is not drawn there`,
-							severity: 'warning',
-							details: { component, role, tokenId },
-						});
+			const known = await treeTokenIds(db, tree.rootId);
+			const unknownTokens = Object.entries(input.map).flatMap(([component, roles]) =>
+				Object.entries(roles)
+					.filter(([, tokenId]) => tokenId !== null && !known.has(tokenId))
+					.map(([role, tokenId]) => `${component}.${role} → ${tokenId}`),
+			);
+			if (unknownTokens.length > 0) {
+				return failure({
+					code: ErrorCodes.TOKEN_NOT_FOUND,
+					message: `No token with these ids in the '${tree.rootId}' tree: ${unknownTokens.join(', ')}`,
+					suggestion: `Use 'violet-token-catalog' to find the token ids defined in the tree`,
+				});
+			}
+
+			const stored = await db.getSpecimenMap(tree.rootId);
+			const before = stored?.map ?? {};
+			const after = applyChanges(before, input.map, input.replace);
+			const changed = changedRoles(before, after);
+			if (changed.length === 0) {
+				return success(
+					{ rootId: tree.rootId, map: before, changed, updatedAt: stored?.updatedAt ?? null },
+					{ reasoning: 'No changes to the specimen map' },
+				);
+			}
+
+			// A mapped value that fails its validator on the root is drawn nowhere it is inherited
+			const warnings: Warning[] = [];
+			try {
+				const tokens = await resolveNodeTokenMap(db, tree.rootId);
+				for (const [component, roles] of Object.entries(after)) {
+					for (const [role, tokenId] of Object.entries(roles)) {
+						const resolved = tokens.get(tokenId);
+						// Named as a bound caller reads it: what another branch wrote stays withheld (#3929)
+						const token = resolved && scopeResolvedToken(resolved, bound);
+						if (token && specimenRoleDeclaration(role, token.resolvedValue) === null) {
+							warnings.push({
+								code: 'ROLE_VALUE_INVALID',
+								message: `${tokenId} (${String(token.resolvedValue)}) is not a valid ${role} on '${tree.rootId}', so ${component}.${role} is not drawn there`,
+								severity: 'warning',
+								details: { component, role, tokenId },
+							});
+						}
 					}
 				}
+			} catch (error) {
+				if (!(error instanceof InheritanceResolutionError)) throw error;
 			}
-		} catch (error) {
-			if (!(error instanceof InheritanceResolutionError)) throw error;
-		}
 
-		const now = contextNow(context);
-		const empty = Object.keys(after).length === 0;
-		await db.setSpecimenMap(
-			tree.rootId,
-			empty ? null : { rootId: tree.rootId, map: after, updatedAt: now, updatedBy: actor ?? null },
-		);
-		await db.addAuditEvent({
-			id: contextId(context),
-			timestamp: now,
-			eventType: 'specimen_map_updated',
-			actor: actor || 'system',
-			targetNode: tree.rootId,
-			targetToken: null,
-			oldValue: stored ? JSON.stringify(before) : null,
-			newValue: empty ? null : JSON.stringify(after),
-			metadata: JSON.stringify({ changed }),
+			const now = contextNow(context);
+			const empty = Object.keys(after).length === 0;
+			await db.setSpecimenMap(
+				tree.rootId,
+				empty
+					? null
+					: { rootId: tree.rootId, map: after, updatedAt: now, updatedBy: actor ?? null },
+			);
+			await db.addAuditEvent({
+				id: contextId(context),
+				timestamp: now,
+				eventType: 'specimen_map_updated',
+				actor: actor || 'system',
+				targetNode: tree.rootId,
+				targetToken: null,
+				oldValue: stored ? JSON.stringify(before) : null,
+				newValue: empty ? null : JSON.stringify(after),
+				metadata: JSON.stringify({ changed }),
+			});
+
+			return success(
+				{ rootId: tree.rootId, map: after, changed, updatedAt: empty ? null : now },
+				{
+					reasoning: empty
+						? `Removed the specimen map from '${tree.rootId}'; specimens use the interface ids`
+						: `Stored the specimen map on '${tree.rootId}': ${changed.length} role(s) changed`,
+					sources: [{ type: 'node', id: tree.rootId, title: tree.rootId }],
+					...(warnings.length > 0 ? { warnings } : {}),
+				},
+			);
 		});
-
-		return success(
-			{ rootId: tree.rootId, map: after, changed, updatedAt: empty ? null : now },
-			{
-				reasoning: empty
-					? `Removed the specimen map from '${tree.rootId}'; specimens use the interface ids`
-					: `Stored the specimen map on '${tree.rootId}': ${changed.length} role(s) changed`,
-				sources: [{ type: 'node', id: tree.rootId, title: tree.rootId }],
-				...(warnings.length > 0 ? { warnings } : {}),
-			},
-		);
 	},
 
 	examples: [

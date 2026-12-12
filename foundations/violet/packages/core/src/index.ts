@@ -10,7 +10,7 @@
 export * from './types/index.js';
 
 // Storage contract and stores (the Neon store is @lushly-dev/violet-core/neon)
-export type { Database } from './storage.js';
+export type { Database, TransactionOptions } from './storage.js';
 export * from './db/index.js';
 
 // Export module

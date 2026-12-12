@@ -70,7 +70,8 @@ export interface CommandOptions<TSchema extends z.ZodType, TOutput> {
 		| 'system'
 		| 'webhook'
 		| 'audit'
-		| 'specimen';
+		| 'specimen'
+		| 'proposal';
 
 	/**
 	 * Marks the command as superseded. Surfaces that list or run it (the docs, the

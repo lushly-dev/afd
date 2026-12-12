@@ -124,4 +124,65 @@ describe('PostgresDatabase transaction scoping and appendOperation (#1958)', () 
 			),
 		).toHaveLength(2);
 	});
+
+	it('acquires pg_advisory_xact_lock when lockTree is set and uses SAVEPOINT for nested transactions (#3633)', async () => {
+		const { client, transactions } = createRecordingClient();
+		const db = new PostgresDatabase(client);
+
+		await db.transaction(
+			async () => {
+				await db.transaction(async () => {
+					await db.appendOperation(makeNewOp('nested-op', 'root', 'color.a'));
+				});
+			},
+			{ lockTree: true },
+		);
+
+		expect(transactions).toHaveLength(1);
+		const sqls = transactions[0]?.queries.map((q) => q.sql) ?? [];
+		expect(sqls[0]).toContain('pg_advisory_xact_lock');
+		expect(sqls.some((s) => s.startsWith('SAVEPOINT violet_sp_'))).toBe(true);
+		expect(sqls.some((s) => s.startsWith('RELEASE SAVEPOINT violet_sp_'))).toBe(true);
+	});
+
+	it('rolls back nested SAVEPOINT on inner error and preserves original error if rollback throws (#3633)', async () => {
+		const queries: string[] = [];
+		let failRollback = false;
+		const client: PostgresClient = {
+			async query<TRow>(): Promise<readonly TRow[]> {
+				return [];
+			},
+			async transaction<T>(fn: (tx: PostgresQueryable) => Promise<T>): Promise<T> {
+				const tx: PostgresQueryable = {
+					async query<TRow>(sql: string): Promise<readonly TRow[]> {
+						queries.push(sql);
+						if (failRollback && sql.startsWith('ROLLBACK TO SAVEPOINT')) {
+							throw new Error('rollback boom');
+						}
+						return [];
+					},
+				};
+				return fn(tx);
+			},
+		};
+		const db = new PostgresDatabase(client);
+
+		await db.transaction(async () => {
+			await expect(
+				db.transaction(async () => {
+					throw new Error('inner failure');
+				}),
+			).rejects.toThrow('inner failure');
+
+			failRollback = true;
+			await expect(
+				db.transaction(async () => {
+					throw new Error('original failure');
+				}),
+			).rejects.toThrow('original failure');
+		});
+
+		expect(queries.some((s) => s.startsWith('ROLLBACK TO SAVEPOINT violet_sp_'))).toBe(true);
+		expect(queries.some((s) => s.startsWith('RELEASE SAVEPOINT violet_sp_'))).toBe(true);
+	});
 });

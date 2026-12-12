@@ -127,6 +127,10 @@ export const AuditEventTypeSchema = z.enum([
 	'specimen_map_updated',
 	'api_key_created',
 	'api_key_revoked',
+	'proposal_created',
+	'proposal_applied',
+	'proposal_declined',
+	'proposal_stale',
 ]);
 
 export type AuditEventType = z.infer<typeof AuditEventTypeSchema>;

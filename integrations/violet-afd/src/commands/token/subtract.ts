@@ -6,9 +6,7 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import { collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext } from '../registry.js';
-import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
+import { defineProtectedTokenCommand } from '../proposals/protection.js';
 import { tokenChangeFailure } from './change-failure.js';
 
 /**
@@ -16,24 +14,18 @@ import { tokenChangeFailure } from './change-failure.js';
  *
  * Remove a token from a node (and its descendants).
  */
-export const tokenSubtractCommand = defineVioletCommand<typeof InputSchema, Output>({
+export const tokenSubtractCommand = defineProtectedTokenCommand<typeof InputSchema, Output>({
 	name: 'violet-token-subtract',
 	description: 'Remove a token from a node',
-	category: 'token',
-	mutation: true,
-	expose: VIOLET_EXPOSE,
-	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
-
-	async handler(rawInput, context: CommandContext) {
-		const bound = await resolveBoundScope(context);
+	toChange: (input) => ({
+		nodeId: input.nodeId,
+		change: { type: 'subtract', tokenId: input.tokenId },
+	}),
+	async execute(input, scope, bound, context) {
 		try {
-			const { change, node } = await subtractToken(
-				coreScope(context, bound),
-				rawInput,
-				mutationStamp(context),
-			);
+			const { change, node } = await subtractToken(scope, input, mutationStamp(context));
 			return success(change, {
 				reasoning: `Subtracted token '${change.tokenId}' from node '${change.nodeId}'`,
 				sources: [

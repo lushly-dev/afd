@@ -936,10 +936,17 @@ export interface ImpactData {
 	}>;
 	apply: Array<{ cli: string }>;
 	summary: {
+		nodes?: number;
 		effects: Record<string, number>;
 		violationsIntroduced: number;
 		violationsResolved: number;
 		violationsChecked: boolean;
+	};
+	page?: {
+		total: number;
+		offset: number;
+		limit: number;
+		hasMore: boolean;
 	};
 }
 
@@ -1069,7 +1076,14 @@ export function formatImpact(data: ImpactData): string {
 	const violations = data.summary.violationsChecked
 		? ` · ${data.summary.violationsIntroduced} new violation(s), ${data.summary.violationsResolved} resolved`
 		: '';
-	lines.push('', `${data.nodes.length} node(s): ${counts.join(', ')}${violations}`);
+	const totalNodes = data.summary.nodes ?? data.nodes.length;
+	lines.push('', `${totalNodes} node(s): ${counts.join(', ')}${violations}`);
+	if (data.page) {
+		const start = data.nodes.length > 0 ? data.page.offset + 1 : data.page.offset;
+		const end = data.page.offset + data.nodes.length;
+		const more = data.page.hasMore ? ` (next page: --offset ${end})` : '';
+		lines.push(chalk.dim(`Showing nodes ${start}–${end} of ${data.page.total}${more}`));
+	}
 	lines.push('', chalk.dim('Nothing was written. To apply:'));
 	for (const step of data.apply) {
 		lines.push(`  ${step.cli}`);

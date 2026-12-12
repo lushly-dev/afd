@@ -6,7 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { createMemoryDatabase } from '../db/memory.js';
 import { type MutationStamp, addToken, overrideToken } from '../token-mutations.js';
 import { NodeSchema } from '../types/node.js';
-import { ChangePreviewError, analyzeChangeImpact } from './impact.js';
+import {
+	type ChangeImpactReport,
+	ChangePreviewError,
+	analyzeChangeImpact,
+	impactsEqual,
+} from './impact.js';
 import { NodeNotFoundError, resolveBoundSubtree } from './scope.js';
 
 const NOW = '2026-10-29T00:00:00.000Z';
@@ -261,5 +266,156 @@ describe('violet-core change impact', () => {
 		// The value it had before is kept; where it came from is not
 		expect(token?.before).toMatchObject({ state: 'include', value: '#123456' });
 		expect(JSON.stringify(report)).not.toContain('product-b');
+	});
+
+	it('computes whole-tree impact past 200 nodes and pages the node list (#3633)', async () => {
+		const db = createMemoryDatabase();
+		const stamp = recorder();
+		await db.createNode(
+			NodeSchema.parse({
+				id: 'base',
+				name: 'Base',
+				parentId: null,
+				type: 'root',
+				createdAt: NOW,
+				updatedAt: NOW,
+			}),
+		);
+		await addToken({ db }, { nodeId: 'base', tokenId: 'color.brand', value: '#112233' }, stamp);
+
+		const descendantCount = 204;
+		for (let i = 1; i <= descendantCount; i++) {
+			await db.createNode(
+				NodeSchema.parse({
+					id: `leaf-${String(i).padStart(3, '0')}`,
+					name: `Leaf ${i}`,
+					parentId: 'base',
+					type: 'product',
+					createdAt: NOW,
+					updatedAt: NOW,
+				}),
+			);
+		}
+
+		// Default call past 200 nodes returns the first page of 200 and full summary over all 205
+		const first = await analyzeChangeImpact(
+			{ db },
+			{
+				nodeId: 'base',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#445566' }],
+				includeViolations: false,
+			},
+			stamp,
+		);
+		expect(first.report.summary.nodes).toBe(205);
+		expect(first.report.summary.effects.changes).toBe(205);
+		expect(first.report.nodes).toHaveLength(200);
+		expect(first.report.page).toEqual({
+			total: 205,
+			offset: 0,
+			limit: 200,
+			hasMore: true,
+		});
+
+		// Second page returns the remaining 5 nodes
+		const second = await analyzeChangeImpact(
+			{ db },
+			{
+				nodeId: 'base',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#445566' }],
+				includeViolations: false,
+				limit: 200,
+				offset: 200,
+			},
+			stamp,
+		);
+		expect(second.report.summary.nodes).toBe(205);
+		expect(second.report.nodes).toHaveLength(5);
+		expect(second.report.page).toEqual({
+			total: 205,
+			offset: 200,
+			limit: 200,
+			hasMore: false,
+		});
+
+		// All 205 distinct node ids covered across both pages
+		const seen = new Set([...first.report.nodes, ...second.report.nodes].map((n) => n.id));
+		expect(seen.size).toBe(205);
+
+		// Explicit small page size works on any tree
+		const small = await analyzeChangeImpact(
+			{ db },
+			{
+				nodeId: 'base',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#445566' }],
+				includeViolations: false,
+				limit: 10,
+				offset: 5,
+			},
+			stamp,
+		);
+		expect(small.report.nodes).toHaveLength(10);
+		expect(small.report.page).toEqual({
+			total: 205,
+			offset: 5,
+			limit: 10,
+			hasMore: true,
+		});
+	});
+
+	it('impactsEqual ignores JSONB object key order in composite values and referenceError (#3633)', async () => {
+		const db = createMemoryDatabase();
+		const stamp = recorder();
+		await db.createNode(
+			NodeSchema.parse({
+				id: 'base',
+				name: 'Base',
+				parentId: null,
+				type: 'root',
+				createdAt: NOW,
+				updatedAt: NOW,
+			}),
+		);
+		await addToken(
+			{ db },
+			{
+				nodeId: 'base',
+				tokenId: 'typography.body',
+				value: { fontFamily: 'Inter', fontSize: '16px', lineHeight: 1.5 },
+			},
+			stamp,
+		);
+		const { report } = await analyzeChangeImpact(
+			{ db },
+			{
+				nodeId: 'base',
+				changes: [
+					{
+						type: 'override',
+						tokenId: 'typography.body',
+						value: { fontFamily: 'Inter', fontSize: '18px', lineHeight: 1.4 },
+					},
+				],
+			},
+			stamp,
+			{ allNodes: true },
+		);
+
+		// Simulate Postgres JSONB reordering object keys by length then byte order
+		const reordered: ChangeImpactReport = structuredClone(report);
+		const tok = reordered.nodes[0]?.tokens[0];
+		if (tok) {
+			tok.before.value = { lineHeight: 1.5, fontSize: '16px', fontFamily: 'Inter' };
+			tok.after.value = { fontSize: '18px', fontFamily: 'Inter', lineHeight: 1.4 };
+			tok.before.referenceError = { code: 'MISSING', path: ['a'], message: 'missing' };
+			if (report.nodes[0]?.tokens[0]) {
+				report.nodes[0].tokens[0].before.referenceError = {
+					code: 'MISSING',
+					message: 'missing',
+					path: ['a'],
+				};
+			}
+		}
+		expect(impactsEqual(report, reordered)).toBe(true);
 	});
 });
