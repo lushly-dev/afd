@@ -971,6 +971,54 @@ def _dequeue_branch(factory: Factory, state: dict[str, Any], branch: str) -> Non
         listing[:] = [entry for entry in listing if entry.get("branch") != branch]
 
 
+MAX_DROPPED_PUSHED_HEADS = 50
+
+
+def _remember_pushed_head(
+    factory: Factory, state: dict[str, Any], branch: str, cell: dict[str, Any], now: str
+) -> None:
+    """Keep the lane's last push on ``branch`` across ``lane-drop`` so a re-registered cell
+    can lease-replace its still-open gateway pull request (lushly-dev/afd#4864).
+
+    A drop before any push leaves an earlier saved lease untouched (double-drop). Entries carry
+    their drop timestamp so pruning survives ``StateStore``'s ``sort_keys=True`` persistence,
+    and only branches with no open pull request and no live cell are evicted past the cap.
+    """
+    pushed = cell.get("pushedHead")
+    if not (isinstance(pushed, str) and pushed):
+        for listing in (state["queue"], state["held"]):
+            for entry in listing:
+                candidate = entry.get("pushedHead")
+                if entry.get("branch") == branch and isinstance(candidate, str) and candidate:
+                    pushed = candidate
+                    break
+            if isinstance(pushed, str) and pushed:
+                break
+    if not (isinstance(pushed, str) and pushed):
+        return
+    raw = state["lane"].get("pushedHeads")
+    saved: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    saved[branch] = {"head": pushed, "at": now}
+    if len(saved) > MAX_DROPPED_PUSHED_HEADS:
+        try:
+            open_branches: frozenset[str] | None = _open_pr_branches(factory)
+        except WorldError:
+            open_branches = None
+        if open_branches is not None:
+            active = {str(c.get("branch") or "") for c in state["cells"]}
+            keep = open_branches | active | {branch}
+            prunable = sorted(
+                (name for name in saved if name not in keep),
+                key=lambda name: (
+                    str(saved[name].get("at") or "") if isinstance(saved[name], dict) else "",
+                    name,
+                ),
+            )
+            for stale in prunable[: len(saved) - MAX_DROPPED_PUSHED_HEADS]:
+                saved.pop(stale, None)
+    state["lane"]["pushedHeads"] = saved
+
+
 def drop(
     factory: Factory,
     branch: str,
@@ -1000,10 +1048,11 @@ def drop(
         # Interactive sessions manage their own /session issue claims; dropping a session entry
         # only dequeues the branch and retires its hand-off refs without failing on NOT_HOLDER.
         released = [] if cell.get("session") else _release(factory, cell, reason)
+        now = format_time(factory.world.clock.now())
+        _remember_pushed_head(factory, state, branch, cell, now)
         _dequeue_branch(factory, state, branch)
         with contextlib.suppress(WorldError):
             factory.world.git.delete_handoff_ejection(branch)
-        now = format_time(factory.world.clock.now())
         state["cells"].remove(cell)
         answered = answer(state, "lane-drop", now, branch=branch)
         if was_full and held_seat:

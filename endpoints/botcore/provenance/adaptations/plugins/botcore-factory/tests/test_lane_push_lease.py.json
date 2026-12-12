@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_lane_push_lease.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "4f29ed947c4c9427ec1fbf035e2fa81811a4f35a8fbcd937d23dd522f433f8a7",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Preserve push lease across lane-drop and re-register for branches with open gateway PRs (#4864)"
+}
