@@ -108,6 +108,9 @@ const SUBCOMMANDS: Record<string, Subcommand> = {
 	},
 };
 
+/** The CLI's registered subcommands (two- or three-word names such as `app new`, `copilot key set`). */
+export const CLI_SUBCOMMANDS: readonly string[] = Object.freeze(Object.keys(SUBCOMMANDS));
+
 const USAGE = Object.values(SUBCOMMANDS)
 	.map((subcommand) => subcommand.usage)
 	.join('; ');

@@ -1,10 +1,9 @@
 ---
 name: afd-site-design
 description: >
-  Design rules for the AFD websites in site/ (afd.dev, afd.design): tokens,
-  colour fields, type, heroes, sections, tool pages, the Refined interface,
-  motion and checks. Use when editing a page or its CSS, adding a section or
-  tool page, or reviewing site design; for Loam's chrome, use loam-design.
+  Design rules for site/ (afd.dev, afd.design): tokens, colour fields, type,
+  heroes, sections, tool pages, Refined UI, motion and checks. Use when editing
+  site pages/CSS or reviewing site design; for Loam chrome, use loam-design.
 ---
 
 # AFD Site Design

@@ -1,11 +1,9 @@
 ---
 name: afd-rust
 description: >
-  Writes AFD commands in Rust with the afd crate: Cargo features, CommandRegistry execution
-  order, approvals, output budgets, the optional `server` MCP feature and its `server-auth`
-  authorization. Use when implementing
-  or embedding AFD commands in Rust or WebAssembly, or debugging Rust AFD code; for C++, use
-  afd-cpp.
+  Writes AFD commands in Rust (afd crate): Cargo features, CommandRegistry
+  order, approvals, output budgets, `server` MCP and `server-auth`. Use when
+  writing, embedding or debugging Rust/Wasm AFD code; for C++, use afd-cpp.
 ---
 
 # AFD Rust

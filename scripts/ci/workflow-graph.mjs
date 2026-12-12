@@ -337,6 +337,12 @@ export const WORKFLOW_GRAPH = {
 			'architecture.json',
 			// The web host's ceiling-raises unit reads the decision log (#2926); the rest of the docs folder is prose.
 			'endpoints/loam/docs/decisions.md',
+			// Phase 8 step 2 (P8-S1): builder preamble skills, repository authoring skill, and guides.
+			'endpoints/loam/docs/guides/**',
+			'.claude/skills/loam-sdk/**',
+			'.claude/skills/loam-builder/**',
+			'.claude/skills/loam-design/references/worker-views.md',
+			'.claude/skills/loam-apps/**',
 		],
 	},
 	'python.yml': {

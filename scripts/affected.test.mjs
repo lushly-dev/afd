@@ -1503,6 +1503,43 @@ test("loam.yml runs the web host's units on the decision log, which ceiling-rais
 	}
 });
 
+test('P8-S1: loam.yml watches Loam skills and guides with ownTests without opening the hosted lane (#4989)', () => {
+	const root = join(import.meta.dirname, '..');
+	const { paths, gates } = readTrigger(
+		readFileSync(join(root, '.github/workflows/loam.yml'), 'utf8')
+	);
+	const scope = (files) => resolveScope({ root, files, git: () => '' });
+	const cases = [
+		['.claude/skills/loam-sdk/SKILL.md', ['@lushly-dev/loam-kernel']],
+		['.claude/skills/loam-builder/SKILL.md', ['@lushly-dev/loam-kernel']],
+		['.claude/skills/loam-design/references/worker-views.md', ['@lushly-dev/loam-kernel']],
+		['.claude/skills/loam-apps/SKILL.md', ['@lushly-dev/loam-testing']],
+		['endpoints/loam/docs/guides/deploy.md', ['@lushly-dev/loam-testing']],
+		[
+			'endpoints/loam/docs/guides/quickstart-builder.md',
+			['@lushly-dev/loam-testing', '@lushly-dev/loam-web'],
+		],
+	];
+	for (const [file, expected] of cases) {
+		const resolved = scope([file]);
+		assert.deepEqual(resolved.affected, expected, `affected for ${file}`);
+		assert.equal(workflowTrigger(resolved, { paths, gates }).run, true, `trigger for ${file}`);
+		assert.equal(
+			gate(resolved, parseArgs(['gate', ...gates.get('run')], {})).run,
+			true,
+			`run gate for ${file}`
+		);
+		assert.equal(
+			gate(resolved, parseArgs(['gate', ...gates.get('hosted')], {})).run,
+			false,
+			`hosted gate must stay closed for ${file}`
+		);
+	}
+	const unrelated = scope(['.claude/skills/afd/SKILL.md']);
+	assert.deepEqual(unrelated.affected, []);
+	assert.equal(workflowTrigger(unrelated, { paths, gates }).run, false);
+});
+
 test('loam.yml gates test:webkit to darwin and reports it as remote only on win32 and linux (#2366)', () => {
 	const repoRoot = join(import.meta.dirname, '..');
 	const suite = SUITES.find((entry) => entry.workflow === 'loam.yml');

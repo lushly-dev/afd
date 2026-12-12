@@ -137,6 +137,30 @@ export const EXTRA_INPUTS = [
 		packages: ['@lushly-dev/loam-web'],
 		ownTests: true,
 	},
+	// Phase 8 step 2 (P8-S1): builder preamble skill sources (kernel's builder.test.ts checks parity
+	// and <= 24 KiB without selecting dependents, keeping the frozen hosted lane closed).
+	...[
+		'.claude/skills/loam-sdk/SKILL.md',
+		'.claude/skills/loam-builder/SKILL.md',
+		'.claude/skills/loam-design/references/worker-views.md',
+	].map((prefix) => ({
+		prefix,
+		packages: ['@lushly-dev/loam-kernel'],
+		ownTests: true,
+	})),
+	// Repository authoring skill and Loam guides: tested by loam-testing (P8-S1, P8-G2, P8-G3),
+	// without mapping to @lushly-dev/loam-cli so guide/skill edits do not open the hosted gate.
+	...['.claude/skills/loam-apps/', 'endpoints/loam/docs/guides/'].map((prefix) => ({
+		prefix,
+		packages: ['@lushly-dev/loam-testing'],
+		ownTests: true,
+	})),
+	// Builder guide walkthrough in Chromium (P8-G4): loam-web's own tests alone.
+	{
+		prefix: 'endpoints/loam/docs/guides/quickstart-builder.md',
+		packages: ['@lushly-dev/loam-web'],
+		ownTests: true,
+	},
 	...[
 		'endpoints/loam/apps/hello/',
 		'endpoints/loam/apps/tally/',
