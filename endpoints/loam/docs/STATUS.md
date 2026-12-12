@@ -10,7 +10,7 @@ This file is the index: the phases, the steps not merged yet, the open follow-up
 
 ## Overview
 
-Where Loam stands, on one screen, as of 2026-12-05. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
+Where Loam stands, on one screen, as of 2026-12-12. It sums up the sections below; the [Phases](#phases) table, the step lines and the [decision log](decisions.md) win where they differ.
 
 | Phase | State | Waits for |
 | --- | --- | --- |
@@ -20,10 +20,11 @@ Where Loam stands, on one screen, as of 2026-12-05. It sums up the sections belo
 | [5. Bus, copilot and mounted servers](#5-bus-copilot-and-mounted-servers) | Exited 2026-11-30 (Milestones A 2026-11-26, B 2026-11-29, C 2026-11-30); `--phase 5` exits 0 | Nothing |
 | [6. Hosts and distribution](#6-hosts-and-distribution) | Exited 2026-12-02 (M1 2026-11-23; M2, M3, M4 and full exit 2026-12-02); `--phase 6` exits 0 on attempt 1 | Nothing |
 | [7. Builder](#7-builder) | **Specification approved 2026-12-05** ([#4298](https://github.com/lushly-dev/afd/pull/4298)), D190 to D199 decided and Q1 to Q6 answered as recommended; its 13 jobs are checked scenarios; D189's measurements complete; epic [#4314](https://github.com/lushly-dev/afd/issues/4314). **Exited 2026-12-09**: `--phase 7` exits 0 on manual runs on `main` at `77155b79`, attempt 1 ([exit run](phases/7-builder/spec.md#phase-7-exit-2026-12-09)) | Nothing |
-| 8 and the collaboration service | Not started | Phase 8: phase 7's exit, met 2026-12-09. The service: its own specification (D46; phases 2 and 6 exited) |
+| [8. Guides and the first consumer](#8-guides-and-the-first-consumer) | **Specification approved 2026-12-12** ([#4985](https://github.com/lushly-dev/afd/pull/4985)), D240 to D243 decided and Q1 to Q5 answered (a) as recommended; epic [#4986](https://github.com/lushly-dev/afd/issues/4986); nothing built | Phase 8 steps 1 to 6 |
+| Collaboration service (unnumbered) | Not started | Its own specification (D46; phases 2 and 6 exited) |
 
-- **Open now:** no open phase steps remain in phases 0 to 6 (phase 5 exited 2026-11-30, optional step 15 off exit per D149; phase 6 exited 2026-12-02); the [AFD prerequisites](#afd-prerequisites), where phase 5's records for the Agent Engine remain; the [open follow-ups](#follow-ups-not-yet-issues); and the lane boundary in [the frozen hosted lane](#the-frozen-hosted-lane) (D173's hold lifted 2026-11-29 when phase 5's milestone B was reached).
-- **Owner decisions waiting:** none on the hosted lane: D173's hold lifted on 2026-11-29 when phase 5's milestone B was reached, unblocking phase 6's steps 8 to 10. Phase 2's questions [open with the owner and not depended on](#2-scope-projects-and-documents): D65's reach and whether an agent may ever cause a person's unsaved edits to be lost. Phase 6's Q7 and Q8 on 10.5's store file ([#1928](https://github.com/lushly-dev/afd/issues/1928)) were answered 2026-11-29 (D182, D183): the desktop backs its store up at each start, from step 11d, and keeps no IndexedDB copy after the move. The decision log's [open decisions](decisions.md#open-decisions) are all closed: O20 to O22, phase 7's [Q10 to Q12](phases/7-builder/spec.md#q10-oversight-does-an-owner-see-apps-that-were-never-offered) (B0), were answered (a) by the owner on 2026-12-08 ([record](https://github.com/lushly-dev/afd/issues/4314#issuecomment-7508962490)).
+- **Open now:** no open phase steps remain in phases 0 to 7 (phase 5 exited 2026-11-30, optional step 15 off exit per D149; phase 6 exited 2026-12-02; phase 7 exited 2026-12-09); the [AFD prerequisites](#afd-prerequisites), where phase 5's records for the Agent Engine remain; the [open follow-ups](#follow-ups-not-yet-issues); and the lane boundary in [the frozen hosted lane](#the-frozen-hosted-lane) (D173's hold lifted 2026-11-29 when phase 5's milestone B was reached).
+- **Owner decisions waiting:** phase 2's questions [open with the owner and not depended on](#2-scope-projects-and-documents): D65's reach and whether an agent may ever cause a person's unsaved edits to be lost. Phase 8's [Q1 to Q5](phases/8-guides/spec.md#10-questions-for-the-owner) were answered (a) on 2026-12-12 (D240 to D243, [#4985](https://github.com/lushly-dev/afd/pull/4985)). The decision log's [open decisions](decisions.md#open-decisions) are all closed (O20 to O22 answered 2026-12-08, [record](https://github.com/lushly-dev/afd/issues/4314#issuecomment-7508962490)).
 - **Where a session writes:** its step's line under [Phase detail](#phase-detail), its own file in [sessions/](sessions/) ([Session log](#session-log)), and a row at the end of its area's follow-ups table for each follow-up it raises. Follow-ups: [phase 3](#follow-ups-phase-3-identity), [4](#follow-ups-phase-4-settings-experiments-notifications-overlays), [5](#follow-ups-phase-5-bus-copilot-and-mounted-servers), [6](#follow-ups-phase-6-hosts-and-distribution), [every other area](#follow-ups-every-other-area). The rules: [How to keep this file](#how-to-keep-this-file). History: [Archive](#archive).
 
 ## How to keep this file
@@ -121,7 +122,7 @@ The owner froze the hosted lane on 2026-11-21 (D162, D164; [#1930](https://githu
 | 5. Bus, copilot and mounted servers | **Exited 2026-11-30**: Milestones A (2026-11-26), B (2026-11-29), and C (2026-11-30) reached; `P5-A1`–`P5-A9`, `P5-B1`–`P5-B10`, `P5-C1`–`P5-C6`, and `P6-X1` pass on `main` at `8d30b54a` ([exit run](phases/5-copilot/spec.md#phase-5-exit-milestone-c-2026-11-30); D141 to D153, D169 to D171, D176 to D181; `P5-B-opt` off exit per D149). Each step's state is its line under [phase detail](#5-bus-copilot-and-mounted-servers) | The phase 5 owning agent | [Phase 5 specification](phases/5-copilot/spec.md); open follow-ups filed as #3571–#3586, #3592 | None: phase 5 has exited, unblocking phase 6's step 13 and phase 7 |
 | 6. Hosts and distribution | **Exited 2026-12-02**: M1 (2026-11-23), M2, M3, M4 and all 31 Phase 6 rows (`P6-E1`–`E9`, `P6-H1`–`H11`, `P6-M1`, `P6-I1`, `P6-D1`–`D8`, `P6-X1`) plus reused Phases 0–3 pass on `main` at `6da6dc4a`, attempt 1 ([exit run](phases/6-hosts/spec.md#phase-6-exit-2026-12-02)). Each step's state is under [phase detail](#6-hosts-and-distribution) | The phase 6 owning agent | [Phase 6 specification](phases/6-hosts/spec.md); open follow-ups filed as #3825–#3842, #3859, #3860, #3862–#3864 (plus existing #3580) | None: phase 6 has exited, unblocking phase 7 and the collaboration service |
 | 7. Builder | **Specification approved 2026-12-05** on [#4298](https://github.com/lushly-dev/afd/pull/4298) by the coordinator, relaying the owner through Focus ([review record](phases/7-builder/spec.md#review-2026-12-05)); its 13 jobs are checked scenarios ([phase 7 specification](phases/7-builder/spec.md)). D189's three measurements are its [section 0](phases/7-builder/spec.md#0-measurements-before-approval-d189).7 KB gzip beside a 33 KB kit; all 11 Violet kit elements ran from a worker in three engines. D190 to D199 decided; Q1 to Q6 answered as recommended. Epic [#4314](https://github.com/lushly-dev/afd/issues/4314); amendments D201 to D222 decided 2026-12-05 ([#4332](https://github.com/lushly-dev/afd/pull/4332)); step 1, the jobs, merged in [#4392](https://github.com/lushly-dev/afd/pull/4392); B0's amendment merged in [#4663](https://github.com/lushly-dev/afd/pull/4663); steps 2 to 17 built, each on its line under [phase detail](#7-builder); milestone B met with step 13; step 18 merged in [#4760](https://github.com/lushly-dev/afd/pull/4760) and [#4782](https://github.com/lushly-dev/afd/pull/4782). **Exited 2026-12-09** ([exit run](phases/7-builder/spec.md#phase-7-exit-2026-12-09)) | The phase 7 owning agent | [Phase 7 specification](phases/7-builder/spec.md) | None: phase 7 has exited |
-| 8. Guides and the first consumer | Not started | None | None | Phase 7 exit criterion met |
+| 8. Guides and the first consumer | **Specification approved 2026-12-12** ([#4985](https://github.com/lushly-dev/afd/pull/4985)): D240 to D243 decided and Q1 to Q5 answered (a) as recommended ([review record](phases/8-guides/spec.md#review-2026-12-12)); epic [#4986](https://github.com/lushly-dev/afd/issues/4986). Each step's state is its line under [phase detail](#8-guides-and-the-first-consumer) | Phase 8 owning agent | [Phase 8 specification](phases/8-guides/spec.md) | Phase 8 steps 1 to 6 |
 | Collaboration service (unnumbered) | Not started | None | None | Phases 2 and 6 exited; its own specification (D46) |
 
 ## Phase detail
@@ -325,8 +326,32 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
 - **Follow-ups:** in the [specification](phases/7-builder/spec.md#follow-ups).
 
-Phase 8 has no detail yet; add a heading in this shape when it
-starts.
+### 8. Guides and the first consumer
+
+- **Epic:** [#4986](https://github.com/lushly-dev/afd/issues/4986) (sub-issue of [#1541](https://github.com/lushly-dev/afd/issues/1541)).
+- **State:** **specification approved 2026-12-12** ([#4985](https://github.com/lushly-dev/afd/pull/4985); [phase 8 specification](phases/8-guides/spec.md)), D240 to D243 decided and [Q1 to Q5](phases/8-guides/spec.md#10-questions-for-the-owner) all answered **(a)** as recommended, after two-model independent review (Gemini 4 Neon `high` + GPT-6.2 Astra `high`; [review record](phases/8-guides/spec.md#review-2026-12-12)). Nothing built yet.
+- **Steps** ([plan](phases/8-guides/spec.md#9-implementation-plan), one line per step, separated by a blank line):
+
+  - **Step 1, scaffolds, test kit and README (`P8-G1`):** open.
+
+  - **Step 2, authoring skills and CI watch (`P8-S1`, D240):** open.
+
+  - **Step 3a, AFD resource/skill `authorize` hook and `/direct-skills` subpath (D15, D241):** open.
+
+  - **Step 3b, shell-emitted skills on hosted `<base>mcp` and desktop `loam-inbound` (`P8-S2`, `P8-S3`, D241):** open.
+
+  - **Step 4, generated references, guide set, `guide-walk` and Chromium builder walkthrough (`P8-G2`, `P8-G3`, `P8-G4`, D242):** open.
+
+  - **Step 5, first-consumer managed `.loam-plugin` proof with Mail and boundary check (`P8-C1`, `P8-C2`, D243):** open.
+
+  - **Step 6, `--phase 8` exit check and newcomer trials A and B:** open.
+
+- **Generic shell needs surfaced by the first consumer** (local desktop Loam, Mail first, D128/D133/D135/D243; full ledger in [section 4.1](phases/8-guides/spec.md#41-generic-shell-needs-surfaced-by-the-first-consumer)):
+  - **Done in Loam:** `L1`–`L2` (per-part content labels & taint, D144/D200), `L3` (MCP Tasks shell surface, `#4075`), `L4` (`loam-batch-review`, `#4076`), `L5` (engine-backed `.loam-plugin` & `host-setup`, D165–D168), `L6` (fresh-context batch units, `#2412`), `L7` (shell approval releasing held mount commands, `#2312`/`#2399`/`#4132`), `L8` (`endpoints/loam/plugins/` & `loam-plugins.yml`, D109), `D130`/`D136`–`D140`/`D186` (desktop inbound MCP & labels, `#3574`/`#4181`), `D160`/`D182`–`D183` (desktop SQLite store & backups), `N2` (`mail-sender-screen-batch`, `#4058`), `N6` (optional preview keys, `#4218`), `D237` (`confirmation-list`, `#4358`).
+  - **Closed (no-op):** `N4` (Mail polls `mail-operation-show`/`mail-status`; `mount-notified` not needed).
+  - **In progress (tracked outside phase 8):** `D239` (mounted `ui://` view images `#4859`, tools `#4860` done; change events `#4861` planned under `#3396`).
+  - **Open generic follow-ups (outside phase 8 exit per D243 / Q3 (a)):** `N1` (sandboxed HTML content frame for native surfaces, Mail F7m), `N3` (native save-file port / desktop `.zip` download), `N5` (native surface store `AppContextV1.store`, non-blocking), `D131` (local-to-hosted inbox/event pull receiver, deferred to hosted collaboration Loam).
+- **Follow-ups:** in the [specification](phases/8-guides/spec.md#11-follow-ups).
 
 ## Follow-ups not yet issues
 
@@ -456,6 +481,7 @@ merge queue's rebase can conflict on the log, as two rows at the end of one tabl
   - `phase 5, bus, copilot and mounted servers`
   - `phase 6, hosts and distribution`
   - `phase 7, builder`
+  - `phase 8, guides and the first consumer`
   - `every other area`
 - **Lines:** each within the limit, as every line here is: `scripts/check-doc-lines.mjs` checks
   every `.md` file in the folder. A record is prose and takes as many lines as it needs.

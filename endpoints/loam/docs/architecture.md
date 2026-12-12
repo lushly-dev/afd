@@ -974,3 +974,7 @@ records any change this document needs as an amendment.
 | Development profile | The hosted server on `https://localhost` with a generated certificate and a mail sink, started by one command |
 | Trust-record command | A command whose records the hosted server holds authoritatively, run there from a browser in a hosted `provider` deployment (D103) |
 | Milestone (phase) | A named exit point inside a phase that unblocks something on its own, such as phase 6's M1 to M4 (D100) |
+| Shell skill | An internal collector classification for a skill shipped by Loam itself (e.g. `use-loam`), emitted on authenticated MCP endpoints beside installed apps' skills (phase 8 §2.2, D241; not a wire field in `spec/mcp-resources.md`) |
+| App skill | An internal collector classification for a skill declared under `[[skills]]` in a deployer-installed app manifest (path `<plugin.id>/<skill-name>`), emitted by the shell (phase 8 §2.2, D241; not a wire field in `spec/mcp-resources.md`) |
+| Guide | A page under `endpoints/loam/docs/guides/` whose runnable command blocks are executed by the guide-walk test (phase 8 §3, D242) |
+| Newcomer trial | A scripted, read-only-bounded test in which two fresh agents build and load an app using only the guide (Trial A) or only a running Loam builder (Trial B), with no access to Loam's source code (phase 8 §6.2, D242) |
