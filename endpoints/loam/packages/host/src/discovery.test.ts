@@ -177,7 +177,7 @@ describe('P6-E6: the registry entry and the server card (sections 11.4 and 11.5)
 			includeServerCard: true,
 		});
 		expect(catalog).toEqual({
-			specVersion: '1.0',
+			specVersion: '0.9',
 			entries: [
 				{
 					identifier: 'urn:air:loam.acme.example:mcp:acme',
@@ -193,7 +193,7 @@ describe('P6-E6: the registry entry and the server card (sections 11.4 and 11.5)
 			workspace: { id: 'acme' },
 			includeServerCard: false,
 		});
-		expect(emptyCatalog).toEqual({ specVersion: '1.0', entries: [] });
+		expect(emptyCatalog).toEqual({ specVersion: '0.9', entries: [] });
 
 		const commands = HOSTED_MCP_COMMANDS.map((name) => ({
 			name,
