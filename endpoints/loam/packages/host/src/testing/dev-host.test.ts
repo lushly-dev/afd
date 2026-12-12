@@ -123,7 +123,7 @@ describe('startDevHost, in-process (5.2)', () => {
 			});
 			expect(catalog.status).toBe(200);
 			expect(JSON.parse(catalog.body)).toEqual({
-				specVersion: '1.0',
+				specVersion: '0.9',
 				entries: [],
 			});
 

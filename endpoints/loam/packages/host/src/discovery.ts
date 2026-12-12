@@ -78,7 +78,7 @@ export interface AiCatalogEntry {
 }
 
 export interface AiCatalogDocument {
-	readonly specVersion: '1.0';
+	readonly specVersion: '0.9';
 	readonly entries: readonly AiCatalogEntry[];
 }
 
@@ -207,7 +207,7 @@ export function buildAiCatalog(options: {
 	readonly includeServerCard: boolean;
 }): AiCatalogDocument {
 	return {
-		specVersion: '1.0',
+		specVersion: '0.9',
 		entries: options.includeServerCard
 			? [
 					{

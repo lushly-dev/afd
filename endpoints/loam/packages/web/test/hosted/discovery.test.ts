@@ -181,7 +181,7 @@ describe('P6-H11: the discovery documents (sections 3.4 and 11.5)', () => {
 			entries: Array<{ identifier: string; type: string; url: string }>;
 		};
 		expect(catalog).toEqual({
-			specVersion: '1.0',
+			specVersion: '0.9',
 			entries: [
 				{
 					identifier: 'urn:air:localhost:mcp:acme',
