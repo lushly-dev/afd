@@ -30,7 +30,10 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
   Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
   (Owner decisions, below).
-- **Last verified:** 2026-12-11 (dates in this file are Pacific time): `#4829`'s instance refusal,
+- **Last verified:** 2026-12-12 (dates in this file are Pacific time): the read-only cell token
+  rollout across all four cell hosts (`shadow-1`, `shadow-2`, `shadow-3`, `ghostwheel`) and a live
+  `delegate_task` Claude Code cell digest check ([#4040](https://github.com/lushly-dev/afd/issues/4040)),
+  in the 2026-12-12 entry below. 2026-12-11: `#4829`'s instance refusal,
   live on the gateway at `79b440087` (superseded 2026-12-11 by `cb243290c-20261211T102322Z`; see
   [outside-trust status](../../complete/outside-trust/STATUS.md)), in the 2026-12-11 entry below. 2026-12-09:
   the rebase carry
@@ -1211,7 +1214,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   `FACTORY_LANE_HOST` reads the lane host from the lane's published status.
   - **Checks:** `tests/test_cell_credentials.py` runs the real `factory-cell` with a stub `gh` under an
     inherited `GH_TOKEN` and a `gh` sign-in; `scripts/factory-cell-hook.test.mjs` covers the first
-    session. Not yet seen in a cell `delegate_task` started on a cell host.
+    session. ~~Not yet seen in a cell `delegate_task` started on a cell host.~~ (superseded
+    2026-12-12: verified in the `#4040` rollout entry below.)
   - **Open:** Antigravity runs no repository hooks and Codex no prompt hook, so a cell's own shell
     there keeps the host's sign-in
     ([#4012](https://github.com/lushly-dev/afd/issues/4012)).
@@ -1835,6 +1839,49 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     step 5 (once the audit shows no review or queue push without a writer, turning on
     `writers.required` and both adapters' `review_writer = "bound"`, removing the host `cell.token`
     fallback, and verifying `#4829`'s `WRITER_REQUIRED` refusal).
+
+- 2026-12-12: read-only cell token rollout completed across all four cell hosts and verified in a
+  real `delegate_task` Claude Code cell ([#4040](https://github.com/lushly-dev/afd/issues/4040),
+  deploying [#4019](https://github.com/lushly-dev/afd/pull/4019) `587a8f729`).
+  - **Host updates (all four hosts hold `read-only.token` and `cell.token` at mode `0600` with no
+    `~/.netrc`):**
+    - `shadow-1` (2026-12-03, `2026-12-04T06:11Z`): primary checkout fast-forwarded to `main`
+      (`4d6aa8eff`, includes `587a8f729`) and `uv sync --frozen --extra dev` run in
+      `botcore-factory`; no lane runs there.
+    - `shadow-2` (2026-12-04, `2026-12-04T08:09Z`): primary checkout updated (`09f7db85f`,
+      includes `587a8f729`); a Claude Code cell started via `t3_thread_launch` in a worktree with
+      `Factory cell: cell/4040-token-check` wrote `.factory/cell.json` and matched the
+      `read-only.token` digest on its first turn.
+    - `shadow-3` (2026-12-04, `2026-12-04T08:15Z`): primary checkout updated (`09f7db85f`,
+      includes `587a8f729`); a Claude Code cell started over Tailscale SSH (`claude -p`) in a
+      worktree with `Factory cell: cell/4040-token-check-b` and `.nvmrc` Node on `PATH` reported
+      `MARKER_PRESENT` and `DIGEST_MATCH` (an initial attempt without Node on `PATH` failed open,
+      filed on 2026-12-04 and closed in `#4232` on 2026-12-04, `2026-12-05T04:01Z`, as
+      [#4073](https://github.com/lushly-dev/afd/issues/4073)).
+    - `ghostwheel` (verified 2026-12-12, after [#3279](https://github.com/lushly-dev/afd/issues/3279)
+      closed on 2026-12-04, `2026-12-05T04:41Z`): primary checkout is clean on `main` @
+      `d3d77ae4a` (`2026-12-11`, includes `587a8f729` and `#4073`), `botcore-factory/.venv`
+      matches `--extra gateway` (`uv run --frozen --no-sync` imports editable `botcore_factory`;
+      `uv sync --check --frozen --extra dev` exits 1 reporting only the 12 dev-only lint/test
+      packages absent and no runtime packages outdated), both token files are `0600` regular files
+      with no `~/.netrc`, and `afd-lane.service` has been active since `2026-12-11 09:14:39 PST`
+      and reports healthy in `gateway-status` (gateway release `cb243290c`).
+  - **Live `delegate_task` Claude Code cell check (2026-12-12, `shadow-3`):** launched via
+    `delegate_task` with `isolation: "worktree"` (`claude-opus-5-5`, `medium`, from `819893c2e`)
+    with first line `Factory cell: cell/4040-delegate-check` (remote `delegate_task` on linked
+    `ghostwheel` refuses `isolation: "worktree"`, so `shadow-3` ran the local worktree check).
+    On its first turn, in a dedicated git worktree (`.git` is a file): `.factory/cell.json` was
+    written with `{"branch": "cell/4040-delegate-check", "readOnlyToken": true}`; `FACTORY_CELL=1`;
+    `GH_TOKEN` and `GITHUB_TOKEN` were both non-empty and matched the SHA-256 digest of
+    `~/.config/factory-gateway/read-only.token` (prefix `dc2fb088ea12`, no token printed);
+    env-injected git config (`GIT_CONFIG_*`, reported by `git config --list --show-origin` as
+    `command line:`) cleared `credential.helper` and `http.https://github.com/.extraheader` and
+    rewrote SSH GitHub URLs to HTTPS; and `gh issue view 4040 --repo lushly-dev/afd --json
+    number,state` succeeded under `PreToolUse` provenance verification.
+  - **Open:** Antigravity and Codex cells' own shells remain tracked under
+    [#4012](https://github.com/lushly-dev/afd/issues/4012) until G4
+    ([#3472](https://github.com/lushly-dev/afd/issues/3472)) removes owner credentials from cell
+    hosts.
 
 ## Follow-ups not yet issues
 
