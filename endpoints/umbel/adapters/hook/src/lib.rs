@@ -104,7 +104,7 @@ impl Profile {
     }
 }
 
-const USAGE: &str = "usage: umbel-hook <claude-code|generic> <event> [--workspace <dir>] [--sweep] | umbel-hook print-settings claude-code [--workspace <dir>] [--merge <settings.json>] | umbel-hook status | umbel-hook import <harness> <dir> [--project p] [--class c] | umbel-hook export <harness> <dir> [--project p]";
+const USAGE: &str = "usage: umbel-hook <claude-code|generic> <event> [--workspace <dir>] [--sweep] | umbel-hook print-settings claude-code [--workspace <dir>] [--merge <settings.json>] | umbel-hook status | umbel-hook import <harness> <dir> [--project p] [--class c] | umbel-hook export <harness> <dir> [--project p] | umbel-hook --version";
 
 /// Run `umbel-hook` with `args` (without the program name) and return its exit code.
 ///
@@ -188,6 +188,10 @@ pub fn run(
         }
         Some("--help" | "-h" | "help") => {
             let _ = writeln!(stdout, "{USAGE}");
+            return 0;
+        }
+        Some("--version" | "-V") if words.len() == 1 => {
+            let _ = writeln!(stdout, "umbel-hook {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
         _ => {}

@@ -24,6 +24,7 @@ mod import_export;
 mod init_plugins;
 mod knowledge_process;
 mod leak_probes;
+mod loaders;
 mod memory_process;
 mod migrate_preview;
 mod poisoning;

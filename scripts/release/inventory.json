@@ -1701,7 +1701,7 @@
 			"family": "umbel",
 			"protocol": "language-tag-v1",
 			"sourceRevision": "c8689ebcc78540d57c7416622c65a5dea5f81fd7",
-			"authority": "none: new harness adapter crate (umbel-hook) authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"authority": "none: harness adapter crate (umbel-hook) authored in lushly-dev/afd; the crate is publish = false with no route of its own, and its binary ships in umbel-first-party's release archive (D261)",
 			"state": "quarantined",
 			"maturity": "in-development",
 			"routes": [],
@@ -1712,6 +1712,138 @@
 					"name": "umbel-hook",
 					"registry": "crates",
 					"manifest": "endpoints/umbel/adapters/hook/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0-preview.0",
+					"private": true
+				}
+			]
+		},
+		{
+			"id": "umbel-embed",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "804e17cc3e648240e390e91b1fe01d25ac51d101",
+			"authority": "none: optional embedding providers crate for Umbel record lanes authored in lushly-dev/afd; the crate is publish = false and not linked by default; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-embed",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/embed/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
+			"id": "umbel-process",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "4375f9af0b4abe1910982a53466368435622d655",
+			"authority": "none: Unix child-process isolation helper crate authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-process",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/process/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
+			"id": "umbel-windows",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "08a25e9eddfd11b81a17645884cebad7096fec31",
+			"authority": "none: Windows system-call helper crate authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-windows",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/windows/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
+			"id": "umbel-plugin-components",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "c9608afb5567484c105ff0aaf3e5797a384aad2b",
+			"authority": "none: first-party components plugin crate authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-plugin-components",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/plugins/components/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
+			"id": "umbel-plugin-ideas",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "fb456fac208c53a23460534a7db0392d6ac7f325",
+			"authority": "none: first-party ideas plugin crate authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-plugin-ideas",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/plugins/ideas/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
+			"id": "umbel-bench",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "a441e09398371886add45e7688619d7b98437468",
+			"authority": "none: retrieval benchmark client crate authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-bench",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/bench/Cargo.toml",
 					"format": "rust",
 					"initialVersion": "0.1.0",
 					"private": true

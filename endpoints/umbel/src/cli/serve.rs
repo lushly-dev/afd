@@ -28,6 +28,38 @@ pub(super) struct Options {
     pub(super) metrics: Option<SocketAddr>,
 }
 
+/// Whether the arguments name the `serve` verb, loosely: a startup failure of `serve` is written
+/// to stderr, never stdout, even when the arguments do not parse.
+pub(super) fn names_serve(args: &[std::ffi::OsString]) -> bool {
+    args.iter().skip(1).any(|arg| arg == "serve")
+}
+
+/// A startup failure of `serve`: one failure `CommandResult` as JSON on one line of stderr,
+/// nothing on stdout, exit code 1.
+pub(super) fn fail_on_stderr(result: &afd::CommandResult<serde_json::Value>) -> i32 {
+    let line = serde_json::to_string(result).unwrap_or_else(|_| "null".to_owned());
+    let _ = writeln!(std::io::stderr(), "{line}");
+    1
+}
+
+/// The metrics listener's address (D217): `--metrics-bind`, else `UMBEL_METRICS_BIND` (an empty
+/// one is unset), else none, since metrics are off by default. Loopback only.
+pub(super) fn metrics_bind(
+    flag: Option<String>,
+    environment: &super::Environment,
+) -> Result<Option<SocketAddr>, String> {
+    let chosen = flag.map(|value| (value, "--metrics-bind")).or_else(|| {
+        environment
+            .vars
+            .get("UMBEL_METRICS_BIND")
+            .filter(|value| !value.is_empty())
+            .map(|value| (value.clone(), "UMBEL_METRICS_BIND"))
+    });
+    chosen
+        .map(|(value, source)| crate::metrics::parse_bind(&value, source))
+        .transpose()
+}
+
 /// Serve until the client disconnects (stdio) or a signal arrives; `Ok` is exit code 0.
 ///
 /// # Errors
