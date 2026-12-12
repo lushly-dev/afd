@@ -297,3 +297,34 @@ async fn help_docs_and_schema_read_this_processs_registry() {
         assert_eq!(run.code, 0, "{args:?}: {}", run.stdout);
     }
 }
+
+#[tokio::test]
+async fn plugin_new_and_plugin_check_stay_local_and_workspace_free_under_forwarding() {
+    let empty = tempfile::tempdir().unwrap();
+    let target = empty.path().join("packdemo");
+    let new_run = forwarding(
+        empty.path(),
+        &[
+            "plugin",
+            "new",
+            "kind=pack",
+            "id=packdemo",
+            &format!("dir={}", target.display()),
+        ],
+        Scripted::no_terminal(),
+        &Everything,
+    )
+    .await;
+    assert_eq!(new_run.code, 0, "{}", new_run.stdout);
+    assert!(target.join("umbel-plugin.toml").is_file());
+
+    let check_run = forwarding(
+        empty.path(),
+        &["plugin", "check", &format!("path={}", target.display())],
+        Scripted::no_terminal(),
+        &Everything,
+    )
+    .await;
+    assert_eq!(check_run.code, 0, "{}", check_run.stdout);
+    assert_eq!(check_run.json()["data"]["healthy"], true);
+}

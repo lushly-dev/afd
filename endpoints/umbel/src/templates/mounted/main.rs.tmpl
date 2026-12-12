@@ -1,0 +1,119 @@
+//! `{{id}}-mcp`: starter stdio MCP server for the {{title}} mounted plugin, served through
+//! `umbel_sdk::serve_mounted`.
+#![forbid(unsafe_code)]
+
+use serde_json::{Value, json};
+use umbel_sdk::{Asset, Cx, HostError, Level, Outcome, Plugin, failure, success};
+
+const SERVER_MANIFEST: &str = r#"
+manifest_version = 9
+protocol = 1
+
+[plugin]
+id = "{{id}}"
+title = "{{title}}"
+version = "0.1.0"
+description = "Starter MCP server for {{title}}."
+kind = "compiled"
+domains = ["{{id}}"]
+
+[[commands]]
+name = "{{id}}-hello"
+description = "Greet someone with the starter pack's salutation."
+effects = ["inspect"]
+input_schema = "schemas/{{id}}-hello.input.json"
+returns = "schemas/{{id}}-hello.output.json"
+
+[[packs]]
+id = "starter"
+path = "packs/starter"
+"#;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct {{type}};
+
+impl Plugin for {{type}} {
+    fn manifest(&self) -> &'static str {
+        SERVER_MANIFEST
+    }
+
+    fn assets(&self) -> &'static [Asset] {
+        umbel_sdk::embedded_assets!()
+    }
+
+    fn handle(&self, name: &str, input: Value, cx: &mut Cx) -> Outcome {
+        match name {
+            "{{id}}-hello" => hello(&input, cx),
+            other => failure(
+                "COMMAND_NOT_FOUND",
+                &format!("the {{id}} server has no command `{other}`"),
+                "Call {{id}}-hello.",
+            ),
+        }
+    }
+}
+
+fn unavailable(error: &HostError) -> Outcome {
+    failure(
+        "{{upper}}_UNAVAILABLE",
+        &error.to_string(),
+        "Check the starter pack and server configuration.",
+    )
+}
+
+fn hello(input: &Value, cx: &Cx) -> Outcome {
+    let name = input
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("world");
+    let salutation = match cx.pack_read("starter", "data/greeting.txt") {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .lines()
+            .next()
+            .unwrap_or("Hello")
+            .trim()
+            .to_owned(),
+        Err(error) => return unavailable(&error),
+    };
+    let at_ms = match cx.now_ms() {
+        Ok(millis) => millis,
+        Err(error) => return unavailable(&error),
+    };
+    cx.log(Level::Info, &format!("greeting {name} with {salutation}"));
+    success(json!({ "greeting": format!("{salutation}, {name}!"), "at_ms": at_ms }))
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(error) = umbel_sdk::serve_mounted({{type}}).await {
+        eprintln!("{{id}}-mcp: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use umbel_sdk::testing::TestCx;
+
+    #[test]
+    fn {{id}}_hello_greets_with_the_packs_salutation() {
+        let mut cx = TestCx::builder()
+            .pack(
+                "starter",
+                [(
+                    "data/greeting.txt",
+                    include_bytes!("../packs/starter/data/greeting.txt").as_slice(),
+                )],
+            )
+            .clock_ms(1_700_000_000_000)
+            .build();
+        let outcome = {{type}}.handle("{{id}}-hello", json!({ "name": "Ada" }), &mut cx);
+        assert!(outcome.is_success(), "{outcome:?}");
+        let value = outcome.as_value();
+        assert_eq!(value["data"]["greeting"], "Hello, Ada!");
+        assert_eq!(value["data"]["at_ms"], 1_700_000_000_000_i64);
+    }
+}

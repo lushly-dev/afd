@@ -1,0 +1,17 @@
+//! `umbel-{{id}}`: the Umbel command line with the {{title}} plugin compiled in.
+//!
+//! Enable the plugin in `umbel.toml` with `plugins.enabled = ["{{id}}"]` and
+//! `plugins.{{id}}.source = "compiled:{{id}}"`.
+#![forbid(unsafe_code)]
+
+fn main() {
+    umbel::cli::run_main(
+        Some(("umbel-{{id}}", env!("CARGO_PKG_VERSION"))),
+        |builder: umbel::HostBuilder| {
+            builder
+                .with_server_identity("umbel-{{id}}", env!("CARGO_PKG_VERSION"))
+                .with_release_tag("{{release_tag}}")
+                .with_compiled(umbel::plugins::sdk({{lib}}::plugin()))
+        },
+    );
+}

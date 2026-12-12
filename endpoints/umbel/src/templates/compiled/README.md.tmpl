@@ -1,20 +1,21 @@
 # {{title}}
 
-An Umbel compiled plugin: a Rust crate linked into a host binary. It has one command,
-`{{id}}-hello`, one pack, `starter`, and one skill, `{{id}}-guide`.
+An Umbel compiled plugin: a Rust crate linked into a host binary (`host/`, producing
+`umbel-{{id}}`). It has one command, `{{id}}-hello`, one pack, `starter`, and one skill,
+`{{id}}-guide`.
 
 ```sh
-cargo test                      # the plugin through the test kit
-umbel plugin check path=.       # the manifest, grants, schemas, packs and skills
+cargo test                                         # the plugin through the test kit
+cargo build --release -p umbel-{{id}}              # the host binary with this plugin linked in
+./target/release/umbel-{{id}} plugin check path=.  # checks manifest, grants, schemas, packs, skills and boot
 ```
 
-`Cargo.toml` names two path or git dependencies, `umbel-sdk` and `umbel`. Point them at your
-checkout of `endpoints/umbel` if you work from one.
+`Cargo.toml` and `host/Cargo.toml` pin `umbel-sdk` and `umbel` to the same repository tag (or path,
+when scaffolded with `umbel_path=`) so Cargo resolves one `umbel-sdk` crate across the workspace.
+Commit `Cargo.lock` so builds stay reproducible.
 
-To run it, link it into a binary: from a plain `fn main`, call `umbel::cli::run_main` with a
-`configure` hook that adds `umbel::plugins::sdk({{lib}}::plugin())` through
-`HostBuilder::with_compiled`, then enable it in
-`umbel.toml` with `plugins.enabled = ["{{id}}"]` and `plugins.{{id}}.source = "compiled:{{id}}"`.
+To run it in a workspace, enable it in `umbel.toml` with `plugins.enabled = ["{{id}}"]` and
+`plugins.{{id}}.source = "compiled:{{id}}"`, then run `./target/release/umbel-{{id}}`.
 
 A compiled plugin runs with the host's own permissions. The grants in `umbel-plugin.toml` say what
 it uses; they do not sandbox it. Build it as a component (`umbel plugin new kind=component`) when

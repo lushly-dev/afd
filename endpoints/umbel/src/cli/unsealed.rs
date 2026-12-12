@@ -1,6 +1,7 @@
 //! Built-in commands the command line runs without sealing a host: `workspace-migrate`, on a
-//! workspace that does not open until it runs, and `plugin-manifest-upgrade`, for a plugin whose
-//! retired manifest stops the host sealing (the phase 7 specification, sections 1.4 and 1.7).
+//! workspace that does not open until it runs; `plugin-manifest-upgrade`, for a plugin whose
+//! retired manifest stops the host sealing; and `plugin-new` / `plugin-check`, which operate on a
+//! plugin directory without needing a workspace (phase 7 specification, sections 1.4, 1.7 and 7.5).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,17 +12,34 @@ use serde_json::Value;
 #[cfg(feature = "store-embedded")]
 use super::discover;
 use super::{Environment, Input, Writers, stdin};
+use crate::host::HostBuilder;
 #[cfg(feature = "store-embedded")]
 use crate::host::HostError;
+use crate::host::helpers::UnsealedSetup;
+use crate::journal_policy::{JOURNAL_UNAVAILABLE, JournalPolicy};
+use crate::workspace::Workspace;
+
+/// Whether `command` runs locally without opening or locating a workspace, so a CLI [`super::Forward`]
+/// must never intercept it (phase 7 specification, sections 1.7 and 7.5).
+pub(super) fn is_workspace_free(command: &str) -> bool {
+    matches!(
+        command,
+        "plugin-manifest-upgrade" | "plugin-new" | "plugin-check"
+    )
+}
 
 /// Run `command` here when it is one the command line runs without a host, or hand back `input`.
-pub(super) async fn run(
+pub(super) async fn run<F>(
     command: &str,
     flag: &Option<PathBuf>,
     input: Input,
+    configure: &mut Option<F>,
     environment: &Environment,
     writers: &mut Writers<'_>,
-) -> Result<i32, Input> {
+) -> Result<i32, Input>
+where
+    F: FnOnce(HostBuilder) -> HostBuilder,
+{
     match command {
         #[cfg(feature = "store-embedded")]
         "workspace-migrate" => {
@@ -30,8 +48,12 @@ pub(super) async fn run(
         "plugin-manifest-upgrade" => {
             Ok(Box::pin(run_manifest_upgrade(input, environment, writers)).await)
         }
+        "plugin-new" => Ok(Box::pin(run_plugin_new(input, configure, environment, writers)).await),
+        "plugin-check" => {
+            Ok(Box::pin(run_plugin_check(input, configure, environment, writers)).await)
+        }
         _ => {
-            let _ = flag;
+            let _ = (flag, configure);
             Err(input)
         }
     }
@@ -103,6 +125,109 @@ async fn run_manifest_upgrade(
     }
     run_unsealed(
         crate::commands::plugin_manifest_upgrade(),
+        input,
+        environment,
+        writers,
+    )
+    .await
+}
+
+/// Inspect the binary's compiled plugins, release tag and journal policies without opening any
+/// workspace on disk.
+fn probe_binary<F>(configure: &mut Option<F>, environment: &Environment) -> UnsealedSetup
+where
+    F: FnOnce(HostBuilder) -> HostBuilder,
+{
+    let fallback = || UnsealedSetup {
+        compiled: Vec::new(),
+        release_tag: format!("umbel-v{}", env!("CARGO_PKG_VERSION")),
+        journal: None,
+    };
+    let Some(configure) = configure.take() else {
+        return fallback();
+    };
+    match Workspace::unwritten(&environment.cwd) {
+        Ok(workspace) => configure(HostBuilder::from_workspace(workspace)).into_unsealed_setup(),
+        Err(_) => fallback(),
+    }
+}
+
+/// Refuse an unsealed command before side effects when the embedder requires a durable journal
+/// entry for it: no workspace is open here, so a required write-ahead intent cannot be recorded.
+fn enforce_required_journal(
+    command: &str,
+    setup: &UnsealedSetup,
+    writers: &mut Writers<'_>,
+) -> Option<i32> {
+    let policies = setup.journal.as_ref()?;
+    if policies.policy(command) != Some(JournalPolicy::Required) {
+        return None;
+    }
+    let error = afd::CommandError::new(
+        JOURNAL_UNAVAILABLE,
+        format!(
+            "{command} requires a durable journal entry by host policy, and no workspace journal is open on the workspace-free CLI path"
+        ),
+    )
+    .with_suggestion(policies.unavailable_suggestion())
+    .with_retryable(true);
+    Some(writers.exit_for(&afd::failure(error)))
+}
+
+/// `plugin-new` on the command line (phase 7 specification, section 7.5): runs outside a workspace
+/// because it writes a new plugin directory and reads no workspace.
+async fn run_plugin_new<F>(
+    input: Input,
+    configure: &mut Option<F>,
+    environment: &Environment,
+    writers: &mut Writers<'_>,
+) -> i32
+where
+    F: FnOnce(HostBuilder) -> HostBuilder,
+{
+    let Some(input) = read_input(input, environment, writers) else {
+        return 1;
+    };
+    let setup = probe_binary(configure, environment);
+    if let Some(code) = enforce_required_journal("plugin-new", &setup, writers) {
+        return code;
+    }
+    run_unsealed(
+        crate::commands::plugin_new(setup.release_tag, Some(environment.cwd.clone())),
+        input,
+        environment,
+        writers,
+    )
+    .await
+}
+
+/// `plugin-check` on the command line (phase 7 specification, section 7.5): runs outside a
+/// workspace; `boot` already seals its own temporary host, and compiled plugins are read from the
+/// binary's `configure` hook without opening any workspace.
+async fn run_plugin_check<F>(
+    input: Input,
+    configure: &mut Option<F>,
+    environment: &Environment,
+    writers: &mut Writers<'_>,
+) -> i32
+where
+    F: FnOnce(HostBuilder) -> HostBuilder,
+{
+    let Some(mut input) = read_input(input, environment, writers) else {
+        return 1;
+    };
+    let setup = probe_binary(configure, environment);
+    if let Some(code) = enforce_required_journal("plugin-check", &setup, writers) {
+        return code;
+    }
+    if let Some(path) = input.get("path").and_then(Value::as_str)
+        && !path.is_empty()
+    {
+        let absolute = environment.cwd.join(path).display().to_string();
+        input["path"] = Value::String(absolute);
+    }
+    run_unsealed(
+        crate::commands::plugin_check(setup.compiled),
         input,
         environment,
         writers,

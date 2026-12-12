@@ -180,6 +180,29 @@ pub(crate) fn unavailable_grant(grant: &str) -> Option<String> {
     )
 }
 
+/// Why the host cannot provide `grant` to a plugin of `kind`: [`unavailable_grant`], plus the
+/// protocol 1 rule that store grants belong to compiled plugins only (D189, phase 7 section 7.5)
+/// and require a store backend in this build.
+pub(crate) fn unavailable_grant_for(grant: &str, kind: PluginKind) -> Option<String> {
+    if let Some(problem) = unavailable_grant(grant) {
+        return Some(problem);
+    }
+    if crate::store::STORE_GRANTS.contains(&grant) && kind != PluginKind::Compiled {
+        return Some(if kind == PluginKind::Component {
+            "is held by compiled plugins only in protocol 1; no WIT world yet gives a component store imports (a later minor version of world 1 may)".to_owned()
+        } else {
+            format!(
+                "is held by compiled plugins only in protocol 1; a {} plugin never holds store grants",
+                kind.as_str()
+            )
+        });
+    }
+    if crate::store::STORE_GRANTS.contains(&grant) && !crate::store::AVAILABLE {
+        return Some("needs a host built with the `store-embedded` feature".to_owned());
+    }
+    None
+}
+
 /// The grants whose use writes, reaches the network or reads secrets: enabling an instance is
 /// not consent to them, so each needs `[plugins.<id>.grants.<grant>] allow = [...]` (D42).
 /// `http` and `secrets` will join them; they are unavailable until then.

@@ -53,7 +53,7 @@ harness and, if you choose capture, merges `umbel-hook`'s settings into the harn
 change and writing only on your yes. The rest of this section and [Capture sessions with umbel-hook](#capture-sessions-with-umbel-hook) are
 the same steps by hand.
 
-Umbel needs Rust 1.97 or later (`rust-toolchain.toml` pins it) and builds
+Umbel needs Rust 1.97 or later (`rust-toolchain.toml` pins 1.100.0) and builds
 against the in-repository `afd` crate.
 
 ```sh
@@ -117,17 +117,21 @@ Scaffold one, check it, and read the manifest it writes:
 
 ```sh
 umbel plugin new kind=component id=notes dir=notes   # compiled | component | mounted | pack
-cd notes && cargo test                               # the plugin through the test kit
+cd notes
+cargo test                                           # unit tests via umbel_sdk::testing
 cargo build --release --target wasm32-wasip2 --features component
 cp target/wasm32-wasip2/release/umbel_plugin_notes.wasm notes.wasm
 umbel plugin check path=.                            # the manifest, grants, schemas, packs, skills,
                                                      # config, the component's imports, and a boot
 ```
 
-`plugin new` refuses a directory that is not empty. A compiled or component crate depends on
-`umbel-sdk` and, for its tests, on `umbel` with the `testkit` feature; the scaffold names them by git,
-and `umbel_path=<checkout of endpoints/umbel>` names them by path instead. It also copies the
-host's toolchain pin, so the crate builds with the compiler the host does.
+`plugin new` and `plugin check` both run outside a workspace; `plugin new` refuses a directory that
+is not empty. A component or mounted crate depends on `umbel-sdk` (`testing` in dev-dependencies,
+plus `component` or `mounted`); a compiled crate depends on `umbel-sdk`, dev-depends on `umbel`
+with `testkit`, and includes a `host/` binary crate (`umbel-<id>`) linking `umbel` with the
+loaders on. Every git dependency is pinned to the binary's release tag (`umbel-v<version>`), and
+`umbel_path=<checkout of endpoints/umbel>` substitutes path dependencies instead. The scaffold
+also copies the host's toolchain pin, so the crate builds with the compiler the host does.
 
 **The manifest** holds the plugin's identity and kind, its `domains` (the first name segment of its
 commands), `[[commands]]` with their JSON Schemas and `effects`, `[[packs]]`, `[[skills]]`, an
@@ -144,12 +148,12 @@ manifest has no grant for: `plugin check` names the grant to add. A compiled plu
 declaration and not a sandbox. Mounted and pack plugins declare none.
 
 **Building a component.** `umbel-sdk`'s `export_component!` exports the WIT world
-`umbel:plugin/plugin@1.1.0` from the same `Plugin` implementation the tests run as a compiled
-plugin, and a command that declares `output_budget` reads it from `cx.call().output_budget`, as a
-compiled one does. The host still loads components built against world 1.0.0. Build with
-`--target wasm32-wasip2 --features component`; the toolchain file the scaffold writes already
-names the target. A component keeps no state between calls and reads time and
-randomness only through `Cx`. Random bytes are written to the journal, so never use them for keys.
+`umbel:plugin/plugin@1.1.0` from the same `Plugin` implementation that unit tests exercise through
+`umbel_sdk::testing::TestCx`, and a command that declares `output_budget` reads it from
+`cx.call().output_budget`, as a compiled one does. The host still loads components built against
+world 1.0.0. Build with `--target wasm32-wasip2 --features component`; the toolchain file the
+scaffold writes already names the target. A component keeps no state between calls and reads time
+and randomness only through `Cx`. Random bytes are written to the journal, so never use them for keys.
 
 **Mounting a server.** Any MCP server over stdio works locally; AFD's TypeScript (`@lushly-dev/afd-server`),
 Python (`afd` with the `mcp` SDK) and Rust (`afd` with its `server` feature, or `umbel-sdk`'s
@@ -164,10 +168,12 @@ start the server. `spawn=true` starts it, lists its tools and reports what mount
 and which descriptions match the `description-injection` rule. It runs the plugin's own program, so
 it is off unless you ask for it.
 
-**The test kit.** `umbel::testkit::TestHost` (feature `testkit`) boots an in-process host with only
-your plugin and a fixed clock, with `call`, `mcp`, `http`, `cli` and `replay`; the scaffold's
-`tests/plugin.rs` is a working example. [`plugins/hello`](plugins/hello) is the reference plugin:
-one command, one pack and one skill, built compiled, as a component and mounted.
+**The test kit.** Component and mounted unit tests use `umbel_sdk::testing::TestCx` (feature
+`testing`, no host crate required). Compiled plugins use `umbel::testkit::TestHost` (feature
+`testkit`), which boots an in-process host with only your plugin and a fixed clock, with `call`,
+`mcp`, `http`, `cli` and `replay`; the compiled scaffold's `tests/plugin.rs` is a working example.
+[`plugins/hello`](plugins/hello) is the reference plugin: one command, one pack and one skill,
+built compiled, as a component and mounted.
 
 **Reading files into the stores.** [`plugins/sources-filesystem`](plugins/sources-filesystem) is the
 first plugin that fills the document store (its id is `sources`, so enable `compiled:sources`). It

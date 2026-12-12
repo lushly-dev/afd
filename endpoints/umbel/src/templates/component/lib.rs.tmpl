@@ -1,9 +1,8 @@
 //! {{title}}: an Umbel plugin written against `umbel-sdk`, built as a WebAssembly component.
 //!
 //! [`plugin`] is the SDK value. With the `component` feature the crate exports the WIT world
-//! `umbel:plugin/plugin@1.1.0`; the tests link the same plugin into a host as `compiled:{{id}}`
-//! with `manifests/compiled.toml`, the manifest of that build. Keep the two manifests alike: they
-//! differ in `kind` and the `[component]` table.
+//! `umbel:plugin/plugin@1.1.0`; unit tests call [`Plugin::handle`] directly through
+//! `umbel_sdk::testing::TestCx`, and `umbel plugin check` boots the built `.wasm` in the host.
 //!
 //! A component keeps no state between calls, and reads time and randomness only through [`Cx`].
 //! Never use random bytes for secrets: the journal records them.
@@ -12,8 +11,9 @@
 use serde_json::{Value, json};
 use umbel_sdk::{Asset, Cx, HostError, Level, Outcome, Plugin, failure, success};
 
-/// The manifest of the compiled build, which the tests use.
-pub const COMPILED_MANIFEST: &str = include_str!("../manifests/compiled.toml");
+/// The native build's manifest, derived at build time from `umbel-plugin.toml` with
+/// `kind = "compiled"` and `[component]` omitted (only `umbel-plugin.toml` lives on disk).
+pub const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/compiled-manifest.toml"));
 
 /// The {{title}} plugin.
 #[derive(Debug, Clone, Copy, Default)]
@@ -26,7 +26,7 @@ pub fn plugin() -> {{type}} {
 
 impl Plugin for {{type}} {
     fn manifest(&self) -> &'static str {
-        COMPILED_MANIFEST
+        MANIFEST
     }
 
     fn assets(&self) -> &'static [Asset] {

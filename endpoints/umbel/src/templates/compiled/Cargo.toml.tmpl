@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "host"]
+
 [package]
 name = "{{crate}}"
 version = "0.1.0"
@@ -16,7 +19,7 @@ umbel-sdk = {{umbel_sdk}}
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # The test kit: an in-process host with only this plugin.
-umbel = {{umbel}}
+umbel = {{umbel_testkit}}
 
 [lints.rust]
 unsafe_code = "forbid"

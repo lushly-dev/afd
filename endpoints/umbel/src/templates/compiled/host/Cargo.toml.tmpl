@@ -1,0 +1,21 @@
+[package]
+name = "umbel-{{id}}"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "Umbel host binary linking the {{title}} compiled plugin"
+
+[dependencies]
+{{crate}} = { path = ".." }
+umbel = {{umbel_host}}
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
