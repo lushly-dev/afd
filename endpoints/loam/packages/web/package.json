@@ -45,7 +45,7 @@
 		"@lushly-dev/loam-cli": "workspace:*"
 	},
 	"devDependencies": {
-		"@better-auth/passkey": "1.7.28",
+		"@better-auth/passkey": "1.7.29",
 		"@lushly-dev/afd-server": "workspace:*",
 		"@lushly-dev/loam-app-checklist": "workspace:*",
 		"@lushly-dev/loam-app-hello": "workspace:*",
@@ -65,7 +65,7 @@
 		"@vitest/browser-playwright": "^5.1.2",
 		"@vitest/coverage-v8": "^5.1.2",
 		"axe-core": "4.14.0",
-		"better-auth": "1.7.28",
+		"better-auth": "1.7.29",
 		"fake-indexeddb": "^6.2.8",
 		"playwright": "^1.65.1",
 		"rimraf": "^6.1.4",
