@@ -18,6 +18,9 @@ import tarfile
 import tomllib
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
+import umbel_targets  # noqa: E402
+
 
 TRACKS = {
     "afd-python": {
@@ -248,12 +251,6 @@ def inspect_rust(files, name, version, root, manifest, manifest_bytes, source):
     require(payload > 0, "Crate contains no candidate source payload")
 
 
-EXPECTED_OCI_REPO = "ghcr.io/lushly-dev/umbel-first-party"
-EXPECTED_OCI_ENTRYPOINT = ["/usr/local/bin/umbel-first-party"]
-EXPECTED_OCI_USER = "10001:10001"
-EXPECTED_OCI_ENV = "UMBEL_WORKSPACE=/data"
-
-
 def require_sha256_digest(value, label):
     require(
         isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None,
@@ -272,68 +269,55 @@ def read_verified_blob(outer, by_name, digest_ref, label):
     return data
 
 
-def verify_oci_config(config_bytes):
+def verify_oci_config(config_bytes, expected_os, expected_arch, image_cfg):
     cfg = json.loads(config_bytes.decode("utf-8"))
-    require(cfg.get("os") == "linux", f"OCI image os must be linux, got {cfg.get('os')!r}")
     require(
-        cfg.get("architecture") == "amd64",
-        f"OCI image architecture must be amd64, got {cfg.get('architecture')!r}",
+        cfg.get("os") == expected_os,
+        f"OCI image os must be {expected_os}, got {cfg.get('os')!r}",
+    )
+    require(
+        cfg.get("architecture") == expected_arch,
+        f"OCI image architecture must be {expected_arch}, got {cfg.get('architecture')!r}",
     )
     inner = cfg.get("config") or {}
     require(
-        inner.get("Entrypoint") == EXPECTED_OCI_ENTRYPOINT,
-        f"OCI image Entrypoint must be {EXPECTED_OCI_ENTRYPOINT}, got {inner.get('Entrypoint')!r}",
+        inner.get("Entrypoint") == image_cfg["entrypoint"],
+        f"OCI image ({expected_os}/{expected_arch}) Entrypoint must be {image_cfg['entrypoint']}, "
+        f"got {inner.get('Entrypoint')!r}",
     )
     require(
-        inner.get("User") == EXPECTED_OCI_USER,
-        f"OCI image User must be {EXPECTED_OCI_USER}, got {inner.get('User')!r}",
+        inner.get("User") == image_cfg["user"],
+        f"OCI image ({expected_os}/{expected_arch}) User must be {image_cfg['user']}, "
+        f"got {inner.get('User')!r}",
     )
     env = inner.get("Env") or []
-    require(
-        EXPECTED_OCI_ENV in env,
-        f"OCI image Env must include {EXPECTED_OCI_ENV}, got {env!r}",
-    )
-
-
-def resolve_amd64_manifest_descriptor(descriptors):
-    candidates = []
-    for desc in descriptors:
-        platform = desc.get("platform") or {}
-        if platform.get("os") == "unknown":
-            continue
-        if (
-            not platform
-            or (platform.get("os") == "linux" and platform.get("architecture") == "amd64")
-        ):
-            candidates.append(desc)
-    require(
-        len(candidates) == 1,
-        f"OCI index must resolve to exactly one linux/amd64 manifest, found {len(candidates)}",
-    )
-    return candidates[0]
-
-
-def verify_manifest_json_metadata(manifest_list, version, expected_config_digest=None):
-    require(
-        isinstance(manifest_list, list) and len(manifest_list) == 1,
-        "OCI archive manifest.json must contain exactly one image entry",
-    )
-    entry = manifest_list[0]
-    repo_tags = entry.get("RepoTags") or []
-    if repo_tags:
-        expected_tag = f"{EXPECTED_OCI_REPO}:{version}"
+    for expected_env in image_cfg["env"]:
         require(
-            expected_tag in repo_tags,
-            f"OCI archive RepoTags {repo_tags!r} does not contain {expected_tag!r}",
+            expected_env in env,
+            f"OCI image ({expected_os}/{expected_arch}) Env must include {expected_env}, got {env!r}",
         )
-    if expected_config_digest is not None:
-        cfg_path = str(PurePosixPath(entry.get("Config", "")))
-        expected_hex = expected_config_digest.split(":", 1)[1]
+    labels = inner.get("Labels") or {}
+    for label_key, label_val in image_cfg["labels"].items():
         require(
-            cfg_path in (f"blobs/sha256/{expected_hex}", f"{expected_hex}.json"),
-            f"OCI manifest.json Config {cfg_path!r} disagrees with index.json config {expected_config_digest}",
+            labels.get(label_key) == label_val,
+            f"OCI image ({expected_os}/{expected_arch}) label {label_key} must be {label_val!r}, "
+            f"got {labels.get(label_key)!r}",
         )
-    return entry
+    exposed = inner.get("ExposedPorts") or {}
+    require(
+        isinstance(exposed, dict),
+        f"OCI image ({expected_os}/{expected_arch}) ExposedPorts must be an object",
+    )
+    for port in image_cfg["exposedPorts"]:
+        require(
+            port in exposed,
+            f"OCI image ({expected_os}/{expected_arch}) ExposedPorts must include {port!r}, "
+            f"got {sorted(exposed.keys())!r}",
+        )
+    require(
+        inner.get("Healthcheck") is None,
+        f"OCI image ({expected_os}/{expected_arch}) must not declare HEALTHCHECK",
+    )
 
 
 def apply_oci_layer(layer_bytes, target_member, current_found):
@@ -375,8 +359,8 @@ def apply_oci_layer(layer_bytes, target_member, current_found):
     return current_found
 
 
-def extract_oci_binary(oci_tar_path, target_member, version):
-    """Verify OCI archive structure/config/digests and return (binary_bytes, config_digest)."""
+def extract_oci_index_binaries(oci_tar_path, image_cfg, expected_platforms):
+    """Verify multi-platform OCI image index archive and return (binaries, config_digests, index_digest)."""
     with tarfile.open(oci_tar_path, "r:*") as outer:
         members = outer.getmembers()
         safe_members([member.name for member in members])
@@ -389,130 +373,226 @@ def extract_oci_binary(oci_tar_path, target_member, version):
             for member in members
             if member.isfile()
         }
-        layer_blobs = []
-        if "index.json" in by_name:
-            index = json.loads(outer.extractfile(by_name["index.json"]).read().decode("utf-8"))
-            top_desc = resolve_amd64_manifest_descriptor(index.get("manifests", []))
-            blob = read_verified_blob(outer, by_name, top_desc.get("digest"), "manifest")
-            parsed = json.loads(blob.decode("utf-8"))
-            # Handle nested OCI image index / Docker manifest list (`docker save` on Docker 29).
-            if "manifests" in parsed and "layers" not in parsed:
-                inner_desc = resolve_amd64_manifest_descriptor(parsed.get("manifests", []))
-                blob = read_verified_blob(outer, by_name, inner_desc.get("digest"), "image manifest")
-                parsed = json.loads(blob.decode("utf-8"))
-            config_digest = parsed.get("config", {}).get("digest")
-            config_bytes = read_verified_blob(outer, by_name, config_digest, "config")
-            verify_oci_config(config_bytes)
-            if "manifest.json" in by_name:
-                manifest_list = json.loads(
-                    outer.extractfile(by_name["manifest.json"]).read().decode("utf-8")
-                )
-                verify_manifest_json_metadata(manifest_list, version, config_digest)
-            layers = parsed.get("layers", [])
-            require(len(layers) > 0, "OCI image manifest contains no image layers")
-            for layer_desc in layers:
-                layer_blobs.append(
-                    read_verified_blob(outer, by_name, layer_desc.get("digest"), "layer")
-                )
-        elif "manifest.json" in by_name:
-            manifest_list = json.loads(
-                outer.extractfile(by_name["manifest.json"]).read().decode("utf-8")
+        require("index.json" in by_name, "OCI index archive is missing index.json")
+        top_index_bytes = outer.extractfile(by_name["index.json"]).read()
+        top_index = json.loads(top_index_bytes.decode("utf-8"))
+        top_manifests = top_index.get("manifests")
+        require(isinstance(top_manifests, list) and len(top_manifests) >= 1, "OCI index.json has no manifests")
+
+        # Unwrap top-level index.json pointing to the multi-platform OCI image index blob.
+        descriptors = top_manifests
+        oci_index_digest = f"sha256:{digest(top_index_bytes)}"
+        if len(top_manifests) == 1 and isinstance(top_manifests[0], dict):
+            sole = top_manifests[0]
+            if not sole.get("platform"):
+                nested_bytes = read_verified_blob(outer, by_name, sole.get("digest"), "image index")
+                nested = json.loads(nested_bytes.decode("utf-8"))
+                if isinstance(nested, dict) and "manifests" in nested and "layers" not in nested:
+                    descriptors = nested.get("manifests")
+                    oci_index_digest = sole["digest"]
+                    require(
+                        isinstance(descriptors, list) and len(descriptors) >= 1,
+                        "Nested OCI image index has no manifests",
+                    )
+
+        by_platform = {}
+        for desc in descriptors:
+            require(isinstance(desc, dict), "OCI index descriptor must be an object")
+            platform = desc.get("platform")
+            require(isinstance(platform, dict), "OCI index descriptor is missing platform")
+            if platform.get("os") == "unknown":
+                continue
+            p_os = platform.get("os")
+            p_arch = platform.get("architecture")
+            require(
+                isinstance(p_os, str) and bool(p_os) and isinstance(p_arch, str) and bool(p_arch),
+                f"OCI index descriptor has invalid platform: {platform!r}",
             )
-            entry = verify_manifest_json_metadata(manifest_list, version)
-            cfg_path = str(PurePosixPath(entry.get("Config", "")))
-            cfg_member = by_name.get(cfg_path)
-            require(cfg_member is not None, f"OCI config blob is missing: {cfg_path}")
-            config_bytes = outer.extractfile(cfg_member).read()
-            verify_oci_config(config_bytes)
-            config_digest = f"sha256:{digest(config_bytes)}"
-            layer_paths = [str(PurePosixPath(p)) for p in entry.get("Layers", [])]
-            require(len(layer_paths) > 0, "OCI archive contains no image layers")
-            for layer_path in layer_paths:
-                layer_member = by_name.get(layer_path)
-                require(layer_member is not None, f"OCI layer blob is missing: {layer_path}")
-                layer_blobs.append(outer.extractfile(layer_member).read())
-        else:
-            raise ValueError("OCI archive is missing manifest.json and index.json")
+            key = f"{p_os}/{p_arch}"
+            require(key not in by_platform, f"OCI index contains duplicate platform: {key}")
+            by_platform[key] = desc
 
-        found = None
-        for layer_bytes in layer_blobs:
-            found = apply_oci_layer(layer_bytes, target_member, found)
-        return found, config_digest
+        expected_keys = {f"{p_os}/{p_arch}" for p_os, p_arch in expected_platforms}
+        require(
+            set(by_platform.keys()) == expected_keys,
+            f"OCI index platforms {sorted(by_platform.keys())} do not match expected {sorted(expected_keys)}",
+        )
+
+        binaries = {}
+        config_digests = {}
+        target_member = image_cfg["binaryPath"]
+        for p_os, p_arch in expected_platforms:
+            key = f"{p_os}/{p_arch}"
+            desc = by_platform[key]
+            manifest_bytes = read_verified_blob(outer, by_name, desc.get("digest"), f"{key} manifest")
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+            config_digest = manifest.get("config", {}).get("digest")
+            config_bytes = read_verified_blob(outer, by_name, config_digest, f"{key} config")
+            verify_oci_config(config_bytes, p_os, p_arch, image_cfg)
+            layers = manifest.get("layers", [])
+            require(isinstance(layers, list) and len(layers) > 0, f"OCI {key} manifest contains no image layers")
+            found = None
+            for layer_desc in layers:
+                layer_bytes = read_verified_blob(outer, by_name, layer_desc.get("digest"), f"{key} layer")
+                found = apply_oci_layer(layer_bytes, target_member, found)
+            require(found is not None, f"OCI {key} image is missing /{target_member}")
+            binaries[key] = found
+            config_digests[key] = config_digest
+        return binaries, config_digests, oci_index_digest
 
 
-def inspect_umbel_binary(files, name, version, root):
-    stem = f"{name}-{version}-x86_64-unknown-linux-gnu"
-    tarball_name = f"{stem}.tar.gz"
-    tarball_sha_name = f"{tarball_name}.sha256"
-    oci_name = f"{name}-{version}-linux-amd64.oci.tar"
-    oci_sha_name = f"{oci_name}.sha256"
-    expected_files = {tarball_name, tarball_sha_name, "SHA256SUMS", oci_name, oci_sha_name}
+def _read_umbel_archive(archive_path, target_entry, stem):
+    archive_format = target_entry["archiveFormat"]
+    prefix = f"{stem}/"
+    file_members = {}
+    if archive_format == "tar.gz":
+        with tarfile.open(archive_path, "r:gz") as archive:
+            members = archive.getmembers()
+            safe_members([member.name for member in members])
+            require(
+                all(member.isfile() or member.isdir() for member in members),
+                "Archive contains a link or special file",
+            )
+            for member in members:
+                canonical = str(PurePosixPath(member.name))
+                require(
+                    canonical == stem or canonical.startswith(prefix),
+                    f"Tarball root mismatch: {member.name}",
+                )
+                if member.isfile():
+                    file_members[canonical] = (member.mode, archive.extractfile(member).read())
+    elif archive_format == "zip":
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            members = archive.infolist()
+            safe_members([member.filename for member in members])
+            for member in members:
+                unix_type = (member.external_attr >> 16) & 0o170000
+                require(
+                    unix_type in (0, 0o100000, 0o040000),
+                    f"Archive contains a link or special file: {member.filename}",
+                )
+                canonical = str(PurePosixPath(member.filename))
+                require(
+                    canonical == stem or canonical.startswith(prefix),
+                    f"Zip root mismatch: {member.filename}",
+                )
+                if not member.is_dir():
+                    mode = (member.external_attr >> 16) & 0o777
+                    file_members[canonical] = (mode, archive.read(member.filename))
+    else:
+        raise ValueError(f"Unsupported archive format: {archive_format}")
+    return file_members
+
+
+def inspect_umbel_binary(files, name, version, root, targets_config):
+    enabled = umbel_targets.enabled_targets(targets_config)
+    oci_targets = umbel_targets.enabled_oci_targets(targets_config)
+    image_cfg = targets_config["image"]
+    require(
+        image_cfg["binary"] == name,
+        f"Target table image.binary ({image_cfg['binary']!r}) disagrees with unit binary ({name!r})",
+    )
+
+    oci_index_name = umbel_targets.oci_index_tar_filename(targets_config, version)
+    oci_index_sha_name = f"{oci_index_name}.sha256"
+
+    expected_files = {"SHA256SUMS", oci_index_name, oci_index_sha_name}
+    for entry in enabled:
+        arch_name = umbel_targets.archive_filename(targets_config, entry, version)
+        expected_files.add(arch_name)
+        expected_files.add(f"{arch_name}.sha256")
+
     by_name = {file.name: file for file in files}
     require(
         set(by_name.keys()) == expected_files,
         f"Expected exact Umbel release artifacts ({sorted(expected_files)}), got {sorted(by_name.keys())}",
     )
 
-    tarball_path = by_name[tarball_name]
-    with tarfile.open(tarball_path, "r:gz") as archive:
-        members = archive.getmembers()
-        safe_members([member.name for member in members])
+    expected_license = (
+        (root / "LICENSE").read_bytes()
+        if not (root / ".git").exists()
+        else tracked_bytes(root, "LICENSE")
+    )
+
+    sums_lines = []
+    oci_expected_binaries = {}
+    for entry in enabled:
+        stem = umbel_targets.archive_stem(targets_config, entry, version)
+        arch_name = umbel_targets.archive_filename(targets_config, entry, version)
+        arch_sha_name = f"{arch_name}.sha256"
+        archive_path = by_name[arch_name]
+        file_members = _read_umbel_archive(archive_path, entry, stem)
+
+        expected_members = umbel_targets.expected_archive_entries(targets_config, entry, version)
         require(
-            all(member.isfile() or member.isdir() for member in members),
-            "Archive contains a link or special file",
+            set(file_members.keys()) == expected_members,
+            f"Archive {arch_name} must contain the exact expected members ({sorted(expected_members)}), "
+            f"got {sorted(file_members.keys())}",
         )
+
         prefix = f"{stem}/"
-        file_members = {}
-        for member in members:
-            canonical = str(PurePosixPath(member.name))
-            require(
-                canonical == stem or canonical.startswith(prefix),
-                f"Tarball root mismatch: {member.name}",
+        suffix = entry["exeSuffix"]
+        for bin_name in targets_config["binaries"]:
+            bin_member_name = f"{prefix}{bin_name}{suffix}"
+            bin_mode, bin_bytes = file_members[bin_member_name]
+            if entry["archiveFormat"] == "tar.gz":
+                require(
+                    bin_mode & 0o111 != 0,
+                    f"Archive {arch_name} binary {bin_name}{suffix} must be executable",
+                )
+            umbel_targets.verify_binary_format(
+                bin_bytes,
+                entry["binaryFormat"],
+                f"{arch_name}:{bin_name}{suffix}",
             )
-            if member.isfile():
-                file_members[canonical] = (member, archive.extractfile(member).read())
+            if bin_name == image_cfg["binary"] and entry["ociPlatform"] is not None:
+                platform_key = umbel_targets.oci_platform_key(entry["ociPlatform"])
+                oci_expected_binaries[platform_key] = bin_bytes
 
-    expected_members = {f"{prefix}{name}", f"{prefix}LICENSE", f"{prefix}README.md"}
-    require(
-        set(file_members.keys()) == expected_members,
-        f"Tarball must contain the exact expected members ({sorted(expected_members)}), got {sorted(file_members.keys())}",
-    )
-    bin_member, bin_bytes = file_members[f"{prefix}{name}"]
-    require(bin_member.mode & 0o111 != 0, "Tarball binary must be executable")
-    require(len(bin_bytes) >= 20 and bin_bytes[:4] == b"\x7fELF", "Tarball binary is not an ELF executable")
-    require(
-        bin_bytes[4] == 2 and bin_bytes[5] == 1 and bin_bytes[18:20] == b"\x3e\x00",
-        "Tarball binary is not a 64-bit little-endian x86_64 ELF executable",
-    )
-    _, license_bytes = file_members[f"{prefix}LICENSE"]
-    expected_license = (root / "LICENSE").read_bytes() if not (root / ".git").exists() else tracked_bytes(root, "LICENSE")
-    require(license_bytes == expected_license, "Tarball LICENSE differs from candidate source")
-    _, readme_bytes = file_members[f"{prefix}README.md"]
-    require(readme_bytes.decode("utf-8").strip(), "Tarball README.md must be non-empty UTF-8")
+        _, license_bytes = file_members[f"{prefix}LICENSE"]
+        require(license_bytes == expected_license, f"Archive {arch_name} LICENSE differs from candidate source")
+        _, readme_bytes = file_members[f"{prefix}README.md"]
+        require(readme_bytes.decode("utf-8").strip(), f"Archive {arch_name} README.md must be non-empty UTF-8")
 
-    tarball_digest = digest(tarball_path.read_bytes())
-    expected_tar_line = f"{tarball_digest}  {tarball_name}\n"
+        arch_digest = digest(archive_path.read_bytes())
+        expected_line = f"{arch_digest}  {arch_name}\n"
+        require(
+            by_name[arch_sha_name].read_text(encoding="utf-8") == expected_line,
+            f"Archive {arch_name} .sha256 mismatch",
+        )
+        sums_lines.append(expected_line)
+
     require(
-        by_name[tarball_sha_name].read_text(encoding="utf-8") == expected_tar_line,
-        "Tarball .sha256 mismatch",
-    )
-    require(
-        by_name["SHA256SUMS"].read_text(encoding="utf-8") == expected_tar_line,
+        by_name["SHA256SUMS"].read_text(encoding="utf-8") == "".join(sums_lines),
         "SHA256SUMS mismatch",
     )
 
-    oci_path = by_name[oci_name]
+    oci_path = by_name[oci_index_name]
     oci_digest = digest(oci_path.read_bytes())
-    expected_oci_line = f"{oci_digest}  {oci_name}\n"
+    expected_oci_line = f"{oci_digest}  {oci_index_name}\n"
     require(
-        by_name[oci_sha_name].read_text(encoding="utf-8") == expected_oci_line,
-        "OCI tarball .sha256 mismatch",
+        by_name[oci_index_sha_name].read_text(encoding="utf-8") == expected_oci_line,
+        "OCI index tarball .sha256 mismatch",
     )
 
-    oci_bin, config_digest = extract_oci_binary(oci_path, f"usr/local/bin/{name}", version)
-    require(oci_bin is not None, f"OCI image is missing /usr/local/bin/{name}")
-    require(oci_bin == bin_bytes, "OCI image binary differs from tarball binary")
-    return config_digest
+    expected_platforms = [
+        (entry["ociPlatform"]["os"], entry["ociPlatform"]["architecture"])
+        for entry in oci_targets
+    ]
+    oci_binaries, oci_config_digests, oci_index_digest = extract_oci_index_binaries(
+        oci_path, image_cfg, expected_platforms
+    )
+    require(
+        set(oci_expected_binaries.keys()) == set(oci_binaries.keys()),
+        f"Linux release archive binary platforms ({sorted(oci_expected_binaries.keys())}) "
+        f"do not match OCI index platforms ({sorted(oci_binaries.keys())})",
+    )
+    for platform_key, expected_bin in oci_expected_binaries.items():
+        require(
+            oci_binaries.get(platform_key) == expected_bin,
+            f"OCI {platform_key} image binary differs from its Linux release archive binary",
+        )
+    return oci_config_digests, oci_index_digest
 
 
 def require_preview_semver(version, unit_id):
@@ -537,19 +617,24 @@ def inspect_artifacts_only(args):
     require(metadata.get("publish") is False, "github-release-oci Rust manifest must keep publish = false")
     version = metadata.get("version")
     require(isinstance(version, str) and version, "Source manifest version is missing")
+    targets_config, targets_bytes = umbel_targets.load_targets(root)
     directory = Path(args.artifacts)
     require(directory.is_dir() and not directory.is_symlink(), "Artifact directory is missing or a link")
     files = sorted(directory.iterdir())
     require(all(file.is_file() and not file.is_symlink() for file in files),
             "Artifact set contains a directory, link, or special file")
-    oci_config_digest = inspect_umbel_binary(files, track["name"], version, root)
+    oci_config_digests, oci_index_digest = inspect_umbel_binary(
+        files, track["name"], version, root, targets_config
+    )
     return {
         "schemaVersion": 1,
         "unit": args.unit,
         "route": args.route,
         "name": track["name"],
         "version": version,
-        "ociConfigDigest": oci_config_digest,
+        "targetsSha256": digest(targets_bytes),
+        "ociIndexDigest": oci_index_digest,
+        "ociConfigDigests": oci_config_digests,
         "artifacts": [{"file": file.name, "sha256": digest(file.read_bytes())} for file in files],
         "evidence": "local-native-artifact-inspection-only",
     }
@@ -612,16 +697,24 @@ def inspect(args):
     if distribution.get("initialVersion"):
         require(not version_less_than(version, distribution["initialVersion"]),
                 f"Version progression reset: {track['manifest']}")
+    targets_config = None
+    targets_bytes = None
     if track["route"] == "github-release-oci":
         require(metadata.get("publish") is False,
                 "github-release-oci Rust manifest must keep publish = false")
         if unit.get("maturity") == "preview":
             require_preview_semver(version, args.unit)
+        targets_config, targets_bytes = umbel_targets.load_targets(root)
+        require(
+            targets_bytes == tracked_bytes(root, umbel_targets.TARGETS_REL),
+            "Target table differs from candidate source",
+        )
     elif track["format"] == "rust":
         require(metadata.get("publish") in (None, ["crates-io"]),
                 "Source manifest does not admit crates.io publication")
     artifacts = []
-    oci_config_digest = None
+    oci_config_digests = None
+    oci_index_digest = None
     if args.artifacts:
         directory = Path(args.artifacts)
         require(directory.is_dir() and not directory.is_symlink(), "Artifact directory is missing or a link")
@@ -629,7 +722,9 @@ def inspect(args):
         require(all(file.is_file() and not file.is_symlink() for file in files),
                 "Artifact set contains a directory, link, or special file")
         if track["route"] == "github-release-oci":
-            oci_config_digest = inspect_umbel_binary(files, track["name"], version, root)
+            oci_config_digests, oci_index_digest = inspect_umbel_binary(
+                files, track["name"], version, root, targets_config
+            )
         elif track["format"] == "python":
             inspect_python(files, track["name"], version, manifest_bytes)
         else:
@@ -641,8 +736,12 @@ def inspect(args):
         "manifestSha256": digest(manifest_bytes), "inventorySha256": digest(inventory_bytes),
         "artifacts": artifacts, "evidence": "local-native-artifact-inspection",
     }
-    if oci_config_digest is not None:
-        receipt["ociConfigDigest"] = oci_config_digest
+    if targets_bytes is not None:
+        receipt["targetsSha256"] = digest(targets_bytes)
+    if oci_index_digest is not None:
+        receipt["ociIndexDigest"] = oci_index_digest
+    if oci_config_digests is not None:
+        receipt["ociConfigDigests"] = oci_config_digests
     if args.verify_receipt:
         require(args.artifacts, "Receipt verification requires artifacts")
         require(json.loads(Path(args.verify_receipt).read_text()) == receipt,

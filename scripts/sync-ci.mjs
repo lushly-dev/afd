@@ -482,14 +482,27 @@ const SUITE_CONFIG = [
 		workflow: 'umbel-release-build.yml',
 		tools: ['cargo'],
 		remote:
-			'the Ubuntu 24.04 release binary, tarball, OCI image build, and clean-container smoke job',
+			'the multi-platform release matrix (Linux x86_64/AArch64, universal macOS, plus Windows when enabled), native smoke tests, SHA256SUMS, and two-platform OCI image index',
 		extract(wf) {
-			const build = findStep(wf, 'build', (s) =>
-				s.run.startsWith('cargo build --locked --release -p umbel-first-party')
+			const buildFirstParty = findStep(
+				wf,
+				'build',
+				(s) =>
+					s.run ===
+					'cargo build --locked --release -p umbel-first-party --features store-postgres --bin umbel-first-party'
+			);
+			const buildHook = findStep(
+				wf,
+				'build',
+				(s) => s.run === 'cargo build --locked --release -p umbel-hook --bin umbel-hook'
 			);
 			requireStepRun(wf, 'build', 'pack-umbel-release.py');
 			requireStepRun(wf, 'smoke', 'workspace doctor');
-			return [local(build, { tools: ['cargo'], cwd: build.workingDirectory })];
+			requireStepRun(wf, 'assemble', 'pack-umbel-release.py assemble');
+			return [
+				local(buildFirstParty, { tools: ['cargo'], cwd: buildFirstParty.workingDirectory }),
+				local(buildHook, { tools: ['cargo'], cwd: buildHook.workingDirectory }),
+			];
 		},
 	},
 	{

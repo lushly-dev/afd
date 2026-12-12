@@ -1421,7 +1421,7 @@ export const SUITES = [
 		"tools": [
 			"cargo"
 		],
-		"remote": "the Ubuntu 24.04 release binary, tarball, OCI image build, and clean-container smoke job",
+		"remote": "the multi-platform release matrix (Linux x86_64/AArch64, universal macOS, plus Windows when enabled), native smoke tests, SHA256SUMS, and two-platform OCI image index",
 		"steps": [
 			{
 				"tools": [
@@ -1430,9 +1430,21 @@ export const SUITES = [
 				"cwd": "endpoints/umbel",
 				"run": "cargo build --locked --release -p umbel-first-party --features store-postgres --bin umbel-first-party",
 				"origin": {
-					"job": "Build binary archive and OCI image",
-					"leg": "Build binary archive and OCI image",
-					"step": "Build umbel-first-party release binary"
+					"job": "Build (${{ matrix.target }})",
+					"leg": null,
+					"step": "Build umbel-first-party release binary (store-postgres)"
+				}
+			},
+			{
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo build --locked --release -p umbel-hook --bin umbel-hook",
+				"origin": {
+					"job": "Build (${{ matrix.target }})",
+					"leg": null,
+					"step": "Build umbel-hook release binary"
 				}
 			}
 		]

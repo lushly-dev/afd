@@ -23,14 +23,25 @@ function runAsync(command, args, options = {}) {
 const guard = resolve('scripts/release-native.py');
 const packer = resolve('scripts/pack-umbel-release.py');
 const inventory = JSON.parse(readFileSync('scripts/release/inventory.json', 'utf8'));
+const umbelTargets = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
 const archiveWriter = `
 import base64, io, json, sys, tarfile, zipfile
 spec = json.load(sys.stdin)
 mode = spec.get('mode', 'w:gz')
-if spec['file'].endswith('.whl'):
+if spec['file'].endswith(('.whl', '.zip')):
     with zipfile.ZipFile(spec['file'], 'w') as archive:
         for entry in spec['entries']:
-            archive.writestr(entry['name'], entry['text'])
+            info = zipfile.ZipInfo(entry['name'])
+            if entry.get('linkname'):
+                info.create_system = 3
+                info.external_attr = (0o120777 << 16)
+                archive.writestr(info, entry['linkname'].encode())
+            else:
+                data = base64.b64decode(entry['b64']) if 'b64' in entry else entry['text'].encode()
+                if 'mode' in entry:
+                    info.create_system = 3
+                    info.external_attr = ((0o100000 | entry['mode']) << 16)
+                archive.writestr(info, data)
 else:
     with tarfile.open(spec['file'], mode) as archive:
         for entry in spec['entries']:
@@ -47,8 +58,8 @@ else:
                 archive.addfile(member, io.BytesIO(data))
 `;
 
-function fakeElf(machine = 62) {
-	const buf = Buffer.alloc(64);
+function fakeElf(machine = 62, tag = '') {
+	const buf = Buffer.alloc(64 + tag.length);
 	buf[0] = 0x7f;
 	buf[1] = 0x45;
 	buf[2] = 0x4c;
@@ -57,6 +68,40 @@ function fakeElf(machine = 62) {
 	buf[5] = 1; // little-endian
 	buf[6] = 1; // ELF version
 	buf.writeUInt16LE(machine, 18); // EM_X86_64 = 62, EM_AARCH64 = 183
+	if (tag) buf.write(tag, 64, 'utf8');
+	return buf;
+}
+
+function fakeMachOUniversal(cpus = [0x0100000c, 0x01000007]) {
+	const headerEnd = 8 + cpus.length * 20;
+	const sliceSize = 64;
+	const buf = Buffer.alloc(headerEnd + cpus.length * sliceSize);
+	buf.writeUInt32BE(0xcafebabe, 0); // FAT_MAGIC
+	buf.writeUInt32BE(cpus.length, 4);
+	cpus.forEach((cpu, idx) => {
+		const entryOff = 8 + idx * 20;
+		const sliceOff = headerEnd + idx * sliceSize;
+		buf.writeUInt32BE(cpu, entryOff);
+		buf.writeUInt32BE(0, entryOff + 4);
+		buf.writeUInt32BE(sliceOff, entryOff + 8);
+		buf.writeUInt32BE(sliceSize, entryOff + 12);
+		buf.writeUInt32BE(14, entryOff + 16);
+		buf.writeUInt32LE(0xfeedfacf, sliceOff); // MH_MAGIC_64
+		buf.writeUInt32LE(cpu, sliceOff + 4);
+	});
+	return buf;
+}
+
+function fakePe32Plus(machine = 0x8664, optMagic = 0x020b) {
+	const peOffset = 0x80;
+	const optSize = 240;
+	const buf = Buffer.alloc(peOffset + 24 + optSize);
+	buf.write('MZ', 0, 'ascii');
+	buf.writeUInt32LE(peOffset, 0x3c);
+	buf.write('PE\0\0', peOffset, 'ascii');
+	buf.writeUInt16LE(machine, peOffset + 4);
+	buf.writeUInt16LE(optSize, peOffset + 20);
+	buf.writeUInt16LE(optMagic, peOffset + 24);
 	return buf;
 }
 
@@ -156,7 +201,8 @@ function fixture(t, track = 'python', change = () => {}, candidateVersion, manif
 	} = tracks[track];
 	const unit = structuredClone(inventory.units.find((item) => item.id === id));
 	const selected = { units: [unit] };
-	change(unit, selected);
+	const targetsConfig = structuredClone(umbelTargets);
+	change(unit, selected, targetsConfig);
 	const version = candidateVersion ?? tracks[track].version;
 	// Wheel and sdist file names and the sdist root use the normalized stem, metadata the name.
 	const stem = `${name.replace(/[-_.]+/g, '_').toLowerCase()}-${version}`;
@@ -174,6 +220,7 @@ function fixture(t, track = 'python', change = () => {}, candidateVersion, manif
 	write(manifest, manifestText);
 	write('scripts/release/inventory.json', JSON.stringify(selected));
 	if (publishFalse) {
+		write('scripts/release/umbel-targets.json', JSON.stringify(targetsConfig, null, 2));
 		write('LICENSE', 'MIT Fixture License\n');
 		write('endpoints/umbel/first-party/src/main.rs', 'fn main() {}\n');
 	} else if (format === 'rust') {
@@ -224,36 +271,80 @@ function fixture(t, track = 'python', change = () => {}, candidateVersion, manif
 		});
 		assert.equal(result.status, 0, result.stderr);
 	}
+	function defaultBinaryFor(targetEntry, kind) {
+		const tag = `${targetEntry.target}:${kind}`;
+		switch (targetEntry.binaryFormat) {
+			case 'elf-x86_64':
+				return fakeElf(62, tag);
+			case 'elf-aarch64':
+				return fakeElf(183, tag);
+			case 'macho-universal':
+				return fakeMachOUniversal();
+			case 'pe32plus-x86_64':
+				return fakePe32Plus();
+			default:
+				throw new Error(`Unsupported test binaryFormat: ${targetEntry.binaryFormat}`);
+		}
+	}
 	function umbelArtifacts({
-		binaryBytes = fakeElf(62),
+		binaryBytesByTarget = {},
+		hookBytesByTarget = {},
+		omitHookTarget = null,
 		binaryMode = 0o755,
 		licenseText = 'MIT Fixture License\n',
-		readmeText = '# umbel-first-party\n',
-		tarExtra = [],
-		ociBinaryBytes = binaryBytes,
-		ociExtraLayers = [],
-		ociLayout = 'dual',
-		ociConfigOverrides = {},
+		readmeText = '# umbel\n',
+		tarExtraByTarget = {},
+		ociBinaryBytesByPlatform = {},
+		ociExtraLayersByPlatform = {},
+		ociLayout = 'nested-index',
+		ociConfigOverridesByPlatform = {},
 		ociLayerMode = 'w',
+		ociOmitPlatform = null,
 		tamperBlobDigest = false,
-		badTarSha = false,
+		badTarShaTarget = null,
 		badSums = false,
 		badOciSha = false,
 	} = {}) {
-		const archiveRoot = `umbel-first-party-${version}-x86_64-unknown-linux-gnu`;
-		const tarball = `${archiveRoot}.tar.gz`;
-		const ociTar = `umbel-first-party-${version}-linux-amd64.oci.tar`;
-		archive(tarball, [
-			{
-				name: `${archiveRoot}/umbel-first-party`,
-				b64: binaryBytes.toString('base64'),
-				mode: binaryMode,
-			},
-			{ name: `${archiveRoot}/LICENSE`, text: licenseText, mode: 0o644 },
-			{ name: `${archiveRoot}/README.md`, text: readmeText, mode: 0o644 },
-			...tarExtra,
-		]);
+		const enabled = targetsConfig.targets.filter((entry) => entry.enabled);
+		const sumsLines = [];
+		const linuxBinaries = {};
 		const sha256Buf = (buf) => createHash('sha256').update(buf).digest('hex');
+
+		for (const entry of enabled) {
+			const archiveRoot = `${targetsConfig.archivePrefix}-${version}-${entry.target}`;
+			const archiveName = `${archiveRoot}.${entry.archiveFormat}`;
+			const suffix = entry.exeSuffix;
+			const binBytes = binaryBytesByTarget[entry.target] ?? defaultBinaryFor(entry, 'first-party');
+			const hookBytes = hookBytesByTarget[entry.target] ?? defaultBinaryFor(entry, 'hook');
+			const entries = [
+				{
+					name: `${archiveRoot}/umbel-first-party${suffix}`,
+					b64: binBytes.toString('base64'),
+					mode: binaryMode,
+				},
+				{ name: `${archiveRoot}/LICENSE`, text: licenseText, mode: 0o644 },
+				{ name: `${archiveRoot}/README.md`, text: readmeText, mode: 0o644 },
+				...(tarExtraByTarget[entry.target] ?? []),
+			];
+			if (omitHookTarget !== entry.target) {
+				entries.push({
+					name: `${archiveRoot}/umbel-hook${suffix}`,
+					b64: hookBytes.toString('base64'),
+					mode: binaryMode,
+				});
+			}
+			archive(archiveName, entries, entry.archiveFormat === 'zip' ? 'zip' : 'w:gz');
+			const actualDigest = sha256File(join(artifacts, archiveName));
+			const sidecarDigest = badTarShaTarget === entry.target ? '0'.repeat(64) : actualDigest;
+			writeFileSync(join(artifacts, `${archiveName}.sha256`), `${sidecarDigest}  ${archiveName}\n`);
+			const sumDigest = badSums ? 'f'.repeat(64) : actualDigest;
+			sumsLines.push(`${sumDigest}  ${archiveName}\n`);
+			if (entry.ociPlatform) {
+				linuxBinaries[`${entry.ociPlatform.os}/${entry.ociPlatform.architecture}`] = binBytes;
+			}
+		}
+		writeFileSync(join(artifacts, 'SHA256SUMS'), sumsLines.join(''));
+
 		const buildLayer = (idx, entries) => {
 			const layerTar = join(root, `layer-${idx}.tar`);
 			const layerRes = run(python3().file, [...python3().args, '-c', archiveWriter], {
@@ -262,133 +353,149 @@ function fixture(t, track = 'python', change = () => {}, candidateVersion, manif
 			assert.equal(layerRes.status, 0, layerRes.stderr);
 			return readFileSync(layerTar);
 		};
-		const layers = [
-			buildLayer(0, [
-				{
-					name: 'usr/local/bin/umbel-first-party',
-					b64: ociBinaryBytes.toString('base64'),
-					mode: 0o755,
-				},
-			]),
-			...ociExtraLayers.map((entries, i) => buildLayer(i + 1, entries)),
-		];
-		const defaultInnerConfig = {
-			Entrypoint: ['/usr/local/bin/umbel-first-party'],
-			User: '10001:10001',
-			Env: [
-				'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-				'UMBEL_WORKSPACE=/data',
-			],
-		};
-		const configObj = {
-			os: 'linux',
-			architecture: 'amd64',
-			...ociConfigOverrides,
-			config: {
-				...defaultInnerConfig,
-				...(ociConfigOverrides.config ?? {}),
-			},
-		};
-		const configBytes = Buffer.from(JSON.stringify(configObj));
-		const configHex = sha256Buf(configBytes);
+
+		const ociTargets = enabled.filter((entry) => entry.ociPlatform);
 		const ociEntries = [];
-		const layerRefs = layers.map((bytes) => {
-			const hex = sha256Buf(bytes);
-			const storedBytes = tamperBlobDigest ? Buffer.concat([bytes, Buffer.from('x')]) : bytes;
+		const addedBlobs = new Set();
+		const pushBlob = (hex, bytes) => {
+			if (addedBlobs.has(hex)) return;
+			addedBlobs.add(hex);
 			ociEntries.push({
 				name: `blobs/sha256/${hex}`,
-				b64: storedBytes.toString('base64'),
+				b64: bytes.toString('base64'),
 				mode: 0o644,
 			});
-			return { hex, path: `blobs/sha256/${hex}`, size: bytes.length };
-		});
-		ociEntries.push({
-			name: `blobs/sha256/${configHex}`,
-			b64: configBytes.toString('base64'),
-			mode: 0o644,
-		});
-		const imageManifestBytes = Buffer.from(
-			JSON.stringify({
-				schemaVersion: 2,
-				mediaType: 'application/vnd.oci.image.manifest.v1+json',
-				config: {
-					mediaType: 'application/vnd.oci.image.config.v1+json',
-					digest: `sha256:${configHex}`,
-					size: configBytes.length,
-				},
-				layers: layerRefs.map((l) => ({
-					mediaType: 'application/vnd.oci.image.layer.v1.tar',
-					digest: `sha256:${l.hex}`,
-					size: l.size,
-				})),
-			})
-		);
-		const imageManifestHex = sha256Buf(imageManifestBytes);
-		if (ociLayout !== 'legacy') {
-			ociEntries.push({
-				name: `blobs/sha256/${imageManifestHex}`,
-				b64: imageManifestBytes.toString('base64'),
-				mode: 0o644,
-			});
-			let topDescriptor = {
-				mediaType: 'application/vnd.oci.image.manifest.v1+json',
-				digest: `sha256:${imageManifestHex}`,
-				size: imageManifestBytes.length,
-				platform: { os: 'linux', architecture: 'amd64' },
-			};
-			if (ociLayout === 'nested-index') {
-				const nestedBytes = Buffer.from(
-					JSON.stringify({
-						schemaVersion: 2,
-						mediaType: 'application/vnd.oci.image.index.v1+json',
-						manifests: [
-							topDescriptor,
-							{
-								mediaType: 'application/vnd.oci.image.manifest.v1+json',
-								digest: `sha256:${'a'.repeat(64)}`,
-								size: 10,
-								platform: { os: 'unknown', architecture: 'unknown' },
-							},
-						],
-					})
-				);
-				const nestedHex = sha256Buf(nestedBytes);
-				ociEntries.push({
-					name: `blobs/sha256/${nestedHex}`,
-					b64: nestedBytes.toString('base64'),
-					mode: 0o644,
-				});
-				topDescriptor = {
-					mediaType: 'application/vnd.oci.image.index.v1+json',
-					digest: `sha256:${nestedHex}`,
-					size: nestedBytes.length,
-				};
-			}
-			ociEntries.push({
-				name: 'index.json',
-				text: JSON.stringify({ schemaVersion: 2, manifests: [topDescriptor] }),
-				mode: 0o644,
-			});
-		}
-		if (ociLayout === 'legacy' || ociLayout === 'dual') {
-			ociEntries.push({
-				name: 'manifest.json',
-				text: JSON.stringify([
+		};
+		const platformDescriptors = [];
+		let layerIdx = 0;
+		for (const entry of ociTargets) {
+			const platformKey = `${entry.ociPlatform.os}/${entry.ociPlatform.architecture}`;
+			if (ociOmitPlatform === platformKey) continue;
+			const ociBin = ociBinaryBytesByPlatform[platformKey] ?? linuxBinaries[platformKey];
+			const extraLayers = ociExtraLayersByPlatform[platformKey] ?? [];
+			const layers = [
+				buildLayer(layerIdx++, [
 					{
-						Config: `blobs/sha256/${configHex}`,
-						RepoTags: [`ghcr.io/lushly-dev/umbel-first-party:${version}`],
-						Layers: layerRefs.map((l) => l.path),
+						name: 'usr/local/bin/umbel-first-party',
+						b64: ociBin.toString('base64'),
+						mode: 0o755,
 					},
 				]),
+				...extraLayers.map((entries) => buildLayer(layerIdx++, entries)),
+			];
+			const overrides = ociConfigOverridesByPlatform[platformKey] ?? {};
+			const defaultInnerConfig = {
+				Entrypoint: ['/usr/local/bin/umbel-first-party'],
+				User: '10001:10001',
+				Env: [
+					'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+					'UMBEL_WORKSPACE=/data',
+				],
+				Labels: {
+					'io.modelcontextprotocol.server.name': 'io.github.lushly-dev/umbel',
+				},
+				ExposedPorts: { '7410/tcp': {} },
+			};
+			const configObj = {
+				os: entry.ociPlatform.os,
+				architecture: entry.ociPlatform.architecture,
+				...overrides,
+				config: {
+					...defaultInnerConfig,
+					...(overrides.config ?? {}),
+				},
+			};
+			const configBytes = Buffer.from(JSON.stringify(configObj));
+			const configHex = sha256Buf(configBytes);
+			const layerRefs = layers.map((bytes) => {
+				const hex = sha256Buf(bytes);
+				const storedBytes = tamperBlobDigest ? Buffer.concat([bytes, Buffer.from('x')]) : bytes;
+				pushBlob(hex, storedBytes);
+				return { hex, size: bytes.length };
+			});
+			pushBlob(configHex, configBytes);
+			const manifestBytes = Buffer.from(
+				JSON.stringify({
+					schemaVersion: 2,
+					mediaType: 'application/vnd.oci.image.manifest.v1+json',
+					config: {
+						mediaType: 'application/vnd.oci.image.config.v1+json',
+						digest: `sha256:${configHex}`,
+						size: configBytes.length,
+					},
+					layers: layerRefs.map((l) => ({
+						mediaType: 'application/vnd.oci.image.layer.v1.tar',
+						digest: `sha256:${l.hex}`,
+						size: l.size,
+					})),
+				})
+			);
+			const manifestHex = sha256Buf(manifestBytes);
+			pushBlob(manifestHex, manifestBytes);
+			platformDescriptors.push({
+				mediaType: 'application/vnd.oci.image.manifest.v1+json',
+				digest: `sha256:${manifestHex}`,
+				size: manifestBytes.length,
+				platform: {
+					os: entry.ociPlatform.os,
+					architecture: entry.ociPlatform.architecture,
+				},
+			});
+		}
+
+		ociEntries.push({
+			name: 'oci-layout',
+			text: JSON.stringify({ imageLayoutVersion: '1.0.0' }),
+			mode: 0o644,
+		});
+		if (ociLayout === 'nested-index') {
+			const nestedBytes = Buffer.from(
+				JSON.stringify({
+					schemaVersion: 2,
+					mediaType: 'application/vnd.oci.image.index.v1+json',
+					manifests: [
+						...platformDescriptors,
+						{
+							mediaType: 'application/vnd.oci.image.manifest.v1+json',
+							digest: `sha256:${'a'.repeat(64)}`,
+							size: 10,
+							platform: { os: 'unknown', architecture: 'unknown' },
+						},
+					],
+				})
+			);
+			const nestedHex = sha256Buf(nestedBytes);
+			pushBlob(nestedHex, nestedBytes);
+			ociEntries.push({
+				name: 'index.json',
+				text: JSON.stringify({
+					schemaVersion: 2,
+					mediaType: 'application/vnd.oci.image.index.v1+json',
+					manifests: [
+						{
+							mediaType: 'application/vnd.oci.image.index.v1+json',
+							digest: `sha256:${nestedHex}`,
+							size: nestedBytes.length,
+							annotations: { 'org.opencontainers.image.ref.name': version },
+						},
+					],
+				}),
+				mode: 0o644,
+			});
+		} else {
+			ociEntries.push({
+				name: 'index.json',
+				text: JSON.stringify({
+					schemaVersion: 2,
+					mediaType: 'application/vnd.oci.image.index.v1+json',
+					manifests: platformDescriptors,
+				}),
 				mode: 0o644,
 			});
 		}
+		const ociTar = `umbel-first-party-${version}-oci-index.tar`;
 		archive(ociTar, ociEntries, 'w');
-		const tarDigest = badTarSha ? '0'.repeat(64) : sha256File(join(artifacts, tarball));
-		const sumsDigest = badSums ? 'f'.repeat(64) : sha256File(join(artifacts, tarball));
 		const ociDigest = badOciSha ? '0'.repeat(64) : sha256File(join(artifacts, ociTar));
-		writeFileSync(join(artifacts, `${tarball}.sha256`), `${tarDigest}  ${tarball}\n`);
-		writeFileSync(join(artifacts, 'SHA256SUMS'), `${sumsDigest}  ${tarball}\n`);
 		writeFileSync(join(artifacts, `${ociTar}.sha256`), `${ociDigest}  ${ociTar}\n`);
 	}
 	function pythonArtifacts({
@@ -1223,7 +1330,7 @@ test('Publish Rust workflow isolates cargo package from OIDC and routes each tag
 	assert.match(publishJob, /if: steps\.registry\.outputs\.published == 'false'/);
 });
 
-test('Umbel: valid tarball, checksums and OCI tarball bind into a verifiable receipt', (t) => {
+test('Umbel: valid multi-platform archives, SHA256SUMS and two-platform OCI index bind into a verifiable receipt', (t) => {
 	const candidate = fixture(t, 'umbel');
 	candidate.umbelArtifacts();
 	const created = candidate.check([
@@ -1236,7 +1343,10 @@ test('Umbel: valid tarball, checksums and OCI tarball bind into a verifiable rec
 	const receipt = JSON.parse(readFileSync(candidate.receipt, 'utf8'));
 	assert.equal(receipt.unit, 'umbel-first-party');
 	assert.equal(receipt.route, 'github-release-oci');
-	assert.equal(receipt.artifacts.length, 5);
+	// 3 enabled targets (2 files each) + SHA256SUMS + oci-index.tar + oci-index.tar.sha256 = 9
+	assert.equal(receipt.artifacts.length, 9);
+	assert.deepEqual(Object.keys(receipt.ociConfigDigests).sort(), ['linux/amd64', 'linux/arm64']);
+	assert.match(receipt.targetsSha256, /^[0-9a-f]{64}$/);
 	const verified = candidate.check([
 		'--artifacts',
 		candidate.artifacts,
@@ -1250,6 +1360,16 @@ test('Umbel: valid tarball, checksums and OCI tarball bind into a verifiable rec
 		candidate.check(['--artifacts', candidate.artifacts, '--verify-receipt', candidate.receipt]),
 		/receipt no longer matches/
 	);
+
+	// Enabling Windows in umbel-targets.json validates the 4th (.zip + PE32+) archive end-to-end.
+	const winCandidate = fixture(t, 'umbel', (_unit, _selected, targets) => {
+		const win = targets.targets.find((entry) => entry.target === 'x86_64-pc-windows-msvc');
+		win.enabled = true;
+	});
+	winCandidate.umbelArtifacts();
+	const winRes = winCandidate.check(['--artifacts', winCandidate.artifacts]);
+	assert.equal(winRes.status, 0, winRes.stderr);
+	assert.equal(JSON.parse(winRes.stdout).artifacts.length, 11);
 });
 
 test('Umbel: dropping publish = false rejects before build or publish', (t) => {
@@ -1273,98 +1393,225 @@ test('Umbel: dropping publish = false rejects before build or publish', (t) => {
 	rejected(candidate.check(), /publish = false/);
 });
 
-for (const [label, options, pattern] of [
-	['non-ELF binary', { binaryBytes: Buffer.from('#!/bin/sh\necho hi\n') }, /ELF executable/],
-	['wrong-arch aarch64 ELF', { binaryBytes: fakeElf(183) }, /x86_64 ELF/],
+for (const [label, options, pattern, enableWindows = false] of [
+	[
+		'non-ELF Linux binary',
+		{ binaryBytesByTarget: { 'x86_64-unknown-linux-gnu': Buffer.from('#!/bin/sh\necho hi\n') } },
+		/ELF executable/,
+	],
+	[
+		'wrong-arch aarch64 ELF in x86_64 archive',
+		{ binaryBytesByTarget: { 'x86_64-unknown-linux-gnu': fakeElf(183) } },
+		/x86_64 ELF/,
+	],
+	[
+		'wrong-arch x86_64 ELF in aarch64 archive',
+		{ binaryBytesByTarget: { 'aarch64-unknown-linux-gnu': fakeElf(62) } },
+		/aarch64 ELF/,
+	],
+	[
+		'wrong binary format in umbel-hook',
+		{ hookBytesByTarget: { 'aarch64-unknown-linux-gnu': fakeElf(62) } },
+		/aarch64 ELF/,
+	],
+	[
+		'single-slice Mach-O missing x86_64 slice in universal macOS archive',
+		{ binaryBytesByTarget: { 'universal-apple-darwin': fakeMachOUniversal([0x0100000c]) } },
+		/at least 2 architecture slices/,
+	],
+	[
+		'Mach-O universal with wrong cputype slice',
+		{
+			binaryBytesByTarget: {
+				'universal-apple-darwin': fakeMachOUniversal([0x0100000c, 0x00000007]),
+			},
+		},
+		/exact arm64 and x86_64 slices/,
+	],
+	[
+		'32-bit PE32 instead of PE32+ in Windows zip archive',
+		{ binaryBytesByTarget: { 'x86_64-pc-windows-msvc': fakePe32Plus(0x8664, 0x010b) } },
+		/PE32\+ optional header magic/,
+		true,
+	],
+	[
+		'wrong machine in Windows PE32+ executable',
+		{ binaryBytesByTarget: { 'x86_64-pc-windows-msvc': fakePe32Plus(0xaa64, 0x020b) } },
+		/PE32\+ x86_64 machine/,
+		true,
+	],
+	[
+		'symlink in Windows zip archive',
+		{
+			tarExtraByTarget: {
+				'x86_64-pc-windows-msvc': [
+					{
+						name: 'umbel-0.1.0-preview.0-x86_64-pc-windows-msvc/link',
+						linkname: '/etc/passwd',
+					},
+				],
+			},
+		},
+		/link or special file/,
+		true,
+	],
+	[
+		'missing umbel-hook binary in archive',
+		{ omitHookTarget: 'x86_64-unknown-linux-gnu' },
+		/exact expected members/i,
+	],
 	['non-executable binary mode', { binaryMode: 0o644 }, /executable/],
 	['tampered LICENSE', { licenseText: 'Apache-2.0\n' }, /LICENSE differs/],
 	['empty README', { readmeText: '   \n' }, /README\.md/],
 	[
 		'stray file in tarball',
 		{
-			tarExtra: [
-				{ name: 'umbel-first-party-0.1.0-preview.0-x86_64-unknown-linux-gnu/extra', text: 'x' },
-			],
+			tarExtraByTarget: {
+				'x86_64-unknown-linux-gnu': [
+					{ name: 'umbel-0.1.0-preview.0-x86_64-unknown-linux-gnu/extra', text: 'x' },
+				],
+			},
 		},
 		/unexpected member|exact expected members/i,
 	],
 	[
 		'symlink in tarball',
 		{
-			tarExtra: [
-				{
-					name: 'umbel-first-party-0.1.0-preview.0-x86_64-unknown-linux-gnu/link',
-					linkname: '/etc/passwd',
-				},
-			],
+			tarExtraByTarget: {
+				'x86_64-unknown-linux-gnu': [
+					{
+						name: 'umbel-0.1.0-preview.0-x86_64-unknown-linux-gnu/link',
+						linkname: '/etc/passwd',
+					},
+				],
+			},
 		},
 		/link or special file/,
 	],
-	['tampered tarball .sha256', { badTarSha: true }, /sha256 mismatch/i],
+	['tampered tarball .sha256', { badTarShaTarget: 'x86_64-unknown-linux-gnu' }, /sha256 mismatch/i],
 	['tampered SHA256SUMS', { badSums: true }, /SHA256SUMS mismatch/i],
 	['tampered OCI .sha256', { badOciSha: true }, /OCI.*sha256 mismatch/i],
 	[
-		'binary bytes differ between tarball and OCI image',
-		{ ociBinaryBytes: Buffer.concat([fakeElf(62), Buffer.from('diff')]) },
+		'OCI index missing linux/arm64 platform',
+		{ ociOmitPlatform: 'linux/arm64' },
+		/OCI index platforms .* do not match expected/i,
+	],
+	[
+		'binary bytes differ between x86_64 tarball and OCI linux/amd64 image',
+		{
+			ociBinaryBytesByPlatform: {
+				'linux/amd64': Buffer.concat([fakeElf(62), Buffer.from('diff')]),
+			},
+		},
+		/binary differs/i,
+	],
+	[
+		'binary bytes differ between aarch64 tarball and OCI linux/arm64 image',
+		{
+			ociBinaryBytesByPlatform: {
+				'linux/arm64': Buffer.concat([fakeElf(183), Buffer.from('diff')]),
+			},
+		},
 		/binary differs/i,
 	],
 	[
 		'OCI whiteout deletes binary in later layer',
-		{ ociExtraLayers: [[{ name: 'usr/local/bin/.wh.umbel-first-party', text: '' }]] },
+		{
+			ociExtraLayersByPlatform: {
+				'linux/amd64': [[{ name: 'usr/local/bin/.wh.umbel-first-party', text: '' }]],
+			},
+		},
 		/missing \/usr\/local\/bin\/umbel-first-party/i,
 	],
 	[
 		'OCI opaque whiteout clears ancestor dir in later layer',
-		{ ociExtraLayers: [[{ name: 'usr/local/bin/.wh..wh..opq', text: '' }]] },
+		{
+			ociExtraLayersByPlatform: {
+				'linux/arm64': [[{ name: 'usr/local/bin/.wh..wh..opq', text: '' }]],
+			},
+		},
 		/missing \/usr\/local\/bin\/umbel-first-party/i,
 	],
 	[
 		'OCI later layer replaces binary with symlink',
 		{
-			ociExtraLayers: [[{ name: 'usr/local/bin/umbel-first-party', linkname: '/bin/sh' }]],
+			ociExtraLayersByPlatform: {
+				'linux/amd64': [[{ name: 'usr/local/bin/umbel-first-party', linkname: '/bin/sh' }]],
+			},
 		},
 		/non-regular entry/i,
 	],
 	[
 		'OCI later layer replaces ancestor dir with symlink',
-		{ ociExtraLayers: [[{ name: 'usr/local/bin', linkname: '/tmp' }]] },
+		{
+			ociExtraLayersByPlatform: {
+				'linux/amd64': [[{ name: 'usr/local/bin', linkname: '/tmp' }]],
+			},
+		},
 		/non-directory entry/i,
 	],
 	[
 		'OCI inner layer contains path traversal member',
-		{ ociExtraLayers: [[{ name: '../escape', text: 'bad' }]] },
+		{
+			ociExtraLayersByPlatform: {
+				'linux/amd64': [[{ name: '../escape', text: 'bad' }]],
+			},
+		},
 		/Unsafe archive member/i,
 	],
 	['OCI layer blob digest mismatch', { tamperBlobDigest: true }, /blob digest mismatch/i],
 	[
 		'OCI config runs as root',
-		{ ociConfigOverrides: { config: { User: '0:0' } } },
+		{ ociConfigOverridesByPlatform: { 'linux/amd64': { config: { User: '0:0' } } } },
 		/User must be 10001:10001/i,
+	],
+	[
+		'OCI config missing MCP server name label',
+		{ ociConfigOverridesByPlatform: { 'linux/arm64': { config: { Labels: {} } } } },
+		/label io\.modelcontextprotocol\.server\.name/i,
+	],
+	[
+		'OCI config missing EXPOSE 7410/tcp',
+		{ ociConfigOverridesByPlatform: { 'linux/amd64': { config: { ExposedPorts: {} } } } },
+		/ExposedPorts must include '7410\/tcp'/i,
+	],
+	[
+		'OCI config declares HEALTHCHECK',
+		{
+			ociConfigOverridesByPlatform: {
+				'linux/amd64': { config: { Healthcheck: { Test: ['CMD', 'true'] } } },
+			},
+		},
+		/must not declare HEALTHCHECK/i,
 	],
 ]) {
 	test(`Umbel: ${label} rejects before publish`, (t) => {
-		const candidate = fixture(t, 'umbel');
+		const candidate = fixture(t, 'umbel', (_unit, _selected, targets) => {
+			if (enableWindows) {
+				targets.targets.find((entry) => entry.target === 'x86_64-pc-windows-msvc').enabled = true;
+			}
+		});
 		candidate.umbelArtifacts(options);
 		rejected(candidate.check(['--artifacts', candidate.artifacts]), pattern);
 	});
 }
 
-test('Umbel: preview maturity rejects non-preview tags and accepts pure OCI index, nested index, gzipped layers, and artifacts-only mode', (t) => {
+test('Umbel: preview maturity rejects non-preview tags and accepts direct OCI index, nested index, gzipped layers, and artifacts-only mode', (t) => {
 	const stableCandidate = fixture(t, 'umbel', () => {}, '0.1.0');
 	rejected(stableCandidate.check(), /requires an X\.Y\.Z-preview\.N version/);
 
 	for (const [label, opts] of [
-		['pure OCI index.json', { ociLayout: 'index' }],
-		['nested OCI image index (Docker 29 layout)', { ociLayout: 'nested-index' }],
-		['legacy manifest.json only', { ociLayout: 'legacy' }],
-		['gzipped OCI layers', { ociLayout: 'dual', ociLayerMode: 'w:gz' }],
+		['direct OCI index.json', { ociLayout: 'index' }],
+		['nested OCI image index (skopeo/merge layout)', { ociLayout: 'nested-index' }],
+		['gzipped OCI layers', { ociLayout: 'nested-index', ociLayerMode: 'w:gz' }],
 	]) {
 		const candidate = fixture(t, 'umbel');
 		candidate.umbelArtifacts(opts);
 		const res = candidate.check(['--artifacts', candidate.artifacts]);
 		assert.equal(res.status, 0, `${label}: ${res.stderr}`);
 		const receipt = JSON.parse(res.stdout);
-		assert.match(receipt.ociConfigDigest, /^sha256:[0-9a-f]{64}$/);
+		assert.match(receipt.ociConfigDigests['linux/amd64'], /^sha256:[0-9a-f]{64}$/);
+		assert.match(receipt.ociConfigDigests['linux/arm64'], /^sha256:[0-9a-f]{64}$/);
 	}
 
 	// --artifacts-only inspects artifacts without requiring --tag (used on PR / main builds).
@@ -1386,37 +1633,98 @@ test('Umbel: preview maturity rejects non-preview tags and accepts pure OCI inde
 	assert.equal(prRes.status, 0, prRes.stderr);
 });
 
-test('pack-umbel-release.py packs deterministic tarball, checks preview monotonicity, renders Section 4/7 notes, and inspects GHCR fail-closed', async (t) => {
+test('pack-umbel-release.py emits target matrix, packs multi-platform archives, assembles two-platform OCI index, checks preview monotonicity, renders notes, and inspects GHCR fail-closed', async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-pack-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const binPath = join(dir, 'umbel-first-party');
-	writeFileSync(binPath, fakeElf(62));
-	const outDir = join(dir, 'dist');
+
+	// 1. matrix subcommand reflects scripts/release/umbel-targets.json.
+	const matrixRes = run(python3().file, [...python3().args, packer, 'matrix', '--root', '.']);
+	assert.equal(matrixRes.status, 0, matrixRes.stderr);
+	const matrices = JSON.parse(matrixRes.stdout);
+	assert.deepEqual(
+		matrices.build.map((row) => row.target),
+		['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'universal-apple-darwin']
+	);
+	assert.deepEqual(
+		matrices.smoke.map((row) => `${row.target}@${row.runner}`),
+		[
+			'x86_64-unknown-linux-gnu@ubuntu-24.04',
+			'aarch64-unknown-linux-gnu@ubuntu-24.04-arm',
+			'universal-apple-darwin@macos-15',
+			'universal-apple-darwin@macos-15-intel',
+		]
+	);
+
+	// 2. Pack all 4 targets (including Windows zip + PE32+) and verify --stage-docker guards.
+	const rawDir = join(dir, 'raw');
+	const outDir = join(dir, 'assembled');
 	const stageDir = join(dir, 'docker-ctx');
-	const packed = run(python3().file, [
+	mkdirSync(rawDir, { recursive: true });
+	const bins = {
+		'x86_64-unknown-linux-gnu': [fakeElf(62, 'fp-amd64'), fakeElf(62, 'hook-amd64')],
+		'aarch64-unknown-linux-gnu': [fakeElf(183, 'fp-arm64'), fakeElf(183, 'hook-arm64')],
+		'universal-apple-darwin': [fakeMachOUniversal(), fakeMachOUniversal()],
+		'x86_64-pc-windows-msvc': [fakePe32Plus(), fakePe32Plus()],
+	};
+	for (const [target, [fpBuf, hookBuf]] of Object.entries(bins)) {
+		const ext = target.includes('windows') ? '.exe' : '';
+		const fpPath = join(dir, `${target}-fp${ext}`);
+		const hookPath = join(dir, `${target}-hook${ext}`);
+		writeFileSync(fpPath, fpBuf);
+		writeFileSync(hookPath, hookBuf);
+		const targetOut = target === 'x86_64-pc-windows-msvc' ? join(dir, 'win-only') : rawDir;
+		const packArgs = [
+			...python3().args,
+			packer,
+			'pack',
+			'--root',
+			'.',
+			'--target',
+			target,
+			'--binary',
+			fpPath,
+			'--hook-binary',
+			hookPath,
+			'--version',
+			'0.1.0-preview.0',
+			'--output-dir',
+			targetOut,
+		];
+		if (target === 'x86_64-unknown-linux-gnu') {
+			packArgs.push('--stage-docker', stageDir);
+		}
+		const packed = run(python3().file, packArgs);
+		assert.equal(packed.status, 0, `${target}: ${packed.stderr}`);
+		assert.match(packed.stdout, /binary_bytes=\d+/);
+		assert.match(packed.stdout, /hook_bytes=\d+/);
+	}
+	assert.equal(
+		readFileSync(join(stageDir, 'umbel-first-party')).equals(bins['x86_64-unknown-linux-gnu'][0]),
+		true
+	);
+
+	// --stage-docker refuses non-OCI targets (macOS / Windows).
+	const badStage = run(python3().file, [
 		...python3().args,
 		packer,
 		'pack',
 		'--root',
 		'.',
+		'--target',
+		'universal-apple-darwin',
 		'--binary',
-		binPath,
+		join(dir, 'universal-apple-darwin-fp'),
+		'--hook-binary',
+		join(dir, 'universal-apple-darwin-hook'),
 		'--version',
 		'0.1.0-preview.0',
 		'--output-dir',
-		outDir,
+		join(dir, 'bad-stage'),
 		'--stage-docker',
-		stageDir,
+		join(dir, 'bad-ctx'),
 	]);
-	assert.equal(packed.status, 0, packed.stderr);
-	assert.equal(
-		readFileSync(join(stageDir, 'umbel-first-party')).equals(readFileSync(binPath)),
-		true
-	);
-	assert.match(
-		readFileSync(join(outDir, 'SHA256SUMS'), 'utf8'),
-		/umbel-first-party-0\.1\.0-preview\.0-x86_64-unknown-linux-gnu\.tar\.gz/
-	);
+	assert.equal(badStage.status, 1);
+	assert.match(badStage.stderr, /only valid for OCI targets/);
 
 	// pack() rejects malformed leading-zero versions.
 	const badPack = run(python3().file, [
@@ -1425,15 +1733,219 @@ test('pack-umbel-release.py packs deterministic tarball, checks preview monotoni
 		'pack',
 		'--root',
 		'.',
+		'--target',
+		'x86_64-unknown-linux-gnu',
 		'--binary',
-		binPath,
+		join(dir, 'x86_64-unknown-linux-gnu-fp'),
+		'--hook-binary',
+		join(dir, 'x86_64-unknown-linux-gnu-hook'),
 		'--version',
 		'01.0.0-preview.01',
 		'--output-dir',
-		outDir,
+		join(dir, 'bad-ver'),
 	]);
 	assert.equal(badPack.status, 1);
 	assert.match(badPack.stderr, /Unsupported SemVer/);
+
+	// 3. Build two single-platform Linux OCI tars, run `assemble`, and inspect end-to-end with release-native.py!
+	const sha256Buf = (buf) => createHash('sha256').update(buf).digest('hex');
+	const makeSingleOci = (arch, binBuf, { nestedWithUnknown = false } = {}) => {
+		const layerPath = join(dir, `layer-${arch}.tar`);
+		const layerRes = run(python3().file, [...python3().args, '-c', archiveWriter], {
+			input: JSON.stringify({
+				file: layerPath,
+				mode: 'w',
+				entries: [
+					{
+						name: 'usr/local/bin/umbel-first-party',
+						b64: binBuf.toString('base64'),
+						mode: 0o755,
+					},
+				],
+			}),
+		});
+		assert.equal(layerRes.status, 0, layerRes.stderr);
+		const layerBytes = readFileSync(layerPath);
+		const layerHex = sha256Buf(layerBytes);
+		const cfgBytes = Buffer.from(
+			JSON.stringify({
+				os: 'linux',
+				architecture: arch,
+				config: {
+					Entrypoint: ['/usr/local/bin/umbel-first-party'],
+					User: '10001:10001',
+					Env: ['UMBEL_WORKSPACE=/data'],
+					Labels: { 'io.modelcontextprotocol.server.name': 'io.github.lushly-dev/umbel' },
+					ExposedPorts: { '7410/tcp': {} },
+				},
+			})
+		);
+		const cfgHex = sha256Buf(cfgBytes);
+		const manifestBytes = Buffer.from(
+			JSON.stringify({
+				schemaVersion: 2,
+				mediaType: 'application/vnd.oci.image.manifest.v1+json',
+				config: {
+					mediaType: 'application/vnd.oci.image.config.v1+json',
+					digest: `sha256:${cfgHex}`,
+					size: cfgBytes.length,
+				},
+				layers: [
+					{
+						mediaType: 'application/vnd.oci.image.layer.v1.tar',
+						digest: `sha256:${layerHex}`,
+						size: layerBytes.length,
+					},
+				],
+			})
+		);
+		const manifestHex = sha256Buf(manifestBytes);
+		const ociFile = `umbel-first-party-0.1.0-preview.0-linux-${arch}.oci.tar`;
+		const ociPath = join(rawDir, ociFile);
+		const extraEntries = [];
+		let topManifests;
+		if (nestedWithUnknown) {
+			// Exercise Docker 29 BuildKit nested OCI index containing an os:"unknown" attestation descriptor.
+			const innerIndexBytes = Buffer.from(
+				JSON.stringify({
+					schemaVersion: 2,
+					mediaType: 'application/vnd.oci.image.index.v1+json',
+					manifests: [
+						{
+							mediaType: 'application/vnd.oci.image.manifest.v1+json',
+							digest: `sha256:${'0'.repeat(64)}`,
+							size: 16,
+							platform: { os: 'unknown', architecture: 'unknown' },
+						},
+						{
+							mediaType: 'application/vnd.oci.image.manifest.v1+json',
+							digest: `sha256:${manifestHex}`,
+							size: manifestBytes.length,
+							platform: { os: 'linux', architecture: arch },
+						},
+					],
+				})
+			);
+			const innerIndexHex = sha256Buf(innerIndexBytes);
+			extraEntries.push({
+				name: `blobs/sha256/${innerIndexHex}`,
+				b64: innerIndexBytes.toString('base64'),
+				mode: 0o644,
+			});
+			topManifests = [
+				{
+					mediaType: 'application/vnd.oci.image.index.v1+json',
+					digest: `sha256:${innerIndexHex}`,
+					size: innerIndexBytes.length,
+				},
+			];
+		} else {
+			topManifests = [
+				{
+					mediaType: 'application/vnd.oci.image.manifest.v1+json',
+					digest: `sha256:${manifestHex}`,
+					size: manifestBytes.length,
+					platform: { os: 'linux', architecture: arch },
+				},
+			];
+		}
+		const tarRes = run(python3().file, [...python3().args, '-c', archiveWriter], {
+			input: JSON.stringify({
+				file: ociPath,
+				mode: 'w',
+				entries: [
+					{
+						name: 'oci-layout',
+						text: JSON.stringify({ imageLayoutVersion: '1.0.0' }),
+						mode: 0o644,
+					},
+					{
+						name: 'index.json',
+						text: JSON.stringify({
+							schemaVersion: 2,
+							manifests: topManifests,
+						}),
+						mode: 0o644,
+					},
+					{ name: `blobs/sha256/${layerHex}`, b64: layerBytes.toString('base64'), mode: 0o644 },
+					{ name: `blobs/sha256/${cfgHex}`, b64: cfgBytes.toString('base64'), mode: 0o644 },
+					{
+						name: `blobs/sha256/${manifestHex}`,
+						b64: manifestBytes.toString('base64'),
+						mode: 0o644,
+					},
+					...extraEntries,
+				],
+			}),
+		});
+		assert.equal(tarRes.status, 0, tarRes.stderr);
+		writeFileSync(join(rawDir, `${ociFile}.sha256`), `${sha256File(ociPath)}  ${ociFile}\n`);
+	};
+	makeSingleOci('amd64', bins['x86_64-unknown-linux-gnu'][0]);
+	makeSingleOci('arm64', bins['aarch64-unknown-linux-gnu'][0], { nestedWithUnknown: true });
+
+	const assembled = run(python3().file, [
+		...python3().args,
+		packer,
+		'assemble',
+		'--root',
+		'.',
+		'--version',
+		'0.1.0-preview.0',
+		'--input-dir',
+		rawDir,
+		'--output-dir',
+		outDir,
+	]);
+	assert.equal(assembled.status, 0, assembled.stderr);
+	assert.match(
+		assembled.stdout,
+		/oci_index_tar=umbel-first-party-0\.1\.0-preview\.0-oci-index\.tar/
+	);
+	const assembledDigestMatch = assembled.stdout.match(/oci_index_digest=(sha256:[0-9a-f]{64})/);
+	assert.ok(assembledDigestMatch, `Missing oci_index_digest in output: ${assembled.stdout}`);
+	const assembledDigest = assembledDigestMatch[1];
+
+	// Verify assembled OCI index normalizes uncompressed layers to gzip for skopeo --preserve-digests.
+	const layerCheck = run(python3().file, [
+		...python3().args,
+		'-c',
+		[
+			'import json, sys, tarfile',
+			'with tarfile.open(sys.argv[1], "r:*") as tf:',
+			'  idx = json.loads(tf.extractfile("index.json").read())',
+			'  merged = json.loads(tf.extractfile("blobs/sha256/" + idx["manifests"][0]["digest"].split(":")[1]).read())',
+			'  for desc in merged["manifests"]:',
+			'    m = json.loads(tf.extractfile("blobs/sha256/" + desc["digest"].split(":")[1]).read())',
+			'    for layer in m["layers"]:',
+			'      assert layer["mediaType"].endswith("+gzip") or layer["mediaType"].endswith(".gzip"), layer',
+			'      blob = tf.extractfile("blobs/sha256/" + layer["digest"].split(":")[1]).read()',
+			'      assert blob[:2] == b"\\x1f\\x8b", f"Layer not gzip-compressed: {layer}"',
+		].join('\n'),
+		join(outDir, 'umbel-first-party-0.1.0-preview.0-oci-index.tar'),
+	]);
+	assert.equal(layerCheck.status, 0, layerCheck.stderr);
+
+	const inspected = run(python3().file, [
+		...python3().args,
+		guard,
+		'--root',
+		'.',
+		'--unit',
+		'umbel-first-party',
+		'--route',
+		'github-release-oci',
+		'--artifacts-only',
+		'--artifacts',
+		outDir,
+	]);
+	assert.equal(inspected.status, 0, inspected.stderr);
+	const inspectedJson = JSON.parse(inspected.stdout);
+	assert.equal(inspectedJson.ociIndexDigest, assembledDigest);
+	assert.deepEqual(Object.keys(inspectedJson.ociConfigDigests).sort(), [
+		'linux/amd64',
+		'linux/arm64',
+	]);
 
 	// Monotonic :preview tag checks (including malformed historical tags, stable tags, and non-preview candidates).
 	const advNew = run(
@@ -1468,7 +1980,14 @@ test('pack-umbel-release.py packs deterministic tarball, checks preview monotoni
 	assert.equal(advNonPreview.status, 1);
 	assert.match(advNonPreview.stderr, /X\.Y\.Z-preview\.N/);
 
-	// Section 4 & 7 structured release notes (dynamic constants, security lead, commit SHA validation).
+	// Multi-platform release notes (dynamic constants, archive table, sizes, security lead, commit validation).
+	const sizesPath = join(dir, 'sizes.json');
+	writeFileSync(
+		sizesPath,
+		JSON.stringify({
+			'x86_64-unknown-linux-gnu': { first_party_bytes: 42 * 1024 * 1024, hook_bytes: 512 * 1024 },
+		})
+	);
 	const notes = run(python3().file, [
 		...python3().args,
 		packer,
@@ -1479,15 +1998,21 @@ test('pack-umbel-release.py packs deterministic tarball, checks preview monotoni
 		'0.1.0-preview.0',
 		'--commit',
 		'0'.repeat(40),
-		'--tarball-sha256',
-		'a'.repeat(64),
+		'--checksums',
+		join(outDir, 'SHA256SUMS'),
 		'--image-digest',
 		`sha256:${'b'.repeat(64)}`,
+		'--sizes',
+		sizesPath,
 		'--security-advisory',
 		'GHSA-0000-0000-0000',
 	]);
 	assert.equal(notes.status, 0, notes.stderr);
 	assert.match(notes.stdout, /## \[Security\]/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.0-x86_64-unknown-linux-gnu\.tar\.gz/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.0-aarch64-unknown-linux-gnu\.tar\.gz/);
+	assert.match(notes.stdout, /umbel-0\.1\.0-preview\.0-universal-apple-darwin\.tar\.gz/);
+	assert.match(notes.stdout, /42\.0 MiB/);
 	assert.match(notes.stdout, /config_version = 10/);
 	assert.match(notes.stdout, /workspace migrate backup=<new-dir>/);
 	assert.match(notes.stdout, /reads `10`/);
@@ -1507,15 +2032,15 @@ test('pack-umbel-release.py packs deterministic tarball, checks preview monotoni
 		'0.1.0-preview.0',
 		'--commit',
 		'not-a-sha',
-		'--tarball-sha256',
-		'a'.repeat(64),
+		'--checksums',
+		join(outDir, 'SHA256SUMS'),
 		'--image-digest',
 		`sha256:${'b'.repeat(64)}`,
 	]);
 	assert.equal(badCommit.status, 1);
 	assert.match(badCommit.stderr, /40-hex Git commit SHA/);
 
-	// Fail-closed GHCR v2 manifest inspection (200 direct, 200 index, 404 absent, 500 fail-closed).
+	// Fail-closed GHCR v2 manifest inspection (200 direct, 404 absent, 500 fail-closed).
 	const cfgDigest = `sha256:${'c'.repeat(64)}`;
 	const directBody = `${JSON.stringify({ schemaVersion: 2, config: { digest: cfgDigest } })}\n`;
 	const directDigest = `sha256:${createHash('sha256').update(directBody).digest('hex')}`;
@@ -1591,10 +2116,20 @@ test('pack-umbel-release.py packs deterministic tarball, checks preview monotoni
 	assert.match(failed.stderr, /HTTP 500/);
 });
 
-test('Umbel release workflow contracts preserve tags, pins, gates, environment, fail-closed checks and attestations', () => {
+test('Umbel release workflow and Containerfile contracts preserve tags, pins, gates, environment, fail-closed checks and attestations', () => {
 	const publish = readFileSync('.github/workflows/publish-umbel.yml', 'utf8');
 	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
 	const umbel = readFileSync('.github/workflows/umbel.yml', 'utf8');
+	const containerfile = readFileSync('endpoints/umbel/first-party/Containerfile', 'utf8');
+
+	assert.match(
+		containerfile,
+		/io\.modelcontextprotocol\.server\.name="io\.github\.lushly-dev\/umbel"/
+	);
+	assert.match(containerfile, /^EXPOSE 7410$/m);
+	assert.doesNotMatch(containerfile, /^HEALTHCHECK\b/m);
+	assert.doesNotMatch(containerfile, /\bcargo\b/);
+
 	for (const workflow of [publish, build]) {
 		for (const line of workflow
 			.split('\n')
@@ -1609,22 +2144,27 @@ test('Umbel release workflow contracts preserve tags, pins, gates, environment, 
 		/concurrency:\n\s+group: publish-umbel-release\n\s+cancel-in-progress: false/
 	);
 	assert.match(publish, /^permissions:\n {2}contents: read\n/m);
+	assert.match(publish, /artifact-metadata: write/);
 	assert.match(publish, /uses: \.\/\.github\/workflows\/umbel\.yml/);
 	assert.match(publish, /uses: \.\/\.github\/workflows\/umbel-release-build\.yml/);
 	assert.match(build, /--artifacts-only/);
+	assert.match(build, /pack-umbel-release\.py matrix/);
+	assert.match(build, /pack-umbel-release\.py assemble/);
+	assert.match(build, /serve --stdio --init-if-empty/);
 	assert.doesNotMatch(build, /inputs\.ref/);
 	assert.match(umbel, /^ {2}workflow_call:/m);
 	assert.match(publish, /environment:\n\s+name: umbel-release/);
 	assert.match(publish, /--verify-receipt/);
 	assert.match(publish, /ghcr-inspect/);
+	assert.match(publish, /skopeo copy --all --preserve-digests/);
 	assert.match(publish, /--prerelease/);
 	assert.match(publish, /--latest=false/);
-	assert.match(publish, /actions\/attest-build-provenance@[a-f0-9]{40} # v\d/);
+	assert.match(publish, /actions\/attest@[a-f0-9]{40} # v\d/);
+	assert.match(publish, /push-to-registry: true/);
 	assert.doesNotMatch(publish, /:latest\b/);
 	// Rolling :preview advances only after both provenance attestations and GitHub Release succeed.
 	assert.ok(
-		publish.lastIndexOf('actions/attest-build-provenance') <
-			publish.indexOf('should-advance-preview'),
+		publish.lastIndexOf('actions/attest@') < publish.indexOf('should-advance-preview'),
 		':preview must advance after provenance attestations'
 	);
 	assert.ok(
@@ -1647,10 +2187,13 @@ test('publish-umbel.yml retry upload terminates missing.txt with newline and rea
 	assert.match(publish, /while IFS= read -r missing_file \|\| \[ -n "\$missing_file" \]; do/);
 });
 
-test('pack-umbel-release.py ghcr-inspect verifies OCI index child digests and rejects malformed manifests', async (t) => {
-	const cfgDigest = `sha256:${'d'.repeat(64)}`;
-	const childBody = JSON.stringify({ schemaVersion: 2, config: { digest: cfgDigest } });
-	const childDigest = `sha256:${createHash('sha256').update(childBody).digest('hex')}`;
+test('pack-umbel-release.py ghcr-inspect verifies multi-platform OCI index child digests and rejects malformed manifests', async (t) => {
+	const cfgDigestAmd64 = `sha256:${'d'.repeat(64)}`;
+	const cfgDigestArm64 = `sha256:${'1'.repeat(64)}`;
+	const childBodyAmd64 = JSON.stringify({ schemaVersion: 2, config: { digest: cfgDigestAmd64 } });
+	const childDigestAmd64 = `sha256:${createHash('sha256').update(childBodyAmd64).digest('hex')}`;
+	const childBodyArm64 = JSON.stringify({ schemaVersion: 2, config: { digest: cfgDigestArm64 } });
+	const childDigestArm64 = `sha256:${createHash('sha256').update(childBodyArm64).digest('hex')}`;
 	const tamperedChildDigest = `sha256:${'e'.repeat(64)}`;
 
 	const indexBody = JSON.stringify({
@@ -1659,8 +2202,13 @@ test('pack-umbel-release.py ghcr-inspect verifies OCI index child digests and re
 		manifests: [
 			{
 				mediaType: 'application/vnd.oci.image.manifest.v1+json',
-				digest: childDigest,
+				digest: childDigestAmd64,
 				platform: { os: 'linux', architecture: 'amd64' },
+			},
+			{
+				mediaType: 'application/vnd.oci.image.manifest.v1+json',
+				digest: childDigestArm64,
+				platform: { os: 'linux', architecture: 'arm64' },
 			},
 			{
 				mediaType: 'application/vnd.oci.image.manifest.v1+json',
@@ -1670,6 +2218,18 @@ test('pack-umbel-release.py ghcr-inspect verifies OCI index child digests and re
 		],
 	});
 	const indexDigest = `sha256:${createHash('sha256').update(indexBody).digest('hex')}`;
+
+	const singlePlatformIndexBody = JSON.stringify({
+		schemaVersion: 2,
+		mediaType: 'application/vnd.oci.image.index.v1+json',
+		manifests: [
+			{
+				mediaType: 'application/vnd.oci.image.manifest.v1+json',
+				digest: childDigestAmd64,
+				platform: { os: 'linux', architecture: 'amd64' },
+			},
+		],
+	});
 
 	const tamperedIndexBody = JSON.stringify({
 		schemaVersion: 2,
@@ -1689,15 +2249,21 @@ test('pack-umbel-release.py ghcr-inspect verifies OCI index child digests and re
 		if (req.url === '/v2/org/pkg/manifests/index-ok') {
 			res.writeHead(200, { 'Docker-Content-Digest': indexDigest });
 			res.end(indexBody);
-		} else if (req.url === `/v2/org/pkg/manifests/${childDigest}`) {
-			res.writeHead(200, { 'Docker-Content-Digest': childDigest });
-			res.end(childBody);
+		} else if (req.url === '/v2/org/pkg/manifests/index-one-platform') {
+			res.writeHead(200);
+			res.end(singlePlatformIndexBody);
+		} else if (req.url === `/v2/org/pkg/manifests/${childDigestAmd64}`) {
+			res.writeHead(200, { 'Docker-Content-Digest': childDigestAmd64 });
+			res.end(childBodyAmd64);
+		} else if (req.url === `/v2/org/pkg/manifests/${childDigestArm64}`) {
+			res.writeHead(200, { 'Docker-Content-Digest': childDigestArm64 });
+			res.end(childBodyArm64);
 		} else if (req.url === '/v2/org/pkg/manifests/index-tampered') {
 			res.writeHead(200);
 			res.end(tamperedIndexBody);
 		} else if (req.url === `/v2/org/pkg/manifests/${tamperedChildDigest}`) {
 			res.writeHead(200);
-			res.end(childBody);
+			res.end(childBodyAmd64);
 		} else if (req.url === '/v2/org/pkg/manifests/null-config') {
 			res.writeHead(200);
 			res.end(nullConfigBody);
@@ -1721,6 +2287,8 @@ test('pack-umbel-release.py ghcr-inspect verifies OCI index child digests and re
 		'org/pkg',
 		'--tag',
 		'index-ok',
+		'--platforms',
+		'linux/amd64,linux/arm64',
 		'--registry-base',
 		base,
 		'--token-url',
@@ -1730,8 +2298,30 @@ test('pack-umbel-release.py ghcr-inspect verifies OCI index child digests and re
 	assert.deepEqual(JSON.parse(okRes.stdout), {
 		status: 'present',
 		digest: indexDigest,
-		configDigest: cfgDigest,
+		configDigests: {
+			'linux/amd64': cfgDigestAmd64,
+			'linux/arm64': cfgDigestArm64,
+		},
 	});
+
+	// Missing requested platform must fail closed.
+	const missingPlatRes = await runAsync(python3().file, [
+		...python3().args,
+		packer,
+		'ghcr-inspect',
+		'--repo',
+		'org/pkg',
+		'--tag',
+		'index-one-platform',
+		'--platforms',
+		'linux/amd64,linux/arm64',
+		'--registry-base',
+		base,
+		'--token-url',
+		'',
+	]);
+	assert.equal(missingPlatRes.status, 1);
+	assert.match(missingPlatRes.stderr, /do not match expected/);
 
 	const tamperedRes = await runAsync(python3().file, [
 		...python3().args,
@@ -1873,4 +2463,406 @@ test('pack-umbel-release.py ghcr-inspect honors 401 WWW-Authenticate Bearer chal
 	);
 	assert.equal(deniedRes.status, 1);
 	assert.match(deniedRes.stderr, /HTTP 403 \(fail closed/);
+});
+
+test('umbel-release-build.yml docker inspect avoids pipe-to-heredoc stdin clash', () => {
+	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
+	assert.doesNotMatch(build, /\|\s*python3?\s+-\s+<<'PY'/);
+	assert.match(build, /docker inspect "\$IMAGE_REF" > "\$inspect_file"/);
+});
+
+test('Umbel release workflows avoid Bash 3.2 empty-array nounset expansions', () => {
+	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
+	const publish = readFileSync('.github/workflows/publish-umbel.yml', 'utf8');
+	assert.doesNotMatch(build, /\bSTAGE_ARGS=\(\)/);
+	assert.doesNotMatch(publish, /\bSIZE_ARGS=\(\)/);
+	// Reject any empty array declaration (`FOO=()`) that is later expanded as `"${FOO[@]}"` without
+	// an unconditional append before expansion (Bash 3.2 treats empty array expansion under `set -u`
+	// as an unbound variable).
+	for (const [label, text] of [
+		['umbel-release-build.yml', build],
+		['publish-umbel.yml', publish],
+	]) {
+		for (const m of text.matchAll(/\b([A-Z0-9_]+)=\(\)/g)) {
+			const name = m[1];
+			// RELEASE_ASSETS=() in publish-umbel.yml is unconditionally appended with "$SUMS" before use.
+			if (name === 'RELEASE_ASSETS') {
+				assert.match(text, /RELEASE_ASSETS\+=\("\$SUMS"\)/);
+				continue;
+			}
+			assert.fail(`${label} declares empty array ${name}=() which breaks Bash 3.2 nounset`);
+		}
+	}
+	// Extract and execute the PACK_ARGS and NOTES_ARGS construction blocks with optional flags absent,
+	// asserting both arrays are non-empty when expanded under `set -euo pipefail`.
+	const packBlockMatch = build.match(
+		/( {10}PACK_ARGS=\([\s\S]*?if \[ -n "\$OCI_ARCH" \]; then[\s\S]*?fi)/
+	);
+	assert.ok(packBlockMatch, 'PACK_ARGS block must exist in umbel-release-build.yml');
+	const packSnippet = packBlockMatch[1].replace(/^ {10}/gm, '');
+	const packRes = run('bash', [
+		'-euo',
+		'pipefail',
+		'-c',
+		[
+			'TARGET=universal-apple-darwin',
+			'BIN_PATH=/tmp/fp',
+			'HOOK_PATH=/tmp/hook',
+			'VERSION=0.1.0-preview.0',
+			'ARTIFACT_DIR=/tmp/out',
+			'SOURCE_DATE_EPOCH=1700000000',
+			'OCI_ARCH=""',
+			'DOCKER_CTX=/tmp/ctx',
+			packSnippet,
+			'test "${#PACK_ARGS[@]}" -gt 0',
+			'printf "%s\\n" "${PACK_ARGS[@]}"',
+		].join('\n'),
+	]);
+	assert.equal(packRes.status, 0, packRes.stderr);
+	assert.doesNotMatch(packRes.stdout, /--stage-docker/);
+
+	const notesBlockMatch = publish.match(
+		/( {10}NOTES_ARGS=\([\s\S]*?if \[ -f "\$SIZES_FILE" \]; then[\s\S]*?fi)/
+	);
+	assert.ok(notesBlockMatch, 'NOTES_ARGS block must exist in publish-umbel.yml');
+	const notesSnippet = notesBlockMatch[1].replace(/^ {10}/gm, '');
+	const notesRes = run('bash', [
+		'-euo',
+		'pipefail',
+		'-c',
+		[
+			'VERSION=0.1.0-preview.0',
+			'COMMIT=0000000000000000000000000000000000000000',
+			'SUMS=/tmp/SHA256SUMS',
+			'IMAGE_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000',
+			'NOTES_FILE=/tmp/notes.md',
+			'SIZES_FILE=/nonexistent/sizes.json',
+			notesSnippet,
+			'test "${#NOTES_ARGS[@]}" -gt 0',
+			'printf "%s\\n" "${NOTES_ARGS[@]}"',
+		].join('\n'),
+	]);
+	assert.equal(notesRes.status, 0, notesRes.stderr);
+	assert.doesNotMatch(notesRes.stdout, /--sizes/);
+});
+
+test('publish-umbel.yml logs into GHCR via docker login before branching so attest and skopeo share credentials', () => {
+	const publish = readFileSync('.github/workflows/publish-umbel.yml', 'utf8');
+	assert.match(publish, /docker login ghcr\.io -u "\$GITHUB_ACTOR" --password-stdin/);
+	assert.match(publish, /--authfile "\$HOME\/\.docker\/config\.json"/);
+	assert.ok(
+		publish.indexOf('docker login ghcr.io') < publish.indexOf('if [ "$STATUS" = "present" ]'),
+		'docker login ghcr.io must run before the present/absent branch'
+	);
+});
+
+test('publish-umbel.yml enforces preserved ociIndexDigest on push and retry', (t) => {
+	const publish = readFileSync('.github/workflows/publish-umbel.yml', 'utf8');
+	assert.match(publish, /skopeo copy --all --preserve-digests/);
+	assert.match(publish, /LOCAL_INDEX_DIGEST/);
+	assert.match(publish, /ociIndexDigest/);
+	assert.match(publish, /"\$IMAGE_DIGEST" != "\$LOCAL_INDEX_DIGEST"/);
+
+	// Extract the exact GHCR push/retry step script from publish-umbel.yml and execute both
+	// branches (`present` retry and `absent` push+readback) across all mismatch combinations.
+	const stepMatch = publish.match(
+		/- name: Push immutable two-platform OCI index tag to GHCR \(fail-closed retry\)[\s\S]*?\n {8}run: \|\n([\s\S]*?)\n\n {6}- name:/
+	);
+	assert.ok(stepMatch, 'Push immutable two-platform OCI index step must exist');
+	const stepScript = stepMatch[1].replace(/^ {10}/gm, '');
+
+	const dir = mkdtempSync(join(tmpdir(), 'afd-publish-ghcr-step-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const fakeBin = join(dir, 'bin');
+	const fakeRepo = join(dir, 'repo');
+	const runnerTemp = join(dir, 'runner-temp');
+	mkdirSync(fakeBin, { recursive: true });
+	mkdirSync(join(fakeRepo, 'scripts'), { recursive: true });
+	mkdirSync(join(runnerTemp, 'umbel-receipt'), { recursive: true });
+	mkdirSync(join(runnerTemp, 'umbel-dist'), { recursive: true });
+
+	const expectedIndex = `sha256:${'a'.repeat(64)}`;
+	const otherIndex = `sha256:${'b'.repeat(64)}`;
+	const expectedConfigs = {
+		'linux/amd64': `sha256:${'1'.repeat(64)}`,
+		'linux/arm64': `sha256:${'2'.repeat(64)}`,
+	};
+	const otherConfigs = {
+		'linux/amd64': `sha256:${'1'.repeat(64)}`,
+		'linux/arm64': `sha256:${'9'.repeat(64)}`,
+	};
+
+	writeFileSync(
+		join(runnerTemp, 'umbel-receipt', 'native-umbel-receipt.json'),
+		JSON.stringify({
+			ociIndexDigest: expectedIndex,
+			ociConfigDigests: expectedConfigs,
+		})
+	);
+	writeFileSync(join(runnerTemp, 'umbel-dist', 'index.oci.tar'), '');
+
+	const logFile = join(dir, 'calls.log');
+	const writeStub = (name, body) => {
+		const p = join(fakeBin, name);
+		writeFileSync(p, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+	};
+	writeStub('docker', `echo "docker $*" >> "${logFile}"`);
+	writeStub('skopeo', `echo "skopeo $*" >> "${logFile}"`);
+	writeStub('tar', `echo "tar $*" >> "${logFile}"`);
+	writeFileSync(
+		join(fakeRepo, 'scripts', 'pack-umbel-release.py'),
+		[
+			'import json, os, pathlib, sys',
+			'state = pathlib.Path(os.environ["STUB_STATE"])',
+			'queue = json.loads(state.read_text(encoding="utf-8"))',
+			'resp = queue.pop(0)',
+			'state.write_text(json.dumps(queue), encoding="utf-8")',
+			'print(json.dumps(resp))',
+		].join('\n')
+	);
+
+	const runScenario = (responses) => {
+		const statePath = join(dir, 'state.json');
+		const ghOut = join(dir, 'github-output.txt');
+		writeFileSync(statePath, JSON.stringify(responses));
+		writeFileSync(ghOut, '');
+		writeFileSync(logFile, '');
+		const res = run('bash', ['-c', stepScript], {
+			cwd: fakeRepo,
+			env: {
+				...process.env,
+				PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+				RUNNER_TEMP: runnerTemp,
+				GITHUB_OUTPUT: ghOut,
+				GH_TOKEN: 'test-token',
+				GITHUB_ACTOR: 'octocat',
+				VERSION: '0.1.0-preview.0',
+				OCI_INDEX_TAR_NAME: 'index.oci.tar',
+				STUB_STATE: statePath,
+			},
+		});
+		return {
+			res,
+			ghOut: readFileSync(ghOut, 'utf8'),
+			calls: readFileSync(logFile, 'utf8'),
+		};
+	};
+
+	// 1. Retry (`present`): exact match passes, differing index fails, differing configs fails.
+	const presentOk = runScenario([
+		{ status: 'present', digest: expectedIndex, configDigests: expectedConfigs },
+	]);
+	assert.equal(presentOk.res.status, 0, presentOk.res.stderr);
+	assert.match(presentOk.ghOut, new RegExp(`^digest=${expectedIndex}$`, 'm'));
+	assert.match(presentOk.calls, /^docker login ghcr\.io -u octocat --password-stdin$/m);
+
+	const presentBadIndex = runScenario([
+		{ status: 'present', digest: otherIndex, configDigests: expectedConfigs },
+	]);
+	assert.notEqual(presentBadIndex.res.status, 0, 'Retry with differing index digest must fail');
+
+	const presentBadConfigs = runScenario([
+		{ status: 'present', digest: expectedIndex, configDigests: otherConfigs },
+	]);
+	assert.notEqual(presentBadConfigs.res.status, 0, 'Retry with differing config map must fail');
+
+	// 2. Initial push (`absent`): exact readback passes, differing index fails, differing configs fails.
+	const absentOk = runScenario([
+		{ status: 'absent' },
+		{ status: 'present', digest: expectedIndex, configDigests: expectedConfigs },
+	]);
+	assert.equal(absentOk.res.status, 0, absentOk.res.stderr);
+	assert.match(absentOk.ghOut, new RegExp(`^digest=${expectedIndex}$`, 'm'));
+	assert.match(
+		absentOk.calls,
+		/skopeo copy --all --preserve-digests --authfile .*\.docker\/config\.json/
+	);
+
+	const absentBadIndex = runScenario([
+		{ status: 'absent' },
+		{ status: 'present', digest: otherIndex, configDigests: expectedConfigs },
+	]);
+	assert.notEqual(
+		absentBadIndex.res.status,
+		0,
+		'Post-push readback with differing index digest must fail'
+	);
+
+	const absentBadConfigs = runScenario([
+		{ status: 'absent' },
+		{ status: 'present', digest: expectedIndex, configDigests: otherConfigs },
+	]);
+	assert.notEqual(
+		absentBadConfigs.res.status,
+		0,
+		'Post-push readback with differing config map must fail'
+	);
+});
+
+test('umbel-release-build.yml checks exact --version line with terminating newline', () => {
+	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
+	assert.match(build, /umbel-first-party \{version\}\\n/);
+	assert.match(build, /umbel-hook \{version\}\\n/);
+	assert.doesNotMatch(build, /--version"\]\)\.strip\(\)/);
+});
+
+test('umbel-release-build.yml native smoke --version check rejects bare CR and extra output', (t) => {
+	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
+	const snippetMatch = build.match(
+		/( {14}def run_cmd\(argv, \*, cwd=None\):[\s\S]*?)(?=\n\n {14}# 3\. Workspace init)/
+	);
+	assert.ok(snippetMatch, 'Native smoke --version snippet must exist');
+	const snippet = snippetMatch[1].replace(/^ {14}/gm, '');
+
+	const dir = mkdtempSync(join(tmpdir(), 'afd-smoke-version-bytes-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const checkEmission = (fpBytesHex, hookBytesHex) => {
+		const fpBin = join(dir, 'umbel-first-party');
+		const hookBin = join(dir, 'umbel-hook');
+		const makeEmitter = (path, hex) => {
+			writeFileSync(
+				path,
+				`#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write(bytes.fromhex("${hex}"))\n`,
+				{ mode: 0o755 }
+			);
+		};
+		makeEmitter(fpBin, fpBytesHex);
+		makeEmitter(hookBin, hookBytesHex);
+		const driver = [
+			'import pathlib, subprocess',
+			`first_party = pathlib.Path(${JSON.stringify(fpBin)})`,
+			`hook_bin = pathlib.Path(${JSON.stringify(hookBin)})`,
+			'version = "0.1.0-preview.0"',
+			snippet,
+		].join('\n');
+		return run(python3().file, [...python3().args, '-c', driver]);
+	};
+
+	const hexOf = (str) => Buffer.from(str, 'utf8').toString('hex');
+	// LF and CRLF must pass.
+	assert.equal(
+		checkEmission(
+			hexOf('umbel-first-party 0.1.0-preview.0\n'),
+			hexOf('umbel-hook 0.1.0-preview.0\n')
+		).status,
+		0
+	);
+	assert.equal(
+		checkEmission(
+			hexOf('umbel-first-party 0.1.0-preview.0\r\n'),
+			hexOf('umbel-hook 0.1.0-preview.0\r\n')
+		).status,
+		0
+	);
+	// Bare CR, missing newline, and trailing extra newline must fail for either binary.
+	assert.notEqual(
+		checkEmission(
+			hexOf('umbel-first-party 0.1.0-preview.0\r'),
+			hexOf('umbel-hook 0.1.0-preview.0\n')
+		).status,
+		0,
+		'Bare CR on umbel-first-party --version must fail'
+	);
+	assert.notEqual(
+		checkEmission(
+			hexOf('umbel-first-party 0.1.0-preview.0\n'),
+			hexOf('umbel-hook 0.1.0-preview.0\r')
+		).status,
+		0,
+		'Bare CR on umbel-hook --version must fail'
+	);
+	assert.notEqual(
+		checkEmission(hexOf('umbel-first-party 0.1.0-preview.0'), hexOf('umbel-hook 0.1.0-preview.0\n'))
+			.status,
+		0,
+		'Missing newline on --version must fail'
+	);
+	assert.notEqual(
+		checkEmission(
+			hexOf('umbel-first-party 0.1.0-preview.0\n\n'),
+			hexOf('umbel-hook 0.1.0-preview.0\n')
+		).status,
+		0,
+		'Extra blank line on --version must fail'
+	);
+});
+
+test('umbel-release-build.yml matrix build and smoke invoke python instead of python3', () => {
+	const build = readFileSync('.github/workflows/umbel-release-build.yml', 'utf8');
+	const matrixBuildBlock = build.split(/\n {2}smoke:\n/)[0].split(/\n {2}build:\n/)[1];
+	const matrixSmokeBlock = build.split(/\n {2}assemble:\n/)[0].split(/\n {2}smoke:\n/)[1];
+	assert.ok(matrixBuildBlock && matrixSmokeBlock, 'build and smoke jobs must exist');
+	assert.doesNotMatch(matrixBuildBlock, /\bpython3\b/);
+	assert.doesNotMatch(matrixSmokeBlock, /\bpython3\b/);
+});
+
+test('pack-umbel-release.py pack derives archive members from umbel-targets.json', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-pack-members-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const realTargets = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
+	const licenseBytes = readFileSync('LICENSE');
+
+	const rootExtraFile = join(dir, 'extra-file');
+	mkdirSync(join(rootExtraFile, 'scripts/release'), { recursive: true });
+	writeFileSync(join(rootExtraFile, 'LICENSE'), licenseBytes);
+	const extraFileTargets = structuredClone(realTargets);
+	extraFileTargets.files.push('NOTICE.txt');
+	writeFileSync(
+		join(rootExtraFile, 'scripts/release/umbel-targets.json'),
+		JSON.stringify(extraFileTargets, null, 2)
+	);
+	const fpBin = join(dir, 'umbel-first-party');
+	const hookBin = join(dir, 'umbel-hook');
+	writeFileSync(fpBin, fakeElf(62, 'fp'));
+	writeFileSync(hookBin, fakeElf(62, 'hook'));
+
+	const badPack = run(python3().file, [
+		...python3().args,
+		packer,
+		'pack',
+		'--root',
+		rootExtraFile,
+		'--target',
+		'x86_64-unknown-linux-gnu',
+		'--binary',
+		fpBin,
+		'--hook-binary',
+		hookBin,
+		'--version',
+		'0.1.0-preview.0',
+		'--output-dir',
+		join(dir, 'out-extra-file'),
+	]);
+	assert.equal(badPack.status, 1);
+	assert.match(
+		badPack.stderr,
+		/Unsupported file declared in scripts\/release\/umbel-targets\.json/
+	);
+});
+
+test('umbel_targets.py requires image.binary to be listed in binaries', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-targets-imgbin-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const realTargets = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
+	const rootBadImageBin = join(dir, 'bad-image-binary');
+	mkdirSync(join(rootBadImageBin, 'scripts/release'), { recursive: true });
+	const badImgTargets = structuredClone(realTargets);
+	badImgTargets.image.binary = 'not-in-binaries';
+	writeFileSync(
+		join(rootBadImageBin, 'scripts/release/umbel-targets.json'),
+		JSON.stringify(badImgTargets, null, 2)
+	);
+
+	const badMatrix = run(python3().file, [
+		...python3().args,
+		packer,
+		'matrix',
+		'--root',
+		rootBadImageBin,
+	]);
+	assert.equal(badMatrix.status, 1);
+	assert.match(badMatrix.stderr, /image\.binary .* must be listed in binaries/);
 });
