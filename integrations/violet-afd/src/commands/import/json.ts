@@ -8,6 +8,7 @@ import {
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
 import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
+import { refuseIfProtectedJsonImport, withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -28,17 +29,22 @@ export const importJsonCommand = defineVioletCommand<typeof InputSchema, Output>
 
 	async handler(rawInput, context: CommandContext) {
 		const input = InputSchema.parse(rawInput);
-		const bound = await resolveBoundScope(context);
-		try {
-			const report = await importTokenFile(
-				coreScope(context, bound),
-				input,
-				mutationStamp(context),
-			);
-			return success(report, { reasoning: describeTokenFileImport(report) });
-		} catch (error) {
-			return analysisFailure(error, context, bound);
-		}
+		const run = async () => {
+			const bound = await resolveBoundScope(context);
+			const protectedRefusal = await refuseIfProtectedJsonImport(context, bound, input);
+			if (protectedRefusal) return protectedRefusal;
+			try {
+				const report = await importTokenFile(
+					coreScope(context, bound),
+					input,
+					mutationStamp(context),
+				);
+				return success(report, { reasoning: describeTokenFileImport(report) });
+			} catch (error) {
+				return analysisFailure(error, context, bound);
+			}
+		};
+		return input.dryRun ? run() : withTreeWriteLock(context, run);
 	},
 
 	examples: [

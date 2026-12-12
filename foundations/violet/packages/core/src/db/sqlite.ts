@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import type Database from 'better-sqlite3';
-import type { Database as IDatabase } from '../storage.js';
+import type { Database as IDatabase, TransactionOptions } from '../storage.js';
 import type { Constraint } from '../types/constraint.js';
 import type { Node } from '../types/node.js';
 import type {
@@ -13,6 +13,12 @@ import type {
 	NewOperationRecord,
 	OperationRecord,
 } from '../types/operation.js';
+import type {
+	Proposal,
+	ProposalListPage,
+	ProposalListQuery,
+	ProposalUpdate,
+} from '../types/proposal.js';
 import type { CheckSnapshot, CheckSnapshotQuery } from '../types/snapshot.js';
 import type { SpecimenMapRecord } from '../types/specimen.js';
 import type {
@@ -23,6 +29,12 @@ import type {
 	WebhookFilter,
 	WebhookUpdate,
 } from '../types/webhook.js';
+import {
+	createSqliteProposal,
+	getSqliteProposal,
+	listSqliteProposals,
+	updateSqliteProposal,
+} from './sqlite-proposals.js';
 
 /**
  * Load better-sqlite3 on first use, so in-memory and file-driven workflows
@@ -80,6 +92,10 @@ const GUARDED_DB_METHODS: ReadonlyArray<Exclude<keyof IDatabase, 'transaction'>>
 	'updateDelivery',
 	'listDeliveries',
 	'getPendingDeliveries',
+	'createProposal',
+	'getProposal',
+	'updateProposal',
+	'listProposals',
 ];
 
 /**
@@ -173,6 +189,7 @@ export class SQLiteDatabase implements IDatabase {
 				includes TEXT NOT NULL DEFAULT '[]',
 				include_policy TEXT NOT NULL DEFAULT 'merge',
 				tags TEXT NOT NULL DEFAULT '[]',
+				protected INTEGER NOT NULL DEFAULT 0,
 				created_at TEXT NOT NULL,
 				updated_at TEXT NOT NULL,
 				deleted_at TEXT,
@@ -289,10 +306,44 @@ export class SQLiteDatabase implements IDatabase {
 				updated_at TEXT NOT NULL,
 				updated_by TEXT
 			);
+
+			CREATE TABLE IF NOT EXISTS proposals (
+				id TEXT PRIMARY KEY,
+				node_id TEXT NOT NULL REFERENCES nodes(id),
+				changes TEXT NOT NULL,
+				reason TEXT,
+				status TEXT NOT NULL DEFAULT 'open',
+				proposed_by TEXT NOT NULL,
+				proposed_at TEXT NOT NULL,
+				approved_by TEXT,
+				approved_at TEXT,
+				declined_by TEXT,
+				declined_at TEXT,
+				decline_reason TEXT,
+				stale_at TEXT,
+				revert_of TEXT,
+				impact TEXT NOT NULL
+			);
+
+			CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status);
+			CREATE INDEX IF NOT EXISTS idx_proposals_node ON proposals(node_id);
+			CREATE INDEX IF NOT EXISTS idx_proposals_proposed_by ON proposals(proposed_by);
+			CREATE INDEX IF NOT EXISTS idx_proposals_proposed_at ON proposals(proposed_at DESC);
 		`);
 		this.upgradeAuditSequence();
 		this.upgradeDeprecationPlan();
 		this.upgradeConstraintReason();
+		this.upgradeProtectedNodes();
+	}
+
+	/**
+	 * Give a nodes table made before Hosted Violet phase E2 (#3633) its `protected` column.
+	 */
+	private upgradeProtectedNodes(): void {
+		const columns = this.db.prepare('PRAGMA table_info(nodes)').all() as Array<{ name: string }>;
+		if (!columns.some((column) => column.name === 'protected')) {
+			this.db.exec('ALTER TABLE nodes ADD COLUMN protected INTEGER NOT NULL DEFAULT 0');
+		}
 	}
 
 	/**
@@ -352,8 +403,8 @@ export class SQLiteDatabase implements IDatabase {
 	async createNode(node: Node): Promise<void> {
 		this.db
 			.prepare(
-				`INSERT INTO nodes (id, name, parent_id, type, owner, status, sunset_at, replaced_by, includes, include_policy, tags, created_at, updated_at, deleted_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO nodes (id, name, parent_id, type, owner, status, sunset_at, replaced_by, includes, include_policy, tags, protected, created_at, updated_at, deleted_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			)
 			.run(
 				node.id,
@@ -367,6 +418,7 @@ export class SQLiteDatabase implements IDatabase {
 				JSON.stringify(node.includes),
 				node.includePolicy,
 				JSON.stringify(node.tags),
+				node.protected ? 1 : 0,
 				node.createdAt,
 				node.updatedAt,
 				node.deletedAt,
@@ -412,6 +464,10 @@ export class SQLiteDatabase implements IDatabase {
 		if (updates.tags !== undefined) {
 			setClauses.push('tags = ?');
 			values.push(JSON.stringify(updates.tags));
+		}
+		if (updates.protected !== undefined) {
+			setClauses.push('protected = ?');
+			values.push(updates.protected ? 1 : 0);
 		}
 		if (updates.updatedAt !== undefined) {
 			setClauses.push('updated_at = ?');
@@ -648,7 +704,7 @@ export class SQLiteDatabase implements IDatabase {
 		};
 	}
 
-	async transaction<T>(fn: () => Promise<T>): Promise<T> {
+	async transaction<T>(fn: () => Promise<T>, _options?: TransactionOptions): Promise<T> {
 		const parent = this.txContext.getStore();
 		if (parent?.active && parent.root === this.activeTopTx && this.db.inTransaction) {
 			const prior = parent.childQueue;
@@ -1117,6 +1173,22 @@ export class SQLiteDatabase implements IDatabase {
 		return rows.map(rowToDelivery);
 	}
 
+	async createProposal(proposal: Proposal): Promise<void> {
+		createSqliteProposal(this.db, proposal);
+	}
+
+	async getProposal(id: string): Promise<Proposal | null> {
+		return getSqliteProposal(this.db, id);
+	}
+
+	async updateProposal(id: string, updates: ProposalUpdate): Promise<void> {
+		updateSqliteProposal(this.db, id, updates);
+	}
+
+	async listProposals(query?: ProposalListQuery): Promise<ProposalListPage> {
+		return listSqliteProposals(this.db, query);
+	}
+
 	/**
 	 * Close the database connection
 	 */
@@ -1138,6 +1210,7 @@ interface NodeRow {
 	includes: string;
 	include_policy: string;
 	tags: string;
+	protected?: number | null;
 	created_at: string;
 	updated_at: string;
 	deleted_at: string | null;
@@ -1197,6 +1270,7 @@ function rowToNode(row: NodeRow): Node {
 		includes: JSON.parse(row.includes),
 		includePolicy: row.include_policy as Node['includePolicy'],
 		tags: JSON.parse(row.tags),
+		...(row.protected ? { protected: true } : {}),
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
 		deletedAt: row.deleted_at,

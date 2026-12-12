@@ -238,4 +238,40 @@ describe('violet-node-create command', () => {
 		);
 		expect(own.data?.node).toMatchObject({ id: 'client-a.web', parentId: 'client-a' });
 	});
+
+	it('serializes violet-node-create and violet-import-tree under lockTree: true (#3633)', async () => {
+		const { initializeCore, registry } = await import('../../index.js');
+		initializeCore();
+		const lockCalls: Array<{ lockTree?: boolean }> = [];
+		const origTx = db.transaction.bind(db);
+		db.transaction = (fn, options) => {
+			lockCalls.push(options ?? {});
+			return origTx(fn, options);
+		};
+		const rootCtx: CommandContext = {
+			db,
+			actor: 'root',
+			scope: { key: 'root', node: null, scopes: ['*'] },
+		};
+		const created = await registry.execute(
+			'violet-node-create',
+			{ id: 'locked-root', name: 'Locked Root' },
+			rootCtx,
+		);
+		expect(created.success).toBe(true);
+		const imported = await registry.execute(
+			'violet-import-tree',
+			{
+				files: [
+					{
+						name: 'imported-root.tokens.json',
+						content: '{"color":{"bg":{"$value":"#FFFFFF","$type":"color"}}}',
+					},
+				],
+			},
+			rootCtx,
+		);
+		expect(imported.success).toBe(true);
+		expect(lockCalls.filter((o) => o.lockTree === true).length).toBeGreaterThanOrEqual(2);
+	});
 });

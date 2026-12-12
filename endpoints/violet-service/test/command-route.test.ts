@@ -478,4 +478,21 @@ describe('GET /api/v1/commands', () => {
 		const res = await app.request('/api/v1/commands', {}, PRODUCTION);
 		expect(res.status).toBe(401);
 	});
+
+	it('exposes anyOfScopes explicitly on discovery and uses "or" on anyOf scope refusals (#3633)', async () => {
+		const reader = await list(TOKENS.reader);
+		expect(reader.get('violet-proposal-decline')).toMatchObject({
+			scopes: [],
+			anyOfScopes: [['changes:approve'], ['tokens:write']],
+			allowed: false,
+		});
+		const refusal = await call(TOKENS.reader, {
+			command: 'violet-proposal-decline',
+			input: { id: 'prop_none' },
+		});
+		expect(refusal.status).toBe(403);
+		expect(refusal.body.error?.code).toBe('INSUFFICIENT_SCOPE');
+		expect((refusal.body.error?.details as { anyOf?: boolean } | undefined)?.anyOf).toBe(true);
+		expect(refusal.body.error?.suggestion).toContain("'changes:approve' or 'tokens:write'");
+	});
 });

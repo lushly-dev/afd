@@ -6,9 +6,7 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import { collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext } from '../registry.js';
-import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
+import { defineProtectedTokenCommand } from '../proposals/protection.js';
 import { tokenChangeFailure } from './change-failure.js';
 
 /**
@@ -16,24 +14,23 @@ import { tokenChangeFailure } from './change-failure.js';
  *
  * Override an inherited token's value at a specific node.
  */
-export const tokenOverrideCommand = defineVioletCommand<typeof InputSchema, Output>({
+export const tokenOverrideCommand = defineProtectedTokenCommand<typeof InputSchema, Output>({
 	name: 'violet-token-override',
 	description: "Override an inherited token's value",
-	category: 'token',
-	mutation: true,
-	expose: VIOLET_EXPOSE,
-	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
-
-	async handler(rawInput, context: CommandContext) {
-		const bound = await resolveBoundScope(context);
+	toChange: (input) => ({
+		nodeId: input.nodeId,
+		change: {
+			type: 'override',
+			tokenId: input.tokenId,
+			value: input.value,
+			...(input.reason !== undefined ? { reason: input.reason } : {}),
+		},
+	}),
+	async execute(input, scope, bound, context) {
 		try {
-			const { change, node, replaced } = await overrideToken(
-				coreScope(context, bound),
-				rawInput,
-				mutationStamp(context),
-			);
+			const { change, node, replaced } = await overrideToken(scope, input, mutationStamp(context));
 			return success(change, {
 				reasoning: replaced
 					? `Updated override for '${change.tokenId}' at '${change.nodeId}'`

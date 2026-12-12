@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ErrorCodes, failure, success } from '../../types/command-result.js';
 import { contextId, contextNow } from '../context-sources.js';
 import { collectRefs, resolveBoundScope } from '../node-scope.js';
+import { refuseIfProtectedCopy, withTreeWriteLock } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 import { tokenIdSuggestion } from '../value-checks.js';
@@ -68,128 +69,138 @@ export const tokenCopyCommand = defineVioletCommand<typeof InputSchema, Output>(
 			});
 		}
 
-		// Verify target node exists
-		const node = await db.getNode(input.nodeId);
-		if (!node) {
-			return failure({
-				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.nodeId}' not found`,
-				suggestion: `Use 'violet-node-list' to see available nodes`,
-			});
-		}
+		return withTreeWriteLock(context, async () => {
+			// Verify target node exists
+			const node = await db.getNode(input.nodeId);
+			if (!node) {
+				return failure({
+					code: ErrorCodes.NODE_NOT_FOUND,
+					message: `Node '${input.nodeId}' not found`,
+					suggestion: `Use 'violet-node-list' to see available nodes`,
+				});
+			}
 
-		if (node.deletedAt) {
-			return failure({
-				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Node '${input.nodeId}' has been deleted`,
-				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
-			});
-		}
+			if (node.deletedAt) {
+				return failure({
+					code: ErrorCodes.NODE_NOT_FOUND,
+					message: `Node '${input.nodeId}' has been deleted`,
+					suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
+				});
+			}
 
-		// Verify source node exists
-		const sourceNode = await db.getNode(input.fromNode);
-		if (!sourceNode) {
-			return failure({
-				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Source node '${input.fromNode}' not found`,
-				suggestion: `Use 'violet-node-list' to see available nodes`,
-			});
-		}
+			// Verify source node exists
+			const sourceNode = await db.getNode(input.fromNode);
+			if (!sourceNode) {
+				return failure({
+					code: ErrorCodes.NODE_NOT_FOUND,
+					message: `Source node '${input.fromNode}' not found`,
+					suggestion: `Use 'violet-node-list' to see available nodes`,
+				});
+			}
 
-		if (sourceNode.deletedAt) {
-			return failure({
-				code: ErrorCodes.NODE_NOT_FOUND,
-				message: `Source node '${input.fromNode}' has been deleted`,
-				suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
-			});
-		}
+			if (sourceNode.deletedAt) {
+				return failure({
+					code: ErrorCodes.NODE_NOT_FOUND,
+					message: `Source node '${input.fromNode}' has been deleted`,
+					suggestion: `Use 'violet-node-list' to see the nodes that are not deleted`,
+				});
+			}
 
-		// A node resolves its copy sources through the same inheritance resolver it
-		// is being resolved by, so copying from the node itself (under any token id)
-		// is always self-referential.
-		if (input.nodeId === input.fromNode) {
-			return failure({
-				code: ErrorCodes.VALIDATION_ERROR,
-				message: `Cannot copy a token from node '${input.nodeId}' to itself`,
-				suggestion:
-					'Choose a different source node, or use violet-token-add or violet-token-override on this node',
-			});
-		}
+			// A node resolves its copy sources through the same inheritance resolver it
+			// is being resolved by, so copying from the node itself (under any token id)
+			// is always self-referential.
+			if (input.nodeId === input.fromNode) {
+				return failure({
+					code: ErrorCodes.VALIDATION_ERROR,
+					message: `Cannot copy a token from node '${input.nodeId}' to itself`,
+					suggestion:
+						'Choose a different source node, or use violet-token-add or violet-token-override on this node',
+				});
+			}
 
-		// Reject copies that would close a loop (e.g. A <- B then B <- A, or copying
-		// from a descendant of the target). The source must not depend on the target
-		// through parent, include, or existing copy relationships.
-		const cyclePath = await findDependencyPath(db, input.fromNode, input.nodeId);
-		if (cyclePath) {
+			// Reject copies that would close a loop (e.g. A <- B then B <- A, or copying
+			// from a descendant of the target). The source must not depend on the target
+			// through parent, include, or existing copy relationships.
 			const bound = await resolveBoundScope(context);
-			return failure({
-				code: ErrorCodes.CIRCULAR_REFERENCE,
-				message: `Copying from '${input.fromNode}' to '${input.nodeId}' would create a circular reference`,
-				suggestion: `'${input.fromNode}' already depends on '${input.nodeId}' (${formatPathForScope(cyclePath, bound)})`,
-			});
-		}
+			const cyclePath = await findDependencyPath(db, input.fromNode, input.nodeId);
+			if (cyclePath) {
+				return failure({
+					code: ErrorCodes.CIRCULAR_REFERENCE,
+					message: `Copying from '${input.fromNode}' to '${input.nodeId}' would create a circular reference`,
+					suggestion: `'${input.fromNode}' already depends on '${input.nodeId}' (${formatPathForScope(cyclePath, bound)})`,
+				});
+			}
 
-		// The value the copy replaces, when the node already had the token (#90)
-		const before = await resolvePreviousValue(db, input.nodeId, targetTokenId);
-
-		// Create the operation
-		const operationId = contextId(context);
-		const now = contextNow(context);
-
-		await db.appendOperation({
-			id: operationId,
-			nodeId: input.nodeId,
-			type: 'copy',
-			// For copy operations `tokenId` is the SOURCE token on `fromNode`; the id the
-			// value lands under on this node is `asTokenId` (or `tokenId` when not renamed).
-			// The resolver looks the source up by `tokenId` and stores it as `asTokenId`.
-			tokenId: input.tokenId,
-			value: null,
-			metadata: null,
-			fromNode: input.fromNode,
-			asTokenId: input.asTokenId ?? null,
-			toAncestor: null,
-			reason: input.reason || null,
-			author: actor || null,
-			createdAt: now,
-		});
-
-		// Log audit event
-		await db.addAuditEvent({
-			id: contextId(context),
-			timestamp: now,
-			eventType: 'token_created',
-			actor: actor || 'system',
-			targetNode: input.nodeId,
-			targetToken: targetTokenId,
-			oldValue: before.oldValue,
-			newValue: JSON.stringify({
-				copy: true,
-				fromNode: input.fromNode,
-				fromTokenId: input.tokenId,
-			}),
-			metadata: JSON.stringify({ reason: input.reason, ...before.metadata }),
-		});
-
-		return success(
-			{
+			const protectedRefusal = await refuseIfProtectedCopy(context, bound, {
 				nodeId: input.nodeId,
-				tokenId: targetTokenId,
+				tokenId: input.tokenId,
 				fromNode: input.fromNode,
-				fromTokenId: input.tokenId,
-				operationId,
-			},
-			{
-				reasoning: `Copied '${input.tokenId}' from '${input.fromNode}' to '${
-					input.nodeId
-				}'${input.asTokenId ? ` as '${input.asTokenId}'` : ''}`,
-				sources: [
-					{ type: 'node', id: input.nodeId, title: node.name },
-					{ type: 'node', id: input.fromNode, title: sourceNode.name },
-					{ type: 'token', id: input.tokenId },
-				],
-			},
-		);
+				...(input.asTokenId !== undefined ? { asTokenId: input.asTokenId } : {}),
+			});
+			if (protectedRefusal) return protectedRefusal;
+
+			// The value the copy replaces, when the node already had the token (#90)
+			const before = await resolvePreviousValue(db, input.nodeId, targetTokenId);
+
+			// Create the operation
+			const operationId = contextId(context);
+			const now = contextNow(context);
+
+			await db.appendOperation({
+				id: operationId,
+				nodeId: input.nodeId,
+				type: 'copy',
+				// For copy operations `tokenId` is the SOURCE token on `fromNode`; the id the
+				// value lands under on this node is `asTokenId` (or `tokenId` when not renamed).
+				// The resolver looks the source up by `tokenId` and stores it as `asTokenId`.
+				tokenId: input.tokenId,
+				value: null,
+				metadata: null,
+				fromNode: input.fromNode,
+				asTokenId: input.asTokenId ?? null,
+				toAncestor: null,
+				reason: input.reason || null,
+				author: actor || null,
+				createdAt: now,
+			});
+
+			// Log audit event
+			await db.addAuditEvent({
+				id: contextId(context),
+				timestamp: now,
+				eventType: 'token_created',
+				actor: actor || 'system',
+				targetNode: input.nodeId,
+				targetToken: targetTokenId,
+				oldValue: before.oldValue,
+				newValue: JSON.stringify({
+					copy: true,
+					fromNode: input.fromNode,
+					fromTokenId: input.tokenId,
+				}),
+				metadata: JSON.stringify({ reason: input.reason, ...before.metadata }),
+			});
+
+			return success(
+				{
+					nodeId: input.nodeId,
+					tokenId: targetTokenId,
+					fromNode: input.fromNode,
+					fromTokenId: input.tokenId,
+					operationId,
+				},
+				{
+					reasoning: `Copied '${input.tokenId}' from '${input.fromNode}' to '${
+						input.nodeId
+					}'${input.asTokenId ? ` as '${input.asTokenId}'` : ''}`,
+					sources: [
+						{ type: 'node', id: input.nodeId, title: node.name },
+						{ type: 'node', id: input.fromNode, title: sourceNode.name },
+						{ type: 'token', id: input.tokenId },
+					],
+				},
+			);
+		});
 	},
 
 	examples: [

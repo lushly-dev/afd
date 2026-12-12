@@ -18,6 +18,9 @@ import { changesImpactCommand } from '../changes/impact.js';
 import { importJsonCommand } from '../import/json.js';
 import { importTreeCommand } from '../import/tree.js';
 import { nodeCreateCommand } from '../node/create.js';
+import { proposalApplyCommand } from '../proposals/apply.js';
+import { proposalCreateCommand } from '../proposals/create.js';
+import { proposalRevertCommand } from '../proposals/revert.js';
 import { type CommandContext, CommandRegistry } from '../registry.js';
 import { tokenAddCommand } from '../token/add.js';
 import { tokenOverrideCommand } from '../token/override.js';
@@ -557,6 +560,117 @@ describe('Scales Phase 1 command regressions', () => {
 				{ token: 'raw.unit.base', reason: 'global-tier' },
 				{ token: 'ref.space.8', reason: 'private-prefix' },
 			]);
+		});
+
+		it('restores prior local override reason when reverting a proposal on a ramp-constrained token (#3633)', async () => {
+			await nodeCreateCommand.handler(
+				{ id: 'client-a', name: 'Client A', parentId: 'studio', type: 'product' },
+				context,
+			);
+			await tokenAddCommand.handler(
+				{ nodeId: 'studio', tokenId: 'space.gutter', value: '8px' },
+				context,
+			);
+			await tokenOverrideCommand.handler(
+				{
+					nodeId: 'client-a',
+					tokenId: 'space.gutter',
+					value: '14px',
+					reason: 'Approved 14px legacy grid exception',
+				},
+				context,
+			);
+			const authorCtx: CommandContext = {
+				...context,
+				actor: 'author',
+				scope: { key: 'author', node: null, scopes: ['read', 'write'] },
+			};
+			const approverCtx: CommandContext = {
+				...context,
+				actor: 'approver',
+				scope: { key: 'approver', node: null, scopes: ['read', 'changes:approve'] },
+			};
+			const created = await proposalCreateCommand.handler(
+				{
+					node: 'client-a',
+					reason: 'Move to standard 8px',
+					changes: [{ type: 'override', tokenId: 'space.gutter', value: '8px' }],
+				},
+				authorCtx,
+			);
+			expect(created.success).toBe(true);
+			const propId = (created.data as { id: string }).id;
+			const applied = await proposalApplyCommand.handler({ id: propId }, approverCtx);
+			expect(applied.success).toBe(true);
+
+			const reverted = await proposalRevertCommand.handler(
+				{ id: propId, reason: 'Restore legacy grid' },
+				authorCtx,
+			);
+			expect(reverted.success).toBe(true);
+			const revData = reverted.data as {
+				changes: Array<{ reason?: string; value?: unknown }>;
+				impact: { summary: { violationsIntroduced: number } };
+			};
+			expect(revData.changes[0]?.value).toBe('14px');
+			expect(revData.changes[0]?.reason).toBe('Approved 14px legacy grid exception');
+			expect(revData.impact.summary.violationsIntroduced).toBe(0);
+		});
+
+		it('restores prior local override reason on revert even when approver actor differs from scope key (#3633)', async () => {
+			await nodeCreateCommand.handler(
+				{ id: 'client-cli', name: 'Client CLI', parentId: 'studio', type: 'product' },
+				context,
+			);
+			await tokenAddCommand.handler(
+				{ nodeId: 'studio', tokenId: 'space.card', value: '8px' },
+				context,
+			);
+			await tokenOverrideCommand.handler(
+				{
+					nodeId: 'client-cli',
+					tokenId: 'space.card',
+					value: '14px',
+					reason: 'Approved CLI legacy spacing exception',
+				},
+				context,
+			);
+			const authorCtx: CommandContext = {
+				...context,
+				actor: 'alice-cli',
+				scope: { key: 'key-author', node: null, scopes: ['read', 'write'] },
+			};
+			// Approver actor differs from scope.key (the exact pattern Violet CLI uses)
+			const approverCtx: CommandContext = {
+				...context,
+				actor: 'bob-cli',
+				scope: { key: 'local', node: null, scopes: ['read', 'changes:approve'] },
+			};
+			const created = await proposalCreateCommand.handler(
+				{
+					node: 'client-cli',
+					reason: 'Standardize to 8px',
+					changes: [{ type: 'override', tokenId: 'space.card', value: '8px' }],
+				},
+				authorCtx,
+			);
+			expect(created.success).toBe(true);
+			const propId = (created.data as { id: string }).id;
+			const applied = await proposalApplyCommand.handler({ id: propId }, approverCtx);
+			expect(applied.success).toBe(true);
+
+			const reverted = await proposalRevertCommand.handler(
+				{ id: propId, reason: 'Revert to 14px' },
+				authorCtx,
+			);
+			expect(reverted.success).toBe(true);
+			const revData = reverted.data as {
+				changes: Array<{ reason?: string; value?: unknown }>;
+				impact: { summary: { violationsIntroduced: number } };
+			};
+			expect(revData.changes[0]?.value).toBe('14px');
+			expect(revData.changes[0]?.reason).toBe('Approved CLI legacy spacing exception');
+			expect(revData.impact.summary.violationsIntroduced).toBe(0);
 		});
 	});
 });

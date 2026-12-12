@@ -6,7 +6,8 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
+import { analysisFailure, collectRefs } from '../node-scope.js';
+import { runProtectedTokenMutation } from '../proposals/protection.js';
 import type { CommandContext } from '../registry.js';
 import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
 
@@ -29,23 +30,30 @@ export const tokenResetCommand = defineVioletCommand<typeof InputSchema, Output>
 	outputSchema: OutputSchema,
 
 	async handler(rawInput, context: CommandContext) {
-		const bound = await resolveBoundScope(context);
-		try {
-			const { change, node } = await resetToken(
-				coreScope(context, bound),
-				rawInput,
-				mutationStamp(context),
-			);
-			return success(change, {
-				reasoning: `Reset token '${change.tokenId}' at '${change.nodeId}' to value from '${change.toAncestor}'`,
-				sources: [
-					{ type: 'node', id: change.nodeId, title: node.name },
-					{ type: 'token', id: change.tokenId },
-				],
-			});
-		} catch (error) {
-			return analysisFailure(error, context, bound);
-		}
+		const input = InputSchema.parse(rawInput);
+		return runProtectedTokenMutation(
+			context,
+			input.nodeId,
+			{
+				type: 'reset',
+				tokenId: input.tokenId,
+				...(input.toAncestor !== undefined ? { toAncestor: input.toAncestor } : {}),
+			},
+			async (scope, bound) => {
+				try {
+					const { change, node } = await resetToken(scope, input, mutationStamp(context));
+					return success(change, {
+						reasoning: `Reset token '${change.tokenId}' at '${change.nodeId}' to value from '${change.toAncestor}'`,
+						sources: [
+							{ type: 'node', id: change.nodeId, title: node.name },
+							{ type: 'token', id: change.tokenId },
+						],
+					});
+				} catch (error) {
+					return analysisFailure(error, context, bound);
+				}
+			},
+		);
 	},
 
 	examples: [

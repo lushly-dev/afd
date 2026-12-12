@@ -578,7 +578,7 @@ describe('Registry Command Coverage', () => {
 
 	it('registry has expected command count', () => {
 		const commands = registry.list();
-		expect(commands.length).toBe(50);
+		expect(commands.length).toBe(56);
 	});
 });
 
@@ -2444,6 +2444,51 @@ describe('CLI behaviour', () => {
 			expect(logs.join('\n')).toContain('Valid: 3/3');
 			const css = fs.readFileSync(path.join(tmpDir, 'violet-tokens', 'tokens.css'), 'utf-8');
 			expect(css).toContain('--color-accent: #0078D4');
+		});
+
+		it('formats paginated violet-change-impact with whole-tree summary count and page range (#3633)', async () => {
+			const { formatImpact } = await import('./output.js');
+			const rendered = formatImpact({
+				nodeId: 'base',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#222222' }],
+				nodes: [
+					{
+						id: 'base',
+						type: 'root',
+						parentId: null,
+						via: 'direct',
+						effect: 'changes',
+						tokens: [
+							{
+								tokenId: 'color.brand',
+								effect: 'changes',
+								direct: true,
+								before: { state: 'add', resolvedValue: '#111111' },
+								after: { state: 'override', resolvedValue: '#222222' },
+							},
+						],
+						violations: { introduced: [], resolved: [] },
+					},
+				],
+				apply: [{ cli: 'violet token override ...' }],
+				summary: {
+					nodes: 205,
+					effects: {
+						changes: 205,
+						added: 0,
+						removed: 0,
+						shielded: 0,
+						unaffected: 0,
+						unresolved: 0,
+					},
+					violationsChecked: false,
+					violationsIntroduced: 0,
+					violationsResolved: 0,
+				},
+				page: { total: 205, offset: 0, limit: 200, hasMore: true },
+			});
+			expect(rendered).toContain('205 node(s): 205 changes');
+			expect(rendered).toContain('Showing nodes 1–1 of 205');
 		});
 	});
 });

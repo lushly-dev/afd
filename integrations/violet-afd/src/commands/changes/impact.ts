@@ -72,8 +72,11 @@ export const changesImpactCommand = defineVioletCommand<typeof InputSchema, Outp
 				input,
 				mutationStamp(context),
 			);
+			const pageNote = report.page
+				? ` (showing ${report.nodes.length} of ${report.page.total} from offset ${report.page.offset}${report.page.hasMore ? ', more available' : ''})`
+				: '';
 			return success(report, {
-				reasoning: `Previewed ${report.changes.length} change(s) on '${report.nodeId}' across ${report.nodes.length} node(s): ${describeImpactSummary(report.summary)}. Nothing was written.`,
+				reasoning: `Previewed ${report.changes.length} change(s) on '${report.nodeId}' across ${report.summary.nodes} node(s)${pageNote}: ${describeImpactSummary(report.summary)}. Nothing was written.`,
 				sources: [{ type: 'node', id: node.id, title: node.name }],
 			});
 		} catch (error) {

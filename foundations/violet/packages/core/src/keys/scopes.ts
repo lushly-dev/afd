@@ -22,6 +22,12 @@ export const API_KEY_SCOPES = {
 	 * under it, as the runtime reads them, and nothing else. `tokens:read`, `read` and `*` cover it.
 	 */
 	themeRead: 'theme:read',
+	/**
+	 * Proposal approval and node protection (phase E2 of the hosted plan): apply or decline proposals
+	 * and set or clear `protected` on nodes. Not covered by broad `write`, and mutually exclusive
+	 * with any write scope on non-root keys.
+	 */
+	changesApprove: 'changes:approve',
 } as const;
 
 /** Broad scopes the API also accepts: every read route, every write route, or everything. */
@@ -40,3 +46,11 @@ export const MIN_API_KEY_TOKEN_LENGTH = 32;
 
 /** Key ids go into SQL and logs, so keep them to a safe, readable alphabet. */
 export const API_KEY_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/**
+ * Whether a scope list grants any write capability (`write` or any `<resource>:write`).
+ * Used to enforce separation of duties: a key cannot hold `changes:approve` alongside a write scope.
+ */
+export function hasWriteScope(scopes: readonly string[]): boolean {
+	return scopes.some((scope) => scope === 'write' || scope.endsWith(':write'));
+}

@@ -22,3 +22,4 @@ export * from './webhooks/index.js';
 export * from './apikeys/index.js';
 export * from './audit/index.js';
 export * from './specimen/index.js';
+export * from './proposals/index.js';

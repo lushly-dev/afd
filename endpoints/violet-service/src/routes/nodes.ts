@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { API_SCOPES } from '../api-keys.js';
 import { TOKENS_CACHE_CONTROL, computeTokensEtag, ifNoneMatchMatches } from '../etag.js';
-import { requireScope } from '../middleware/auth.js';
+import { hasScope, insufficientScope, requireScope } from '../middleware/auth.js';
 import { commandContext, getDb, getRequestId } from '../middleware/context.js';
 import { respond, validationErrorHook } from '../respond.js';
 import type { Bindings, Variables } from '../types.js';
@@ -58,6 +58,7 @@ const UpdateNodeSchema = z.object({
 	includes: z.array(z.string()).optional(),
 	includePolicy: z.enum(['merge', 'override']).optional(),
 	tags: z.array(z.string()).optional(),
+	protected: z.boolean().optional(),
 });
 
 /** specimen.set's map and mode; the node comes from the path */
@@ -171,7 +172,32 @@ nodes.get('/:id', requireScope(API_SCOPES.nodesRead), async (c) => {
  */
 nodes.patch(
 	'/:id',
-	requireScope(API_SCOPES.nodesWrite),
+	async (c, next) => {
+		if (!hasScope(c, API_SCOPES.nodesWrite) && !hasScope(c, API_SCOPES.changesApprove)) {
+			const contentLength = c.req.header('content-length');
+			const withinPeekCap =
+				contentLength === undefined ||
+				(Number.isFinite(Number(contentLength)) && Number(contentLength) <= 4096);
+			const body = withinPeekCap ? await c.req.json().catch(() => null) : null;
+			if (body && typeof body === 'object' && !Array.isArray(body)) {
+				const keys = Object.keys(body as Record<string, unknown>);
+				if (keys.length === 1 && keys[0] === 'protected') {
+					return insufficientScope(c, [API_SCOPES.changesApprove]);
+				}
+				if (keys.length > 0 && !keys.includes('protected')) {
+					return insufficientScope(c, [API_SCOPES.nodesWrite]);
+				}
+				if (keys.includes('protected') && keys.length > 1) {
+					return insufficientScope(c, [API_SCOPES.nodesWrite, API_SCOPES.changesApprove]);
+				}
+			}
+			return insufficientScope(c, [API_SCOPES.nodesWrite, API_SCOPES.changesApprove], {
+				anyOf: true,
+			});
+		}
+		await next();
+		return undefined;
+	},
 	zValidator('json', UpdateNodeSchema, validationErrorHook),
 	async (c) => {
 		const id = c.req.param('id');

@@ -940,6 +940,19 @@ describe('Lens follow-up endpoints (#117, #118)', () => {
 		expect(spec.components.schemas.UpdateNodeInput.properties.sunsetAt).toBeDefined();
 		expect(spec.components.schemas.CreateNodeInput.properties.replacedBy).toBeDefined();
 	});
+
+	it('documents impact pagination, protected nodes, and FORBIDDEN/CONFLICT codes in OpenAPI (#3633)', async () => {
+		const spec = await (await app.request('/api/v1/openapi/spec.json')).json();
+		expect(spec.components.schemas.UpdateNodeInput.properties.protected).toBeDefined();
+		expect(spec.components.schemas.ImpactInput.properties.limit).toBeDefined();
+		expect(spec.components.schemas.ImpactInput.properties.offset).toBeDefined();
+		expect(
+			spec.components.schemas.CommandResult.properties.error.properties.code.description,
+		).toContain('FORBIDDEN');
+		expect(
+			spec.components.schemas.CommandResult.properties.error.properties.code.description,
+		).toContain('CONFLICT');
+	});
 });
 
 describe('Error Handling', () => {

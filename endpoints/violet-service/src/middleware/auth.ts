@@ -162,17 +162,26 @@ export function hasScope(
 export function insufficientScope(
 	c: Context<{ Bindings: Bindings; Variables: Variables }>,
 	missing: readonly string[],
+	options?: { anyOf?: boolean },
 ): Response {
-	const list = missing.map((scope) => `'${scope}'`).join(', ');
+	const anyOf = options?.anyOf === true && missing.length > 1;
+	const joiner = anyOf ? ' or ' : ', ';
+	const list = missing.map((scope) => `'${scope}'`).join(joiner);
+	const needsApprove = missing.includes('changes:approve');
+	const suggestion = needsApprove
+		? `Use a key with ${list} ('changes:approve' is not covered by 'write', and a key cannot hold both); the holder of the root key can make one with violet-key-create`
+		: `Use a key with ${list} (the broad 'read' or 'write' scope covers every resource scope of that kind); the holder of the root key can make one with violet-key-create`;
 	return c.json(
 		{
 			success: false,
 			error: {
 				code: 'INSUFFICIENT_SCOPE',
-				message: `API key is missing required scope${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}`,
-				suggestion: `Use a key with ${list} (the broad 'read' or 'write' scope covers every resource scope of that kind); the holder of the root key can make one with violet-key-create`,
+				message: anyOf
+					? `API key is missing one of the required scopes: ${missing.join(' or ')}`
+					: `API key is missing required scope${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}`,
+				suggestion,
 				retryable: false,
-				details: { scopes: [...missing] },
+				details: { scopes: [...missing], ...(anyOf ? { anyOf: true } : {}) },
 			},
 			meta: { requestId: c.get('requestId') || 'unknown' },
 		},

@@ -33,12 +33,22 @@ import { success } from '../types/command-result.js';
 
 const ROOT_SCOPE: CallScope = { key: 'root', node: null, scopes: ['*'] };
 const KEY_A: CallScope = { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] };
+const KEY_A_APPROVER: CallScope = {
+	key: 'key-a-approver',
+	node: 'client-a',
+	scopes: ['read', 'changes:approve'],
+};
 const KEY_A_TOKENS_ONLY: CallScope = {
 	key: 'key-a-web',
 	node: 'client-a-web',
 	scopes: ['tokens:read'],
 };
 const KEY_B: CallScope = { key: 'key-b', node: 'client-b', scopes: ['read', 'write'] };
+const KEY_B_APPROVER: CallScope = {
+	key: 'key-b-approver',
+	node: 'client-b',
+	scopes: ['read', 'changes:approve'],
+};
 const KEY_BASE: CallScope = { key: 'key-base', node: 'base', scopes: ['read', 'write'] };
 
 interface SeededFixture {
@@ -47,6 +57,10 @@ interface SeededFixture {
 	whAId: string;
 	whBId: string;
 	whGlobalId: string;
+	propAId: string;
+	propAAppliedId: string;
+	propBId: string;
+	propBaseId: string;
 	canaries: string[];
 }
 
@@ -343,6 +357,12 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		scopes: ['read', 'write'],
 	});
 	await mustSucceed(f, 'violet-key-create', {
+		id: 'key-a-approver',
+		name: 'Key A Approver',
+		node: 'client-a',
+		scopes: ['read', 'changes:approve'],
+	});
+	await mustSucceed(f, 'violet-key-create', {
 		id: 'key-a-web',
 		name: 'Key A Web',
 		node: 'client-a-web',
@@ -355,11 +375,62 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		scopes: ['read', 'write'],
 	});
 	await mustSucceed(f, 'violet-key-create', {
+		id: 'key-b-approver',
+		name: 'Key B Approver',
+		node: 'client-b',
+		scopes: ['read', 'changes:approve'],
+	});
+	await mustSucceed(f, 'violet-key-create', {
 		id: 'key-base',
 		name: 'Key Base',
 		node: 'base',
 		scopes: ['read'],
 	});
+
+	// Proposals seeded in branch A (one open, one applied on client-a-web, whose reach stays inside branch A),
+	// branch B, and base (Phase E2, #3633)
+	const propAApplied = await mustSucceed<{ id: string }>(
+		f,
+		'violet-proposal-create',
+		{
+			node: 'client-a-web',
+			reason: 'Client A Applied Proposal',
+			changes: [{ type: 'override', tokenId: 'color.focus.ring', value: '#112233' }],
+		},
+		KEY_A,
+	);
+	await mustSucceed(f, 'violet-proposal-apply', { id: propAApplied.id }, KEY_A_APPROVER);
+
+	const propA = await mustSucceed<{ id: string }>(
+		f,
+		'violet-proposal-create',
+		{
+			node: 'client-a-web',
+			reason: 'Client A Open Proposal',
+			changes: [{ type: 'override', tokenId: 'color.focus.ring', value: '#112244' }],
+		},
+		KEY_A,
+	);
+	const propB = await mustSucceed<{ id: string }>(
+		f,
+		'violet-proposal-create',
+		{
+			node: 'client-b',
+			reason: 'Client B Canary Proposal',
+			changes: [{ type: 'override', tokenId: 'color.b.only', value: '#998877' }],
+		},
+		KEY_B,
+	);
+	const propBase = await mustSucceed<{ id: string }>(
+		f,
+		'violet-proposal-create',
+		{
+			node: 'base',
+			reason: 'Base Canary Proposal',
+			changes: [{ type: 'override', tokenId: 'color.brand.primary', value: '#113355' }],
+		},
+		ROOT_SCOPE,
+	);
 
 	// NOTE: client-a-web includes client-b, so client-b's tokens (color.canary.source, color.b.only)
 	// legitimately resolve INTO client-a-web as inherited values, while client-b's OWN identity
@@ -381,9 +452,24 @@ async function seedTwoBranchFixture(): Promise<SeededFixture> {
 		whGlobal.id,
 		'https://canary-b.example/hook',
 		'https://global-canary.example/hook',
+		propB.id,
+		propBase.id,
+		'Client B Canary Proposal',
+		'Base Canary Proposal',
 	];
 
-	return { db, keys, whAId: whA.id, whBId: whB.id, whGlobalId: whGlobal.id, canaries };
+	return {
+		db,
+		keys,
+		whAId: whA.id,
+		whBId: whB.id,
+		whGlobalId: whGlobal.id,
+		propAId: propA.id,
+		propAAppliedId: propAApplied.id,
+		propBId: propB.id,
+		propBaseId: propBase.id,
+		canaries,
+	};
 }
 
 function assertNoCanaries(label: string, payload: unknown, canaries: readonly string[]): void {
@@ -438,7 +524,11 @@ interface CommandCase {
 	 */
 	targetInput?: (targetId: string) => Record<string, unknown>;
 	/** Which kind of targets `targetInput` takes (defaults to nodes). */
-	targetKind?: 'node' | 'webhook';
+	targetKind?: 'node' | 'webhook' | 'proposal';
+	/** Caller scope override for commands needing a specific scope (e.g. changes:approve). */
+	scope?: CallScope;
+	/** Direction-2 caller scope override (for KEY_B probes). */
+	scopeB?: CallScope;
 	/** True for root-only or deny-bound commands that must fail `INSUFFICIENT_SCOPE`. */
 	denied?: boolean;
 	/** True when `inBranch` mutates the store (test runs it on a fresh fixture). */
@@ -767,6 +857,49 @@ const COMMAND_CASES: Record<string, CommandCase> = {
 		targetInput: (target) => ({ id: target }),
 	},
 
+	// --- Proposals (Phase E2, #3633) ---
+	'violet-proposal-create': {
+		mutates: true,
+		inBranch: () => ({
+			node: 'client-a',
+			reason: 'New A proposal',
+			changes: [{ type: 'override', tokenId: 'color.a.only', value: '#223344' }],
+		}),
+		targetInput: (target) => ({
+			node: target,
+			changes: [{ type: 'override', tokenId: 'color.brand.primary', value: '#223344' }],
+		}),
+	},
+	'violet-proposal-list': {
+		inBranch: () => ({}),
+		targetInput: (target) => ({ node: target }),
+	},
+	'violet-proposal-get': {
+		inBranch: (f) => ({ id: f.propAId }),
+		targetKind: 'proposal',
+		targetInput: (target) => ({ id: target }),
+	},
+	'violet-proposal-apply': {
+		mutates: true,
+		scope: KEY_A_APPROVER,
+		scopeB: KEY_B_APPROVER,
+		inBranch: (f) => ({ id: f.propAId }),
+		targetKind: 'proposal',
+		targetInput: (target) => ({ id: target }),
+	},
+	'violet-proposal-decline': {
+		mutates: true,
+		inBranch: (f) => ({ id: f.propAId, reason: 'Withdrawing in branch A' }),
+		targetKind: 'proposal',
+		targetInput: (target) => ({ id: target, reason: 'Probe' }),
+	},
+	'violet-proposal-revert': {
+		mutates: true,
+		inBranch: (f) => ({ id: f.propAAppliedId, reason: 'Revert in branch A' }),
+		targetKind: 'proposal',
+		targetInput: (target) => ({ id: target }),
+	},
+
 	// --- Docs (stateless, no DB) ---
 	'violet-docs-generate': {
 		inBranch: () => ({ format: 'json' }),
@@ -857,7 +990,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 			const fixture = spec.mutates ? await seedTwoBranchFixture() : shared;
 			const input = spec.inBranch ? spec.inBranch(fixture) : {};
-			const res = await exec(fixture, name, input, KEY_A);
+			const res = await exec(fixture, name, input, spec.scope ?? KEY_A);
 			if (spec.expectFailureCode) {
 				expect({ name, success: res.success, code: res.error?.code }).toEqual({
 					name,
@@ -889,6 +1022,12 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			shared.whGlobalId,
 			'https://client-a.example/hook',
 			'https://global-canary.example/hook',
+			shared.propAId,
+			shared.propAAppliedId,
+			shared.propBaseId,
+			'Client A Open Proposal',
+			'Client A Applied Proposal',
+			'Base Canary Proposal',
 		];
 
 		for (const { name } of registry.list()) {
@@ -963,6 +1102,59 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 					});
 					assertNoCanaries(`${name} (KEY_B outside ${outside})`, normalizedOutside, canariesA);
 				}
+			} else if (kind === 'proposal') {
+				const callerA = spec.scope ?? KEY_A;
+				const callerB = spec.scopeB ?? KEY_B;
+
+				const missingResA = await exec(fixture, name, spec.targetInput('prop_missing'), callerA);
+				expect({ name, success: missingResA.success, code: missingResA.error?.code }).toEqual({
+					name,
+					success: false,
+					code: 'NOT_FOUND',
+				});
+				const expectedEnvA = normalizeEnvelope(missingResA, 'prop_missing');
+
+				for (const outside of [fixture.propBId, fixture.propBaseId]) {
+					const outsideRes = await exec(fixture, name, spec.targetInput(outside), callerA);
+					const normalizedOutside = normalizeEnvelope(outsideRes, outside);
+					expect({ name, caller: 'KEY_A', outside, env: normalizedOutside }).toEqual({
+						name,
+						caller: 'KEY_A',
+						outside,
+						env: expectedEnvA,
+					});
+					assertNoCanaries(
+						`${name} (KEY_A outside ${outside})`,
+						normalizedOutside,
+						fixture.canaries,
+					);
+				}
+
+				const missingResB = await exec(fixture, name, spec.targetInput('prop_missing'), callerB);
+				expect({
+					name,
+					caller: 'KEY_B',
+					success: missingResB.success,
+					code: missingResB.error?.code,
+				}).toEqual({
+					name,
+					caller: 'KEY_B',
+					success: false,
+					code: 'NOT_FOUND',
+				});
+				const expectedEnvB = normalizeEnvelope(missingResB, 'prop_missing');
+
+				for (const outside of [fixture.propAId, fixture.propAAppliedId, fixture.propBaseId]) {
+					const outsideRes = await exec(fixture, name, spec.targetInput(outside), callerB);
+					const normalizedOutside = normalizeEnvelope(outsideRes, outside);
+					expect({ name, caller: 'KEY_B', outside, env: normalizedOutside }).toEqual({
+						name,
+						caller: 'KEY_B',
+						outside,
+						env: expectedEnvB,
+					});
+					assertNoCanaries(`${name} (KEY_B outside ${outside})`, normalizedOutside, canariesA);
+				}
 			} else {
 				const missingRes = await exec(fixture, name, spec.targetInput('wh_missing'), KEY_A);
 				expect({ name, success: missingRes.success, code: missingRes.error?.code }).toEqual({
@@ -994,6 +1186,8 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			['violet-analyze-health', {}],
 			['violet-analyze-violations', {}],
 			['violet-webhook-list', {}],
+			['violet-proposal-list', {}],
+			['violet-proposal-get', { id: shared.propBId }],
 		] as const) {
 			const res = await exec(shared, cmd, input as Record<string, unknown>, KEY_B);
 			expect({ cmd, success: res.success }).toEqual({ cmd, success: true });
@@ -1553,7 +1747,11 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 				ROOT_SCOPE,
 			);
 			expect(del.success).toBe(true);
-			expect((del.data as { revokedKeys?: string[] }).revokedKeys).toEqual(['key-a', 'key-a-web']);
+			expect((del.data as { revokedKeys?: string[] }).revokedKeys).toEqual([
+				'key-a',
+				'key-a-approver',
+				'key-a-web',
+			]);
 
 			const keyList = await mustSucceed<{ keys: Array<{ id: string; revokedAt?: string }> }>(
 				fixture,
@@ -1755,5 +1953,28 @@ describe("a page's key (theme:read) across the registry", () => {
 				'base',
 			]);
 		}
+	});
+
+	it('redacts cross-branch dependency cycles during bound violet-proposal-create staging (#3633)', async () => {
+		const fixture = await seedTwoBranchFixture();
+		await fixture.db.updateNode('client-a', { includes: ['client-b'] });
+		await fixture.db.updateNode('client-b', { includes: ['client-a'] });
+		const boundAuthorA: CallScope = {
+			key: 'bound-a',
+			node: 'client-a',
+			scopes: ['read', 'tokens:write'],
+		};
+		const cycleRes = await exec(
+			fixture,
+			'violet-proposal-create',
+			{
+				node: 'client-a',
+				reason: 'Trigger cycle during staging',
+				changes: [{ type: 'override', tokenId: 'color.brand', value: '#999999' }],
+			},
+			boundAuthorA,
+		);
+		expect(cycleRes.success).toBe(false);
+		expect(JSON.stringify(cycleRes)).not.toContain('client-b');
 	});
 });

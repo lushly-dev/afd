@@ -56,6 +56,39 @@ const DRAFTED_NAMES: Record<string, DraftedAdapter> = {
 			...(reason !== undefined ? { reason } : {}),
 		}),
 	},
+	'violet-node-update': {
+		command: 'violet-node-update',
+		input: ({ node, description, ...rest }) => ({
+			id: node,
+			updates: {
+				...(description !== undefined ? { name: description } : {}),
+				...rest,
+			},
+		}),
+		output: (data) => ({
+			...(data.node as Record<string, unknown>),
+			changedFields: data.changedFields,
+		}),
+	},
+	'violet-export': {
+		command: 'violet-node-export',
+		input: ({ node, format, ...rest }) => ({ nodeId: node, format, ...rest }),
+	},
+	'violet-proposal-create': {
+		command: 'violet-proposal-create',
+		input: ({ node, changes, reason }) => ({
+			node,
+			changes: (changes as Array<Record<string, unknown>>).map((change) => ({
+				type: change.operation ?? change.type,
+				tokenId: change.token ?? change.tokenId,
+				...(change.value !== undefined ? { value: change.value } : {}),
+				...(change.metadata !== undefined ? { metadata: change.metadata } : {}),
+				...(change.reason !== undefined ? { reason: change.reason } : {}),
+				...(change.toAncestor !== undefined ? { toAncestor: change.toAncestor } : {}),
+			})),
+			...(reason !== undefined ? { reason } : {}),
+		}),
+	},
 	'violet-token-add': {
 		command: 'violet-token-add',
 		input: ({ node, token, value, metadata, reason }) => ({

@@ -28,6 +28,7 @@ import { registerExportCommands } from './commands/export/index.js';
 import { registerImportCommands } from './commands/import/index.js';
 // Initialize and register all commands
 import { registerNodeCommands } from './commands/node/index.js';
+import { registerProposalCommands } from './commands/proposals/index.js';
 import { registerSpecimenCommands } from './commands/specimen/index.js';
 import { registerSystemCommands } from './commands/system/index.js';
 import { registerTokenCommands } from './commands/token/index.js';
@@ -52,6 +53,7 @@ export function initializeCore(): void {
 	registerConstraintCommands();
 	registerAnalyzeCommands();
 	registerChangesCommands();
+	registerProposalCommands();
 	registerAuditCommands();
 	registerSpecimenCommands();
 	registerSystemCommands();

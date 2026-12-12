@@ -57,7 +57,7 @@ command.get('/commands', (c) => {
 	const commands = registry.list().flatMap((cmd) => {
 		const policy = commandRoutePolicy(cmd.name);
 		if (!policy || 'refused' in policy) return [];
-		const needs = 'root' in policy ? ['*'] : [...policy.scopes];
+		const needs = 'root' in policy ? ['*'] : 'scopes' in policy ? [...policy.scopes] : [];
 		return [
 			{
 				name: cmd.name,
@@ -66,6 +66,7 @@ command.get('/commands', (c) => {
 				...(cmd.mutation !== undefined ? { mutation: cmd.mutation } : {}),
 				...('root' in policy ? { root: true } : {}),
 				scopes: needs,
+				...('anyOf' in policy ? { anyOfScopes: policy.anyOf.map((option) => [...option]) } : {}),
 				allowed: allowedFor(policy, apiKey),
 			},
 		];
@@ -134,6 +135,32 @@ command.post(
 			const held = c.get('apiKey')?.scopes ?? [];
 			const missing = policy.scopes.filter((scope) => !scopesAllow(held, scope));
 			if (missing.length > 0) return insufficientScope(c, missing);
+		} else if ('anyOf' in policy) {
+			const held = c.get('apiKey')?.scopes ?? [];
+			const satisfied = policy.anyOf.some((option) =>
+				option.every((scope) => scopesAllow(held, scope)),
+			);
+			if (!satisfied) {
+				if (name === 'violet-node-update') {
+					const updates =
+						input && typeof input === 'object' && !Array.isArray(input)
+							? (input as Record<string, unknown>).updates
+							: null;
+					if (updates && typeof updates === 'object' && !Array.isArray(updates)) {
+						const keys = Object.keys(updates as Record<string, unknown>);
+						if (keys.length === 1 && keys[0] === 'protected') {
+							return insufficientScope(c, ['changes:approve']);
+						}
+						if (keys.length > 0 && !keys.includes('protected')) {
+							return insufficientScope(c, ['nodes:write']);
+						}
+						if (keys.includes('protected') && keys.length > 1) {
+							return insufficientScope(c, ['nodes:write', 'changes:approve']);
+						}
+					}
+				}
+				return insufficientScope(c, [...new Set(policy.anyOf.flat())], { anyOf: true });
+			}
 		}
 		// A root-only command is refused by the registry itself (call-scope.ts), from the same scope
 
@@ -174,5 +201,10 @@ function allowedFor(
 ): boolean {
 	if (!apiKey) return false;
 	if ('root' in policy) return isRootScope(callScopeOf(apiKey));
+	if ('anyOf' in policy) {
+		return policy.anyOf.some((option) =>
+			option.every((scope) => scopesAllow(apiKey.scopes, scope)),
+		);
+	}
 	return policy.scopes.every((scope) => scopesAllow(apiKey.scopes, scope));
 }

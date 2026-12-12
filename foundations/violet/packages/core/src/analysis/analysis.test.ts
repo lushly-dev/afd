@@ -9,7 +9,9 @@ import { ConstraintSchema } from '../types/constraint.js';
 import { NodeSchema } from '../types/node.js';
 import type { OperationRecord } from '../types/operation.js';
 import {
+	type ChangeImpactReport,
 	NodeNotFoundError,
+	UNRESOLVED_REFERENCE_TEXT,
 	analyzeCompliance,
 	analyzeDeviations,
 	analyzeHealth,
@@ -24,6 +26,7 @@ import {
 	recordCheckSnapshot,
 	resolveBoundSubtree,
 	resolveNodeTokens,
+	scopeImpactReport,
 } from './index.js';
 
 const NOW = '2026-10-29T00:00:00.000Z';
@@ -711,5 +714,189 @@ describe('violet-core/analysis', () => {
 		if (!dark) throw new Error('fixture');
 		const looped = await countTokenMatrix(scope, [dark]);
 		expect(looped.nodes[0]?.error).toBe('Circular token inheritance or copy dependency detected');
+	});
+
+	it('scopeImpactReport redacts cross-branch node errors and violations for bound callers (#3633)', async () => {
+		const db = await branches();
+		const bound = await resolveBoundSubtree(db, 'a-dark');
+		const report: ChangeImpactReport = {
+			nodeId: 'a-dark',
+			changes: [{ type: 'override', tokenId: 'color.b', value: '#111111' }],
+			nodes: [
+				{
+					id: 'a-dark',
+					name: 'A dark',
+					via: 'direct',
+					through: 'product-b',
+					effect: 'changes',
+					error: 'Circular inheritance detected: a-dark -> product-b -> a-dark',
+					tokens: [
+						{
+							tokenId: 'color.b',
+							effect: 'changes',
+							direct: true,
+							before: {
+								state: 'copy',
+								value: '{secret.b.token}',
+								source: 'product-b',
+								fromNode: 'product-b',
+								referenceError: {
+									code: 'TOKEN_NOT_FOUND',
+									message: "Reference '{secret.b.token}' not found",
+									path: ['color.b', 'secret.b.token'],
+								},
+							},
+							after: {
+								state: 'override',
+								value: '#111111',
+								source: 'a-dark',
+							},
+						},
+					],
+					violations: {
+						introduced: [
+							{
+								nodeId: 'a-dark',
+								tokenId: 'color.b',
+								value: '{secret.b.token}',
+								source: 'product-b',
+								inherited: true,
+								constraintId: 'contrast-1',
+								constraintName: 'Contrast',
+								severity: 'error',
+								code: 'CONTRAST_BELOW_THRESHOLD',
+								message: 'Contrast against secret.b.bg ({secret.b.token}) failed',
+								expected: '>= 4.5 against secret.b.bg',
+								actual: '{secret.b.token}',
+							},
+						],
+						resolved: [],
+					},
+				},
+			],
+			apply: [],
+			summary: {
+				nodes: 1,
+				effects: {
+					changes: 1,
+					added: 0,
+					removed: 0,
+					shielded: 0,
+					unaffected: 0,
+					unresolved: 0,
+				},
+				violationsChecked: true,
+				violationsIntroduced: 1,
+				violationsResolved: 0,
+			},
+		};
+
+		const scoped = scopeImpactReport(report, bound);
+		const serialized = JSON.stringify(scoped);
+		expect(serialized).not.toContain('product-b');
+		expect(serialized).not.toContain('secret.b.token');
+		expect(serialized).not.toContain('secret.b.bg');
+		expect(scoped.nodes[0]?.error).toBe('Circular token inheritance or copy dependency detected');
+		expect(scoped.nodes[0]?.violations.introduced[0]).toMatchObject({
+			source: 'a-dark',
+			value: UNRESOLVED_REFERENCE_TEXT,
+			actual: UNRESOLVED_REFERENCE_TEXT,
+		});
+		expect(scoped.nodes[0]?.violations.introduced[0]?.expected).toBeUndefined();
+	});
+
+	it('scopeImpactReport redacts bare aliasOf in ramp:broken-ref and stringified composite references (#3633)', async () => {
+		const db = await branches();
+		const bound = await resolveBoundSubtree(db, 'a-dark');
+		const report: ChangeImpactReport = {
+			nodeId: 'a-dark',
+			changes: [{ type: 'override', tokenId: 'space.gap', value: '8px' }],
+			nodes: [
+				{
+					id: 'a-dark',
+					name: 'A dark',
+					via: 'direct',
+					effect: 'changes',
+					tokens: [
+						{
+							tokenId: 'space.gap',
+							effect: 'changes',
+							direct: true,
+							before: {
+								state: 'copy',
+								value: '{secret.b.missing}',
+								source: 'a-dark',
+								fromNode: 'product-b',
+								referenceError: {
+									code: 'TOKEN_NOT_FOUND',
+									message: "Referenced token 'secret.b.missing' not found",
+									path: ['space.gap', 'secret.b.missing'],
+								},
+							},
+							after: {
+								state: 'override',
+								value: '8px',
+								source: 'a-dark',
+							},
+						},
+					],
+					violations: {
+						introduced: [
+							{
+								nodeId: 'a-dark',
+								tokenId: 'shadow.card',
+								value: '{"first":"{secret.b.composite}"}',
+								source: 'a-dark',
+								inherited: false,
+								constraintId: 'shadow-rule',
+								constraintName: 'Shadow',
+								severity: 'error',
+								code: 'INVALID_VALUE',
+								message: 'Invalid composite value',
+								actual: '{"first":"{secret.b.composite}"}',
+							},
+						],
+						resolved: [
+							{
+								nodeId: 'a-dark',
+								tokenId: 'space.gap',
+								value: '{secret.b.missing}',
+								source: 'a-dark',
+								inherited: false,
+								constraintId: 'space-ramp',
+								constraintName: 'Spacing ramp',
+								severity: 'error',
+								code: 'ramp:broken-ref',
+								message: "Token 'space.gap' references unknown token",
+								actual: 'secret.b.missing',
+							},
+						],
+					},
+				},
+			],
+			apply: [],
+			summary: {
+				nodes: 1,
+				effects: {
+					changes: 1,
+					added: 0,
+					removed: 0,
+					shielded: 0,
+					unaffected: 0,
+					unresolved: 0,
+				},
+				violationsChecked: true,
+				violationsIntroduced: 1,
+				violationsResolved: 1,
+			},
+		};
+
+		const scoped = scopeImpactReport(report, bound);
+		const serialized = JSON.stringify(scoped);
+		expect(serialized).not.toContain('secret.b.missing');
+		expect(serialized).not.toContain('secret.b.composite');
+		expect(scoped.nodes[0]?.violations.resolved[0]?.actual).toBe(UNRESOLVED_REFERENCE_TEXT);
+		expect(scoped.nodes[0]?.violations.introduced[0]?.value).toBe(UNRESOLVED_REFERENCE_TEXT);
+		expect(scoped.nodes[0]?.violations.introduced[0]?.actual).toBe(UNRESOLVED_REFERENCE_TEXT);
 	});
 });

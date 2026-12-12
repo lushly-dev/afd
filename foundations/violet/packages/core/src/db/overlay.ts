@@ -1,4 +1,4 @@
-import type { Database } from '../storage.js';
+import type { Database, TransactionOptions } from '../storage.js';
 import type { Constraint } from '../types/constraint.js';
 import type { Node } from '../types/node.js';
 import type {
@@ -9,6 +9,12 @@ import type {
 	NewOperationRecord,
 	OperationRecord,
 } from '../types/operation.js';
+import type {
+	Proposal,
+	ProposalListPage,
+	ProposalListQuery,
+	ProposalUpdate,
+} from '../types/proposal.js';
 import type { CheckSnapshot, CheckSnapshotQuery } from '../types/snapshot.js';
 import type { SpecimenMapRecord } from '../types/specimen.js';
 import type {
@@ -156,8 +162,16 @@ export class OverlayDatabase implements Database {
 		return this.base.getPendingDeliveries();
 	}
 
+	getProposal(id: string, options?: { forUpdate?: boolean }): Promise<Proposal | null> {
+		return this.base.getProposal(id, options);
+	}
+
+	listProposals(query?: ProposalListQuery): Promise<ProposalListPage> {
+		return this.base.listProposals(query);
+	}
+
 	/** Nothing can be written, so there is nothing to roll back */
-	transaction<T>(fn: () => Promise<T>): Promise<T> {
+	transaction<T>(fn: () => Promise<T>, _options?: TransactionOptions): Promise<T> {
 		return fn();
 	}
 
@@ -229,5 +243,13 @@ export class OverlayDatabase implements Database {
 
 	async updateDelivery(_id: string, _updates: DeliveryUpdate): Promise<void> {
 		throw new OverlayWriteError('updateDelivery');
+	}
+
+	async createProposal(_proposal: Proposal): Promise<void> {
+		throw new OverlayWriteError('createProposal');
+	}
+
+	async updateProposal(_id: string, _updates: ProposalUpdate): Promise<void> {
+		throw new OverlayWriteError('updateProposal');
 	}
 }

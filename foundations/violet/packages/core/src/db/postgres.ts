@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Database } from '../storage.js';
+import type { Database, TransactionOptions } from '../storage.js';
 import type { Constraint } from '../types/constraint.js';
 import type { Node } from '../types/node.js';
 import type {
@@ -11,6 +11,12 @@ import type {
 	NewOperationRecord,
 	OperationRecord,
 } from '../types/operation.js';
+import type {
+	Proposal,
+	ProposalListPage,
+	ProposalListQuery,
+	ProposalUpdate,
+} from '../types/proposal.js';
 import type { CheckSnapshot, CheckSnapshotQuery } from '../types/snapshot.js';
 import type { SpecimenMapRecord } from '../types/specimen.js';
 import type {
@@ -107,6 +113,36 @@ export const POSTGRES_LENS_FOLLOW_UPS_UPGRADE = [
  */
 export const POSTGRES_CONSTRAINT_REASON_UPGRADE =
 	'ALTER TABLE constraints ADD COLUMN IF NOT EXISTS disabled_reason TEXT';
+
+/**
+ * #3633 (Hosted Violet phase E2): protected nodes and change proposals. Additive and idempotent:
+ * existing nodes default to unprotected (`FALSE`), and proposals start empty. The hosted database
+ * gets the same statements from `endpoints/violet-service/migrations/0008`.
+ */
+export const POSTGRES_PROPOSALS_UPGRADE = [
+	'ALTER TABLE nodes ADD COLUMN IF NOT EXISTS protected BOOLEAN NOT NULL DEFAULT FALSE',
+	`CREATE TABLE IF NOT EXISTS proposals (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES nodes(id),
+    changes JSONB NOT NULL,
+    reason TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    proposed_by TEXT NOT NULL,
+    proposed_at TIMESTAMPTZ NOT NULL,
+    approved_by TEXT,
+    approved_at TIMESTAMPTZ,
+    declined_by TEXT,
+    declined_at TIMESTAMPTZ,
+    decline_reason TEXT,
+    stale_at TIMESTAMPTZ,
+    revert_of TEXT,
+    impact JSONB NOT NULL
+  )`,
+	'CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status)',
+	'CREATE INDEX IF NOT EXISTS idx_proposals_node ON proposals(node_id)',
+	'CREATE INDEX IF NOT EXISTS idx_proposals_proposed_by ON proposals(proposed_by)',
+	'CREATE INDEX IF NOT EXISTS idx_proposals_proposed_at ON proposals(proposed_at DESC)',
+] as const;
 
 /**
  * Schema statements for the Neon/Postgres prototype.
@@ -209,6 +245,7 @@ export const POSTGRES_SCHEMA_STATEMENTS = [
 	'CREATE INDEX IF NOT EXISTS idx_deliveries_status ON webhook_deliveries(status)',
 	'CREATE INDEX IF NOT EXISTS idx_deliveries_retry ON webhook_deliveries(next_retry_at)',
 	...POSTGRES_LENS_FOLLOW_UPS_UPGRADE,
+	...POSTGRES_PROPOSALS_UPGRADE,
 ] as const;
 
 /**
@@ -218,9 +255,13 @@ export const POSTGRES_SCHEMA_STATEMENTS = [
  * AsyncLocalStorage so concurrent operations on one instance never join another
  * caller's open transaction.
  */
+/** Fixed 32-bit advisory lock key ('VIOL') serializing tree writes across Postgres connections. */
+const VIOLET_TREE_WRITE_LOCK_KEY = 1447644756;
+
 export class PostgresDatabase implements Database {
 	private readonly client: PostgresClient;
 	private readonly txExecutor = new AsyncLocalStorage<PostgresQueryable>();
+	private savepointSeq = 0;
 
 	constructor(client: PostgresClient) {
 		this.client = client;
@@ -245,9 +286,9 @@ export class PostgresDatabase implements Database {
 		await this.executor.query(
 			`INSERT INTO nodes (
         id, name, parent_id, type, owner, status, includes, include_policy,
-        tags, created_at, updated_at, deleted_at, sunset_at, replaced_by
+        tags, protected, created_at, updated_at, deleted_at, sunset_at, replaced_by
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14
+        $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14, $15
       )`,
 			[
 				node.id,
@@ -259,6 +300,7 @@ export class PostgresDatabase implements Database {
 				JSON.stringify(node.includes),
 				node.includePolicy,
 				JSON.stringify(node.tags),
+				Boolean(node.protected),
 				node.createdAt,
 				node.updatedAt,
 				node.deletedAt,
@@ -300,6 +342,9 @@ export class PostgresDatabase implements Database {
 		if (updates.tags !== undefined) {
 			const placeholder = bindParam(params, JSON.stringify(updates.tags));
 			setClauses.push(`tags = ${placeholder}::jsonb`);
+		}
+		if (updates.protected !== undefined) {
+			setClauses.push(`protected = ${bindParam(params, Boolean(updates.protected))}`);
 		}
 		if (updates.updatedAt !== undefined) {
 			setClauses.push(`updated_at = ${bindParam(params, updates.updatedAt)}`);
@@ -895,8 +940,143 @@ export class PostgresDatabase implements Database {
 		);
 	}
 
-	async transaction<T>(fn: () => Promise<T>): Promise<T> {
-		return this.client.transaction((tx) => this.txExecutor.run(tx, fn));
+	async createProposal(proposal: Proposal): Promise<void> {
+		await this.executor.query(
+			`INSERT INTO proposals (
+        id, node_id, changes, reason, status, proposed_by, proposed_at,
+        approved_by, approved_at, declined_by, declined_at, decline_reason,
+        stale_at, revert_of, impact
+      ) VALUES (
+        $1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb
+      )`,
+			[
+				proposal.id,
+				proposal.nodeId,
+				JSON.stringify(proposal.changes),
+				proposal.reason,
+				proposal.status,
+				proposal.proposedBy,
+				proposal.proposedAt,
+				proposal.approvedBy,
+				proposal.approvedAt,
+				proposal.declinedBy,
+				proposal.declinedAt,
+				proposal.declineReason,
+				proposal.staleAt,
+				proposal.revertOf,
+				JSON.stringify(proposal.impact),
+			],
+		);
+	}
+
+	async getProposal(id: string, options?: { forUpdate?: boolean }): Promise<Proposal | null> {
+		const lock = options?.forUpdate && this.txExecutor.getStore() ? ' FOR UPDATE' : '';
+		const rows = await this.executor.query<ProposalRow>(
+			`SELECT * FROM proposals WHERE id = $1${lock}`,
+			[id],
+		);
+		return rows[0] ? rowToProposal(rows[0]) : null;
+	}
+
+	async updateProposal(id: string, updates: ProposalUpdate): Promise<void> {
+		const setClauses: string[] = [];
+		const params: unknown[] = [];
+		if (updates.status !== undefined) {
+			setClauses.push(`status = ${bindParam(params, updates.status)}`);
+		}
+		if (updates.approvedBy !== undefined) {
+			setClauses.push(`approved_by = ${bindParam(params, updates.approvedBy)}`);
+		}
+		if (updates.approvedAt !== undefined) {
+			setClauses.push(`approved_at = ${bindParam(params, updates.approvedAt)}`);
+		}
+		if (updates.declinedBy !== undefined) {
+			setClauses.push(`declined_by = ${bindParam(params, updates.declinedBy)}`);
+		}
+		if (updates.declinedAt !== undefined) {
+			setClauses.push(`declined_at = ${bindParam(params, updates.declinedAt)}`);
+		}
+		if (updates.declineReason !== undefined) {
+			setClauses.push(`decline_reason = ${bindParam(params, updates.declineReason)}`);
+		}
+		if (updates.staleAt !== undefined) {
+			setClauses.push(`stale_at = ${bindParam(params, updates.staleAt)}`);
+		}
+		if (setClauses.length === 0) return;
+		const idPlaceholder = bindParam(params, id);
+		await this.executor.query(
+			`UPDATE proposals SET ${setClauses.join(', ')} WHERE id = ${idPlaceholder}`,
+			params,
+		);
+	}
+
+	async listProposals(query?: ProposalListQuery): Promise<ProposalListPage> {
+		const conditions: string[] = [];
+		const params: unknown[] = [];
+		if (query?.status !== undefined) {
+			conditions.push(`status = ${bindParam(params, query.status)}`);
+		}
+		if (query?.nodeIds !== undefined) {
+			if (query.nodeIds.length === 0) {
+				return { proposals: [], total: 0 };
+			}
+			const placeholders = query.nodeIds.map((nodeId) => bindParam(params, nodeId));
+			conditions.push(`node_id IN (${placeholders.join(', ')})`);
+		}
+		if (query?.proposedBy !== undefined) {
+			conditions.push(`proposed_by = ${bindParam(params, query.proposedBy)}`);
+		}
+		const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+		const countRows = await this.executor.query<{ count: string | number }>(
+			`SELECT COUNT(*) AS count FROM proposals ${where}`,
+			params,
+		);
+		const total = Number(countRows[0]?.count ?? 0);
+		const limit = query?.limit ?? 50;
+		const offset = query?.offset ?? 0;
+		const listParams = [...params];
+		const limitPlaceholder = bindParam(listParams, limit);
+		const offsetPlaceholder = bindParam(listParams, offset);
+		const rows = await this.executor.query<ProposalRow>(
+			`SELECT * FROM proposals ${where} ORDER BY proposed_at DESC, id DESC LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`,
+			listParams,
+		);
+		return {
+			proposals: rows.map(rowToProposal),
+			total,
+		};
+	}
+
+	async transaction<T>(fn: () => Promise<T>, options?: TransactionOptions): Promise<T> {
+		const activeTx = this.txExecutor.getStore();
+		if (activeTx) {
+			const sp = `violet_sp_${++this.savepointSeq}`;
+			await activeTx.query(`SAVEPOINT ${sp}`);
+			try {
+				if (options?.lockTree) {
+					await activeTx.query('SELECT pg_advisory_xact_lock($1)', [VIOLET_TREE_WRITE_LOCK_KEY]);
+				}
+				const result = await fn();
+				await activeTx.query(`RELEASE SAVEPOINT ${sp}`);
+				return result;
+			} catch (error) {
+				try {
+					await activeTx.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+					await activeTx.query(`RELEASE SAVEPOINT ${sp}`);
+				} catch {
+					// Preserve the original callback error if rollback fails.
+				}
+				throw error;
+			}
+		}
+		return this.client.transaction((tx) =>
+			this.txExecutor.run(tx, async () => {
+				if (options?.lockTree) {
+					await tx.query('SELECT pg_advisory_xact_lock($1)', [VIOLET_TREE_WRITE_LOCK_KEY]);
+				}
+				return fn();
+			}),
+		);
 	}
 }
 
@@ -912,9 +1092,28 @@ interface NodeRow {
 	includes: unknown;
 	include_policy: string;
 	tags: unknown;
+	protected?: boolean | null;
 	created_at: string | Date;
 	updated_at: string | Date;
 	deleted_at: string | Date | null;
+}
+
+interface ProposalRow {
+	id: string;
+	node_id: string;
+	changes: unknown;
+	reason: string | null;
+	status: string;
+	proposed_by: string;
+	proposed_at: string | Date;
+	approved_by: string | null;
+	approved_at: string | Date | null;
+	declined_by: string | null;
+	declined_at: string | Date | null;
+	decline_reason: string | null;
+	stale_at: string | Date | null;
+	revert_of: string | null;
+	impact: unknown;
 }
 
 interface OperationRow {
@@ -1027,9 +1226,30 @@ function rowToNode(row: NodeRow): Node {
 		includes: parseJsonArray(row.includes),
 		includePolicy: row.include_policy as Node['includePolicy'],
 		tags: parseJsonArray(row.tags),
+		...(row.protected ? { protected: true } : {}),
 		createdAt: toIsoString(row.created_at) || new Date(0).toISOString(),
 		updatedAt: toIsoString(row.updated_at) || new Date(0).toISOString(),
 		deletedAt: toIsoString(row.deleted_at),
+	};
+}
+
+function rowToProposal(row: ProposalRow): Proposal {
+	return {
+		id: row.id,
+		nodeId: row.node_id,
+		changes: parseJson<Proposal['changes']>(row.changes),
+		reason: row.reason,
+		status: row.status as Proposal['status'],
+		proposedBy: row.proposed_by,
+		proposedAt: toIsoString(row.proposed_at) || new Date(0).toISOString(),
+		approvedBy: row.approved_by,
+		approvedAt: toIsoString(row.approved_at),
+		declinedBy: row.declined_by,
+		declinedAt: toIsoString(row.declined_at),
+		declineReason: row.decline_reason,
+		staleAt: toIsoString(row.stale_at),
+		revertOf: row.revert_of,
+		impact: parseJson<Proposal['impact']>(row.impact),
 	};
 }
 

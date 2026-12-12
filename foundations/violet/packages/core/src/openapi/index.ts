@@ -688,7 +688,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 					tags: ['analyze'],
 					summary: 'Preview token changes on a node without writing them',
 					description:
-						'Dry-runs add, override, subtract and reset changes on a read-only overlay. Reports every node the change reaches (via inheritance, include or copy) with before → after cells, its effect (changes, added, removed, shielded, unaffected, unresolved), introduced and resolved constraint violations, and the CLI commands that would apply the change. Nothing is written.',
+						'Dry-runs add, override, subtract and reset changes on a read-only overlay. Summary covers every affected node in the tree (or bound branch), while `nodes` returns a page of up to 200 affected nodes (controlled by `limit` and `offset`, with `page: { total, offset, limit, hasMore }` when paged), each with before → after cells, its effect (changes, added, removed, shielded, unaffected, unresolved), introduced and resolved constraint violations, and the CLI commands that would apply the change. Nothing is written.',
 					requestBody: {
 						required: true,
 						content: {
@@ -965,6 +965,11 @@ function baseSpec(options: OpenApiSpecOptions) {
 						tags: { type: 'array', items: { type: 'string' } },
 						includes: { type: 'array', items: { type: 'string' } },
 						includePolicy: { type: 'string', enum: ['merge', 'override'] },
+						protected: {
+							type: 'boolean',
+							description:
+								'When true, changes that reach this node must go through a proposal and be applied by a key with changes:approve',
+						},
 					},
 				},
 				SpecimenMapInput: {
@@ -1019,6 +1024,19 @@ function baseSpec(options: OpenApiSpecOptions) {
 							},
 						},
 						includeViolations: { type: 'boolean', default: true },
+						limit: {
+							type: 'integer',
+							minimum: 1,
+							maximum: 200,
+							default: 200,
+							description: 'Maximum number of affected nodes to return per page (max 200)',
+						},
+						offset: {
+							type: 'integer',
+							minimum: 0,
+							default: 0,
+							description: 'Number of affected nodes to skip when paging through large trees',
+						},
 					},
 				},
 				CommandRequest: {
@@ -1048,7 +1066,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 								code: {
 									type: 'string',
 									description:
-										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, INSUFFICIENT_SCOPE (403, with error.details.scopes), ORIGIN_NOT_ALLOWED (403, a page key used from an origin it does not list), COMMAND_NOT_ALLOWED, NOT_FOUND, PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
+										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR, OPERATION_NOT_ALLOWED) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, FORBIDDEN (403, e.g. self-approval or out-of-branch approval), INSUFFICIENT_SCOPE (403, with error.details.scopes), ORIGIN_NOT_ALLOWED (403, a page key used from an origin it does not list), COMMAND_NOT_ALLOWED, NOT_FOUND, CONFLICT (409, e.g. stale or already-decided proposal), PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
 								},
 								message: { type: 'string' },
 								suggestion: { type: 'string' },

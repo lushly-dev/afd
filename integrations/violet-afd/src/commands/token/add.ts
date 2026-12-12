@@ -6,33 +6,32 @@ import {
 } from '@lushly-dev/violet-core/engine';
 import { success } from '../../types/command-result.js';
 import { mutationStamp } from '../context-sources.js';
-import { analysisFailure, collectRefs, coreScope, resolveBoundScope } from '../node-scope.js';
-import type { CommandContext } from '../registry.js';
-import { VIOLET_EXPOSE, defineVioletCommand } from '../registry.js';
+import { analysisFailure } from '../node-scope.js';
+import { defineProtectedTokenCommand } from '../proposals/protection.js';
 
 /**
  * violet-token-add command
  *
  * Add a new token to a node. The token must not exist in ancestors.
  */
-export const tokenAddCommand = defineVioletCommand<typeof InputSchema, Output>({
+export const tokenAddCommand = defineProtectedTokenCommand<typeof InputSchema, Output>({
 	name: 'violet-token-add',
 	description: 'Add a new token to a node',
-	category: 'token',
-	mutation: true,
-	expose: VIOLET_EXPOSE,
-	nodeScope: { mode: 'subtree', refs: (input) => collectRefs(input.nodeId as string) },
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
-
-	async handler(rawInput, context: CommandContext) {
-		const bound = await resolveBoundScope(context);
+	toChange: (input) => ({
+		nodeId: input.nodeId,
+		change: {
+			type: 'add',
+			tokenId: input.tokenId,
+			value: input.value,
+			...(input.metadata ? { metadata: input.metadata } : {}),
+			...(input.reason !== undefined ? { reason: input.reason } : {}),
+		},
+	}),
+	async execute(input, scope, bound, context) {
 		try {
-			const { change, node } = await addToken(
-				coreScope(context, bound),
-				rawInput,
-				mutationStamp(context),
-			);
+			const { change, node } = await addToken(scope, input, mutationStamp(context));
 			return success(change, {
 				reasoning: `Added token '${change.tokenId}' to node '${change.nodeId}'`,
 				sources: [

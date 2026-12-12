@@ -13,3 +13,4 @@ export * from './constraint.js';
 export * from './webhook.js';
 export * from './snapshot.js';
 export * from './specimen.js';
+export * from './proposal.js';

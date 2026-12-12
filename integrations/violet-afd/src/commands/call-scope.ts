@@ -14,7 +14,7 @@
  * such a caller is already past every key. Commands without `access` run as they always have.
  */
 
-import { ROOT_SCOPE } from '@lushly-dev/violet-core/keys';
+import { API_KEY_SCOPES, ROOT_SCOPE, hasWriteScope } from '@lushly-dev/violet-core/keys';
 import { z } from 'zod';
 import type { CommandResult } from '../types/command-result.js';
 import { canonicalCommandName } from './legacy-names.js';
@@ -63,10 +63,16 @@ export function isRootScope(scope: CallScope): boolean {
  * The scope of a page's key (phase B3): the resolved values of the key's node and the nodes under it,
  * as the runtime reads them at `GET /api/v1/nodes/{id}/tokens`, and nothing else.
  */
-export const THEME_READ_SCOPE = 'theme:read';
+export const THEME_READ_SCOPE = API_KEY_SCOPES.themeRead;
+
+/**
+ * Proposal approval and node protection scope (phase E2, #3633). Not covered by broad `write`, and
+ * mutually exclusive with any write scope on non-root keys.
+ */
+export const CHANGES_APPROVE_SCOPE = API_KEY_SCOPES.changesApprove;
 
 /** The scope that covers `violet-token-resolve` in full, lineage included. */
-const TOKENS_READ_SCOPE = 'tokens:read';
+const TOKENS_READ_SCOPE = API_KEY_SCOPES.tokensRead;
 
 /**
  * Narrow scopes a broader resource scope also covers. `theme:read` is the one read `tokens:read`
@@ -173,6 +179,44 @@ export const COMMAND_REQUIRED_SCOPES: Readonly<Record<string, readonly string[]>
 	'violet-webhook-delete': ['write'],
 	'violet-webhook-test': ['write'],
 	'violet-webhook-logs': ['read'],
+
+	'violet-proposal-create': ['tokens:write'],
+	'violet-proposal-list': ['nodes:read'],
+	'violet-proposal-get': ['nodes:read'],
+	'violet-proposal-apply': [CHANGES_APPROVE_SCOPE],
+	'violet-proposal-revert': ['tokens:write'],
+};
+
+/**
+ * Commands satisfied when the caller holds AT LEAST ONE of the listed scopes (checked before
+ * input validation or lookup). `violet-proposal-decline` admits either `changes:approve` or the
+ * proposing key (`tokens:write`), then verifies proposer ownership after bound-scope lookup.
+ */
+export const COMMAND_ANY_OF_SCOPES: Readonly<Record<string, readonly string[]>> = {
+	'violet-proposal-decline': [CHANGES_APPROVE_SCOPE, 'tokens:write'],
+};
+
+/**
+ * Determine which scopes `violet-node-update` needs from its raw input before lookup:
+ * setting or clearing `protected` alone requires `changes:approve` (and no write scope);
+ * updating any other field requires `nodes:write`; updating both requires both.
+ */
+export function nodeUpdateRequiredScopes(input: unknown): readonly string[] {
+	if (!isRecord(input) || !isRecord(input.updates)) return ['nodes:write'];
+	const entries = Object.entries(input.updates).filter(([, value]) => value !== undefined);
+	const touchesProtected = entries.some(([key]) => key === 'protected');
+	const touchesOther = entries.some(([key]) => key !== 'protected');
+	if (touchesProtected && !touchesOther) return [CHANGES_APPROVE_SCOPE];
+	if (touchesProtected && touchesOther) return ['nodes:write', CHANGES_APPROVE_SCOPE];
+	return ['nodes:write'];
+}
+
+/**
+ * Commands whose required scopes depend on the raw input (replacing `COMMAND_REQUIRED_SCOPES`).
+ * Read before input validation and before any record is looked up.
+ */
+const COMMAND_DYNAMIC_SCOPES: Readonly<Record<string, (input: unknown) => readonly string[]>> = {
+	'violet-node-update': nodeUpdateRequiredScopes,
 };
 
 /**
@@ -238,30 +282,83 @@ export function checkCommandAccess(
 		};
 	}
 
+	// Separation of duties fails closed across every authenticated command (phase E2)
+	const separationRefusal = checkApproveWriteSeparation(parsed);
+	if (separationRefusal) return separationRefusal;
+
 	// An old name (#1781) needs what the command it now names needs
 	const name = canonicalCommandName(command.name);
-	const required = [
-		...(Object.hasOwn(COMMAND_REQUIRED_SCOPES, name)
+
+	// Alternative-scope commands (e.g. violet-proposal-decline: changes:approve OR proposing key)
+	if (Object.hasOwn(COMMAND_ANY_OF_SCOPES, name)) {
+		const options = COMMAND_ANY_OF_SCOPES[name];
+		if (options.some((req) => scopesAllow(parsed.scopes, req))) return null;
+		const list = options.map((req) => `'${req}'`).join(' or ');
+		return {
+			success: false,
+			error: {
+				code: 'INSUFFICIENT_SCOPE',
+				message: `${command.name} requires ${list}; this key is ${describeScope(parsed)}`,
+				suggestion: `Use a key with ${list}; ask whoever holds the deployment root key to make one`,
+				retryable: false,
+				details: { scopes: [...options], bound: parsed.node ?? null },
+			},
+		};
+	}
+
+	const baseRequired = Object.hasOwn(COMMAND_DYNAMIC_SCOPES, name)
+		? COMMAND_DYNAMIC_SCOPES[name](input)
+		: Object.hasOwn(COMMAND_REQUIRED_SCOPES, name)
 			? COMMAND_REQUIRED_SCOPES[name]
 			: command.mutation === false
 				? ['read']
-				: ['write']),
+				: ['write'];
+	const required = [
+		...baseRequired,
 		...(Object.hasOwn(COMMAND_INPUT_SCOPES, name) ? COMMAND_INPUT_SCOPES[name](input) : []),
 	];
 	const missing = [...new Set(required)].filter((req) => !scopesAllow(parsed.scopes, req));
 	if (missing.length === 0) return null;
 
 	const list = missing.map((req) => `'${req}'`).join(', ');
+	const needsApprove = missing.includes(CHANGES_APPROVE_SCOPE);
+	const suggestion = needsApprove
+		? `Use a key with ${list} ('${CHANGES_APPROVE_SCOPE}' is not covered by 'write', and a key cannot hold both); ask whoever holds the deployment root key to make one`
+		: `Use a key with ${list} (the broad 'read' or 'write' scope covers every resource scope of that kind); ask whoever holds the deployment root key to make one`;
 	return {
 		success: false,
 		error: {
 			code: 'INSUFFICIENT_SCOPE',
 			message: `${command.name} requires scope${missing.length > 1 ? 's' : ''} ${list}; this key is ${describeScope(parsed)}`,
-			suggestion: `Use a key with ${list} (the broad 'read' or 'write' scope covers every resource scope of that kind); ask whoever holds the deployment root key to make one`,
+			suggestion,
 			retryable: false,
 			details: { scopes: [...missing], bound: parsed.node ?? null },
 		},
 	};
+}
+
+/**
+ * Defense-in-depth check: a non-root key cannot hold `changes:approve` together with any write
+ * scope (separation of duties, phase E2). Returns a `FORBIDDEN` refusal when violated, or null.
+ */
+export function checkApproveWriteSeparation(
+	scope: CallScope | undefined,
+): CommandResult<never> | null {
+	if (!scope) return null;
+	const parsed = parseCallScope(scope);
+	if (!parsed || isRootScope(parsed)) return null;
+	if (parsed.scopes.includes(CHANGES_APPROVE_SCOPE) && hasWriteScope(parsed.scopes)) {
+		return {
+			success: false,
+			error: {
+				code: 'FORBIDDEN',
+				message: `Key '${parsed.key}' holds '${CHANGES_APPROVE_SCOPE}' together with a write scope, which violates separation of duties`,
+				suggestion: `Revoke this key and use separate keys for writing and for '${CHANGES_APPROVE_SCOPE}'`,
+				retryable: false,
+			},
+		};
+	}
+	return null;
 }
 
 function describeScope(scope: CallScope | null): string {

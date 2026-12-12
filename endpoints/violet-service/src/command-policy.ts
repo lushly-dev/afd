@@ -14,6 +14,8 @@ import { API_SCOPES } from './api-keys.js';
 export type CommandRoutePolicy =
 	/** The key must hold every scope listed (`read` and `write` cover a resource scope of their kind). */
 	| { readonly scopes: readonly string[] }
+	/** The key must satisfy at least one scope set (the registry enforces input/ownership rules). */
+	| { readonly anyOf: readonly (readonly string[])[] }
 	/** Only the root key: the registry refuses everyone else (`access: 'root'`). */
 	| { readonly root: true }
 	/** Never run over HTTP, for the reason given. */
@@ -25,6 +27,7 @@ const tokensRead = { scopes: [API_SCOPES.tokensRead] } as const;
 const tokensWrite = { scopes: [API_SCOPES.tokensWrite] } as const;
 const exportRead = { scopes: [API_SCOPES.exportRead] } as const;
 const analyzeRead = { scopes: [API_SCOPES.analyzeRead] } as const;
+const changesApprove = { scopes: [API_SCOPES.changesApprove] } as const;
 /** A tree import creates nodes and writes their tokens. */
 const importWrite = { scopes: [API_SCOPES.nodesWrite, API_SCOPES.tokensWrite] } as const;
 const root = { root: true } as const;
@@ -45,7 +48,8 @@ export const COMMAND_ROUTE_POLICY: Readonly<Record<string, CommandRoutePolicy>> 
 	'violet-node-create': nodesWrite,
 	'violet-node-get': nodesRead,
 	'violet-node-list': nodesRead,
-	'violet-node-update': nodesWrite,
+	// Setting/clearing `protected` alone needs `changes:approve`; other fields need `nodes:write` (checked by registry)
+	'violet-node-update': { anyOf: [[API_SCOPES.nodesWrite], [API_SCOPES.changesApprove]] },
 	'violet-node-delete': nodesWrite,
 	'violet-node-graph': tokensRead,
 
@@ -90,6 +94,14 @@ export const COMMAND_ROUTE_POLICY: Readonly<Record<string, CommandRoutePolicy>> 
 
 	'violet-specimen-get': tokensRead,
 	'violet-specimen-set': tokensWrite,
+
+	'violet-proposal-create': tokensWrite,
+	'violet-proposal-list': nodesRead,
+	'violet-proposal-get': nodesRead,
+	'violet-proposal-apply': changesApprove,
+	// Open to an approving key or the proposing key withdrawing its own (ownership checked by registry)
+	'violet-proposal-decline': { anyOf: [[API_SCOPES.changesApprove], [API_SCOPES.tokensWrite]] },
+	'violet-proposal-revert': tokensWrite,
 
 	'violet-key-create': root,
 	'violet-key-list': root,

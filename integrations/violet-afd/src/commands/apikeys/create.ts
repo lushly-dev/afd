@@ -9,6 +9,7 @@ import {
 	KNOWN_API_KEY_SCOPES,
 	MIN_API_KEY_TOKEN_LENGTH,
 	generateApiKeyToken,
+	hasWriteScope,
 	hashApiKeyToken,
 } from './keys.js';
 import { parseExplicitUtcTimestamp } from './store.js';
@@ -125,6 +126,14 @@ export const apiKeysCreateCommand = defineVioletCommand<
 				message: `A page's key ('${API_KEY_SCOPES.themeRead}') lists the origins it may be used from, which an offline seed does not carry`,
 				suggestion:
 					"Make the page's key on the hosted service with violet-key-create, the root key, a node and its origins",
+			});
+		}
+
+		if (scopes.includes(API_KEY_SCOPES.changesApprove) && hasWriteScope(scopes)) {
+			return failure({
+				code: ErrorCodes.VALIDATION_ERROR,
+				message: `A key cannot hold '${API_KEY_SCOPES.changesApprove}' together with a write scope`,
+				suggestion: `Keep writing and '${API_KEY_SCOPES.changesApprove}' on separate keys`,
 			});
 		}
 

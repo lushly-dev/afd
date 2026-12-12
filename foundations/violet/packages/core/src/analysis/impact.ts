@@ -17,28 +17,39 @@ import {
 	subtractToken,
 } from '../token-mutations.js';
 import { TokenDomainError } from '../tokens.js';
-import { ErrorCodes } from '../types/error-codes.js';
 import type { Node } from '../types/node.js';
 import { TokenMetadataSchema, TokenValueSchema } from '../types/token.js';
-import {
-	MAX_MATRIX_NODES,
-	type MatrixCell,
-	MatrixCellSchema,
-	computeTokenMatrix,
-} from './matrix.js';
+import { type MatrixCell, MatrixCellSchema, computeTokenMatrix } from './matrix.js';
 import {
 	type AnalysisScope,
 	NodeNotFoundError,
 	type ResolvedBoundScope,
+	UNRESOLVED_REFERENCE,
+	UNRESOLVED_REFERENCE_TEXT,
 	assertInBoundSubtree,
 	isVisibleSource,
+	namesUnknownToken,
 	redactNodeForScope,
+	sanitizeResolutionError,
 } from './scope.js';
 import { selectSubtree } from './subtree.js';
 import { type NodeViolation, NodeViolationSchema, nodeViolations } from './violations.js';
 
 /** Upper bound on proposed changes in one preview */
 export const MAX_IMPACT_CHANGES = 50;
+
+/** Largest page of affected nodes returned at once; page through more with `offset`. */
+export const MAX_IMPACT_NODE_PAGE = 200;
+
+/** Pagination metadata for `violet-change-impact` and `violet-proposal-get` node lists. */
+export const ImpactPageSchema = z.object({
+	total: z.number(),
+	offset: z.number(),
+	limit: z.number(),
+	hasMore: z.boolean(),
+});
+
+export type ImpactPage = z.infer<typeof ImpactPageSchema>;
 
 const tokenId = z.string().min(1);
 
@@ -71,6 +82,10 @@ export const ChangeImpactInputSchema = z.object({
 	nodeId: z.string().min(1),
 	changes: z.array(ImpactChangeSchema).min(1).max(MAX_IMPACT_CHANGES),
 	includeViolations: z.boolean().optional().default(true), // Diff constraint violations per node
+	/** Affected nodes per page (defaults to returning all up to 200, or 200 when more are reached) */
+	limit: z.number().int().min(1).max(MAX_IMPACT_NODE_PAGE).optional(),
+	/** Zero-based offset into the affected nodes list */
+	offset: z.number().int().min(0).optional().default(0),
 });
 
 /**
@@ -103,7 +118,7 @@ export const ImpactViaSchema = z.enum(['direct', 'inheritance', 'include', 'copy
 
 export type ImpactVia = z.infer<typeof ImpactViaSchema>;
 
-const ImpactTokenSchema = z.object({
+export const ImpactTokenSchema = z.object({
 	tokenId: z.string(),
 	effect: ImpactEffectSchema,
 	before: MatrixCellSchema,
@@ -116,7 +131,7 @@ const ImpactTokenSchema = z.object({
 	direct: z.boolean(),
 });
 
-const ImpactNodeSchema = z.object({
+export const ImpactNodeSchema = z.object({
 	id: z.string(),
 	name: z.string(),
 	type: z.string(),
@@ -167,13 +182,15 @@ export const ChangeImpactReportSchema = z.object({
 		breakingNodes: z.number(),
 		violationsChecked: z.boolean(),
 	}),
+	/** Set when the affected nodes list is paged (limit/offset given, or more than 200 nodes reached) */
+	page: ImpactPageSchema.optional(),
 });
 
 export type ChangeImpactInput = z.input<typeof ChangeImpactInputSchema>;
 export type ChangeImpactReport = z.infer<typeof ChangeImpactReportSchema>;
 type Output = ChangeImpactReport;
-type ImpactNode = Output['nodes'][number];
-type ImpactToken = ImpactNode['tokens'][number];
+export type ImpactNode = Output['nodes'][number];
+export type ImpactToken = ImpactNode['tokens'][number];
 type ApplyStep = Output['apply'][number];
 
 /** A change the preview could not stage, with the refusal its token change function threw */
@@ -383,14 +400,29 @@ async function stageChange(
 	}
 }
 
-type Reach = { via: ImpactVia; through?: string };
+export type ImpactReach = { via: ImpactVia; through?: string };
+
+/** Collect every live node's copy sources from its stored operations. */
+export async function collectCopySources(
+	db: AnalysisScope['db'],
+	live: readonly Node[],
+): Promise<Map<string, string[]>> {
+	const copySources = new Map<string, string[]>();
+	for (const candidate of live) {
+		const sources = (await db.getOperations(candidate.id))
+			.filter((op) => op.type === 'copy' && op.fromNode)
+			.map((op) => op.fromNode as string);
+		if (sources.length > 0) copySources.set(candidate.id, sources);
+	}
+	return copySources;
+}
 
 /** The affected node a node mixes in or copies from, if any */
 function reachedThrough(
 	node: Node,
-	affected: Map<string, Reach>,
+	affected: Map<string, ImpactReach>,
 	copySources: Map<string, string[]>,
-): Reach | null {
+): ImpactReach | null {
 	const included = (node.includes ?? []).find((id) => affected.has(id));
 	if (included) return { via: 'include', through: included };
 	const copied = (copySources.get(node.id) ?? []).find((id) => affected.has(id));
@@ -402,11 +434,11 @@ function reachedThrough(
  * and its descendants, then (repeatedly) nodes that mix in or copy from an
  * affected node, with their descendants. Cycle-safe.
  */
-function affectedNodes(
+export function affectedNodes(
 	nodeId: string,
-	live: Node[],
+	live: readonly Node[],
 	copySources: Map<string, string[]>,
-): Map<string, Reach> {
+): Map<string, ImpactReach> {
 	const children = new Map<string, Node[]>();
 	for (const node of live) {
 		if (node.parentId) {
@@ -414,11 +446,11 @@ function affectedNodes(
 		}
 	}
 
-	const affected = new Map<string, Reach>();
-	const addTree = (id: string, reach: Reach) => {
+	const affected = new Map<string, ImpactReach>();
+	const addTree = (id: string, reach: ImpactReach) => {
 		if (affected.has(id)) return;
 		affected.set(id, reach);
-		const childReach: Reach = reach.via === 'direct' ? { via: 'inheritance' } : reach;
+		const childReach: ImpactReach = reach.via === 'direct' ? { via: 'inheritance' } : reach;
 		for (const child of children.get(id) ?? []) {
 			addTree(child.id, childReach);
 		}
@@ -447,7 +479,7 @@ function affectedNodes(
 function compareNodes(
 	before: Awaited<ReturnType<typeof computeTokenMatrix>>,
 	after: Awaited<ReturnType<typeof computeTokenMatrix>>,
-	reach: Map<string, Reach>,
+	reach: Map<string, ImpactReach>,
 	changedTokens: string[],
 	changed: { id: string; ancestors: Set<string> },
 	bound: ResolvedBoundScope | null,
@@ -474,8 +506,8 @@ function compareNodes(
 		tokens.sort((a, b) => rank(a) - rank(b) || a.tokenId.localeCompare(b.tokenId));
 
 		const error = column.error ?? before.nodes.find((entry) => entry.id === column.id)?.error;
-		const rawReach = reach.get(column.id) as Reach;
-		const nodeReach: Reach =
+		const rawReach = reach.get(column.id) as ImpactReach;
+		const nodeReach: ImpactReach =
 			rawReach.through && !isVisibleSource(bound, rawReach.through)
 				? { via: rawReach.via }
 				: rawReach;
@@ -523,7 +555,10 @@ async function diffViolations(
 	}
 }
 
-function summarize(nodes: ImpactNode[], violationsChecked: boolean): Output['summary'] {
+export function summarizeImpact(
+	nodes: readonly ImpactNode[],
+	violationsChecked: boolean,
+): Output['summary'] {
 	const effects: Record<ImpactEffect, number> = {
 		changes: 0,
 		added: 0,
@@ -569,18 +604,32 @@ export interface ChangeImpact {
 	node: Node;
 }
 
+/** Options for internal callers (such as proposals) that need every affected node unpaginated. */
+export interface AnalyzeChangeImpactOptions {
+	/** When true, return all affected nodes without pagination (used when storing/comparing proposals). */
+	allNodes?: boolean;
+	/**
+	 * Optional caller bound scope used ONLY during change staging validation (so cycle/depth or
+	 * token-not-found errors never disclose out-of-branch node ids to a bound proposer while the
+	 * stored impact still covers the whole tree).
+	 */
+	stagingBound?: ResolvedBoundScope | null;
+}
+
 /**
  * Preview token changes on a node without writing them (`violet-change-impact`). Each change is
  * staged in order through `addToken`, `overrideToken`, `subtractToken` or `resetToken` on an
  * overlay, drawing from `stamp` as a real change would. Throws `NodeNotFoundError` for a missing
- * node, `ChangePreviewError` for a change its function refuses, and a `VALIDATION_ERROR`
- * `TokenDomainError` when the change reaches more than `MAX_MATRIX_NODES` nodes. A bound caller's
- * changes stay inside its branch, and the preview covers only the branch's nodes.
+ * node and `ChangePreviewError` for a change its function refuses. Works on trees of any size,
+ * paging `nodes` when `limit`/`offset` is given or more than `MAX_IMPACT_NODE_PAGE` nodes are
+ * reached, while `summary` always covers every affected node. A bound caller's changes stay inside
+ * its branch, and the preview covers only the branch's nodes.
  */
 export async function analyzeChangeImpact(
 	scope: AnalysisScope,
 	rawInput: ChangeImpactInput,
 	stamp: MutationStamp,
+	options: AnalyzeChangeImpactOptions = {},
 ): Promise<ChangeImpact> {
 	const { db } = scope;
 	const bound = scope.bound ?? null;
@@ -596,33 +645,26 @@ export async function analyzeChangeImpact(
 	// Stage each change through its own token change function, in order, so later
 	// changes see earlier ones and invalid changes fail the same way
 	const overlay = new OverlayDatabase(db);
-	const stagingScope: AnalysisScope = { db: overlay.stagingView(), bound };
+	const stagingScope: AnalysisScope = {
+		db: overlay.stagingView(),
+		bound: options.stagingBound ?? bound,
+	};
 	const changes: ImpactChange[] = [];
 	for (const change of input.changes) {
 		changes.push(await stageChange(input.nodeId, change, stagingScope, stamp));
 	}
 
-	// The affected set: descendants, then mix-ins and borrows of anything affected
+	// The affected set: descendants, then mix-ins and borrows of anything affected.
+	// Traverse all stored nodes (including soft-deleted intermediates that `resolveChainState`
+	// still follows through stored copy/include edges), then keep only live columns.
+	const allStoredNodes = await db.listNodes();
+	const copySources = await collectCopySources(db, allStoredNodes);
+	const reach = affectedNodes(input.nodeId, allStoredNodes, copySources);
 	const live = (await selectSubtree(db)) ?? [];
-	const copySources = new Map<string, string[]>();
-	for (const candidate of live) {
-		const sources = (await db.getOperations(candidate.id))
-			.filter((op) => op.type === 'copy' && op.fromNode)
-			.map((op) => op.fromNode as string);
-		if (sources.length > 0) copySources.set(candidate.id, sources);
-	}
-	const reach = affectedNodes(input.nodeId, live, copySources);
-	// Cut the preview to the caller's bound branch before counting or capping nodes
+	// Cut the preview to the caller's bound branch before counting or paging nodes
 	const columns = live.filter(
 		(candidate) => reach.has(candidate.id) && (!bound || bound.liveIds.has(candidate.id)),
 	);
-	if (columns.length > MAX_MATRIX_NODES) {
-		throw new TokenDomainError(
-			ErrorCodes.VALIDATION_ERROR,
-			`The change reaches ${columns.length} nodes (max ${MAX_MATRIX_NODES})`,
-			'Preview the change on a node lower in the hierarchy',
-		);
-	}
 
 	// Every change is staged by now, so each side can cache its resolutions
 	// for the rest of this run (the matrix and the violation diff share them)
@@ -640,15 +682,30 @@ export async function analyzeChangeImpact(
 		ancestors: new Set(await db.getAncestryChain(input.nodeId)),
 	};
 	const changedTokens = [...new Set(changes.map((change) => change.tokenId))];
-	const nodes = compareNodes(before, after, reach, changedTokens, changed, bound);
+	const allNodes = compareNodes(before, after, reach, changedTokens, changed, bound);
 	if (input.includeViolations) {
 		const owners = new Map(columns.map((column) => [column.id, column.owner]));
 		const hasReasonAffectingChange = changes.some(
 			(change) => change.type === 'add' || change.type === 'override' || change.type === 'reset',
 		);
-		await diffViolations(nodes, owners, beforeScope, afterScope, hasReasonAffectingChange);
+		await diffViolations(allNodes, owners, beforeScope, afterScope, hasReasonAffectingChange);
 	}
-	const summary = summarize(nodes, input.includeViolations);
+	const summary = summarizeImpact(allNodes, input.includeViolations);
+
+	const shouldPage =
+		!options.allNodes &&
+		(input.limit !== undefined || input.offset > 0 || allNodes.length > MAX_IMPACT_NODE_PAGE);
+	const limit = input.limit ?? MAX_IMPACT_NODE_PAGE;
+	const offset = input.offset;
+	const nodes = shouldPage ? allNodes.slice(offset, offset + limit) : allNodes;
+	const page: ImpactPage | undefined = shouldPage
+		? {
+				total: allNodes.length,
+				offset,
+				limit,
+				hasMore: offset + nodes.length < allNodes.length,
+			}
+		: undefined;
 
 	return {
 		report: {
@@ -657,7 +714,229 @@ export async function analyzeChangeImpact(
 			nodes,
 			apply: changes.map((change) => applyStep(input.nodeId, change)),
 			summary,
+			...(page ? { page } : {}),
 		},
 		node: redactNodeForScope(node, bound),
 	};
+}
+
+/** Redact a MatrixCell stored from an unbound whole-tree impact for a bound caller. */
+function scopeMatrixCell(cell: MatrixCell, bound: ResolvedBoundScope): MatrixCell {
+	const hiddenSource = cell.source !== null && !isVisibleSource(bound, cell.source);
+	const hiddenFromNode = cell.fromNode !== undefined && !isVisibleSource(bound, cell.fromNode);
+	const next: MatrixCell = {
+		...cell,
+		source: hiddenSource ? null : cell.source,
+	};
+	if (hiddenFromNode) {
+		delete next.fromNode;
+	}
+	if (hiddenSource || hiddenFromNode) {
+		next.outsideScope = true;
+	}
+	// Withhold unresolved references for bound callers so a copied broken reference never leaks a sibling token id (#3929)
+	if (next.referenceError) {
+		next.value = UNRESOLVED_REFERENCE;
+		delete next.resolvedValue;
+		delete next.aliasOf;
+		next.referenceError = {
+			code: next.referenceError.code,
+			message: 'Token reference could not be resolved',
+			path: [],
+		};
+	}
+	return next;
+}
+
+/** Redact a stored NodeViolation from an unbound impact for a bound caller (#3929, #4408). */
+function scopeViolation(
+	violation: NodeViolation,
+	entry: ImpactNode,
+	kind: 'introduced' | 'resolved',
+	bound: ResolvedBoundScope,
+): NodeViolation {
+	const sourceVisible = isVisibleSource(bound, violation.source);
+	const token = entry.tokens.find((t) => t.tokenId === violation.tokenId);
+	const cell = token ? (kind === 'introduced' ? token.after : token.before) : undefined;
+	const cellHidden = Boolean(
+		cell &&
+			((cell.source !== null && !isVisibleSource(bound, cell.source)) ||
+				(cell.fromNode !== undefined && !isVisibleSource(bound, cell.fromNode)) ||
+				cell.referenceError),
+	);
+	const valueStr =
+		typeof violation.value === 'string' ? violation.value : JSON.stringify(violation.value ?? '');
+	const valueHasRef =
+		namesUnknownToken(violation.value, new Set()) || /\{[^{}\s]+\}/.test(valueStr);
+	const actualHasRef =
+		violation.actual !== undefined &&
+		(namesUnknownToken(violation.actual, new Set()) || /\{[^{}\s]+\}/.test(violation.actual));
+	const brokenRefCode =
+		violation.code === 'ramp:broken-ref' ||
+		/broken[-_]?ref|unresolved[-_]?ref|reference/i.test(violation.code ?? '');
+	const messageHasRef =
+		/\{[^{}\s]+\}/.test(violation.message) ||
+		/reference|not found|unknown token|circular/i.test(violation.message);
+	const expectedHasRef =
+		violation.expected !== undefined && /\{[^{}\s]+\}/.test(violation.expected);
+	const indirectContrast =
+		!cell &&
+		(violation.code === 'CONTRAST_BELOW_THRESHOLD' || /contrast/i.test(violation.constraintId));
+	const needsRedaction =
+		!sourceVisible ||
+		cellHidden ||
+		valueHasRef ||
+		actualHasRef ||
+		brokenRefCode ||
+		messageHasRef ||
+		expectedHasRef ||
+		indirectContrast;
+
+	if (!needsRedaction) return violation;
+
+	const { expected: _expected, actual, ...rest } = violation;
+	const redactValue = cellHidden || valueHasRef || brokenRefCode || !sourceVisible || messageHasRef;
+	return {
+		...rest,
+		source: sourceVisible ? violation.source : entry.id,
+		value: redactValue ? UNRESOLVED_REFERENCE_TEXT : violation.value,
+		message: `Constraint '${violation.constraintName}' failed on token '${violation.tokenId}'`,
+		...(actual !== undefined ? { actual: UNRESOLVED_REFERENCE_TEXT } : {}),
+	};
+}
+
+/**
+ * Filter and redact an unbound whole-tree `ChangeImpactReport` (such as one stored on a proposal)
+ * for a bound caller: keep only nodes in `bound.liveIds`, withhold cross-branch sources, errors
+ * and violation details, and recompute `summary` over the caller's visible nodes so no outside
+ * node count leaks.
+ */
+export function scopeImpactReport(
+	report: ChangeImpactReport,
+	bound: ResolvedBoundScope | null,
+): ChangeImpactReport {
+	if (!bound) return report;
+	const visibleNodes: ImpactNode[] = report.nodes
+		.filter((entry) => bound.liveIds.has(entry.id))
+		.map((entry) => {
+			const { through, error, violations, ...restNode } = entry;
+			const tokens: ImpactToken[] = entry.tokens.map((token) => {
+				const { shieldedBy, copySourceRemoved, ...restToken } = token;
+				return {
+					...restToken,
+					before: scopeMatrixCell(token.before, bound),
+					after: scopeMatrixCell(token.after, bound),
+					...(shieldedBy && isVisibleSource(bound, shieldedBy) ? { shieldedBy } : {}),
+					...(copySourceRemoved && isVisibleSource(bound, copySourceRemoved)
+						? { copySourceRemoved }
+						: {}),
+				};
+			});
+			return {
+				...restNode,
+				...(through && isVisibleSource(bound, through) ? { through } : {}),
+				...(error !== undefined ? { error: sanitizeResolutionError(new Error(error), bound) } : {}),
+				tokens,
+				violations: {
+					introduced: violations.introduced.map((v) =>
+						scopeViolation(v, entry, 'introduced', bound),
+					),
+					resolved: violations.resolved.map((v) => scopeViolation(v, entry, 'resolved', bound)),
+				},
+			};
+		});
+	return {
+		...report,
+		nodes: visibleNodes,
+		summary: summarizeImpact(visibleNodes, report.summary.violationsChecked),
+	};
+}
+
+/** Recursively sort object keys so JSON comparison is independent of Postgres JSONB key ordering. */
+function canonicalJson(value: unknown): unknown {
+	if (value === null || value === undefined || typeof value !== 'object') return value;
+	if (Array.isArray(value)) return value.map(canonicalJson);
+	const sorted: Record<string, unknown> = {};
+	for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+		const field = (value as Record<string, unknown>)[key];
+		if (field !== undefined) sorted[key] = canonicalJson(field);
+	}
+	return sorted;
+}
+
+/** Canonicalize a `resolvedValue` (which may be a JSON-stringified composite object). */
+function canonicalResolvedValue(value: unknown): unknown {
+	if (typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
+		try {
+			return canonicalJson(JSON.parse(value));
+		} catch {
+			return value;
+		}
+	}
+	return canonicalJson(value);
+}
+
+function canonicalCell(cell: MatrixCell) {
+	return {
+		state: cell.state,
+		value: canonicalJson(cell.value ?? null),
+		resolvedValue: canonicalResolvedValue(cell.resolvedValue ?? null),
+		aliasOf: cell.aliasOf ?? null,
+		referenceError: canonicalJson(cell.referenceError ?? null),
+		source: cell.source,
+		fromNode: cell.fromNode ?? null,
+	};
+}
+
+function canonicalViolations(list: readonly NodeViolation[]) {
+	return [...list]
+		.map((v) => ({
+			tokenId: v.tokenId,
+			constraintId: v.constraintId,
+			code: v.code ?? null,
+			severity: v.severity,
+			source: v.source,
+			value: canonicalResolvedValue(v.value ?? null),
+			expected: canonicalJson(v.expected ?? null),
+			actual: canonicalResolvedValue(v.actual ?? null),
+			message: v.message,
+		}))
+		.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+function canonicalImpactNode(node: ImpactNode) {
+	return {
+		id: node.id,
+		via: node.via,
+		through: node.through ?? null,
+		effect: node.effect,
+		error: node.error ?? null,
+		tokens: [...node.tokens]
+			.map((t) => ({
+				tokenId: t.tokenId,
+				effect: t.effect,
+				direct: t.direct,
+				shieldedBy: t.shieldedBy ?? null,
+				copySourceRemoved: t.copySourceRemoved ?? null,
+				before: canonicalCell(t.before),
+				after: canonicalCell(t.after),
+			}))
+			.sort((a, b) => a.tokenId.localeCompare(b.tokenId)),
+		violations: {
+			introduced: canonicalViolations(node.violations.introduced),
+			resolved: canonicalViolations(node.violations.resolved),
+		},
+	};
+}
+
+/**
+ * Whether two whole-tree `ChangeImpactReport`s describe the exact same effect across every
+ * affected node (used by `violet-proposal-apply` to detect stale proposals).
+ */
+export function impactsEqual(a: ChangeImpactReport, b: ChangeImpactReport): boolean {
+	if (a.nodeId !== b.nodeId) return false;
+	if (a.nodes.length !== b.nodes.length) return false;
+	const aNodes = [...a.nodes].sort((x, y) => x.id.localeCompare(y.id)).map(canonicalImpactNode);
+	const bNodes = [...b.nodes].sort((x, y) => x.id.localeCompare(y.id)).map(canonicalImpactNode);
+	return JSON.stringify(aNodes) === JSON.stringify(bNodes);
 }

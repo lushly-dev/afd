@@ -10,4 +10,5 @@ export {
 	KNOWN_API_KEY_SCOPES,
 	MIN_API_KEY_TOKEN_LENGTH,
 	ROOT_SCOPE,
+	hasWriteScope,
 } from '@lushly-dev/violet-core/keys';

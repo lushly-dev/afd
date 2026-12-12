@@ -104,18 +104,36 @@ export async function computeBatchImpact(
 		})
 	);
 
-	const res = await engine.call<{
+	type ImpactResponse = {
 		summary: {
 			effects: { changes: number; added: number; removed: number; shielded: number };
 			violationsIntroduced: number;
 		};
 		nodes: Array<{ id: string; effect: string; violations: { introduced: unknown[] } }>;
-	}>('violet-change-impact', { nodeId: node, changes: impactChanges }, { appCommand });
-	if (!res.success || !res.data) return res as CommandResult<never>;
+		page?: { total: number; offset: number; limit: number; hasMore: boolean };
+	};
+
+	const rawNodes: ImpactResponse['nodes'] = [];
+	let summary: ImpactResponse['summary'] | undefined;
+	let offset = 0;
+	for (;;) {
+		const res = await engine.call<ImpactResponse>(
+			'violet-change-impact',
+			offset === 0
+				? { nodeId: node, changes: impactChanges }
+				: { nodeId: node, changes: impactChanges, offset },
+			{ appCommand }
+		);
+		if (!res.success || !res.data) return res as CommandResult<never>;
+		summary = res.data.summary;
+		rawNodes.push(...res.data.nodes);
+		if (!res.data.page?.hasMore || res.data.nodes.length === 0) break;
+		offset += res.data.nodes.length;
+	}
 
 	const ordered = orderNodesPreOrder(await db.listNodes());
 	const rank = new Map(ordered.map((n, index) => [n.id, index]));
-	const nodes = [...res.data.nodes]
+	const nodes = [...rawNodes]
 		.sort((a, b) => {
 			const ra = rank.get(a.id);
 			const rb = rank.get(b.id);
@@ -128,12 +146,12 @@ export async function computeBatchImpact(
 			violationsIntroduced: entry.violations.introduced.length,
 		}));
 
-	const { effects } = res.data.summary;
+	const { effects } = summary;
 	return success({
 		summary: {
 			changed: effects.changes + effects.added + effects.removed,
 			shielded: effects.shielded,
-			violationsIntroduced: res.data.summary.violationsIntroduced,
+			violationsIntroduced: summary.violationsIntroduced,
 		},
 		nodes,
 	});
