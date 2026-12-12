@@ -18,6 +18,7 @@ export const testFiles = [
 	'scripts/defect-sweep-commands.test.mjs',
 	'scripts/defect-sweep.test.mjs',
 	'scripts/build-site-afd-theme.test.mjs',
+	'scripts/build-site-umbel.test.mjs',
 	'scripts/build-umbel-person-style.test.mjs',
 	'scripts/umbel-shared-rules.test.mjs',
 	'scripts/commit-credit.test.mjs',
