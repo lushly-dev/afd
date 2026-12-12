@@ -4,7 +4,7 @@
     "name": "lushly-health",
     "version": "0.1.0"
   },
-  "generated_at": "2026-12-12T00:54:15Z",
+  "generated_at": "2026-12-12T23:28:00Z",
   "targets": [
     {
       "id": "afd",
@@ -180,7 +180,7 @@
           "git"
         ],
         "kind": "local_configuration_heuristic",
-        "metric": "1797030342"
+        "metric": "1797115925"
       },
       "remediation": null,
       "schema_version": "1.3"
@@ -227,7 +227,7 @@
     {
       "key": "files_over_warn",
       "label": "Files over size warning",
-      "value": 1004,
+      "value": 1013,
       "unit": "files",
       "direction": "lower_is_better",
       "source": "sweep-bloat"
@@ -243,7 +243,7 @@
     {
       "key": "duplicated_lines",
       "label": "Duplicated lines",
-      "value": 32062,
+      "value": 32220,
       "unit": "lines",
       "direction": "lower_is_better",
       "source": "sweep-bloat"
@@ -251,7 +251,7 @@
     {
       "key": "clone_groups",
       "label": "Clone groups",
-      "value": 650,
+      "value": 656,
       "unit": "groups",
       "direction": "lower_is_better",
       "source": "sweep-bloat"
@@ -275,7 +275,7 @@
     {
       "key": "cognitive_complexity_findings",
       "label": "Functions over cognitive complexity 15",
-      "value": 3672,
+      "value": 3697,
       "unit": "functions",
       "direction": "lower_is_better",
       "source": "cognitive-complexity"
@@ -291,7 +291,7 @@
     {
       "key": "cognitive_complexity_total",
       "label": "Total cognitive complexity",
-      "value": 252167,
+      "value": 254014,
       "unit": "score",
       "direction": "neutral",
       "source": "cognitive-complexity"
@@ -299,7 +299,7 @@
     {
       "key": "cognitive_complexity_functions",
       "label": "Measured functions",
-      "value": 47730,
+      "value": 48109,
       "unit": "functions",
       "direction": "neutral",
       "source": "cognitive-complexity"
@@ -307,7 +307,7 @@
     {
       "key": "test_files_total",
       "label": "Tracked test files",
-      "value": 3325,
+      "value": 3355,
       "unit": "files",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -315,7 +315,7 @@
     {
       "key": "tests_total",
       "label": "Tests across suites",
-      "value": 36997,
+      "value": 37165,
       "unit": "tests",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -323,7 +323,7 @@
     {
       "key": "test_assertions_total",
       "label": "Test assertions across suites",
-      "value": 151773,
+      "value": 152925,
       "unit": "assertions",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -331,7 +331,7 @@
     {
       "key": "tests_skipped",
       "label": "Skipped tests (lexical)",
-      "value": 300,
+      "value": 301,
       "unit": "skips",
       "direction": "lower_is_better",
       "source": "test-counts"
@@ -339,7 +339,7 @@
     {
       "key": "tests_unconditional_skips",
       "label": "Unconditional test skips",
-      "value": 37,
+      "value": 38,
       "unit": "skips",
       "direction": "lower_is_better",
       "source": "test-counts"
@@ -363,7 +363,7 @@
     {
       "key": "scenario_files_total",
       "label": "Scenario files",
-      "value": 370,
+      "value": 371,
       "unit": "files",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -371,7 +371,7 @@
     {
       "key": "scenario_steps_total",
       "label": "Scenario steps",
-      "value": 2333,
+      "value": 2343,
       "unit": "steps",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -379,7 +379,7 @@
     {
       "key": "tests_javascript",
       "label": "JavaScript/TypeScript tests",
-      "value": 19822,
+      "value": 19889,
       "unit": "tests",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -387,7 +387,7 @@
     {
       "key": "tests_python",
       "label": "Python tests",
-      "value": 8824,
+      "value": 8861,
       "unit": "tests",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -395,7 +395,7 @@
     {
       "key": "tests_rust",
       "label": "Rust tests",
-      "value": 7708,
+      "value": 7772,
       "unit": "tests",
       "direction": "higher_is_better",
       "source": "test-counts"
@@ -411,7 +411,7 @@
     {
       "key": "test_change_findings",
       "label": "Test-change findings",
-      "value": 38,
+      "value": 13,
       "unit": "findings",
       "direction": "lower_is_better",
       "source": "test-change-report"
@@ -427,7 +427,7 @@
     {
       "key": "test_fewer_tests_findings",
       "label": "Files with fewer tests",
-      "value": 1,
+      "value": 0,
       "unit": "files",
       "direction": "lower_is_better",
       "source": "test-change-report"
@@ -435,7 +435,7 @@
     {
       "key": "test_skips_added",
       "label": "Skip-added findings",
-      "value": 0,
+      "value": 1,
       "unit": "findings",
       "direction": "lower_is_better",
       "source": "test-change-report"
@@ -443,7 +443,7 @@
     {
       "key": "test_assertions_weakened",
       "label": "Weakened or rewritten assertion findings",
-      "value": 36,
+      "value": 12,
       "unit": "findings",
       "direction": "lower_is_better",
       "source": "test-change-report"
@@ -451,7 +451,7 @@
     {
       "key": "test_configs_changed",
       "label": "Changed test configs or shrinking snapshots",
-      "value": 1,
+      "value": 0,
       "unit": "findings",
       "direction": "lower_is_better",
       "source": "test-change-report"
@@ -459,7 +459,7 @@
     {
       "key": "test_files_changed",
       "label": "Changed test files compared",
-      "value": 202,
+      "value": 93,
       "unit": "files",
       "direction": "neutral",
       "source": "test-change-report"
@@ -467,7 +467,7 @@
     {
       "key": "tests_net_delta",
       "label": "Net test count change on branch",
-      "value": 264,
+      "value": 168,
       "unit": "tests",
       "direction": "higher_is_better",
       "source": "test-change-report"
@@ -475,7 +475,7 @@
     {
       "key": "test_lines_added",
       "label": "Lines added to test files",
-      "value": 18845,
+      "value": 15598,
       "unit": "lines",
       "direction": "neutral",
       "source": "test-change-report"
@@ -483,7 +483,7 @@
     {
       "key": "source_lines_added",
       "label": "Lines added to source files",
-      "value": 17902,
+      "value": 11357,
       "unit": "lines",
       "direction": "neutral",
       "source": "test-change-report"
@@ -491,7 +491,7 @@
     {
       "key": "mixed_lines_added",
       "label": "Lines added to files holding source and tests",
-      "value": 1571,
+      "value": 2017,
       "unit": "lines",
       "direction": "neutral",
       "source": "test-change-report"
@@ -499,7 +499,7 @@
     {
       "key": "test_files_added",
       "label": "New test files",
-      "value": 47,
+      "value": 29,
       "unit": "files",
       "direction": "neutral",
       "source": "test-change-report"
@@ -827,7 +827,7 @@
     {
       "key": "alfred_lint_files_checked",
       "label": "Alfred lint files checked",
-      "value": 1867,
+      "value": 1881,
       "unit": "files",
       "direction": "neutral",
       "source": "alfred"
@@ -923,7 +923,7 @@
     {
       "key": "alfred_result_guards_files_checked",
       "label": "Alfred result-guard test files checked",
-      "value": 641,
+      "value": 644,
       "unit": "files",
       "direction": "neutral",
       "source": "alfred"
