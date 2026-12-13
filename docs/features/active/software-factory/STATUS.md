@@ -526,6 +526,27 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Comparing factory outcomes offline (#5060), 2026-12-13
+
+Script dispatch, native intake and both status views can compare the existing dispatch list
+with an independently verified, complete Trillium opening. The injected snapshot supplies
+the eligible routes, outcomes, readiness and useful work released. Issue wording and
+repository names cannot classify work. Times are UTC Unix milliseconds. The observation
+instant is inclusive and expiry is exclusive. The caller must independently establish
+the local route, any mandatory head, current assignment coverage and comparison authority.
+
+Read `comparison.order` across routes and `localOrder` for this lane and run. Excluded rows
+retain their status. During a fill failure restoration comes first. Other factory ties use
+descending work released and then oldest readiness. Stable ties preserve the upstream order,
+including product rotation. Nothing advances a cursor. Missing or conflicting evidence
+returns unknown. A foreign winner, a mandatory conflict or a different native head cannot
+authorize a skip. The #5038 coverage explanation remains separate and hypothetical.
+
+This is an isolated comparison with synthetic inputs. No CLI input, live source, trigger,
+registration or change to #5057 or #5059 is enabled. Before adoption, reconcile any
+disagreement with the issuer, then recheck the exact winner, authority, coverage, safety
+and capacity at admission. A recommendation never supplies a grant.
+
 #### Completed scopes retain ownership, 2026-12-13 (#5072)
 
 A completed scope can give back execution capacity under the exclusive foreman lease.

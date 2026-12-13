@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_factory_order.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3529dc7fd7fedcb909817bdeab4171586ac3a5c46f5b11ce1d4d3d9581ab10f3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Compare verified opening recommendations offline across intake and both status views (#5060)."
+}

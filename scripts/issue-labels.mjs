@@ -443,6 +443,112 @@ function priorityRank(labels) {
 	return 2;
 }
 
+// Offline only. The trusted adapter supplies the verified #220 opening and the
+// independently established local route, coverage, clock and mandatory head.
+// Never take these from issue text or a command flag. See test_factory_order.py.
+function compareOpening(ready, context) {
+	const unknown = (reason) => ({
+		state: 'unknown',
+		reason,
+		order: null,
+		localOrder: null,
+		excluded: [],
+	});
+	const exact = (value, keys) =>
+		value &&
+		typeof value === 'object' &&
+		!Array.isArray(value) &&
+		Object.keys(value).length === keys.length &&
+		keys.every((k) => Object.hasOwn(value, k));
+	const positive = (v) => Number.isSafeInteger(v) && v > 0;
+	const key = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/%-]{0,511}$/.test(v);
+	const validRoute = (v) =>
+		typeof v.repo === 'string' &&
+		/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/.test(v.repo) &&
+		key(v.lane) &&
+		key(v.run);
+	const { opening: s, route, now, covered, mandatoryHead: head } = context ?? {};
+	if (
+		!exact(context, ['opening', 'route', 'now', 'covered', 'mandatoryHead']) ||
+		(head !== null && !positive(head)) ||
+		!exact(route, ['repo', 'lane', 'run']) ||
+		!validRoute(route) ||
+		!positive(now) ||
+		!exact(s, ['observedAt', 'validUntil', 'complete', 'fillFailure', 'candidates']) ||
+		!positive(s.observedAt) ||
+		!positive(s.validUntil) ||
+		typeof s.complete !== 'boolean' ||
+		typeof s.fillFailure !== 'boolean' ||
+		!Array.isArray(s.candidates)
+	)
+		return unknown('invalid opening');
+	for (const c of s.candidates) {
+		if (
+			!exact(c, [
+				'repo',
+				'lane',
+				'run',
+				'issue',
+				'action',
+				'revision',
+				'outcome',
+				'status',
+				'unblocks',
+				'readySince',
+			]) ||
+			!validRoute(c) ||
+			!key(c.action) ||
+			!key(c.revision) ||
+			!positive(c.issue) ||
+			!positive(c.readySince) ||
+			!Number.isSafeInteger(c.unblocks) ||
+			c.unblocks < 0 ||
+			!['product', 'restore', 'factory'].includes(c.outcome) ||
+			!['eligible', 'held', 'covered', 'incompatible', 'behind-head'].includes(c.status)
+		)
+			return unknown('invalid opening');
+	}
+	if (!s.complete || now < s.observedAt || now >= s.validUntil)
+		return unknown('incomplete or stale opening');
+	if (!Array.isArray(covered) || !covered.every(positive))
+		return unknown('assignment coverage unavailable');
+	const local = (c) => c.repo === route.repo && c.lane === route.lane && c.run === route.run;
+	const seen = new Set(),
+		numbers = new Set(),
+		eligible = [],
+		excluded = [];
+	for (const c of s.candidates) {
+		const id = JSON.stringify([c.repo, c.lane, c.run, c.issue]);
+		if (seen.has(id) || c.readySince > s.observedAt)
+			return unknown('duplicate or future candidate');
+		seen.add(id);
+		if (local(c)) numbers.add(c.issue);
+		if (c.repo === route.repo) {
+			if (c.status === 'eligible' && !ready.includes(c.issue))
+				return unknown('local eligibility disagrees');
+			if (covered.includes(c.issue) !== (c.status === 'covered'))
+				return unknown('assignment coverage disagrees');
+		}
+		if (c.status === 'eligible') eligible.push({ ...c });
+		else excluded.push({ ...c });
+	}
+	if (!ready.every((n) => numbers.has(n))) return unknown('missing local candidate');
+	const tier = (c) =>
+		c.outcome === 'product' ? 2 : s.fillFailure && c.outcome === 'restore' ? 0 : 1;
+	eligible.sort(
+		(a, b) =>
+			tier(a) - tier(b) ||
+			(a.outcome === 'product' ? 0 : b.unblocks - a.unblocks || a.readySince - b.readySince)
+	);
+	const localOrder = eligible.filter(local).map((c) => c.issue);
+	let reason = null;
+	if (head !== null && (head !== ready[0] || head !== localOrder[0]))
+		reason = 'mandatory head differs';
+	else if (!eligible.length) reason = 'no eligible candidate';
+	else if (!local(eligible[0])) reason = 'another route ranks first';
+	return { state: reason ? 'held' : 'verified', reason, order: eligible, localOrder, excluded };
+}
+
 /**
  * The issues a cell may take, in dispatch order, and why each other planned issue is held back.
  * @param {{ number: number, labels: string[], assigned: boolean, createdAt: string, parent?: number | null }[]} issues
@@ -450,7 +556,14 @@ function priorityRank(labels) {
  * @param {{ keys: Set<string> }} trust the trusted authors, as `issueViolations` takes them
  * @param {object | null} windows scripts/release/major-windows.json as `loadWindows` reads it
  */
-export function dispatchOrder(issues, definitions, withOpenPr, trust, windows = null) {
+export function dispatchOrder(
+	issues,
+	definitions,
+	withOpenPr,
+	trust,
+	windows = null,
+	context = undefined
+) {
 	const dispatchable = [];
 	const held = [];
 	for (const issue of issues) {
@@ -475,7 +588,15 @@ export function dispatchOrder(issues, definitions, withOpenPr, trust, windows = 
 			a.createdAt.localeCompare(b.createdAt) ||
 			a.number - b.number
 	);
-	return { dispatchable, held };
+	if (context === undefined) return { dispatchable, held };
+	return {
+		dispatchable,
+		held,
+		comparison: compareOpening(
+			dispatchable.map((i) => i.number),
+			context
+		),
+	};
 }
 
 /** Differences between the definitions and the repository's labels. */

@@ -26,6 +26,7 @@ from botcore_factory.cells import (
     waits_on_owner,
 )
 from botcore_factory.events import open_events, view
+from botcore_factory.factory_order import Opening, unknown
 from botcore_factory.intake import (
     AssignmentSource,
     Backlog,
@@ -98,6 +99,8 @@ def can_start(
     ranking = ready if isinstance(ready, Ranking) else Ranking(list(ready))
     explained = ranking.view()
     answer = _can_start(factory, state, ranking, read)
+    if ranking.comparison is not None:
+        answer["comparison"] = ranking.comparison
     return answer if explained is None else {**answer, "coverage": explained}
 
 
@@ -143,6 +146,14 @@ def _can_start(
     held = ranking.held_reason()
     if held is not None:  # A covered or unknown head is never skipped for a replacement.
         return {"canStartCell": False, "reason": held}
+    # A comparison can veto a recommendation, never replace a mandatory native
+    # head or grant admission. All ordinary safety and coverage gates run first.
+    comparison = ranking.comparison
+    if comparison is not None:
+        if comparison["state"] != "verified":
+            return {"canStartCell": False, "reason": comparison["reason"]}
+        if comparison["localOrder"][0] != ready[0]:
+            return {"canStartCell": False, "reason": "Opening differs from native head; no skip"}
     return {
         "canStartCell": True,
         "plan": describe_plan(choice.plan, choice.ceiling, choice.now or factory.world.clock.now()),
@@ -179,17 +190,27 @@ def waiting_on_owner(state: dict[str, Any], backlog: Backlog) -> int:
 
 
 def shared_ranking(
-    factory: Factory, backlog: Backlog, coverage: AssignmentSource | None
+    factory: Factory,
+    backlog: Backlog,
+    coverage: AssignmentSource | None,
+    opening: Opening | None = None,
 ) -> Ranking:
     """The ranking both views share: with ``coverage`` configured, its trusted snapshot of this
     repository judged at the fake-able clock's now; unconfigured, today's dispatch order."""
     if coverage is None:
-        return rank(backlog, None)
+        return rank(backlog, None, opening=opening)
     try:
         repository = factory.world.github.repository()
     except WorldError as exc:  # A configured read that fails is unknown, never unconfigured.
-        return rank(backlog, Coverage(unknown=f"the repository's name could not be read: {exc}"))
-    return rank(backlog, read_coverage(coverage, repository, backlog.now))
+        return rank(
+            backlog,
+            Coverage(unknown=f"the repository's name could not be read: {exc}"),
+            opening=opening,
+        )
+    verified = read_coverage(coverage, repository, backlog.now)
+    if opening is not None and opening.route.repo != repository:
+        return Ranking(rank(backlog, verified).ready, verified, unknown("repository differs"))
+    return rank(backlog, verified, opening=opening)
 
 
 def lane_status(
@@ -197,6 +218,8 @@ def lane_status(
     limit: int | None,
     cursor: str | None,
     coverage: AssignmentSource | None = None,
+    *,
+    opening: Opening | None = None,
 ) -> dict[str, Any]:
     world = factory.world
     state = factory.store.read()
@@ -252,11 +275,13 @@ def lane_status(
         "dials": dials.values(state["dials"]),
         "diskWarnings": world.machine.disk_warnings(),
         "stalePlans": stale_plan_list(plans),
-        **can_start(factory, state, shared_ranking(factory, backlog, coverage), plans),
+        **can_start(factory, state, shared_ranking(factory, backlog, coverage, opening), plans),
     }
 
 
-def compact_status(factory: Factory, coverage: AssignmentSource | None = None) -> dict[str, Any]:
+def compact_status(
+    factory: Factory, coverage: AssignmentSource | None = None, *, opening: Opening | None = None
+) -> dict[str, Any]:
     """What a woken foreman needs first, carried by every event lane-wait returns.
 
     The queue length always comes from the lane's state; when GitHub cannot be read, the rest
@@ -269,7 +294,7 @@ def compact_status(factory: Factory, coverage: AssignmentSource | None = None) -
     except (Refusal, WorldError) as exc:
         return {**compact, "unavailable": str(exc)}
     try:
-        start = can_start(factory, state, shared_ranking(factory, backlog, coverage))
+        start = can_start(factory, state, shared_ranking(factory, backlog, coverage, opening))
     except (Refusal, WorldError) as exc:  # Delivered events are never lost to a failed read.
         return {**compact, "unavailable": str(exc)}
     return {**compact, **start, "waitingOnOwner": waiting_on_owner(state, backlog)}
