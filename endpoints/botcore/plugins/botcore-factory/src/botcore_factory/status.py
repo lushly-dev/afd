@@ -26,7 +26,15 @@ from botcore_factory.cells import (
     waits_on_owner,
 )
 from botcore_factory.events import open_events, view
-from botcore_factory.intake import Backlog, dispatchable, read_backlog
+from botcore_factory.intake import (
+    AssignmentSource,
+    Backlog,
+    Coverage,
+    Ranking,
+    rank,
+    read_backlog,
+    read_coverage,
+)
 from botcore_factory.labels import NEEDS_OWNER, PARKED
 from botcore_factory.lane_base import counted_ejections
 from botcore_factory.lane_host import read_lane_host
@@ -80,11 +88,26 @@ def plans_or_refusal(factory: Factory) -> list[Plan] | Refusal:
 def can_start(
     factory: Factory,
     state: dict[str, Any],
-    ready: list[int],
+    ready: list[int] | Ranking,
     read: list[Plan] | Refusal | None = None,
 ) -> dict[str, Any]:
     """Whether the foreman may start a cell now: on which plan and issue, or why not. ``read``
-    is the plans a caller already read (lane-status shares one read with stalePlans)."""
+    is the plans a caller already read (lane-status shares one read with stalePlans). With a
+    ``Ranking`` the answer carries its ``coverage`` explanation, and the non-coverage gates
+    still answer first (#5038)."""
+    ranking = ready if isinstance(ready, Ranking) else Ranking(list(ready))
+    explained = ranking.view()
+    answer = _can_start(factory, state, ranking, read)
+    return answer if explained is None else {**answer, "coverage": explained}
+
+
+def _can_start(
+    factory: Factory,
+    state: dict[str, Any],
+    ranking: Ranking,
+    read: list[Plan] | Refusal | None,
+) -> dict[str, Any]:
+    ready = ranking.ready
     overrides = state["dials"]
     if state["lane"].get("draining"):
         return {"canStartCell": False, "reason": "The lane is draining to move hosts: no new cells"}
@@ -117,6 +140,9 @@ def can_start(
         return {"canStartCell": False, "reason": f"The disk is short: {short.message}"}
     if not ready:
         return {"canStartCell": False, "reason": "Nothing is dispatchable: run triage-issues"}
+    held = ranking.held_reason()
+    if held is not None:  # A covered or unknown head is never skipped for a replacement.
+        return {"canStartCell": False, "reason": held}
     return {
         "canStartCell": True,
         "plan": describe_plan(choice.plan, choice.ceiling, choice.now or factory.world.clock.now()),
@@ -152,7 +178,26 @@ def waiting_on_owner(state: dict[str, Any], backlog: Backlog) -> int:
     )
 
 
-def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict[str, Any]:
+def shared_ranking(
+    factory: Factory, backlog: Backlog, coverage: AssignmentSource | None
+) -> Ranking:
+    """The ranking both views share: with ``coverage`` configured, its trusted snapshot of this
+    repository judged at the fake-able clock's now; unconfigured, today's dispatch order."""
+    if coverage is None:
+        return rank(backlog, None)
+    try:
+        repository = factory.world.github.repository()
+    except WorldError as exc:  # A configured read that fails is unknown, never unconfigured.
+        return rank(backlog, Coverage(unknown=f"the repository's name could not be read: {exc}"))
+    return rank(backlog, read_coverage(coverage, repository, backlog.now))
+
+
+def lane_status(
+    factory: Factory,
+    limit: int | None,
+    cursor: str | None,
+    coverage: AssignmentSource | None = None,
+) -> dict[str, Any]:
     world = factory.world
     state = factory.store.read()
     backlog = read_backlog(factory)
@@ -207,11 +252,11 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "dials": dials.values(state["dials"]),
         "diskWarnings": world.machine.disk_warnings(),
         "stalePlans": stale_plan_list(plans),
-        **can_start(factory, state, dispatchable(backlog), plans),
+        **can_start(factory, state, shared_ranking(factory, backlog, coverage), plans),
     }
 
 
-def compact_status(factory: Factory) -> dict[str, Any]:
+def compact_status(factory: Factory, coverage: AssignmentSource | None = None) -> dict[str, Any]:
     """What a woken foreman needs first, carried by every event lane-wait returns.
 
     The queue length always comes from the lane's state; when GitHub cannot be read, the rest
@@ -224,7 +269,7 @@ def compact_status(factory: Factory) -> dict[str, Any]:
     except (Refusal, WorldError) as exc:
         return {**compact, "unavailable": str(exc)}
     try:
-        start = can_start(factory, state, dispatchable(backlog))
+        start = can_start(factory, state, shared_ranking(factory, backlog, coverage))
     except (Refusal, WorldError) as exc:  # Delivered events are never lost to a failed read.
         return {**compact, "unavailable": str(exc)}
     return {**compact, **start, "waitingOnOwner": waiting_on_owner(state, backlog)}

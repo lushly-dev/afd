@@ -7,10 +7,10 @@ claim comments of ``status:in-progress`` issues (``claims``).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from botcore_factory.claims import Claim, current_claim
 from botcore_factory.labels import (
@@ -339,3 +339,252 @@ def not_dispatchable_reasons(
     if orig_status_problems:
         reasons.append(f"breaks a rule: {'; '.join(orig_status_problems)}")
     return reasons
+
+
+# Active batch assignments (lushly-dev/afd#5038)
+
+
+class AssignmentSource(Protocol):
+    """A trusted, read-only boundary onto the staffing coordinator's verified assignment
+    records: ``snapshot`` gives the repository's complete current snapshot and ``head`` the
+    authority's latest ``{generation, sourceRevision}``. Either raises on a failed read."""
+
+    def snapshot(self) -> Mapping[str, Any]: ...
+
+    def head(self) -> Mapping[str, Any]: ...
+
+
+ASSIGNMENT_STATES = frozenset({"active", "released", "superseded"})
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """What one assignment snapshot says covers which issue: ``covering`` maps each issue under
+    verified active coverage to its assignment, or ``unknown`` says why none can be trusted."""
+
+    covering: dict[int, dict[str, Any]] = field(default_factory=dict)
+    unknown: str | None = None
+
+
+class _Untrusted(Exception):
+    pass
+
+
+def _field(record: Mapping[str, Any], key: str, kind: type, where: str) -> Any:
+    value = record.get(key)
+    blank = isinstance(value, str) and not value.strip()
+    negative = isinstance(value, int) and value < 0
+    if not isinstance(value, kind) or isinstance(value, bool) or blank or negative:
+        raise _Untrusted(f"{where} has no valid {key}")
+    return value
+
+
+def _instant(record: Mapping[str, Any], key: str) -> datetime:
+    text = _field(record, key, str, "the snapshot")
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise _Untrusted(f"the snapshot's {key} is not a time: {text}") from exc
+    if at.tzinfo is None:
+        raise _Untrusted(f"the snapshot's {key} has no time zone: {text}")
+    return at
+
+
+def _verify(snapshot: Any, head: Any, repository: str, now: datetime) -> Coverage:
+    if not isinstance(snapshot, Mapping) or not isinstance(head, Mapping):
+        raise _Untrusted("the snapshot or the authority's head is not a record")
+    generation = _field(snapshot, "generation", int, "the snapshot")
+    revision = _field(snapshot, "sourceRevision", str, "the snapshot")
+    _field(snapshot, "authority", str, "the snapshot")
+    named = _field(snapshot, "repository", str, "the snapshot")
+    if named != repository:
+        raise _Untrusted(f"the snapshot is for {named}, not {repository}")
+    if snapshot.get("complete") is not True:
+        raise _Untrusted("the snapshot is not a complete repository snapshot")
+    observed, valid_until = _instant(snapshot, "observedAt"), _instant(snapshot, "validUntil")
+    if observed > now:
+        raise _Untrusted(f"the snapshot was observed in the future ({snapshot['observedAt']})")
+    if now >= valid_until:
+        raise _Untrusted(f"the snapshot expired at {snapshot['validUntil']}")
+    latest = _field(head, "generation", int, "the authority's head")
+    current = _field(head, "sourceRevision", str, "the authority's head")
+    if latest > generation:
+        raise _Untrusted(f"generation {latest} is newer than the snapshot's {generation}")
+    if latest < generation:
+        raise _Untrusted(f"the snapshot's generation {generation} is ahead of its authority's")
+    if current != revision:
+        raise _Untrusted(f"the source revision is now {current}, not the snapshot's {revision}")
+    by_id = _assignments(snapshot)
+    covering: dict[int, dict[str, Any]] = {}
+    for ident, record in by_id.items():
+        for entry in _active_coverage(ident, record, by_id, repository, generation):
+            number = entry["number"]
+            if number in covering:
+                other = covering[number]["assignment"]
+                raise _Untrusted(f"#{number} is in conflict between {other} and {ident}")
+            covering[number] = entry
+    return Coverage(covering)
+
+
+def _assignments(snapshot: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    records = snapshot.get("assignments")
+    if not isinstance(records, list):
+        raise _Untrusted("the snapshot has no assignments list")
+    by_id: dict[str, Mapping[str, Any]] = {}
+    for record in records:
+        if not isinstance(record, Mapping):
+            raise _Untrusted("an assignment is not a record")
+        ident = _field(record, "id", str, "an assignment")
+        if ident in by_id:
+            raise _Untrusted(f"assignment {ident} is listed twice")
+        by_id[ident] = record
+    return by_id
+
+
+def _active_coverage(
+    ident: str,
+    record: Mapping[str, Any],
+    by_id: Mapping[str, Mapping[str, Any]],
+    repository: str,
+    generation: int,
+) -> list[dict[str, Any]]:
+    """What one verified assignment covers: nothing once it was explicitly ended."""
+    where = f"assignment {ident}"
+    if record.get("repository") != repository:
+        raise _Untrusted(f"{where} is for {record.get('repository')}, not {repository}")
+    executor = _field(record, "executor", str, where)
+    scope = _field(record, "scopeRevision", int, where)
+    scoped_at = _field(record, "scopeGeneration", int, where)
+    issues = record.get("issues")
+    if (
+        not isinstance(issues, list)
+        or not issues
+        or any(not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in issues)
+        or len(set(issues)) != len(issues)
+    ):
+        raise _Untrusted(f"{where} has no exact issue membership")
+    state = record.get("state")
+    if not isinstance(state, str) or state not in ASSIGNMENT_STATES:
+        raise _Untrusted(f"{where} is in no known state ({state})")
+    if scoped_at > generation:
+        raise _Untrusted(f"{where}'s scopeGeneration is ahead of the snapshot")
+    if state != "superseded" and record.get("supersededBy") is not None:
+        raise _Untrusted(f"{where} is {state} yet names supersededBy")
+    if state == "active":
+        if record.get("endedGeneration") is not None:
+            raise _Untrusted(f"{where} is active yet names endedGeneration")
+        return [
+            {"number": n, "assignment": ident, "executor": executor, "scopeRevision": scope}
+            for n in issues
+        ]
+    ended = record.get("endedGeneration")
+    if not isinstance(ended, int) or isinstance(ended, bool) or not scoped_at < ended <= generation:
+        raise _Untrusted(f"{where} is {state} without a newer endedGeneration")
+    if state == "superseded":
+        successor = record.get("supersededBy")
+        if not isinstance(successor, str) or successor not in by_id or successor == ident:
+            raise _Untrusted(f"{where} is superseded by {successor}, which is not listed")
+        # The successor's scope is recorded at or after the end, so no cycle or older record
+        # can supersede it.
+        successor_at = by_id[successor].get("scopeGeneration")
+        if (
+            not isinstance(successor_at, int)
+            or isinstance(successor_at, bool)
+            or successor_at < ended
+        ):
+            raise _Untrusted(f"{where} is superseded by {successor}, which is not newer")
+    return []
+
+
+def read_coverage(source: AssignmentSource, repository: str, now: datetime) -> Coverage:
+    """The verified active coverage in ``source``'s snapshot of ``repository`` at ``now``, or
+    why it is unknown. Never raises: a configured read that fails is unknown, not unconfigured.
+    Only an explicit release or supersession at a newer generation ends coverage; there is no
+    grace, no older evidence, and claims, idle members or elapsed time release nothing."""
+    try:
+        snapshot, head = source.snapshot(), source.head()
+    except Exception as exc:  # A trusted boundary that fails is evidence missing, not absent.
+        return Coverage(unknown=f"the assignment snapshot could not be read: {exc}")
+    try:
+        return _verify(snapshot, head, repository, now)
+    except _Untrusted as exc:
+        return Coverage(unknown=str(exc))
+    except Exception as exc:  # Any shape _verify did not foresee is malformed, never a crash.
+        return Coverage(unknown=f"the assignment snapshot is malformed: {exc!r}")
+
+
+@dataclass(frozen=True)
+class Ranking:
+    """The dispatchable issues as both status views rank them. ``order`` keeps dispatch order
+    without the covered issues; it and ``hypothetical_next`` are None when coverage is unknown.
+    ``coverage`` is None when no assignment source is configured: today's answer stands."""
+
+    ready: list[int]
+    coverage: Coverage | None = None
+
+    @property
+    def covered(self) -> list[dict[str, Any]]:
+        if self.coverage is None or self.coverage.unknown:
+            return []
+        return [self.coverage.covering[n] for n in self.ready if n in self.coverage.covering]
+
+    @property
+    def order(self) -> list[int] | None:
+        if self.coverage is None:
+            return list(self.ready)
+        if self.coverage.unknown:
+            return None
+        return [n for n in self.ready if n not in self.coverage.covering]
+
+    @property
+    def hypothetical_next(self) -> int | None:
+        order = self.order
+        return order[0] if order else None
+
+    def view(self) -> dict[str, Any] | None:
+        """The explanation both views carry, or None when unconfigured. A candidate shown here
+        confers no authority to start it."""
+        if self.coverage is None:
+            return None
+        if self.coverage.unknown:
+            return {
+                "state": "unknown",
+                "reason": self.coverage.unknown,
+                "covered": [],
+                "order": None,
+                "hypotheticalNext": None,
+            }
+        return {
+            "state": "verified",
+            "covered": self.covered,
+            "order": self.order,
+            "hypotheticalNext": self.hypothetical_next,
+        }
+
+    def held_reason(self) -> str | None:
+        """Why the first dispatchable issue cannot be reported startable, or None when it can."""
+        if self.coverage is None or not self.ready:
+            return None
+        if self.coverage.unknown:
+            return (
+                f"Assignment coverage is unknown ({self.coverage.unknown}): no dispatchable "
+                "issue can be reported startable or skipped"
+            )
+        head = self.coverage.covering.get(self.ready[0])
+        if head is None:
+            return None
+        covered = (
+            f"#{head['number']} is covered by assignment {head['assignment']} "
+            f"(executor {head['executor']})"
+        )
+        if self.hypothetical_next is None:
+            return f"{covered}, and every dispatchable issue is covered by an active assignment"
+        return (
+            f"{covered}: #{self.hypothetical_next} is the next uncovered issue, hypothetical "
+            "only; coverage confers no selection"
+        )
+
+
+def rank(backlog: Backlog, coverage: Coverage | None) -> Ranking:
+    """The one ranking lane_status and compact_status share."""
+    return Ranking(dispatchable(backlog), coverage)
