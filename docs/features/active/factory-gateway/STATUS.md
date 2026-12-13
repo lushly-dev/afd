@@ -361,6 +361,21 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+- 2026-12-13, [#5076](https://github.com/lushly-dev/afd/issues/5076), isolated
+  [retained assignment write protection](retained-scope.md) in
+  [#5096](https://github.com/lushly-dev/afd/pull/5096). The gateway serializes
+  protection with write effects and preserves uncertain work through restart. Only the
+  matching committed resumption with reacquired capacity can remove protection.
+  Tests use synthetic authority. No command or production supplier is installed.
+  Recovery checkpoints, direct writes and execution controls remain separate.
+  Integration on #5088 checks the resolved claim before a forced release, both
+  ends of a pending push and each affected review target. An unrelated revocation
+  can progress while the protected target stays queued. The seven regressions
+  failed before correction. A further restart regression exposed a resume deadlock.
+  Review requests now retain their original ordering against prior fences so only
+  deferred targets wait for resume. All 86 retained-scope cases passed with
+  `uv run --frozen pytest -q tests/test_gateway_retained*.py` in the factory plugin.
+
 - 2026-12-13, [#4012](https://github.com/lushly-dev/afd/issues/4012), synthetic attach contract.
   The fixture command accepted another launch on the same thread and instance.
   `tests/test_attach_launch_identity.py` keeps that control and exercises a proposed

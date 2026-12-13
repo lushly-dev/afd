@@ -230,6 +230,7 @@ def begin(
     row = {
         "repo": repo,
         "numbers": numbers,
+        "branch": holder["branch"],
         "digest": _digest(ticket),
         "state": "pending",
         "seal": seal,

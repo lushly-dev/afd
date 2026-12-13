@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "603f08cb6936d3684823f27c9fa5568a975c178f66a2edfbe8c5f827dba7ddfa",
+  "current_import_sha256": "ce15cbc752a07d83ef2ba73f76097c64f4c2acab5ef6dede2027b650f4bdf277",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add pre-start issue reservations and authoritative admission verification (#4976); Add pre-start issue reservations, authoritative ownership checks, and fail-closed admission verification (#4976); Authenticate reservation admission against a one-use request challenge (#5019); Guard reservation membership through the gateway claim commit (#5071).; Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Reuse admission receipt digest and validate the TTL before member reads (#5071)."
+  "import_reason": "Add pre-start issue reservations and authoritative admission verification (#4976); Add pre-start issue reservations, authoritative ownership checks, and fail-closed admission verification (#4976); Authenticate reservation admission against a one-use request challenge (#5019); Guard reservation membership through the gateway claim commit (#5071).; Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Reuse admission receipt digest and validate the TTL before member reads (#5071).; Fence gateway effects for a retained assignment under independent authorization (#5076); Check all overlapping gateway mutations and preserve unrelated recovery after restart (#5076)"
 }

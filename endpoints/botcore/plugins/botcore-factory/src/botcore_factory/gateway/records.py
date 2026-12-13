@@ -26,6 +26,7 @@ from botcore_factory.gateway.claims import (
 )
 from botcore_factory.gateway.claims import markers as claim_markers
 from botcore_factory.gateway.github import FEED_SIZE
+from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.reviews import REVIEW, lane_name, lane_refusal, review_key
 from botcore_factory.gateway.service import Gateway, refuse
 from botcore_factory.gateway.state import read_journal
@@ -503,6 +504,10 @@ def review_record(
             "Each review lane may appear once",
             "Merge the repeated lane's verdicts into one entry, then call review-record again",
         )
+    require_writable(gateway.state, repo, branch, head=head)
+    prior = gateway.state.get("reviews", {}).get(review_key(repo, head))
+    if prior:
+        require_writable(gateway.state, repo, prior.get("branch") or "")
     writers.check_review(
         gateway, repo, branch, gateway.state.get("reviews", {}).get(review_key(repo, head))
     )

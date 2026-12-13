@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_retained_derived.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "70060441a39b48e565af75ed39ca1fd192b5b2bdc80718c47ee6dee7b3d5caf1",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Protect resolved release and pending push targets and reconcile disjoint review revocations (#5076)"
+}

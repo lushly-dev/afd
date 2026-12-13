@@ -49,6 +49,7 @@ from botcore_factory.gateway.github import (
     comment_url,
 )
 from botcore_factory.gateway.intake import read_trust
+from botcore_factory.gateway.retained_scope import require_pull, require_writable
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
 from botcore_factory.gateway.state import GatewayState, journal_size
 from botcore_factory.labels import ACCEPTED, PARKED
@@ -67,15 +68,6 @@ HEADS_PREFIX = "refs/heads/"
 RETRY_MS = 2000
 _T = TypeVar("_T")
 MERGEABLE = {"MERGEABLE": "clean", "CONFLICTING": "conflict", "BLOCKED": "blocked"}
-
-
-def _pushed_branch(ref: str) -> str | None:
-    """The branch a pushed ref is (``refs/heads/<branch>`` or the lane's
-    ``refs/factory/queue/<branch>``), the name a review record keeps; None for any other ref."""
-    for prefix in (HEADS_PREFIX, QUEUE_PREFIX):
-        if ref.startswith(prefix):
-            return ref[len(prefix) :]
-    return None
 
 
 class Refusal(Exception):
@@ -644,6 +636,7 @@ class Gateway:
     ) -> CommandResult[Any]:
         """Preflight every member and persist intent before writing to GitHub."""
         self.repo(repo)
+        require_writable(self.state, repo, holder["branch"], issues=numbers)
         writers.refuse_writer(self, "issue-claim")
         self.text(**{f"holder.{key}": value for key, value in holder.items()})
         args = self, repo, numbers, holder, lease_hours, attempt, reservation
@@ -745,6 +738,7 @@ class Gateway:
         self, repo: str, number: int, holder: dict[str, Any], reason: str, force: bool
     ) -> CommandResult[Any]:
         self.repo(repo)
+        require_writable(self.state, repo, holder["branch"], issues=[number])
         writers.refuse_writer(self, "issue-release")
         self.text(reason=reason, **{f"holder.{key}": value for key, value in holder.items()})
         issue = self.issue_or_refuse(repo, number)
@@ -847,6 +841,7 @@ class Gateway:
                 number=number,
             )
 
+        require_writable(self.state, repo, target_claim.branch, issues=[number])
         self.spend("issue-release")
         released = target_claim.holder() if force else holder
         makers.releasing(self, repo, number)
@@ -912,9 +907,12 @@ class Gateway:
         self, repo: str, number: int, add: list[str], remove: list[str]
     ) -> CommandResult[Any]:
         self.repo(repo)
+        require_writable(self.state, repo, issues=[number])
         owner_holds.owner_labels_or_refuse(self, add)
         found = self.github.issue(repo, number)
         issue = found or self.pull_or_refuse(repo, number)
+        if not found:
+            require_pull(self.state, repo, issue)
         self.labels_known(repo, [*add, *remove])
         previous = list(issue.get("labels", []))
         owner_holds.owner_labels_or_refuse(self, add, remove, previous)
@@ -949,10 +947,14 @@ class Gateway:
         self, repo: str, number: int, body: str, dedupe_key: str | None
     ) -> CommandResult[Any]:
         self.repo(repo)
+        require_writable(self.state, repo, issues=[number])
         self.text(body=body, dedupe_key=dedupe_key)
         is_issue = self.github.issue(repo, number) is not None
-        if not is_issue and self.github.pull(repo, number) is None:
-            self.issue_or_refuse(repo, number)
+        if not is_issue:
+            if (pull := self.github.pull(repo, number)) is None:
+                self.issue_or_refuse(repo, number)
+            else:
+                require_pull(self.state, repo, pull)
         url_kind = "issues" if is_issue else "pull"
         if dedupe_key:
             tag = f"<!-- {DEDUPE} {dedupe_key} -->"
@@ -996,19 +998,15 @@ class Gateway:
         self.repo(repo)
         self.text(ref=ref)
         service_refs.check_push_ref(self, repo, ref)
+        ref_key = f"{repo}:{ref}"
+        pushed_refs = dict(self.state.get("pushedRefs", {}))
+        pushed_head, pushed_prev, pending_entry = service_refs.check_retained_push(
+            self, repo, ref, head, pushed_refs.get(ref_key)
+        )
         upload = self.upload_or_refuse(repo, bundle, head)
         self.credit(repo, bundle, upload, head)
         current = self.github.ref(repo, ref)
-        ref_key = f"{repo}:{ref}"
-        pushed_refs = dict(self.state.get("pushedRefs", {}))
-        recorded = pushed_refs.get(ref_key)
-        pushed_head = recorded.get("head") if isinstance(recorded, dict) else recorded
-        pushed_prev = recorded.get("previous") if isinstance(recorded, dict) else None
-        pending_entry = (
-            recorded.get("pending")
-            if isinstance(recorded, dict) and isinstance(recorded.get("pending"), dict)
-            else None
-        )
+        require_writable(self.state, repo, service_refs.target_branch(ref), head=current)
         replayed_confirmed = (
             expected_head is not None
             and current is not None
@@ -1081,7 +1079,9 @@ class Gateway:
             self._update_ref_with_pending(
                 repo, ref, head, current, ref_key, pushed_refs, pushed_head, pushed_prev
             )
-            published = service_reviews.publish_review(self, repo, head, branch=_pushed_branch(ref))
+            published = service_reviews.publish_review(
+                self, repo, head, branch=service_refs.pushed_branch(ref)
+            )
             published += service_security_reviews.publish_security_review(
                 self, repo, head, ref=ref, reconcile=False
             )
@@ -1095,7 +1095,7 @@ class Gateway:
                 self.state.put("pushedRefs", pushed_refs)
             # Reconcile any recorded review check whose publication failed on an earlier try.
             published = service_reviews.publish_review(
-                self, repo, head, reconcile=True, branch=_pushed_branch(ref)
+                self, repo, head, reconcile=True, branch=service_refs.pushed_branch(ref)
             )
             published += service_security_reviews.publish_security_review(
                 self, repo, head, ref=ref, reconcile=True
@@ -1216,6 +1216,8 @@ class Gateway:
         base: str = "main",
     ) -> CommandResult[Any]:
         self.repo(repo)
+        require_writable(self.state, repo, base)
+        require_writable(self.state, repo, branch, issues=closes)
         self.text(branch=branch, base=base, title=title, body=body)
         if not ref_is_well_formed(f"{HEADS_PREFIX}{branch}"):
             raise refuse(
@@ -1239,12 +1241,14 @@ class Gateway:
                 "Remove 'Closes #N' (and fixes, resolves) from the body and pass the issues "
                 "in closes",
             )
-        if self.github.ref(repo, f"{HEADS_PREFIX}{branch}") is None:
+        head = self.github.ref(repo, f"{HEADS_PREFIX}{branch}")
+        if head is None:
             raise refuse(
                 "NO_BRANCH",
                 f"{branch} is not on GitHub",
                 "Push the branch first with branch-push, then call pr-open again",
             )
+        require_writable(self.state, repo, branch, head=head)
         self.claim_lost(repo, closes, branch)
         full = body.rstrip() + "".join(f"\n\nCloses #{n}" for n in closes[:1])
         full += "".join(f"\nCloses #{n}" for n in closes[1:])
@@ -1259,6 +1263,7 @@ class Gateway:
             None,
         )
         if existing is not None:
+            require_pull(self.state, repo, existing)
             if existing.get("author") != self.config.bot:
                 raise refuse(
                     "NOT_GATEWAY_PR",
@@ -1272,29 +1277,21 @@ class Gateway:
                 self.spend("pr-open")
                 self.github.update_pull(repo, existing["number"], title=title, body=full)
             return success(
-                self._opened(existing["number"], False, changed, closes),
+                service_merge.opened(self, existing["number"], False, changed, closes),
                 reasoning=f"Pull request {existing['number']} "
                 f"{'updated' if changed else 'already open'}",
             )
         self.spend("pr-open")
         number = self.github.create_pull(repo, branch, title, full, base=base)
-        return success(self._opened(number, True, False, closes), reasoning=f"Opened {number}")
-
-    def _opened(
-        self, number: int, created: bool, updated: bool, closes: list[int]
-    ) -> dict[str, Any]:
-        return {
-            "number": number,
-            "created": created,
-            "updated": updated,
-            "closes": closes,
-            "author": self.config.bot,
-        }
+        return success(
+            service_merge.opened(self, number, True, False, closes), reasoning=f"Opened {number}"
+        )
 
     def verification_record(
         self, repo: str, head: str, result: str, summary: str
     ) -> CommandResult[Any]:
         self.repo(repo)
+        require_writable(self.state, repo, head=head)
         self.text(summary=summary)
         if not self.github.has_commit(repo, head):
             raise refuse(

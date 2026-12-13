@@ -34,6 +34,7 @@ from botcore.host_http import current_token
 from botcore.host_tokens import TokenRecord, TokenStore
 
 from botcore_factory.gateway.claims import iso, parse_time
+from botcore_factory.gateway.retained_scope import require_writable
 
 if TYPE_CHECKING:
     from botcore_factory.gateway.service import Gateway
@@ -97,6 +98,12 @@ def writer_scope(record: TokenRecord | None = None) -> dict[str, str] | None:
     if record is None or record.scope is None or not _well_formed(record):
         return None
     return record.scope
+
+
+def check_retained_writer(gw: Gateway) -> None:
+    record = caller_token()
+    if record and (scope := writer_scope(record)):
+        require_writable(gw.state, scope["repo"], scope["branch"], writer=record.id)
 
 
 def machine_of(actor: str | None) -> str | None:
@@ -223,6 +230,7 @@ def writer_issue(
             "Ask the operator to issue this caller's token again with an actor that names its "
             "machine (foreman@<machine>, session@<machine>)",
         )
+    require_writable(gw.state, repo, branch)
     holders = _claim_holders(gw, repo, branch)
     if holders and actor not in holders and gw.route != "owner":
         raise refuse(
@@ -320,6 +328,8 @@ def writer_revoke(gw: Gateway, writer_id: str) -> CommandResult[Any]:
             },
             reasoning=f"Writer {writer_id} was already revoked or had lapsed",
         )
+    scope = record.scope or {}
+    require_writable(gw.state, scope.get("repo", ""), scope.get("branch", ""), writer=writer_id)
     gw.spend("writer-revoke")
     revoked = tokens.revoke(writer_id)
     at = revoked.revoked_at if revoked is not None else iso(gw.now())
@@ -398,6 +408,13 @@ def check_inbox(gw: Gateway, repo: str, request: dict[str, Any]) -> None:
     """Bind a writer's inbox request to its own branch (``ref-publish``)."""
     from botcore_factory.gateway.service import refuse
 
+    require_writable(
+        gw.state,
+        repo,
+        request.get("branch") or "",
+        head=request.get("head"),
+        issues=request.get("issues", []),
+    )
     scope = writer_scope()
     if scope is not None and (
         scope.get("repo") != repo or request.get("branch") != scope["branch"]
