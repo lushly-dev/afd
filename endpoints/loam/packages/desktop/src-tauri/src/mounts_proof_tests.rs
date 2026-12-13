@@ -441,7 +441,7 @@ impl MockServer {
 /// and its `Authorization` header.
 async fn start_mock_engine(mode: HealthMode, expected_bearer: Option<String>) -> MockServer {
     use bytes::Bytes;
-    use http_body_util::Full;
+    use http_body_util::{BodyExt, Full};
     use hyper::Response;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -608,7 +608,10 @@ async fn start_mock_engine(mode: HealthMode, expected_bearer: Option<String>) ->
                                     }
                                 }
                                 // A server takes at most 1 MiB, unless it says otherwise.
+                                // Drain the request body before returning 413 so Windows TCP does
+                                // not emit WSAECONNRESET while the client is still writing.
                                 if length > REQUEST_MAX {
+                                    let _ = req.into_body().collect().await;
                                     return Ok(Response::builder()
                                         .status(413)
                                         .body(Full::new(Bytes::new()))

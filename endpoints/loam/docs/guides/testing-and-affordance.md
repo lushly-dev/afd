@@ -38,7 +38,7 @@ const workerEnv = await createAppTestKernel({
 
 ### Key options and rules
 
-- **Determinism with `await replay()`:** call `await replay()` at the end of every test that runs commands. It replays the recorded journal on a fresh kernel with the same stepping clock and seeded PRNG and throws on any divergence. Always read time and randomness from `context.now()` and `context.random()`, never `Date.now()` or `Math.random()`.
+- **Determinism with `await replay()` and `kernel.dispose()`:** call `await replay()` at the end of every test that runs commands. It replays the recorded journal on a fresh kernel with the same stepping clock and seeded PRNG, throws on any divergence, and returns `{ report: { diverged: false, ... } }`. Always read time and randomness from `context.now()` and `context.random()`, never `Date.now()` or `Math.random()`. Call `await kernel.dispose()` (for example in `finally`) to close in-process worker channels and timers cleanly.
 - **Testing narrowed grants (`grants`):** pass a subset of grant names to verify that optional capabilities degrade cleanly when a deployer withholds a grant.
 - **Testing agent autonomy (`agents: 'ask'`):** switch `agents` to `'ask'` and invoke commands through `kernel.agent.call(...)` to verify that mutating or destructive commands return `CONFIRMATION_PENDING` until the person approves them.
 - **Mounted apps (`kind = "mounted"`):** `createAppTestKernel` refuses mounted manifests with `MOUNT_TRANSPORT_UNAVAILABLE` because no remote MCP transport runs in-process. Verify mounted manifests with `loam app check` and `loam app pack`, and test live mounts through a deployment or `.loam-plugin` integration test.
