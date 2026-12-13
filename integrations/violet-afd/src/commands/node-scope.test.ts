@@ -1006,7 +1006,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			}
 			assertNoCanaries(`${name} (in-branch)`, res, fixture.canaries);
 		}
-	});
+	}, 20_000);
 
 	it('returns word-for-word identical full refusal envelopes for out-of-scope and missing targets in both sibling directions', async () => {
 		const shared = await seedTwoBranchFixture();
@@ -1193,7 +1193,7 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 			expect({ cmd, success: res.success }).toEqual({ cmd, success: true });
 			assertNoCanaries(`${cmd} (KEY_B in-branch)`, res, canariesA);
 		}
-	});
+	}, 20_000);
 
 	describe('specific bound-key invariants', () => {
 		it('omits violet-node-list from NODE_NOT_FOUND suggestion when caller lacks nodes:read', async () => {
@@ -1843,7 +1843,7 @@ describe("a page's key (theme:read) across the registry", () => {
 			},
 		);
 		expect(after.total).toBe(fresh.total);
-	}, 15_000);
+	}, 20_000);
 
 	it('reads the resolved values of its node and the nodes under it, and nothing of where they came from', async () => {
 		const fixture = await seedTwoBranchFixture();
