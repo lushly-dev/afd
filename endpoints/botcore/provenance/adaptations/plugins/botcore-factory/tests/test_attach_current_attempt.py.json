@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_attach_current_attempt.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "0d497a35e92abea4b87119e45c9ee5e34b4f74182a0a11b4d39d53aa221bea52",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Verify current launch attempt at fixture attachment and reject superseded evidence (#4012); Check fresh attempt after rejecting stale evidence in the same ledger (#4012)"
+}

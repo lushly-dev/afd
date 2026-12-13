@@ -361,6 +361,28 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+- 2026-12-13, [#4012](https://github.com/lushly-dev/afd/issues/4012), synthetic attach contract.
+  The fixture command accepted another launch on the same thread and instance.
+  `tests/test_attach_launch_identity.py` keeps that control and exercises a proposed
+  one-use comparison against an independent expected environment, thread and run.
+  The foreman needs to retain the local `delegate_task` result (`childThreadId` and
+  `childRunId`) together with the execution environment from trusted launcher context.
+  For remote delegation, the parent record supplies `remoteChild.runId` for its child.
+  Today's attach command carries the thread and omits the launch run. Neither a caller
+  assertion nor the latest run or thread settings can replace that receipt.
+
+  The isolated comparison in `tests/test_attach_current_attempt.py` pins the initial
+  attempt and rechecks it at attachment. AFD still needs an isolated authenticated
+  adapter for `orchestration.getThreadProjection` with `runs` and `attempts`. On the
+  independently bound environment and thread, require the exact current nonterminal
+  run, its `activeAttemptId` and that attempt's current `providerInstanceId`. A matching
+  history row cannot authorize attachment after a retry, even on the same instance.
+  The synthetic model uses two distinct read times and a shared in-memory spent set.
+  It establishes neither durable exclusion nor permission to use the broader read scope.
+  Claude-only staffing continues. No production attachment or provider change.
+  From the factory plugin, 90 isolated tests passed with
+  `uv run --frozen pytest -q tests/test_attach_current_attempt.py tests/test_attach_launch_identity.py tests/test_attach_opaque_thread.py tests/test_cell_instances.py`.
+
 - 2026-12-13: offline verification of one enrolled attempt
   ([#5081](https://github.com/lushly-dev/afd/issues/5081)).
   - The trusted adapter in `gateway/enrollment.py` snapshots independently authenticated
