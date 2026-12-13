@@ -121,7 +121,12 @@ failure, after 1 retry), `HOST_FULL` / `POLICY_CONFLICT` / `RUNTIME_UNAVAILABLE`
 `JOURNAL_UNAVAILABLE` past the 30-minute hold limit, or missing host configuration
 (`IMAGE_UNKNOWN`, `SIZE_UNKNOWN`, `POLICY_UNKNOWN`,
 `REPOSITORY_NOT_ALLOWED`);
-`lane_resume`), `queue-room` (`cell_register`),
+`lane_resume`), `queue-room` (`cell_register`), `plan-capacity-restored` (`reason`
+`plan-below-ceiling`: emitted once when an allowed plan drops below `plans.ceiling` after a
+confirmed plan-ceiling block with other admission conditions satisfied, suppressed when an
+undelivered eligibility signal already covers the recovery; requests a fresh admission check
+only, keeping the foreman lease and live `cell_register` checks authoritative; answered by
+`cell_register`),
 `handoff-waiting` (`reason` `issue-read-failed`: the lane host has left a hand-off from another
 machine in its inbox for 12 ticks because reading an issue it closes keeps failing in a way that
 may pass, or `base-read-failed`: it cannot fetch origin's default branch to read the
