@@ -96,6 +96,10 @@ export interface ViewServer {
 	reads: string[];
 	/** The pictures it was handed, by the id it gave each. */
 	pictures: Map<string, { title?: string | undefined; name: string; bytes: Uint8Array }>;
+	/** Add a picture outside Loam and announce `notifications/resources/updated` for `uri` (#4861 Step 2a). */
+	externalAddPicture(title: string, uri?: string): string;
+	/** Count of active `subscriptions/listen` requests observed by the server. */
+	activeSubscriptions(): number;
 	close(): Promise<void>;
 }
 
@@ -105,6 +109,7 @@ export async function startViewServer(
 ): Promise<ViewServer> {
 	const reads: string[] = [];
 	const pictures: ViewServer['pictures'] = new Map();
+	let openListenStreams = 0;
 	const served: Record<string, string> = {
 		[`ui://${prefix}/thread`]: viewHtml(options.formAction),
 		[`ui://${prefix}/other`]: OTHER,
@@ -165,6 +170,13 @@ export async function startViewServer(
 		toolStrategy: 'hybrid',
 		firstClassTools: [`${prefix}-ping`],
 		bootstrap: true,
+		contextFields: [
+			{
+				name: 'scope',
+				meta: 'dev.loam/scope',
+				schema: z.object({ workspace: z.string(), project: z.string().optional() }),
+			},
+		],
 		resources: {
 			list: () =>
 				['thread', 'other'].map((name) => ({
@@ -179,6 +191,22 @@ export async function startViewServer(
 				if (image) return { content: image, mimeType: 'image/png' };
 				const content = served[uri];
 				return content === undefined ? undefined : { content, mimeType: MCP_APP_MIME_TYPE };
+			},
+		},
+		resourceSubscriptions: {
+			enabled: true,
+			canSubscribe(uri, caller) {
+				const scope = caller.contextFields?.scope as
+					| { workspace?: string; project?: string }
+					| undefined;
+				if (uri === `${prefix}://state/workspace`) {
+					return scope?.workspace === 'personal';
+				}
+				const match = new RegExp(`^${prefix}://state/project/([a-z0-9_-]+)$`).exec(uri);
+				if (match) {
+					return scope?.project !== undefined && scope.project === match[1];
+				}
+				return false;
 			},
 		},
 	});
@@ -199,6 +227,13 @@ export async function startViewServer(
 				return undefined;
 			}
 		})();
+		if (message?.method === 'subscriptions/listen') {
+			openListenStreams++;
+			outgoing.once('close', () => {
+				openListenStreams = Math.max(0, openListenStreams - 1);
+			});
+			return handler(incoming, outgoing, body);
+		}
 		if (message?.method !== 'resources/templates/list') return handler(incoming, outgoing, body);
 		// MCP 2026-07-28's result says it is whole, as AFD's own answers do on that era.
 		const modern = message.params?._meta?.['io.modelcontextprotocol/protocolVersion'] !== undefined;
@@ -215,6 +250,14 @@ export async function startViewServer(
 		url: `http://127.0.0.1:${port}/mcp`,
 		reads,
 		pictures,
+		externalAddPicture(title: string, uri = `${prefix}://state/workspace`): string {
+			const id = `ext${pictures.size + 1}`;
+			pictures.set(id, { title, name: `${id}.png`, bytes: IMAGE });
+			images[`${prefix}://images/${id}`] = IMAGE;
+			handler.notifyResourceUpdated?.(uri);
+			return id;
+		},
+		activeSubscriptions: () => openListenStreams,
 		close: () =>
 			new Promise((done) => {
 				handler.dispose();

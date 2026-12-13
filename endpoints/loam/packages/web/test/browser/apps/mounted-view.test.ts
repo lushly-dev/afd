@@ -499,6 +499,81 @@ describe('P5-B3: the mounted-ui slot in Chromium (T32)', () => {
 		await opened.context.close();
 	});
 
+	it('#4861 Step 2a: hears an external server mutation without reload (mount-notified), refuses cross-project & skill:// watches, and cancels on slot close', async () => {
+		const opened = await openView();
+		const { page } = opened;
+		const { inner } = await slotFrames(page);
+		await inner.evaluate(() => {
+			const seen: unknown[] = [];
+			(window as unknown as { heard: unknown[] }).heard = seen;
+			addEventListener('message', (event) => {
+				const message = event.data as {
+					method?: string;
+					params?: { 'dev.loam/eventsChanged'?: { kinds?: string[] } };
+				};
+				if (
+					event.source !== parent ||
+					message?.method !== 'ui/notifications/host-context-changed' ||
+					!message.params?.['dev.loam/eventsChanged']?.kinds?.includes('mount-notified')
+				)
+					return;
+				seen.push(message);
+				void (
+					window as unknown as {
+						rpc(
+							method: string,
+							params: unknown
+						): Promise<{
+							result?: { structuredContent?: { data?: { pictures?: string[] } } };
+						}>;
+					}
+				)
+					.rpc('tools/call', { name: 'probe-picture-list', arguments: {} })
+					.then((answer) => {
+						const list = answer.result?.structuredContent?.data?.pictures ?? [];
+						const heading = document.querySelector('h1');
+						if (heading) heading.textContent = list.join(',');
+					});
+			});
+		});
+
+		// Subscribe to the workspace state URI from inside the sandboxed iframe.
+		const subscribed = await ask(inner, 'resources/subscribe', { uri: 'probe://state/workspace' });
+		expect(subscribed.result).toEqual({});
+		await expect.poll(() => fixture.activeSubscriptions()).toBe(1);
+
+		// Cross-project URI is refused via server `canSubscribe` reading `dev.loam/scope`.
+		const crossProject = await ask(inner, 'resources/subscribe', {
+			uri: 'probe://state/project/other-proj',
+		});
+		expect(crossProject.error?.data?.code).toBe('VIEW_CALL_REFUSED');
+
+		// skill:// URI is refused before reaching upstream.
+		const skillRefused = await ask(inner, 'resources/subscribe', {
+			uri: 'SKILL://probe/SKILL.md',
+		});
+		expect(skillRefused.error?.data?.code).toBe('VIEW_CALL_REFUSED');
+
+		// External mutation OUTSIDE Loam triggers `notifications/resources/updated` -> coalesced `mount-notified`
+		// -> sandboxed view re-reads via `probe-picture-list` and updates its DOM without reloading!
+		const externalId = fixture.externalAddPicture('External agent edit');
+		await expect.poll(() => inner.locator('h1').textContent()).toContain(externalId);
+		expect(await inner.evaluate(() => (window as unknown as { heard: unknown[] }).heard)).toEqual([
+			{
+				jsonrpc: '2.0',
+				method: 'ui/notifications/host-context-changed',
+				params: { 'dev.loam/eventsChanged': { kinds: ['mount-notified'] } },
+			},
+		]);
+
+		// Closing the slot cancels the upstream HTTP SSE subscription immediately.
+		await kernelCall(page, 'section-open', { section: 'inbox' });
+		await surfacesIdle(page);
+		await expect.poll(() => fixture.activeSubscriptions()).toBe(0);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	});
+
 	it('holds the slot transiently: another open replaces it, and a reload shows none and fetches nothing', async () => {
 		const opened = await openView();
 		const { page } = opened;

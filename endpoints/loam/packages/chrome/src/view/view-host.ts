@@ -165,6 +165,14 @@ export class ViewHost {
 				return broker.toolsCall(params);
 			case 'resources/read':
 				return broker.resourcesRead(params);
+			case 'resources/subscribe':
+				if (!broker.resourcesSubscribe)
+					throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
+				return broker.resourcesSubscribe(params);
+			case 'resources/unsubscribe':
+				if (!broker.resourcesUnsubscribe)
+					throw refusal(-32601, 'Method not found', 'Use a method of the MCP Apps profile');
+				return broker.resourcesUnsubscribe(params);
 			case 'dev.loam/overlay-result':
 				// The answer to the view's own question (phase 4 specification, 6.4); the broker refuses another's.
 				if (!broker.overlayResult)

@@ -18,7 +18,11 @@ import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/
 import type { ManifestV5, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
-import type { CommandOwner, MountedTaskHostV1 } from '../apps-runtime.js';
+import type {
+	CommandOwner,
+	MountedSlotSubscriptionsV1,
+	MountedTaskHostV1,
+} from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure, PAGE_DECIDED } from '../errors.js';
 import type { ScopeV1 } from '../scope/records.js';
@@ -52,6 +56,7 @@ import {
 	takeToken,
 	withoutTokens,
 } from './mounted-release.js';
+import { createMountedSlotSubscriptions } from './mounted-subscriptions.js';
 import {
 	createMountedTaskHost,
 	hasDeclaredPreview,
@@ -403,6 +408,8 @@ export interface InstanceCatalogV1 {
 	protocolVersion: string;
 	/** The transport's word that its lane carries a person's approval (phase 5 specification, 7.2). */
 	approvals?: true;
+	/** Server advertised `capabilities.resources.subscribe === true` on a lane that supports subscriptions (#4861). */
+	resourcesSubscribe?: true;
 	toolStrategy?: string;
 	/** Set when discovery fell back to plain MCP `tools/list` (phase 5 specification, 9.7, T43). */
 	plainMcp?: true;
@@ -488,7 +495,7 @@ export async function discoverInstance(
 	transport: MountTransport,
 	signal?: AbortSignal
 ): Promise<InstanceCatalogV1> {
-	const { protocolVersion, approvals } = await transport.connect(signal);
+	const { protocolVersion, approvals, resourcesSubscribe } = await transport.connect(signal);
 	let help: Readonly<Record<string, unknown>>;
 	try {
 		help = await metaTool(transport, 'afd-help', { format: 'full' }, signal);
@@ -506,7 +513,8 @@ export async function discoverInstance(
 					failureOf,
 					mountFailure: (code) => new MountFailure(code),
 				},
-				signal
+				signal,
+				resourcesSubscribe
 			);
 		}
 		throw cause;
@@ -526,7 +534,8 @@ export async function discoverInstance(
 				failureOf,
 				mountFailure: (code) => new MountFailure(code),
 			},
-			signal
+			signal,
+			resourcesSubscribe
 		);
 	}
 	// A tool is first-class only on a `hybrid` server, the only strategy whose `afd-help` reports such tools and routes
@@ -682,6 +691,7 @@ export async function discoverInstance(
 	return {
 		protocolVersion,
 		...(approvals === true ? { approvals: true as const } : {}),
+		...(resourcesSubscribe === true ? { resourcesSubscribe: true as const } : {}),
 		...(typeof data.toolStrategy === 'string' ? { toolStrategy: data.toolStrategy } : {}),
 		...(views !== undefined ? { views } : {}),
 		commands,
@@ -696,6 +706,8 @@ export interface MountedReading {
 	protocolVersion?: string;
 	/** The transport's word that this lane carries a person's approval (7.2); never listed. */
 	approvals?: true;
+	/** Server advertised `capabilities.resources.subscribe === true` on a lane that supports subscriptions (#4861). */
+	resourcesSubscribe?: true;
 	toolStrategy?: string;
 	plainMcp?: true;
 	views?: readonly MountedViewEntry[];
@@ -716,6 +728,11 @@ export interface MountedHost {
 	asset(uri: string): Promise<CommandResult>;
 	/** A `tools/call` from this instance's open view to the instance itself (9.3's amendment for #4860), as the person's. */
 	viewCall(params: unknown, scope: ScopeV1): Promise<McpToolCallResult>;
+	/** Slot-scoped resource subscription session for an open `mounted-ui` view (9.3's amendment for #4861). */
+	subscriptions(
+		scope: ScopeV1,
+		options: { live(): boolean; onNotify(): void }
+	): MountedSlotSubscriptionsV1;
 	/** MCP Tasks bridge for `task-*` commands (Mail F8, spec §6.3–§6.5). */
 	readonly tasks: MountedTaskHostV1;
 	dispose(): Promise<void>;
@@ -1238,6 +1255,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			// Replaced whole: a lane that no longer carries an approval releases nothing.
 			if (catalog.approvals === true) reading.approvals = true;
 			else delete reading.approvals;
+			if (catalog.resourcesSubscribe === true) reading.resourcesSubscribe = true;
+			else delete reading.resourcesSubscribe;
 			if (catalog.toolStrategy !== undefined) reading.toolStrategy = catalog.toolStrategy;
 			reading.discoveredAt = new Date(host.clock()).toISOString();
 			return success({
@@ -1364,11 +1383,34 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		callDeadlineMs: MOUNTED_CALL_DEADLINE_MS,
 	});
 
+	const activeSubscriptions = new Set<MountedSlotSubscriptionsV1>();
+
+	function subscriptions(
+		scope: ScopeV1,
+		subOptions: { live(): boolean; onNotify(): void }
+	): MountedSlotSubscriptionsV1 {
+		const session = createMountedSlotSubscriptions({
+			instance,
+			scope,
+			relayed,
+			refusal: viewsRefused,
+			isReady: () => record.state === 'ready' && !disposed,
+			supportsSubscribe: () => reading.resourcesSubscribe === true,
+			getTransport: () => transport,
+			live: () => !disposed && subOptions.live(),
+			onNotify: subOptions.onNotify,
+			onDispose: () => activeSubscriptions.delete(session),
+		});
+		activeSubscriptions.add(session);
+		return session;
+	}
+
 	return {
 		reading,
 		view,
 		asset,
 		viewCall,
+		subscriptions,
 		tasks,
 		async refresh(caller?: string) {
 			const key = host.person ? caller : undefined;
@@ -1439,6 +1481,8 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		approvalOf: (command) => approvals.get(command),
 		async dispose() {
 			disposed = true;
+			for (const session of [...activeSubscriptions]) session.dispose();
+			activeSubscriptions.clear();
 			running?.cancel.abort();
 			const before = transport;
 			transport = undefined;

@@ -2,8 +2,8 @@
 //! managed plugin engines (phase 5 no-terminal amendment, 5.2 and 5.3).
 use super::{
     ANSWER_TIMEOUT, Notify, RESPONSE_MAX, RESULT_INVALID, TOO_LARGE, ToolHeaders, UNAUTHORIZED,
-    UNREACHABLE, event_data, is_notification, next_event, param_decls_for, record_if_tools_list,
-    response_id, response_max,
+    UNREACHABLE, event_data, next_event, param_decls_for, record_if_tools_list, response_id,
+    response_max, subscriptions::is_server_notification,
 };
 use crate::desktop_state::hex64;
 use bytes::Bytes;
@@ -71,7 +71,7 @@ impl Drop for AbortOnDrop {
 
 /// One live loopback HTTP/1.1 connection that has already passed `/health` `X-Loam-Proof`.
 pub(super) struct VerifiedConn {
-    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    pub(super) sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
     _driver: AbortOnDrop,
 }
 
@@ -394,7 +394,7 @@ pub(super) async fn send_verified_http(
                     if response_id(&value).is_some() && value.get("id") == message.get("id") {
                         return Ok(Some(value));
                     }
-                    if is_notification(&value) {
+                    if is_server_notification(&value) {
                         notify(handle, value);
                     }
                 }

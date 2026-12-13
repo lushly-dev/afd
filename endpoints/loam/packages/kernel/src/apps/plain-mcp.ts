@@ -138,7 +138,8 @@ export async function discoverPlainMcp(
 	protocolVersion: string,
 	approvals: true | undefined,
 	deps: PlainMcpDiscoveryDeps,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	resourcesSubscribe?: true
 ): Promise<InstanceCatalogV1> {
 	let listed: McpTool[];
 	try {
@@ -299,6 +300,7 @@ export async function discoverPlainMcp(
 	return {
 		protocolVersion,
 		...(approvals === true ? { approvals: true as const } : {}),
+		...(resourcesSubscribe === true ? { resourcesSubscribe: true as const } : {}),
 		plainMcp: true as const,
 		...(views !== undefined ? { views } : {}),
 		commands,

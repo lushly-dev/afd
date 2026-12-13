@@ -196,6 +196,15 @@ export interface AppSpecialistRuntimeV1 {
 	};
 }
 
+/** Slot-scoped resource subscription session for an open `mounted-ui` view (phase 5 §9.3 #4861). */
+export interface MountedSlotSubscriptionsV1 {
+	subscribe(uri: string): Promise<void>;
+	unsubscribe(uri: string): Promise<void>;
+	/** Re-check live/eligibility predicates; disposes immediately and returns `false` when no longer allowed. */
+	recheck?(): boolean;
+	dispose(): void;
+}
+
 /** What the app commands do, once `apps/` has loaded. */
 export interface AppsRuntime {
 	readonly commands: readonly ZodCommandDefinition[];
@@ -232,6 +241,16 @@ export interface AppsRuntime {
 	 * checks, then the person's own call of its command. A call the view may not make rejects; absent, none is served.
 	 */
 	mountedCall?(instance: string, params: unknown, scope: ScopeV1): Promise<McpToolCallResult>;
+	/**
+	 * Slot-scoped resource subscriptions for an open `mounted-ui` view (9.3's amendment for #4861): binds upstream
+	 * watches to `(instance, scope)` via `_meta["dev.loam/scope"]`, coalesces external notifications into `onNotify`,
+	 * reconnects with backoff + re-read wakeup, and tears down on `dispose`. Absent: none is served.
+	 */
+	mountedSubscriptions?(
+		instance: string,
+		scope: ScopeV1,
+		options: { live(): boolean; onNotify(): void }
+	): MountedSlotSubscriptionsV1 | CommandResult<never>;
 	/** The mounted instances, for `startInstances`. */
 	mountedInstances(): string[];
 	/** Task operations for a mounted instance (F8, spec §6.3–§6.5). Absent before `apps/` loads or for non-mounted apps. */

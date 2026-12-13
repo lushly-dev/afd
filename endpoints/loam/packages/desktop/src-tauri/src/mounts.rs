@@ -7,8 +7,12 @@
 mod job;
 #[path = "mounts_limits.rs"]
 mod limits;
+#[path = "mounts_owner.rs"]
+mod owner;
 #[path = "mounts_proof.rs"]
 mod proof;
+#[path = "mounts_subscriptions.rs"]
+mod subscriptions;
 
 #[cfg(windows)]
 use job::{JobObject, assign_kill_on_close_job, resume_process_threads};
@@ -27,6 +31,11 @@ pub(crate) use proof::{
 
 pub use limits::{CALL_REQUEST_MAX, REQUEST_MAX, RESOURCE_RESPONSE_MAX, RESPONSE_MAX};
 pub(crate) use limits::{request_max, response_max};
+#[cfg(windows)]
+pub(crate) use owner::handle_owner_only;
+#[cfg(all(test, windows))]
+pub(crate) use owner::open_owner_only_read;
+pub use owner::{Unread, file_owner_only, owner_only, permissions, read_owner_only};
 
 use crate::desktop_state::hex64;
 use crate::models::{KeychainRef, key_shaped, keychain_name};
@@ -62,8 +71,18 @@ pub const MOUNTS_INVALID: &str = "DESKTOP_MOUNTS_INVALID";
 pub const KEYCHAIN_MISSING: &str = "MOUNT_KEYCHAIN_MISSING";
 
 type Reply = Result<Value, &'static str>;
-/// Each request awaiting its answer: where the answer goes, and the most bytes it may be ([`response_max`]).
-type Pending = Arc<Mutex<HashMap<String, (oneshot::Sender<Reply>, usize)>>>;
+/// Each request awaiting its answer: either a normal JSON-RPC response bounded by [`response_max`],
+/// or a modern `subscriptions/listen` waiting for `notifications/subscriptions/acknowledged`.
+enum PendingKind {
+    Response {
+        sender: oneshot::Sender<Reply>,
+        max: usize,
+    },
+    Listen {
+        sender: oneshot::Sender<Reply>,
+    },
+}
+type Pending = Arc<Mutex<HashMap<String, PendingKind>>>;
 
 pub(super) type ToolHeaders = Mutex<HashMap<String, Vec<crate::era::ParamHeaderDecl>>>;
 /// Where a server's notification goes: `notify::script` and the main webview.
@@ -220,348 +239,12 @@ pub fn read_deployed(path: &Path) -> Result<Deployed, &'static str> {
     })
 }
 
-/// Why [`read_owner_only`] read nothing.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Unread {
-    /// Nothing is at the path.
-    Missing,
-    /// Something is, but not a file only its owner can read, or it cannot be read.
-    Denied,
-    /// Over the bound.
-    TooLarge,
-}
-
-/// Opens `path` read-only and checks that it is a regular file only its owner can read, returning the verified
-/// open handle so callers read from the exact handle that passed the check (phase 5's step 2, #3842). On POSIX
-/// the open refuses symlinks (`O_NOFOLLOW | O_NONBLOCK`) and checks uid/mode on the handle; on Windows it opens
-/// with `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_SHARE_READ | FILE_SHARE_DELETE` (never write, so atomic rename
-/// over a stale file succeeds while a reader holds it), refuses reparse points on the handle, and checks the
-/// security descriptor directly via `GetSecurityInfo`.
-pub(crate) fn open_owner_only_read(path: &Path) -> Result<std::fs::File, Unread> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // A link is refused at the open; a FIFO opens at once, and its metadata then refuses it, rather than block.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_SHARE_READ: u32 = 0x1;
-        const FILE_SHARE_DELETE: u32 = 0x4;
-        options
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Unread::Missing),
-        Err(_) => return Err(Unread::Denied),
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let metadata = file.metadata().map_err(|_| Unread::Denied)?;
-        // SAFETY: `geteuid` has no preconditions and cannot fail.
-        let user = unsafe { libc::geteuid() };
-        if !metadata.is_file()
-            || metadata.uid() != user
-            || metadata.permissions().mode() & 0o777 != 0o600
-        {
-            return Err(Unread::Denied);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use std::os::windows::io::AsRawHandle;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        let metadata = file.metadata().map_err(|_| Unread::Denied)?;
-        if !metadata.is_file()
-            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-            || !handle_owner_only(file.as_raw_handle())
-        {
-            return Err(Unread::Denied);
-        }
-    }
-    Ok(file)
-}
-
-/// A file only its owner can read, read from the handle its check was made on ([`open_owner_only_read`]).
-pub fn read_owner_only(path: &Path, max: usize) -> Result<Vec<u8>, Unread> {
-    use std::io::Read;
-    let file = open_owner_only_read(path)?;
-    let mut bytes = Vec::new();
-    file.take(max as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| Unread::Denied)?;
-    if bytes.len() > max {
-        return Err(Unread::TooLarge);
-    }
-    Ok(bytes)
-}
-
-/// `mounts.json` only its owner can read (10.3), or `DESKTOP_MOUNTS_PERMISSIONS`.
-pub fn permissions(path: &Path) -> Result<(), &'static str> {
-    if owner_only(path) {
-        Ok(())
-    } else {
-        Err(PERMISSIONS)
-    }
-}
-
-/// Whether an open file is one only its owner can read, by its own handle: on POSIX owned by this user with mode
-/// exactly 0600, on Windows by its security descriptor. `inbound.json` is checked this way before its token is written
-/// (phase 6 specification, 10.8).
-pub fn file_owner_only(file: &std::fs::File) -> bool {
-    let Ok(metadata) = file.metadata() else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // SAFETY: `geteuid` has no preconditions and cannot fail.
-        let user = unsafe { libc::geteuid() };
-        metadata.uid() == user && metadata.permissions().mode() & 0o777 == 0o600
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        use std::os::windows::io::AsRawHandle;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
-            && handle_owner_only(file.as_raw_handle())
-    }
-}
-
-/// Whether `path` is a file only its owner can read: on POSIX owned by this user, mode exactly 0600. The rule
-/// `mounts.json`, `models.json` and a model's key file share (phase 5 specification, 4.2).
-#[cfg(unix)]
-pub fn owner_only(path: &Path) -> bool {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    let user = unsafe { libc::geteuid() };
-    metadata.is_file() && metadata.uid() == user && metadata.permissions().mode() & 0o777 == 0o600
-}
-
-/// Windows: owned by this user, and every allowing entry of its DACL is this user's. Read directly from the
-/// open file handle with `GetSecurityInfo`, failing closed on a NULL DACL, an unreadable descriptor, or any
-/// non-standard ACE type that could grant access to another principal.
-#[cfg(windows)]
-pub fn owner_only(path: &Path) -> bool {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_SHARE_READ: u32 = 0x1;
-    const FILE_SHARE_DELETE: u32 = 0x4;
-    let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    else {
-        return false;
-    };
-    file.metadata().is_ok_and(|metadata| {
-        metadata.is_file() && (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
-    }) && handle_owner_only(file.as_raw_handle())
-}
-
-#[cfg(windows)]
-pub(crate) fn handle_owner_only(handle: std::os::windows::io::RawHandle) -> bool {
-    use std::ffi::c_void;
-    use std::mem::{offset_of, size_of};
-    use std::ptr::{addr_of, addr_of_mut, null_mut};
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
-        GetTokenInformation, IsValidAcl, IsValidSid, OWNER_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-    use windows_sys::Win32::System::SystemServices::{
-        ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    // Only a real disk file (never a pipe, console or character device).
-    // SAFETY: `handle` is a live file handle owned by the caller.
-    if unsafe { GetFileType(handle as HANDLE) } != FILE_TYPE_DISK {
-        return false;
-    }
-
-    struct HandleGuard(HANDLE);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` was opened by `OpenProcessToken` and is closed once here.
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
-    }
-
-    struct LocalAllocGuard(PSECURITY_DESCRIPTOR);
-    impl Drop for LocalAllocGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` was allocated by `GetSecurityInfo` and must be freed with `LocalFree`.
-                unsafe {
-                    LocalFree(self.0);
-                }
-            }
-        }
-    }
-
-    let mut token: HANDLE = null_mut();
-    // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the calling process; `token` is written on success.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return false;
-    }
-    let _token_guard = HandleGuard(token);
-
-    let mut needed: u32 = 0;
-    // SAFETY: passing a null buffer with size 0 queries the required byte length in `needed`.
-    unsafe {
-        GetTokenInformation(token, TokenUser, null_mut(), 0, &mut needed);
-    }
-    if (needed as usize) < size_of::<TOKEN_USER>() {
-        return false;
-    }
-    // `Vec<u64>` guarantees pointer alignment for `TOKEN_USER`.
-    let words = (needed as usize).div_ceil(size_of::<u64>());
-    let Some(buf_bytes) = words
-        .checked_mul(size_of::<u64>())
-        .and_then(|bytes| u32::try_from(bytes).ok())
-    else {
-        return false;
-    };
-    let mut token_buf = vec![0u64; words];
-    // SAFETY: `token_buf` is valid, writable and properly aligned for `TOKEN_USER` with size `buf_bytes`.
-    if unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            token_buf.as_mut_ptr().cast::<c_void>(),
-            buf_bytes,
-            &mut needed,
-        )
-    } == 0
-    {
-        return false;
-    }
-    // SAFETY: `GetTokenInformation(TokenUser)` populated a `TOKEN_USER` at the start of `token_buf`, whose SID
-    // points inside `token_buf` and lives as long as `token_buf`.
-    let user_sid: PSID = unsafe { (*(token_buf.as_ptr().cast::<TOKEN_USER>())).User.Sid };
-    // SAFETY: `IsValidSid` checks whether the SID pointer has a valid header.
-    if user_sid.is_null() || unsafe { IsValidSid(user_sid) } == 0 {
-        return false;
-    }
-
-    let mut owner_sid: PSID = null_mut();
-    let mut dacl: *mut ACL = null_mut();
-    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: `handle` is an open file handle; `GetSecurityInfo` writes `owner_sid`, `dacl` (pointers into `sd`)
-    // and `sd`, which `_sd_guard` frees with `LocalFree` on success.
-    let status = unsafe {
-        GetSecurityInfo(
-            handle as HANDLE,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner_sid,
-            null_mut(),
-            &mut dacl,
-            null_mut(),
-            &mut sd,
-        )
-    };
-    if status != ERROR_SUCCESS || sd.is_null() {
-        return false;
-    }
-    let _sd_guard = LocalAllocGuard(sd);
-    // A missing owner or a NULL DACL (which grants Everyone full access on Windows) fails closed.
-    if owner_sid.is_null() || dacl.is_null() || unsafe { IsValidAcl(dacl.cast_const()) } == 0 {
-        return false;
-    }
-    // SAFETY: `owner_sid` and `user_sid` are non-null pointers into live buffers (`sd` and `token_buf`).
-    if unsafe { IsValidSid(owner_sid) == 0 || EqualSid(owner_sid, user_sid) == 0 } {
-        return false;
-    }
-
-    let mut acl_info = ACL_SIZE_INFORMATION {
-        AceCount: 0,
-        AclBytesInUse: 0,
-        AclBytesFree: 0,
-    };
-    // SAFETY: `dacl` is a valid ACL inside `sd`; `acl_info` has the exact size for `AclSizeInformation`.
-    if unsafe {
-        GetAclInformation(
-            dacl.cast_const(),
-            addr_of_mut!(acl_info).cast::<c_void>(),
-            size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        )
-    } == 0
-    {
-        return false;
-    }
-
-    let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-    for index in 0..acl_info.AceCount {
-        let mut ace_ptr: *mut c_void = null_mut();
-        // SAFETY: `index < acl_info.AceCount` for the live `dacl`.
-        if unsafe { GetAce(dacl.cast_const(), index, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
-            return false;
-        }
-        // SAFETY: every ACE in a valid Windows ACL begins with an `ACE_HEADER`.
-        let header = unsafe { &*(ace_ptr.cast::<ACE_HEADER>()) };
-        match u32::from(header.AceType) {
-            ACCESS_ALLOWED_ACE_TYPE => {
-                // A valid Windows SID header is 8 bytes (Revision + SubAuthorityCount + 6-byte IdentifierAuthority).
-                let ace_size = usize::from(header.AceSize);
-                if ace_size < sid_offset + 8 {
-                    return false;
-                }
-                // SAFETY: an `ACCESS_ALLOWED_ACE_TYPE` entry is an `ACCESS_ALLOWED_ACE` whose `SidStart` field
-                // is the first DWORD of the trustee's SID.
-                let ace = ace_ptr.cast::<ACCESS_ALLOWED_ACE>();
-                let sid = unsafe { addr_of!((*ace).SidStart).cast_mut().cast::<c_void>() };
-                if unsafe { IsValidSid(sid) } == 0 {
-                    return false;
-                }
-                // SAFETY: `sid` passed `IsValidSid`, so `GetLengthSid` reads its validated length.
-                let sid_len = unsafe { GetLengthSid(sid) } as usize;
-                if ace_size < sid_offset + sid_len || unsafe { EqualSid(sid, user_sid) } == 0 {
-                    return false;
-                }
-            }
-            ACCESS_DENIED_ACE_TYPE => {
-                // Deny ACEs restrict access and never grant it to another principal.
-            }
-            // Any other ACE type (object, callback, compound, or unknown) could grant access: fail closed.
-            _ => return false,
-        }
-    }
-    true
-}
-
 enum HttpTransport {
     /// Plain HTTP/HTTPS mount without `proof_key` (CLI `deployment write` path).
     Plain {
         client: reqwest::Client,
+        /// Long-lived SSE subscription client (connect timeout only, no total response timeout).
+        stream_client: reqwest::Client,
         url: String,
     },
     /// Loopback HTTP/1.1 mount whose bearer-bearing requests are bound to a `proof_key`-verified
@@ -584,15 +267,19 @@ struct StdioChild {
 #[allow(clippy::large_enum_variant)]
 enum Connection {
     Http {
+        handle: u64,
         transport: HttpTransport,
         bearer: StdRwLock<Option<String>>,
         session: Mutex<Option<String>>,
         tool_headers: ToolHeaders,
+        subscriptions: subscriptions::ActiveHttpSubscriptions,
+        notify: Notify,
     },
     Stdio {
         child: Mutex<StdioChild>,
         stdin: Mutex<ChildStdin>,
         pending: Pending,
+        active_subscriptions: subscriptions::ActiveStdioSubscriptions,
         /// Set when the reader has stopped: every call after it fails at once.
         closed: Arc<AtomicBool>,
     },
@@ -717,10 +404,23 @@ impl Mounts {
                 .collect()
         };
         for connection in connections {
-            if let Connection::Http { bearer, .. } = connection.as_ref() {
+            if let Connection::Http {
+                handle,
+                bearer,
+                subscriptions,
+                notify,
+                ..
+            } = connection.as_ref()
+            {
                 *bearer
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = new_bearer.clone();
+                subscriptions::cancel_all_http_subscriptions(
+                    subscriptions,
+                    Some((*handle, notify)),
+                    false,
+                    true,
+                );
             }
         }
     }
@@ -827,6 +527,12 @@ impl Mounts {
                             .timeout(ANSWER_TIMEOUT)
                             .build()
                             .map_err(|_| UNREACHABLE)?,
+                        stream_client: reqwest::Client::builder()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .no_proxy()
+                            .connect_timeout(subscriptions::STREAM_CONNECT_TIMEOUT)
+                            .build()
+                            .map_err(|_| UNREACHABLE)?,
                         url: url.clone(),
                     },
                 };
@@ -850,10 +556,13 @@ impl Mounts {
                     None => bearer.clone(),
                 };
                 Connection::Http {
+                    handle,
                     transport,
                     bearer: StdRwLock::new(resolved_bearer),
                     session: Mutex::new(None),
                     tool_headers: Mutex::new(HashMap::new()),
+                    subscriptions: Arc::default(),
+                    notify,
                 }
             }
             Access::Stdio(StdioAccess { command, cwd, .. }) => {
@@ -908,20 +617,78 @@ impl Mounts {
                 child,
                 stdin,
                 pending,
+                active_subscriptions,
                 closed,
-            } => send_stdio(child, stdin, pending, closed, &message, &encoded).await,
+            } => {
+                send_stdio(
+                    child,
+                    stdin,
+                    pending,
+                    active_subscriptions,
+                    closed,
+                    &message,
+                    &encoded,
+                )
+                .await
+            }
             Connection::Http {
                 transport,
                 bearer,
                 session,
                 tool_headers,
+                subscriptions,
+                ..
             } => {
+                if let Some(id_key) = subscriptions::cancelled_request_id(&message) {
+                    subscriptions::cancel_http_subscription(subscriptions, &id_key);
+                    return Ok(Value::Null);
+                }
+                if subscriptions::is_subscriptions_listen(&message) {
+                    return match transport {
+                        HttpTransport::Plain {
+                            stream_client, url, ..
+                        } => {
+                            subscriptions::listen_http_plain(
+                                handle,
+                                stream_client,
+                                url,
+                                bearer,
+                                subscriptions,
+                                &message,
+                                encoded,
+                                ANSWER_TIMEOUT,
+                                notify,
+                            )
+                            .await
+                        }
+                        HttpTransport::Verified {
+                            target,
+                            proof_key,
+                            proof_timeout,
+                            ..
+                        } => {
+                            subscriptions::listen_http_verified(
+                                handle,
+                                target,
+                                proof_key,
+                                *proof_timeout,
+                                bearer,
+                                subscriptions,
+                                &message,
+                                encoded,
+                                ANSWER_TIMEOUT,
+                                notify,
+                            )
+                            .await
+                        }
+                    };
+                }
                 let current_bearer = bearer
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .clone();
                 match transport {
-                    HttpTransport::Plain { client, url } => {
+                    HttpTransport::Plain { client, url, .. } => {
                         send_http(
                             handle,
                             client,
@@ -1082,6 +849,8 @@ fn spawn(
     let stdout = child.stdout.take().ok_or(UNREACHABLE)?;
     let pending: Pending = Arc::default();
     let answers = pending.clone();
+    let active_subscriptions: subscriptions::ActiveStdioSubscriptions = Arc::default();
+    let live_subs = active_subscriptions.clone();
     let closed = Arc::new(AtomicBool::new(false));
     let stopped = closed.clone();
     tokio::spawn(async move {
@@ -1103,17 +872,54 @@ fn spawn(
             };
             if let Some(id) = response_id(&message) {
                 let mut waiting = answers.lock().await;
-                if line.len() > RESPONSE_MAX
-                    && waiting.get(&id).is_none_or(|(_, max)| line.len() > *max)
-                {
+                let max_allowed = match waiting.get(&id) {
+                    Some(PendingKind::Response { max, .. }) => *max,
+                    _ => RESPONSE_MAX,
+                };
+                if line.len() > RESPONSE_MAX && line.len() > max_allowed {
                     break;
                 }
-                if let Some((sender, _)) = waiting.remove(&id) {
+                if let Some(kind) = waiting.remove(&id) {
+                    let was_listen = matches!(kind, PendingKind::Listen { .. });
+                    let sender = match kind {
+                        PendingKind::Response { sender, .. } | PendingKind::Listen { sender } => {
+                            sender
+                        }
+                    };
+                    drop(waiting);
+                    if was_listen {
+                        live_subs.lock().await.remove(&id);
+                    }
                     let _ = sender.send(Ok(message));
+                } else {
+                    drop(waiting);
+                    if live_subs.lock().await.remove(&id) {
+                        let graceful = message.get("result").is_some();
+                        let id_val = message.get("id").cloned().unwrap_or(Value::Null);
+                        notify(
+                            handle,
+                            subscriptions::subscription_closed_notification(id_val, graceful),
+                        );
+                    }
                 }
             } else if line.len() > RESPONSE_MAX {
                 break;
-            } else if is_notification(&message) {
+            } else if subscriptions::is_server_notification(&message) {
+                if let Some(sub_id) = subscriptions::ack_subscription_id(&message).cloned() {
+                    let sub_key = sub_id.to_string();
+                    let mut waiting = answers.lock().await;
+                    if matches!(waiting.get(&sub_key), Some(PendingKind::Listen { .. }))
+                        && let Some(PendingKind::Listen { sender }) = waiting.remove(&sub_key)
+                    {
+                        drop(waiting);
+                        let ack_params = message.get("params").cloned().unwrap_or(Value::Null);
+                        let _ = sender.send(Ok(subscriptions::synthetic_ack_response(
+                            &sub_id,
+                            &ack_params,
+                        )));
+                        continue;
+                    }
+                }
                 notify(handle, message);
             }
             // A server-to-client request is dropped, as the relay drops it (8.1).
@@ -1121,9 +927,14 @@ fn spawn(
         // The child is gone, or spoke out of frame: its calls fail at once, retryable. The flag is set before the
         // drain, so a call that registers after the drain sees it.
         stopped.store(true, Ordering::SeqCst);
-        for (_, (sender, _)) in answers.lock().await.drain() {
+        for (_, kind) in answers.lock().await.drain() {
+            let sender = match kind {
+                PendingKind::Response { sender, .. } | PendingKind::Listen { sender } => sender,
+            };
             let _ = sender.send(Err(UNREACHABLE));
         }
+        live_subs.lock().await.clear();
+        notify(handle, subscriptions::mount_closed_notification());
     });
     Ok(Connection::Stdio {
         child: Mutex::new(StdioChild {
@@ -1133,6 +944,7 @@ fn spawn(
         }),
         stdin: Mutex::new(stdin),
         pending,
+        active_subscriptions,
         closed,
     })
 }
@@ -1141,6 +953,7 @@ async fn send_stdio(
     child: &Mutex<StdioChild>,
     stdin: &Mutex<ChildStdin>,
     pending: &Pending,
+    active_subscriptions: &subscriptions::ActiveStdioSubscriptions,
     closed: &AtomicBool,
     message: &Value,
     encoded: &[u8],
@@ -1158,19 +971,49 @@ async fn send_stdio(
     {
         return Err(UNREACHABLE);
     }
+    if let Some(cancel_key) = subscriptions::cancelled_request_id(message) {
+        active_subscriptions.lock().await.remove(&cancel_key);
+        let mut waiting = pending.lock().await;
+        if matches!(waiting.get(&cancel_key), Some(PendingKind::Listen { .. }))
+            && let Some(PendingKind::Listen { sender }) = waiting.remove(&cancel_key)
+        {
+            let _ = sender.send(Err(UNREACHABLE));
+        }
+    }
+    let is_listen = subscriptions::is_subscriptions_listen(message);
     let id = message
         .get("id")
         .filter(|_| message.get("method").is_some())
         .map(Value::to_string);
+    if is_listen {
+        let Some(id_key) = id.as_ref() else {
+            return Err(RESULT_INVALID);
+        };
+        let mut subs = active_subscriptions.lock().await;
+        if subs.len() >= subscriptions::SUBSCRIPTIONS_PER_HANDLE {
+            return Err(LIMIT);
+        }
+        if !subs.insert(id_key.clone()) {
+            return Err(RESULT_INVALID);
+        }
+    }
     let (sender, receiver) = oneshot::channel();
     if let Some(id) = &id {
-        pending
-            .lock()
-            .await
-            .insert(id.clone(), (sender, response_max(message)));
+        let entry = if is_listen {
+            PendingKind::Listen { sender }
+        } else {
+            PendingKind::Response {
+                sender,
+                max: response_max(message),
+            }
+        };
+        pending.lock().await.insert(id.clone(), entry);
         // The reader may have stopped, and drained, between the check above and the insert.
         if closed.load(Ordering::SeqCst) {
             pending.lock().await.remove(id);
+            if is_listen {
+                active_subscriptions.lock().await.remove(id);
+            }
             return Err(UNREACHABLE);
         }
     }
@@ -1184,13 +1027,30 @@ async fn send_stdio(
     if written.is_err() {
         if let Some(id) = &id {
             pending.lock().await.remove(id);
+            if is_listen {
+                active_subscriptions.lock().await.remove(id);
+            }
         }
         return Err(UNREACHABLE);
     }
     let Some(id) = id else { return Ok(Value::Null) };
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, receiver).await;
     pending.lock().await.remove(&id);
-    answer.map_err(|_| UNREACHABLE)?.map_err(|_| UNREACHABLE)?
+    match answer {
+        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Err(err))) => {
+            if is_listen {
+                active_subscriptions.lock().await.remove(&id);
+            }
+            Err(err)
+        }
+        _ => {
+            if is_listen {
+                active_subscriptions.lock().await.remove(&id);
+            }
+            Err(UNREACHABLE)
+        }
+    }
 }
 
 /// Looks up cached `x-mcp-header` declarations for a `tools/call` request.
@@ -1314,7 +1174,7 @@ async fn send_http(
                     record_if_tools_list(is_modern, message, &mut value, tool_headers).await;
                     return Ok(value);
                 }
-                if is_notification(&value) {
+                if subscriptions::is_server_notification(&value) {
                     notify(handle, value);
                 }
             }
@@ -1381,15 +1241,17 @@ async fn close(connection: &Connection) -> Result<(), &'static str> {
             transport,
             bearer,
             session,
+            subscriptions,
             ..
         } => {
+            subscriptions::cancel_all_http_subscriptions(subscriptions, None, true, false);
             if let Some(id) = session.lock().await.take() {
                 let current_bearer = bearer
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .clone();
                 match transport {
-                    HttpTransport::Plain { client, url } => {
+                    HttpTransport::Plain { client, url, .. } => {
                         let mut request = client.delete(url).header("Mcp-Session-Id", id);
                         if let Some(bearer) = current_bearer.as_deref() {
                             request = request.bearer_auth(bearer);
@@ -1415,7 +1277,12 @@ async fn close(connection: &Connection) -> Result<(), &'static str> {
             }
             Ok(())
         }
-        Connection::Stdio { child, .. } => {
+        Connection::Stdio {
+            child,
+            active_subscriptions,
+            ..
+        } => {
+            active_subscriptions.lock().await.clear();
             let mut stdio = child.lock().await;
             // On Windows, closing the kill-on-close job handle terminates the child and every surviving
             // grandchild immediately, even if the child itself already exited (#3860).
@@ -1471,6 +1338,7 @@ fn response_id(value: &Value) -> Option<String> {
 }
 
 /// A notification: a `method` and no `id`.
+#[cfg(test)]
 fn is_notification(value: &Value) -> bool {
     value.is_object() && value["method"].is_string() && value.get("id").is_none()
 }
@@ -1482,3 +1350,7 @@ mod tests;
 #[cfg(test)]
 #[path = "mounts_proof_tests.rs"]
 mod proof_tests;
+
+#[cfg(test)]
+#[path = "mounts_subscriptions_tests.rs"]
+mod subscription_tests;
