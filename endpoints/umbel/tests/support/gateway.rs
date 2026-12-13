@@ -253,7 +253,11 @@ pub async fn modern(
     headers: &[(&str, &str)],
 ) -> Reply {
     params["_meta"] = super::mcp::modern_meta();
-    let name = params["name"].as_str().map(str::to_owned);
+    let name = match method {
+        "resources/read" => params["uri"].as_str(),
+        _ => params["name"].as_str(),
+    }
+    .map(str::to_owned);
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let mut all = vec![
         ("content-type", "application/json"),

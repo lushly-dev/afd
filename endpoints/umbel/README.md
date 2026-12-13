@@ -47,7 +47,7 @@ other Umbel crates stay `publish = false` and quarantined with no route.
 ## Build and run
 
 To set up a local instance on your own machine, the first way in is to ask your agent to follow
-[the setup skill](skills/setup-local/SKILL.md). It writes a workspace with `memory` and `context`,
+[the setup skill](src/skills/setup-umbel/SKILL.md). It writes a workspace with `memory` and `context`,
 and [Ideas](plugins/ideas/README.md) if you want it, checks the doctor, adds the MCP server to the
 harness and, if you choose capture, merges `umbel-hook`'s settings into the harness's, showing each
 change and writing only on your yes. The rest of this section and [Capture sessions with umbel-hook](#capture-sessions-with-umbel-hook) are
@@ -414,7 +414,7 @@ human:<id>` sets `[spaces.main] person`; `--person-page <loopback address>` enab
 when absent); `--first-class-tools <list>` sets `[mcp] first_class_tools` to at most eight
 commands, each one the host's own or one of a plugin `--plugins` names. Each is checked before
 anything is written and refused with a suggestion when it breaks the rule, and `--dry-run` shows
-the result. [The setup skill](skills/setup-local/SKILL.md) runs them for Ideas.
+the result. [The setup skill](src/skills/setup-umbel/SKILL.md) runs them for Ideas.
 
 Without `context`, capture still works, and each session start fails open: the session starts with
 no added context, and `umbel-hook status` reports the event `session-start` with the code
@@ -597,7 +597,7 @@ umbel-hook generic session-start
 umbel-hook generic session-end
 ```
 
-[The setup skill](skills/setup-local/SKILL.md) runs these steps for Claude Code with an agent,
+[The setup skill](src/skills/setup-umbel/SKILL.md) runs these steps for Claude Code with an agent,
 and `first-party/tests/it/setup_skill.rs` walks its commands the same way.
 `first-party/tests/it/hook_readme.rs` walks this section as written: the settings above against
 `print-settings`, the instance above, the synthetic session in

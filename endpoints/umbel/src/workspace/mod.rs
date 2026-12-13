@@ -19,6 +19,7 @@ mod person;
 mod plugins_config;
 mod record_limits;
 mod records;
+mod skills_config;
 mod space;
 
 use std::collections::BTreeMap;
@@ -94,6 +95,7 @@ pub use records::{
     DEFAULT_MEANING_K, DEFAULT_MEANING_WEIGHT, DEFAULT_MODEL_MAX_LENGTH, DEFAULT_MODEL_TIMEOUT_MS,
     MeaningConfig, ModelConfig, ModelProvider, Pooling, VerifiedAdmits,
 };
+pub use skills_config::SkillsConfig;
 pub use space::SpaceId;
 
 #[cfg(feature = "auth")]

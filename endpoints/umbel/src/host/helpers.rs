@@ -126,8 +126,26 @@ pub(super) fn person_commands(
         .collect()
 }
 
-/// Serve the loaded plugins' skills on the Skills extension and as resources (specification
-/// section 8.3). With no skill the server is unchanged: it declares neither.
+/// Append the host's built-in skills to `loaded` unless `[skills] host = false` turns them off
+/// (phase 7 specification, section 6.1; D254).
+pub(super) fn attach_host_skills(
+    loaded: &mut LoadedPlugins,
+    workspace: &Workspace,
+    version: &str,
+    release_tag: &str,
+) -> Result<(), HostError> {
+    if !workspace.config().skills.host {
+        return Ok(());
+    }
+    loaded
+        .skills
+        .extend(crate::skills::load_host_skills(version, release_tag)?);
+    Ok(())
+}
+
+/// Serve the host and loaded plugins' skills on the Skills extension and as resources
+/// (specification section 8.3, phase 7 section 6.1). With no skill the server is unchanged: it
+/// declares neither.
 pub(super) fn serve_skills(
     server: McpServer,
     loaded: &LoadedPlugins,
@@ -138,6 +156,28 @@ pub(super) fn serve_skills(
     let catalog = SkillCatalog::new(loaded.skills.iter().map(LoadedSkill::to_skill).collect())
         .map_err(|problem| HostError::from(plugins::PluginError::load_failed("skills", problem)))?;
     Ok(server.with_skills(catalog))
+}
+
+/// Validate an embedder-supplied command before registering it on the host.
+pub(super) fn validate_embedder_command(pending: &super::Pending) -> Result<(), HostError> {
+    if let Some(problem) = task_refusal(pending.definition()) {
+        return Err(HostError::config_invalid(
+            &format!("Command `{}`", pending.name()),
+            problem,
+            "Run it inline (TaskSupport::Never), or make it a mutation exposed to MCP whose result holds counts and ids, never content.",
+        ));
+    }
+    if let Some(verb) = reserved_verb(pending.name()) {
+        return Err(HostError::config_invalid(
+            &format!("Command `{}`", pending.name()),
+            &format!("starts with `{verb}`, a reserved CLI verb"),
+            &format!(
+                "Rename the command so that its first word is not one of: {}.",
+                RESERVED_VERBS.join(", ")
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The reserved CLI verb a command name starts with, if any.

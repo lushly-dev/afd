@@ -1143,6 +1143,14 @@ fn skills(loaded: &[Loaded<'_>]) -> Check {
         let id = &entry.instance.id;
         for skill in &manifest.skills {
             count += 1;
+            if crate::skills::is_reserved_name(&skill.name) {
+                issues.push(Issue::new(
+                    id,
+                    entry.required(),
+                    &PluginError::skill_name_reserved(id, &skill.name),
+                ));
+                continue;
+            }
             let plugin = manifest.plugin.id.clone();
             match owners.get(&skill.name) {
                 Some(owner) if *owner != plugin => {

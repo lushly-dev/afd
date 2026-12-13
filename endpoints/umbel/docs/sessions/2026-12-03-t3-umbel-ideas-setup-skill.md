@@ -6,7 +6,7 @@
 
 Slice 4 of the [approach](https://github.com/lushly-dev/afd/issues/3700#issuecomment-7339151451),
 the last, as the [owner decided it](https://github.com/lushly-dev/afd/issues/3700#issuecomment-7356587287)
-(decision 5: `ideas` after the capture path). [The setup skill](../../skills/setup-local/SKILL.md)
+(decision 5: `ideas` after the capture path). [The setup skill](../../src/skills/setup-umbel/SKILL.md)
 now asks whether the person wants their ideas kept, says that no command deletes an idea, and with
 a yes runs `init --plugins memory,context,ideas` after its dry run. `init` writes no space person,
 no `default_access`, no review page and no first-class tools, and no command writes them, so the

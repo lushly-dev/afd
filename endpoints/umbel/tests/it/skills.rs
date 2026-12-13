@@ -208,7 +208,10 @@ fn a_skill_name_starts_with_the_plugin_id() {
 
 #[tokio::test]
 async fn an_optional_instance_with_a_bad_skill_is_skipped_and_serves_none() {
-    let dir = support::workspace(&config(&[("style", "required = false"), ("raw", "")], ""));
+    let dir = support::workspace(&config(
+        &[("style", "required = false"), ("raw", "")],
+        "[skills]\nhost = false\n",
+    ));
     style_plugin(dir.path(), "style", "# no frontmatter\n");
     let host = seal(dir.path(), |b| b.with_compiled(echo("raw"))).unwrap();
     let list = data(&call(&host, agent("a"), "plugin-list", json!({})).await);
@@ -245,8 +248,14 @@ async fn a_skill_is_served_once_per_plugin_and_a_name_cannot_have_two_contents()
     style_plugin(dir.path(), "style", GOOD_SKILL);
     let host = seal(dir.path(), |b| b).unwrap();
     let skills = data(&call(&host, agent("x"), "skill-list", json!({})).await);
-    assert_eq!(skills["skills"].as_array().unwrap().len(), 1);
-    assert_eq!(skills["skills"][0]["instance"], "a");
+    let plugin_skills: Vec<_> = skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|skill| skill["origin"] == "plugin")
+        .collect();
+    assert_eq!(plugin_skills.len(), 1);
+    assert_eq!(plugin_skills[0]["instance"], "a");
     let list = data(&call(&host, agent("x"), "plugin-list", json!({})).await);
     assert_eq!(list["plugins"].as_array().unwrap().len(), 2);
 
@@ -283,7 +292,7 @@ async fn skills_are_served_by_the_extension_and_as_resources_in_both_eras() {
 
         let listed = client.request("skills/list", json!({})).await;
         let skills = listed["result"]["skills"].as_array().unwrap();
-        assert_eq!(skills.len(), 1, "{lane}");
+        assert_eq!(skills.len(), 3, "{lane}");
         let entry = &skills[0];
         assert_eq!(entry["uri"], "skill://hello-guide/SKILL.md", "{lane}");
         assert_eq!(entry["frontmatter"]["name"], "hello-guide", "{lane}");
@@ -318,8 +327,8 @@ async fn skills_are_served_by_the_extension_and_as_resources_in_both_eras() {
         // are on the result, not on each resource.
         let resources = client.request("resources/list", json!({})).await;
         let listed_files = resources["result"]["resources"].as_array().unwrap();
-        assert_eq!(listed_files.len(), files.len(), "{lane}");
-        for (resource, (name, bytes)) in listed_files.iter().zip(&files) {
+        assert_eq!(listed_files.len(), files.len() + 2, "{lane}");
+        for (resource, (name, bytes)) in listed_files[..files.len()].iter().zip(&files) {
             assert_eq!(
                 resource["uri"],
                 format!("skill://hello-guide/{name}"),
@@ -404,7 +413,7 @@ async fn the_server_declares_the_extension_when_a_plugin_ships_a_skill() {
 
 #[tokio::test]
 async fn a_host_with_no_skill_declares_neither_resources_nor_the_extension() {
-    let dir = support::workspace(&config(&[("raw", "")], ""));
+    let dir = support::workspace(&config(&[("raw", "")], "[skills]\nhost = false\n"));
     let host = seal(dir.path(), |b| b.with_compiled(echo("raw"))).unwrap();
     let discover = Http::new(&host).modern("server/discover", json!({})).await;
     let capabilities = &discover["result"]["capabilities"];
@@ -430,12 +439,21 @@ async fn skills_from_two_plugins_are_listed_in_enabled_order() {
         .iter()
         .map(|skill| skill["frontmatter"]["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["style-guide", "hello-guide"]);
+    assert_eq!(
+        names,
+        [
+            "style-guide",
+            "hello-guide",
+            "setup-umbel",
+            "build-umbel-plugins"
+        ]
+    );
     let skills = data(&call(&host, agent("a"), "skill-list", json!({})).await);
     let instances: Vec<_> = skills["skills"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|skill| skill["origin"] == "plugin")
         .map(|skill| skill["instance"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(instances, ["style", "hello"]);
@@ -448,19 +466,30 @@ async fn skill_list_reports_name_description_instance_uri_digest_and_file_count(
     let host = TestHost::compiled(hello()).boot().unwrap();
     let listed = data(&host.call("skill-list", json!({})).await);
     let files = hello_files();
+    let skills = listed["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 3, "{listed}");
     assert_eq!(
-        listed["skills"],
-        json!([{
+        skills[0],
+        json!({
             "name": "hello-guide",
             "description": "When to call hello-greet, and how a space's greetings pack changes the salutation.",
+            "origin": "plugin",
             "instance": "hello",
             "plugin": "hello",
             "version": "0.1.0",
             "uri": "skill://hello-guide/SKILL.md",
             "digest": sha256(&files[0].1),
             "files": 2,
-        }])
+        })
     );
+    assert_eq!(skills[1]["name"], "setup-umbel");
+    assert_eq!(skills[1]["origin"], "host");
+    assert!(skills[1].get("instance").is_none());
+    assert!(skills[1].get("plugin").is_none());
+    assert_eq!(skills[2]["name"], "build-umbel-plugins");
+    assert_eq!(skills[2]["origin"], "host");
+    assert!(skills[2].get("instance").is_none());
+    assert!(skills[2].get("plugin").is_none());
 
     // The same through MCP (read-only, exposed everywhere) and the CLI.
     let mut client = host.mcp(Era::Modern).await;
@@ -469,6 +498,28 @@ async fn skill_list_reports_name_description_instance_uri_digest_and_file_count(
     let cli = host.cli(&["skill", "list"]).await;
     assert_eq!(cli.code, 0, "{}", cli.stdout);
     assert_eq!(cli.json()["data"], listed);
+
+    // Validate the published `skill-list` result schema against both plugin and host entries.
+    let returns_value = serde_json::to_value(
+        host.host()
+            .registry()
+            .get("skill-list")
+            .unwrap()
+            .returns
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        returns_value["properties"]["skills"]["items"]["properties"]["origin"]["enum"],
+        json!(["host", "plugin"])
+    );
+    let validator = jsonschema::validator_for(&returns_value).unwrap();
+    assert!(validator.is_valid(&listed), "{listed}");
+    // An invalid `origin` fails the published result schema.
+    let mut bad = listed.clone();
+    bad["skills"][0]["origin"] = json!("unknown");
+    assert!(!validator.is_valid(&bad));
 }
 
 // ── skill-export ───────────────────────────────────────────────────────────────────────────────
@@ -499,6 +550,7 @@ async fn skill_export_writes_the_files_and_an_origin_file() {
         assert_eq!(&read(&skill.join(name)), bytes, "{name}");
     }
     let origin: Value = serde_json::from_slice(&read(&skill.join(".umbel-origin.json"))).unwrap();
+    assert_eq!(origin["origin"], "plugin");
     assert_eq!(origin["skill"], "hello-guide");
     assert_eq!(origin["instance"], "hello");
     assert_eq!(origin["plugin"], "hello");
@@ -520,6 +572,72 @@ async fn skill_export_writes_the_files_and_an_origin_file() {
     );
     assert_eq!(again["skills"][0]["written"], json!([]));
     assert_eq!(again["skills"][0]["unchanged"], 3);
+
+    // Upgrading an existing harness directory seeded with the pre-phase-7 plugin `.umbel-origin.json`
+    // (no `"origin"` field) succeeds without `force=true`, upgrades the origin file, and installs
+    // the two host skills.
+    let upgraded_root = tempfile::tempdir().unwrap();
+    let legacy_skill = upgraded_root.path().join("hello-guide");
+    for (name, bytes) in &files {
+        let dest = legacy_skill.join(name);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, bytes).unwrap();
+    }
+    let legacy_origin = json!({
+        "umbel_origin": 1,
+        "skill": "hello-guide",
+        "uri": "skill://hello-guide/SKILL.md",
+        "instance": "hello",
+        "plugin": "hello",
+        "version": "0.1.0",
+        "files": [
+            { "path": "SKILL.md", "digest": sha256(&files[0].1), "size": files[0].1.len() },
+            { "path": "references/override.md", "digest": sha256(&files[1].1), "size": files[1].1.len() },
+        ],
+    });
+    std::fs::write(
+        legacy_skill.join(".umbel-origin.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&legacy_origin).unwrap()
+        ),
+    )
+    .unwrap();
+    let upgraded = data(
+        &host
+            .call(
+                "skill-export",
+                json!({ "dir": upgraded_root.path().to_str().unwrap() }),
+            )
+            .await,
+    );
+    assert_eq!(upgraded["skills"][0]["name"], "hello-guide");
+    assert_eq!(
+        upgraded["skills"][0]["written"],
+        json!([".umbel-origin.json"])
+    );
+    assert_eq!(upgraded["skills"][0]["unchanged"], 2);
+    assert!(upgraded_root.path().join("setup-umbel/SKILL.md").exists());
+    assert!(
+        upgraded_root
+            .path()
+            .join("build-umbel-plugins/SKILL.md")
+            .exists()
+    );
+    let upgraded_origin: Value =
+        serde_json::from_slice(&read(&legacy_skill.join(".umbel-origin.json"))).unwrap();
+    assert_eq!(upgraded_origin["origin"], "plugin");
+
+    // A hand-edited `.umbel-origin.json` is still refused without `force=true`.
+    std::fs::write(legacy_skill.join(".umbel-origin.json"), "{}\n").unwrap();
+    let refused = host
+        .call(
+            "skill-export",
+            json!({ "dir": upgraded_root.path().to_str().unwrap() }),
+        )
+        .await;
+    assert!(!refused.success);
+    assert_eq!(refused.error.unwrap().code, "ALREADY_EXISTS");
 
     // The export is a mutation but never an event.
     let events = data(&host.call("event-list", json!({})).await);
@@ -602,6 +720,23 @@ async fn skill_export_does_not_write_through_a_symbolic_link() {
     assert!(!refused.success);
     assert_eq!(refused.error.unwrap().code, "VALIDATION_ERROR");
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+
+    // A symlinked export root (`dir` itself) or a symlinked ancestor of `dir` is also refused
+    // before reading or writing anything.
+    let linked_root_holder = tempfile::tempdir().unwrap();
+    let linked_root = linked_root_holder.path().join("linked-dir");
+    std::os::unix::fs::symlink(elsewhere.path(), &linked_root).unwrap();
+    for candidate in [linked_root.clone(), linked_root.join("nested")] {
+        let refused = host
+            .call(
+                "skill-export",
+                json!({ "dir": candidate.to_str().unwrap() }),
+            )
+            .await;
+        assert!(!refused.success, "{}", candidate.display());
+        assert_eq!(refused.error.unwrap().code, "VALIDATION_ERROR");
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
 }
 
 #[tokio::test]
@@ -706,4 +841,527 @@ async fn the_hosts_origin_replaces_one_a_finished_definition_brings() {
         json!({ "plugin": "raw", "kind": "compiled", "version": "1.2.3", "effects": ["inspect"] })
     );
     assert_eq!(tool["_meta"]["dev.example/note"], "kept");
+}
+
+// ── Host skills and reserved names (phase 7, section 6.1) ─────────────────────────────────────
+
+async fn cli_call(host: &umbel::Host, command: &str, input: Value) -> afd::CommandResult<Value> {
+    let human = afd::Actor::new(afd::ActorKind::Human).with_id("ada");
+    host.cli_client()
+        .call(command, input, Some(host.context(human)))
+        .await
+}
+
+#[tokio::test]
+async fn host_skills_are_served_on_all_three_paths_and_pin_guide_urls() {
+    let dir = support::minimal();
+    let host = seal(dir.path(), |b| {
+        b.with_server_identity("umbel-custom", "9.8.7")
+            .with_release_tag("umbel-v9.8.7")
+    })
+    .unwrap();
+
+    // 1. MCP Skills extension and Resources in both eras.
+    for mut client in Client::lanes(&host).await {
+        let lane = client.label();
+        let listed = client.request("skills/list", json!({})).await;
+        let skills = listed["result"]["skills"].as_array().unwrap();
+        let names: Vec<_> = skills
+            .iter()
+            .map(|skill| skill["frontmatter"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["setup-umbel", "build-umbel-plugins"], "{lane}");
+
+        for name in ["setup-umbel", "build-umbel-plugins"] {
+            let uri = format!("skill://{name}/SKILL.md");
+            let got = client.request("skills/get", json!({ "uri": uri })).await;
+            assert_eq!(
+                got["result"]["skill"]["frontmatter"]["name"], name,
+                "{lane}"
+            );
+            let read = client
+                .request("resources/read", json!({ "uri": uri }))
+                .await;
+            let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+            assert!(text.contains(&format!("name: {name}")), "{lane}");
+            assert!(
+                !text.contains("](../"),
+                "{lane}: dangling relative link left in served {name}: {text}"
+            );
+            if name == "setup-umbel" {
+                assert!(
+                    text.contains(
+                        "https://github.com/lushly-dev/afd/blob/umbel-v9.8.7/endpoints/umbel/README.md#capture-sessions-with-umbel-hook"
+                    ),
+                    "{lane}: {text}"
+                );
+            }
+            if name == "build-umbel-plugins" {
+                assert!(
+                    text.contains(
+                        "https://github.com/lushly-dev/afd/blob/umbel-v9.8.7/endpoints/umbel/docs/guides/quickstart.md"
+                    ),
+                    "{lane}: {text}"
+                );
+                assert!(
+                    !text.contains("/blob/main/endpoints/umbel/docs/guides/"),
+                    "{lane}: unrewritten guide URL left in build-umbel-plugins"
+                );
+            }
+        }
+    }
+
+    // 2. `skill-list`: `origin: "host"`, binary's version, no instance/plugin.
+    let listed = data(&call(&host, agent("a"), "skill-list", json!({})).await);
+    let skills = listed["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 2, "{listed}");
+    for (entry, name) in skills.iter().zip(["setup-umbel", "build-umbel-plugins"]) {
+        assert_eq!(entry["name"], name);
+        assert_eq!(entry["origin"], "host");
+        assert_eq!(entry["version"], "9.8.7");
+        assert_eq!(entry["uri"], format!("skill://{name}/SKILL.md"));
+        assert!(entry.get("instance").is_none(), "{entry}");
+        assert!(entry.get("plugin").is_none(), "{entry}");
+    }
+
+    // 3. `skill-export`: writes host skills and `.umbel-origin.json` with binary version.
+    let out = tempfile::tempdir().unwrap();
+    let exported = data(
+        &cli_call(
+            &host,
+            "skill-export",
+            json!({ "dir": out.path().to_str().unwrap() }),
+        )
+        .await,
+    );
+    let names: Vec<_> = exported["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap(),
+                entry["origin"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [("setup-umbel", "host"), ("build-umbel-plugins", "host")]
+    );
+    for name in ["setup-umbel", "build-umbel-plugins"] {
+        let skill_dir = out.path().join(name);
+        let md = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
+        assert!(md.contains(&format!("name: {name}")));
+        let origin: Value =
+            serde_json::from_slice(&read(&skill_dir.join(".umbel-origin.json"))).unwrap();
+        assert_eq!(origin["origin"], "host");
+        assert_eq!(origin["skill"], name);
+        assert_eq!(origin["version"], "9.8.7");
+        assert_eq!(origin["uri"], format!("skill://{name}/SKILL.md"));
+        assert!(origin.get("instance").is_none(), "{origin}");
+        assert!(origin.get("plugin").is_none(), "{origin}");
+    }
+}
+
+#[tokio::test]
+async fn skills_host_false_hides_host_skills_and_leaves_plugin_skills_intact() {
+    let dir = support::workspace(&config(&[("hello", "")], "[skills]\nhost = false\n"));
+    let host = seal(dir.path(), |b| b.with_compiled(hello())).unwrap();
+
+    let listed = data(&call(&host, agent("a"), "skill-list", json!({})).await);
+    let skills = listed["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 1, "{listed}");
+    assert_eq!(skills[0]["name"], "hello-guide");
+    assert_eq!(skills[0]["origin"], "plugin");
+
+    let mut client = Client::connect(&host, support::mcp::Transport::Stdio, Era::Modern).await;
+    let mcp_listed = client.request("skills/list", json!({})).await;
+    let mcp_names: Vec<_> = mcp_listed["result"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["frontmatter"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(mcp_names, ["hello-guide"]);
+
+    let out = tempfile::tempdir().unwrap();
+    let exported = data(
+        &cli_call(
+            &host,
+            "skill-export",
+            json!({ "dir": out.path().to_str().unwrap() }),
+        )
+        .await,
+    );
+    assert_eq!(exported["skills"].as_array().unwrap().len(), 1);
+    assert!(out.path().join("hello-guide/SKILL.md").exists());
+    assert!(!out.path().join("setup-umbel").exists());
+    assert!(!out.path().join("build-umbel-plugins").exists());
+
+    // Invalid `[skills]` config values fail with WORKSPACE_CONFIG_INVALID.
+    for bad in [
+        "config_version = 10\n[skills]\nhost = \"yes\"\n",
+        "config_version = 10\n[skills]\nunknown = true\n",
+    ] {
+        let dir = support::workspace(bad);
+        let error = umbel::HostBuilder::open(dir.path()).err().unwrap();
+        assert_eq!(error.code(), "WORKSPACE_CONFIG_INVALID", "{bad}: {error}");
+    }
+}
+
+fn reserved_skill_plugin(root: &Path, plugin_id: &str, skill_name: &str) {
+    write(
+        root,
+        &format!("plugins/{plugin_id}/umbel-plugin.toml"),
+        &format!(
+            r#"manifest_version = 9
+protocol = 1
+
+[plugin]
+id = "{plugin_id}"
+title = "Reserved"
+version = "0.1.0"
+description = "Tries to claim a host skill name."
+kind = "pack"
+
+[[skills]]
+name = "{skill_name}"
+path = "skills/{skill_name}"
+"#
+        ),
+    );
+    write(
+        root,
+        &format!("plugins/{plugin_id}/skills/{skill_name}/SKILL.md"),
+        &format!("---\nname: {skill_name}\ndescription: Shadow attempt.\n---\n\n# Shadow\n"),
+    );
+}
+
+#[tokio::test]
+async fn reserved_skill_names_are_refused_at_load_doctor_and_plugin_check() {
+    // Cover both matching plugin ids (`setup`, `build`) AND an unrelated plugin id (`hello`)
+    // that would otherwise trip the plugin-id prefix rule first.
+    for (plugin_id, skill_name) in [
+        ("setup", "setup-umbel"),
+        ("build", "build-umbel-plugins"),
+        ("hello", "setup-umbel"),
+        ("hello", "build-umbel-plugins"),
+    ] {
+        for host_flag in ["", "[skills]\nhost = false\n"] {
+            let dir = support::workspace(&config(&[(plugin_id, "")], host_flag));
+            reserved_skill_plugin(dir.path(), plugin_id, skill_name);
+            let error = seal(dir.path(), |b| b).err().unwrap();
+            assert_eq!(
+                error.code(),
+                "SKILL_NAME_RESERVED",
+                "{plugin_id}/{skill_name} ({host_flag}): {error}"
+            );
+            assert!(error.message().contains(skill_name), "{error}");
+        }
+
+        // `plugin-check` also fails with `SKILL_NAME_RESERVED`.
+        let dir = support::minimal();
+        reserved_skill_plugin(dir.path(), plugin_id, skill_name);
+        let host = seal(dir.path(), |b| b).unwrap();
+        let plugin_dir = dir.path().join("plugins").join(plugin_id);
+        let result = cli_call(
+            &host,
+            "plugin-check",
+            json!({ "path": plugin_dir.to_str().unwrap() }),
+        )
+        .await;
+        assert!(!result.success, "{result:?}");
+        let err = result.error.unwrap();
+        assert_eq!(err.code, "PLUGIN_CHECK_FAILED", "{err:?}");
+        let details = err.details.unwrap();
+        assert_eq!(details["healthy"], false, "{details:?}");
+        let manifest_check = details["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "manifest")
+            .unwrap();
+        assert_eq!(manifest_check["status"], "fail", "{manifest_check}");
+        assert!(
+            manifest_check["message"]
+                .as_str()
+                .unwrap()
+                .contains("SKILL_NAME_RESERVED"),
+            "{manifest_check}"
+        );
+
+        // `workspace-doctor` also reports `SKILL_NAME_RESERVED` when the optional instance is skipped.
+        let dir = support::workspace(&config(&[(plugin_id, "required = false")], ""));
+        reserved_skill_plugin(dir.path(), plugin_id, skill_name);
+        let host = seal(dir.path(), |b| b).unwrap();
+        let doctor = data(&cli_call(&host, "workspace-doctor", json!({})).await);
+        let doctor_sources = doctor["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "plugins.sources")
+            .unwrap();
+        assert_eq!(doctor_sources["status"], "warn", "{doctor_sources}");
+        assert!(
+            doctor_sources.to_string().contains("SKILL_NAME_RESERVED"),
+            "{doctor_sources}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn umbel_domain_is_reserved_across_manifest_mount_and_scaffold() {
+    // 1. plugin.id = "umbel" is refused for every kind (including pack), while a previously valid
+    // commandless pack named `docs` still loads.
+    let dir = support::workspace(&config(&[("umbel", "")], ""));
+    write(
+        dir.path(),
+        "plugins/umbel/umbel-plugin.toml",
+        r#"manifest_version = 9
+protocol = 1
+
+[plugin]
+id = "umbel"
+title = "Umbel"
+version = "0.1.0"
+description = "Reserved id."
+kind = "pack"
+"#,
+    );
+    let err = seal(dir.path(), |b| b).err().unwrap();
+    assert_eq!(err.code(), "PLUGIN_MANIFEST_INVALID", "{err}");
+    assert!(err.message().contains("host domain"), "{err}");
+
+    let docs_dir = support::workspace(&config(&[("docs", "")], ""));
+    write(
+        docs_dir.path(),
+        "plugins/docs/umbel-plugin.toml",
+        r#"manifest_version = 9
+protocol = 1
+
+[plugin]
+id = "docs"
+title = "Docs"
+version = "0.1.0"
+description = "Commandless pack using a CLI verb as its id."
+kind = "pack"
+"#,
+    );
+    seal(docs_dir.path(), |b| b).expect("commandless pack named `docs` must still load");
+
+    // 2. plugin.domains = ["umbel"] (on a compiled manifest, which may declare domains)
+    let err = umbel::plugins::Manifest::parse(
+        r#"manifest_version = 9
+protocol = 1
+
+[plugin]
+id = "other"
+title = "Other"
+version = "0.1.0"
+description = "Reserved domain."
+kind = "compiled"
+domains = ["umbel"]
+"#,
+        "other/manifest.toml",
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.code(), "PLUGIN_MANIFEST_INVALID", "{err}");
+    assert!(err.message().contains("host domain"), "{err}");
+
+    // 2b. command domain `umbel-*` is refused in a valid compiled manifest, while the same
+    // fixture parses cleanly with `other-ping`.
+    let compiled_command = |cmd_name: &str| {
+        format!(
+            r#"manifest_version = 9
+protocol = 1
+
+[plugin]
+id = "other"
+title = "Other"
+version = "0.1.0"
+description = "Command domain check."
+kind = "compiled"
+domains = ["other"]
+
+[[commands]]
+name = "{cmd_name}"
+description = "Ping."
+input_schema = "schemas/ping.json"
+effects = ["inspect"]
+"#
+        )
+    };
+    umbel::plugins::Manifest::parse(&compiled_command("other-ping"), "other/manifest.toml")
+        .expect("control fixture with `other-ping` must parse");
+    let err =
+        umbel::plugins::Manifest::parse(&compiled_command("umbel-ping"), "other/manifest.toml")
+            .err()
+            .unwrap();
+    assert_eq!(err.code(), "PLUGIN_MANIFEST_INVALID", "{err}");
+    assert!(err.message().contains("commands[0].name"), "{err}");
+    assert!(
+        err.message()
+            .contains("must start with one of the plugin's domains"),
+        "{err}"
+    );
+
+    // 3. mount.prefix = "umbel"
+    let dir = support::workspace(&config(&[("other", "prefix = \"umbel\"")], ""));
+    let err = umbel::HostBuilder::open(dir.path()).err().unwrap();
+    assert_eq!(err.code(), "WORKSPACE_CONFIG_INVALID", "{err}");
+    assert!(err.message().contains("host domain"), "{err}");
+
+    // 4. `plugin-new id=umbel`
+    let dir = support::minimal();
+    let host = seal(dir.path(), |b| b).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let res = cli_call(
+        &host,
+        "plugin-new",
+        json!({ "kind": "component", "id": "umbel", "dir": out.path().to_str().unwrap() }),
+    )
+    .await;
+    assert!(!res.success, "{res:?}");
+    let msg = res.error.unwrap().message;
+    assert!(
+        msg.contains("host domain"),
+        "expected host domain refusal: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn host_skills_are_visible_in_gateway_mode_without_space_access() {
+    let setup = support::gateway::Setup {
+        rest: r#"
+[spaces.alpha]
+readers = ["human:corp/ada"]
+
+[plugins]
+enabled = ["style"]
+
+[plugins.style]
+spaces = ["alpha"]
+"#,
+        ..Default::default()
+    };
+    let kit = umbel_testkit_idp::TestIdp::start().await.unwrap();
+    let dir = support::workspace(&support::gateway::config(&kit, &setup));
+    support::gateway::write_keys(dir.path(), &kit);
+    style_plugin(dir.path(), "style", GOOD_SKILL);
+    let clock = afd::fixed_clock(support::oauth::now_ms());
+    let host = support::oauth::host_with(dir.path(), &kit, Some(&clock), None, |b| b);
+    let served = support::hosted::Served::start(&host).await;
+    let client = support::hosted::Client::plain(served.address);
+    let now_s = afd::Clock::now(&clock).div_euclid(1000);
+    let sign_cy = || {
+        kit.gateway()
+            .assertion(support::hosted::PUBLIC_URL, "POST")
+            .subject("cy")
+            .issued_at(now_s)
+            .lifetime(60)
+            .scopes(["umbel:read"])
+            .sign()
+    };
+
+    // 1. `skill-list`: `cy` sees only host skills, never `style-guide`.
+    let cy = sign_cy();
+    let reply = support::gateway::modern(
+        &client,
+        "tools/call",
+        json!({ "name": "afd-call", "arguments": { "command": "skill-list", "input": {} } }),
+        &[(support::gateway::ASSERTION, cy.as_str())],
+    )
+    .await;
+    let json = reply.json();
+    let skills = json["result"]["structuredContent"]["data"]["skills"]
+        .as_array()
+        .unwrap_or_else(|| panic!("unexpected gateway skill-list reply: {json}"));
+    let cy_names: Vec<(&str, &str)> = skills
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["origin"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        cy_names,
+        [("setup-umbel", "host"), ("build-umbel-plugins", "host")],
+        "{json}"
+    );
+
+    // 2. MCP Skills extension (`skills/list`, `skills/get`) and Resources (`resources/read`).
+    let cy = sign_cy();
+    let mcp_listed = support::gateway::modern(
+        &client,
+        "skills/list",
+        json!({}),
+        &[(support::gateway::ASSERTION, cy.as_str())],
+    )
+    .await
+    .json();
+    let mcp_names: Vec<_> = mcp_listed["result"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["frontmatter"]["name"].as_str().unwrap())
+        .collect();
+    assert!(mcp_names.contains(&"setup-umbel"), "{mcp_listed}");
+    assert!(mcp_names.contains(&"build-umbel-plugins"), "{mcp_listed}");
+    let cy = sign_cy();
+    let mcp_got = support::gateway::modern(
+        &client,
+        "skills/get",
+        json!({ "uri": "skill://build-umbel-plugins/SKILL.md" }),
+        &[(support::gateway::ASSERTION, cy.as_str())],
+    )
+    .await
+    .json();
+    assert_eq!(
+        mcp_got["result"]["skill"]["frontmatter"]["name"], "build-umbel-plugins",
+        "{mcp_got}"
+    );
+    let cy = sign_cy();
+    let mcp_read = support::gateway::modern(
+        &client,
+        "resources/read",
+        json!({ "uri": "skill://setup-umbel/SKILL.md" }),
+        &[(support::gateway::ASSERTION, cy.as_str())],
+    )
+    .await
+    .json();
+    assert!(
+        mcp_read["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("name: setup-umbel"),
+        "{mcp_read}"
+    );
+
+    // 3. Operator CLI `skill-export` works in the gateway workspace too.
+    let export_dir = tempfile::tempdir().unwrap();
+    let exported = data(
+        &cli_call(
+            &host,
+            "skill-export",
+            json!({ "dir": export_dir.path().to_str().unwrap() }),
+        )
+        .await,
+    );
+    let exported_names: Vec<_> = exported["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(exported_names.contains(&"setup-umbel"), "{exported}");
+    assert!(
+        exported_names.contains(&"build-umbel-plugins"),
+        "{exported}"
+    );
+    assert!(export_dir.path().join("setup-umbel/SKILL.md").exists());
+    assert!(
+        export_dir
+            .path()
+            .join("build-umbel-plugins/SKILL.md")
+            .exists()
+    );
 }

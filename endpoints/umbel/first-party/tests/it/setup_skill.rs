@@ -1,4 +1,4 @@
-//! The setup skill, `skills/setup-local/SKILL.md`, walked as written on a temporary home (#3700):
+//! The setup skill, `src/skills/setup-umbel/SKILL.md`, walked as written on a temporary home (#3700):
 //! its `init --plugins memory,context` writes the README's capture instance, the doctor is healthy,
 //! the server its `claude mcp add` line runs answers `workspace-show`, its merge, backup and rename
 //! put the hooks into an invented settings file that already has a hook of its own, and the
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::support::binary::{self, BIN, Bin, Mcp, SESSION, run_in};
 use crate::support::readme;
 
-const SKILL: &str = include_str!("../../../skills/setup-local/SKILL.md");
+const SKILL: &str = include_str!("../../../src/skills/setup-umbel/SKILL.md");
 const README: &str = include_str!("../../../README.md");
 const IDEAS_README: &str = include_str!("../../../plugins/ideas/README.md");
 /// 2026-11-03T00:00:00Z, the day after the fixture's session.
@@ -690,8 +690,8 @@ fn the_skill_and_the_readme_point_at_each_other() {
             .collect()
     };
     for (readme, path) in [
-        (README, "../../README.md"),
-        (IDEAS_README, "../../plugins/ideas/README.md"),
+        (README, "../../../README.md"),
+        (IDEAS_README, "../../../plugins/ideas/README.md"),
     ] {
         let anchors: Vec<String> = readme
             .lines()
@@ -719,6 +719,6 @@ fn the_skill_and_the_readme_point_at_each_other() {
         assert!(SKILL.contains(&format!("\"{named}\"")), "{named}");
         assert!(README.contains(&format!("**{named}.**")), "{named}");
     }
-    assert!(README.contains("](skills/setup-local/SKILL.md)"));
-    assert!(IDEAS_README.contains("](../../skills/setup-local/SKILL.md)"));
+    assert!(README.contains("](src/skills/setup-umbel/SKILL.md)"));
+    assert!(IDEAS_README.contains("](../../src/skills/setup-umbel/SKILL.md)"));
 }

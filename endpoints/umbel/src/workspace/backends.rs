@@ -869,6 +869,8 @@ pub(super) fn unknown_key(version: u32, key: &str) -> &'static str {
         "needs config_version = 8"
     } else if version < 9 && is_v9_key(key) {
         "needs config_version = 9"
+    } else if version < 10 && (key == "skills" || key.starts_with("skills.")) {
+        "needs config_version = 10"
     } else {
         "is not a known key"
     }

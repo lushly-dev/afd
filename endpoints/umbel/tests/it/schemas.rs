@@ -2216,6 +2216,41 @@ fn the_collapsed_versions_are_their_predecessors_renumbered() {
                 map.remove(field);
             }
         }
+        // Phase 7 step 6 (section 6.1) adds `[skills]` and `"umbel"` prefix exclusion to
+        // workspace-config.v10, and `"umbel"` plugin-id and domain exclusions to plugin-manifest.v9.
+        if stem == "workspace-config" {
+            let skills_schema = after["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("skills")
+                .expect("workspace-config.v10 must declare [skills]");
+            assert_eq!(skills_schema["properties"]["host"]["type"], "boolean");
+            assert_eq!(skills_schema["additionalProperties"], false);
+            let prefix_enum = after["$defs"]["instance"]["properties"]["prefix"]["not"]["enum"]
+                .as_array_mut()
+                .expect("workspace-config.v10 instance.prefix.not.enum");
+            let pos = prefix_enum
+                .iter()
+                .position(|v| v == "umbel")
+                .expect("workspace-config.v10 must exclude `umbel` as mount prefix");
+            prefix_enum.remove(pos);
+        }
+        if stem == "plugin-manifest" {
+            let id_not = after["$defs"]["plugin"]["properties"]["id"]
+                .as_object_mut()
+                .unwrap()
+                .remove("not")
+                .expect("plugin-manifest.v9 must exclude `umbel` as plugin.id");
+            assert_eq!(id_not, json!({ "const": "umbel" }));
+            let domain_enum = after["$defs"]["domain"]["not"]["enum"]
+                .as_array_mut()
+                .expect("plugin-manifest.v9 domain.not.enum");
+            let pos = domain_enum
+                .iter()
+                .position(|v| v == "umbel")
+                .expect("plugin-manifest.v9 must exclude `umbel` as domain");
+            domain_enum.remove(pos);
+        }
         let text = serde_json::to_string(&before)
             .unwrap()
             .replace(&format!("\"const\":{old}"), &format!("\"const\":{new}"));
@@ -2226,6 +2261,23 @@ fn the_collapsed_versions_are_their_predecessors_renumbered() {
         );
     }
     let config = validator("workspace-config.v10");
+    assert!(config.is_valid(&json!({ "config_version": 10, "skills": { "host": false } })));
+    assert!(config.is_valid(&json!({ "config_version": 10, "skills": { "host": true } })));
+    assert!(!config.is_valid(&json!({ "config_version": 10, "skills": { "host": "no" } })));
+    assert!(!config.is_valid(&json!({ "config_version": 10, "skills": { "unknown": true } })));
+    // Mount prefix `umbel` is refused by both the v10 JSON Schema and the Rust parser.
+    let bad_prefix = json!({
+        "config_version": 10,
+        "plugins": { "enabled": ["other"], "other": { "prefix": "umbel" } }
+    });
+    assert!(!config.is_valid(&bad_prefix));
+    assert_eq!(
+        ConfigFile::parse(&as_toml(&bad_prefix))
+            .and_then(|file| file.into_config(Path::new("/w/example")))
+            .unwrap_err()
+            .code(),
+        "WORKSPACE_CONFIG_INVALID"
+    );
     for (name, example) in examples("workspace-config.v10") {
         assert!(config.is_valid(&example), "{name}");
         ConfigFile::parse(&as_toml(&example))
@@ -2233,6 +2285,58 @@ fn the_collapsed_versions_are_their_predecessors_renumbered() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     let manifest = validator("plugin-manifest.v9");
+    // `umbel` is refused as `plugin.id` and `plugin.domains` by both v9 schema and Rust parser,
+    // while a commandless pack named `docs` stays valid.
+    let umbel_id = json!({
+        "manifest_version": 9,
+        "protocol": 1,
+        "plugin": {
+            "id": "umbel",
+            "title": "Umbel",
+            "version": "0.1.0",
+            "description": "Reserved.",
+            "kind": "pack"
+        }
+    });
+    assert!(!manifest.is_valid(&umbel_id));
+    assert_eq!(
+        Manifest::parse(&as_toml(&umbel_id), "umbel")
+            .unwrap_err()
+            .code(),
+        "PLUGIN_MANIFEST_INVALID"
+    );
+    let umbel_domain = json!({
+        "manifest_version": 9,
+        "protocol": 1,
+        "plugin": {
+            "id": "other",
+            "title": "Other",
+            "version": "0.1.0",
+            "description": "Reserved domain.",
+            "kind": "compiled",
+            "domains": ["umbel"]
+        }
+    });
+    assert!(!manifest.is_valid(&umbel_domain));
+    assert_eq!(
+        Manifest::parse(&as_toml(&umbel_domain), "other")
+            .unwrap_err()
+            .code(),
+        "PLUGIN_MANIFEST_INVALID"
+    );
+    let docs_pack = json!({
+        "manifest_version": 9,
+        "protocol": 1,
+        "plugin": {
+            "id": "docs",
+            "title": "Docs",
+            "version": "0.1.0",
+            "description": "Commandless pack.",
+            "kind": "pack"
+        }
+    });
+    assert!(manifest.is_valid(&docs_pack));
+    Manifest::parse(&as_toml(&docs_pack), "docs").unwrap();
     for (name, example) in examples("plugin-manifest.v9") {
         assert!(manifest.is_valid(&example), "{name}");
         Manifest::parse(&as_toml(&example), &name).unwrap_or_else(|e| panic!("{name}: {e}"));

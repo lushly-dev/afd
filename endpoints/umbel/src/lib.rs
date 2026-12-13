@@ -18,6 +18,7 @@ pub mod plugins;
 pub mod positions;
 pub mod principal;
 pub mod provenance;
+pub mod skills;
 pub mod workspace;
 
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]

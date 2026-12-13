@@ -334,6 +334,13 @@ fn packs(dir: &Path, manifest: &Manifest) -> Check {
 fn skills(dir: &Path, manifest: &Manifest) -> Check {
     let mut errors = Vec::new();
     for skill in &manifest.skills {
+        if crate::skills::is_reserved_name(&skill.name) {
+            errors.push((
+                true,
+                PluginError::skill_name_reserved(&manifest.plugin.id, &skill.name),
+            ));
+            continue;
+        }
         if let Err(error) = check_skill(&dir.join(&skill.path)) {
             errors.push((true, error));
         }

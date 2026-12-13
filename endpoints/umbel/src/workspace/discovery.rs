@@ -101,3 +101,39 @@ pub fn discover_from_process(flag: Option<&Path>) -> Result<Located, WorkspaceEr
     })?;
     discover(flag, env::var_os(WORKSPACE_ENV).as_ref(), &cwd)
 }
+
+/// Values that override the file: flags first, then environment variables.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Overrides {
+    /// `--bind` or `UMBEL_HTTP_BIND`; loopback only, unless `http.bind` may be non-loopback.
+    pub http_bind: Option<String>,
+    /// `--log` or `UMBEL_LOG`, a `tracing` filter.
+    pub log_filter: Option<String>,
+    /// `--person-bind` or `UMBEL_HTTP_PERSON_BIND`: `http.person.bind`, the person page's own
+    /// listener in mode `gateway`, so several processes can serve one workspace (phase 5 section
+    /// 6.2, amendment from step 5b). Only where `[http.person]` is set.
+    pub http_person_bind: Option<String>,
+}
+
+impl Overrides {
+    /// The environment variables `UMBEL_HTTP_BIND`, `UMBEL_LOG` and `UMBEL_HTTP_PERSON_BIND`; an
+    /// empty one counts as unset.
+    pub fn from_env() -> Self {
+        let read = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Self {
+            http_bind: read("UMBEL_HTTP_BIND"),
+            log_filter: read("UMBEL_LOG"),
+            http_person_bind: read("UMBEL_HTTP_PERSON_BIND"),
+        }
+    }
+
+    /// `self` where it has a value, else `lower`: `flags.or(Overrides::from_env())`.
+    #[must_use]
+    pub fn or(self, lower: Self) -> Self {
+        Self {
+            http_bind: self.http_bind.or(lower.http_bind),
+            log_filter: self.log_filter.or(lower.log_filter),
+            http_person_bind: self.http_person_bind.or(lower.http_person_bind),
+        }
+    }
+}

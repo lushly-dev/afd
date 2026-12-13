@@ -1217,7 +1217,7 @@ fn context_configs(manifest: &Manifest) -> Vec<ContextConfig> {
         .collect()
 }
 
-/// Read and validate every skill the manifest declares (`SKILL_INVALID`).
+/// Read and validate every skill the manifest declares (`SKILL_NAME_RESERVED`, `SKILL_INVALID`).
 fn read_skills(
     instance: &PluginInstance,
     manifest: &Manifest,
@@ -1227,12 +1227,17 @@ fn read_skills(
         .skills
         .iter()
         .map(|decl| {
+            if crate::skills::is_reserved_name(&decl.name) {
+                return Err(PluginError::skill_name_reserved(&instance.id, &decl.name));
+            }
             let (loaded, entry) = read_skill(files, &decl.name, &decl.path)
                 .map_err(|problem| PluginError::skill_invalid(&decl.path, problem))?;
             Ok(LoadedSkill {
                 name: decl.name.clone(),
-                instance: instance.id.clone(),
-                plugin: manifest.plugin.id.clone(),
+                origin: super::SkillOrigin::Plugin {
+                    instance: instance.id.clone(),
+                    plugin: manifest.plugin.id.clone(),
+                },
                 version: manifest.plugin.version.clone(),
                 files: loaded,
                 entry,
@@ -1252,14 +1257,29 @@ fn check_skill_names(
     for skill in skills {
         match shipped.iter().find(|other| other.name == skill.name) {
             None => added.push(skill),
-            Some(other) if other.plugin == skill.plugin && other.same_content(&skill) => {}
             Some(other) => {
+                let (
+                    super::SkillOrigin::Plugin {
+                        plugin: skill_plugin,
+                        ..
+                    },
+                    super::SkillOrigin::Plugin {
+                        instance: other_instance,
+                        plugin: other_plugin,
+                    },
+                ) = (&skill.origin, &other.origin)
+                else {
+                    return Err(PluginError::skill_name_reserved(&instance.id, &skill.name));
+                };
+                if other_plugin == skill_plugin && other.same_content(&skill) {
+                    continue;
+                }
                 return Err(PluginError::conflict(format!(
                     "plugin instance `{}` ships the skill `{}`, but plugin instance `{}` already ships a skill of that name{}",
                     instance.id,
                     skill.name,
-                    other.instance,
-                    if other.plugin == skill.plugin {
+                    other_instance,
+                    if other_plugin == skill_plugin {
                         " with other content"
                     } else {
                         ""

@@ -25,7 +25,7 @@ eight, each a command or pipeline that a plugin in `--plugins` exposes to MCP in
 one the host itself exposes to MCP (`local_mcp_builtins`, which a unit test holds to a sealed
 host with no plugin). `--person-page` is refused in a build without the `auth` feature.
 
-[The setup skill](../../skills/setup-local/SKILL.md)'s Ideas step is now one command, its dry run
+[The setup skill](../../src/skills/setup-umbel/SKILL.md)'s Ideas step is now one command, its dry run
 first, with each part's explanation on its flag; the TOML block and the "named last" check are
 gone. `first-party/tests/it/setup_skill.rs` walks it: the exact options, the file equal to the dry
 run, `default_access` in ideas' grant and none in memory's, a healthy doctor and an

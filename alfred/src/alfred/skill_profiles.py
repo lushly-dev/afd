@@ -81,14 +81,55 @@ async def check_profile(root: Path):
                 suggestion="Repair the declared skill profile using its canonical source and reviewed generator",
             )
         manifest = json.loads((root / "skills/exports.json").read_text(encoding="utf-8"))
-        if manifest.get("version") != 1 or manifest.get("canonical", {}).get("owner") != "botcore":
+        canonical_raw = manifest.get("canonical")
+        canonical_entries = (
+            canonical_raw
+            if isinstance(canonical_raw, list)
+            else ([canonical_raw] if isinstance(canonical_raw, dict) else [])
+        )
+        owners = {
+            entry["owner"]: entry
+            for entry in canonical_entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("owner"), str)
+            and isinstance(entry.get("skills"), list)
+        }
+        if (
+            manifest.get("version") != 1
+            or "botcore" not in owners
+            or len(owners) != len(canonical_entries)
+        ):
             raise ValueError("Unsupported skill profile manifest")
+        owners_by_skill: dict[str, list[str]] = {}
+        for owner_name, source in owners.items():
+            for skill_id in source["skills"]:
+                if isinstance(skill_id, str):
+                    owners_by_skill.setdefault(skill_id, []).append(owner_name)
+
+        def resolve_canonical_owner(entry: dict, kind: str) -> str | None:
+            canonical_name = entry.get("canonical")
+            if not canonical_name:
+                return None
+            explicit = entry.get("canonicalOwner") if kind == "overrides" else entry.get("owner")
+            if explicit is not None:
+                if explicit not in owners or canonical_name not in owners[explicit]["skills"]:
+                    raise ValueError(f"Unknown canonical source for {entry['name']}")
+                return explicit
+            matches = owners_by_skill.get(canonical_name, [])
+            if len(matches) != 1:
+                raise ValueError(f"Ambiguous or unknown canonical source for {entry['name']}")
+            return matches[0]
+
         profile = manifest["profiles"]["afd"]
         entries = []
         for kind in ("projections", "overrides", "local"):
             for item in profile[kind]:
                 entry = {"name": item} if isinstance(item, str) else dict(item)
-                entry.update(kind=kind, path=f"{profile['root']}/{entry['name']}")
+                entry.update(
+                    kind=kind,
+                    path=f"{profile['root']}/{entry['name']}",
+                    canonical_owner=resolve_canonical_owner(entry, kind),
+                )
                 entries.append(entry)
         return success(
             {
@@ -116,13 +157,19 @@ async def profile_list(root: Path, show_source: bool):
     if not result.success or result.data is None:
         return result
     by_name = {entry["name"]: entry for entry in checked.data["entries"]}
-    canonical = {entry["canonical"] for entry in by_name.values() if entry.get("canonical")}
+    installed_names = {entry["name"] for entry in result.data["installed"]}
+    canonical = {
+        entry["canonical"]
+        for entry in by_name.values()
+        if entry["name"] in installed_names
+        and entry.get("canonical")
+        and entry.get("canonical_owner") == "botcore"
+    }
     for entry in result.data["installed"]:
         declared = by_name.get(entry["name"], {})
         entry.update(kind=declared.get("kind"), canonical=declared.get("canonical"))
     for entry in result.data["available"]:
-        if entry["name"] in canonical:
-            entry["installed"] = True
+        entry["installed"] = entry["name"] in canonical
     result.data["profile"] = checked.data
     return result
 

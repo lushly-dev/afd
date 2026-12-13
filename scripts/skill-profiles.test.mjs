@@ -459,3 +459,135 @@ test('canonicalScripts keeps scripts/ canonical across bundled skills and projec
 	await syncProfiles(root, { write: true });
 	assert.deepEqual(await syncProfiles(root), []);
 });
+
+test('multiple canonical owners project from separate roots and fail closed on drift or ambiguity', async (t) => {
+	const { root, put, manifest, save } = await fixture(t);
+	await put(
+		'umbel-skills/build-umbel-plugins/SKILL.md',
+		'---\nname: build-umbel-plugins\ndescription: Builds Umbel plugins.\nmetadata:\n  source: umbel\n  version: 1.0.0\n---\n\n# Build Umbel plugins\n'
+	);
+	await put(
+		'umbel-skills/setup-umbel/SKILL.md',
+		'---\nname: setup-umbel\ndescription: Sets up Umbel.\n---\n\n# Setup Umbel\n'
+	);
+	manifest.canonical = [
+		manifest.canonical,
+		{
+			owner: 'umbel',
+			root: 'umbel-skills',
+			skills: ['build-umbel-plugins', 'setup-umbel'],
+			export: 'binary-embedded',
+			resources: 'complete-tree',
+		},
+	];
+	manifest.profiles.afd.projections.push({
+		name: 'build-umbel-plugins',
+		canonical: 'build-umbel-plugins',
+		owner: 'umbel',
+	});
+	await save();
+
+	const written = await syncProfiles(root, { write: true });
+	assert.ok(written.includes('.claude/skills/build-umbel-plugins/SKILL.md'));
+	assert.deepEqual(await syncProfiles(root), []);
+	const projected = await readFile(
+		path.join(root, '.claude/skills/build-umbel-plugins/SKILL.md'),
+		'utf8'
+	);
+	assert.match(projected, /Generated from skills\/exports\.json/);
+	assert.match(projected, /^name: build-umbel-plugins$/m);
+
+	// Unknown owner fails closed.
+	manifest.profiles.afd.projections.at(-1).owner = 'missing-owner';
+	await save();
+	await assert.rejects(syncProfiles(root), /Unknown canonical source/);
+	manifest.profiles.afd.projections.at(-1).owner = 'umbel';
+
+	// Missing required `botcore` canonical owner fails closed (matching Alfred's adapter).
+	const savedBotcore = manifest.canonical[0];
+	manifest.canonical[0] = { ...savedBotcore, owner: 'botcor' };
+	await save();
+	await assert.rejects(syncProfiles(root), /botcore canonical owner is required/);
+	manifest.canonical[0] = savedBotcore;
+
+	// Ambiguity on a shared canonical skill name fails closed when `owner` is omitted, while
+	// explicit `owner` disambiguates AND keeps sibling link rewrites scoped to each owner.
+	await put(
+		'bundled/shared-skill/SKILL.md',
+		'---\nname: shared-skill\ndescription: Botcore shared.\n---\n\nSee [self](../shared-skill/notes.md).\n'
+	);
+	await put(
+		'umbel-skills/shared-skill/SKILL.md',
+		'---\nname: shared-skill\ndescription: Umbel shared.\n---\n\nSee [self](../shared-skill/notes.md).\n'
+	);
+	manifest.canonical[0].skills.push('shared-skill');
+	manifest.canonical[1].skills.push('shared-skill');
+	manifest.profiles.afd.projections.push({
+		name: 'botcore-shared',
+		canonical: 'shared-skill',
+	});
+	await save();
+	await assert.rejects(syncProfiles(root), /Ambiguous canonical source \(shared-skill\)/);
+
+	// Explicit owners disambiguate and rewrite links strictly within each owner's own aliases.
+	manifest.profiles.afd.projections.at(-1).owner = 'botcore';
+	manifest.profiles.afd.projections.push({
+		name: 'umbel-shared',
+		canonical: 'shared-skill',
+		owner: 'umbel',
+	});
+	await save();
+	await syncProfiles(root, { write: true });
+	assert.deepEqual(await syncProfiles(root), []);
+	const botcoreShared = await readFile(
+		path.join(root, '.claude/skills/botcore-shared/SKILL.md'),
+		'utf8'
+	);
+	const umbelShared = await readFile(
+		path.join(root, '.claude/skills/umbel-shared/SKILL.md'),
+		'utf8'
+	);
+	assert.match(botcoreShared, /\.\.\/botcore-shared\/notes\.md/);
+	assert.doesNotMatch(botcoreShared, /\.\.\/umbel-shared\/notes\.md/);
+	assert.match(umbelShared, /\.\.\/umbel-shared\/notes\.md/);
+	assert.doesNotMatch(umbelShared, /\.\.\/botcore-shared\/notes\.md/);
+
+	// Override `canonicalOwner` disambiguates a shared canonical name and rejects unknown owners.
+	await rm(path.join(root, '.claude/skills/umbel-shared'), { recursive: true, force: true });
+	await put(
+		'.claude/skills/umbel-shared-override/SKILL.md',
+		'---\nname: umbel-shared-override\ndescription: Local override.\nmetadata:\n  source: afd\n---\n\n# Override\n'
+	);
+	manifest.profiles.afd.projections.pop();
+	manifest.profiles.afd.overrides.push({
+		name: 'umbel-shared-override',
+		canonical: 'shared-skill',
+		owner: 'afd',
+		canonicalOwner: 'umbel',
+		reason: 'Local test override.',
+	});
+	await save();
+	await syncProfiles(root, { write: true });
+	assert.deepEqual(await syncProfiles(root), []);
+	manifest.profiles.afd.overrides.at(-1).canonicalOwner = 'missing-owner';
+	await save();
+	await assert.rejects(syncProfiles(root), /Unknown canonical source/);
+	manifest.profiles.afd.overrides.at(-1).canonicalOwner = 'umbel';
+
+	// Duplicate canonical owner fails closed.
+	manifest.canonical.push({
+		owner: 'umbel',
+		root: 'umbel-skills',
+		skills: ['build-umbel-plugins', 'setup-umbel', 'shared-skill'],
+		export: 'binary-embedded',
+		resources: 'complete-tree',
+	});
+	await save();
+	await assert.rejects(syncProfiles(root), /Duplicate canonical owner/);
+	manifest.canonical.pop();
+
+	// Drift in the second owner's root is caught.
+	await put('umbel-skills/untracked-skill/SKILL.md', '---\nname: untracked-skill\n---\n');
+	await save();
+	await assert.rejects(syncProfiles(root), /Canonical catalog drift \(umbel\)/);
+});

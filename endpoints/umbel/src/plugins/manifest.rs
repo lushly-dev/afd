@@ -1351,7 +1351,13 @@ fn plugin_info(root: &Tbl<'_>) -> Result<PluginInfo, PluginError> {
     table.check_keys(PLUGIN_KEYS, &[])?;
     let id = table.required_string("id")?;
     if !is_plugin_id(&id) {
-        return Err(table.bad("id", "must match ^[a-z][a-z0-9]{0,31}$"));
+        return Err(table.bad(
+            "id",
+            "must be lowercase letters and digits, starting with a letter, 32 at most",
+        ));
+    }
+    if id == "umbel" {
+        return Err(table.bad("id", "`umbel` is a host domain"));
     }
     let version = table.required_string("version")?;
     if !is_semver(&version) {
@@ -1989,6 +1995,9 @@ fn skills(root: &Tbl<'_>, plugin: &PluginInfo) -> Result<Vec<SkillDecl>, PluginE
             let name = table.required_string("name")?;
             if !is_kebab_id(&name, 64) {
                 return Err(table.bad("name", "must match ^[a-z][a-z0-9-]{0,63}$"));
+            }
+            if crate::skills::is_reserved_name(&name) {
+                return Err(PluginError::skill_name_reserved(&plugin.id, &name));
             }
             let prefix = format!("{}-", plugin.id);
             if name != plugin.id && !name.starts_with(&prefix) {

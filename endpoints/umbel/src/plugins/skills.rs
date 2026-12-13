@@ -44,14 +44,24 @@ pub(crate) struct SkillFile {
     pub digest: String,
 }
 
-/// A skill read from its plugin, validated, with its place in the deployment.
+/// Where a loaded skill comes from: embedded in the host binary or shipped by a plugin instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SkillOrigin {
+    Host,
+    Plugin {
+        /// The instance that ships it.
+        instance: String,
+        /// The plugin id of that instance.
+        plugin: String,
+    },
+}
+
+/// A skill read from its plugin or the host binary, validated, with its place in the deployment.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LoadedSkill {
     pub name: String,
-    /// The instance that ships it.
-    pub instance: String,
-    /// The plugin id and version of that instance.
-    pub plugin: String,
+    pub origin: SkillOrigin,
+    /// The plugin version or (for host skills) the binary's version.
     pub version: String,
     /// `SKILL.md` first, then the others in byte order of their paths.
     pub files: Vec<SkillFile>,
@@ -200,18 +210,56 @@ pub(crate) fn origin_file(skill: &LoadedSkill) -> Vec<u8> {
         .iter()
         .map(|file| json!({ "path": file.path, "digest": file.digest, "size": file.bytes.len() }))
         .collect();
+    let document = match &skill.origin {
+        SkillOrigin::Host => json!({
+            "umbel_origin": 1,
+            "origin": "host",
+            "skill": skill.name,
+            "uri": skill.uri(),
+            "version": skill.version,
+            "files": files,
+        }),
+        SkillOrigin::Plugin { instance, plugin } => json!({
+            "umbel_origin": 1,
+            "origin": "plugin",
+            "skill": skill.name,
+            "uri": skill.uri(),
+            "instance": instance,
+            "plugin": plugin,
+            "version": skill.version,
+            "files": files,
+        }),
+    };
+    let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();
+    text.push('\n');
+    text.into_bytes()
+}
+
+/// The pre-phase-7 `.umbel-origin.json` bytes for a plugin skill (before the `"origin"` field was
+/// added). Recognized by `skill-export` so upgrading Umbel and re-running `skill export` into an
+/// existing harness directory upgrades the origin file cleanly instead of refusing with
+/// `ALREADY_EXISTS`.
+pub(crate) fn legacy_plugin_origin_file(skill: &LoadedSkill) -> Option<Vec<u8>> {
+    let SkillOrigin::Plugin { instance, plugin } = &skill.origin else {
+        return None;
+    };
+    let files: Vec<Value> = skill
+        .files
+        .iter()
+        .map(|file| json!({ "path": file.path, "digest": file.digest, "size": file.bytes.len() }))
+        .collect();
     let document = json!({
         "umbel_origin": 1,
         "skill": skill.name,
         "uri": skill.uri(),
-        "instance": skill.instance,
-        "plugin": skill.plugin,
+        "instance": instance,
+        "plugin": plugin,
         "version": skill.version,
         "files": files,
     });
     let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();
     text.push('\n');
-    text.into_bytes()
+    Some(text.into_bytes())
 }
 
 #[cfg(test)]

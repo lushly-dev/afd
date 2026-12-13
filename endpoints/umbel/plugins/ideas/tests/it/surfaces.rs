@@ -89,9 +89,14 @@ async fn the_skill_is_served() {
         )
         .await;
     let skills = data(&listed)["skills"].as_array().unwrap();
-    assert_eq!(skills.len(), 1);
+    assert_eq!(skills.len(), 3, "{listed:?}");
     assert_eq!(skills[0]["name"], "ideas-guide");
+    assert_eq!(skills[0]["origin"], "plugin");
     assert_eq!(skills[0]["uri"], SKILL_URI);
+    assert_eq!(skills[1]["name"], "setup-umbel");
+    assert_eq!(skills[1]["origin"], "host");
+    assert_eq!(skills[2]["name"], "build-umbel-plugins");
+    assert_eq!(skills[2]["origin"], "host");
     for mut client in Client::lanes(&host.host).await {
         let lane = client.label();
         let read = client

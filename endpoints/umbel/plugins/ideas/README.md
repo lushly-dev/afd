@@ -29,10 +29,10 @@ the person decided.
 ## A local instance
 
 The first way in to a local instance is to ask your agent to follow
-[the setup skill](../../skills/setup-local/SKILL.md). It sets up `memory` and `context`, with
+[the setup skill](../../src/skills/setup-umbel/SKILL.md). It sets up `memory` and `context`, with
 session capture if you choose it, and this plugin if you ask for it: it runs one
 `init --plugins memory,context,ideas` with five options, shows its `--dry-run` first and writes
-only on your yes. Its [step 3](../../skills/setup-local/SKILL.md#with-ideas) gives the command
+only on your yes. Its [step 3](../../src/skills/setup-umbel/SKILL.md#with-ideas) gives the command
 whole. Each option writes one part of the instance below into the table it names, for the space
 `main` and the person `human:local`:
 

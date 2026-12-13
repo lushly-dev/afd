@@ -447,7 +447,10 @@
 				"id": {
 					"description": "The default instance id.",
 					"type": "string",
-					"pattern": "^[a-z][a-z0-9]{0,31}$"
+					"pattern": "^[a-z][a-z0-9]{0,31}$",
+					"not": {
+						"const": "umbel"
+					}
 				},
 				"title": {
 					"type": "string",
@@ -517,6 +520,7 @@
 					"skill",
 					"afd",
 					"store",
+					"umbel",
 					"init",
 					"serve",
 					"help",

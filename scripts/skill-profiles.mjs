@@ -287,26 +287,48 @@ export async function syncProfiles(root, { write = false, onListing } = {}) {
 	if ((await lstat(root)).isSymbolicLink())
 		throw new Error('Repository root must not be a symlink');
 	const manifest = JSON.parse(await readFile(await inside(root, 'skills/exports.json'), 'utf8'));
-	if (
-		manifest.version !== 1 ||
-		manifest.canonical?.owner !== 'botcore' ||
-		manifest.canonical.resources !== 'complete-tree'
-	)
+	const rawSources = Array.isArray(manifest.canonical)
+		? manifest.canonical
+		: manifest.canonical
+			? [manifest.canonical]
+			: [];
+	if (manifest.version !== 1 || rawSources.length === 0)
 		throw new Error('Unsupported skill export manifest');
-	const canonicalRoot = await inside(root, manifest.canonical.root);
-	const catalog = manifest.canonical.skills;
-	if (
-		!Array.isArray(catalog) ||
-		catalog.some((id) => !idPattern.test(id)) ||
-		new Set(catalog).size !== catalog.length
-	)
-		throw new Error('Invalid canonical skill catalog');
-	const actual = (await readdir(canonicalRoot, { withFileTypes: true }))
-		.filter((entry) => entry.isDirectory())
-		.map((entry) => entry.name)
-		.sort();
-	if (JSON.stringify(actual) !== JSON.stringify([...catalog].sort()))
-		throw new Error('Canonical catalog drift: update skills/exports.json');
+	const sourcesByOwner = new Map();
+	const ownersBySkill = new Map();
+	for (const source of rawSources) {
+		if (
+			!source ||
+			typeof source.owner !== 'string' ||
+			!idPattern.test(source.owner) ||
+			source.resources !== 'complete-tree'
+		)
+			throw new Error('Unsupported skill export manifest');
+		if (sourcesByOwner.has(source.owner))
+			throw new Error(`Duplicate canonical owner: ${source.owner}`);
+		const canonicalRoot = await inside(root, source.root);
+		const catalog = source.skills;
+		if (
+			!Array.isArray(catalog) ||
+			catalog.some((id) => !idPattern.test(id)) ||
+			new Set(catalog).size !== catalog.length
+		)
+			throw new Error(`Invalid canonical skill catalog: ${source.owner}`);
+		const actual = (await readdir(canonicalRoot, { withFileTypes: true }))
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => entry.name)
+			.sort();
+		if (JSON.stringify(actual) !== JSON.stringify([...catalog].sort()))
+			throw new Error(`Canonical catalog drift (${source.owner}): update skills/exports.json`);
+		sourcesByOwner.set(source.owner, { ...source, absRoot: canonicalRoot });
+		for (const id of catalog) {
+			const owners = ownersBySkill.get(id) ?? [];
+			owners.push(source.owner);
+			ownersBySkill.set(id, owners);
+		}
+	}
+	if (!sourcesByOwner.has('botcore'))
+		throw new Error('Unsupported skill export manifest: botcore canonical owner is required');
 	const changes = [];
 	// Scripts canonical in `scripts/` that are mirrored into packaged skill data (and then projected).
 	const staged = new Map();
@@ -343,13 +365,46 @@ export async function syncProfiles(root, { write = false, onListing } = {}) {
 			new Set(entries.map((entry) => entry.name)).size !== entries.length
 		)
 			throw new Error(`Invalid or duplicate profile entry: ${profileName}`);
-		if (entries.some((entry) => entry.canonical && !catalog.includes(entry.canonical)))
-			throw new Error(`Unknown canonical source: ${profileName}`);
-		const aliases = entries
-			.filter((entry) => entry.canonical)
-			.map((entry) => [entry.canonical, entry.name]);
-		if (new Set(aliases.map(([source]) => source)).size !== aliases.length)
+		const resolveCanonical = (entry, isOverride) => {
+			const explicitOwner = isOverride ? entry.canonicalOwner : entry.owner;
+			if (explicitOwner !== undefined) {
+				const source = sourcesByOwner.get(explicitOwner);
+				if (!source || !source.skills.includes(entry.canonical))
+					throw new Error(`Unknown canonical source: ${profileName}`);
+				return source;
+			}
+			const owners = ownersBySkill.get(entry.canonical);
+			if (!owners || owners.length === 0)
+				throw new Error(`Unknown canonical source: ${profileName}`);
+			if (owners.length > 1)
+				throw new Error(
+					`Ambiguous canonical source (${entry.canonical}): specify owner in ${profileName}`
+				);
+			return sourcesByOwner.get(owners[0]);
+		};
+		const canonicalRefs = [
+			...profile.projections.map((entry) => ({ entry, isOverride: false })),
+			...profile.overrides
+				.filter((entry) => entry.canonical)
+				.map((entry) => ({ entry, isOverride: true })),
+		];
+		const resolvedCanonical = new Map();
+		for (const { entry, isOverride } of canonicalRefs) {
+			resolvedCanonical.set(entry, resolveCanonical(entry, isOverride));
+		}
+		const aliasKeys = canonicalRefs.map(
+			({ entry }) => `${resolvedCanonical.get(entry).owner}:${entry.canonical}`
+		);
+		if (new Set(aliasKeys).size !== aliasKeys.length)
 			throw new Error(`Duplicate canonical alias: ${profileName}`);
+		const aliasesByOwner = new Map();
+		for (const { entry } of canonicalRefs) {
+			if (entry.canonical === entry.name) continue;
+			const owner = resolvedCanonical.get(entry).owner;
+			const list = aliasesByOwner.get(owner) ?? [];
+			list.push([entry.canonical, entry.name]);
+			aliasesByOwner.set(owner, list);
+		}
 		if (!Number.isSafeInteger(profile.listingBudget) || profile.listingBudget <= 0)
 			throw new Error(`Profile listingBudget must be a positive integer: ${profileName}`);
 		const listing = new Map();
@@ -396,7 +451,8 @@ export async function syncProfiles(root, { write = false, onListing } = {}) {
 			listing.set(name, listingCharacters(text, name));
 		}
 		for (const entry of profile.projections) {
-			const source = await inside(root, `${manifest.canonical.root}/${entry.canonical}`);
+			const canonicalSource = resolvedCanonical.get(entry);
+			const source = await inside(root, `${canonicalSource.root}/${entry.canonical}`);
 			const destination = await inside(root, `${profile.root}/${entry.name}`);
 			const sourcePrefix = `${source}${path.sep}`;
 			const stagedSourceFiles = [...staged.keys()]
@@ -411,11 +467,12 @@ export async function syncProfiles(root, { write = false, onListing } = {}) {
 						`Unknown local resource: ${entry.name}/${file}; classify as an override before regeneration`
 					);
 			}
+			const ownerAliases = aliasesByOwner.get(canonicalSource.owner) ?? [];
 			for (const file of sourceFiles) {
 				const sourceFile = path.join(source, file);
 				const original = staged.get(sourceFile) ?? (await readFile(sourceFile));
 				const expected = textExtensions.has(path.extname(file))
-					? Buffer.from(projectText(original.toString('utf8'), entry, aliases, file))
+					? Buffer.from(projectText(original.toString('utf8'), entry, ownerAliases, file))
 					: original;
 				if (file === 'SKILL.md')
 					listing.set(entry.name, listingCharacters(expected.toString('utf8'), entry.name));

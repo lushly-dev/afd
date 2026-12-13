@@ -16,8 +16,8 @@ mod space;
 pub(crate) use approvals::as_registered;
 pub(crate) use digest::kept_input;
 use helpers::{
-    has_property, open_journal_policies, reserved_verb, serve_skills, task_refusal,
-    terminal_prompts,
+    attach_host_skills, has_property, open_journal_policies, serve_skills, terminal_prompts,
+    validate_embedder_command,
 };
 pub(crate) use helpers::{new_trace_id, random_trace_id};
 #[cfg(feature = "auth")]
@@ -507,6 +507,9 @@ impl HostBuilder {
             Arc::new(OnceLock::new());
         let prompts: Arc<OnceLock<crate::authority::Prompts>> = Arc::new(OnceLock::new());
 
+        let release_tag = self
+            .release_tag
+            .unwrap_or_else(|| format!("umbel-v{}", env!("CARGO_PKG_VERSION")));
         #[cfg_attr(
             not(any(feature = "store-embedded", feature = "store-postgres")),
             allow(unused_mut)
@@ -531,11 +534,7 @@ impl HostBuilder {
             commands::plugin_show(Arc::clone(&workspace), Arc::clone(&loaded_cell)),
             commands::skill_list(Arc::clone(&workspace), Arc::clone(&loaded_cell)),
             commands::skill_export(Arc::clone(&loaded_cell)),
-            commands::plugin_new(
-                self.release_tag
-                    .unwrap_or_else(|| format!("umbel-v{}", env!("CARGO_PKG_VERSION"))),
-                None,
-            ),
+            commands::plugin_new(release_tag.clone(), None),
             commands::plugin_check(self.compiled.clone()),
             commands::plugin_manifest_upgrade(),
             commands::event_list(Arc::clone(&workspace), Arc::clone(&projector)),
@@ -645,23 +644,7 @@ impl HostBuilder {
             register(&registry, &workspace, Pending::Schema(definition, schema))?;
         }
         for pending in self.commands {
-            if let Some(problem) = task_refusal(pending.definition()) {
-                return Err(HostError::config_invalid(
-                    &format!("Command `{}`", pending.name()),
-                    problem,
-                    "Run it inline (TaskSupport::Never), or make it a mutation exposed to MCP whose result holds counts and ids, never content.",
-                ));
-            }
-            if let Some(verb) = reserved_verb(pending.name()) {
-                return Err(HostError::config_invalid(
-                    &format!("Command `{}`", pending.name()),
-                    &format!("starts with `{verb}`, a reserved CLI verb"),
-                    &format!(
-                        "Rename the command so that its first word is not one of: {}.",
-                        RESERVED_VERBS.join(", ")
-                    ),
-                ));
-            }
+            validate_embedder_command(&pending)?;
             register(&registry, &workspace, pending)?;
         }
         // A gated plugin task is served inline where the hosted surfaces' task store keeps no
@@ -672,7 +655,7 @@ impl HostBuilder {
             .is_none_or(|store| store.keeps_input());
         #[cfg(not(feature = "auth"))]
         let tasks_keep_input = true;
-        let loaded = Arc::new(plugins::load(&plugins::Inputs {
+        let mut loaded = plugins::load(&plugins::Inputs {
             workspace: &workspace,
             projector: &projector,
             stores: &stores,
@@ -685,7 +668,14 @@ impl HostBuilder {
             local_marks: &local_marks,
             meaning: &meaning,
             tasks_keep_input,
-        })?);
+        })?;
+        attach_host_skills(
+            &mut loaded,
+            &workspace,
+            &self.server_identity.version,
+            &release_tag,
+        )?;
+        let loaded = Arc::new(loaded);
         #[cfg(feature = "store-postgres")]
         crate::backends::state::finalize_for_seal(
             shared_state.as_ref(),

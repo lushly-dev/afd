@@ -115,6 +115,7 @@ export const WORKFLOW_GRAPH = {
 			'botcore.toml',
 			'skills/exports.json',
 			'scripts/skill-profiles*.mjs',
+			'endpoints/umbel/src/skills/**',
 			'.claude/skills/**',
 			'.agents/skills',
 			'package.json',
