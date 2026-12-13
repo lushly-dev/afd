@@ -80,9 +80,8 @@ export const ExternalAnchor: Story = {
 };
 
 /**
- * Its trigger opens it and, from the keyboard, closes it with reason trigger; Escape closes it with
- * light-dismiss; a script's write echoes. A pointer press on the trigger of the open popover is a
- * light dismiss the click then reopens, so the close by trigger here is Enter's.
+ * Its trigger opens it and closes it with reason trigger, here closing from the keyboard (a pointer
+ * click closes it the same way, #4623); Escape closes it with light-dismiss; a script's write echoes.
  */
 export const State: Story = {
   play: async ({ canvasElement }) => {

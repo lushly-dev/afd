@@ -36039,6 +36039,12 @@
               "readonly": true
             },
             {
+              "kind": "field",
+              "name": "#triggerPress",
+              "privacy": "private",
+              "default": "new TriggerPress()"
+            },
+            {
               "kind": "method",
               "name": "#wireItemEvents",
               "privacy": "private",
@@ -36116,7 +36122,16 @@
                   "text": "void"
                 }
               },
-              "description": "Handles click on the trigger slot. Toggles the menu."
+              "parameters": [
+                {
+                  "name": "event",
+                  "optional": true,
+                  "type": {
+                    "text": "MouseEvent"
+                  }
+                }
+              ],
+              "description": "Handles click on the trigger slot. Toggles the menu, unless the pointer press that made the\nclick has already light-dismissed it, which is then the trigger's close (#4623)."
             },
             {
               "kind": "method",
@@ -36136,6 +36151,17 @@
                 }
               ],
               "description": "Handles keydown on the trigger. Opens the menu with arrow keys.\nReturns `true` for other keys so the template binding keeps their default action."
+            },
+            {
+              "kind": "method",
+              "name": "handleTriggerPointerDown",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "description": "Handles pointerdown on the trigger slot: notes whether the press begins with the menu open.\nReturns `true` so the template's binding keeps the press's default: focus and mouse events."
             },
             {
               "kind": "method",
@@ -37708,6 +37734,12 @@
               "readonly": true
             },
             {
+              "kind": "field",
+              "name": "#onTriggerPointerDown",
+              "privacy": "private",
+              "readonly": true
+            },
+            {
               "kind": "method",
               "name": "#resolveExternalAnchor",
               "privacy": "private",
@@ -37758,6 +37790,12 @@
               }
             },
             {
+              "kind": "field",
+              "name": "#triggerPress",
+              "privacy": "private",
+              "default": "new TriggerPress()"
+            },
+            {
               "kind": "method",
               "name": "#triggerToggle",
               "privacy": "private",
@@ -37766,7 +37804,16 @@
                   "text": "void"
                 }
               },
-              "description": "A person's press of its trigger or external anchor, which always changes `open`."
+              "parameters": [
+                {
+                  "name": "event",
+                  "optional": true,
+                  "type": {
+                    "text": "MouseEvent"
+                  }
+                }
+              ],
+              "description": "A person's click of its trigger or external anchor: toggles `open`, or confirms the close the\npointer press that made the click has already made."
             },
             {
               "kind": "field",
@@ -37824,7 +37871,27 @@
                 "type": {
                   "text": "void"
                 }
-              }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "optional": true,
+                  "type": {
+                    "text": "MouseEvent"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "handleTriggerPointerDown",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "description": "Returns `true` so the template's binding keeps the press's default: focus and mouse events."
             },
             {
               "kind": "method",
@@ -42204,6 +42271,94 @@
           "declaration": {
             "name": "syncAnchorNames",
             "module": "src/shared/overlay-positioning.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "src/shared/trigger-press.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "description": "Tells a `popover=\"auto\"` surface's trigger click that closes it from one that would reopen it.\n\nThe trigger sits outside the surface and is not its declarative invoker, so a pointer press on\nit while the surface is open light-dismisses the surface on `pointerup`, before the `click`.\nToggling on that click would open it again, and the browser would merge both into one `toggle`\nfrom `open` to `open` (#4623). `showPopover({ source })` does not help: it nests popovers but does\nnot exempt the source from light dismiss, and `popovertarget` cannot point into a shadow root.",
+          "name": "TriggerPress",
+          "members": [
+            {
+              "kind": "field",
+              "name": "#pressedOpen",
+              "privacy": "private",
+              "type": {
+                "text": "boolean"
+              },
+              "default": "false"
+            },
+            {
+              "kind": "method",
+              "name": "closedBy",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "event",
+                  "type": {
+                    "text": "MouseEvent | undefined"
+                  }
+                },
+                {
+                  "name": "surface",
+                  "type": {
+                    "text": "HTMLElement"
+                  }
+                }
+              ],
+              "description": "The trigger's `click`: whether the press that made it has already closed the surface, so the\nclick must confirm that close rather than toggle. A keyboard's click (`detail` 0) has no press,\nso a flag left by a press released elsewhere is ignored. Each click consumes the flag."
+            },
+            {
+              "kind": "method",
+              "name": "down",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "surface",
+                  "type": {
+                    "text": "HTMLElement | null"
+                  }
+                }
+              ],
+              "description": "The trigger's `pointerdown`: note whether the press begins with the surface open."
+            },
+            {
+              "kind": "method",
+              "name": "reset",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            }
+          ],
+          "cssParts": [],
+          "slots": []
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "TriggerPress",
+          "declaration": {
+            "name": "TriggerPress",
+            "module": "src/shared/trigger-press.ts"
           }
         }
       ]

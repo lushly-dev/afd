@@ -445,4 +445,32 @@ describe("violet-menu's open state (#4226)", () => {
       ["open-change", { open: false, reason: "invoke" }],
     ]);
   });
+
+  it("closes once on a pointer click of its trigger while open (#4623)", async () => {
+    const menu = await renderMenu(template);
+    const trigger = menu.querySelector("button") as HTMLButtonElement;
+    const heard = listen(menu, ["open-change"]);
+    await userEvent.click(trigger);
+    await untilOpen(menu);
+    await settled();
+    await userEvent.click(trigger);
+    await settled();
+    expect(menu.open).toBe(false);
+    expect(heard).toEqual([
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "trigger" }],
+    ]);
+  });
+
+  it("moves focus to its trigger when a pointer click closes it", async () => {
+    const menu = await renderMenu(template);
+    const trigger = menu.querySelector("button") as HTMLButtonElement;
+    await userEvent.click(trigger);
+    await untilOpen(menu);
+    await settled();
+    await userEvent.click(trigger);
+    await settled();
+    // The press keeps its default, so focus leaves the hidden panel for the trigger, not the body.
+    expect(document.activeElement).toBe(trigger);
+  });
 });
