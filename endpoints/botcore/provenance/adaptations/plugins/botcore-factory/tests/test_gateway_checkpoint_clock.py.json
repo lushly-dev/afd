@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_checkpoint_clock.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6ce1fc4fc2f8a5bb5ec38465c0cc4cc453d8fc7a05e970f29772ec8b50e2cca8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Verify independent, current checkpoint evidence after restart (#5085)"
+}
