@@ -798,6 +798,27 @@ async fn a_provider_that_breaks_a_rule_is_refused_at_start_and_when_listed() {
 }
 
 #[tokio::test]
+async fn resource_entries_with_malformed_mcp_fields_name_the_uri() {
+    for bad in [
+        ResourceEntry::new("file:///bad-icons.txt", "bad").with_icons(json!("bad")),
+        ResourceEntry::new("file:///bad-annotations.txt", "bad")
+            .with_annotations(json!({ "priority": "high" })),
+    ] {
+        let prefix = format!("resource \"{}\": invalid MCP resource fields: ", bad.uri());
+        let provider = Provider::new();
+        provider.mutate.lock().unwrap().push(bad);
+        let server = provider_server(provider);
+        let error = server.validate().unwrap_err().to_string();
+        assert!(error.contains(&prefix), "{error}");
+        let mut client = Client::connect(server, Lane::StdioModern).await;
+        let response = client.call("resources/list", json!({})).await;
+        assert_eq!(error_of(&response).0, -32603, "{response}");
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.starts_with(&prefix), "{response}");
+    }
+}
+
+#[tokio::test]
 async fn provider_entries_come_before_skill_files() {
     let server = case_server().with_resources(Provider::new());
     let mut client = Client::connect(server, Lane::HttpModern).await;
