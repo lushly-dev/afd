@@ -577,6 +577,13 @@ describe('McpClient MCP Tasks protocol handling', () => {
 	it('enforces timeout, AbortSignal cancellation, and disconnect while onElicitation is pending', async () => {
 		const { url, tasks } = await startSdkTaskServer();
 		let resolvePrompt: ((r: ElicitationResponse) => void) | undefined;
+		// Resolved on entry to onElicitation, so steps 2 and 3 act only once the
+		// prompt is pending rather than after a fixed sleep that a slow host outruns.
+		let markElicitationEntered = (): void => {};
+		const nextElicitation = (): Promise<void> =>
+			new Promise<void>((resolve) => {
+				markElicitationEntered = resolve;
+			});
 		const client = new McpClient({
 			url,
 			protocolMode: 'modern',
@@ -585,6 +592,7 @@ describe('McpClient MCP Tasks protocol handling', () => {
 			onElicitation: () =>
 				new Promise<ElicitationResponse>((resolve) => {
 					resolvePrompt = resolve;
+					markElicitationEntered();
 				}),
 		});
 		await client.connect();
@@ -609,8 +617,9 @@ describe('McpClient MCP Tasks protocol handling', () => {
 
 		// 2. Caller AbortSignal while onElicitation hangs
 		const ac = new AbortController();
+		const abortGate = nextElicitation();
 		const callPromise = client.call('job-input-repeat', {}, { signal: ac.signal });
-		await new Promise((r) => setTimeout(r, 40));
+		await abortGate;
 		ac.abort();
 		const aborted = await callPromise;
 		expect(aborted.success).toBe(false);
@@ -624,8 +633,9 @@ describe('McpClient MCP Tasks protocol handling', () => {
 		);
 
 		// 3. Disconnect while onElicitation hangs
+		const disconnectGate = nextElicitation();
 		const disconnectPromise = client.callTool('job-input-repeat', {});
-		await new Promise((r) => setTimeout(r, 40));
+		await disconnectGate;
 		await client.disconnect();
 		await expect(disconnectPromise).rejects.toThrow(/not connected/i);
 	});
