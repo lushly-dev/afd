@@ -1889,3 +1889,44 @@ test('recovery artifacts are retained for the 30-day approval window (#4731)', (
 	assert.match(preflightJob, /Upload stranded Specimen hosts[\s\S]*?retention-days: 30/);
 	assert.match(prepareJob, /Upload prepared stranded recovery[\s\S]*?retention-days: 30/);
 });
+
+test('mcp-publisher is permitted only in publish-umbel.yml registry job (phase 7 section 4.1, D266)', () => {
+	// GitHub OIDC grants io.github.lushly-dev/* to any workflow in the repository, so no other
+	// workflow or composite action may invoke or reference mcp-publisher.
+	for (const entry of readdirSync(join(repoRoot, '.github/workflows')).sort()) {
+		if (!/\.ya?ml$/.test(entry) || entry === 'publish-umbel.yml') continue;
+		assert.doesNotMatch(
+			read(`.github/workflows/${entry}`),
+			/mcp-publisher/,
+			`${entry}: mcp-publisher is restricted exclusively to .github/workflows/publish-umbel.yml`
+		);
+	}
+	const actionsDir = join(repoRoot, '.github/actions');
+	const scanDir = (dir, relBase) => {
+		for (const item of readdirSync(dir, { withFileTypes: true })) {
+			const full = join(dir, item.name);
+			const rel = `${relBase}/${item.name}`;
+			if (item.isDirectory()) {
+				scanDir(full, rel);
+			} else {
+				assert.doesNotMatch(
+					read(rel),
+					/mcp-publisher/,
+					`${rel}: mcp-publisher is restricted exclusively to .github/workflows/publish-umbel.yml`
+				);
+			}
+		}
+	};
+	scanDir(actionsDir, '.github/actions');
+
+	// Inside publish-umbel.yml, mcp-publisher may appear only inside the `registry` job.
+	const publish = read('.github/workflows/publish-umbel.yml');
+	const registryStart = publish.indexOf('\n  registry:\n');
+	assert.ok(registryStart >= 0, 'publish-umbel.yml must define the registry job');
+	assert.doesNotMatch(
+		publish.slice(0, registryStart),
+		/mcp-publisher/,
+		'publish-umbel.yml must reference mcp-publisher only inside the registry job'
+	);
+	assert.match(publish.slice(registryStart), /mcp-publisher/);
+});

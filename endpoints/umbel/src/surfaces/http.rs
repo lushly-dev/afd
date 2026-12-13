@@ -32,6 +32,7 @@
 //! (phase 5 step 5b).
 
 mod bearer;
+pub(crate) mod discovery;
 #[cfg(feature = "auth")]
 pub(crate) mod gateway;
 pub(crate) mod layers;
@@ -959,7 +960,25 @@ fn oauth_router(
         .with_authorization(authorization),
         active,
     );
-    let bearer = authorized.bearer_layer().map_err(invalid_surface)?;
+    if let Some(card) = authorized.server_card() {
+        routed.push(card.path().to_owned());
+    }
+    let catalog = config
+        .discovery
+        .catalog
+        .then(|| {
+            discovery::AiCatalog::new(
+                config.http.public_url.as_deref().unwrap_or_default(),
+                config.http.allowed_hosts.clone(),
+                max_body_bytes(workspace),
+            )
+        })
+        .transpose()?;
+    let bearer = authorized
+        .bearer_layer()
+        .map_err(invalid_surface)?
+        .with_allowed_hosts(config.http.allowed_hosts.clone())
+        .with_max_body_bytes(max_body_bytes(workspace));
     let service = authorized
         .try_streamable_http_service(options)
         .map_err(invalid_surface)?;
@@ -988,6 +1007,9 @@ fn oauth_router(
     let mcp = tower::service_fn(move |mut request: Request| {
         let service = service.clone();
         let mcp_path = mcp_path.clone();
+        let catalog = catalog
+            .clone()
+            .filter(|_| request.uri().path() == discovery::AI_CATALOG_PATH);
         // The person page's routes, beside the MCP path and never behind the bearer layer (6.3,
         // layer 4): they authenticate by their own login.
         let page = page
@@ -999,10 +1021,13 @@ fn oauth_router(
         // the resolver finds it in the book while the request is in flight.
         let slot = crate::auth::caller::CallerSlot::default();
         request.extensions_mut().insert(slot.clone());
-        let entry = page.is_none().then(|| book.enter(slot.clone()));
-        let on_mcp_path = page.is_none() && request.uri().path() == mcp_path;
+        let entry = (catalog.is_none() && page.is_none()).then(|| book.enter(slot.clone()));
+        let on_mcp_path = catalog.is_none() && page.is_none() && request.uri().path() == mcp_path;
         let observer = Arc::clone(&observer);
         async move {
+            if let Some(catalog) = catalog {
+                return Ok::<Response, Infallible>(catalog.handle(request).await);
+            }
             if let Some(page) = page {
                 return Ok::<Response, Infallible>(page.handle(request).await);
             }

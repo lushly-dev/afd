@@ -2216,8 +2216,9 @@ fn the_collapsed_versions_are_their_predecessors_renumbered() {
                 map.remove(field);
             }
         }
-        // Phase 7 step 6 (section 6.1) adds `[skills]` and `"umbel"` prefix exclusion to
-        // workspace-config.v10, and `"umbel"` plugin-id and domain exclusions to plugin-manifest.v9.
+        // Phase 7 step 6 (section 6.1) adds `[skills]` and `"umbel"` prefix exclusion, and
+        // step 8b (sections 4.2–4.3, D267) adds `[discovery]` to workspace-config.v10; step 6
+        // also adds `"umbel"` plugin-id and domain exclusions to plugin-manifest.v9.
         if stem == "workspace-config" {
             let skills_schema = after["properties"]
                 .as_object_mut()
@@ -2226,6 +2227,21 @@ fn the_collapsed_versions_are_their_predecessors_renumbered() {
                 .expect("workspace-config.v10 must declare [skills]");
             assert_eq!(skills_schema["properties"]["host"]["type"], "boolean");
             assert_eq!(skills_schema["additionalProperties"], false);
+            let discovery_schema = after["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("discovery")
+                .expect("workspace-config.v10 must declare [discovery]");
+            assert_eq!(
+                discovery_schema["properties"]["server_card"]["type"],
+                "boolean"
+            );
+            assert_eq!(discovery_schema["properties"]["catalog"]["type"], "boolean");
+            assert_eq!(discovery_schema["additionalProperties"], false);
+            assert_eq!(
+                discovery_schema["allOf"][0]["then"]["properties"]["server_card"]["const"],
+                true
+            );
             let prefix_enum = after["$defs"]["instance"]["properties"]["prefix"]["not"]["enum"]
                 .as_array_mut()
                 .expect("workspace-config.v10 instance.prefix.not.enum");

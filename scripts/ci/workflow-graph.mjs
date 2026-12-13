@@ -414,7 +414,9 @@ export const WORKFLOW_GRAPH = {
 			'scripts/pack-umbel-release.py',
 			'scripts/release-native.py',
 			'scripts/release/inventory.json',
+			'scripts/release/mcpb-cli-lock.json',
 			'scripts/release/umbel-targets.json',
+			'scripts/release/umbel_bundle.py',
 			'scripts/release/umbel_targets.py',
 		],
 	},
@@ -451,6 +453,11 @@ export const WORKFLOW_GRAPH = {
 			// The cases' path before #2904 moved them into spec/vectors/: kept so the move narrows no
 			// trigger (scripts/gate-decisions-workflows.mjs reads a removed path as narrowing).
 			'spec/plugin-manifest.json',
+			// Phase 7 step 8b (D266, D267): discovery tests validate the Server Card against SEP-2127
+			// and cross-check server.json against release inventory and targets.
+			'spec/schema/server-card.schema.json',
+			'scripts/release/inventory.json',
+			'scripts/release/umbel-targets.json',
 		],
 	},
 	'violet.yml': {

@@ -8,6 +8,7 @@ mod call_limits;
 mod config;
 mod config_version;
 mod discovery;
+mod discovery_config;
 mod error;
 mod hosted;
 mod journal_config;
@@ -60,6 +61,7 @@ pub use config::{
 };
 pub(crate) use config::{RootProblem, resolve_root};
 pub use discovery::{FoundBy, Located, WORKSPACE_ENV, discover, discover_from_process};
+pub use discovery_config::DiscoveryConfig;
 pub use error::{WorkspaceError, codes};
 pub use hosted::{
     AuthConfig, AuthMode, ClaimMatch, ClientAuth, Delegation, GatewayConfig, GroupClaim,

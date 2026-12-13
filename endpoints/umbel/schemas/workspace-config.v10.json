@@ -572,6 +572,42 @@
 				}
 			}
 		},
+		"discovery": {
+			"description": "Opt-in public discovery documents served only in auth.mode oauth (phase 7 specification, sections 4.2 and 4.3; D267). Both are off by default and refused at open in auth.mode none and gateway.",
+			"type": "object",
+			"additionalProperties": false,
+			"properties": {
+				"server_card": {
+					"description": "Whether to serve the SEP-2127 MCP Server Card at <http.path>/server-card. Default false. Only allowed in auth.mode oauth.",
+					"type": "boolean"
+				},
+				"catalog": {
+					"description": "Whether to serve /.well-known/ai-catalog.json pointing at the Server Card. Default false. Requires discovery.server_card = true and auth.mode oauth.",
+					"type": "boolean"
+				}
+			},
+			"allOf": [
+				{
+					"description": "catalog = true requires server_card = true.",
+					"if": {
+						"properties": {
+							"catalog": {
+								"const": true
+							}
+						},
+						"required": ["catalog"]
+					},
+					"then": {
+						"properties": {
+							"server_card": {
+								"const": true
+							}
+						},
+						"required": ["server_card"]
+					}
+				}
+			]
+		},
 		"person": {
 			"description": "Person decisions on this host (the Ideas host-review specification, sections 4 and 6.1).",
 			"type": "object",

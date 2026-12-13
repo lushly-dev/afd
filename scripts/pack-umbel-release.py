@@ -28,6 +28,7 @@ import urllib.request
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "release"))
+import umbel_bundle  # noqa: E402
 import umbel_targets  # noqa: E402
 
 BINARY_NAME = "umbel-first-party"
@@ -651,6 +652,82 @@ def should_advance_preview(args: argparse.Namespace) -> int:
     return 0
 
 
+def should_advance_latest(args: argparse.Namespace) -> int:
+    candidate = args.version
+    _, pre = parse_semver(candidate)
+    if pre or "-" in candidate:
+        raise ValueError(
+            f"Rolling :latest candidate must be a non-prerelease SemVer (no '-'), got {candidate}"
+        )
+    raw_tags = [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]
+    if args.existing:
+        raw_tags.extend(tag.strip() for tag in args.existing.split(",") if tag.strip())
+    stable_others = []
+    for tag in raw_tags:
+        if tag == candidate:
+            continue
+        try:
+            _, other_pre = parse_semver(tag)
+        except ValueError:
+            continue
+        if other_pre or "-" in tag:
+            continue
+        stable_others.append(tag)
+    advance = all(semver_gt(candidate, other) for other in stable_others)
+    print("true" if advance else "false")
+    return 0
+
+
+def bundle(args: argparse.Namespace) -> int:
+    """Build deterministic umbel-<version>.mcpb desktop bundle from assembled release archives (section 4.4)."""
+    root = Path(args.root).resolve()
+    version = args.version or read_crate_version(root)
+    parse_semver(version)
+    bundle_name, bundle_sha, platforms = umbel_bundle.build_bundle(
+        root=root,
+        version=version,
+        input_dir=Path(args.input_dir).resolve(),
+        output_dir=Path(args.output_dir).resolve(),
+        mtime=int(args.source_date_epoch),
+        write_zip_fn=_write_zip,
+    )
+    print(f"bundle={bundle_name}")
+    print(f"bundle_sha256={bundle_sha}")
+    print(f"platforms={','.join(platforms)}")
+    return 0
+
+
+def bundle_inspect(args: argparse.Namespace) -> int:
+    """Validate umbel-<version>.mcpb against vendored MCPB 0.3 schema and Umbel target table (section 4.4)."""
+    root = Path(args.root).resolve()
+    version = args.version or read_crate_version(root)
+    parse_semver(version)
+    report = umbel_bundle.inspect_bundle(
+        root=root,
+        version=version,
+        bundle_path=Path(args.bundle).resolve(),
+        archives_dir=Path(args.archives_dir).resolve() if args.archives_dir else None,
+        require_sidecar=bool(args.require_sidecar),
+    )
+    print(json.dumps(report))
+    return 0
+
+
+def check_server_json(args: argparse.Namespace) -> int:
+    """Validate endpoints/umbel/first-party/server.json against vendored 2025-12-11 schema and repo metadata."""
+    root = Path(args.root).resolve()
+    report = umbel_bundle.validate_server_json(
+        root=root,
+        crate_version=read_crate_version(root),
+        explicit_version=args.version,
+        parse_semver_fn=parse_semver,
+        require_non_prerelease=bool(args.require_non_prerelease),
+        dry_run=bool(args.dry_run),
+    )
+    print(json.dumps(report))
+    return 0
+
+
 def _version_list(config_rs: str, name: str, current: str) -> list[int] | None:
     found = re.search(rf"pub const {name}:\s*&\[u32\]\s*=\s*&\[([^\]]*)\];", config_rs)
     if not found:
@@ -810,9 +887,23 @@ def render_notes(args: argparse.Namespace) -> int:
             "- Container image is a two-platform OCI index (`linux/amd64`, `linux/arm64`) with `io.modelcontextprotocol.server.name` label and `EXPOSE 7410`.\n\n"
         )
 
+    _, version_pre = parse_semver(version)
+    is_preview = bool(version_pre) or ("-" in version)
+    release_kind = "preview release" if is_preview else "release"
+    downgrade_heading = (
+        "## Preview and downgrade notice (D234 F2)"
+        if is_preview
+        else "## Upgrade and downgrade notice (D234 F2)"
+    )
+    downgrade_body = (
+        "This is a **preview release** (phase 7 distribution). Moving forward across previews is supported from a backup/migrator copy; downgrading across a store or shape migration requires restoring your pre-upgrade backup."
+        if is_preview
+        else "This release follows `beta` compatibility: breaking changes come only in a new minor version before `1.0`. Downgrading across a store or shape migration requires restoring your pre-upgrade backup."
+    )
+
     notes = f"""{security_block}## Release identity and verification
 
-- **Version:** `{version}` (preview release; tag `umbel-v{version}`)
+- **Version:** `{version}` ({release_kind}; tag `umbel-v{version}`)
 - **Git commit (`main`):** `{commit}`
 - **Container image index ({oci_platforms}):** `{image_repo}@{image_digest}` (`{image_repo}:{version}`){disabled_note}
 
@@ -851,9 +942,9 @@ docker pull {image_repo}@{image_digest}
    Also copy `umbel.toml`, `state/keys/`, and every space's `state/spaces/<space>/store/memory.keys` (the paths listed in `manifest.json`'s `keys` array).
 3. **Automatic pre-migration copy (D214):** Before migrating an embedded SQLite store at open (`store.sqlite3`, `person.sqlite3`, `memory.sqlite3`), the host runs `VACUUM INTO` to `<file>.v<old>.pre-migration` (mode `0600`, or `<file>.v<old>.<n>.pre-migration` if an earlier copy exists) under the write lock and refuses to open if the copy fails. Pre-migration copies are never deleted by the host.
 
-## Preview and downgrade notice (D234 F2)
+{downgrade_heading}
 
-This is a **preview release** (phase 7 distribution). Moving forward across previews is supported from a backup/migrator copy; downgrading across a store or shape migration requires restoring your pre-upgrade backup.
+{downgrade_body}
 
 {changes_block}"""
     if args.output:
@@ -1123,6 +1214,46 @@ def main() -> int:
     p_adv.add_argument("--version", required=True)
     p_adv.add_argument("--existing", default="")
     p_adv.set_defaults(func=should_advance_preview)
+
+    p_adv_latest = sub.add_parser(
+        "should-advance-latest",
+        help="Check if non-prerelease candidate strictly exceeds existing non-prerelease tags",
+    )
+    p_adv_latest.add_argument("--version", required=True)
+    p_adv_latest.add_argument("--existing", default="")
+    p_adv_latest.set_defaults(func=should_advance_latest)
+
+    p_bundle = sub.add_parser(
+        "bundle",
+        help="Build deterministic umbel-<version>.mcpb desktop bundle from assembled archives",
+    )
+    p_bundle.add_argument("--root", default=".")
+    p_bundle.add_argument("--version")
+    p_bundle.add_argument("--input-dir", required=True)
+    p_bundle.add_argument("--output-dir", required=True)
+    p_bundle.add_argument("--source-date-epoch", default=os.environ.get("SOURCE_DATE_EPOCH", "0"))
+    p_bundle.set_defaults(func=bundle)
+
+    p_bundle_inspect = sub.add_parser(
+        "bundle-inspect",
+        help="Validate umbel-<version>.mcpb against vendored MCPB 0.3 schema and target archives",
+    )
+    p_bundle_inspect.add_argument("--root", default=".")
+    p_bundle_inspect.add_argument("--version")
+    p_bundle_inspect.add_argument("--bundle", required=True)
+    p_bundle_inspect.add_argument("--archives-dir")
+    p_bundle_inspect.add_argument("--require-sidecar", action="store_true")
+    p_bundle_inspect.set_defaults(func=bundle_inspect)
+
+    p_server_json = sub.add_parser(
+        "check-server-json",
+        help="Validate endpoints/umbel/first-party/server.json against vendored 2025-12-11 schema and repo metadata",
+    )
+    p_server_json.add_argument("--root", default=".")
+    p_server_json.add_argument("--version")
+    p_server_json.add_argument("--require-non-prerelease", action="store_true")
+    p_server_json.add_argument("--dry-run", action="store_true")
+    p_server_json.set_defaults(func=check_server_json)
 
     p_notes = sub.add_parser("release-notes", help="Render multi-platform structured GitHub Release notes")
     p_notes.add_argument("--root", default=".")

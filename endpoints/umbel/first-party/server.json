@@ -1,0 +1,44 @@
+{
+	"$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+	"name": "io.github.lushly-dev/umbel",
+	"title": "AFD Umbel",
+	"description": "AFD Umbel first-party binary with the seven first-party plugins compiled in",
+	"version": "0.1.0-preview.0",
+	"repository": {
+		"url": "https://github.com/lushly-dev/afd",
+		"source": "github",
+		"subfolder": "endpoints/umbel"
+	},
+	"packages": [
+		{
+			"registryType": "oci",
+			"identifier": "ghcr.io/lushly-dev/umbel-first-party:0.1.0-preview.0",
+			"runtimeHint": "docker",
+			"transport": {
+				"type": "stdio"
+			},
+			"runtimeArguments": [
+				{
+					"type": "named",
+					"name": "-v",
+					"value": "umbel-data:/data",
+					"description": "Mount a named Docker volume at /data (UMBEL_WORKSPACE) so workspace state persists across sessions"
+				}
+			],
+			"packageArguments": [
+				{
+					"type": "positional",
+					"value": "serve"
+				},
+				{
+					"type": "positional",
+					"value": "--stdio"
+				},
+				{
+					"type": "positional",
+					"value": "--init-if-empty"
+				}
+			]
+		}
+	]
+}
