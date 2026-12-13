@@ -68,9 +68,11 @@ impl JournalEntryView for FaultyEntryView {
     fn timestamp_ms(&self) -> Option<i64> {
         self.inner.timestamp_ms()
     }
-    fn event(&self, space: &str, event_seq: u64) -> Result<String, String> {
+    fn event(&self, space: &str, event_seq: u64) -> Result<String, LineError> {
         match self.mode {
-            "view-event-err" => Err("simulated view.event failure".to_owned()),
+            "view-event-err" => Err(LineError::Damaged(
+                "simulated view.event failure".to_owned(),
+            )),
             "ev-parse-err" => Ok("not-valid-event-json".to_owned()),
             "ev-bad-seq" => Ok(json!({
                 "faultyOverride": true,

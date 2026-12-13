@@ -174,7 +174,7 @@ fn read_keys_in(
     // Checked before retired file versions so a file carrying a newer cursor version is classified
     // the same way here and in `collapse::cursors::moved`.
     if let Some(version) = Cursor::newer_version(&record.cursor) {
-        return Err(EventsError::Damaged(format!(
+        return Err(EventsError::UpgradeRequired(format!(
             "{} holds a cursor of version {version}; this umbel reads cursor version {CURSOR_VERSION}; upgrade umbel to read it.",
             path.display()
         )));
@@ -184,7 +184,7 @@ fn read_keys_in(
     // damaged, as before.
     if RETIRED_CURSOR_FILE_VERSIONS.contains(&record.version) {
         if Cursor::parse_retired(&record.cursor).is_ok() {
-            return Err(EventsError::Damaged(format!(
+            return Err(EventsError::MigrationRequired(format!(
                 "{} is cursor file version {} holding cursor {}, which this umbel no longer reads; it reads cursor file version {CURSOR_FILE_VERSION} and cursor version {CURSOR_VERSION}. Run `umbel workspace migrate backup=<dir>` to move it.",
                 path.display(),
                 record.version,
@@ -201,7 +201,7 @@ fn read_keys_in(
         ));
     }
     if record.version != CURSOR_FILE_VERSION {
-        return Err(EventsError::Damaged(format!(
+        return Err(EventsError::UpgradeRequired(format!(
             "{} is cursor file version {}; this umbel reads version {CURSOR_FILE_VERSION}; upgrade umbel to read it.",
             path.display(),
             record.version

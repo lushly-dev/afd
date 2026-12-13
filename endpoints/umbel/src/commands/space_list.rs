@@ -31,8 +31,10 @@ impl CommandHandler for Handler {
         let listed = crate::access::listed_spaces(workspace.config(), &context);
         let caller = Caller::of(workspace.config(), &context);
         let spaces = blocking(move || {
-            let events_error = |error: crate::events::EventsError| error.to_command_error();
             let presenter = Presenter::of(&workspace, &caller)?;
+            // A caller whose positions are sealed is told no path or line (D125, #4872).
+            let events_error =
+                |error: crate::events::EventsError| error.to_caller_error(presenter.seals());
             projector.catch_up_if_pending().map_err(events_error)?;
             workspace
                 .spaces()

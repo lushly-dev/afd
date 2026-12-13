@@ -269,7 +269,7 @@ fn file_event_log_catch_up_and_rebuild_refuse_without_creating_space_lock_during
             Err("unused".to_owned())
         }
         fn event(&self, _: &[u8]) -> Result<Box<dyn EventView>, LineError> {
-            Err(LineError::Unreadable("unused".to_owned()))
+            Err(LineError::UpgradeRequired("unused".to_owned()))
         }
     }
 

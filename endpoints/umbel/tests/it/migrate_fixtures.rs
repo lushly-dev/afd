@@ -1263,6 +1263,67 @@ async fn a_linked_cursors_directory_is_refused_and_nothing_changes() {
     assert!(!dir.path().join("backup").exists());
 }
 
+/// A journal read through a symbolic link, the segments folder (`state/journal/`), one closed
+/// segment or the active file, is refused before the backup (#4872): the backup does not follow a
+/// link, so the migrator would rewrite the journal with no copy taken.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_journal_folder_or_file_is_refused_and_nothing_changes() {
+    const SEGMENT: &str = "seg-00000000000000000001-00000000000000000009.jsonl";
+    for linked in [
+        "state/journal",
+        "state/journal/segment",
+        "state/journal.jsonl",
+    ] {
+        let dir = copy_tree(&root().join("shapes/workspace"));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("state/journal.jsonl");
+        // The fixture's journal, retired lines and all, read through the link.
+        match linked {
+            "state/journal" => {
+                let outside = elsewhere.path().join("journal");
+                fs::create_dir(&outside).unwrap();
+                fs::rename(&journal, outside.join(SEGMENT)).unwrap();
+                std::os::unix::fs::symlink(&outside, dir.path().join("state/journal")).unwrap();
+            }
+            "state/journal/segment" => {
+                let outside = elsewhere.path().join(SEGMENT);
+                fs::rename(&journal, &outside).unwrap();
+                fs::create_dir(dir.path().join("state/journal")).unwrap();
+                std::os::unix::fs::symlink(
+                    &outside,
+                    dir.path().join("state/journal").join(SEGMENT),
+                )
+                .unwrap();
+            }
+            _ => {
+                let outside = elsewhere.path().join("journal.jsonl");
+                fs::rename(&journal, &outside).unwrap();
+                std::os::unix::fs::symlink(&outside, &journal).unwrap();
+            }
+        }
+        let before = snapshot(elsewhere.path(), &[]);
+        let refused = migrate(dir.path(), "backup").await;
+        assert_eq!(
+            refused["error"]["code"], "WORKSPACE_UNHEALTHY",
+            "{linked}: {refused}"
+        );
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("symbolic link"),
+            "{linked}: {refused}"
+        );
+        assert_eq!(
+            before,
+            snapshot(elsewhere.path(), &[]),
+            "{linked}: untouched"
+        );
+        assert!(!dir.path().join("backup").exists(), "{linked}");
+    }
+}
+
 /// A cursor the host keeps that is still version 0 after the rest moved (a cursor file put back
 /// from before, or a version 5 stream line an earlier umbel wrote) is refused naming the
 /// migrator, which then moves it alone; once moved, a second run is a no-op.

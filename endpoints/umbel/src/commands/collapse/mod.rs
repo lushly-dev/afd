@@ -158,12 +158,26 @@ fn io(path: &Path, error: impl std::fmt::Display) -> CommandError {
     crate::workspace::WorkspaceError::unwritable(path, error).to_command_error()
 }
 
+/// A directory or file under `state/` that is a symbolic link: `workspace backup` copies what is
+/// there without following a link, so the migrator would rewrite it with no backup taken.
+fn linked(path: &Path) -> CommandError {
+    unplaceable(format!(
+        "{} is a symbolic link, which the backup does not copy",
+        path.display()
+    ))
+}
+
 /// The journal's files, oldest first: the closed segments, then the active file. The write-ahead
 /// file holds no journal entry and is not one of them.
 fn journal_files(workspace: &Workspace) -> Result<Vec<PathBuf>, CommandError> {
     let layout = workspace.layout();
     let mut segments: Vec<(u64, PathBuf)> = Vec::new();
     let dir = layout.journal_segments_dir();
+    // `workspace backup` does not follow a link, so the journal read through one, the folder, a
+    // segment or the active file, would be rewritten without a copy (#4872).
+    if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(linked(&dir));
+    }
     match fs::read_dir(&dir) {
         Ok(entries) => {
             for entry in entries {
@@ -171,6 +185,9 @@ fn journal_files(workspace: &Workspace) -> Result<Vec<PathBuf>, CommandError> {
                 let name = entry.file_name();
                 if let Some((first, _)) = name.to_str().and_then(crate::journal::parse_segment_name)
                 {
+                    if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                        return Err(linked(&entry.path()));
+                    }
                     segments.push((first, entry.path()));
                 }
             }
@@ -181,6 +198,9 @@ fn journal_files(workspace: &Workspace) -> Result<Vec<PathBuf>, CommandError> {
     segments.sort();
     let mut files: Vec<PathBuf> = segments.into_iter().map(|(_, path)| path).collect();
     let active = layout.journal_file();
+    if fs::symlink_metadata(&active).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(linked(&active));
+    }
     if active.is_file() {
         files.push(active);
     }
@@ -190,14 +210,6 @@ fn journal_files(workspace: &Workspace) -> Result<Vec<PathBuf>, CommandError> {
 /// The spaces with a directory under `state/spaces/`, sorted.
 fn space_dirs(workspace: &Workspace) -> Result<Vec<SpaceId>, CommandError> {
     let dir = workspace.layout().space_states_dir();
-    // `workspace backup` copies what is under `state/` without following a link, so a linked
-    // directory here would be rewritten without its backup.
-    let linked = |path: &Path| {
-        unplaceable(format!(
-            "{} is a symbolic link, which the backup does not copy",
-            path.display()
-        ))
-    };
     if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(linked(&dir));
     }

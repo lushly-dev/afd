@@ -665,6 +665,10 @@ pub(crate) fn map_store_to_state(store: &'static str, err: StoreError) -> StateE
             StateError::Conflict(current.unwrap_or_else(|| "concurrent state conflict".to_owned()))
         }
         StoreError::Corrupt(message) => StateError::Corrupt { store, message },
+        // A line of a retired or newer version (`LineError::into_store`): the operator's, which
+        // the host tells apart by its variant.
+        StoreError::MigrationRequired(message) => StateError::MigrationRequired { store, message },
+        StoreError::UpgradeRequired(message) => StateError::UpgradeRequired { store, message },
         other => StateError::Failed {
             store,
             message: other.to_string(),

@@ -1060,9 +1060,10 @@ impl SegmentedJournal {
             workspace_lock(&self.paths, self.options.lock_timeout_ms).map_err(
                 |error| match error {
                     LogError::Lock => AppendError::Lock,
-                    LogError::Damaged(message) | LogError::Io(message) => {
-                        AppendError::Failed(message)
-                    }
+                    LogError::Damaged(message)
+                    | LogError::Io(message)
+                    | LogError::MigrationRequired(message)
+                    | LogError::UpgradeRequired(message) => AppendError::Failed(message),
                 },
             )?;
         // Refuse local journal appends while `store-move --state` holds its move lock or has

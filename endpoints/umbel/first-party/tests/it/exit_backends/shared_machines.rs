@@ -41,8 +41,8 @@ impl JournalEntryView for RawJsonEntry {
     fn space(&self) -> Option<String> {
         None
     }
-    fn event(&self, _space: &str, _seq: u64) -> Result<String, String> {
-        Err("read-only journal inspector".into())
+    fn event(&self, _space: &str, _seq: u64) -> Result<String, LineError> {
+        Err(LineError::Damaged("read-only journal inspector".into()))
     }
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
         self
@@ -57,7 +57,7 @@ impl Projection for RawJsonProjection {
         Ok(Box::new(RawJsonEntry(v)))
     }
     fn event(&self, _line: &[u8]) -> Result<Box<dyn EventView>, LineError> {
-        Err(LineError::Unreadable("unused".into()))
+        Err(LineError::UpgradeRequired("unused".into()))
     }
 }
 

@@ -76,6 +76,8 @@ pub(crate) fn failure(error: &StateError, lock_timeout_ms: u64) -> String {
         StateError::Timeout { .. } => WorkspaceError::lock_timeout(lock_timeout_ms).to_string(),
         StateError::Failed { message, .. }
         | StateError::Corrupt { message, .. }
+        | StateError::MigrationRequired { message, .. }
+        | StateError::UpgradeRequired { message, .. }
         | StateError::Unavailable { message, .. } => message.clone(),
         other => other.to_string(),
     }

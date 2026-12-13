@@ -26,16 +26,13 @@ pub(super) const HEADS_TABLE: &str = "event_heads";
 pub(super) const OPEN_EVENT_MARKER: &[u8] = b"open";
 
 pub(super) fn map_line_error(space: &str, seq: u64, error: LineError) -> StateError {
-    match error {
-        LineError::Damaged(why) => StateError::Corrupt {
-            store: STORE,
-            message: format!("event {space}#{seq} {why}"),
-        },
-        LineError::Unreadable(why) => StateError::Corrupt {
-            store: STORE,
-            message: format!("event {space}#{seq}: {why}"),
-        },
-    }
+    let message = match &error {
+        LineError::Damaged(why) => format!("event {space}#{seq} {why}"),
+        LineError::UpgradeRequired(why) | LineError::MigrationRequired(why) => {
+            format!("event {space}#{seq}: {why}")
+        }
+    };
+    error.into_state(STORE, message)
 }
 
 pub(super) fn compute_access_lookups(lk: &LookupKey, access: Option<&[String]>) -> Vec<Vec<u8>> {
@@ -1124,7 +1121,8 @@ pub(super) fn rebuild_spaces_impl(
                     let ev_jseq = u64::try_from(r.get::<_, i64>(2))
                         .map_err(|_| StoreError::Corrupt("negative event journal_seq".to_owned()))?;
                     let ev_view = proj.event(&ev_bytes).map_err(|e| {
-                        StoreError::Corrupt(format!("preserved prefix {sp}#{ev_seq}: {e:?}"))
+                        let message = format!("preserved prefix {sp}#{ev_seq}: {e}");
+                        e.into_store(message)
                     })?;
                     let expected_seq = prefix_last_seq + 1;
                     if ev_seq != expected_seq
@@ -1290,11 +1288,13 @@ pub(super) fn rebuild_spaces_impl(
                 let view = proj
                     .entry(&row.line)
                     .map_err(|why| StoreError::Corrupt(format!("journal seq {jseq}: {why}")))?;
-                let ev_line = view
-                    .event(sp, ev_seq)
-                    .map_err(|e| StoreError::Corrupt(format!("rebuild {sp}#{ev_seq}: {e}")))?;
+                let ev_line = view.event(sp, ev_seq).map_err(|e| {
+                    let message = format!("rebuild {sp}#{ev_seq}: {e}");
+                    e.into_store(message)
+                })?;
                 let ev_view = proj.event(ev_line.as_bytes()).map_err(|e| {
-                    StoreError::Corrupt(format!("rebuild {sp}#{ev_seq}: {e:?}"))
+                    let message = format!("rebuild {sp}#{ev_seq}: {e}");
+                    e.into_store(message)
                 })?;
                 let access_tokens = ev_view.access().map(|a| a.to_vec());
                 projected.push((
@@ -1339,4 +1339,33 @@ pub(super) fn rebuild_spaces_impl(
         tx.commit().await.map_err(|e| map_pg_error(&e))?;
         Ok(counts)
     })
+}
+
+#[cfg(test)]
+mod line_class_tests {
+    use super::*;
+    use crate::state::map_store_to_state;
+
+    /// A retired or newer line keeps its class on both of the PostgreSQL log's paths, a read
+    /// (`map_line_error`) and a rebuild (`LineError::into_store`, then `map_store_to_state`), so
+    /// the host tells migrate, upgrade and damage apart by variant (#4872).
+    #[test]
+    fn a_line_keeps_its_class_through_a_read_and_a_rebuild() {
+        let line = |class: &str| match class {
+            "migrate" => LineError::MigrationRequired("retired".to_owned()),
+            "upgrade" => LineError::UpgradeRequired("newer".to_owned()),
+            _ => LineError::Damaged("is not JSON".to_owned()),
+        };
+        let class = |error: StateError| match error {
+            StateError::MigrationRequired { .. } => "migrate",
+            StateError::UpgradeRequired { .. } => "upgrade",
+            StateError::Corrupt { .. } => "corrupt",
+            other => panic!("{other}"),
+        };
+        for expected in ["migrate", "upgrade", "corrupt"] {
+            assert_eq!(class(map_line_error("main", 1, line(expected))), expected);
+            let rebuilt = line(expected).into_store("rebuild main#1".to_owned());
+            assert_eq!(class(map_store_to_state(STORE, rebuilt)), expected);
+        }
+    }
 }

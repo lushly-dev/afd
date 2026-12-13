@@ -42,7 +42,7 @@ impl JournalEntryView for TestEntry {
             .map(str::to_owned)
     }
 
-    fn event(&self, space: &str, seq: u64) -> Result<String, String> {
+    fn event(&self, space: &str, seq: u64) -> Result<String, LineError> {
         let mut event = json!({
             "version": 1,
             "seq": seq,
@@ -101,7 +101,7 @@ impl Projection for TestProjection {
         match number(&value, "version") {
             Some(0 | 1) => {}
             other => {
-                return Err(LineError::Unreadable(format!(
+                return Err(LineError::UpgradeRequired(format!(
                     "is event version {}; upgrade to read it.",
                     other.map_or_else(|| "unknown".to_owned(), |version| version.to_string())
                 )));

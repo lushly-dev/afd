@@ -976,3 +976,112 @@ async fn sealed_doc_changes_preserves_limit_validation_when_filtering_by_trace()
     .await;
     assert_eq!(err["code"], json!("INVALID"), "{err}");
 }
+
+/// What no message or suggestion to a sealed caller may hold (#4872): the workspace's path, a
+/// file of its state, or a line number.
+fn assert_sealed(what: &str, h: &Hosted, error: &Value) {
+    let root = h.dir.path().to_string_lossy();
+    for field in ["message", "suggestion"] {
+        let text = error[field].as_str().unwrap_or_default();
+        for leak in [root.as_ref(), "state/", "events.jsonl", "cursors", "line "] {
+            assert!(!text.contains(leak), "{what}: {field}: {leak}: {error}");
+        }
+    }
+}
+
+/// bo's stored cursor file in `main`, after it acknowledged its first event.
+async fn acknowledged(h: &Hosted) -> (Value, std::path::PathBuf) {
+    write(&h.host, bo(), "notes/b1", &[P_BO]).await;
+    let first = events(&h.host, bo(), json!({ "limit": 1 })).await;
+    data(
+        &h.host,
+        bo(),
+        "event-ack",
+        json!({ "cursor": first["cursor"] }),
+    )
+    .await;
+    let cursors = h.dir.path().join("state/spaces/main/cursors");
+    let file = std::fs::read_dir(&cursors)
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    (first["cursor"].clone(), file)
+}
+
+/// A damaged stream reaches a sealed caller through its catch-up and its tail, in `event-list`,
+/// `event-ack` and `space-list` (#4872): told it is damaged, with the code and suggestion the
+/// operator sees, but never the stream's path or the damaged line's number.
+#[tokio::test]
+async fn a_sealed_caller_is_not_shown_a_damaged_streams_path_or_line() {
+    let h = hosted("local_id = \"corp/ada\"").await;
+    let (cursor, _) = acknowledged(&h).await;
+    let stream = h.dir.path().join("state/spaces/main/events.jsonl");
+    let mut text = std::fs::read_to_string(&stream).unwrap();
+    text.push_str("not an event\n");
+    std::fs::write(&stream, text).unwrap();
+    for (command, input) in [
+        ("event-list", json!({})),
+        ("event-ack", json!({ "cursor": cursor })),
+        ("space-list", json!({})),
+    ] {
+        let error = refused(&h.host, bo(), command, input).await;
+        assert_eq!(
+            error["code"],
+            json!("WORKSPACE_UNHEALTHY"),
+            "{command}: {error}"
+        );
+        assert!(error["suggestion"].is_string(), "{command}: {error}");
+        assert_sealed(command, &h, &error);
+    }
+}
+
+/// A stored cursor that cannot be read, and a cursor that cannot be stored, are told to a sealed
+/// caller without the cursor file's path (#4872).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sealed_caller_is_not_shown_an_unreadable_or_unwritable_cursors_path() {
+    let h = hosted("local_id = \"corp/ada\"").await;
+    let (cursor, file) = acknowledged(&h).await;
+    // The cursor file is a directory: event-list cannot read it, and event-ack, which replaces an
+    // unreadable local cursor, cannot rename its new file over it, whoever runs the test.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    for (command, input) in [
+        ("event-list", json!({})),
+        ("event-ack", json!({ "cursor": cursor })),
+    ] {
+        let error = refused(&h.host, bo(), command, input).await;
+        assert_eq!(
+            error["code"],
+            json!("WORKSPACE_STATE_UNWRITABLE"),
+            "{command}: {error}"
+        );
+        assert_sealed(command, &h, &error);
+    }
+}
+
+/// A cursor key that cannot be read is told to a sealed caller, the only one that reads it,
+/// without the key's path in the message or the suggestion (#4872).
+#[tokio::test]
+async fn a_sealed_caller_is_not_shown_an_unreadable_cursor_keys_path() {
+    let h = hosted("local_id = \"corp/ada\"").await;
+    write(&h.host, bo(), "notes/b1", &[P_BO]).await;
+    std::fs::write(h.dir.path().join("state/keys/cursor.key"), b"short").unwrap();
+    for command in ["event-list", "space-list"] {
+        let error = refused(&h.host, bo(), command, json!({})).await;
+        assert_eq!(
+            error["code"],
+            json!("WORKSPACE_KEY_INVALID"),
+            "{command}: {error}"
+        );
+        assert_eq!(
+            error["message"],
+            json!("this workspace's cursor key cannot be read"),
+            "{command}: {error}"
+        );
+        assert!(error["suggestion"].is_string(), "{command}: {error}");
+        assert_sealed(command, &h, &error);
+    }
+}

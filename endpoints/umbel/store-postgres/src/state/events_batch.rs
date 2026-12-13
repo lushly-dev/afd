@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use tokio_postgres::types::Type;
 use umbel_store::StoreError;
-use umbel_store::state::{JournalAppend, Projection, StateError, StateResult};
+use umbel_store::state::{JournalAppend, LineError, Projection, StateError, StateResult};
 
 use crate::error::map_pg_error;
 use crate::keyservice::now_ms;
@@ -648,7 +648,11 @@ fn run_append_batch(
                         (target_ref, next_ev_seq)
                     {
                         let event_line = view.event(sp, ev_seq_next).map_err(|e| {
-                            StateError::Invalid(format!("event projection for `{sp}` failed: {e}"))
+                            let message = format!("event projection for `{sp}` failed: {e}");
+                            match e {
+                                LineError::Damaged(_) => StateError::Invalid(message),
+                                other => other.into_state(STORE, message),
+                            }
                         })?;
                         let ev_view = projection_ref.event(event_line.as_bytes()).map_err(|e| {
                             StateError::Corrupt {
