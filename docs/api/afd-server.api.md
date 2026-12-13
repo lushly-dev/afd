@@ -131,11 +131,16 @@ export const DEFAULT_CLOCK_SKEW_S: 60;
 export const DEFAULT_COMMAND_TIMEOUT_MS: 30000;
 export const DEFAULT_IDEMPOTENCY_LEASE_MS: 60000;
 export const DEFAULT_IDEMPOTENCY_TTL_MS: 86400000;
+export const DEFAULT_MAX_PENDING_EVENTS: 64;
 export const DEFAULT_MAX_RUNNING_TASKS: 64;
+export const DEFAULT_MAX_STREAM_LIFETIME_MS: 900000;
+export const DEFAULT_MAX_SUBSCRIPTIONS: 256;
+export const DEFAULT_MAX_SUBSCRIPTIONS_PER_PRINCIPAL: 16;
 export const DEFAULT_MAX_TASKS: 256;
 export const DEFAULT_MAX_TASKS_PER_OWNER: 32;
 export const DEFAULT_MAX_TASK_RESULT_BYTES: number;
 export const DEFAULT_MAX_TOKEN_LIFETIME_S: 3600;
+export const DEFAULT_MAX_URIS_PER_SUBSCRIPTION: 64;
 export const DEFAULT_MAX_VALIDATION_ISSUES: 100;
 export const DEFAULT_SCOPE_LIMIT: 64;
 export const DEFAULT_TASK_CHECK_INTERVAL_MS: 1000;
@@ -487,6 +492,8 @@ export type McpHandler = {
 	dispose(): void;
 	admit(req: IncomingMessage, credentials: Credentials): void;
 	preDispatchCheck(options?: PreDispatchCheckOptions): PreDispatchCheck;
+	notifyResourceUpdated?(uri: string, options?: ResourceUpdateOptions): void;
+	revokeResourceSubscriptions?(selector: ResourceAudienceSelector): void;
 }
 export type McpHandlerOptions = {
 	middleware?: CommandMiddleware[] | undefined;
@@ -532,6 +539,7 @@ export type McpHandlerOptions = {
 	resources?: ResourcesOption | undefined;
 	skills?: SkillCatalog | undefined;
 	authorize?: ResourceAuthorizer | undefined;
+	resourceSubscriptions?: ResourceSubscriptionConfig | undefined;
 	taskStore?: TaskStore | undefined;
 	taskOptions?: TaskOptions | undefined;
 	defaultTimeoutMs?: number | null | undefined;
@@ -545,6 +553,8 @@ export interface McpServer {
 	getTransport(): 'stdio' | 'http';
 	execute(name: string, input: unknown, context?: CommandContext): Promise<CommandResult>;
 	executePipeline(request: PipelineRequest, context?: CommandContext): Promise<PipelineResult>;
+	notifyResourceUpdated?(uri: string, options?: ResourceUpdateOptions): void;
+	revokeResourceSubscriptions?(selector: ResourceAudienceSelector): void;
 }
 export interface McpServerOptions {
 	name: string;
@@ -587,6 +597,7 @@ export interface McpServerOptions {
 	resources?: ResourcesOption;
 	skills?: SkillCatalog;
 	authorize?: ResourceAuthorizer;
+	resourceSubscriptions?: ResourceSubscriptionConfig;
 	taskStore?: TaskStore;
 	taskOptions?: TaskOptions;
 	idempotency?: IdempotencyOptions;
@@ -720,6 +731,12 @@ export interface ReplayReport {
 }
 export type ReplayStatus = 'error' | 'same' | 'different';
 export type RequestDecision = 'proceed' | { forbidden: readonly string[]; };
+export interface ResourceAudiencePrincipal {
+	readonly issuer: string;
+	readonly subject?: string;
+	readonly clientId?: string;
+}
+export type ResourceAudienceSelector = ResourceUpdateAudienceDescriptor | ((caller: ResourceSubscriptionCaller) => boolean);
 export type ResourceAuthorization = { ok: true; } | { ok: false; code: string; message: string; };
 export type ResourceAuthorizer = (credentials: Credentials) => ResourceAuthorization | Promise<ResourceAuthorization>;
 export interface ResourceCaller {
@@ -746,6 +763,31 @@ export interface ResourceProvider {
 	list(caller?: ResourceCaller): readonly ResourceEntry[];
 	readonly templates?: readonly ResourceTemplate[];
 	read?(uri: string, caller?: ResourceCaller): ResourceContents | undefined | Promise<ResourceContents | undefined>;
+	readonly subscriptions?: ResourceSubscriptionConfig;
+}
+export interface ResourceSubscriptionBus {
+	publish(event: ResourceSubscriptionBusEvent): void;
+	subscribe(listener: (event: ResourceSubscriptionBusEvent) => void): () => void;
+	publishRevocation?(selector: ResourceUpdateAudienceDescriptor): void;
+	subscribeRevocations?(listener: (selector: ResourceUpdateAudienceDescriptor) => void): () => void;
+}
+export interface ResourceSubscriptionBusEvent {
+	readonly uri: string;
+	readonly audience?: ResourceUpdateAudienceDescriptor;
+}
+export interface ResourceSubscriptionCaller extends ResourceCaller {
+	readonly actor?: Actor;
+	readonly contextFields?: Readonly<Record<string, unknown>>;
+}
+export interface ResourceSubscriptionConfig {
+	readonly enabled: true;
+	canSubscribe?(uri: string, caller: ResourceSubscriptionCaller): boolean | Promise<boolean>;
+	readonly maxSubscriptions?: number;
+	readonly maxSubscriptionsPerPrincipal?: number;
+	readonly maxUrisPerSubscription?: number;
+	readonly maxStreamLifetimeMs?: number;
+	readonly maxPendingEvents?: number;
+	readonly bus?: ResourceSubscriptionBus;
 }
 export interface ResourceTemplate {
 	uriTemplate: string;
@@ -756,6 +798,13 @@ export interface ResourceTemplate {
 	annotations?: Record<string, unknown>;
 	mimeType?: string;
 	_meta?: Record<string, unknown>;
+}
+export interface ResourceUpdateAudienceDescriptor {
+	readonly principals?: readonly ResourceAudiencePrincipal[];
+	readonly scopes?: readonly string[];
+}
+export interface ResourceUpdateOptions {
+	readonly audience?: ResourceAudienceSelector;
 }
 export type ResourcesOption = ResourceProvider | readonly ResourceEntry[];
 export interface RetryOptions {
@@ -1127,6 +1176,7 @@ export const defaultReconnectPolicy: {
 }
 export function defineCommand<TInput extends ZodType, TOutput>(options: ZodCommandOptions<TInput, TOutput>): ZodCommandDefinition<TInput, TOutput>;
 export function defineCommandWithSchema<TInput extends $ZodType, TOutput>(options: ZodCommandOptions<TInput, TOutput> & { jsonSchema: JsonSchema; outputJsonSchema?: JsonSchema; }): ZodCommandDefinition<TInput, TOutput>;
+export function effectiveStreamLifetimeMs(nowMs: number, maxStreamLifetimeMs: number, expiresAtSec: number | undefined | null): StreamLifetimeResult;
 export function error<T = unknown>(code: string, message: string, options?: { suggestion?: string; retryable?: boolean; recovery?: Recovery; details?: Record<string, unknown>; }): CommandResult<T>;
 export function extractBearer(authorization: readonly string[], query?: string, formBody?: string): BearerResult;
 export function failure<T = never>(error: CommandError, options?: Omit<CommandResult<T>, 'success' | 'data' | 'error'>): CommandResult<T>;
@@ -1155,6 +1205,7 @@ export function isValid<T>(schema: $ZodType<T>, input: unknown): input is T;
 export function isVerifiedCredentials(credentials: unknown, now?: number): boolean;
 export function jwksKeySource(jwks: unknown, options?: JwksKeySourceOptions): KeySource;
 export function mapZodIssueCode(zodCode: string): ValidationIssueCode;
+export function matchesAudienceDescriptor(descriptor: ResourceUpdateAudienceDescriptor, credentials: Pick<Credentials, 'issuer' | 'subject' | 'clientId' | 'scopes'> | undefined | null): boolean;
 export function optional<T extends ZodType>(schema: T): ZodOptional<T>;
 export function parseScopeClaim(scope: unknown, prefix: string | undefined, limit: number, qualifier?: string): RuleResult<string[]>;
 export const patterns: {
@@ -1179,8 +1230,10 @@ export function staticDecision(required: readonly string[], scopes: readonly str
 export function success<T>(data: T, options?: Omit<CommandResult<T>, 'success' | 'data' | 'error'>): CommandResult<T>;
 export function taskFailureResult(error: CommandError): ToolCallResult;
 export function taskOwnerMatches(a: string, b: string): boolean;
+export function validateAudienceDescriptor(descriptor: unknown): ResourceUpdateAudienceDescriptor;
 export function validateInput<T>(schema: $ZodType<T>, input: unknown, maxIssues?: number): ValidationResult<T>;
 export function validateInputEnhanced<T>(schema: $ZodType<T>, input: unknown, maxIssues?: number): EnhancedValidationResult<T>;
+export function validateNotificationUri(uri: unknown): NotificationUriCheck;
 export function validateOrThrow<T>(schema: $ZodType<T>, input: unknown): T;
 export function withDefault<T extends ZodType>(schema: T, defaultValue: output<T>): ZodDefault<T>;
 export function zodToJsonSchema(schema: $ZodType, options?: ZodToJsonSchemaOptions): JsonSchema;
@@ -2096,6 +2149,7 @@ declare type McpToolDefinition = {
 	outputSchema?: Record<string, unknown>;
 	_meta?: MetadataFields & { approval?: ApprovalDecision | 'conditional'; outputSchema?: { [Key in keyof JsonSchema]: JsonSchema[Key]; }; "dev.afd/outputBudget"?: OutputBudget; } & { actions?: GroupedToolAction[]; };
 }
+declare type NotificationUriCheck = { readonly ok: true; } | { readonly ok: false; readonly reason: 'invalid-uri' | 'skill-uri-forbidden'; };
 declare interface ResolvedIdempotency {
 	readonly store: IdempotencyStore;
 	readonly ttlMs: number;
@@ -2119,6 +2173,10 @@ declare interface ScopedIdempotencyCall {
 	readonly digest: string;
 	readonly startedAt: number;
 	readonly deadline: number | undefined;
+}
+declare interface StreamLifetimeResult {
+	readonly admit: boolean;
+	readonly effectiveLifetimeMs: number;
 }
 declare interface ToolCallResult {
 	content: { type: string; text: string; }[];

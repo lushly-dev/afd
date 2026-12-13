@@ -80,6 +80,11 @@ import { bindHumanRelayChannel, RELAY_INPUT_KEY } from './human-relay.js';
 import type { AuthLayer } from './mcp-auth.js';
 import { type PrincipalCredentials, principalBinding } from './principal-binding.js';
 import { requestContextValues } from './request-context.js';
+import type { ResourceSubscriptionHub } from './resource-subscriptions.js';
+import {
+	handleHttpListen,
+	wrapStdioTransportForSubscriptions,
+} from './resource-subscriptions-transport.js';
 import { type ResourceAuthorizer, type ResourceService, resourceCacheHints } from './resources.js';
 import { bindScopeView, type ScopeView } from './scope-view.js';
 import type { ContextConfig, CreateRequestContext, ToolStrategy } from './server-types.js';
@@ -154,6 +159,8 @@ export interface ModernMcpDeps {
 	resourcesTtlMs?: number;
 	/** Optional per-request authorization check on verified credentials for resources and skills. */
 	authorize?: ResourceAuthorizer;
+	/** Opt-in MCP resource subscription hub (`spec/resource-subscriptions.md`, RS1 to RS5). */
+	resourceSubscriptions?: ResourceSubscriptionHub;
 	/** MCP Tasks runtime (`spec/tasks.md`). */
 	tasks?: TaskRuntime;
 	/** Whether MCP authorization is configured on this server (R3/R4 `cacheScope` on HTTP and stdio). */
@@ -313,10 +320,12 @@ export function serverContractFor(
 		| 'hasIdempotency'
 		| 'hasJournal'
 		| 'resources'
+		| 'resourceSubscriptions'
 		| 'tasks'
 	>,
 	isHttp: boolean,
-	authActive = false
+	authActive = false,
+	era: 'modern' | 'legacy' = 'modern'
 ): ServerContract {
 	const active: Record<string, string> = {};
 	const add = (id: string) => {
@@ -336,6 +345,9 @@ export function serverContractFor(
 	if (deps.hasIdempotency) add('idempotency');
 	if (deps.hasJournal) add('journal');
 	if (deps.resources) add('resources-and-skills');
+	if (deps.resourceSubscriptions && !(isHttp && era === 'legacy')) {
+		add('resource-subscriptions');
+	}
 	// `tasks` 1.1 when the server asks a person in a task; without asking it follows 1.0 exactly.
 	if (deps.tasks?.declaresTasksTo(isHttp) === true) {
 		add('tasks');
@@ -708,13 +720,26 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 	/** The capabilities of an exchange in `era`: only a modern one may declare MCP Tasks. */
 	const capabilitiesFor = (era: McpRequestContext['era']) => {
 		const declaresTasks = era === 'modern' && deps.tasks?.declaresTasksTo(isHttp) === true;
+		const declaresSubscribe =
+			deps.resourceSubscriptions !== undefined && !(isHttp && era === 'legacy');
 		const extensions = {
 			...(resourceCaps?.extensions ?? {}),
 			...(declaresTasks ? { [TASKS_EXTENSION_ID]: {} } : {}),
 		};
+		const resourcesField =
+			resourceCaps && isRecord(resourceCaps.resources)
+				? {
+						resources: {
+							...resourceCaps.resources,
+							subscribe: declaresSubscribe,
+							listChanged: false,
+						},
+					}
+				: {};
 		return {
 			tools: { listChanged: false },
 			...resourceCaps,
+			...resourcesField,
 			...(Object.keys(extensions).length > 0 && { extensions }),
 		};
 	};
@@ -770,7 +795,7 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 		});
 		refuseApprovalKeyBeforeParsing(server, era === 'modern', report);
 
-		wrapServerContract(server, serverContractFor(deps, isHttp, authConfigured));
+		wrapServerContract(server, serverContractFor(deps, isHttp, authConfigured, era));
 		if (deps.contextFields?.length) {
 			described ??= describeContextFields(deps.contextFields);
 			wrapServerDiscover(server, described);
@@ -937,14 +962,36 @@ export function createModernHttpLane(
 	});
 	// The SDK reports rejected requests (bad headers, unsupported versions) through `onerror`;
 	// those are client mistakes answered on the wire, so they are not forwarded to `onError`.
-	const handler = createMcpHandler(factory, { maxRequestBodySize: deps.maxBodyBytes });
+	const report = reporter(deps.onError);
+	const handler = createMcpHandler(factory, {
+		maxRequestBodySize: deps.maxBodyBytes,
+		// Defense-in-depth: AFD owns `subscriptions/listen` whenever resource subscriptions are enabled,
+		// so the SDK's built-in listenRouter can never open an unguarded stream.
+		...(deps.resourceSubscriptions ? { maxSubscriptions: 0 } : {}),
+	});
 	const node = toNodeHandler(handler, {
 		maxRequestBodySize: deps.maxBodyBytes,
-		onerror: reporter(deps.onError),
+		onerror: report,
 	});
 	return {
-		handle: (req, res) => currentRequest.run(req, () => node(replayed(req), res)),
-		close: () => handler.close(),
+		handle: async (req, res) => {
+			if (deps.resourceSubscriptions) {
+				const handled = await handleHttpListen(req, res, {
+					hub: deps.resourceSubscriptions,
+					maxBodyBytes: deps.maxBodyBytes,
+					auth: deps.auth,
+					createContext: deps.createContext,
+					devMode: deps.devMode,
+					report,
+				});
+				if (handled) return;
+			}
+			await currentRequest.run(req, () => node(replayed(req), res));
+		},
+		close: async () => {
+			deps.resourceSubscriptions?.dispose();
+			await handler.close();
+		},
 	};
 }
 
@@ -957,8 +1004,13 @@ export function serveModernStdio(
 	legacyContextState: ContextState | undefined,
 	transport?: Transport
 ): { close(): Promise<void> } {
+	const report = reporter(deps.onError);
+	const effectiveTransport = deps.resourceSubscriptions
+		? wrapStdioTransportForSubscriptions(deps.resourceSubscriptions, transport, report)
+		: transport;
 	return serveStdio(createServerFactory(deps, { legacyContextState }), {
-		...(transport && { transport }),
-		onerror: reporter(deps.onError),
+		...(effectiveTransport && { transport: effectiveTransport }),
+		...(deps.resourceSubscriptions ? { maxSubscriptions: 0 } : {}),
+		onerror: report,
 	});
 }

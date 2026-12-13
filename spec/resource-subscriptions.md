@@ -448,5 +448,5 @@ in each claiming language's transport test suite alongside the vector loader.
 <!-- generated:capabilities:spec.resource-subscriptions.status:start -->
 | Rule | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
-| Resource subscriptions (RS1 to RS5) and [`vectors/resource-subscriptions.json`](./vectors/resource-subscriptions.json) | Planned (Step 1 in active proposal, #4861) | Planned (Step 3 parity follow-up from #4861) | Planned (Step 3 parity follow-up from #4861) | Planned (Step 3 stdio-only parity follow-up from #4861) |
+| Resource subscriptions (RS1 to RS5) and [`vectors/resource-subscriptions.json`](./vectors/resource-subscriptions.json) | Yes (`resourceSubscriptions` / `resources.subscriptions` opt-in; AFD-owned `subscriptions/listen` on `/mcp` and modern stdio, stateful `resources/subscribe`/`unsubscribe` on legacy stdio, `notifyResourceUpdated` and `revokeResourceSubscriptions`; loads `spec/vectors/resource-subscriptions.json`, #4861) | Planned (Step 3 parity follow-up from #4861) | Planned (Step 3 parity follow-up from #4861) | Planned (Step 3 stdio-only parity follow-up from #4861) |
 <!-- generated:capabilities:spec.resource-subscriptions.status:end -->

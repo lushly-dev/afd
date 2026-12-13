@@ -66,6 +66,14 @@ import {
 	takeRelayValidatedInput,
 	transferRelayState,
 } from './relay-evidence.js';
+import { ResourceSubscriptionHub } from './resource-subscriptions.js';
+import {
+	assertValidNotificationUri,
+	normalizeSubscriptionConfig,
+	type ResourceAudienceSelector,
+	type ResourceUpdateOptions,
+	validateAudienceDescriptor,
+} from './resource-subscriptions-types.js';
 import { createResourceService } from './resources.js';
 import type { ZodCommandDefinition } from './schema.js';
 import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
@@ -179,6 +187,18 @@ function createServerCore(options: McpHandlerOptions) {
 	// being built. Their results do not vary by context, so contexts leave the TTL alone.
 	const resourcesTtlMs = options.toolsListTtlMs ?? DEFAULT_TOOLS_LIST_TTL_MS;
 	const resources = createResourceService(options.resources, options.skills, resourcesTtlMs);
+	if (
+		options.resourceSubscriptions !== undefined &&
+		resources?.provider?.subscriptions !== undefined
+	) {
+		throw new Error(
+			'Specify resourceSubscriptions on server options or resources.subscriptions, not both'
+		);
+	}
+	const subscriptionConfig = normalizeSubscriptionConfig(
+		options.resourceSubscriptions ?? resources?.provider?.subscriptions,
+		Boolean(resources?.hasProvider)
+	);
 
 	// stdio serves one client, so it uses this single state. HTTP callers each get a session
 	// state (or none), bound to their command context by the HTTP handler.
@@ -540,6 +560,40 @@ function createServerCore(options: McpHandlerOptions) {
 		devMode,
 		onError,
 	});
+	const resourceSubscriptions =
+		subscriptionConfig && resources?.provider
+			? new ResourceSubscriptionHub({
+					serverInfo: { name, version },
+					config: subscriptionConfig,
+					provider: resources.provider,
+					contextFields,
+					authConfigured: Boolean(options.auth),
+					authorize: options.authorize,
+					actor: options.actor ?? { kind: 'agent' },
+					clock,
+					devMode,
+					onError,
+				})
+			: undefined;
+	const notifyResourceUpdated = (uri: string, updateOptions?: ResourceUpdateOptions): void => {
+		if (resourceSubscriptions) {
+			resourceSubscriptions.notifyResourceUpdated(uri, updateOptions);
+			return;
+		}
+		assertValidNotificationUri(uri);
+		if (updateOptions?.audience !== undefined && typeof updateOptions.audience !== 'function') {
+			validateAudienceDescriptor(updateOptions.audience);
+		}
+	};
+	const revokeResourceSubscriptions = (selector: ResourceAudienceSelector): void => {
+		if (resourceSubscriptions) {
+			resourceSubscriptions.revokeResourceSubscriptions(selector);
+			return;
+		}
+		if (typeof selector !== 'function') {
+			validateAudienceDescriptor(selector);
+		}
+	};
 	const modernDeps: ModernMcpDeps = {
 		name,
 		version,
@@ -558,6 +612,7 @@ function createServerCore(options: McpHandlerOptions) {
 		resources,
 		resourcesTtlMs,
 		authorize: options.authorize,
+		resourceSubscriptions,
 		tasks: taskRuntime,
 		authConfigured: Boolean(options.auth),
 		hasApprovals: middleware.some((mw) => approvalProcessState(mw) !== undefined),
@@ -584,6 +639,9 @@ function createServerCore(options: McpHandlerOptions) {
 		routeToolCall,
 		httpRouting,
 		taskRuntime,
+		resourceSubscriptions,
+		notifyResourceUpdated,
+		revokeResourceSubscriptions,
 		getToolsList: boundGetToolsList,
 		modernDeps,
 		contextState,
@@ -674,7 +732,7 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
 		modern,
 		auth,
 		tasks: core.taskRuntime,
-		contract: serverContractFor(core.modernDeps, true),
+		contract: serverContractFor(core.modernDeps, true, undefined, 'legacy'),
 		maxBatchSize,
 		maxBatchParallelism,
 	});
@@ -696,9 +754,12 @@ export function createSharedHttpRuntime(options: McpHandlerOptions) {
 		getToolsList: core.getToolsList,
 		handler: http.handler,
 		dispose: () => {
+			core.resourceSubscriptions?.dispose();
 			core.taskRuntime.dispose();
 			http.dispose();
 		},
+		notifyResourceUpdated: core.notifyResourceUpdated,
+		revokeResourceSubscriptions: core.revokeResourceSubscriptions,
 		modernDeps: core.modernDeps,
 		contextState: core.contextState,
 		auth: http.auth,
@@ -730,6 +791,8 @@ export function createMcpHandler(options: McpHandlerOptions): McpHandler {
 			if (!auth) throw needsAuth('preDispatchCheck');
 			return auth.preDispatchCheck(checkOptions);
 		},
+		notifyResourceUpdated: runtime.notifyResourceUpdated,
+		revokeResourceSubscriptions: runtime.revokeResourceSubscriptions,
 	});
 }
 
@@ -812,6 +875,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 	// Only HTTP builds the HTTP runtime: stdio serves no session, SSE stream or token (#1746).
 	const http = useHttp ? createHttpRuntime(core, runtimeOptions) : undefined;
 	const dispose = () => {
+		core.resourceSubscriptions?.dispose();
 		core.taskRuntime.dispose();
 		http?.dispose();
 	};
@@ -907,5 +971,7 @@ export function createMcpServer(options: McpServerOptions): McpServer {
 			context?.interface === 'apps'
 				? executeCorePipeline(request, async () => failure(callNotGranted()))
 				: core.engine.executePipeline(request, context),
+		notifyResourceUpdated: core.notifyResourceUpdated,
+		revokeResourceSubscriptions: core.revokeResourceSubscriptions,
 	};
 }

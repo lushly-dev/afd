@@ -19,6 +19,11 @@ import type { HumanRelay } from './human-relay.js';
 import type { IdempotencyOptions } from './idempotency-step.js';
 import type { McpAuthOptions, PreDispatchCheck, PreDispatchCheckOptions } from './mcp-auth.js';
 import type { Credentials } from './mcp-auth-rules.js';
+import type {
+	ResourceAudienceSelector,
+	ResourceSubscriptionConfig,
+	ResourceUpdateOptions,
+} from './resource-subscriptions-types.js';
 import type { ResourceAuthorizer, ResourcesOption } from './resources.js';
 import type { ZodCommandDefinition } from './schema.js';
 import type { SkillCatalog } from './skills.js';
@@ -445,14 +450,24 @@ export interface McpServerOptions {
 	skills?: SkillCatalog;
 
 	/**
-	 * Optional per-request authorization check for MCP resources and skills (`resources/list`,
-	 * `resources/templates/list`, `resources/read`, `skills/list`, `skills/get`, and
-	 * `resources/directory/read`), invoked with the request's verified {@link Credentials} after
-	 * bearer verification and scope checks. Hosts use this to reject callers whose standing changed
-	 * while a JWT is still valid (such as a disconnected agent or removed workspace member).
+	 * Optional per-request authorization check for MCP resources, skills, and HTTP resource
+	 * subscriptions (`resources/list`, `resources/templates/list`, `resources/read`, `skills/list`,
+	 * `skills/get`, `resources/directory/read`, plus `subscriptions/listen` admission and
+	 * per-delivery revocation re-checks), invoked with the request's verified {@link Credentials}
+	 * after bearer verification and scope checks. Hosts use this to reject callers whose standing
+	 * changed while a JWT is still valid (such as a disconnected agent or removed workspace member).
 	 * Requires `auth`; unaffected on stdio.
 	 */
 	authorize?: ResourceAuthorizer;
+
+	/**
+	 * Opt-in MCP resource subscriptions (`spec/resource-subscriptions.md`, RS1 to RS5): enables
+	 * `subscriptions/listen` on Streamable HTTP (`2026-07-28`) and modern stdio, plus stateful
+	 * `resources/subscribe` / `resources/unsubscribe` on legacy `2025-11-25` stdio. Requires a
+	 * `ResourceProvider` in `resources` (skills-only servers throw). Equivalent to setting
+	 * `resources.subscriptions`; specify one or the other, not both.
+	 */
+	resourceSubscriptions?: ResourceSubscriptionConfig;
 
 	/**
 	 * Durable store for MCP Tasks (`spec/tasks.md`). Defaults to an in-process
@@ -587,6 +602,19 @@ export type McpHandler = {
 	 * @throws Error without the `auth` option
 	 */
 	preDispatchCheck(options?: PreDispatchCheckOptions): PreDispatchCheck;
+	/**
+	 * Notify active subscribers that `uri` changed (`spec/resource-subscriptions.md`, RS4).
+	 * Always populated by `createMcpHandler`; validates `uri` (R2 + case-insensitive `skill://`
+	 * refusal) and `options.audience` synchronously, and is a safe no-op when no subscriber matches
+	 * or subscriptions are disabled.
+	 */
+	notifyResourceUpdated?(uri: string, options?: ResourceUpdateOptions): void;
+	/**
+	 * Immediately revoke all matching open HTTP resource subscriptions
+	 * (`spec/resource-subscriptions.md`, RS5), closing their streams without delivering further
+	 * updates and releasing their slots. Always populated by `createMcpHandler`.
+	 */
+	revokeResourceSubscriptions?(selector: ResourceAudienceSelector): void;
 };
 
 /**
@@ -625,4 +653,19 @@ export interface McpServer {
 	 * `$input` resolves to `request.input` (see `spec/pipeline-variables.md`).
 	 */
 	executePipeline(request: PipelineRequest, context?: CommandContext): Promise<PipelineResult>;
+
+	/**
+	 * Notify active subscribers that `uri` changed (`spec/resource-subscriptions.md`, RS4).
+	 * Always populated by `createMcpServer`; validates `uri` (R2 + case-insensitive `skill://`
+	 * refusal) and `options.audience` synchronously, and is a safe no-op when no subscriber matches
+	 * or subscriptions are disabled.
+	 */
+	notifyResourceUpdated?(uri: string, options?: ResourceUpdateOptions): void;
+
+	/**
+	 * Immediately revoke all matching open HTTP resource subscriptions
+	 * (`spec/resource-subscriptions.md`, RS5), closing their streams without delivering further
+	 * updates and releasing their slots. Always populated by `createMcpServer`.
+	 */
+	revokeResourceSubscriptions?(selector: ResourceAudienceSelector): void;
 }

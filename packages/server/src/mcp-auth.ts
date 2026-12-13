@@ -190,6 +190,8 @@ export interface AuthLayer {
 	 *   fail the checks a verifier's do
 	 */
 	hostAdmit(req: IncomingMessage, credentials: Credentials): void;
+	/** Whether `req` was admitted via `hostAdmit` (non-bearer lane) rather than a bearer token. */
+	isHostAdmitted(req: IncomingMessage): boolean;
 	/** The decision before dispatch for a host's own layer (`handler.preDispatchCheck`). */
 	preDispatchCheck(options?: PreDispatchCheckOptions): PreDispatchCheck;
 }
@@ -462,6 +464,8 @@ export function createAuthLayer(options: McpAuthOptions, server: AuthLayerContex
 	const views = new WeakMap<IncomingMessage, ScopeView>();
 	// Credentials a host's own layer vouched for, until the handler takes the request.
 	const vouched = new WeakMap<IncomingMessage, Credentials>();
+	// Requests admitted via `hostAdmit` (as opposed to bearer tokens), tracked for non-bearer lanes (RS5).
+	const hostAdmitted = new WeakSet<IncomingMessage>();
 	// The view `preDispatchCheck` made for vouched credentials, which `take` then reuses. Its
 	// resolver may have been asked before `take` brands the credentials (`isVerifiedCredentials`).
 	const vouchedViews = new WeakMap<IncomingMessage, ScopeView>();
@@ -568,6 +572,7 @@ export function createAuthLayer(options: McpAuthOptions, server: AuthLayerContex
 			if (authorizationValues(req).length > 0 || namesAccessToken(url.search.slice(1))) {
 				return unauthorized(res, 'token-location');
 			}
+			hostAdmitted.add(req);
 			return take(req, res, host);
 		}
 		// M2: a form body is read before the token, since a token in it refuses the request.
@@ -697,6 +702,7 @@ export function createAuthLayer(options: McpAuthOptions, server: AuthLayerContex
 		credentialsFor,
 		viewFor: (req) => views.get(req),
 		hostAdmit,
+		isHostAdmitted: (req) => hostAdmitted.has(req),
 		preDispatchCheck,
 	};
 }
