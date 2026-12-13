@@ -18,7 +18,13 @@ import {
 } from '../../scenarios/mailfix-mount.js';
 import { P4_PERSON, P4_PROJECTS, p5Base, type SeededKernel } from '../../scenarios/seeds.js';
 import { replayKernel } from '../testing.js';
-import type { KernelEvent, MembershipV1, MountedUiSlotV1 } from '../types.js';
+import type {
+	KernelEvent,
+	MembershipV1,
+	MountedUiSlotV1,
+	MountResourceSubscribeOptions,
+} from '../types.js';
+import { SLOT_SUBSCRIPTIONS } from './shell-open.js';
 
 const WS = { workspace: 'personal' };
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d];
@@ -536,5 +542,139 @@ describe('P5-B3: a mounted view calls its own instance (#4860, D239)', () => {
 			suggestion: expect.any(String),
 		});
 		expect(given).toEqual([]);
+	});
+
+	it('#4861 Step 2a: slot subscribes with dev.loam/scope binding, delivers mount-notified, enforces rate limit, and tears down on close/sign-out', async () => {
+		const subs: Array<{
+			uris: string[];
+			options: MountResourceSubscribeOptions;
+			closed: boolean;
+		}> = [];
+		const mailfix = mountedMailfix({
+			resources: {
+				list: [{ uri: 'ui://mailfix/canvas', mimeType: 'text/html' }],
+				read: async (uri) => ({ contents: [{ uri, mimeType: 'text/html', text: PAGE }] }),
+			},
+		});
+		const baseConnect = mailfix.transport.connect.bind(mailfix.transport);
+		mailfix.transport.connect = async (signal) => ({
+			...(await baseConnect(signal)),
+			resourcesSubscribe: true as const,
+		});
+		mailfix.transport.subscribeResources = async (uris, options) => {
+			const scope = options.meta?.['dev.loam/scope'] as
+				| { workspace: string; project?: string }
+				| undefined;
+			const allowed = uris.filter(
+				(uri) =>
+					uri === 'mailfix://state/workspace' ||
+					(scope?.project !== undefined && uri === `mailfix://state/${scope.project}`)
+			);
+			if (allowed.length === 0) {
+				throw Object.assign(new Error('refused'), { code: 'MOUNT_RESULT_INVALID' });
+			}
+			const record = { uris: [...uris], options, closed: false };
+			subs.push(record);
+			return {
+				acknowledged: allowed,
+				async close() {
+					record.closed = true;
+				},
+			};
+		};
+		seeded = await p5Base({
+			provider: false,
+			mailfix,
+			mailfixEntry: { views: true },
+			identity: IDENTITY,
+		});
+		const made = seeded;
+		const events: KernelEvent[] = [];
+		made.kernel.subscribe((event) => events.push(event));
+		const open = await made.kernel.call('shell-open', {
+			target: {
+				kind: 'mounted-ui',
+				instance: 'mailfix',
+				uri: 'ui://mailfix/canvas',
+				scope: { workspace: 'personal', project: P4_PROJECTS[0]?.id },
+			},
+		});
+		expect(open.success, JSON.stringify(open.error)).toBe(true);
+		const slot = events.findLast((event) => event.command === 'shell-open')
+			?.mountedUi as MountedUiSlotV1;
+		expect(slot).toBeTruthy();
+		const hints: Array<{ kinds: string[] }> = [];
+		slot.onChange((hint) => hints.push(hint));
+
+		// Authorized project URI succeeds and binds trusted `dev.loam/scope`.
+		const projectId = P4_PROJECTS[0]?.id as string;
+		await expect(
+			slot.view.resourcesSubscribe?.({ uri: `mailfix://state/${projectId}` })
+		).resolves.toEqual({});
+		expect(subs).toHaveLength(1);
+		expect(subs[0]?.options.meta).toEqual({
+			'dev.loam/scope': { workspace: 'personal', project: projectId },
+		});
+
+		// Same-instance different-project URI is refused by server `canSubscribe` via scope.
+		await expect(
+			slot.view.resourcesSubscribe?.({ uri: 'mailfix://state/other_project' })
+		).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+
+		// skill:// URI is refused locally before reaching upstream.
+		await expect(
+			slot.view.resourcesSubscribe?.({ uri: 'SKILL://mailfix/SKILL.md' })
+		).rejects.toMatchObject({ code: 'VIEW_CALL_REFUSED' });
+
+		// External update delivers coalesced `mount-notified` directly to this live slot.
+		subs.at(-1)?.options.onUpdate(`mailfix://state/${projectId}`);
+		await vi.waitFor(() => expect(hints).toEqual([{ kinds: ['mount-notified'] }]));
+
+		// Disabling the mounted instance revokes the active slot subscription immediately (T32),
+		// suppresses late updates, and rejects subsequent subscribes until re-enabled.
+		const beforeDisableSub = subs.at(-1);
+		expect(beforeDisableSub?.closed).toBe(false);
+		expect(
+			(await made.kernel.call('workspace-app-set', { instance: 'mailfix', enabled: false })).success
+		).toBe(true);
+		expect(beforeDisableSub?.closed).toBe(true);
+		beforeDisableSub?.options.onUpdate(`mailfix://state/${projectId}`);
+		await Promise.resolve();
+		expect(hints).toEqual([{ kinds: ['mount-notified'] }]);
+		await expect(
+			slot.view.resourcesSubscribe?.({ uri: `mailfix://state/${projectId}` })
+		).rejects.toMatchObject({ code: 'VIEW_RESOURCE_UNAVAILABLE' });
+
+		// Re-enabling allows a fresh watch; sign-out then cancels it immediately and stops wakeups.
+		expect(
+			(await made.kernel.call('workspace-app-set', { instance: 'mailfix', enabled: true })).success
+		).toBe(true);
+		await expect(
+			slot.view.resourcesSubscribe?.({ uri: `mailfix://state/${projectId}` })
+		).resolves.toEqual({});
+
+		// Rate limit (`SLOT_SUBSCRIPTIONS` per 10s window) stops excessive subscribe/unsubscribe spam.
+		let limited: unknown;
+		for (let i = 0; i < SLOT_SUBSCRIPTIONS + 2; i++) {
+			try {
+				await slot.view.resourcesUnsubscribe?.({ uri: 'mailfix://never-watched' });
+			} catch (err) {
+				limited = err;
+				break;
+			}
+		}
+		expect(limited).toMatchObject({
+			code: 'RATE_LIMITED',
+			details: { limit: SLOT_SUBSCRIPTIONS },
+		});
+
+		// Sign-out cancels upstream watch immediately and stops further wakeups.
+		const latestSub = subs.at(-1);
+		expect(latestSub?.closed).toBe(false);
+		expect((await made.kernel.call('auth-sign-out')).success).toBe(true);
+		expect(latestSub?.closed).toBe(true);
+		latestSub?.options.onUpdate(`mailfix://state/${projectId}`);
+		await Promise.resolve();
+		expect(hints).toEqual([{ kinds: ['mount-notified'] }]);
 	});
 });

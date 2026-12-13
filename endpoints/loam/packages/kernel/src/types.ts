@@ -314,13 +314,31 @@ export interface McpTaskState extends McpTaskInfo {
 }
 
 /** In the kernel: a mounted-instance transport port supplied by the host, carrying `_meta`. */
+export interface MountResourceSubscription {
+	readonly acknowledged: readonly string[];
+	close(): Promise<void>;
+}
+
+export interface MountResourceSubscribeOptions {
+	readonly meta?: Record<string, unknown>;
+	readonly signal?: AbortSignal;
+	onUpdate(uri: string): void;
+	onClose(info: { graceful: boolean }): void;
+}
+
 export interface MountTransport {
 	/**
 	 * The handshake. `approvals: true` is the transport's own word, never the server's, that this
 	 * lane carries a person's approval to the server: only the desktop's `stdio` and `http` lanes
-	 * and the hosted relay's, opened on MCP 2026-07-28, say it.
+	 * and the hosted relay's, opened on MCP 2026-07-28, say it. `resourcesSubscribe: true` is set
+	 * only when the server advertised `capabilities.resources.subscribe === true` on a lane that
+	 * supports subscriptions (modern HTTP/stdio or legacy stdio; never legacy HTTP, #4861).
 	 */
-	connect(signal?: AbortSignal): Promise<{ protocolVersion: string; approvals?: true }>;
+	connect(signal?: AbortSignal): Promise<{
+		protocolVersion: string;
+		approvals?: true;
+		resourcesSubscribe?: true;
+	}>;
 	listTools(signal?: AbortSignal): Promise<McpToolList>;
 	callTool(
 		name: string,
@@ -359,6 +377,15 @@ export interface MountTransport {
 		taskId: string,
 		signal?: AbortSignal
 	): Promise<Partial<McpTaskState> | undefined> | Promise<void>;
+	/**
+	 * Subscribe to resource URIs for external change wakeups (`mount-notified`, phase 5 §9.3 #4861).
+	 * Modern `2026-07-28` uses `subscriptions/listen` (HTTP SSE or stdio); legacy `2025-11-25` stdio
+	 * uses `resources/subscribe` and `resources/unsubscribe`. Absent on lanes that do not subscribe.
+	 */
+	subscribeResources?(
+		uris: readonly string[],
+		options: MountResourceSubscribeOptions
+	): Promise<MountResourceSubscription>;
 }
 
 /** Kernel interface 6's name for the transport with its resource reads (phase 5 specification, 9.4). */
@@ -595,6 +622,16 @@ export interface ViewBroker {
 	 * it closes; another owner's is refused `OVERLAY_NOT_OWNER`.
 	 */
 	overlayResult?(params: unknown): Promise<OverlayResultV1>;
+	/**
+	 * `resources/subscribe`, `{ uri }`: watch a resource URI on this mounted view's own instance
+	 * for external changes (`mount-notified`, phase 5 §9.3 #4861). Absent on non-mounted views.
+	 */
+	resourcesSubscribe?(params: unknown): Promise<Record<string, never>>;
+	/**
+	 * `resources/unsubscribe`, `{ uri }`: stop watching a resource URI on this mounted view's own
+	 * instance (phase 5 §9.3 #4861). Absent on non-mounted views.
+	 */
+	resourcesUnsubscribe?(params: unknown): Promise<Record<string, never>>;
 	/** The kernel's gate on every message the view's frame sends, which the chrome's channel calls first. */
 	readonly admit?: FrameAdmit;
 }

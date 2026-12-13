@@ -21,6 +21,8 @@ import type {
 	McpTaskInfo,
 	McpTaskState,
 	McpToolCallResult,
+	MountResourceSubscribeOptions,
+	MountResourceSubscription,
 	MountTransport,
 } from '@lushly-dev/loam-kernel';
 import type { MountFailureCode } from '@lushly-dev/loam-kernel/mounted';
@@ -45,6 +47,17 @@ export const RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
  * {@link RESPONSE_MAX_BYTES}.
  */
 export const RESOURCE_RESPONSE_MAX_BYTES = 12 * 1024 * 1024;
+
+/** Maximum bytes buffered for a single SSE event on a long-lived `subscriptions/listen` stream (#4861). */
+export const SUBSCRIPTION_EVENT_MAX_BYTES = 64 * 1024;
+
+const SUBSCRIPTION_ID_META_KEY = 'io.modelcontextprotocol/subscriptionId';
+
+const MODERN_LISTEN_META = Object.freeze({
+	'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL_VERSION,
+	'io.modelcontextprotocol/clientCapabilities': {},
+	'io.modelcontextprotocol/clientInfo': { name: 'loam', version: '1' },
+});
 
 /** The relay's mark on its own refusals (8.1), which an instance can never set: the relay never passes it back. */
 export const RELAY_REFUSAL = 'loam-relay-refusal';
@@ -521,7 +534,9 @@ export function createMountTransport(
 	let reconnect = false;
 	/** The version negotiated by the primary transport; the lazy task transport only opens on modern era (§5.2). */
 	let negotiatedVersion: string | undefined;
+	let resourcesSubscribe = false;
 	let closed = false;
+	const activeSubscriptions = new Set<AbortController>();
 	let tasksTransport: InstanceType<TransportClass> | undefined;
 	let tasksConnect: Promise<void> | undefined;
 	let tasksAbort: AbortController | undefined;
@@ -558,8 +573,11 @@ export function createMountTransport(
 		return refusal;
 	}
 
-	async function connect(signal?: AbortSignal): Promise<{ protocolVersion: string }> {
+	async function connect(
+		signal?: AbortSignal
+	): Promise<{ protocolVersion: string; resourcesSubscribe?: true }> {
 		closed = false;
+		resourcesSubscribe = false;
 		resetTasks();
 		try {
 			await transport.connect(signal);
@@ -572,7 +590,31 @@ export function createMountTransport(
 		const { protocolVersion } = transport;
 		if (protocolVersion === undefined) throw new MountRefusal('MOUNT_UNREACHABLE');
 		negotiatedVersion = protocolVersion;
-		return { protocolVersion };
+		// Local modern HTTP only (Step 2a, Decision S1 & S4): read cached handshake capabilities locally
+		// from `StreamableHttpTransport` without extra network traffic.
+		if (
+			Transport === StreamableHttpTransport &&
+			protocolVersion === MODERN_PROTOCOL_VERSION &&
+			!options.relay
+		) {
+			try {
+				const init = await transport.send({
+					jsonrpc: '2.0',
+					id: 0,
+					method: 'initialize',
+				} as never);
+				const caps = (
+					init?.result as { capabilities?: { resources?: { subscribe?: unknown } } } | undefined
+				)?.capabilities;
+				resourcesSubscribe = caps?.resources?.subscribe === true;
+			} catch {
+				resourcesSubscribe = false;
+			}
+		}
+		return {
+			protocolVersion,
+			...(resourcesSubscribe ? { resourcesSubscribe: true as const } : {}),
+		};
 	}
 
 	/** Maps a JSON-RPC error response to a `MountRefusal` (Mail F8 §5.1). */
@@ -708,6 +750,320 @@ export function createMountTransport(
 				}
 			: {};
 
+	async function subscribeResources(
+		uris: readonly string[],
+		subOptions: MountResourceSubscribeOptions
+	): Promise<MountResourceSubscription> {
+		if (
+			options.relay ||
+			closed ||
+			negotiatedVersion !== MODERN_PROTOCOL_VERSION ||
+			!resourcesSubscribe
+		) {
+			throw new MountRefusal('MOUNT_METHOD_REFUSED');
+		}
+		if (subOptions.signal?.aborted) throw new MountRefusal('MOUNT_UNREACHABLE');
+		const sentId = ++id;
+		const streamAbort = new AbortController();
+		activeSubscriptions.add(streamAbort);
+		const onCallerAbort = () => streamAbort.abort();
+		subOptions.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+		let callerClosed = false;
+		const stopStream = () => {
+			callerClosed = true;
+			activeSubscriptions.delete(streamAbort);
+			streamAbort.abort();
+		};
+
+		const body = JSON.stringify({
+			jsonrpc: '2.0',
+			id: sentId,
+			method: 'subscriptions/listen',
+			params: {
+				notifications: { resourceSubscriptions: [...uris] },
+				_meta: { ...(subOptions.meta ?? {}), ...MODERN_LISTEN_META },
+			},
+		});
+
+		let response: Response;
+		try {
+			response = await fetch(url, {
+				method: 'POST',
+				headers: {
+					Accept: 'text/event-stream, application/json',
+					'Content-Type': 'application/json',
+					'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+					'Mcp-Method': 'subscriptions/listen',
+				},
+				body,
+				signal: streamAbort.signal,
+			});
+		} catch {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			activeSubscriptions.delete(streamAbort);
+			throw new MountRefusal('MOUNT_UNREACHABLE');
+		}
+
+		if (response.status === 401 || response.status === 403) {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			stopStream();
+			throw new MountRefusal('MOUNT_UNAUTHORIZED');
+		}
+		if (response.status === 413) {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			stopStream();
+			throw new MountRefusal('REQUEST_TOO_LARGE');
+		}
+		if (!response.ok || !response.body) {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			stopStream();
+			throw new MountRefusal('MOUNT_UNREACHABLE');
+		}
+
+		const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+		if (contentType !== 'text/event-stream') {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			let code: MountFailureCode = 'MOUNT_RESULT_INVALID';
+			if (contentType === 'application/json') {
+				try {
+					const raw = await readAtMost(response.body, SUBSCRIPTION_EVENT_MAX_BYTES);
+					const parsed = JSON.parse(raw) as { error?: { code?: unknown } } | null;
+					if (parsed?.error?.code === -32603) code = 'MOUNT_LIMIT';
+				} catch {
+					// Malformed JSON stays MOUNT_RESULT_INVALID.
+				}
+			} else {
+				await response.body.cancel().catch(() => {});
+			}
+			stopStream();
+			throw new MountRefusal(code);
+		}
+
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let lineParts: string[] = [];
+		let eventBytes = 0;
+		let afterCr = false;
+		let dataLines: string[] = [];
+		let eventType = '';
+		let settled = false;
+		let graceful = false;
+		let acknowledged: string[] | undefined;
+
+		let resolveAck!: (list: string[]) => void;
+		let rejectAck!: (error: MountRefusal) => void;
+		const ackPromise = new Promise<string[]>((resolve, reject) => {
+			resolveAck = resolve;
+			rejectAck = reject;
+		});
+
+		const dispatchEvent = (): 'stop' | 'continue' => {
+			const type = eventType;
+			const data = dataLines;
+			eventType = '';
+			dataLines = [];
+			eventBytes = 0;
+			if ((type !== '' && type !== 'message') || data.length === 0) return 'continue';
+			let message: unknown;
+			try {
+				message = JSON.parse(data.join('\n'));
+			} catch {
+				return 'stop';
+			}
+			if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+				return 'continue';
+			}
+			const record = message as {
+				id?: unknown;
+				method?: unknown;
+				params?: unknown;
+				result?: unknown;
+				error?: { code?: unknown } | unknown;
+			};
+			if (record.id === sentId && record.method === undefined) {
+				if (record.error !== undefined) {
+					if (!settled) {
+						settled = true;
+						const rpcCode =
+							typeof record.error === 'object' && record.error !== null
+								? (record.error as { code?: unknown }).code
+								: undefined;
+						rejectAck(
+							new MountRefusal(rpcCode === -32603 ? 'MOUNT_LIMIT' : 'MOUNT_RESULT_INVALID')
+						);
+					}
+					return 'stop';
+				}
+				if (record.result !== undefined) {
+					if (!settled) {
+						settled = true;
+						rejectAck(new MountRefusal('MOUNT_RESULT_INVALID'));
+					} else {
+						graceful = true;
+					}
+					return 'stop';
+				}
+			}
+			if (typeof record.method === 'string' && record.id === undefined) {
+				const params =
+					typeof record.params === 'object' && record.params !== null
+						? (record.params as Record<string, unknown>)
+						: undefined;
+				const meta =
+					typeof params?._meta === 'object' && params._meta !== null
+						? (params._meta as Record<string, unknown>)
+						: undefined;
+				if (!settled && record.method === 'notifications/subscriptions/acknowledged') {
+					if (meta?.[SUBSCRIPTION_ID_META_KEY] !== sentId) return 'continue';
+					const notifications =
+						typeof params?.notifications === 'object' && params.notifications !== null
+							? (params.notifications as { resourceSubscriptions?: unknown })
+							: undefined;
+					const list = Array.isArray(notifications?.resourceSubscriptions)
+						? notifications.resourceSubscriptions.filter(
+								(item): item is string => typeof item === 'string'
+							)
+						: [];
+					settled = true;
+					if (list.length === 0) {
+						rejectAck(new MountRefusal('MOUNT_RESULT_INVALID'));
+						return 'stop';
+					}
+					acknowledged = list;
+					resolveAck(list);
+					return 'continue';
+				}
+				if (settled && record.method === 'notifications/resources/updated') {
+					const uri = params?.uri;
+					const subId = meta?.[SUBSCRIPTION_ID_META_KEY];
+					// RS2: every modern update MUST carry the exact listen request ID.
+					if (typeof uri === 'string' && subId === sentId && !callerClosed) {
+						subOptions.onUpdate(uri);
+					}
+				}
+			}
+			return 'continue';
+		};
+
+		const processLine = (text: string): 'stop' | 'continue' => {
+			if (text === '') return dispatchEvent();
+			const colon = text.indexOf(':');
+			const field = colon === -1 ? text : text.slice(0, colon);
+			let value = colon === -1 ? '' : text.slice(colon + 1);
+			if (value.startsWith(' ')) value = value.slice(1);
+			if (field === 'data') dataLines.push(value);
+			else if (field === 'event') eventType = value;
+			return 'continue';
+		};
+
+		const pump = (async () => {
+			try {
+				for (;;) {
+					const chunk = await reader.read();
+					if (chunk.done) {
+						const tail = decoder.decode();
+						if (tail.length > 0) {
+							lineParts.push(tail);
+						}
+						if (lineParts.length > 0) {
+							processLine(lineParts.join(''));
+							lineParts = [];
+						}
+						dispatchEvent();
+						break;
+					}
+					const bytes = chunk.value;
+					let at = 0;
+					if (afterCr && bytes.byteLength > 0) {
+						afterCr = false;
+						if (bytes[0] === 0x0a) at = 1;
+					}
+					let stopped = false;
+					while (at < bytes.byteLength) {
+						let end = at;
+						while (end < bytes.byteLength && bytes[end] !== 0x0a && bytes[end] !== 0x0d) {
+							end++;
+						}
+						const sliceLen = end - at;
+						const hasTerm = end < bytes.byteLength;
+						let termLen = 0;
+						if (hasTerm) {
+							if (bytes[end] === 0x0d) {
+								if (end + 1 < bytes.byteLength && bytes[end + 1] === 0x0a) termLen = 2;
+								else {
+									termLen = 1;
+									if (end + 1 === bytes.byteLength) afterCr = true;
+								}
+							} else {
+								termLen = 1;
+							}
+						}
+						// Count bytes strictly within the current in-progress SSE event (independent of network chunking).
+						eventBytes += sliceLen + termLen;
+						if (eventBytes > SUBSCRIPTION_EVENT_MAX_BYTES) {
+							if (!settled) {
+								settled = true;
+								rejectAck(new MountRefusal('MOUNT_RESULT_INVALID'));
+							}
+							stopped = true;
+							break;
+						}
+						if (sliceLen > 0) {
+							lineParts.push(decoder.decode(bytes.subarray(at, end), { stream: true }));
+						}
+						at = end + termLen;
+						if (hasTerm) {
+							const flush = decoder.decode();
+							if (flush.length > 0) lineParts.push(flush);
+							const whole = lineParts.join('');
+							lineParts = [];
+							if (processLine(whole) === 'stop') {
+								stopped = true;
+								break;
+							}
+						}
+					}
+					if (stopped) {
+						await reader.cancel().catch(() => {});
+						break;
+					}
+				}
+			} catch {
+				if (!settled) {
+					settled = true;
+					rejectAck(new MountRefusal('MOUNT_UNREACHABLE'));
+				}
+			} finally {
+				await reader.cancel().catch(() => {});
+				activeSubscriptions.delete(streamAbort);
+				if (!settled) {
+					settled = true;
+					rejectAck(new MountRefusal('MOUNT_UNREACHABLE'));
+				} else if (acknowledged !== undefined && !callerClosed) {
+					subOptions.onClose({ graceful });
+				}
+			}
+		})();
+		void pump.catch(() => {});
+
+		try {
+			const ackList = await ackPromise;
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			return {
+				acknowledged: ackList,
+				async close() {
+					stopStream();
+					await reader.cancel().catch(() => {});
+				},
+			};
+		} catch (error) {
+			subOptions.signal?.removeEventListener('abort', onCallerAbort);
+			stopStream();
+			throw error;
+		}
+	}
+
 	return {
 		connect,
 		listTools(signal) {
@@ -744,6 +1100,7 @@ export function createMountTransport(
 		async readResource(uri, signal) {
 			return readContents(await request('resources/read', { uri }, signal));
 		},
+		...(options.relay ? {} : { subscribeResources }),
 		/**
 		 * `disconnect()` is synchronous, and sends nothing: the SDK 2.4.0 client's `close()` does not call
 		 * `terminateSession()`, so no session `DELETE` leaves the page. On the hosted lane the relay ends an idle
@@ -753,6 +1110,9 @@ export function createMountTransport(
 			closed = true;
 			reconnect = false;
 			negotiatedVersion = undefined;
+			resourcesSubscribe = false;
+			for (const controller of activeSubscriptions) controller.abort();
+			activeSubscriptions.clear();
 			resetTasks();
 			transport.disconnect();
 			return Promise.resolve();
@@ -774,7 +1134,12 @@ export function mountPorts(refresh: () => void, invoke?: DesktopInvoke | null) {
 			}),
 		createDesktopMountTransport: (
 			instance: string,
-			options?: { era?: 'modern'; approvals?: boolean; tasks?: boolean }
+			options?: {
+				era?: 'modern';
+				approvals?: boolean;
+				tasks?: boolean;
+				transport?: 'http' | 'stdio';
+			}
 		) =>
 			createDesktopMountTransport(
 				instance,

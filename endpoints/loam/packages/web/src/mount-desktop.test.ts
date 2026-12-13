@@ -10,14 +10,14 @@ type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknow
 const held = globalThis as { __TAURI_INTERNALS__?: { invoke: Invoke } };
 
 /** A fake Rust host: each call recorded, each `mount_send` answered by `answer`. */
-function fakeHost(answer: (message: { id?: number; method: string }) => unknown) {
+function fakeHost(answer: (message: { id?: number; method: string; params?: unknown }) => unknown) {
 	const calls: { command: string; args: Record<string, unknown> }[] = [];
 	held.__TAURI_INTERNALS__ = {
 		async invoke(command, args) {
 			calls.push({ command, args });
 			if (command === 'mount_open') return 7;
 			if (command === 'mount_close') return null;
-			return answer(args.message as { id?: number; method: string });
+			return answer(args.message as { id?: number; method: string; params?: unknown });
 		},
 	};
 	return calls;
@@ -305,6 +305,8 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 			{ instance: 'c', approvals: 'none', transport: 'stdio' },
 			{ instance: 'd', transport: 'stdio' },
 			{ instance: 'e', tasks: true, transport: 'http' },
+			{ instance: 'f', views: true, transport: 'http' },
+			{ instance: 'g', views: true, transport: 'stdio' },
 		])
 			await ports.mountTransport(entry as never, 'http://loam.localhost/mounts/x/mcp');
 		expect(made).toEqual([
@@ -313,6 +315,8 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 			['c', {}],
 			['d', {}],
 			['e', { era: 'modern', approvals: false, tasks: true }],
+			['f', { era: 'modern', approvals: false, tasks: false, transport: 'http' }],
+			['g', { era: 'modern', approvals: false, tasks: false, transport: 'stdio' }],
 		]);
 	});
 });
@@ -501,5 +505,352 @@ describe('Mail F8: MountTransportV4 on the desktop lane (T-K10, T-D4)', () => {
 		await expect(transport.cancelTask?.('missing')).rejects.toMatchObject({
 			code: 'MOUNT_TASK_UNKNOWN',
 		});
+	});
+
+	it('#4861 Step 2a: modern desktop subscriptions/listen buffers early updates, routes loam:mount, handles subscriptionClosed, and cancels via notifications/cancelled', async () => {
+		const listeners = new Set<EventListener>();
+		const target = globalThis as unknown as {
+			addEventListener?: (type: string, fn: EventListener) => void;
+			removeEventListener?: (type: string, fn: EventListener) => void;
+		};
+		const prevAdd = target.addEventListener;
+		const prevRemove = target.removeEventListener;
+		target.addEventListener = (type, fn) => {
+			if (type === 'loam:mount') listeners.add(fn);
+		};
+		target.removeEventListener = (type, fn) => {
+			if (type === 'loam:mount') listeners.delete(fn);
+		};
+		const emitMount = (handle: number, message: unknown) => {
+			const event = { detail: { handle, message } } as unknown as Event;
+			for (const fn of [...listeners]) fn(event);
+		};
+		try {
+			const calls = fakeHost((message) => {
+				if (message.method === 'server/discover') {
+					return respond(message, {
+						supportedVersions: [DESKTOP_MODERN_VERSION],
+						capabilities: { resources: { subscribe: true } },
+					});
+				}
+				if (message.method === 'subscriptions/listen') {
+					// Emit an update BEFORE mount_send returns to prove early-update buffering is race-free.
+					emitMount(7, {
+						jsonrpc: '2.0',
+						method: 'notifications/resources/updated',
+						params: {
+							uri: 'doc://a/1',
+							_meta: { 'io.modelcontextprotocol/subscriptionId': message.id },
+						},
+					});
+					return respond(message, {
+						acknowledged: {
+							notifications: { resourceSubscriptions: ['doc://a/1'] },
+							_meta: { 'io.modelcontextprotocol/subscriptionId': message.id },
+						},
+					});
+				}
+				return null;
+			});
+
+			const transport = createDesktopMountTransport('canvas', {
+				era: 'modern',
+				approvals: false,
+				transport: 'http',
+			});
+			expect(await transport.connect()).toEqual({
+				protocolVersion: DESKTOP_MODERN_VERSION,
+				resourcesSubscribe: true,
+			});
+
+			const updates: string[] = [];
+			const closes: Array<{ graceful: boolean }> = [];
+			const sub = await transport.subscribeResources?.(['doc://a/1', 'doc://b/2'], {
+				meta: { 'dev.loam/scope': { workspace: 'personal' } },
+				onUpdate: (uri) => updates.push(uri),
+				onClose: (info) => closes.push(info),
+			});
+			expect(sub?.acknowledged).toEqual(['doc://a/1']);
+			expect(updates).toEqual(['doc://a/1']);
+
+			// Live update for acknowledged URI delivered; unacknowledged or foreign handle ignored.
+			const listenMsg = calls.find(
+				({ args }) =>
+					(args.message as { method?: string } | undefined)?.method === 'subscriptions/listen'
+			)?.args.message as { id: number; params: { _meta?: Record<string, unknown> } };
+			expect(listenMsg.params._meta?.['dev.loam/scope']).toEqual({ workspace: 'personal' });
+
+			emitMount(7, {
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: {
+					uri: 'doc://a/1',
+					_meta: { 'io.modelcontextprotocol/subscriptionId': listenMsg.id },
+				},
+			});
+			emitMount(99, {
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: {
+					uri: 'doc://a/1',
+					_meta: { 'io.modelcontextprotocol/subscriptionId': listenMsg.id },
+				},
+			});
+			expect(updates).toEqual(['doc://a/1', 'doc://a/1']);
+
+			// Explicit close sends notifications/cancelled and detaches the DOM listener.
+			await sub?.close();
+			expect(listeners.size).toBe(0);
+			const cancelled = calls.find(
+				({ args }) =>
+					(args.message as { method?: string } | undefined)?.method === 'notifications/cancelled'
+			)?.args.message as { params?: { requestId?: number } } | undefined;
+			expect(cancelled?.params).toEqual({ requestId: listenMsg.id });
+
+			// Server-initiated graceful close triggers onClose({ graceful: true }).
+			const sub2 = await transport.subscribeResources?.(['doc://a/1'], {
+				onUpdate: () => {},
+				onClose: (info) => closes.push(info),
+			});
+			const listen2 = calls.findLast(
+				({ args }) =>
+					(args.message as { method?: string } | undefined)?.method === 'subscriptions/listen'
+			)?.args.message as { id: number };
+			emitMount(7, {
+				jsonrpc: '2.0',
+				method: 'dev.loam/subscriptionClosed',
+				params: { subscriptionId: listen2.id, graceful: true },
+			});
+			expect(closes).toEqual([{ graceful: true }]);
+			await sub2?.close();
+			await transport.close();
+		} finally {
+			target.addEventListener = prevAdd;
+			target.removeEventListener = prevRemove;
+		}
+	});
+
+	it('#4861 Step 2a: legacy desktop stdio uses resources/subscribe & unsubscribe while legacy HTTP refuses subscriptions (Decision S1)', async () => {
+		const listeners = new Set<EventListener>();
+		const target = globalThis as unknown as {
+			addEventListener?: (type: string, fn: EventListener) => void;
+			removeEventListener?: (type: string, fn: EventListener) => void;
+		};
+		const prevAdd = target.addEventListener;
+		const prevRemove = target.removeEventListener;
+		target.addEventListener = (type, fn) => {
+			if (type === 'loam:mount') listeners.add(fn);
+		};
+		target.removeEventListener = (type, fn) => {
+			if (type === 'loam:mount') listeners.delete(fn);
+		};
+		const emitMount = (handle: number, message: unknown) => {
+			const event = { detail: { handle, message } } as unknown as Event;
+			for (const fn of [...listeners]) fn(event);
+		};
+		try {
+			const calls = fakeHost((message) => {
+				if (message.method === 'initialize') {
+					return respond(message, {
+						protocolVersion: '2025-11-25',
+						capabilities: { resources: { subscribe: true } },
+					});
+				}
+				if (message.method === 'resources/subscribe') {
+					const uri = (message.params as { uri?: string } | undefined)?.uri;
+					if (uri === 'doc://denied/1') {
+						return { jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'denied' } };
+					}
+					return respond(message, {});
+				}
+				if (message.method === 'resources/unsubscribe') {
+					return respond(message, {});
+				}
+				return null;
+			});
+
+			// Legacy HTTP never advertises resourcesSubscribe and refuses subscribeResources (Decision S1).
+			const legacyHttp = createDesktopMountTransport('canvas', { transport: 'http' });
+			expect(await legacyHttp.connect()).toEqual({ protocolVersion: '2025-11-25' });
+			await expect(
+				legacyHttp.subscribeResources?.(['doc://ok/1'], { onUpdate: () => {}, onClose: () => {} })
+			).rejects.toMatchObject({ code: 'MOUNT_METHOD_REFUSED' });
+			await legacyHttp.close();
+
+			// Legacy stdio subscribes per URI, omits refused URI, delivers updates, handles mountClosed, and unsubscribes on close().
+			const legacyStdio = createDesktopMountTransport('canvas', { transport: 'stdio' });
+			expect(await legacyStdio.connect()).toEqual({
+				protocolVersion: '2025-11-25',
+				resourcesSubscribe: true,
+			});
+			const updates: string[] = [];
+			const closes: Array<{ graceful: boolean }> = [];
+			const sub = await legacyStdio.subscribeResources?.(['doc://ok/1', 'doc://denied/1'], {
+				meta: { 'dev.loam/scope': { workspace: 'personal' } },
+				onUpdate: (uri) => updates.push(uri),
+				onClose: (info) => closes.push(info),
+			});
+			expect(sub?.acknowledged).toEqual(['doc://ok/1']);
+
+			emitMount(7, {
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: { uri: 'doc://ok/1' },
+			});
+			expect(updates).toEqual(['doc://ok/1']);
+
+			await sub?.close();
+			const unsubMethods = calls
+				.map(({ args }) => (args.message as { method?: string } | undefined)?.method)
+				.filter((m) => m === 'resources/unsubscribe');
+			expect(unsubMethods).toEqual(['resources/unsubscribe']);
+
+			// Re-open and simulate stdio process exit (`dev.loam/mountClosed`), then verify reconnect reopens handle.
+			await legacyStdio.subscribeResources?.(['doc://ok/1'], {
+				onUpdate: () => {},
+				onClose: (info) => closes.push(info),
+			});
+			const closeCallsBefore = calls.length;
+			emitMount(7, { jsonrpc: '2.0', method: 'dev.loam/mountClosed', params: {} });
+			expect(closes).toEqual([{ graceful: false }]);
+			// Dead handle is closed in Rust immediately so HANDLES_PER_INSTANCE slots are never leaked.
+			expect(
+				calls
+					.slice(closeCallsBefore)
+					.some(
+						({ command, args }) =>
+							command === 'mount_close' && (args as { handle?: number }).handle === 7
+					)
+			).toBe(true);
+			const reopened = await legacyStdio.subscribeResources?.(['doc://ok/1'], {
+				onUpdate: () => {},
+				onClose: (info) => closes.push(info),
+			});
+			expect(reopened?.acknowledged).toEqual(['doc://ok/1']);
+			// Transport close notifies active subscriptions so rediscovery triggers reconnect.
+			await legacyStdio.close();
+			expect(closes).toEqual([{ graceful: false }, { graceful: false }]);
+		} finally {
+			target.addEventListener = prevAdd;
+			target.removeEventListener = prevRemove;
+		}
+	});
+
+	it('#4861 Step 2a: enforces modern subscriptionId, pre-ack cancel, -32603 -> MOUNT_LIMIT, and exact legacy 2025-11-25 gating', async () => {
+		const listeners = new Set<EventListener>();
+		const target = globalThis as unknown as {
+			addEventListener?: (type: string, fn: EventListener) => void;
+			removeEventListener?: (type: string, fn: EventListener) => void;
+		};
+		const prevAdd = target.addEventListener;
+		const prevRemove = target.removeEventListener;
+		target.addEventListener = (type, fn) => {
+			if (type === 'loam:mount') listeners.add(fn);
+		};
+		target.removeEventListener = (type, fn) => {
+			if (type === 'loam:mount') listeners.delete(fn);
+		};
+		const emitMount = (handle: number, message: unknown) => {
+			const event = { detail: { handle, message } } as unknown as Event;
+			for (const fn of [...listeners]) fn(event);
+		};
+		try {
+			// Legacy stdio fallback offers 2025-11-25 when era === 'modern', and refuses subscriptions on 2025-06-18.
+			let offeredVersion: unknown;
+			fakeHost((message) => {
+				if (message.method === 'server/discover') {
+					return {
+						jsonrpc: '2.0',
+						id: message.id,
+						error: { code: -32601, message: 'unsupported' },
+					};
+				}
+				if (message.method === 'initialize') {
+					offeredVersion = (message.params as { protocolVersion?: unknown } | undefined)
+						?.protocolVersion;
+					return respond(message, {
+						protocolVersion: '2025-06-18',
+						capabilities: { resources: { subscribe: true } },
+					});
+				}
+				return null;
+			});
+			const oldStdio = createDesktopMountTransport('canvas', {
+				era: 'modern',
+				transport: 'stdio',
+			});
+			expect(await oldStdio.connect()).toEqual({ protocolVersion: '2025-06-18' });
+			expect(offeredVersion).toBe('2025-11-25');
+			await oldStdio.close();
+
+			// Modern desktop: drops updates missing subscriptionId, maps -32603 -> MOUNT_LIMIT, and sends
+			// notifications/cancelled when caller aborts before acknowledgment.
+			let listenMode: 'ack' | 'capacity' | 'hang' = 'ack';
+			const calls = fakeHost((message) => {
+				if (message.method === 'server/discover') {
+					return respond(message, {
+						supportedVersions: ['2026-07-28'],
+						capabilities: { resources: { subscribe: true } },
+					});
+				}
+				if (message.method === 'subscriptions/listen') {
+					if (listenMode === 'capacity') {
+						return { jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'full' } };
+					}
+					if (listenMode === 'hang') {
+						return new Promise(() => {});
+					}
+					return respond(message, {
+						acknowledged: { notifications: { resourceSubscriptions: ['doc://ok/1'] } },
+					});
+				}
+				return null;
+			});
+
+			const modern = createDesktopMountTransport('canvas', {
+				era: 'modern',
+				transport: 'http',
+			});
+			await modern.connect();
+			const updates: string[] = [];
+			const sub = await modern.subscribeResources?.(['doc://ok/1'], {
+				onUpdate: (uri) => updates.push(uri),
+				onClose: () => {},
+			});
+			// Missing subscriptionId MUST be dropped on modern transport (RS2).
+			emitMount(7, {
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: { uri: 'doc://ok/1' },
+			});
+			expect(updates).toEqual([]);
+			await sub?.close();
+
+			// -32603 maps to retryable MOUNT_LIMIT.
+			listenMode = 'capacity';
+			await expect(
+				modern.subscribeResources?.(['doc://ok/1'], { onUpdate: () => {}, onClose: () => {} })
+			).rejects.toMatchObject({ code: 'MOUNT_LIMIT' });
+
+			// Pre-ack abort sends notifications/cancelled to Rust so the pending listen is torn down.
+			listenMode = 'hang';
+			const abort = new AbortController();
+			const pending = modern.subscribeResources?.(['doc://ok/1'], {
+				signal: abort.signal,
+				onUpdate: () => {},
+				onClose: () => {},
+			});
+			abort.abort();
+			await expect(pending).rejects.toMatchObject({ code: 'MOUNT_UNREACHABLE' });
+			const cancels = calls.filter(
+				({ args }) =>
+					(args.message as { method?: string } | undefined)?.method === 'notifications/cancelled'
+			);
+			expect(cancels.length).toBeGreaterThanOrEqual(2);
+			await modern.close();
+		} finally {
+			target.addEventListener = prevAdd;
+			target.removeEventListener = prevRemove;
+		}
 	});
 });

@@ -972,6 +972,16 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			const mounted = mountedIn(instance, scope);
 			return 'success' in mounted ? toolCallResult(mounted) : mounted.viewCall(params, scope);
 		},
+		mountedSubscriptions(instance, scope, options) {
+			const mounted = mountedIn(instance, scope);
+			if ('success' in mounted) return mounted;
+			return mounted.subscriptions(scope, {
+				...options,
+				// Re-check workspace enablement and project availability on every admission, delivery,
+				// and settled command so disabling an instance immediately revokes open watches (T32).
+				live: () => options.live() && !('success' in mountedIn(instance, scope)),
+			});
+		},
 		async dispose() {
 			await Promise.allSettled(hosts.map((held) => held.dispose()));
 		},

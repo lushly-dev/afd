@@ -10,7 +10,7 @@ import { success } from '@lushly-dev/afd-core';
 import { defineCommandWithSchema, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import { z } from 'zod/mini';
-import type { AppsRuntime } from '../apps-runtime.js';
+import type { AppsRuntime, MountedSlotSubscriptionsV1 } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
 import { LIMIT_DEFAULTS, measureJson } from '../limits.js';
@@ -182,11 +182,14 @@ export function createShellOpen(
 	let slot: MountedUiSlotV1 | undefined;
 	/** Revokes the slot's broker, so a read the dropped frame still has in flight is never delivered (T32). */
 	let revokeSlot: (() => void) | undefined;
+	/** Re-checks active slot subscriptions when instance enablement or scope eligibility may have changed (T32). */
+	let checkSlot: (() => void) | undefined;
 	const personNow = () => deps.auth && personKey(sessionActor(deps.auth, deps.clock));
 	/** Empty the slot, revoking its broker. */
 	const clearSlot = () => {
 		revokeSlot?.();
 		revokeSlot = undefined;
+		checkSlot = undefined;
 		slot = undefined;
 	};
 	/** What main shows, to tell whether the open changed anything. */
@@ -428,8 +431,43 @@ export function createShellOpen(
 				const live = () => open && stayed();
 				/** What the page asked to be told, each ended with the slot. */
 				const told = new Set<() => void>();
+				/** Listeners attached to this live slot alone (for coalesced `'mount-notified'` wakeups). */
+				const slotListeners = new Set<
+					(hint: { kinds: Array<'mount-mutated' | 'mount-notified'> }) => void
+				>();
+				let slotSubs: MountedSlotSubscriptionsV1 | undefined;
+				const pruneSlotSubs = () => {
+					if (slotSubs && slotSubs.recheck?.() === false) {
+						slotSubs = undefined;
+					}
+				};
+				const subscriptions = (): MountedSlotSubscriptionsV1 | undefined => {
+					if (!live()) return undefined;
+					pruneSlotSubs();
+					if (slotSubs) return slotSubs;
+					const created = deps.apps().mountedSubscriptions?.(instance, at, {
+						live,
+						onNotify() {
+							if (!live()) return;
+							for (const listener of [...slotListeners]) {
+								try {
+									listener({ kinds: ['mount-notified'] });
+								} catch (cause) {
+									(globalThis as { reportError?(error: unknown): void }).reportError?.(cause);
+								}
+							}
+						},
+					});
+					if (!created || 'success' in created) return undefined;
+					slotSubs = created;
+					return slotSubs;
+				};
+				checkSlot = pruneSlotSubs;
 				revokeSlot = () => {
 					open = false;
+					slotListeners.clear();
+					slotSubs?.dispose();
+					slotSubs = undefined;
 					for (const stop of told) stop();
 				};
 				slot = {
@@ -453,6 +491,8 @@ export function createShellOpen(
 								);
 								return running;
 							},
+							subscribe: (uri) => subscriptions()?.subscribe(uri),
+							unsubscribe: (uri) => subscriptions()?.unsubscribe(uri),
 						},
 						deps.limits,
 						() => (deps.clock ?? Date).now(),
@@ -460,6 +500,7 @@ export function createShellOpen(
 					),
 					onChange(listener) {
 						if (!open) return;
+						slotListeners.add(listener);
 						told.add(
 							mounts.watch(instance, at, () => {
 								if (live()) listener({ kinds: ['mount-mutated'] });
@@ -492,6 +533,7 @@ export function createShellOpen(
 				(name !== 'shell-open' && (seen?.mainChanged || seen?.scopeChanged))
 			)
 				drop(traceId);
+			else checkSlot?.();
 		},
 	};
 }
@@ -510,6 +552,8 @@ export const SLOT_CALLS_IN_FLIGHT = 8;
 export const SLOT_CALL_BYTES = 12 * 1024 * 1024;
 /** How many calls over `messageBytes`, so with a file, a slot makes in {@link SLOT_READ_WINDOW_MS}. */
 export const SLOT_LARGE_CALLS = 10;
+/** How many `resources/subscribe` and `resources/unsubscribe` requests a slot makes in {@link SLOT_READ_WINDOW_MS} (#4861). */
+export const SLOT_SUBSCRIPTIONS = 30;
 
 /** A `ui:` URI of any case, which the slot reads only as a listed view, never as an image. */
 const UI_SCHEME = /^ui:/i;
@@ -527,6 +571,8 @@ function slotBroker(
 		view: (uri: string) => Promise<CommandResult> | undefined;
 		asset: (uri: string) => Promise<CommandResult> | undefined;
 		call: (params: unknown) => Promise<McpToolCallResult> | undefined;
+		subscribe: (uri: string) => Promise<void> | undefined;
+		unsubscribe: (uri: string) => Promise<void> | undefined;
 	},
 	limits: ShellOpenDeps['limits'],
 	clock: () => number,
@@ -553,6 +599,12 @@ function slotBroker(
 		large: {
 			limit: SLOT_LARGE_CALLS,
 			what: `sends at most ${SLOT_LARGE_CALLS} files`,
+			opened: 0,
+			count: 0,
+		},
+		subscription: {
+			limit: SLOT_SUBSCRIPTIONS,
+			what: `changes at most ${SLOT_SUBSCRIPTIONS} resource watches`,
 			opened: 0,
 			count: 0,
 		},
@@ -679,6 +731,51 @@ function slotBroker(
 			}
 			if (!live()) throw gone();
 			return answer;
+		},
+		async resourcesSubscribe(params) {
+			const uri = (params as { uri?: unknown } | null)?.uri;
+			if (typeof uri !== 'string')
+				throw refused(
+					'A mounted view subscribes to a resource by its URI',
+					'Pass { uri } naming a non-skill:// resource URI of this instance'
+				);
+			if (!live()) throw gone();
+			const many = counted('subscription');
+			if (many) throw { ...many, details: { ...many.details, rpcCode: -32602 } };
+			const running = read.subscribe(uri);
+			if (!running)
+				throw refused(
+					'This mounted instance does not serve resource subscriptions',
+					'Enable resourceSubscriptions on the mounted server',
+					'VIEW_RESOURCE_UNAVAILABLE'
+				);
+			try {
+				await running;
+			} catch (refusal) {
+				throw live() ? refusal : gone();
+			}
+			if (!live()) throw gone();
+			return {};
+		},
+		async resourcesUnsubscribe(params) {
+			const uri = (params as { uri?: unknown } | null)?.uri;
+			if (typeof uri !== 'string')
+				throw refused(
+					'A mounted view unsubscribes from a resource by its URI',
+					'Pass { uri } naming the subscribed resource URI'
+				);
+			if (!live()) throw gone();
+			const many = counted('subscription');
+			if (many) throw { ...many, details: { ...many.details, rpcCode: -32602 } };
+			const running = read.unsubscribe(uri);
+			if (!running) return {};
+			try {
+				await running;
+			} catch (refusal) {
+				throw live() ? refusal : gone();
+			}
+			if (!live()) throw gone();
+			return {};
 		},
 	};
 }

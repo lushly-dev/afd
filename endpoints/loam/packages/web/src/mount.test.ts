@@ -1,5 +1,10 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { StreamableHttpTransportOptions } from '@lushly-dev/afd-client/streamable-http';
+import { success } from '@lushly-dev/afd-core';
+import { createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
 	boundedFetch,
 	createMountTransport,
@@ -8,6 +13,7 @@ import {
 	RESPONSE_MAX_BYTES,
 	refusalOf,
 	relayFetch,
+	SUBSCRIPTION_EVENT_MAX_BYTES,
 } from './mount.js';
 
 /** What the AFD transport does, as far as the port reads it. */
@@ -1220,5 +1226,259 @@ describe('P5-B3: MountTransportV3 on the http lane (phase 5 specification, 9.3)'
 			{ method: 'resources/templates/list', params: {} },
 			{ method: 'resources/read', params: { uri: 'img://canvas/a' } },
 		]);
+	});
+
+	it('#4861 Step 2a: subscribes over modern local HTTP SSE, enforces dev.loam/scope, delivers updates, handles graceful close, and aborts on close()', async () => {
+		const seenScopes: unknown[] = [];
+		const handler = createMcpHandler({
+			name: 'sub-test',
+			version: '0.1.0',
+			host: '127.0.0.1',
+			commands: [
+				defineCommand({
+					name: 'sub-ping',
+					description: 'Ping',
+					mutation: false,
+					input: z.object({}),
+					handler: async () => success({ ok: true }),
+				}),
+			] as never,
+			contextFields: [
+				{
+					name: 'scope',
+					meta: 'dev.loam/scope',
+					schema: z.object({ workspace: z.string(), project: z.string().optional() }),
+				},
+			],
+			resources: {
+				list: () => [{ uri: 'doc://proj-a/1', name: 'doc1' }],
+				read: (uri) =>
+					uri === 'doc://proj-a/1' ? { content: 'hi', mimeType: 'text/plain' } : undefined,
+			},
+			resourceSubscriptions: {
+				enabled: true,
+				maxStreamLifetimeMs: 250,
+				canSubscribe(uri, caller) {
+					const scope = caller.contextFields?.scope as
+						| { workspace: string; project?: string }
+						| undefined;
+					seenScopes.push(scope);
+					return scope?.project === 'proj-a' && uri === 'doc://proj-a/1';
+				},
+			},
+		});
+		const server = createServer((req, res) => handler(req, res));
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		const { port } = server.address() as AddressInfo;
+		const url = `http://127.0.0.1:${port}/mcp`;
+		const mount = createMountTransport(url);
+		try {
+			const connected = await mount.connect();
+			expect(connected).toEqual({ protocolVersion: '2026-07-28', resourcesSubscribe: true });
+
+			// Cross-project URI fails admission (-32602 -> MOUNT_RESULT_INVALID).
+			await expect(
+				mount.subscribeResources?.(['doc://proj-b/secret'], {
+					meta: { 'dev.loam/scope': { workspace: 'personal', project: 'proj-a' } },
+					onUpdate: () => {},
+					onClose: () => {},
+				})
+			).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
+
+			// Authorized URI acknowledges, receives update, then closes gracefully at maxStreamLifetimeMs.
+			const updates: string[] = [];
+			const closes: Array<{ graceful: boolean }> = [];
+			const sub = await mount.subscribeResources?.(['doc://proj-a/1', 'doc://proj-b/secret'], {
+				meta: { 'dev.loam/scope': { workspace: 'personal', project: 'proj-a' } },
+				onUpdate: (uri) => updates.push(uri),
+				onClose: (info) => closes.push(info),
+			});
+			expect(sub?.acknowledged).toEqual(['doc://proj-a/1']);
+			expect(seenScopes).toContainEqual({ workspace: 'personal', project: 'proj-a' });
+
+			handler.notifyResourceUpdated?.('doc://proj-a/1');
+			await vi.waitFor(() => expect(updates).toEqual(['doc://proj-a/1']));
+			await vi.waitFor(() => expect(closes).toEqual([{ graceful: true }]), { timeout: 2_000 });
+
+			// Re-open and cancel via close(): caller close does not invoke onClose.
+			const afterCloses: Array<{ graceful: boolean }> = [];
+			const sub2 = await mount.subscribeResources?.(['doc://proj-a/1'], {
+				meta: { 'dev.loam/scope': { workspace: 'personal', project: 'proj-a' } },
+				onUpdate: () => {},
+				onClose: (info) => afterCloses.push(info),
+			});
+			await sub2?.close();
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			expect(afterCloses).toEqual([]);
+		} finally {
+			await mount.close();
+			handler.dispose();
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
+
+	it('#4861 Step 2a: omits subscribeResources on hosted relay (Step 2b) and rejects oversized SSE events', async () => {
+		const relayed = createMountTransport('https://shell.test/mounts/work/mcp', undefined, {
+			relay: () => {},
+		});
+		expect(relayed.subscribeResources).toBeUndefined();
+
+		const originalFetch = globalThis.fetch;
+		const huge = 'x'.repeat(SUBSCRIPTION_EVENT_MAX_BYTES + 1024);
+		let requestCount = 0;
+		globalThis.fetch = vi.fn(async (_input, init) => {
+			requestCount++;
+			const body = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
+			if (body.method === 'server/discover') {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: body.id,
+						result: {
+							supportedVersions: ['2026-07-28'],
+							capabilities: { resources: { subscribe: true } },
+							serverInfo: { name: 'hostile', version: '1' },
+						},
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			const encoder = new TextEncoder();
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(encoder.encode(`data: {"oversized":"${huge}"}\n\n`));
+					controller.close();
+				},
+			});
+			return new Response(stream, {
+				status: 200,
+				headers: { 'content-type': 'text/event-stream' },
+			});
+		}) as unknown as typeof fetch;
+		try {
+			const transport = createMountTransport('https://shell.test/mounts/hostile/mcp');
+			expect(await transport.connect()).toEqual({
+				protocolVersion: '2026-07-28',
+				resourcesSubscribe: true,
+			});
+			await expect(
+				transport.subscribeResources?.(['doc://a/1'], {
+					onUpdate: () => {},
+					onClose: () => {},
+				})
+			).rejects.toMatchObject({ code: 'MOUNT_RESULT_INVALID' });
+			expect(requestCount).toBeGreaterThanOrEqual(2);
+			await transport.close();
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
+	it('#4861 Step 2a: enforces exact subscriptionId, per-event 64 KiB SSE accounting across large chunks, and -32603 -> MOUNT_LIMIT', async () => {
+		const originalFetch = globalThis.fetch;
+		let mode: 'multi-event-chunk' | 'capacity-full' = 'multi-event-chunk';
+		globalThis.fetch = vi.fn(async (_input, init) => {
+			const body = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
+			if (body.method === 'server/discover') {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: body.id,
+						result: {
+							supportedVersions: ['2026-07-28'],
+							capabilities: { resources: { subscribe: true } },
+							serverInfo: { name: 'chunked', version: '1' },
+						},
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (mode === 'capacity-full') {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: '2.0',
+						id: body.id,
+						error: { code: -32603, message: 'subscription capacity exhausted' },
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			const encoder = new TextEncoder();
+			const ack = JSON.stringify({
+				jsonrpc: '2.0',
+				method: 'notifications/subscriptions/acknowledged',
+				params: {
+					notifications: { resourceSubscriptions: ['doc://a/1'] },
+					_meta: { 'io.modelcontextprotocol/subscriptionId': body.id },
+				},
+			});
+			// Modern update missing subscriptionId MUST be ignored (RS2).
+			const missingIdUpdate = JSON.stringify({
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: { uri: 'doc://a/1' },
+			});
+			// Valid update with exact subscriptionId, repeated inside one >64 KiB network chunk.
+			const validUpdate = JSON.stringify({
+				jsonrpc: '2.0',
+				method: 'notifications/resources/updated',
+				params: {
+					uri: 'doc://a/1',
+					_meta: { 'io.modelcontextprotocol/subscriptionId': body.id, pad: 'p'.repeat(400) },
+				},
+			});
+			const complete = JSON.stringify({
+				jsonrpc: '2.0',
+				id: body.id,
+				result: {
+					resultType: 'complete',
+					_meta: { 'io.modelcontextprotocol/subscriptionId': body.id },
+				},
+			});
+			const singleLargeChunk =
+				`data: ${ack}\n\n` +
+				`data: ${missingIdUpdate}\n\n` +
+				`data: ${validUpdate}\n\n`.repeat(160) +
+				`data: ${complete}\n\n`;
+			expect(singleLargeChunk.length).toBeGreaterThan(SUBSCRIPTION_EVENT_MAX_BYTES);
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(encoder.encode(singleLargeChunk));
+					controller.close();
+				},
+			});
+			return new Response(stream, {
+				status: 200,
+				headers: { 'content-type': 'text/event-stream' },
+			});
+		}) as unknown as typeof fetch;
+
+		try {
+			const transport = createMountTransport('https://shell.test/mounts/chunked/mcp');
+			await transport.connect();
+			const updates: string[] = [];
+			const closes: Array<{ graceful: boolean }> = [];
+			const sub = await transport.subscribeResources?.(['doc://a/1'], {
+				onUpdate: (uri) => updates.push(uri),
+				onClose: (info) => closes.push(info),
+			});
+			expect(sub?.acknowledged).toEqual(['doc://a/1']);
+			await vi.waitFor(() => expect(closes).toEqual([{ graceful: true }]));
+			// Exactly 160 valid updates (the missing-subscriptionId update was dropped).
+			expect(updates).toHaveLength(160);
+
+			// HTTP 200 application/json -32603 capacity exhaustion maps to retryable MOUNT_LIMIT.
+			mode = 'capacity-full';
+			await expect(
+				transport.subscribeResources?.(['doc://a/1'], {
+					onUpdate: () => {},
+					onClose: () => {},
+				})
+			).rejects.toMatchObject({ code: 'MOUNT_LIMIT' });
+			await transport.close();
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
 	});
 });

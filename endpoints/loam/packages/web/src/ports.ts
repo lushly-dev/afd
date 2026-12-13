@@ -43,7 +43,12 @@ export interface MountChunk {
 	/** The desktop's, over the Rust host by instance (phase 6 specification, 10.4; F8 §5.2). */
 	createDesktopMountTransport(
 		instance: string,
-		options?: { era?: 'modern'; approvals?: boolean; tasks?: boolean }
+		options?: {
+			era?: 'modern';
+			approvals?: boolean;
+			tasks?: boolean;
+			transport?: 'http' | 'stdio';
+		}
 	): MountTransport;
 }
 
@@ -171,15 +176,22 @@ export function webPorts(
 			const chunk = await loadMount();
 			const approvals = (entry as { approvals?: unknown }).approvals === 'shell';
 			const tasks = (entry as { tasks?: unknown }).tasks === true;
+			const views = (entry as { views?: unknown }).views === true;
 			if (!desktop) {
 				const transport = chunk.createMountTransport(url, relayed, tasks);
 				return relayed && approvals ? relayedApprovals(transport) : transport;
 			}
+			const transportKind = entry.transport === 'stdio' ? ('stdio' as const) : ('http' as const);
 			return chunk.createDesktopMountTransport(
 				entry.instance,
-				// Era split (F8 §5.2, T-D4): both `approvals = "shell"` and `tasks = true` open MCP 2026-07-28,
-				// while only `approvals = "shell"` claims `approvals: true`.
-				approvals || tasks ? { era: 'modern', approvals, tasks } : {}
+				// Era split (F8 §5.2, T-D4; #4861 Step 2a): `approvals = "shell"`, `tasks = true`, and
+				// `views = true` open MCP 2026-07-28 first (falling back to legacy `initialize`), while
+				// only `approvals = "shell"` claims `approvals: true`.
+				views
+					? { era: 'modern', approvals, tasks, transport: transportKind }
+					: approvals || tasks
+						? { era: 'modern', approvals, tasks }
+						: {}
 			);
 		},
 	};

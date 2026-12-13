@@ -208,6 +208,8 @@ export {
 	type McpToolCallResult,
 	type McpToolList,
 	type MountedUiSlotV1,
+	type MountResourceSubscribeOptions,
+	type MountResourceSubscription,
 	type MountTransport,
 	type MountTransportV3,
 	type MountTransportV4,
