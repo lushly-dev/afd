@@ -74,7 +74,7 @@ pub(super) fn copy_space(
     let created = target
         .parent()
         .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::create_dir(target));
+        .and_then(|()| crate::archive::create_dir_0700(target));
     if let Err(e) = created {
         writer.abort();
         return Err(if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -106,6 +106,10 @@ pub(super) fn copy_space(
         let index_dir = target
             .join("index")
             .join(umbel_store_embedded::INDEX_SCHEMA_DIR);
+        #[cfg(windows)]
+        umbel_windows::security::ensure_owner_only_dir(&index_dir)
+            .map_err(|e| io(&index_dir, e))?;
+        #[cfg(not(windows))]
         fs::create_dir_all(&index_dir).map_err(|e| io(&index_dir, e))?;
         for name in tantivy.live_files().map_err(|e| command_error(&e))? {
             let from = tantivy.path().join(&name);

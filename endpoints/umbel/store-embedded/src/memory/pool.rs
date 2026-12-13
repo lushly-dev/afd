@@ -605,7 +605,7 @@ impl MemoryPool {
         }
         let io = |e: std::io::Error| StoreError::Io(format!("{}: {e}", self.path.display()));
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(io)?;
+            crate::files::ensure_dir_private(dir).map_err(io)?;
         }
         let created = !self.path.exists();
         create_private(&self.path).map_err(io)?;
@@ -755,17 +755,12 @@ impl MemoryPool {
     }
 }
 
-/// Create `path` empty with mode `0600` if it does not exist, never truncating. SQLite gives its
-/// WAL, shared-memory and journal files the database's mode.
+/// Create `path` empty with owner-only permissions (`0600` on Unix, protected owner-only DACL on
+/// Windows) if it does not exist, never truncating. On Unix SQLite gives its WAL, shared-memory
+/// and journal files the database's mode; on Windows they inherit the private `store/` directory's
+/// `(OI)(CI)` owner-only DACL.
 pub(crate) fn create_private(path: &Path) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path).map(drop)
+    crate::files::ensure_file_private(path)
 }
 
 /// One connection with the memory store's pragmas, set on every connection because

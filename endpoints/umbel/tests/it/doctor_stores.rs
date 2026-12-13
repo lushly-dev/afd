@@ -622,6 +622,46 @@ mod memory {
         let (status, message) = status_of(&statuses(&host).await, "stores.memory_modes");
         assert_eq!(status, "fail", "{message}");
     }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn modes_fail_when_a_memory_file_has_wider_acl() {
+        let dir = support::workspace(&memory_config("", "on_behalf_of = \"ada\""));
+        // Even under a parent directory readable by BUILTIN\Users, memory.sqlite3, its WAL/SHM
+        // sidecars, and memory.keys must receive narrowed owner-only ACLs and pass.
+        let grant_parent = std::process::Command::new("icacls")
+            .arg(dir.path())
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .unwrap();
+        assert!(grant_parent.status.success(), "{grant_parent:?}");
+        let host = memory_host(dir.path());
+        let outcome = call(
+            &host,
+            afd::Actor::new(afd::ActorKind::Human).with_id("ada"),
+            "mem-remember",
+            json!({ "space": "main", "args": { "n": 1 } }),
+        )
+        .await;
+        assert!(outcome.success, "{outcome:?}");
+        let (status, message) = status_of(&statuses(&host).await, "stores.memory_modes");
+        assert_eq!(status, "pass", "{message}");
+
+        let file = dir.path().join("state/spaces/main/store/memory.keys");
+        let grant_file = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(["/grant", "*S-1-5-32-545:(R)"])
+            .output()
+            .unwrap();
+        assert!(grant_file.status.success(), "{grant_file:?}");
+        let (status, message) = status_of(&statuses(&host).await, "stores.memory_modes");
+        assert_eq!(status, "fail", "{message}");
+        assert!(message.contains("memory.keys"), "{message}");
+
+        umbel_windows::security::restrict_to_owner_only(&file).unwrap();
+        let (status, message) = status_of(&statuses(&host).await, "stores.memory_modes");
+        assert_eq!(status, "pass", "{message}");
+    }
 }
 
 /// The record lane's checks (records host specification, section 12.3): `records.declared` and

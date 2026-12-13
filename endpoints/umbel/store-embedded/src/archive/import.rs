@@ -980,7 +980,7 @@ impl PendingMemTx {
         exclude_machine_backup: bool,
         timeout: Duration,
     ) -> Result<Self, StoreError> {
-        std::fs::create_dir_all(store_dir)
+        crate::files::ensure_dir_private(store_dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
         let existed = mem_path.is_file();
         crate::memory::pool::create_private(mem_path)

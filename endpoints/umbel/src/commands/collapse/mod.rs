@@ -257,11 +257,7 @@ fn rewrite_lines(
         return Err(left());
     }
     let mut out = if write {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(&temp).map_err(|error| {
+        let file = crate::archive::create_file_0600(&temp).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 left()
             } else {

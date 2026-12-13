@@ -474,7 +474,30 @@ impl TantivyIndex {
         }
         let binding = state.space_binding();
         let dir = space_dir.join(INDEX_DIR).join(INDEX_SCHEMA_DIR);
-        std::fs::create_dir_all(&dir)
+        #[cfg(windows)]
+        {
+            // Pin `space_dir` (resolving a top-level space link if present) and each managed child
+            // directory before narrowing ACLs so an intermediate Windows junction at `index/`
+            // cannot redirect ACL changes outside the workspace.
+            crate::files::ensure_dir_private(space_dir)
+                .map_err(|e| StoreError::Io(format!("{}: {e}", space_dir.display())))?;
+            let resolved_space = std::fs::canonicalize(space_dir)
+                .map_err(|e| StoreError::Io(format!("{}: {e}", space_dir.display())))?;
+            let pinned_space = umbel_windows::security::open_pinned_dir_no_reparse(&resolved_space)
+                .map_err(|e| StoreError::Io(format!("{}: {e}", space_dir.display())))?;
+            let pinned_index =
+                umbel_windows::security::ensure_owner_only_subdir_in_dir(&pinned_space, INDEX_DIR)
+                    .map_err(|e| {
+                        StoreError::Io(format!("{}: {e}", space_dir.join(INDEX_DIR).display()))
+                    })?;
+            let _pinned_v2 = umbel_windows::security::ensure_owner_only_subdir_in_dir(
+                &pinned_index,
+                INDEX_SCHEMA_DIR,
+            )
+            .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
+        }
+        #[cfg(not(windows))]
+        crate::files::ensure_dir_private(&dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
         // An index of an earlier schema is derived data the next `knowledge-index` rebuilds in
         // this one; left in place it would keep the text of documents forgotten since.

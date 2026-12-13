@@ -448,6 +448,53 @@ fn keys_present_warns_on_wider_permissions() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn keys_present_warns_on_wider_acl_and_passes_for_narrowed_keys() {
+    // Even under a parent directory readable by BUILTIN\Users, newly created keys and tokens get
+    // a protected owner-only ACL and pass `keys.present`.
+    let dir = tempfile::tempdir().unwrap();
+    let grant_parent = std::process::Command::new("icacls")
+        .arg(dir.path())
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+        .output()
+        .unwrap();
+    assert!(grant_parent.status.success(), "{grant_parent:?}");
+    let root = dir.path().join("ws");
+    Workspace::init(&root, None).unwrap();
+    Workspace::open(&root).unwrap().http_token().unwrap();
+    assert_eq!(
+        status(&doctor::run(&root), "keys.present"),
+        CheckStatus::Pass
+    );
+
+    let key = root.join("state/keys/confirmation.key");
+    let grant_key = std::process::Command::new("icacls")
+        .arg(&key)
+        .args(["/grant", "*S-1-5-32-545:(R)"])
+        .output()
+        .unwrap();
+    assert!(grant_key.status.success(), "{grant_key:?}");
+    let report = doctor::run(&root);
+    let found = check(&report, "keys.present");
+    assert_eq!(found.status, CheckStatus::Warn, "{found:?}");
+    assert!(report.healthy());
+    assert!(found.message.contains("confirmation.key"), "{found:?}");
+    assert!(
+        found
+            .suggestion
+            .as_deref()
+            .is_some_and(|s| s.contains("icacls")),
+        "{found:?}"
+    );
+
+    umbel_windows::security::restrict_to_owner_only(&key).unwrap();
+    assert_eq!(
+        status(&doctor::run(&root), "keys.present"),
+        CheckStatus::Pass
+    );
+}
+
 #[test]
 fn journal_readable_reports_entries_a_torn_tail_and_a_bad_line() {
     let (_dir, root) = fresh();

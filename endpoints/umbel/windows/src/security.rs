@@ -11,29 +11,34 @@
 use std::ffi::{OsString, c_void};
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid, GetTokenInformation,
-    INHERIT_ONLY_ACE, IsValidSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CONTAINER_INHERIT_ACE,
+    DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetLengthSid,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation, INHERIT_ONLY_ACE,
+    IsValidSid, NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
-    GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW, READ_CONTROL,
-    VOLUME_NAME_GUID, WRITE_DAC,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType, GetFinalPathNameByHandleW,
+    READ_CONTROL, VOLUME_NAME_GUID, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -101,15 +106,35 @@ impl Drop for Local {
 /// The owner and DACL of the file or directory at `path`, opened through symbolic links for
 /// `READ_CONTROL` only, sharing every access so that an open file does not stop the read.
 ///
+/// Regular files are opened without `FILE_FLAG_BACKUP_SEMANTICS` so that an elevated caller with
+/// `SeBackupPrivilege` still observes DACL denials on `READ_CONTROL`; `FILE_FLAG_BACKUP_SEMANTICS`
+/// is used only when retrying a `PermissionDenied` open on a directory (which Win32 `CreateFileW`
+/// requires to open a directory handle).
+///
 /// # Errors
 /// The path cannot be opened (its kind is `NotFound` when it does not exist), or its security
 /// cannot be read.
 pub fn security_of_path(path: &Path) -> io::Result<Security> {
-    let file = std::fs::OpenOptions::new()
-        .access_mode(READ_CONTROL)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
+    let open = |backup_semantics: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .access_mode(READ_CONTROL)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        if backup_semantics {
+            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        options.open(path)
+    };
+    let file = match open(false) {
+        Ok(file) => file,
+        Err(err)
+            if err.kind() == io::ErrorKind::PermissionDenied
+                && std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()) =>
+        {
+            open(true)?
+        }
+        Err(err) => return Err(err),
+    };
     security_of(&file)
 }
 
@@ -166,14 +191,48 @@ pub fn security_of(file: &File) -> io::Result<Security> {
 /// # Safety
 /// `acl` points to a valid ACL that outlives the call.
 unsafe fn entries(acl: *const ACL) -> io::Result<Vec<Ace>> {
-    // SAFETY: the caller's guarantee; the header is plain data.
-    let count = unsafe { (*acl).AceCount };
-    let mut aces = Vec::with_capacity(usize::from(count));
-    for index in 0..u32::from(count) {
+    // SAFETY: forwarded from caller's guarantee.
+    Ok(unsafe { entries_with_flags(acl) }?
+        .into_iter()
+        .map(|(ace, _)| ace)
+        .collect())
+}
+
+/// The entries of the ACL at `acl`, each paired with its raw `ACE_HEADER.AceFlags`.
+///
+/// # Safety
+/// `acl` points to a valid ACL that outlives the call.
+unsafe fn entries_with_flags(acl: *const ACL) -> io::Result<Vec<(Ace, u8)>> {
+    if acl.is_null() {
+        return Err(io::Error::other("ACL pointer is null"));
+    }
+    let mut info = ACL_SIZE_INFORMATION::default();
+    let info_len =
+        u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>()).map_err(io::Error::other)?;
+    // SAFETY: `acl` is non-null and points to a valid ACL per the caller's guarantee; `info` is
+    // writable storage of length `info_len`.
+    if unsafe {
+        GetAclInformation(
+            acl,
+            std::ptr::from_mut(&mut info).cast(),
+            info_len,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let count = info.AceCount;
+    let capacity = usize::try_from(count).map_err(io::Error::other)?;
+    let mut aces = Vec::with_capacity(capacity);
+    for index in 0..count {
         let mut ace: *mut c_void = null_mut();
         // SAFETY: `index` is below the ACL's own count; `ace` receives a pointer into the ACL.
         if unsafe { GetAce(acl, index, &mut ace) } == 0 {
             return Err(io::Error::last_os_error());
+        }
+        if ace.is_null() {
+            return Err(io::Error::other("GetAce returned a null ACE pointer"));
         }
         let base = ace.cast::<u8>().cast_const();
         // SAFETY: every ACE starts with an `ACE_HEADER`; read unaligned, as ACEs are packed.
@@ -234,13 +293,16 @@ unsafe fn entries(acl: *const ACL) -> io::Result<Vec<Ace>> {
         if !fits {
             return Err(io::Error::other("an ACL entry holds no valid SID"));
         }
-        aces.push(Ace {
-            // SAFETY: a valid SID within the entry.
-            sid: unsafe { sid_string(sid) }?,
-            allow,
-            mask,
-            inherit_only: u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0,
-        });
+        aces.push((
+            Ace {
+                // SAFETY: a valid SID within the entry.
+                sid: unsafe { sid_string(sid) }?,
+                allow,
+                mask,
+                inherit_only: u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0,
+            },
+            header.AceFlags,
+        ));
     }
     Ok(aces)
 }
@@ -536,16 +598,26 @@ pub fn verify_regular_secret_handle(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Atomically create a brand-new (`CREATE_NEW`) file at `path` with a protected (`D:P`) DACL
-/// granting access exclusively to `SYSTEM`, `Administrators`, and the current user (never
-/// inheriting a wider parent-directory ACL).
-///
-/// # Errors
-/// Returns `AlreadyExists` if `path` exists, or the underlying OS error.
-pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
-    use std::os::windows::ffi::OsStrExt;
-    let me = current_user()?;
-    let sddl = format!("D:P(A;;FA;;;{SYSTEM_SID})(A;;FA;;;{ADMINISTRATORS_SID})(A;;FA;;;{me})");
+fn wide_null(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains interior NUL",
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+fn owner_only_sd(user_sid: &str, directory: bool) -> io::Result<Local> {
+    let sddl = if directory {
+        format!(
+            "D:P(A;OICI;FA;;;{SYSTEM_SID})(A;OICI;FA;;;{ADMINISTRATORS_SID})(A;OICI;FA;;;{user_sid})"
+        )
+    } else {
+        format!("D:P(A;;FA;;;{SYSTEM_SID})(A;;FA;;;{ADMINISTRATORS_SID})(A;;FA;;;{user_sid})")
+    };
     let mut sddl_w: Vec<u16> = sddl.encode_utf16().collect();
     sddl_w.push(0);
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -561,14 +633,25 @@ pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
     {
         return Err(io::Error::last_os_error());
     }
-    let _sd_guard = Local(sd);
+    Ok(Local(sd))
+}
+
+/// Atomically create a brand-new (`CREATE_NEW`) file at `path` with a protected (`D:P`) DACL
+/// granting access exclusively to `SYSTEM`, `Administrators`, and the current user (never
+/// inheriting a wider parent-directory ACL).
+///
+/// # Errors
+/// Returns `AlreadyExists` if `path` exists, or the underlying OS error.
+pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
+    let me = current_user()?;
+    let sd = owner_only_sd(&me, false)?;
     let sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd,
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())
+            .map_err(io::Error::other)?,
+        lpSecurityDescriptor: sd.0,
         bInheritHandle: 0,
     };
-    let mut path_w: Vec<u16> = path.as_os_str().encode_wide().collect();
-    path_w.push(0);
+    let path_w = wide_null(path)?;
     // SAFETY: `path_w` is NUL-terminated UTF-16 and `sa` points to the live `sd` above.
     let handle = unsafe {
         CreateFileW(
@@ -587,6 +670,278 @@ pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
     // SAFETY: `CreateFileW` succeeded and returned a fresh owned file handle.
     let owned = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
     Ok(File::from(owned))
+}
+
+/// Atomically create a brand-new directory at `path` with a protected (`D:P`) owner-only
+/// `(OI)(CI)` DACL granting access exclusively to `SYSTEM`, `Administrators`, and the current
+/// user. Fails with `AlreadyExists` if `path` already exists.
+///
+/// # Errors
+/// Returns `AlreadyExists` if `path` exists, `InvalidInput` on interior NULs, or the underlying
+/// OS error.
+pub fn create_owner_only_dir(path: &Path) -> io::Result<()> {
+    let me = current_user()?;
+    let sd = owner_only_sd(&me, true)?;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())
+            .map_err(io::Error::other)?,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    };
+    let path_w = wide_null(path)?;
+    // SAFETY: `path_w` is NUL-terminated UTF-16 and `sa` points to the live `sd` above.
+    if unsafe { CreateDirectoryW(path_w.as_ptr(), &sa) } != 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    #[allow(clippy::cast_possible_wrap)]
+    if err.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, err));
+    }
+    Err(err)
+}
+
+/// Replace the DACL of an existing non-reparse file or directory at `path` with a protected
+/// (`D:P`) owner-only DACL (`SYSTEM`, `Administrators`, and the current user) when its current
+/// DACL is not already protected and canonical.
+///
+/// Refuses objects owned by an untrusted account (`PermissionDenied`) and reparse points
+/// (`InvalidInput`). Directories receive `(OI)(CI)` full control so child files (such as SQLite
+/// WAL/SHM sidecars and index segments) inherit the same owner-only ACL.
+///
+/// # Errors
+/// Returns `InvalidInput` if `path` is a reparse point, `PermissionDenied` if owned by an
+/// untrusted account, or the underlying OS error.
+pub fn restrict_to_owner_only(path: &Path) -> io::Result<()> {
+    restrict_object_to_owner_only(path, None)
+}
+
+/// Create directory `path` (and any missing parents) with a protected (`D:P`) owner-only `(OI)(CI)`
+/// DACL, or narrow `path`'s DACL if it already exists.
+///
+/// # Errors
+/// Returns `InvalidInput` if `path` exists and is a reparse point or not a directory,
+/// `PermissionDenied` if owned by an untrusted account, or the underlying OS error.
+pub fn ensure_owner_only_dir(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        match create_owner_only_dir(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err),
+        }
+    }
+    restrict_object_to_owner_only(path, Some(true))
+}
+
+/// Ensure direct child subdirectory `subdir` inside a pinned open directory handle (`parent`)
+/// exists with a protected owner-only `(OI)(CI)` DACL, and return a pinned non-reparse handle to
+/// it. Prevents an intermediate directory junction from redirecting ACL changes outside the
+/// managed root.
+///
+/// # Errors
+/// Returns `InvalidInput`, `PermissionDenied`, or the underlying OS error.
+pub fn ensure_owner_only_subdir_in_dir(parent: &File, subdir: &str) -> io::Result<File> {
+    let path = child_path_in_dir(parent, subdir)?;
+    match create_owner_only_dir(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            restrict_object_to_owner_only(&path, Some(true))?;
+        }
+        Err(err) => return Err(err),
+    }
+    open_pinned_subdir_in_dir(parent, subdir)
+}
+
+/// Create `path` empty with a protected (`D:P`) owner-only DACL if missing, or narrow its DACL
+/// without truncating if it already exists.
+///
+/// # Errors
+/// Returns `InvalidInput` if `path` exists and is a directory or reparse point, `PermissionDenied`
+/// if owned by an untrusted account, or the underlying OS error.
+pub fn ensure_owner_only_file(path: &Path) -> io::Result<()> {
+    match create_owner_only_file(path) {
+        Ok(file) => {
+            drop(file);
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            restrict_object_to_owner_only(path, Some(false))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Inspect `file`'s owner, `SE_DACL_PROTECTED` control flag, and DACL entries. Returns
+/// `(owner_trusted, already_canonical)`.
+fn check_owner_and_dacl(file: &File, me: &str, is_dir: bool) -> io::Result<(bool, bool)> {
+    let mut owner: PSID = null_mut();
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `file` owns a live handle opened with `READ_CONTROL`; every out pointer is valid.
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        #[allow(clippy::cast_possible_wrap)]
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    let _descriptor = Local(descriptor);
+    if owner.is_null() {
+        return Err(io::Error::other("the security descriptor names no owner"));
+    }
+    // SAFETY: `owner` points to a SID inside the live descriptor.
+    let owner_sid = unsafe { sid_string(owner) }?;
+    let trusted = |sid: &str| sid == me || sid == SYSTEM_SID || sid == ADMINISTRATORS_SID;
+    let owner_trusted = trusted(&owner_sid);
+    if !owner_trusted {
+        return Ok((false, false));
+    }
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    // SAFETY: `descriptor` is a valid security descriptor for the lifetime of `_descriptor`.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let dacl_protected = (control & SE_DACL_PROTECTED) != 0;
+    if !dacl_protected || dacl.is_null() {
+        return Ok((true, false));
+    }
+    // SAFETY: `dacl` points to an ACL inside the live descriptor.
+    let aces = unsafe { entries_with_flags(dacl) }?;
+    let all_trusted = aces
+        .iter()
+        .all(|(ace, _)| !ace.allow || ace.mask == 0 || trusted(&ace.sid));
+    if !all_trusted {
+        return Ok((true, false));
+    }
+    if is_dir {
+        let inherit_bits = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+        let inherit_mask = inherit_bits | NO_PROPAGATE_INHERIT_ACE;
+        let has_oici = |sid: &str| {
+            aces.iter().any(|(ace, flags)| {
+                ace.allow
+                    && !ace.inherit_only
+                    && ace.mask != 0
+                    && ace.sid == sid
+                    && (u32::from(*flags) & inherit_mask) == inherit_bits
+            })
+        };
+        if !(has_oici(me) && has_oici(SYSTEM_SID) && has_oici(ADMINISTRATORS_SID)) {
+            return Ok((true, false));
+        }
+    }
+    Ok((true, true))
+}
+
+fn restrict_object_to_owner_only(path: &Path, expected_dir: Option<bool>) -> io::Result<()> {
+    let check_kind = |info: &BY_HANDLE_FILE_INFORMATION| -> io::Result<bool> {
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to narrow ACL of a reparse point",
+            ));
+        }
+        let is_dir = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        if let Some(want_dir) = expected_dir
+            && is_dir != want_dir
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                if want_dir {
+                    "path is not a directory"
+                } else {
+                    "path is a directory, not a regular file"
+                },
+            ));
+        }
+        Ok(is_dir)
+    };
+
+    let probe = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let is_dir = check_kind(&file_info_of(&probe)?)?;
+    let me = current_user()?;
+    let (owner_trusted, already_canonical) = check_owner_and_dacl(&probe, &me, is_dir)?;
+    if !owner_trusted {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to narrow ACL of an object owned by an untrusted account",
+        ));
+    }
+    if already_canonical {
+        return Ok(());
+    }
+    drop(probe);
+
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let is_dir = check_kind(&file_info_of(&handle)?)?;
+    // Re-verify owner on the actual WRITE_DAC handle before modifying the DACL so an untrusted
+    // owner cannot retain WRITE_DAC authority behind an apparent success.
+    let (owner_trusted, already_canonical) = check_owner_and_dacl(&handle, &me, is_dir)?;
+    if !owner_trusted {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to narrow ACL of an object owned by an untrusted account",
+        ));
+    }
+    if already_canonical {
+        return Ok(());
+    }
+    let sd = owner_only_sd(&me, is_dir)?;
+    let mut present = 0i32;
+    let mut dacl: *mut ACL = null_mut();
+    let mut defaulted = 0i32;
+    // SAFETY: `sd.0` is a valid security descriptor returned by
+    // `ConvertStringSecurityDescriptorToSecurityDescriptorW` and outlives the `SetSecurityInfo`
+    // call below.
+    if unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if present == 0 || dacl.is_null() {
+        return Err(io::Error::other(
+            "owner-only security descriptor contains no DACL",
+        ));
+    }
+    // SAFETY: `handle` owns a live OS handle opened with `WRITE_DAC`, and `dacl` points into the
+    // live security descriptor `sd`.
+    let status = unsafe {
+        SetSecurityInfo(
+            handle.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            dacl,
+            null_mut(),
+        )
+    };
+    if status != 0 {
+        #[allow(clippy::cast_possible_wrap)]
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(())
 }
 
 fn file_info_of(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
@@ -684,5 +1039,97 @@ mod tests {
         drop(reopened);
         drop(dir);
         std::fs::rename(&sub, &renamed).unwrap();
+    }
+
+    #[test]
+    fn ensure_owner_only_dir_and_file_block_inherited_users_ace_and_narrow_existing() {
+        let parent = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("icacls")
+            .arg(parent.path())
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+
+        let me = current_user().unwrap();
+        // A plain file inherits BUILTIN\Users read access from the widened parent.
+        let inherited = parent.path().join("inherited.txt");
+        std::fs::write(&inherited, "x").unwrap();
+        assert!(!is_owner_only_secret(
+            &security_of_path(&inherited).unwrap(),
+            &me
+        ));
+
+        // `ensure_owner_only_dir` creates a protected (OI)(CI) directory whose children inherit
+        // only owner/SYSTEM/Administrators access (protecting SQLite WAL/SHM sidecars too).
+        let private_dir = parent.path().join("store");
+        ensure_owner_only_dir(&private_dir).unwrap();
+        assert!(is_owner_only_secret(
+            &security_of_path(&private_dir).unwrap(),
+            &me
+        ));
+        let sidecar = private_dir.join("memory.sqlite3-wal");
+        std::fs::write(&sidecar, "wal").unwrap();
+        assert!(
+            is_owner_only_secret(&security_of_path(&sidecar).unwrap(), &me),
+            "sidecar created inside private dir must inherit owner-only ACL"
+        );
+
+        // `ensure_owner_only_file` creates a protected file directly under the widened parent.
+        let private_file = parent.path().join("secret.key");
+        ensure_owner_only_file(&private_file).unwrap();
+        assert!(is_owner_only_secret(
+            &security_of_path(&private_file).unwrap(),
+            &me
+        ));
+
+        // Widening an existing file is undone by `restrict_to_owner_only` / `ensure_owner_only_file`.
+        let status = std::process::Command::new("icacls")
+            .arg(&private_file)
+            .args(["/grant", "*S-1-5-32-545:(R)"])
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+        assert!(!is_owner_only_secret(
+            &security_of_path(&private_file).unwrap(),
+            &me
+        ));
+        restrict_to_owner_only(&private_file).unwrap();
+        assert!(is_owner_only_secret(
+            &security_of_path(&private_file).unwrap(),
+            &me
+        ));
+
+        // An existing directory with an unprotected inherited DACL is upgraded to protected
+        // (SE_DACL_PROTECTED) so a later parent grant cannot propagate into it.
+        let upgrade_root = tempfile::tempdir().unwrap();
+        let existing_dir = upgrade_root.path().join("existing-store");
+        std::fs::create_dir(&existing_dir).unwrap();
+        ensure_owner_only_dir(&existing_dir).unwrap();
+        let widen_root = std::process::Command::new("icacls")
+            .arg(upgrade_root.path())
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .unwrap()
+            .status;
+        assert!(widen_root.success());
+        assert!(
+            is_owner_only_secret(&security_of_path(&existing_dir).unwrap(), &me),
+            "protected existing dir must resist subsequent parent grants"
+        );
+
+        // `create_owner_only_dir` creates atomically and refuses an existing directory.
+        let atomic_dir = parent.path().join("atomic-dir");
+        create_owner_only_dir(&atomic_dir).unwrap();
+        assert!(is_owner_only_secret(
+            &security_of_path(&atomic_dir).unwrap(),
+            &me
+        ));
+        assert_eq!(
+            create_owner_only_dir(&atomic_dir).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
     }
 }

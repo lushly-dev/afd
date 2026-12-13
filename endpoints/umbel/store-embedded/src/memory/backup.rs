@@ -26,16 +26,22 @@ impl SqliteMemoryStore {
             let io = |e: std::io::Error| -> Fail {
                 StoreError::Io(format!("{}: {e}", file.display())).into()
             };
-            std::fs::create_dir_all(dest).map_err(io)?;
+            crate::files::ensure_dir_private(dest).map_err(io)?;
             // Step 1: the destination, empty and private. Its journal takes the same mode.
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&file) {
+            #[cfg(windows)]
+            let created = umbel_windows::security::create_owner_only_file(&file);
+            #[cfg(not(windows))]
+            let created = {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                options.open(&file)
+            };
+            match created {
                 Ok(created) => drop(created),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     return Err(StoreError::invalid(format!(

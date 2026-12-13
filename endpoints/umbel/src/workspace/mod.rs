@@ -666,14 +666,15 @@ impl Workspace {
                 }
                 Err(error) => return Err(WorkspaceError::unwritable(&state_dir, error)),
             };
-        let mut dirs = vec![self.layout.keys_dir()];
-        dirs.extend(
-            self.config
-                .spaces
-                .iter()
-                .map(|space| self.layout.cursors_dir(&space.id)),
-        );
-        for dir in dirs {
+        let keys_dir = self.layout.keys_dir();
+        #[cfg(windows)]
+        umbel_windows::security::ensure_owner_only_dir(&keys_dir)
+            .map_err(|error| WorkspaceError::unwritable(&keys_dir, error))?;
+        #[cfg(not(windows))]
+        fs::create_dir_all(&keys_dir)
+            .map_err(|error| WorkspaceError::unwritable(&keys_dir, error))?;
+        for space in &self.config.spaces {
+            let dir = self.layout.cursors_dir(&space.id);
             fs::create_dir_all(&dir).map_err(|error| WorkspaceError::unwritable(&dir, error))?;
         }
         keys::ensure_key(&self.layout.approval_key())?;

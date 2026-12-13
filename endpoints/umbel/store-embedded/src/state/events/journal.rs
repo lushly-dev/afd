@@ -1080,6 +1080,9 @@ impl SegmentedJournal {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("the journal directory cannot be created: {error}"))?;
         }
+        #[cfg(windows)]
+        crate::files::ensure_file_private(&active_path)
+            .map_err(|error| format!("the journal cannot be secured: {error}"))?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true);
         #[cfg(unix)]

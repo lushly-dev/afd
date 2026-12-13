@@ -155,20 +155,29 @@ fn slash(path: &Path) -> String {
         .join("/")
 }
 
+/// Create directory `dir` and any missing ancestors, ensuring a protected owner-only DACL on
+/// Windows.
+fn ensure_private_dir(dir: &Path) -> Result<(), CommandError> {
+    #[cfg(windows)]
+    {
+        umbel_windows::security::ensure_owner_only_dir(dir).map_err(|e| io_error(dir, e))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::create_dir_all(dir).map_err(|e| io_error(dir, e))
+    }
+}
+
 /// Copy `from` to `to` (a new file), a SQLite database with `VACUUM INTO` and anything else
 /// byte for byte, private.
 fn copy_file(from: &Path, to: &Path) -> Result<(), CommandError> {
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
+        ensure_private_dir(parent)?;
     }
     if from.extension().is_some_and(|ext| ext == "sqlite3") {
         return umbel_store_embedded::copy_database(from, to).map_err(|e| command_error(&e));
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.open(to).map_err(|e| io_error(to, e))?;
+    let mut out = crate::archive::create_file_0600(to).map_err(|e| io_error(to, e))?;
     let mut input = fs::File::open(from).map_err(|e| io_error(from, e))?;
     std::io::copy(&mut input, &mut out).map_err(|e| io_error(to, e))?;
     Ok(())
@@ -200,13 +209,9 @@ fn copy_marker_nofollow(from: &Path, to: &Path) -> Result<bool, CommandError> {
         )))
     })?;
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
+        ensure_private_dir(parent)?;
     }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut out = options.open(to).map_err(|e| io_error(to, e))?;
+    let mut out = crate::archive::create_file_0600(to).map_err(|e| io_error(to, e))?;
     std::io::copy(&mut input, &mut out).map_err(|e| io_error(to, e))?;
     Ok(true)
 }
@@ -256,11 +261,17 @@ pub(super) fn backup(
     }
     // Created here and only here, so a failure removes this backup's directory and never one
     // another backup to the same path made first.
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&target).map_err(|e| {
+    #[cfg(windows)]
+    let created = umbel_windows::security::create_owner_only_dir(&target);
+    #[cfg(not(windows))]
+    let created = {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&target)
+    };
+    created.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             refusal(
                 codes::STORE_BACKUP_EXISTS,
@@ -672,12 +683,20 @@ fn unmerge_journal_locked(workspace: &Workspace, previous: Option<Vec<u8>>) {
 fn write_journal(journal: &Path, bytes: &[u8]) -> Result<(), CommandError> {
     use std::io::Write;
     let merged = journal.with_file_name(".restore-journal.merged");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options
-        .open(&merged)
+    #[cfg(windows)]
+    let open_merged = {
+        let _ = fs::remove_file(&merged);
+        umbel_windows::security::create_owner_only_file(&merged)
+    };
+    #[cfg(not(windows))]
+    let open_merged = {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&merged)
+    };
+    let written = open_merged
         .and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all()))
         .and_then(|()| fs::rename(&merged, journal));
     if written.is_err() {
