@@ -361,6 +361,18 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+- 2026-12-13: offline verification of one enrolled attempt
+  ([#5081](https://github.com/lushly-dev/afd/issues/5081)).
+  - The trusted adapter in `gateway/enrollment.py` snapshots independently authenticated
+    enrollment before issuing a challenge. It consumes one reply, checks the exact signed
+    caller and holder, then checks enrollment and freshness again. An authentic refusal
+    remains a refusal. Only the ordinary redacted verdict may leave the trusted boundary.
+  - The reader must supply a schema-validated, current acquisition and complete assignment
+    evidence independently of the caller. No reader or transport is installed. This proof
+    grants no execution rights, changes no route and leaves deployment separate.
+  - Verified both scopes with the isolated gateway harness using
+    `uv run --frozen pytest -q tests/test_verifier_enrollment.py`.
+
 - 2026-11-14: proposal, fifteen jobs and fixtures written and checked. Three readers walked them
   (the people, the job list, the calling agent, each with Opus 5.5 at medium effort); the revision
   that followed is recorded in the proposal's

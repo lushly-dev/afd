@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/enrollment.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b0c0b80f29ba3c2ede50c36587151d9a8b43f42a4cf8a484a8c912936386bbc8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bind one-use reservation verification to independent current enrollment in isolated AFD verification (#5081)."
+}
