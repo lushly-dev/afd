@@ -68,7 +68,9 @@ loam copilot key set <provider> [--config <loam.deployment.toml>]
 
 ## Guides and further reading
 
-- [Loam guides](../../../endpoints/loam/docs/guides/) (`endpoints/loam/docs/guides/`)
-- [Deployment guide](../../../endpoints/loam/docs/guides/deploy.md) (`endpoints/loam/docs/guides/deploy.md`)
-- [Desktop store guide](../../../endpoints/loam/docs/guides/desktop-store.md) (`endpoints/loam/docs/guides/desktop-store.md`)
+- [Loam guides index](../../../endpoints/loam/docs/guides/README.md) (`endpoints/loam/docs/guides/README.md`)
+- [Repository app quickstart](../../../endpoints/loam/docs/guides/quickstart-app.md) and [App kinds](../../../endpoints/loam/docs/guides/app-kinds.md)
+- [Surfaces and compositions](../../../endpoints/loam/docs/guides/surfaces-and-compositions.md), [Documents and automations](../../../endpoints/loam/docs/guides/documents-and-automations.md), [Testing and affordance](../../../endpoints/loam/docs/guides/testing-and-affordance.md), and [Plugins and desktop](../../../endpoints/loam/docs/guides/plugins-and-desktop.md)
+- [Deployment guide](../../../endpoints/loam/docs/guides/deploy.md) and [Desktop store guide](../../../endpoints/loam/docs/guides/desktop-store.md)
+- [Generated references](../../../endpoints/loam/docs/guides/reference/manifest.md) (`surfaces.md`, `grants.md`, `manifest.md`, `kit.md`)
 - [Loam README](../../../endpoints/loam/README.md) (`endpoints/loam/README.md`)

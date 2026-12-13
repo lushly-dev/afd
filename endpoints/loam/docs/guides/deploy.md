@@ -1,6 +1,6 @@
 # Deploying Loam
 
-Loam ships one shell across three hosts: a static site for local browser workspaces, a hosted
+Reader: **Deployer**. Loam ships one shell across three hosts: a static site for local browser workspaces, a hosted
 server (`loam-host` and its OCI image) for teams with identity and MCP, and a desktop application
 (`loam-desktop`). The rules behind each host are in the
 [phase 6 specification](../phases/6-hosts/spec.md).
@@ -16,6 +16,7 @@ endpoint, and cannot run `stdio` mounts (`MOUNT_TRANSPORT_UNAVAILABLE`).
 
 Build the site with the Loam CLI (passing the web shell's built `dist/` directory):
 
+<!-- not-run: example command assumes a pre-existing loam.deployment.toml and built web dist in the deployer's directory (the full runnable static write flow is exercised in quickstart-app.md) -->
 ```sh
 loam deployment write \
   --config loam.deployment.toml \
@@ -55,6 +56,10 @@ Configure your static file host with five rules:
    `copilotFramePolicy` and `rendererFramePolicy` in `@lushly-dev/loam-cli/frame-policy` write them
    for your origins. Match each by the path the browser asked for, and do not let a link or rewrite
    move a file into or out of either directory: `loam-host` and the desktop app refuse one that does.
+   Manifest version 5 **worker apps** (`[view] runtime = "worker"`, including builder-authored and
+   exported apps) run exclusively inside `sandbox/renderer/` under `rendererFramePolicy`, so any
+   deployment that hosts worker apps or the in-shell builder must serve `sandbox/` on its second
+   origin with this path-scoped header.
 
 ## 2. Hosted server (`loam-host`)
 
@@ -75,6 +80,7 @@ application (`loam-host check` warns `HOST_ORIGIN_SHARED` when `base_path != "/"
 
 For local evaluation or end-to-end testing without external TLS or SMTP:
 
+<!-- not-run: starts a long-running local HTTPS dev server requiring a deployment config -->
 ```sh
 loam-host dev --deployment loam.deployment.toml
 ```
@@ -147,6 +153,7 @@ ignores forged client IP headers for rate limiting.
 
 ### Lifecycle commands
 
+<!-- not-run: production server lifecycle commands require /config, /run/secrets, and a long-running process -->
 ```sh
 # 1. Validate configuration, secret permissions, and deployment compatibility
 loam-host check \
@@ -220,6 +227,7 @@ since then is back: remove it again.
 
 Build the two-stage OCI image from the repository root:
 
+<!-- not-run: requires Docker daemon and builds a full container image -->
 ```sh
 docker build \
   -f endpoints/loam/packages/host/Containerfile \
@@ -378,6 +386,38 @@ agent_guide = false  # default: off — serves <base>mcp/agents.md
 (`2025-12-11`), never a private deployment. Its namespace and image coordinates are placeholders
 until publication is admitted (D112).
 
+### Emitted MCP skills (`[skills]` and `[host] skills`)
+
+By default, authenticated MCP endpoints (`<base>mcp` on `loam-host` and `loam-inbound` on desktop)
+emit Loam's shell skill (`use-loam`) plus validated `[[skills]]` from deployer-installed apps under
+`skill://<plugin.id>/<skill-name>/...` via AFD's `io.modelcontextprotocol/skills` extension
+(D241). Stored artifacts (`source: 'artifact'`) and remote mounted servers' own MCP skills are
+never emitted, and public discovery documents (`server-card`, `ai-catalog.json`, `agents.md`)
+never list skill names or contents.
+
+- **Hosted toggle (`loam.server.toml`):** set `[skills] emit = false` to disable skill emission on
+  `<base>mcp` (or `[host] skills = false` in `loam.deployment.toml` v4/v5, which applies to both
+  hosted and desktop deployments).
+- **Private hosted storage (`<data>/skills/`):** for `--host hosted`, `loam deployment write`
+  omits declared `[[skills]]` directories from `<data>/public/site/apps/<instance>/` and writes
+  validated skill files into a private directory (`<data>/skills/<instance>/`, mode `0700`, or
+  `--skills-out <dir>` when invoking the CLI directly). Anonymous HTTP requests under
+  `/apps/<instance>/` never serve skill files (`404`), and `<base>mcp` enforces live agent standing
+  and workspace membership on every `skills/*` and `resources/*` request.
+
+```toml
+# loam.server.toml — disable hosted MCP skill emission
+[skills]
+emit = false
+```
+
+```toml
+# loam.deployment.toml (v4/v5) — disable MCP skill emission in the deployment projection
+[host]
+kind = "hosted"
+skills = false
+```
+
 ## 3. Desktop installers (`loam-desktop`)
 
 The `loam-desktop.yml` workflow builds unsigned installers and SHA-256 checksums for Linux (`.deb`,
@@ -409,6 +449,7 @@ To build signed, updatable installers for your own distribution:
    each target OS (always include `--config dist-notices/tauri.notices.json` so third-party notices
    are packaged beside the app):
 
+   <!-- not-run: requires Tauri toolchain, platform signing credentials, and override.json -->
    ```sh
    pnpm -F "@lushly-dev/loam-desktop..." -F "!@lushly-dev/loam-host" build
    pnpm --filter @lushly-dev/loam-desktop build:site

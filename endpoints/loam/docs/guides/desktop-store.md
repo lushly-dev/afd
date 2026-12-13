@@ -1,6 +1,6 @@
 # The desktop's store file
 
-Loam on the desktop keeps your workspace in one file, `loam.sqlite`, which the app itself
+Reader: **Operator**. Loam on the desktop keeps your workspace in one file, `loam.sqlite`, which the app itself
 owns. This guide says where it is, how to back it up and restore it, how a script or an agent
 can read it, and what happens the first time a profile that kept its data in the webview moves
 into it. The rules behind it are in the phase 6 specification's
@@ -8,6 +8,7 @@ into it. The rules behind it are in the phase 6 specification's
 
 ## Where it is
 
+<!-- not-run: requires an installed loam-desktop binary -->
 ```sh
 loam-desktop store path
 ```
@@ -37,6 +38,7 @@ they protect against a bad write or a fault in a later version, not against losi
 
 **Make your own, to another disk, at any time:**
 
+<!-- not-run: requires an installed loam-desktop binary and an initialized desktop store -->
 ```sh
 loam-desktop store backup --out /path/to/loam-backup.sqlite
 ```
@@ -67,6 +69,7 @@ file as the app closed: then, as after a crash, copy `loam.sqlite-wal` with it, 
 While the app runs, a tool may read the file but must not write it. The app keeps what it has
 read in memory, and would not see the change.
 
+<!-- not-run: opens an interactive sqlite3 shell against an operator's loam.sqlite file -->
 ```sh
 sqlite3 'file:/path/to/loam.sqlite?mode=ro'
 ```

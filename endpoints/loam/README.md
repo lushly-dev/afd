@@ -52,7 +52,7 @@ Phase 8 (authoring guides, shell-emitted MCP skills and the local desktop
 proof with Mail; epic [#4986](https://github.com/lushly-dev/afd/issues/4986))
 follows, and the collaboration service has not started.
 [STATUS.md](docs/STATUS.md) says exactly what is done and what is not; this
-summary only orients. See [docs/guides/](docs/guides/) for guides as they land.
+summary only orients. See the [Loam guides](docs/guides/README.md) to build, test, deploy, or operate Loam apps and plugins.
 
 What is here:
 
@@ -99,7 +99,7 @@ codebase to learn what is current.
 | [Research](docs/research.md) | Synthesis of public sources on loved application layouts, plugin shells, isolation and overlays, client runtimes, identity and experiments |
 | [Landscape](docs/landscape.md) | The AI-first shells, platforms and operating systems of 2026, the gaps between them, and the opportunities Loam adopts, reserves or watches, closed as decisions D39 to D49 |
 | [Sources](docs/sources.md) | Annotated source ledger with dates and inference limits |
-| [Guides](docs/guides/) | Author, deployer and operator guides (starting with [deploy.md](docs/guides/deploy.md) and [desktop-store.md](docs/guides/desktop-store.md); full authoring guide set in phase 8) |
+| [Guides](docs/guides/README.md) | Author, deployer and operator guides: quickstarts, app kinds, surfaces, documents, testing, plugins, deployment, desktop store, and live generated references |
 | [Deployment guide](docs/guides/deploy.md) | How to deploy Loam as a static site, hosted server / OCI image (including `[discovery]` and secret permissions), or signed desktop installer |
 | [Desktop store guide](docs/guides/desktop-store.md) | How the desktop SQLite store works, automatic backups and the move from IndexedDB |
 

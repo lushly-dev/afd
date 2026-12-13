@@ -1,0 +1,62 @@
+# App kinds
+
+Reader: **Author**. Every Loam app declares one of three manifest kinds (`plugin.kind`: `native`, `view`, or `mounted`), with `view` further choosing between `runtime = "worker"` and `runtime = "frame"`. This guide explains the contract, trust boundary, and build layout for each shape.
+
+For exact manifest keys, grant names, and element allow-lists, see the generated [Manifest reference](reference/manifest.md), [Grants reference](reference/grants.md), and [Kit elements reference](reference/kit.md).
+
+## 1. Worker view (`runtime = "worker"`)
+
+Use a v5 worker view whenever the app author is not the deployer, when you want the app to work inside Loam's builder as well as a Git repository, or when you want the strongest runtime sandbox with zero DOM or network access.
+
+- **Manifest:** `manifest_version = 5`, `plugin.kind = "view"`, `[view] runtime = "worker"`, `handlers = "dist/handlers.js"`, and optional `[[ui.resources]]` (`path = "dist/view.js"`) wired to `[ui.surfaces.main]`.
+- **Handlers (`src/handlers.js`):** import `serveWorkerHandlers` from `@lushly-dev/loam-sdk/remote`. Handler keys omit the `<domain>-` prefix (for example, `'ping'` handles `<id>-ping`). Handlers run inside a dedicated Web Worker started by `sandbox/renderer/handlers.html` on the deployment's second-origin `sandbox_origin` under `sandbox="allow-scripts"` with `connect-src 'none'`.
+- **View (`src/view.js`):** import `connectWorkerView`, `h`, and `client` from `@lushly-dev/loam-sdk/remote`. The view runs in its own worker and sends virtual-DOM patches to the renderer frame, which admits only elements in `WORKER_KIT_ELEMENT_NAMES_V1` and `RENDERER_ALLOW_LIST` ([Kit elements reference](reference/kit.md)).
+- **Grants and keys:** repository-deployed worker apps may use any served grant in `SERVED_GRANTS_V2`; builder-stored artifacts (`source: 'artifact'`) are restricted to `ARTIFACT_GRANTS` (`store`, `clock`, `random`, `projects`, `documents`, `settings`, `events`; see [Grants reference](reference/grants.md)) and `ARTIFACT_MANIFEST_KEYS`, and can never declare `[[skills]]` (D199).
+- **Build:** `vite build` produces classic IIFE bundles `dist/handlers.js` and `dist/view.js` via Vite's multi-environment config.
+
+## 2. Frame view (`runtime = "frame"`)
+
+Use a frame view (`kind = "view"` with default `runtime = "frame"`) when the deployer authors an app that needs full HTML/CSS inside a sandboxed second-origin iframe rather than the worker renderer's kit tree.
+
+- **Manifest:** `manifest_version = 5`, `plugin.kind = "view"`, `[view] handlers = "dist/handlers.html"`, and optional `[[ui.resources]]` (`path = "dist/main.html"`).
+- **SDK entry:** import `serveHandlers` and `connectView` from `@lushly-dev/loam-sdk/view`.
+- **Single-file HTML build:** each page must be a single self-contained HTML file bundled with `singleFileHtml()` from `@lushly-dev/loam-cli/vite`. Its `package.json` build script runs two Vite modes: `vite build --mode main && vite build --mode handlers`.
+- **Isolation and WebRTC (D185, D189):** both frames run on the deployment's second-origin `sandbox_origin` (different registrable site in production; D62) and communicate with the shell over `MessagePort`. However, browsers do not yet enforce CSP `webrtc 'block'`, so frame views retain WebRTC access (`RTCPeerConnection`) and can expose data the app itself holds (D185). Keep `runtime = "frame"` strictly for deployer-authored first-party apps; whenever an app is written by an outside author, use `runtime = "worker"` (D189), where code runs inside a dedicated worker with no WebRTC or network globals.
+
+## 3. Native app (`kind = "native"`)
+
+Use a native app for first-party or deployer-trusted apps that need direct access to Violet web components, custom editors, or high-density surfaces inside the shell page.
+
+- **Manifest:** `manifest_version = 5`, `plugin.kind = "native"`, `[native] entry = "dist/native.js"`.
+- **SDK entry:** export `defineApp({ sdk: 1, handlers, activate?, deactivate? })` from `@lushly-dev/loam-sdk`.
+- **Scoped custom element registry (D174):** never touch the DOM or call `customElements.define` at module top level — `@lushly-dev/loam-testing` fails closed with `APP_GLOBAL_ELEMENT` when an import defines a global element. Instead, register your custom elements inside `activate(context)` using `context.registry.define(tag, ElementClass)`. Loam's browser support floor for native scoped registries is **Chromium 146**, **Firefox 159**, and **Safari 26** (desktop WebKitGTK ships a polyfill).
+- **Trust disclosure (D54):** because native code executes in the shell origin, native apps are installed only by the deployer or through desktop `host-setup` consent, which discloses the app's kind, identity, and grants before install.
+- **Styling:** use Violet design tokens only (`loam-design`, verified by `lint:tokens`).
+
+## 4. Mounted server (`kind = "mounted"`)
+
+Use a mounted app to bring an existing or standalone MCP server into Loam without rewriting its logic in TypeScript.
+
+- **Manifest:** `manifest_version = 5`, `plugin.kind = "mounted"`, `[mount] prefix = "<id>"`, `transport = "http"` (or `stdio` on desktop only; static hosts refuse `stdio` with `MOUNT_TRANSPORT_UNAVAILABLE`).
+- **Command exposure (D65):** every mounted command's exposure is explicit (`expose = { agent, palette, apps, mcp, cli }`), configured either in the deployment (`loam.deployment.toml`) or a plugin's `[engine.mount.commands."<name>"]`. Naming a command table replaces the instance default for that command.
+- **Untrusted content labels (D144):** mounted servers are treated as untrusted content sources. Configure `labels = "per-part"` or `labels = "whole"` so Loam attaches `dev.loam/labels` markers and propagates taint across tool calls and copilot context.
+- **Held confirmations and previews (L7, N6, D237–D238):** set `approvals = "shell"` and configure `preview = { command = "<read-cmd>", input = [...], optional = [...] }` on sensitive actions. When an agent or app calls a held command, Loam pauses with `CONFIRMATION_PENDING`, fetches the read-only preview, and waits for the person's explicit approval. Use `optional` for input keys that may be omitted on both the held action and its preview (N6), and call `confirmation-list` on reload to recover pending confirmations (D237–D238).
+- **Long-running operations (L3):** set `tasks = true` on the mount (and `task_state = "<status-cmd>"` on individual commands) to expose MCP Tasks through Loam's `task-start`, `task-get`, `task-list`, and `task-cancel` commands and titlebar task indicator (`loam-task-panel`).
+- **Mounted `ui://` views (D169, D239):** mounted servers can contribute sandboxed `ui://` resources that read instance images, invoke exposed instance tools, and receive instance updates without leaving the sandbox origin.
+- **Emitted skills (D241):** Loam never proxies or re-emits `skills/*` from a remote mounted MCP server. To emit agent guidance for a mounted app, include `[[skills]]` files inside the deployer's local packed mount directory (checked by `loam app check` and `loam deployment check`).
+
+## Scaffold and check each kind
+
+`loam app new` scaffolds every shape with manifest version 5 and refuses invalid flag combinations (`CLI_USAGE`) before writing any file:
+
+<!-- guide-run -->
+<!-- guide-expect: "success": true -->
+<!-- guide-expect: Packed 1 files. -->
+```sh
+loam app new tracker --kind view --runtime worker --dep-spec "link:${LOAM_PACKAGES}/{unit}"
+loam app new bridge --kind mounted
+loam app check bridge
+loam app pack bridge --out bridge/dist/package
+```
+
+Notice that a `mounted` scaffold has no JavaScript bundle to compile, so `loam app check` and `loam app pack` succeed immediately. For `native`, `view --runtime frame`, and `view --runtime worker`, install or link dependencies and run the package's `build` script before `loam app check`.
