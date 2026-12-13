@@ -638,6 +638,11 @@ pub(super) fn check_entries(entries: &[ResourceEntry]) -> Result<(), String> {
                 ));
             }
         }
+        // The other fields are typed; only the free-form icons and annotations can break the shape.
+        if entry.icons.is_some() || entry.annotations.is_some() {
+            serde_json::from_value::<rmcp::model::Resource>(entry.to_json())
+                .map_err(|err| fail(&format!("invalid MCP resource fields: {err}")))?;
+        }
     }
     Ok(())
 }
