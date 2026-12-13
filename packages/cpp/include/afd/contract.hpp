@@ -28,13 +28,13 @@ struct SupportedProfile {
 /// Constant table of profiles C++ implements in full (every non-`na` capability in
 /// `spec/capabilities/cpp.json` is `yes`), mapped to each profile's version in
 /// `spec/registry.json`. Checked by `tests/contract_advertisement_vectors_test.cpp`.
-/// `journal` is not listed yet: `single.journal-secret` is partial until #3233. The server already
-/// detects a journal middleware (`CommandRegistry::has_journal_middleware`), so listing it here
-/// is all advertising it takes.
-inline constexpr std::array<SupportedProfile, 6> cpp_supported_profiles = {{
+/// The server advertises `journal` only when the registry holds a journal middleware
+/// (`CommandRegistry::has_journal_middleware`).
+inline constexpr std::array<SupportedProfile, 7> cpp_supported_profiles = {{
     {"app-calls", "1.0"},
     {"approvals", "1.0"},
     {"idempotency", "1.0"},
+    {"journal", "1.0"},
     {"output-budgets", "1.0"},
     {"resources-and-skills", "1.1"},
     {"streaming", "1.0"},

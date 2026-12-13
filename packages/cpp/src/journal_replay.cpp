@@ -44,18 +44,50 @@ std::int64_t to_wall_ms(double value) {
     return static_cast<std::int64_t>(std::llround(std::clamp(value, -limit, limit)));
 }
 
+// --- secret scopes -------------------------------------------------------------------------
+
+/// A secret scope: the one it opened in (spec/journal.md). The counterpart of TypeScript's
+/// `secretScope()` and Rust's `secret_scope`.
+struct SecretScope {
+    std::shared_ptr<const SecretScope> parent;
+};
+
+/// The secret scope current on this thread: the innermost off-tape call's, else null.
+std::shared_ptr<const SecretScope>& current_scope() {
+    thread_local std::shared_ptr<const SecretScope> scope;
+    return scope;
+}
+
+/// Whether a recorder that started in `scope` may keep a read taken now: in its scope or one
+/// enclosing it (work started outside every secret call), never in a secret scope opened inside it.
+bool in_scope(const SecretScope* scope) {
+    const SecretScope* current = current_scope().get();
+    for (const SecretScope* at = scope;; at = at->parent.get()) {
+        if (at == current) {
+            return true;
+        }
+        if (at == nullptr) {
+            return false;
+        }
+    }
+}
+
 // --- recording ----------------------------------------------------------------------------
 
 /// The tape of one recorded call. Handlers may read from several threads, so it locks.
 class TapeRecorder final : public detail::TapeMark {
 public:
-    explicit TapeRecorder(std::size_t max_reads) : max_reads_(max_reads) {}
+    explicit TapeRecorder(std::size_t max_reads) : max_reads_(max_reads), scope_(current_scope()) {}
 
     void clock(double value) { keep(tape_.clock, value); }
     void random(double value) { keep(tape_.random, value); }
     void truncate() override {
         const std::lock_guard lock(mutex_);
         tape_.truncated = true;
+    }
+    void off_tape_running(int step) override {
+        const std::lock_guard lock(mutex_);
+        off_tape_running_ += step;
     }
 
     [[nodiscard]] JournalTape tape() {
@@ -66,7 +98,11 @@ public:
 private:
     void keep(std::vector<double>& values, double value) {
         const std::lock_guard lock(mutex_);
-        if (values.size() < max_reads_) {
+        // A read taken inside a secret call nested below this one, or while one runs (by work
+        // this call started before it), is not this call's to keep (spec/journal.md).
+        if (off_tape_running_ > 0 || !in_scope(scope_.get())) {
+            tape_.truncated = true;
+        } else if (values.size() < max_reads_) {
             values.push_back(value);
         } else {
             tape_.truncated = true;
@@ -76,13 +112,18 @@ private:
     std::mutex mutex_;
     JournalTape tape_;
     std::size_t max_reads_;
+    /// The secret scope the recorded call started in.
+    std::shared_ptr<const SecretScope> scope_;
+    int off_tape_running_ = 0;
 };
 
 /// Passes readings through and writes each one, steady or wall, to the tape.
 class RecordingClock final : public Clock {
 public:
-    RecordingClock(std::shared_ptr<const Clock> inner, std::shared_ptr<TapeRecorder> tape)
-        : inner_(std::move(inner)), tape_(std::move(tape)), taped_{inner_, tape_} {}
+    RecordingClock(std::shared_ptr<const Clock> inner, std::shared_ptr<TapeRecorder> tape,
+                   std::shared_ptr<const void> dispatch)
+        : inner_(std::move(inner)), tape_(std::move(tape)),
+          taped_{inner_, tape_, std::move(dispatch)} {}
 
     [[nodiscard]] double steady_ms() const override {
         const double value = inner_->steady_ms();
@@ -106,8 +147,10 @@ private:
 
 class RecordingRandom final : public RandomSource {
 public:
-    RecordingRandom(std::shared_ptr<RandomSource> inner, std::shared_ptr<TapeRecorder> tape)
-        : inner_(std::move(inner)), tape_(std::move(tape)), taped_{inner_, tape_} {}
+    RecordingRandom(std::shared_ptr<RandomSource> inner, std::shared_ptr<TapeRecorder> tape,
+                    std::shared_ptr<const void> dispatch)
+        : inner_(std::move(inner)), tape_(std::move(tape)),
+          taped_{inner_, tape_, std::move(dispatch)} {}
 
     [[nodiscard]] double next() override {
         const double value = detail::clamp_unit_random(inner_->next());
@@ -130,22 +173,22 @@ bool default_filter(std::string_view name) {
     return name.substr(0, 5) != "auth-";
 }
 
-// The `secret` declaration of the command the registry runs for this call, read from the record
-// it put on the context before any middleware ran, never from the name. Unset outside the
-// registry's execution (a DirectClient's own middleware, or a direct call), for a record of a
-// call that has returned (a kept copy of its context), for one naming another command, and for a
-// recorder whose `next` the registry did not build: one a handler runs itself on its own context,
-// or keeps and runs later, is not the registry's, so the command's declaration is not its to read.
-std::optional<bool> live_secret(const CommandContext& context, std::string_view name,
-                                const Next& next) {
+// The registry's record of the call it runs, read from the record it put on the context before
+// any middleware ran, never from the name. Null outside the registry's execution (a
+// DirectClient's own middleware, or a direct call), for a record of a call that has returned (a
+// kept copy of its context), for one naming another command, and for a recorder whose `next` the
+// registry did not build: one a handler runs itself on its own context, or keeps and runs later,
+// is not the registry's, so the command's declaration is not its to read.
+std::shared_ptr<const detail::ApprovalAdmission>
+live_call(const CommandContext& context, std::string_view name, const Next& next) {
     const detail::CallState* call_state = detail::read_call_state(context);
-    const detail::ApprovalAdmission* record =
-        call_state ? call_state->approval_admission.get() : nullptr;
+    std::shared_ptr<const detail::ApprovalAdmission> record =
+        call_state ? call_state->approval_admission : nullptr;
     if (record == nullptr || !record->running.load() || !record->command ||
         record->command->name != name || !detail::is_registry_next(context, next)) {
-        return std::nullopt;
+        return nullptr;
     }
-    return static_cast<bool>(record->command->secret);
+    return record;
 }
 
 // The source under every recording wrapper on `source`, marking each wrapper's tape truncated.
@@ -165,26 +208,19 @@ Source untape(Source source, bool& moved) {
     return source;
 }
 
-// Runs `run` off every tape: a call the journal leaves unrecorded because it may carry a secret
-// would otherwise read the clock and random source a recording parent wrapped, putting the values
-// that built the secret on the parent's tape. Each recording source names its tape, wherever the
-// context that carries it came from, and that tape is marked truncated instead, so its replay
-// says it cannot restore every value.
-template <class Run>
-CommandResult off_tape(CommandContext& context, const Run& run) {
-    bool moved = false;
-    std::shared_ptr<const Clock> clock = untape(context.clock, moved);
-    std::shared_ptr<RandomSource> random = untape(context.random, moved);
-    if (!moved) {
-        return run();
+// Whether `source` has a recording layer, and every one records `dispatch`.
+template <class Source>
+bool records_only(const Source& source, const void* dispatch) {
+    bool found = false;
+    for (const auto* layer = source ? source->journal_tape() : nullptr;
+         layer != nullptr && layer->tape;
+         layer = layer->inner ? layer->inner->journal_tape() : nullptr) {
+        if (layer->dispatch.get() != dispatch) {
+            return false;
+        }
+        found = true;
     }
-    std::swap(clock, context.clock);
-    std::swap(random, context.random);
-    const ScopeExit restore([&]() {
-        context.clock = clock;
-        context.random = random;
-    });
-    return run();
+    return found;
 }
 
 // Builds and stores the entry for one call. Errors, including a throw while building it, go to
@@ -604,7 +640,8 @@ ReplayReport replay_journal_impl(const CommandExecutor& execute,
 // Records one call that reached the journal and may be recorded: `info` is what `redact` is told.
 CommandResult record_call(JournalSink& sink, const JournalMiddlewareOptions& options,
                           const JournalRedactInfo& info, std::string_view name, const Json& input,
-                          CommandContext& context, const Next& next) {
+                          CommandContext& context, const Next& next,
+                          const std::shared_ptr<const void>& dispatch) {
     if (!options.filter(name)) {
         return next();
     }
@@ -625,8 +662,8 @@ CommandResult record_call(JournalSink& sink, const JournalMiddlewareOptions& opt
     const auto tape = std::make_shared<TapeRecorder>(options.max_tape_reads);
     auto state = std::make_shared<detail::JournalCallState>();
     state->untaped = timing;
-    state->recording = std::make_shared<RecordingClock>(clock, tape);
-    auto recording_random = std::make_shared<RecordingRandom>(random, tape);
+    state->recording = std::make_shared<RecordingClock>(clock, tape, dispatch);
+    auto recording_random = std::make_shared<RecordingRandom>(random, tape, dispatch);
 
     const std::optional<std::uint64_t> output_budget = context.output_budget;
     const std::int64_t started_at = timing->wall_ms();
@@ -693,14 +730,81 @@ CommandResult record_call(JournalSink& sink, const JournalMiddlewareOptions& opt
 
 } // namespace
 
+namespace detail {
+
+// Runs `run` off every tape: a call that may carry a secret would otherwise read the clock and
+// random source a recording parent wrapped, putting the values that built the secret on the
+// parent's tape. Each recording source names its tape, wherever the context that carries it came
+// from, and that tape is marked truncated instead, so its replay says it cannot restore every
+// value. A layer recording `dispatch` itself is that call's own: when every layer is, nothing
+// changes.
+CommandResult run_off_tape(CommandContext& context, const std::function<CommandResult()>& run,
+                           const void* dispatch) {
+    if (dispatch != nullptr && records_only(context.clock, dispatch) &&
+        records_only(context.random, dispatch)) {
+        return run();
+    }
+    // Every recording layer's tape, not only the nearest: an outer journal around the parent
+    // loses these reads too.
+    std::vector<std::shared_ptr<TapeMark>> tapes;
+    const auto collect = [&tapes](const auto* layer) {
+        for (; layer != nullptr; layer = layer->inner ? layer->inner->journal_tape() : nullptr) {
+            if (layer->tape && std::find(tapes.begin(), tapes.end(), layer->tape) == tapes.end()) {
+                tapes.push_back(layer->tape);
+            }
+        }
+    };
+    collect(context.clock ? context.clock->journal_tape() : nullptr);
+    collect(context.random ? context.random->journal_tape() : nullptr);
+
+    // Allocated before anything changes, so nothing after it throws before `restore` exists.
+    std::shared_ptr<const SecretScope> inner =
+        std::make_shared<const SecretScope>(SecretScope{current_scope()});
+    bool moved = false;
+    std::shared_ptr<const Clock> clock = untape(context.clock, moved);
+    std::shared_ptr<RandomSource> random = untape(context.random, moved);
+    if (moved) {
+        std::swap(clock, context.clock);
+        std::swap(random, context.random);
+    }
+    for (const auto& tape : tapes) {
+        tape->off_tape_running(1);
+    }
+    std::shared_ptr<const SecretScope> outer = std::exchange(current_scope(), std::move(inner));
+    const ScopeExit restore([&]() {
+        current_scope() = outer;
+        for (const auto& tape : tapes) {
+            tape->off_tape_running(-1);
+        }
+        if (moved) {
+            context.clock = clock;
+            context.random = random;
+        }
+    });
+    return run();
+}
+
+std::shared_ptr<const Clock> untaped_clock(std::shared_ptr<const Clock> clock) {
+    while (clock) {
+        const auto* taped = clock->journal_tape();
+        if (taped == nullptr || !taped->inner) {
+            break;
+        }
+        clock = taped->inner;
+    }
+    return clock;
+}
+
+} // namespace detail
+
 CommandMiddleware create_journal_middleware(std::shared_ptr<JournalSink> sink,
                                             JournalMiddlewareOptions options) {
     if (!options.filter) {
         options.filter = default_filter;
     }
     // Lets the registry tell a journal is configured (`has_journal_middleware`), which the MCP
-    // server checks before advertising `journal` (once `cpp_supported_profiles` lists it, #3233;
-    // `spec/tool-strategies.md#contract-advertisement`).
+    // server checks before advertising `journal`
+    // (`spec/tool-strategies.md#contract-advertisement`).
     const detail::JournalMiddlewareTag journal_tag{};
     return [sink = std::move(sink), options = std::move(options),
             journal_tag](std::string_view name, const Json& input, CommandContext& context,
@@ -726,20 +830,28 @@ CommandMiddleware create_journal_middleware(std::shared_ptr<JournalSink> sink,
         // A command declaring `secret` is recorded only when a `redact` can remove the secret: a
         // filter alone never admits it (spec/journal.md). Where the declaration cannot be read,
         // no call is recorded without `redact`.
-        const std::optional<bool> secret = live_secret(context, name, next);
+        // The registry's record of this call: an off-tape step of the same call leaves its tape
+        // whole, so two redacting journals in one chain both keep a secret call's reads.
+        const std::shared_ptr<const detail::ApprovalAdmission> live =
+            live_call(context, name, next);
+        const std::optional<bool> secret =
+            live ? std::optional<bool>(static_cast<bool>(live->command->secret)) : std::nullopt;
         const JournalRedactInfo info{.secret = secret};
         if (secret.value_or(true) && !options.redact) {
-            return off_tape(context, next);
+            return detail::run_off_tape(context, next, live.get());
         }
         // A secret call, or one whose declaration cannot be read, recorded or skipped by `filter`,
         // reads off its parent's tape too: its own recording, if any, keeps its reads on its own
         // entry, for `redact` to drop.
         if (secret.value_or(true)) {
-            return off_tape(context, [&]() {
-                return record_call(*sink, options, info, name, input, context, next);
-            });
+            return detail::run_off_tape(
+                context,
+                [&]() {
+                    return record_call(*sink, options, info, name, input, context, next, live);
+                },
+                live.get());
         }
-        return record_call(*sink, options, info, name, input, context, next);
+        return record_call(*sink, options, info, name, input, context, next, live);
     };
 }
 
