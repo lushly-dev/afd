@@ -172,6 +172,12 @@ are marked; registry checks were made against the registries' own APIs.
 | **S105** chromestatus: [WebMCP's feature](https://chromestatus.com/api/v0/features/5117755740913664) and [its gates](https://chromestatus.com/api/v0/features/5117755740913664/gates); [the WebMCP specification's commits](https://github.com/webmachinelearning/webmcp/commits); [WebKit's position, #670](https://github.com/WebKit/standards-positions/issues/670); [Mozilla's, #1412](https://github.com/mozilla/standards-positions/issues/1412); [Chrome's milestone schedule](https://chromiumdash.appspot.com/fetch_milestone_schedule?mstone=158) (2026-11-16) | "Proposed", last updated 2026-11-11; origin trial 149 to 162; no Intent to Ship; Adoption review needing work; `index.bs` unchanged since 2026-11-11; WebKit opposed, Mozilla neutral; Chrome 158 stable on 2026-11-17, 162 on 2027-02-02 | chromestatus's own browser fields still say "No signal"; the positions come from the standards-positions repositories. [#885](https://github.com/lushly-dev/afd/issues/885)'s comment of 2026-11-13 holds the earlier check |
 | **S106** [MCP SEP-3415, Events](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3415); [the TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) and its tasks pull request #2782 (2026-11-16) | SEP-3415 labelled `accepted` on 2026-11-11, its pull request open; tasks in the TypeScript SDK still an open pull request; the SDK's latest release v2.4.0 (2026-10-23) | A label and open pull requests, not a release |
 
+## Discovery specifications (retrieved 2026-12-10)
+
+| ID / source | Evidence | Inference limit |
+| --- | --- | --- |
+| **S107** [AI Catalog specification](https://github.com/Agent-Card/ai-catalog/blob/main/specification/ai-catalog.md); [v0.9.0 release](https://github.com/Agent-Card/ai-catalog/releases/tag/v0.9.0) (2026-11-22; checked 2026-12-10 in [#4909](https://github.com/lushly-dev/afd/issues/4909)) | Current release is v0.9.0. A document MUST carry the `specVersion` it conforms to, and implementations of this release candidate use `"0.9"`. The final v1.0 will use `"1.0"`, and v0.9 is not an alias for it | Primary specification and release tag; check again when v1.0 is published |
+
 ## Name collision checks
 
 | ID / source | Evidence | Inference limit |
