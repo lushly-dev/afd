@@ -51,11 +51,29 @@ from typing import Any
 
 from botcore.failures import failing_tests
 
-from botcore_factory import capacity, change_report, handoff, job, lane_machine, loam_os, queue
+from botcore_factory import (
+    capacity,
+    change_report,
+    dials,
+    handoff,
+    job,
+    lane_machine,
+    loam_os,
+    queue,
+)
 from botcore_factory.adapter import matches
-from botcore_factory.cells import disk_short, threads
-from botcore_factory.events import is_open
+from botcore_factory.cells import (
+    cell_plans,
+    choose_plan,
+    disk_short,
+    holding_seats,
+    read_plans,
+    threads,
+)
+from botcore_factory.claims import format_time
+from botcore_factory.events import emit, has_undelivered_eligibility_event, is_open
 from botcore_factory.handoff_intake import waiting_branches
+from botcore_factory.intake import dispatchable, read_backlog
 from botcore_factory.lane_base import (
     BAD_REVISION,
     INFRASTRUCTURE,
@@ -71,9 +89,10 @@ from botcore_factory.lane_base import (
 from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage
 from botcore_factory.lane_merge import Merging
 from botcore_factory.runtime import Factory, Refusal
+from botcore_factory.state import StateLocked
 from botcore_factory.validation_lock import parse_job_handle
 from botcore_factory.verify_runs import RUN_ID_ENV
-from botcore_factory.world import MergeOutcome, WorldError
+from botcore_factory.world import MergeOutcome, Plan, WorldError
 
 __all__ = ["REVIEW_SLOT", "LaneTrouble", "Step", "first_lines", "log_path", "step"]
 
@@ -83,12 +102,16 @@ REVIEW_TIMEOUT = 120
 REGENERATE_TIMEOUT = 300
 #: The verifier's exit code for a refused review (``scripts/review-record.mjs``'s ``REFUSED``).
 REVIEW_REFUSED = 3
+#: Minimum seconds between non-transitioning backlog checks in ``check_plan_capacity``.
+PLAN_CAPACITY_BACKLOG_INTERVAL_SECONDS = 60.0
+_BACKLOG_CHECK_AT: dict[tuple[str, bool], Any] = {}
 
 
 class Step(Merging, Coverage):
     def __init__(self, factory: Factory, state: dict[str, Any], *, poll_inbox: bool = True) -> None:
         super().__init__(factory, state)
         self._poll_inbox = poll_inbox
+        self.failed = False
 
     def run(self) -> list[str]:
         failed = False
@@ -121,6 +144,7 @@ class Step(Merging, Coverage):
         except WorldError as exc:  # Anything else outside that failed is the lane's trouble too.
             failed = True
             self.trouble(f"{type(exc).__name__}: {exc}")
+        self.failed = failed
         self._finish_host_lock(failed)
         if not failed:
             handoff.maybe_publish_status(self.factory, self.state, self.at)
@@ -1272,7 +1296,113 @@ class Step(Merging, Coverage):
         return True
 
 
+def _plan_capacity_edge(
+    factory: Factory, state: dict[str, Any]
+) -> tuple[bool, Plan | None, float] | None:
+    """Return ``(want_arm, chosen_plan, ceiling)`` when local admission gates and plan readings
+    indicate a potential plan-capacity transition edge, or ``None`` otherwise."""
+    lane = state["lane"]
+    if lane.get("paused") or lane.get("draining") or lane.get("stopRequested") or state.get("held"):
+        return None
+    overrides = state["dials"]
+    if len(holding_seats(state)) >= dials.value(overrides, "cells.max"):
+        return None
+    try:
+        plans = read_plans(factory)
+    except (Refusal, WorldError):
+        return None  # Unknown plan reading: cannot arm, clear or trigger.
+    allowed = cell_plans(plans, overrides)
+    if not allowed:
+        return None  # Provider restrictions leave no allowed plan.
+    ceiling = float(dials.value(overrides, "plans.ceiling"))
+    choice = choose_plan(allowed, ceiling, factory.world.clock.now())
+    if choice.plan is None and any(plan.stale is not None for plan in allowed):
+        return None  # Stale or partly-stale allowed plan reading cannot confirm a ceiling block.
+    tracker = lane.get("planCapacity")
+    blocked = isinstance(tracker, dict) and tracker.get("blocked") is True
+    if choice.plan is not None and not blocked:
+        return None  # First healthy sample (or already disarmed): stay silent.
+    if choice.plan is None and blocked:
+        return None  # Already armed on this plan-ceiling episode.
+    try:
+        free_mem = float(factory.world.machine.free_memory_gb())
+    except (Refusal, WorldError, OSError, ValueError, KeyError, IndexError):
+        return None  # Unknown memory reading: cannot arm, clear or trigger.
+    if free_mem < dials.value(overrides, "host.minFreeGb"):
+        return None
+    try:
+        if disk_short(factory, overrides) is not None:
+            return None
+    except (Refusal, WorldError, OSError):
+        return None
+    return (choice.plan is None, choice.plan, ceiling)
+
+
+def check_plan_capacity(factory: Factory) -> list[str]:
+    """Track a confirmed plan-ceiling block and emit one ``plan-capacity-restored`` event on the
+    first subsequent fresh, eligible reading below ``plans.ceiling`` (lushly-dev/afd#5010).
+
+    Reads the GitHub backlog outside ``state.lock`` and throttles non-transitioning probes so an
+    idle ceiling-blocked lane with an empty or failing backlog does not poll GitHub every 5 s or
+    hold the state lock across network calls. Transition state and event persist atomically.
+    """
+    edge = _plan_capacity_edge(factory, factory.store.read())
+    if edge is None:
+        return []
+    want_arm, _, _ = edge
+    now = factory.world.clock.now()
+    cooldown_key = (str(factory.store.state_path), want_arm)
+    last_checked = _BACKLOG_CHECK_AT.get(cooldown_key)
+    if (
+        last_checked is not None
+        and 0 <= (now - last_checked).total_seconds() < PLAN_CAPACITY_BACKLOG_INTERVAL_SECONDS
+    ):
+        return []
+    try:
+        backlog = read_backlog(factory)
+    except (Refusal, WorldError):
+        _BACKLOG_CHECK_AT[cooldown_key] = now
+        return []  # Unknown backlog reading: cannot arm, clear or trigger.
+    if not dispatchable(backlog):
+        _BACKLOG_CHECK_AT[cooldown_key] = now
+        return []
+    try:
+        with factory.store.update("plan capacity") as state:
+            confirmed = _plan_capacity_edge(factory, state)
+            if confirmed is None or confirmed[0] != want_arm:
+                return []
+            _, chosen, ceiling = confirmed
+            _BACKLOG_CHECK_AT.pop(cooldown_key, None)
+            _BACKLOG_CHECK_AT.pop((str(factory.store.state_path), not want_arm), None)
+            at = format_time(factory.world.clock.now())
+            if want_arm:
+                state["lane"]["planCapacity"] = {"blocked": True, "at": at}
+                return []
+            assert chosen is not None
+            state["lane"]["planCapacity"] = {"blocked": False, "at": at}
+            if has_undelivered_eligibility_event(state):
+                return []
+            emit(
+                state,
+                at,
+                "plan-capacity-restored",
+                reason="plan-below-ceiling",
+                detail=(
+                    f"Plan capacity returned: {chosen.id} is at "
+                    f"{chosen.used:g}% (ceiling {ceiling:g}%)"
+                ),
+            )
+            return ["event plan-capacity-restored"]
+    except StateLocked:
+        return []
+
+
 def step(factory: Factory, *, poll_inbox: bool = True) -> list[str]:
     """One step of the loop; what it did."""
     with factory.store.update("lane step") as state:
-        return Step(factory, state, poll_inbox=poll_inbox).run()
+        runner = Step(factory, state, poll_inbox=poll_inbox)
+        actions = runner.run()
+        failed = runner.failed
+    if not failed:
+        actions.extend(check_plan_capacity(factory))
+    return actions

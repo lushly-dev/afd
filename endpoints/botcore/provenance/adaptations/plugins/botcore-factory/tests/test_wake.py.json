@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "afec3bf3992142fd2ea440251e73d8d98d327c2656409fdf908ae437cca86ec7",
+  "current_import_sha256": "c61b18a5036fa9ffa4b1e09a268d14c3f956b7cb802a33e7d7ff1a72fa461ff0",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "botcore-factory: wake a fresh foreman session per lane event through a signed T3 Code webhook (lushly-dev/afd#3277); Log a fixed line when the factory webhook is not configured, so no value that can carry the secret reaches the lane's output (CodeQL py/clear-text-logging-sensitive-data, #3286)"
+  "import_reason": "botcore-factory: wake a fresh foreman session per lane event through a signed T3 Code webhook (lushly-dev/afd#3277); Log a fixed line when the factory webhook is not configured, so no value that can carry the secret reaches the lane's output (CodeQL py/clear-text-logging-sensitive-data, #3286); Emit plan-capacity-restored once when allowed plan capacity returns (#5010)"
 }

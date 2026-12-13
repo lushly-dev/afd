@@ -526,6 +526,35 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Emit `plan-capacity-restored` once when allowed plan capacity returns, 2026-12-12
+
+Pull request [#5036](https://github.com/lushly-dev/afd/pull/5036), for
+[#5010](https://github.com/lushly-dev/afd/issues/5010) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- **Lane loop and persisted episode (`lane.py`, `events.py`, `cells.py`):** `check_plan_capacity`
+  (invoked from `step()` after releasing `state.lock`) tracks a confirmed plan-ceiling block in
+  `state["lane"]["planCapacity"]` when the lane is not paused, draining, stopping, or holding
+  branches (`state["held"]`, alongside issue holds excluded by `dispatchable`, even though
+  `canStartCell` itself does not gate on `state["held"]`), has a free seat, passes host
+  memory/disk checks, has dispatchable work, and every allowed plan (`cells.providers`) is fresh
+  and at or above `plans.ceiling`. Backlog reads happen outside `state.lock` and throttle
+  non-transitioning probes to at most once per 60 s. On the first subsequent fresh, eligible
+  reading below ceiling, it re-verifies local gates under `state.lock`, disarms, and atomically
+  persists one `plan-capacity-restored` event (`reason: "plan-below-ceiling"`, answered by
+  `cell-register`), unless an equivalent undelivered eligibility event (`queue-room`, `merged`,
+  `queue-empty`, or `plan-capacity-restored`) is already open. First healthy samples stay silent;
+  unknown, stale, or partly-stale readings neither arm, clear nor trigger the transition;
+  delivered-but-unresolved events do not suppress a new recovery; `cell-register` clears any armed
+  episode.
+- **Limits:** A notification requests a fresh admission check only; the existing foreman lease,
+  live issue/plan checks, and `cell-register` remain authoritative. No staffing, scheduling,
+  provider, ceiling, gateway, host, or deployment changes.
+- **Checks:** Extended `tests/test_wake.py` (offline red proof on original code, then green across
+  ceiling -> stale -> recovery, reload idempotency, second episode, retry retaining `eventId`,
+  suppression by undelivered `queue-room`, ineligible conditions, and `cell-register` / foreman
+  lease authority).
+
 #### Remote-machine hand-off commands and git-ref transport, 2026-11-30
 
 Pull request [#3528](https://github.com/lushly-dev/afd/pull/3528), for

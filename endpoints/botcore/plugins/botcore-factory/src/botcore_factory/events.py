@@ -56,8 +56,13 @@ ANSWERED_BY = {
     "handoff-dropped": ("lane-enqueue", "lane-handoff", "lane-drop", "cell-park"),
     "handoff-waiting": ("lane-enqueue", "lane-handoff", "lane-drop", "cell-park"),
     "lane-error": ("lane-resume",),
+    "plan-capacity-restored": ("cell-register",),
     "queue-room": ("cell-register",),
 }
+#: Open events that already ask the foreman to recheck cell-start eligibility.
+ELIGIBILITY_EVENT_TYPES = frozenset(
+    {"queue-room", "merged", "queue-empty", "plan-capacity-restored"}
+)
 POLL_SECONDS = 0.25
 _ID = re.compile(r"ev-(\d+)")
 
@@ -72,6 +77,19 @@ def is_open(event: dict[str, Any]) -> bool:
 
 def open_events(state: dict[str, Any]) -> list[dict[str, Any]]:
     return [event for event in state["events"] if is_open(event)]
+
+
+def has_undelivered_eligibility_event(state: dict[str, Any]) -> bool:
+    """Whether an open eligibility signal has not yet been delivered to the foreman by either
+    ``lane-wait`` or the webhook (lushly-dev/afd#5010)."""
+    for event in open_events(state):
+        if event.get("type") not in ELIGIBILITY_EVENT_TYPES:
+            continue
+        delivered_wait = "foreman" in (event.get("deliveredTo") or ())
+        posted_webhook = bool((event.get("webhook") or {}).get("postedAt"))
+        if not delivered_wait and not posted_webhook:
+            return True
+    return False
 
 
 def emit(state: dict[str, Any], at: str, kind: str, **fields: Any) -> dict[str, Any]:

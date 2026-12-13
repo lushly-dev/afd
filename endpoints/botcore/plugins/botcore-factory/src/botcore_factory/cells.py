@@ -542,6 +542,9 @@ def register(
         cell.update(package)
         state["cells"].append(cell)
         answer(state, "cell-register", format_time(now))
+        tracker = state["lane"].get("planCapacity")
+        if isinstance(tracker, dict) and tracker.get("blocked"):
+            state["lane"]["planCapacity"] = {"blocked": False, "at": format_time(now)}
         profiles = [
             label.removeprefix("execution:")
             for issue in backlog.issues
