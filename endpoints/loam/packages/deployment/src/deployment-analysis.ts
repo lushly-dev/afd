@@ -34,6 +34,12 @@ import {
 } from './discover-approvals.js';
 import type { ResolvedPackEffect } from './pack-check.js';
 import { resolvePackForDeployment } from './pack-resolve.js';
+import {
+	normalizeSkillRelPath,
+	SKILL_CATALOG_MAX_BYTES,
+	type ValidatedSkill,
+	validateAppSkillsOnDisk,
+} from './skills.js';
 import { parseManifestToml } from './toml.js';
 import { isWithin, realish, withoutTrailingSlashes } from './tree.js';
 
@@ -100,6 +106,9 @@ export function desktopOrigins(platform: NodeJS.Platform = process.platform): {
 interface PackageState {
 	/** The kind the package says, read as data even when the manifest is refused. */
 	rawKind?: unknown;
+	/** Normalized `skills[].path` values read from raw `app-manifest.json`, even if `readManifest` fails. */
+	rawSkillPaths?: readonly string[];
+	rawHasSkills?: boolean;
 	manifest?: ManifestV5;
 }
 
@@ -112,9 +121,15 @@ export interface InstanceEffect {
 	mounted: boolean;
 	prefix?: string;
 	transport?: 'http' | 'stdio';
+	/** Normalized declared skill paths from raw `app-manifest.json` (used for exclusion even on refusal). */
+	rawSkillPaths?: readonly string[];
+	/** Whether raw `app-manifest.json` declared a `skills` property (used to omit refused skill packages on hosted). */
+	rawHasSkills?: boolean;
 	rawKind?: unknown;
 	/** The manifest, when `readManifest` accepted it: what its boot record is read from. */
 	manifest?: ManifestV5;
+	/** Validated `[[skills]]` files read pre-copy from the package (phase 8, 2.2). */
+	skills?: readonly ValidatedSkill[];
 }
 
 export interface DeploymentAnalysis {
@@ -158,8 +173,29 @@ async function readPackage(directory: string): Promise<{ state: PackageState; fo
 		return { state: {}, found: 'it holds no `app-manifest.json`' };
 	}
 	try {
-		const raw = JSON.parse(text) as { plugin?: { kind?: unknown } };
-		return { state: { rawKind: raw?.plugin?.kind } };
+		const raw = JSON.parse(text) as { plugin?: { kind?: unknown }; skills?: unknown };
+		const rawSkillPaths: string[] = [];
+		if (Array.isArray(raw?.skills)) {
+			for (const entry of raw.skills) {
+				if (
+					entry &&
+					typeof entry === 'object' &&
+					typeof (entry as { path?: unknown }).path === 'string'
+				) {
+					const normalized = normalizeSkillRelPath((entry as { path: string }).path);
+					if (normalized) rawSkillPaths.push(normalized);
+				}
+			}
+		}
+		const rawHasSkills =
+			raw !== null && typeof raw === 'object' && 'skills' in raw && raw.skills !== undefined;
+		return {
+			state: {
+				rawKind: raw?.plugin?.kind,
+				...(rawSkillPaths.length > 0 ? { rawSkillPaths } : {}),
+				...(rawHasSkills ? { rawHasSkills: true } : {}),
+			},
+		};
 	} catch {
 		return { state: {}, found: 'its `app-manifest.json` is not JSON' };
 	}
@@ -645,6 +681,8 @@ export async function analyzeDeployment(
 			packaged: !found,
 			mounted,
 			rawKind: state.rawKind,
+			...(state.rawSkillPaths ? { rawSkillPaths: state.rawSkillPaths } : {}),
+			...(state.rawHasSkills ? { rawHasSkills: true } : {}),
 			...(manifest ? { manifest } : {}),
 			...((entry.prefix ?? manifest?.mount?.prefix)
 				? { prefix: entry.prefix ?? manifest?.mount?.prefix }
@@ -669,6 +707,14 @@ export async function analyzeDeployment(
 			}
 			if (mounted && effect.transport) {
 				instanceRefusals.push(...transportFindings(id, entry, effect.transport));
+			}
+			if ((manifest.skills ?? []).length > 0) {
+				const validated = await validateAppSkillsOnDisk(directory, manifest, appKey(id));
+				if (validated.findings.length > 0) {
+					instanceRefusals.push(...validated.findings);
+				} else {
+					effect.skills = validated.skills;
+				}
 			}
 		}
 		if (desktop && mounted && effect.transport === 'stdio' && entry.command !== undefined) {
@@ -714,6 +760,55 @@ export async function analyzeDeployment(
 		}
 	}
 	instanceRefusals.push(...domainFindings(instances));
+	// Multi-instance skill deduplication and conflict check (phase 8 specification, 2.2, T3, D66):
+	// identical SHA-256 digests per `(plugin.id, skill.name)` deduplicate cleanly; differing bytes refuse
+	// and suppress that qualified skill across EVERY instance (including the first) while keeping unrelated skills.
+	const seenSkills = new Map<string, { instance: string; digest: string; totalBytes: number }>();
+	const conflictingSkills = new Set<string>();
+	for (const effect of instances) {
+		if (!effect.manifest || !effect.skills || effect.skills.length === 0) continue;
+		const pluginId = effect.manifest.plugin.id;
+		for (const skill of effect.skills) {
+			const qualified = `${pluginId}/${skill.name}`;
+			const existing = seenSkills.get(qualified);
+			if (!existing) {
+				seenSkills.set(qualified, {
+					instance: effect.id,
+					digest: skill.digest,
+					totalBytes: skill.totalBytes,
+				});
+			} else if (existing.digest !== skill.digest) {
+				conflictingSkills.add(qualified);
+				instanceRefusals.push({
+					code: 'DEPLOYMENT_SKILL_CONFLICT',
+					key: appKey(effect.id, '/skills'),
+					message: `Skill \`${qualified}\` in instance \`${effect.id}\` differs from instance \`${existing.instance}\`.`,
+					suggestion:
+						'Ensure all instances of the same app ship identical skill files, or remove the conflicting skill.',
+				});
+			}
+		}
+	}
+	if (conflictingSkills.size > 0) {
+		for (const effect of instances) {
+			if (!effect.manifest || !effect.skills) continue;
+			const pluginId = effect.manifest.plugin.id;
+			effect.skills = effect.skills.filter(
+				(skill) => !conflictingSkills.has(`${pluginId}/${skill.name}`)
+			);
+		}
+		for (const qualified of conflictingSkills) seenSkills.delete(qualified);
+	}
+	let deduplicatedSkillBytes = 0;
+	for (const entry of seenSkills.values()) deduplicatedSkillBytes += entry.totalBytes;
+	if (deduplicatedSkillBytes > SKILL_CATALOG_MAX_BYTES) {
+		refusals.push({
+			code: 'SKILL_LIMIT_EXCEEDED',
+			key: 'apps',
+			message: `Deployed app skills total ${deduplicatedSkillBytes} bytes, exceeding the ${SKILL_CATALOG_MAX_BYTES}-byte (256 KiB) catalog limit.`,
+			suggestion: 'Reduce total skill file sizes across deployed apps to 256 KiB or less.',
+		});
+	}
 	// The copilot's frame is served on the sandbox's origin (phase 5 specification, 3.2 and 10.2.2), with or without a
 	// view app; the desktop's sandbox is its own scheme.
 	if (

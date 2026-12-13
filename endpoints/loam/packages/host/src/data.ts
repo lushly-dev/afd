@@ -4,6 +4,7 @@
  * without `mountsOut`, since that file would hold the bearers' values (3.3); the mounts stay in memory.
  */
 
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -15,6 +16,8 @@ import { restrictAcls } from './acl.js';
 
 export const PUBLIC_DIRECTORY = 'public';
 export const SITE_DIRECTORY = join(PUBLIC_DIRECTORY, 'site');
+/** Private host-only directory for hosted app skill files (phase 8 specification, 2.2, T1): never served by `serveSite`. */
+export const SKILLS_DIRECTORY = 'skills';
 
 /**
  * Creates the data directory 0700 when it is missing, and on Windows makes the one it created private
@@ -78,9 +81,10 @@ export async function writeSite(options: {
 	sandboxOrigin?: string;
 	/** Optional precomputed hosted analysis matching `deployment` and `sandboxOrigin`. */
 	analysis?: DeploymentAnalysis;
-}): Promise<WriteDeploymentResult & { site: string }> {
+}): Promise<WriteDeploymentResult & { site: string; skills: string }> {
 	const publicDirectory = join(options.data, PUBLIC_DIRECTORY);
 	const site = join(options.data, SITE_DIRECTORY);
+	const skills = join(options.data, SKILLS_DIRECTORY);
 	await rm(publicDirectory, { recursive: true, force: true });
 	await mkdir(publicDirectory, { mode: 0o700 });
 	// Private before anything is written in it, so every file inherits that: on Windows a file takes
@@ -90,11 +94,18 @@ export async function writeSite(options: {
 		config: options.deployment,
 		dist: options.dist,
 		out: site,
+		skillsOut: skills,
 		// `--host hosted` (3.3): the projection names the hosted server; `loam-host` serves nothing else.
 		host: 'hosted',
 		...(options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }),
 		...(options.analysis === undefined ? {} : { analysis: options.analysis }),
 	});
-	if (written.ok) await makePrivate(publicDirectory);
-	return { ...written, site };
+	if (written.ok) {
+		await makePrivate(publicDirectory);
+		if (existsSync(skills)) {
+			if (process.platform === 'win32') restrictAcls([skills]);
+			await makePrivate(skills);
+		}
+	}
+	return { ...written, site, skills };
 }

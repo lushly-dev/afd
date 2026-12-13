@@ -12,6 +12,7 @@
 
 import type { KernelParts } from '@lushly-dev/loam-kernel';
 import { createInboundDispatcher, type InboundResponseV1 } from '@lushly-dev/loam-kernel/inbound';
+import { loadedDeployment } from './deployment.js';
 import { captureDesktopInvoke, type DesktopInvoke } from './desktop-ipc.js';
 
 /** The event's name on `window`, as the Rust host dispatches it. */
@@ -40,10 +41,30 @@ export async function startInbound(
 	invoke: DesktopInvoke | null = captureDesktopInvoke(target)
 ): Promise<() => void> {
 	if (!invoke || parts.kernel.lateFailure) return () => {};
-	const dispatcher = createInboundDispatcher({
-		agent: parts.kernel.agent,
-		commands: () => parts.inboundCommands(),
-	});
+	const loaded = loadedDeployment();
+	const hostSkills = loaded
+		? loaded.deployment.host?.skills
+		: (
+				(await target
+					.fetch?.('/deployment.json')
+					.then((r) => (r.ok ? r.json() : 0))
+					.catch(() => 0)) as { host?: { skills?: unknown } }
+			)?.host?.skills;
+	const dispatcher = createInboundDispatcher(
+		{
+			agent: parts.kernel.agent,
+			commands: () => parts.inboundCommands(),
+		},
+		{
+			skills: loaded
+				? {
+						enabled: hostSkills !== false,
+						...loaded,
+						appPort: (i) => parts.kernel.appPort(i),
+					}
+				: { enabled: hostSkills !== false },
+		}
+	);
 	const reply = (id: number, message: InboundResponseV1) =>
 		invoke('inbound_reply', { id, message });
 	const listener = (event: Event) => {

@@ -137,12 +137,16 @@ describe('the dispatcher (10.8)', () => {
 			id: next,
 			result: {
 				protocolVersion: INBOUND_PROTOCOL_VERSION,
-				capabilities: { tools: {} },
+				capabilities: {
+					tools: {},
+					resources: {},
+					experimental: { 'io.modelcontextprotocol/skills': {} },
+				},
 				serverInfo: { name: 'loam-desktop', version: '0.1.0' },
 			},
 		});
 		expect(await inbound.handle(request('ping'))).toEqual({ jsonrpc: '2.0', id: next, result: {} });
-		for (const method of ['server/discover', 'resources/list', 'prompts/list', 'tools/listx']) {
+		for (const method of ['server/discover', 'prompts/list', 'tools/listx']) {
 			const answer = await inbound.handle(request(method));
 			expect(answer, method).toMatchObject({ id: next, error: { code: -32601 } });
 		}

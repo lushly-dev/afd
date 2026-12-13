@@ -183,6 +183,8 @@ export const deploymentWriteCommand = defineCommand({
 		mountsOut: z.string().optional(),
 		/** A desktop copilot's providers, for the Rust host (phase 5 specification, 4.2). */
 		modelsOut: z.string().optional(),
+		/** Private directory for hosted app skill files (phase 8 specification, 2.2, T1). */
+		skillsOut: z.string().optional(),
 		/** The host that serves it (phase 6 specification, 3.3): set when the file names none. */
 		host: z.enum(['static', 'hosted', 'desktop']).optional(),
 	}),

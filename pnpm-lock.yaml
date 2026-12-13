@@ -632,6 +632,9 @@ importers:
 
   endpoints/loam/packages/deployment:
     dependencies:
+      '@lushly-dev/afd-server':
+        specifier: workspace:*
+        version: link:../../../../packages/server
       '@lushly-dev/loam-manifest':
         specifier: workspace:*
         version: link:../manifest

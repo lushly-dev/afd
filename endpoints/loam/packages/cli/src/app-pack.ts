@@ -5,6 +5,7 @@
 
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, posix, resolve, sep } from 'node:path';
+import { validateAppSkillsOnDisk } from '@lushly-dev/loam-deployment';
 import type { ManifestV5 } from '@lushly-dev/loam-manifest';
 import { type AppCheckOptions, appCheck } from './app-check.js';
 import type { AppCheckReport, Finding } from './check.js';
@@ -101,12 +102,31 @@ export async function appPack(options: AppPackOptions): Promise<AppPackResult> {
 		});
 	}
 
+	if ((manifest.skills ?? []).length > 0) {
+		const skillCheck = await validateAppSkillsOnDisk(root, manifest);
+		if (skillCheck.findings.length > 0) return refused(report, ...skillCheck.findings);
+	}
+
+	const skillPaths = new Set((manifest.skills ?? []).map((skill) => skill.path));
 	const escapes: Finding[] = [];
 	const copies = new Map<string, string>();
 	for (const path of packaged) {
+		const isSkill = skillPaths.has(path);
 		const listed = await listCopy(join(root, path), {
 			root,
 			skip: out,
+			noSymlinks: isSkill,
+			onSymlink(link) {
+				escapes.push({
+					code: 'SKILL_SYMLINK_REFUSED',
+					key: link
+						.slice(root.length + 1)
+						.split(sep)
+						.join('/'),
+					message: 'A symbolic link inside a skill directory is refused.',
+					suggestion: 'Replace symbolic links in skill directories with regular files.',
+				});
+			},
 			onEscape(link) {
 				escapes.push({
 					code: 'MANIFEST_PATH_ESCAPE',

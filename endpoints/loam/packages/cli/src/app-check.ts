@@ -124,9 +124,11 @@ export async function appCheck(options: AppCheckOptions = {}): Promise<AppCheckR
 		options.date !== undefined
 			? Date.parse(`${options.date}T00:00:00Z`)
 			: (options.now ?? Date.now());
-	const { files, symlinks } = await readAppTree(root);
+	const { files, symlinks, invalidUtf8, fileSizes } = await readAppTree(root, options.manifest);
 	const report = checkApp(files, {
 		symlinks,
+		...(invalidUtf8 ? { invalidUtf8 } : {}),
+		...(fileSizes ? { fileSizes } : {}),
 		surface,
 		now,
 		...(options.manifest ? { manifest: options.manifest } : {}),
@@ -147,8 +149,13 @@ export async function appCheck(options: AppCheckOptions = {}): Promise<AppCheckR
  * refusal.
  */
 export async function readAppManifest(dir: string, manifest?: string): Promise<ManifestV5> {
-	const { files, symlinks } = await readAppTree(resolve(dir));
-	const report = checkApp(files, { symlinks, ...(manifest ? { manifest } : {}) });
+	const { files, symlinks, invalidUtf8, fileSizes } = await readAppTree(resolve(dir), manifest);
+	const report = checkApp(files, {
+		symlinks,
+		...(invalidUtf8 ? { invalidUtf8 } : {}),
+		...(fileSizes ? { fileSizes } : {}),
+		...(manifest ? { manifest } : {}),
+	});
 	if (!report.manifest || !report.ok) {
 		const names = report.refusals.map((refusal) => `${refusal.code} at ${refusal.key}`);
 		throw new Error(`The manifest in ${dir} is refused: ${names.join(', ')}`);

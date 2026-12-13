@@ -3112,6 +3112,7 @@ export interface DeploymentV4 {
 	host?: {
 		kind?: 'static' | 'hosted' | 'desktop';
 		inbound?: boolean;
+		skills?: boolean;
 	};
 	copilot?: {
 		default?: string;
@@ -3427,6 +3428,7 @@ export interface ProjectionV4 {
 	host?: {
 		kind: 'static' | 'hosted' | 'desktop';
 		kernel?: 'api/kernel';
+		skills?: boolean;
 	};
 	copilot?: {
 		default: string;
@@ -3759,6 +3761,7 @@ export interface DeploymentV5 {
 	host?: {
 		kind?: 'static' | 'hosted' | 'desktop';
 		inbound?: boolean;
+		skills?: boolean;
 	};
 	copilot?: {
 		default?: string;
@@ -4088,6 +4091,7 @@ export interface ProjectionV5 {
 	host?: {
 		kind: 'static' | 'hosted' | 'desktop';
 		kernel?: 'api/kernel';
+		skills?: boolean;
 	};
 	copilot?: {
 		default: string;
@@ -4441,6 +4445,9 @@ export interface ServerConfigV1 {
 		directory?: string;
 		interval_hours?: number;
 		keep?: number;
+	};
+	skills?: {
+		emit?: boolean;
 	};
 }
 

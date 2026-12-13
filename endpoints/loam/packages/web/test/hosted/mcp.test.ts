@@ -418,4 +418,27 @@ describe('P6-H4: the MCP route and the well-known documents', () => {
 		);
 		expect(found).toEqual([]);
 	});
+
+	it('P8-S2: <base>mcp emits use-loam and deployed app skills while anonymous HTTP to app skill paths returns 404', async () => {
+		for (const path of [
+			`${BASE}apps/hello/skills-index.json`,
+			`${BASE}apps/hello/skills/hello-guide/SKILL.md`,
+		]) {
+			const res = await hosted(host, path);
+			expect(res.status, path).toBe(404);
+		}
+		const bearer = await tokenFor('bea@acme.example');
+		const client = await connect(bearer, 'modern');
+		try {
+			const listed = await client.request('skills/list', {});
+			const uris = ((listed.result?.skills ?? []) as Array<{ uri: string }>).map((s) => s.uri);
+			expect(uris).toContain('skill://use-loam/SKILL.md');
+			const read = await client.request('resources/read', { uri: 'skill://use-loam/SKILL.md' });
+			expect((read.result?.contents as Array<{ text?: string }>)?.[0]?.text).toContain(
+				'dev.loam/scope'
+			);
+		} finally {
+			await client.transport.disconnect();
+		}
+	});
 });

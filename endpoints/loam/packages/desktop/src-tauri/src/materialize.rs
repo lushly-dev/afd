@@ -36,6 +36,17 @@ const APP_MANIFEST_MAX: usize = 256 * 1024 * 1024;
 const PACKAGE_FILES_MAX: usize = 2000;
 const PACKAGE_FOLDERS_MAX: usize = 2000;
 const PACKAGE_BYTES_MAX: u64 = 256 * 1024 * 1024;
+/// Skill validation bounds and error codes (phase 8 specification, 2.2, T4).
+const SKILL_FILE_MAX_BYTES: usize = 65_536;
+const SKILL_MAX_FILES: usize = 16;
+const SKILL_MAX_PER_APP: usize = 8;
+const SKILL_CATALOG_MAX_BYTES: usize = 262_144;
+const SKILLS_INDEX_FILE: &str = "skills-index.json";
+pub const SKILL_NAME_RESERVED: &str = "SKILL_NAME_RESERVED";
+pub const SKILL_SYMLINK_REFUSED: &str = "SKILL_SYMLINK_REFUSED";
+pub const SKILL_INVALID_UTF8: &str = "SKILL_INVALID_UTF8";
+pub const SKILL_FRONTMATTER_INVALID: &str = "SKILL_FRONTMATTER_INVALID";
+pub const SKILL_LIMIT_EXCEEDED: &str = "SKILL_LIMIT_EXCEEDED";
 /// Instance ids the shell keeps (`read-deployment.ts`'s `reservedInstances`, 4.4's rule 2).
 const RESERVED_INSTANCES: &[&str] = &["shell", "loam", "p", "afd"];
 const PARTS: [&str; 3] = ["sidebar", "inspector", "panel"];
@@ -64,6 +75,8 @@ struct Package {
     instance: String,
     root: PathBuf,
     files: Vec<String>,
+    /// Host-generated `skills-index.json` when the app declares `[[skills]]` (phase 8 specification, 2.2).
+    skills_index: Option<String>,
 }
 
 /// The files the state materializes to, before any is written.
@@ -176,6 +189,301 @@ fn package_files(root: &Path) -> Result<Vec<String>, &'static str> {
     }
     files.sort();
     Ok(files)
+}
+
+fn is_reserved_skill_name(name: &str) -> bool {
+    name == "use-loam" || name.starts_with("loam-")
+}
+
+fn unquote_yaml_scalar(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return Some(inner.replace("''", "'"));
+    }
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        return serde_json::from_str::<String>(trimmed).ok();
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Validates `SKILL.md` YAML frontmatter per `spec/mcp-resources.md` S2:
+/// - Rejects UTF-8 BOM at byte 0
+/// - Requires opening `---` and closing `---`
+/// - Requires `name` matching `expected_name` and `description` of 1..=1024 Unicode scalar values.
+fn validate_skill_frontmatter(text: &str, expected_name: &str) -> Result<(), &'static str> {
+    if text.starts_with('\u{feff}') {
+        return Err(SKILL_FRONTMATTER_INVALID);
+    }
+    let after_open = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+        .ok_or(SKILL_FRONTMATTER_INVALID)?;
+    let mut fm_lines: Vec<&str> = Vec::new();
+    let mut closed = false;
+    for line in after_open.lines() {
+        let trimmed_cr = line.strip_suffix('\r').unwrap_or(line);
+        if trimmed_cr == "---" {
+            closed = true;
+            break;
+        }
+        fm_lines.push(trimmed_cr);
+    }
+    if !closed {
+        return Err(SKILL_FRONTMATTER_INVALID);
+    }
+
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+    let mut idx = 0;
+    while idx < fm_lines.len() {
+        let line = fm_lines[idx];
+        idx += 1;
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        // Only inspect top-level keys (column 0).
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let Some((key, rest)) = line.split_once(':') else {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        };
+        let key = key.trim();
+        let rest_trimmed = rest.trim();
+        let value = if matches!(rest_trimmed, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            let mut block: Vec<&str> = Vec::new();
+            while idx < fm_lines.len() {
+                let next = fm_lines[idx];
+                if next.starts_with(' ') || next.starts_with('\t') || next.trim().is_empty() {
+                    block.push(next.trim());
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            let joined = block.join(" ").trim().to_owned();
+            if joined.is_empty() {
+                None
+            } else {
+                Some(joined)
+            }
+        } else {
+            unquote_yaml_scalar(rest_trimmed)
+        };
+        match key {
+            "name" => name = value,
+            "description" => description = value,
+            _ => {}
+        }
+    }
+
+    if name.as_deref() != Some(expected_name) {
+        return Err(SKILL_FRONTMATTER_INVALID);
+    }
+    let Some(desc) = description else {
+        return Err(SKILL_FRONTMATTER_INVALID);
+    };
+    let len = desc.chars().count();
+    if len == 0 || len > 1024 {
+        return Err(SKILL_FRONTMATTER_INVALID);
+    }
+    Ok(())
+}
+
+/// Walks a single declared skill directory using `symlink_metadata` (refusing every symlink with
+/// `SKILL_SYMLINK_REFUSED`) and collects relative `/`-separated file paths.
+fn walk_skill_dir(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), &'static str> {
+    let entries = std::fs::read_dir(dir).map_err(|_| INVALID)?;
+    let mut names: Vec<std::ffi::OsString> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| INVALID)?;
+        names.push(entry.file_name());
+    }
+    names.sort();
+    for os_name in names {
+        let name = os_name.to_str().ok_or(SKILL_INVALID_UTF8)?;
+        if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/']) {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        }
+        let path = dir.join(&os_name);
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| INVALID)?;
+        if meta.file_type().is_symlink() {
+            return Err(SKILL_SYMLINK_REFUSED);
+        }
+        if meta.is_dir() {
+            walk_skill_dir(root, &path, out)?;
+        } else if meta.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| INVALID)?
+                .to_str()
+                .ok_or(SKILL_INVALID_UTF8)?
+                .replace('\\', "/");
+            out.push(rel);
+            if out.len() > SKILL_MAX_FILES {
+                return Err(SKILL_LIMIT_EXCEEDED);
+            }
+        } else {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+fn normalize_skill_rel_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') || raw.starts_with('/') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let mut trimmed = raw.trim_end_matches('/');
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for segment in trimmed.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+        out.push(segment);
+    }
+    Some(out.join("/"))
+}
+
+/// Returns true when `name` is 1–64 lowercase ASCII letters, digits, and non-leading/trailing/consecutive hyphens.
+fn is_valid_skill_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 64 {
+        return false;
+    }
+    let bytes = name.as_bytes();
+    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return false;
+    }
+    let mut prev_hyphen = false;
+    for &b in bytes {
+        let ok = b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if !ok || (b == b'-' && prev_hyphen) {
+            return false;
+        }
+        prev_hyphen = b == b'-';
+    }
+    true
+}
+
+/// Pre-validates declared `[[skills]]` in a package (symlink-free via `symlink_metadata`,
+/// strict UTF-8, `SKILL.md` frontmatter, 64 KiB/file, 16 files/skill, 8 skills/app, 256 KiB total)
+/// and returns the host-generated `skills-index.json` when the app declares skills.
+fn validate_and_index_skills(
+    package_root: &Path,
+    app_manifest: &Json,
+) -> Result<Option<String>, &'static str> {
+    let Some(Json::Arr(declared)) = app_manifest.get("skills") else {
+        return Ok(None);
+    };
+    if declared.is_empty() {
+        return Ok(None);
+    }
+    if declared.len() > SKILL_MAX_PER_APP {
+        return Err(SKILL_LIMIT_EXCEEDED);
+    }
+    let mut entries: Vec<(String, String, Vec<String>)> = Vec::with_capacity(declared.len());
+    let mut seen_names: HashSet<&str> = HashSet::new();
+    let mut total_bytes: usize = 0;
+    for skill in declared {
+        let name = skill.get("name").and_then(Json::as_str).ok_or(INVALID)?;
+        let raw_path = skill.get("path").and_then(Json::as_str).ok_or(INVALID)?;
+        if is_reserved_skill_name(name) {
+            return Err(SKILL_NAME_RESERVED);
+        }
+        if !is_valid_skill_name(name) {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        }
+        if !seen_names.insert(name) {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        }
+        let normalized = normalize_skill_rel_path(raw_path).ok_or(INVALID)?;
+        if normalized.rsplit('/').next() != Some(name) {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        }
+        // Verify every path component along `normalized` is a real directory (never a symlink).
+        let mut cursor = package_root.to_path_buf();
+        for segment in normalized.split('/') {
+            cursor.push(segment);
+            let meta = std::fs::symlink_metadata(&cursor).map_err(|_| INVALID)?;
+            if meta.file_type().is_symlink() {
+                return Err(SKILL_SYMLINK_REFUSED);
+            }
+            if !meta.is_dir() {
+                return Err(INVALID);
+            }
+        }
+        let mut skill_files = Vec::new();
+        walk_skill_dir(&cursor, &cursor, &mut skill_files)?;
+        skill_files.sort();
+        if skill_files.is_empty() {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        }
+        if !skill_files.iter().any(|rel| rel == "SKILL.md") {
+            return Err(SKILL_FRONTMATTER_INVALID);
+        }
+        for rel in &skill_files {
+            let full = under(&cursor, rel);
+            let meta = std::fs::symlink_metadata(&full).map_err(|_| INVALID)?;
+            if meta.file_type().is_symlink() {
+                return Err(SKILL_SYMLINK_REFUSED);
+            }
+            if meta.len() > SKILL_FILE_MAX_BYTES as u64 {
+                return Err(SKILL_LIMIT_EXCEEDED);
+            }
+            let bytes =
+                read_regular(&full, SKILL_FILE_MAX_BYTES).map_err(|_| SKILL_LIMIT_EXCEEDED)?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| SKILL_INVALID_UTF8)?;
+            if rel == "SKILL.md" {
+                validate_skill_frontmatter(text, name)?;
+            }
+            total_bytes = total_bytes
+                .checked_add(bytes.len())
+                .ok_or(SKILL_LIMIT_EXCEEDED)?;
+            if total_bytes > SKILL_CATALOG_MAX_BYTES {
+                return Err(SKILL_LIMIT_EXCEEDED);
+            }
+        }
+        entries.push((name.to_owned(), normalized, skill_files));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let doc = Json::obj([
+        ("version", Json::Int(1)),
+        (
+            "skills",
+            Json::Arr(
+                entries
+                    .into_iter()
+                    .map(|(name, path, rels)| {
+                        Json::obj([
+                            ("name", Json::Str(name)),
+                            ("path", Json::Str(path)),
+                            (
+                                "files",
+                                Json::Arr(rels.into_iter().map(Json::Str).collect()),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ]);
+    Ok(Some(js_json::pretty(&doc)))
 }
 
 /// JavaScript's truthiness, for the boot record's `!rail` and `!surfaces.sidebar`.
@@ -611,6 +919,13 @@ pub fn project_with_fallbacks(
                 }
                 mount = Some(Json::Obj(access));
             }
+            // Validate declared `[[skills]]` directories first so skill errors report their specific
+            // codes (`SKILL_SYMLINK_REFUSED`, `SKILL_INVALID_UTF8`, `SKILL_FRONTMATTER_INVALID`,
+            // `SKILL_LIMIT_EXCEEDED`, `SKILL_NAME_RESERVED`), then strip any package-supplied
+            // `skills-index.json` so only the host-generated index reaches `site/`.
+            let skills_index = validate_and_index_skills(&directory, &app_manifest)?;
+            let mut pkg_files = package_files(&directory)?;
+            pkg_files.retain(|file| file != SKILLS_INDEX_FILE);
             built.push(Built {
                 order: (plugin.id.clone(), app.id.clone()),
                 entry,
@@ -618,7 +933,8 @@ pub fn project_with_fallbacks(
                 mount,
                 package: Package {
                     instance: app.id.clone(),
-                    files: package_files(&directory)?,
+                    files: pkg_files,
+                    skills_index,
                     root: directory,
                 },
             });
@@ -630,7 +946,14 @@ pub fn project_with_fallbacks(
         ("id", Json::str(&state.workspace.id)),
         ("name", Json::str(&state.workspace.name)),
     ]);
-    let host = Json::obj([("kind", Json::str("desktop"))]);
+    let host = if state.skills_emit {
+        Json::obj([("kind", Json::str("desktop"))])
+    } else {
+        Json::obj([
+            ("kind", Json::str("desktop")),
+            ("skills", Json::Bool(false)),
+        ])
+    };
     // Each provider's id, kind and model, never its key or endpoint (phase 5 specification, 4.1).
     let copilot = state.copilot.as_ref().map(|copilot| {
         let default = copilot
@@ -792,6 +1115,10 @@ fn stage(staging: &Path, built: &Materialized, shell_build: &str) -> std::io::Re
             std::io::copy(&mut from, &mut copy)?;
             copy.sync_all()?;
         }
+        if let Some(index_json) = &package.skills_index {
+            std::fs::create_dir_all(&target)?;
+            write_synced(&target.join(SKILLS_INDEX_FILE), index_json.as_bytes())?;
+        }
     }
     write_synced(
         &staging.join(".loam-shell-build"),
@@ -946,6 +1273,22 @@ fn site_needs_reconcile(data: &Path, built: &Materialized, shell_build: &str) ->
         for file in &package.files {
             if !std::fs::symlink_metadata(under(&target, file)).is_ok_and(|meta| meta.is_file()) {
                 return true;
+            }
+        }
+        let index_path = target.join(SKILLS_INDEX_FILE);
+        match &package.skills_index {
+            Some(expected) => {
+                let Ok(actual) = read_regular(&index_path, SKILL_FILE_MAX_BYTES) else {
+                    return true;
+                };
+                if actual != expected.as_bytes() {
+                    return true;
+                }
+            }
+            None => {
+                if std::fs::symlink_metadata(&index_path).is_ok() {
+                    return true;
+                }
             }
         }
     }

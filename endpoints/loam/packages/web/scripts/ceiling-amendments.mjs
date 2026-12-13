@@ -1212,4 +1212,17 @@ export const CEILING_AMENDMENTS = Object.freeze([
 		approval: 'https://github.com/lushly-dev/afd/pull/4889#issuecomment-7602970447',
 		approvedOn: '2026-12-10',
 	},
+	{
+		row: 'inboundSkillsMinified',
+		from: null,
+		to: 119_260,
+		measured: 116_919,
+		reason:
+			"Phase 8 step 3b (#4990, D241): the desktop's lazy `inbound-skills` chunk (`@lushly-dev/afd-server/direct-skills` frontmatter/URI validation, `skills-index.json` loader, and embedded `use-loam` skill), loaded dynamically on the first `skills/*` or `resources/*` request",
+		amendment:
+			'endpoints/loam/docs/phases/8-guides/spec.md#71-amended-2026-12-12-step-3bs-inboundskillsminified-ceiling',
+		approvedBy: 'owner',
+		approval: 'https://github.com/lushly-dev/afd/pull/4985',
+		approvedOn: '2026-12-12',
+	},
 ]);

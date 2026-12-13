@@ -32,6 +32,9 @@ export type ServerDiscoveryV1 = Required<NonNullable<ServerConfigV1['discovery']
 /** `[backups]` with every default filled in (4.1); `directory` has none here, since its default is in the data directory. */
 export type ServerBackupsV1 = Required<Omit<NonNullable<ServerConfigV1['backups']>, 'directory'>>;
 
+/** `[skills]` with every default filled in (phase 8 specification, 2.2; D241). */
+export type ServerSkillsV1 = Required<NonNullable<ServerConfigV1['skills']>>;
+
 export const SERVER_LIMITS_V1: Readonly<ServerLimitsV1> = Object.freeze({
 	request_body_bytes: 1_048_576,
 	relay_response_bytes: 4_194_304,
@@ -58,6 +61,10 @@ export const SERVER_BACKUPS_V1: Readonly<ServerBackupsV1> = Object.freeze({
 	keep: 7,
 });
 
+export const SERVER_SKILLS_V1: Readonly<ServerSkillsV1> = Object.freeze({
+	emit: true,
+});
+
 export type ServerConfigRead =
 	| {
 			ok: true;
@@ -65,6 +72,7 @@ export type ServerConfigRead =
 			limits: ServerLimitsV1;
 			discovery: ServerDiscoveryV1;
 			backups: ServerBackupsV1;
+			skills: ServerSkillsV1;
 			warnings: ServerConfigRefusal[];
 	  }
 	| { ok: false; refusals: ServerConfigRefusal[]; warnings: ServerConfigRefusal[] };
@@ -86,6 +94,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 		'mcp',
 		'discovery',
 		'backups',
+		'skills',
 	],
 	'/tls': ['cert_file', 'key_file'],
 	'/sandbox': ['origin', 'listen'],
@@ -97,6 +106,7 @@ export const SERVER_ADMITTED_KEYS_V1: Readonly<Record<string, readonly string[]>
 	'/mcp': ['client_origins'],
 	'/discovery': Object.keys(SERVER_DISCOVERY_V1),
 	'/backups': [...Object.keys(SERVER_BACKUPS_V1), 'directory'],
+	'/skills': Object.keys(SERVER_SKILLS_V1),
 };
 
 function admittedFor(table: string): readonly string[] {
@@ -461,6 +471,9 @@ export function readServerConfig(json: unknown): ServerConfigRead {
 			enabled: server.backups?.enabled ?? SERVER_BACKUPS_V1.enabled,
 			interval_hours: server.backups?.interval_hours ?? SERVER_BACKUPS_V1.interval_hours,
 			keep: server.backups?.keep ?? SERVER_BACKUPS_V1.keep,
+		},
+		skills: {
+			emit: server.skills?.emit ?? SERVER_SKILLS_V1.emit,
 		},
 		warnings: [],
 	};

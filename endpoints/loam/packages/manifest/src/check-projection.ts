@@ -56,8 +56,9 @@ function admitted(value: unknown): boolean {
 function hostAdmitted(value: unknown): boolean {
 	if (value === undefined) return true;
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-	const { kind, kernel, ...rest } = value as Record<string, unknown>;
+	const { kind, kernel, skills, ...rest } = value as Record<string, unknown>;
 	if (Object.keys(rest).length > 0) return false;
+	if (skills !== undefined && typeof skills !== 'boolean') return false;
 	if (kind === 'hosted') return kernel === 'api/kernel';
 	return (kind === 'static' || kind === 'desktop') && kernel === undefined;
 }

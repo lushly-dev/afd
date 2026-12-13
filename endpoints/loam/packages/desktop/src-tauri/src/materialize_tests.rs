@@ -212,6 +212,7 @@ fn install(data: &Path, golden: &Json) -> DesktopState {
             name: text(workspace.get("name").unwrap()).to_owned(),
         },
         inbound: *inbound,
+        skills_emit: true,
         copilot: golden.get("copilot").map(|copilot| Copilot {
             default: copilot
                 .get("default")
@@ -1215,5 +1216,285 @@ fn p5_s9_6_reconcile_recovers_interrupted_app_only_js_upgrade_with_identical_gen
     assert_eq!(
         std::fs::read_to_string(data.path().join("site/.loam-bundles")).unwrap(),
         format!("notes {old_sha}\n")
+    );
+}
+
+#[test]
+fn p8_s3_materialize_generates_skills_index_overwriting_package_copy_and_respects_skills_emit() {
+    let data = crate::test_dir();
+    let profile = Profile::default_profile();
+    let sha = "a".repeat(64);
+    let root = data.path().join("plugins/notes").join(&sha);
+    write(
+        &root.join("plugin-manifest.json"),
+        br#"{"plugin_manifest_version":1,"plugin":{"id":"notes","title":"Notes","version":"1.0.0","description":"Notes."},"apps":[{"id":"notes","path":"apps/notes"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/app-manifest.json"),
+        br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Notes","version":"1.0.0","description":"Notes.","id":"notes","kind":"native","domains":["notes"]},"native":{"entry":"dist/native.js"},"skills":[{"name":"notes-guide","path":"skills/notes-guide"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/dist/native.js"),
+        b"export default {};\n",
+    );
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        b"---\nname: notes-guide\ndescription: Guide for notes.\n---\n\n# Notes\n",
+    );
+    write(
+        &root.join("apps/notes/skills/notes-guide/references/extra.md"),
+        b"# Extra\n",
+    );
+    // Package-supplied skills-index.json must be ignored and overwritten by the host.
+    write(
+        &root.join("apps/notes/skills-index.json"),
+        br#"{"version":1,"skills":[{"name":"use-loam","path":"../escape","files":["SKILL.md"]}]}"#,
+    );
+
+    let mut state = DesktopState::fresh();
+    state.plugins.push(InstalledPlugin {
+        id: "notes".into(),
+        bundle_sha256: sha.clone(),
+        engine: None,
+    });
+    let built_on = commit(data.path(), &state, &profile, "build-1").unwrap();
+    // Default skills_emit = true omits host.skills to keep golden parity.
+    assert!(!built_on.deployment.contains("\"skills\""));
+    let index_text =
+        std::fs::read_to_string(data.path().join("site/apps/notes/skills-index.json")).unwrap();
+    let index_val: serde_json::Value = serde_json::from_str(&index_text).unwrap();
+    assert_eq!(
+        index_val,
+        serde_json::json!({
+            "version": 1,
+            "skills": [{
+                "name": "notes-guide",
+                "path": "skills/notes-guide",
+                "files": ["SKILL.md", "references/extra.md"]
+            }]
+        })
+    );
+
+    // skills_emit = false emits host.skills: false in deployment.json.
+    state.skills_emit = false;
+    let built_off = commit(data.path(), &state, &profile, "build-1").unwrap();
+    let dep: serde_json::Value = serde_json::from_str(&built_off.deployment).unwrap();
+    assert_eq!(dep["host"]["skills"], serde_json::json!(false));
+
+    // Invalid UTF-8 in a skill file refuses materialization fail-closed.
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        &[0xff, 0xfe, 0x00],
+    );
+    assert!(commit(data.path(), &state, &profile, "build-1").is_err());
+
+    // Symlink inside a skill directory refuses materialization fail-closed.
+    #[cfg(unix)]
+    {
+        write(
+            &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+            b"---\nname: notes-guide\ndescription: Guide for notes.\n---\n\n# Notes\n",
+        );
+        std::os::unix::fs::symlink(
+            root.join("plugin-manifest.json"),
+            root.join("apps/notes/skills/notes-guide/leak.md"),
+        )
+        .unwrap();
+        let err = commit(data.path(), &state, &profile, "build-1")
+            .err()
+            .expect("symlink error");
+        assert_eq!(err, "SKILL_SYMLINK_REFUSED");
+    }
+}
+
+#[test]
+fn p8_s3_materialize_validates_skill_frontmatter_and_returns_exact_skill_error_codes() {
+    let data = crate::test_dir();
+    let profile = Profile::default_profile();
+    let sha = "b".repeat(64);
+    let root = data.path().join("plugins/notes").join(&sha);
+    write(
+        &root.join("plugin-manifest.json"),
+        br#"{"plugin_manifest_version":1,"plugin":{"id":"notes","title":"Notes","version":"1.0.0","description":"Notes."},"apps":[{"id":"notes","path":"apps/notes"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/app-manifest.json"),
+        br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Notes","version":"1.0.0","description":"Notes.","id":"notes","kind":"native","domains":["notes"]},"native":{"entry":"dist/native.js"},"skills":[{"name":"notes-guide","path":"skills/notes-guide"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/dist/native.js"),
+        b"export default {};\n",
+    );
+
+    let mut state = DesktopState::fresh();
+    state.plugins.push(InstalledPlugin {
+        id: "notes".into(),
+        bundle_sha256: sha,
+        engine: None,
+    });
+
+    // Missing frontmatter -> SKILL_FRONTMATTER_INVALID.
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        b"# No frontmatter here\n",
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("missing frontmatter"),
+        "SKILL_FRONTMATTER_INVALID"
+    );
+
+    // Mismatched frontmatter name -> SKILL_FRONTMATTER_INVALID.
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        b"---\nname: other-guide\ndescription: Wrong name.\n---\n\n# Body\n",
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("mismatched name"),
+        "SKILL_FRONTMATTER_INVALID"
+    );
+
+    // UTF-8 BOM at start of SKILL.md -> SKILL_FRONTMATTER_INVALID.
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        b"\xef\xbb\xbf---\nname: notes-guide\ndescription: BOM.\n---\n\n# Body\n",
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("bom frontmatter"),
+        "SKILL_FRONTMATTER_INVALID"
+    );
+
+    // Invalid UTF-8 bytes -> SKILL_INVALID_UTF8.
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        &[0xff, 0xfe, 0x00],
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("invalid utf8"),
+        "SKILL_INVALID_UTF8"
+    );
+
+    // Reserved skill name in manifest -> SKILL_NAME_RESERVED.
+    write(
+        &root.join("apps/notes/app-manifest.json"),
+        br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Notes","version":"1.0.0","description":"Notes.","id":"notes","kind":"native","domains":["notes"]},"native":{"entry":"dist/native.js"},"skills":[{"name":"use-loam","path":"skills/notes-guide"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        b"---\nname: use-loam\ndescription: Reserved.\n---\n\n# Body\n",
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("reserved skill name"),
+        "SKILL_NAME_RESERVED"
+    );
+}
+
+#[test]
+fn p8_s3_reconcile_repairs_missing_or_tampered_skills_index() {
+    let data = crate::test_dir();
+    let profile = Profile::default_profile();
+    let sha = "c".repeat(64);
+    let root = data.path().join("plugins/notes").join(&sha);
+    write(
+        &root.join("plugin-manifest.json"),
+        br#"{"plugin_manifest_version":1,"plugin":{"id":"notes","title":"Notes","version":"1.0.0","description":"Notes."},"apps":[{"id":"notes","path":"apps/notes"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/app-manifest.json"),
+        br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Notes","version":"1.0.0","description":"Notes.","id":"notes","kind":"native","domains":["notes"]},"native":{"entry":"dist/native.js"},"skills":[{"name":"notes-guide","path":"skills/notes-guide"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/dist/native.js"),
+        b"export default {};\n",
+    );
+    write(
+        &root.join("apps/notes/skills/notes-guide/SKILL.md"),
+        b"---\nname: notes-guide\ndescription: Guide for notes.\n---\n\n# Notes\n",
+    );
+
+    let mut state = DesktopState::fresh();
+    state.plugins.push(InstalledPlugin {
+        id: "notes".into(),
+        bundle_sha256: sha,
+        engine: None,
+    });
+    commit(data.path(), &state, &profile, "build-1").unwrap();
+    let index_path = data.path().join("site/apps/notes/skills-index.json");
+    let expected_index = std::fs::read(&index_path).unwrap();
+
+    // 1. Delete skills-index.json -> reconcile detects and restores it.
+    std::fs::remove_file(&index_path).unwrap();
+    let (_, rewrote_missing) = reconcile(data.path(), &state, &profile, "build-1").unwrap();
+    assert!(rewrote_missing);
+    assert_eq!(std::fs::read(&index_path).unwrap(), expected_index);
+
+    // 2. Tamper skills-index.json -> reconcile detects and restores it.
+    std::fs::write(&index_path, b"{\"version\":1,\"skills\":[]}\n").unwrap();
+    let (_, rewrote_tampered) = reconcile(data.path(), &state, &profile, "build-1").unwrap();
+    assert!(rewrote_tampered);
+    assert_eq!(std::fs::read(&index_path).unwrap(), expected_index);
+}
+
+#[test]
+fn p8_s3_materialize_rejects_invalid_skill_name_or_directory_mismatch() {
+    let data = crate::test_dir();
+    let profile = Profile::default_profile();
+    let sha = "d".repeat(64);
+    let root = data.path().join("plugins/notes").join(&sha);
+    write(
+        &root.join("plugin-manifest.json"),
+        br#"{"plugin_manifest_version":1,"plugin":{"id":"notes","title":"Notes","version":"1.0.0","description":"Notes."},"apps":[{"id":"notes","path":"apps/notes"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/dist/native.js"),
+        b"export default {};\n",
+    );
+
+    let mut state = DesktopState::fresh();
+    state.plugins.push(InstalledPlugin {
+        id: "notes".into(),
+        bundle_sha256: sha,
+        engine: None,
+    });
+
+    // Uppercase / invalid skill name -> SKILL_FRONTMATTER_INVALID.
+    write(
+        &root.join("apps/notes/app-manifest.json"),
+        br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Notes","version":"1.0.0","description":"Notes.","id":"notes","kind":"native","domains":["notes"]},"native":{"entry":"dist/native.js"},"skills":[{"name":"Notes_Guide","path":"skills/Notes_Guide"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/skills/Notes_Guide/SKILL.md"),
+        b"---\nname: Notes_Guide\ndescription: Invalid name.\n---\n\n# Body\n",
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("invalid skill name"),
+        "SKILL_FRONTMATTER_INVALID"
+    );
+
+    // Skill name does not match trailing directory segment -> SKILL_FRONTMATTER_INVALID.
+    write(
+        &root.join("apps/notes/app-manifest.json"),
+        br#"{"manifest_version":5,"protocol":1,"plugin":{"title":"Notes","version":"1.0.0","description":"Notes.","id":"notes","kind":"native","domains":["notes"]},"native":{"entry":"dist/native.js"},"skills":[{"name":"notes-guide","path":"skills/wrong-dir"}]}"#,
+    );
+    write(
+        &root.join("apps/notes/skills/wrong-dir/SKILL.md"),
+        b"---\nname: notes-guide\ndescription: Dir mismatch.\n---\n\n# Body\n",
+    );
+    assert_eq!(
+        project(data.path(), &state, &profile)
+            .err()
+            .expect("directory mismatch"),
+        "SKILL_FRONTMATTER_INVALID"
     );
 }

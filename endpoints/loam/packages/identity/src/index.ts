@@ -36,6 +36,7 @@ export {
 	type ConnectedAgentProjectsResultV1,
 	type ConnectedAgentV1,
 	connectAgent,
+	connectionOf,
 	endConnections,
 } from './connected-agents.js';
 export { JOIN_INVITATION_MS, joinLink } from './enrolment.js';

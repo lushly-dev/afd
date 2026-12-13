@@ -30,6 +30,9 @@ import {
 } from '@lushly-dev/afd-server/direct';
 import { SCOPE_FIELD } from '../scope/field.js';
 import type { CallOptions, LoamKernel, ScopeV1 } from '../types.js';
+import type { InboundSkillAppV1, InboundSkillsSourceV1, InboundSkillWarningV1 } from './skills.js';
+
+export type { InboundSkillAppV1, InboundSkillsSourceV1, InboundSkillWarningV1 };
 
 /** 5.1's labels, as the kernel tells them (`CallOptions.onLabels`). */
 type ResultLabelsV1 = Parameters<NonNullable<CallOptions['onLabels']>>[0];
@@ -140,6 +143,11 @@ export interface InboundSourceV1 {
 export interface InboundDispatcherOptions {
 	/** `initialize`'s `serverInfo`. */
 	serverInfo?: { name: string; version: string };
+	/**
+	 * Shell and deployed-app skill emission (phase 8 specification, 2.2; D241).
+	 * Omit to emit `use-loam` alone; pass `{ enabled: false, ... }` to disable skill emission.
+	 */
+	skills?: InboundSkillsSourceV1;
 }
 
 /** A JSON-RPC response the dispatcher sends back. */
@@ -226,6 +234,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type JsonRpcId = string | number | null;
 
+function failedData(cause: unknown) {
+	return {
+		code: 'COMMAND_FAILED',
+		message: cause instanceof Error ? cause.message : String(cause),
+		suggestion: 'Retry the call; if it persists, reload Loam',
+	};
+}
+
 function errorResponse(
 	id: JsonRpcId,
 	code: number,
@@ -283,9 +299,21 @@ export function createInboundDispatcher(
 	options: InboundDispatcherOptions = {}
 ): InboundDispatcherV1 {
 	const serverInfo = options.serverInfo ?? { name: 'loam-desktop', version: '0.1.0' };
+	const skillsEnabled = options.skills?.enabled !== false;
+	let skillHandler:
+		| Promise<(id: string | number, method: string, params: unknown) => InboundResponseV1>
+		| undefined;
 	let built:
 		| { from: InboundCommandsV1; registry: DirectCommandRegistry; names: string[] }
 		| undefined;
+
+	const loadSkills = () =>
+		(skillHandler ??= import('./skills.js')
+			.then((mod) => mod.createInboundSkillHandler(options.skills))
+			.catch((cause) => {
+				skillHandler = undefined;
+				throw cause;
+			}));
 
 	function registry(): { registry: DirectCommandRegistry; names: string[] } {
 		const from = source.commands();
@@ -331,11 +359,7 @@ export function createInboundDispatcher(
 			};
 			result = await registry().registry.execute(params.name, args, context);
 		} catch (cause) {
-			result = failure({
-				code: 'COMMAND_FAILED',
-				message: cause instanceof Error ? cause.message : String(cause),
-				suggestion: 'Retry the call; if it persists, reload Loam',
-			});
+			result = failure(failedData(cause));
 		}
 		// As AFD's router decides it: a pipeline by its steps, everything else by `success`.
 		const steps = isRecord(result) ? (result as { steps?: unknown }).steps : undefined;
@@ -386,11 +410,7 @@ export function createInboundDispatcher(
 				return await answer(id, message.method, message.params, agent);
 			} catch (cause) {
 				// Never a request left unanswered: the client would wait out the host's 60 s.
-				return errorResponse(id, -32603, 'Loam could not answer', {
-					code: 'COMMAND_FAILED',
-					message: cause instanceof Error ? cause.message : String(cause),
-					suggestion: 'Retry the call; if it persists, reload Loam',
-				});
+				return errorResponse(id, -32603, 'Loam could not answer', failedData(cause));
 			}
 		},
 	};
@@ -408,7 +428,13 @@ export function createInboundDispatcher(
 					id,
 					result: {
 						protocolVersion: INBOUND_PROTOCOL_VERSION,
-						capabilities: { tools: {} },
+						capabilities: skillsEnabled
+							? {
+									tools: {},
+									resources: {},
+									experimental: { 'io.modelcontextprotocol/skills': {} },
+								}
+							: { tools: {} },
 						serverInfo,
 					},
 				};
@@ -419,6 +445,9 @@ export function createInboundDispatcher(
 			case 'tools/call':
 				return callTool(id, params, agent);
 			default:
+				if (skillsEnabled && /^(?:skills|resources)\//.test(method)) {
+					return (await loadSkills())(id, method, params);
+				}
 				return errorResponse(id, -32601, `Method not found: ${method.slice(0, 64)}`);
 		}
 	}

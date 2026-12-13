@@ -31,6 +31,22 @@ describe('P6-E1: the server configuration, version 1 (3.2)', () => {
 		expect(read.discovery).toEqual(SERVER_DISCOVERY_V1);
 		expect(read.discovery).toEqual({ server_card: true, ai_catalog: false, agent_guide: false });
 		expect(read.backups).toEqual({ enabled: true, interval_hours: 24, keep: 7 });
+		expect(read.skills).toEqual({ emit: true });
+	});
+
+	it('P8-S2: reads [skills] emit boolean and refuses unknown keys under [skills]', () => {
+		const off = readServerConfig({ ...BASE, skills: { emit: false } });
+		expect(off.ok).toBe(true);
+		if (off.ok) expect(off.skills).toEqual({ emit: false });
+
+		const on = readServerConfig({ ...BASE, skills: { emit: true } });
+		expect(on.ok).toBe(true);
+		if (on.ok) expect(on.skills).toEqual({ emit: true });
+
+		expect(codes({ ...BASE, skills: { emit: 'no' } })).toContain('HOST_CONFIG_INVALID skills.emit');
+		expect(codes({ ...BASE, skills: { extra: true } })).toContain(
+			'HOST_CONFIG_INVALID skills.extra'
+		);
 	});
 
 	it('P6-E1: reads the full example of 3.2', () => {

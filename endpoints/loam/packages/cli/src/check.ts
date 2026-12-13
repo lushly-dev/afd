@@ -10,7 +10,13 @@ import { parseManifestToml } from '@lushly-dev/loam-deployment/toml';
 import { type ManifestV5, NOTICES_V1, TRUST_LINES_V1 } from '@lushly-dev/loam-manifest';
 import { fromJsonSchema, keyOf, readManifest } from '@lushly-dev/loam-manifest/validate';
 import type { z } from 'zod';
-import { type AppTree, builtFileFindings, type FileFinding, inlineSchemas } from './file-rules.js';
+import {
+	type AppTree,
+	builtFileFindings,
+	type FileFinding,
+	inlineSchemas,
+	skillContentFindings,
+} from './file-rules.js';
 
 export const DEFAULT_MANIFEST = 'loam-app.toml';
 
@@ -111,6 +117,8 @@ function overdueExperimentFindings(manifest: ManifestV5, now: number): Finding[]
 
 export interface CheckAppOptions {
 	symlinks?: AppTree['symlinks'];
+	invalidUtf8?: AppTree['invalidUtf8'];
+	fileSizes?: AppTree['fileSizes'];
 	/** The manifest's path in the map. */
 	manifest?: string;
 	/** `validateCommandSurface`, for a caller that can load it: its package needs Node.js. */
@@ -246,10 +254,27 @@ export function checkApp(
 		});
 	}
 
-	const tree: AppTree = { files, symlinks: options.symlinks ?? {} };
+	const tree: AppTree = {
+		files,
+		symlinks: options.symlinks ?? {},
+		...(options.invalidUtf8 ? { invalidUtf8: options.invalidUtf8 } : {}),
+		...(options.fileSizes ? { fileSizes: options.fileSizes } : {}),
+	};
 	const { inlined, findings } = inlineSchemas(raw, tree);
 	const built = builtFileFindings(raw, tree);
-	const fileRefusals = [...findings, ...built.refusals].map(asFinding);
+	const skills = skillContentFindings(raw, tree);
+	// When a skill path fails with `SKILL_SYMLINK_REFUSED`, prefer it over a core `MANIFEST_PATH_ESCAPE` on the same pointer.
+	const skillSymlinkPointers = new Set(
+		skills
+			.filter((finding) => finding.code === 'SKILL_SYMLINK_REFUSED')
+			.map((finding) => finding.pointer)
+	);
+	const mergedFileFindings = [
+		...findings.filter((finding) => !skillSymlinkPointers.has(finding.pointer)),
+		...skills,
+		...built.refusals,
+	];
+	const fileRefusals = mergedFileFindings.map(asFinding);
 	const read = readManifest(inlined);
 	// A path the file rules refused is reported once, under the rule that says why.
 	const refusedKeys = new Set(fileRefusals.map((finding) => finding.key));

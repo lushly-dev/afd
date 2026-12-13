@@ -340,9 +340,13 @@ Transcript summaries and any defects fixed are recorded in the phase 8 exit sess
 | --- | --- | --- | --- |
 | `jsMinified` / `jsGzip` (`web/scripts/budget.mjs`) | `374,050` / `112,170` | Unchanged ceilings; **<= 0 B delta** vs base build | Emitted skills live in `loam-host` (Node) and in desktop-only lazy `inbound`; nothing enters first paint |
 | `inboundMinified` (`web/scripts/budget.mjs`) | `46,110` (`45,197`, 913 B headroom) | Unchanged ceiling (`<= 46,110`) | Dynamically import `@lushly-dev/afd-server/direct-skills` on first `skills/*` or `resources/*` request |
-| `inboundSkillsMinified` (`web/scripts/budget.mjs`, **new**) | — | New measured row (step 3b measurement + ~2% headroom, recorded per D161) | Measures the dynamic `inbound-skills` chunk so lazy growth is budgeted rather than hidden from `budget.mjs:195` |
+| `inboundSkillsMinified` (`web/scripts/budget.mjs`, **new**) | `119,260` (`117,945`, ~1.1% headroom) | New measured row (step 3b measurement + ~2% headroom, recorded per D161) | Measures the dynamic `inbound-skills` chunk so lazy growth is budgeted rather than hidden from `budget.mjs:195` |
 | `copilotBuilderMinified` (`web/scripts/budget.mjs`) | `22,820` (`22,452`, 368 B headroom) | Unchanged ceiling; **<= 0 B delta** vs base build | Repository-app authoring lives in `loam-apps`, outside `builder-preamble.ts` |
 | `@lushly-dev/afd-server/direct` (`entry-points.test.ts`) | Existing `DIRECT_BUDGETS` | Unchanged ceilings; **<= 0 B delta** | Browser-safe skill surface ships at its own subpath `@lushly-dev/afd-server/direct-skills` with its own budget row |
+
+### 7.1 Amended 2026-12-12: step 3b's `inboundSkillsMinified` ceiling
+
+Phase 8 step 3b (`#4990`, D241, approved in [#4985](https://github.com/lushly-dev/afd/pull/4985)) adds the new `inboundSkillsMinified` row in `endpoints/loam/packages/web/scripts/budget.mjs` for the desktop-only lazy `inbound-skills` chunk (`@lushly-dev/afd-server/direct-skills` including YAML frontmatter parsing, WebCrypto SHA-256 hashing, `skills-index.json` validation, and the embedded `use-loam` shell skill). Measured at **117,945** bytes minified; ceiling set to **119,260** bytes (within ~2% headroom, rounded up to 10 bytes per D161). First paint (`jsMinified` / `jsGzip`), `inboundMinified` (`45,996` of `46,110`), and `copilotBuilderMinified` remain unchanged.
 
 ## 8. Out of scope, and the seams reserved
 

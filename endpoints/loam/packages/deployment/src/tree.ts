@@ -58,6 +58,12 @@ export interface CopyOptions {
 	root: string;
 	/** Not copied, with everything below it. */
 	skip?: string;
+	/** Relative `/`-separated paths (files or directories) excluded from the copy. */
+	exclude?: ReadonlySet<string>;
+	/** Refuse every symbolic link (including internal ones) instead of following it. */
+	noSymlinks?: boolean;
+	/** Called when `noSymlinks` is true and a symbolic link is encountered. */
+	onSymlink?(link: string): void;
 	/** Called with a link that leaves `root`, leads to nothing or loops, which is not copied. */
 	onEscape(link: string): void;
 }
@@ -68,8 +74,22 @@ export async function listCopy(
 	options: CopyOptions
 ): Promise<Array<{ source: string; path: string }>> {
 	const copies: Array<{ source: string; path: string }> = [];
+	const excluded = options.exclude ? [...options.exclude] : [];
+	const isExcludedRel = (rel: string): boolean => {
+		if (rel === '' || excluded.length === 0) return false;
+		for (const item of excluded) {
+			if (rel === item || rel.startsWith(`${item}/`)) return true;
+		}
+		return false;
+	};
+	const isExcludedFull = (full: string): boolean => {
+		if (excluded.length === 0) return false;
+		const rel = relative(options.root, full).split(sep).join('/');
+		return rel !== '' && !rel.startsWith('..') && isExcludedRel(rel);
+	};
 	const visitDir = async (full: string, path: string, within: readonly string[]): Promise<void> => {
 		const here = await realpath(full);
+		if (isExcludedFull(here)) return;
 		const entries = await readdir(full, { withFileTypes: true });
 		// Another package left in the tree, such as hello's for another manifest, is not part of this.
 		if (path !== '' && entries.some((entry) => entry.name === OUTPUT_MARKER)) return;
@@ -80,7 +100,12 @@ export async function listCopy(
 			const childFull = join(full, name);
 			if (options.skip && isWithin(childFull, options.skip)) continue;
 			const childPath = path ? `${path}/${name}` : name;
+			if (isExcludedRel(childPath) || isExcludedFull(childFull)) continue;
 			if (entry.isSymbolicLink()) {
+				if (options.noSymlinks) {
+					(options.onSymlink ?? options.onEscape)(childFull);
+					continue;
+				}
 				const target = await linkTarget(childFull);
 				if (
 					target === undefined ||
@@ -90,6 +115,7 @@ export async function listCopy(
 					options.onEscape(childFull);
 					continue;
 				}
+				if (isExcludedFull(target)) continue;
 				await visitAny(target, childPath, nextWithin);
 			} else if (entry.isDirectory()) {
 				await visitDir(childFull, childPath, nextWithin);
@@ -100,13 +126,19 @@ export async function listCopy(
 	};
 	const visitAny = async (full: string, path: string, within: readonly string[]): Promise<void> => {
 		if (options.skip && isWithin(full, options.skip)) return;
+		if (isExcludedRel(path) || isExcludedFull(full)) return;
 		const info = await lstat(full);
 		if (info.isSymbolicLink()) {
+			if (options.noSymlinks) {
+				(options.onSymlink ?? options.onEscape)(full);
+				return;
+			}
 			const target = await linkTarget(full);
 			if (target === undefined || !isWithin(target, options.root) || within.includes(target)) {
 				options.onEscape(full);
 				return;
 			}
+			if (isExcludedFull(target)) return;
 			await visitAny(target, path, within);
 		} else if (info.isDirectory()) {
 			await visitDir(full, path, within);

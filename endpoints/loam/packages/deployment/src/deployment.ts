@@ -40,6 +40,12 @@ import {
 	secretPaths,
 } from './deployment-analysis.js';
 import type { ResolvedPackEffect } from './pack-check.js';
+import {
+	buildSkillsIndexJson,
+	normalizeSkillRelPath,
+	SKILLS_INDEX_FILE,
+	type ValidatedSkill,
+} from './skills.js';
 import { copyListed, isWithin, listCopy, OUTPUT_MARKER, realish, replaceable } from './tree.js';
 
 export {
@@ -87,6 +93,11 @@ export interface WriteDeploymentOptions {
 	platform?: NodeJS.Platform;
 	/** Optional precomputed analysis from the caller (same config, `host`, and `sandboxOrigin`), to skip re-reading. */
 	analysis?: DeploymentAnalysis;
+	/**
+	 * Private host-only directory for hosted skill files (phase 8 specification, 2.2, T1): mode `0700`,
+	 * strictly outside `--out` (`<data>/public/site`) so anonymous HTTP can never read them.
+	 */
+	skillsOut?: string;
 }
 
 export type WriteDeploymentResult =
@@ -270,10 +281,12 @@ export function projectionOf(
 					? 3
 					: 2;
 	const isHostVersion = version === 4 || version === 5;
+	const skillsDisabled =
+		isHostVersion && (deployment as DeploymentV4 | DeploymentV5).host?.skills === false;
 	const host: ProjectionV5['host'] = isHostVersion
 		? kind === 'hosted'
-			? { kind, kernel: 'api/kernel' }
-			: { kind }
+			? { kind, kernel: 'api/kernel', ...(skillsDisabled ? { skills: false } : {}) }
+			: { kind, ...(skillsDisabled ? { skills: false } : {}) }
 		: undefined;
 	// The copilot's providers: each one's id, kind and model, never its key or endpoint (phase 5 specification, 4.1).
 	const providers =
@@ -606,6 +619,31 @@ async function pathRefusals(
 			);
 		}
 	}
+	if (options.skillsOut) {
+		const skillsOut = await realish(options.skillsOut);
+		const served = [out, dist, ...packages];
+		if (
+			secrets.some((secret) => isWithin(secret, skillsOut) || isWithin(skillsOut, secret)) ||
+			served.some((directory) => isWithin(skillsOut, directory) || isWithin(directory, skillsOut))
+		) {
+			found.push(
+				pathRefusal(
+					'--skills-out',
+					'`--skills-out` overlaps `--out`, `--dist`, a package, or a credential.',
+					'Write private skill files to a dedicated directory outside `--out`.'
+				)
+			);
+		}
+		if (!(await replaceable(skillsOut))) {
+			found.push(
+				pathRefusal(
+					'--skills-out',
+					'`--skills-out` holds files `loam deployment write` did not write.',
+					'Choose an empty directory; an earlier skill store there is replaced.'
+				)
+			);
+		}
+	}
 	return found;
 }
 
@@ -619,12 +657,14 @@ function samePath(a: string, b: string, platform: NodeJS.Platform | undefined): 
 /** What will be copied, listed first, so a problem found here costs nothing. A link leaving is skipped. */
 async function planCopy(
 	from: string,
-	key: string
+	key: string,
+	exclude?: ReadonlySet<string>
 ): Promise<{ copies: Array<{ source: string; path: string }>; skipped: DeploymentFinding[] }> {
 	const root = await realish(from);
 	const skipped: DeploymentFinding[] = [];
 	const copies = await listCopy(root, {
 		root,
+		...(exclude && exclude.size > 0 ? { exclude } : {}),
 		onEscape() {
 			skipped.push({
 				code: 'APP_PACKAGE_LINK_SKIPPED',
@@ -635,6 +675,25 @@ async function planCopy(
 		},
 	});
 	return { copies, skipped };
+}
+
+/** Writes pre-validated skill bytes under `root/<skill.path>/<file>`, creating dirs at `dirMode` and files at `fileMode`. */
+async function writeValidatedSkills(
+	root: string,
+	skills: readonly ValidatedSkill[],
+	dirMode?: number,
+	fileMode?: number
+): Promise<void> {
+	for (const skill of skills) {
+		for (const file of skill.files) {
+			const target = join(root, ...skill.path.split('/'), ...file.path.split('/'));
+			await mkdir(dirname(target), {
+				recursive: true,
+				...(dirMode !== undefined ? { mode: dirMode } : {}),
+			});
+			await writeFile(target, file.bytes, fileMode !== undefined ? { mode: fileMode } : undefined);
+		}
+	}
 }
 
 export async function writeDeployment(
@@ -700,6 +759,32 @@ export async function writeDeployment(
 			),
 		]);
 	}
+	const hosted = analysis.host === 'hosted';
+	const refusedIds = new Set(
+		projection.apps.filter((app) => app.boot?.refusal != null).map((app) => app.instance)
+	);
+	const hasHostedSkills = analysis.instances.some(
+		(effect) =>
+			effect.packaged && !refusedIds.has(effect.id) && effect.skills && effect.skills.length > 0
+	);
+	if (hosted && hasHostedSkills && !options.skillsOut) {
+		return stop([
+			pathRefusal(
+				'--skills-out',
+				'A hosted deployment with app skills needs `--skills-out`: skill files must be written outside `--out` so they are never served anonymously.',
+				'Add `--skills-out <dir>` pointing to a private directory outside `--out`.'
+			),
+		]);
+	}
+	if (options.skillsOut && !hosted) {
+		return stop([
+			pathRefusal(
+				'--skills-out',
+				'Only a hosted deployment writes private skill files to `--skills-out`.',
+				'Drop `--skills-out`, or write the deployment with `--host hosted`.'
+			),
+		]);
+	}
 	// The sandbox origin frames a view, a mounted instance's `ui://` view (phase 5 specification, 9.3; D169), the
 	// copilot's runtime (3.2) and the renderer frame of a worker app (phase 7 specification, 3.2). The builder opens a
 	// draft as a worker app in any shell, whatever the deployment lists, so `frame-src` names the sandbox origin
@@ -732,18 +817,73 @@ export async function writeDeployment(
 	const host = await planCopy(dist, '--dist');
 	const packages = await Promise.all(
 		analysis.instances
-			.filter(({ packaged }) => packaged)
-			.map(async ({ id, directory }) => ({
-				id,
-				...(await planCopy(directory, appKey(id, '/package'))),
-			}))
+			.filter(
+				(effect) =>
+					effect.packaged &&
+					!(
+						hosted &&
+						refusedIds.has(effect.id) &&
+						(effect.rawHasSkills || (effect.manifest?.skills?.length ?? 0) > 0)
+					)
+			)
+			.map(async (effect) => {
+				// Always exclude package-supplied `skills-index.json` and declared `[[skills]]` directories
+				// (including raw paths from refused manifests) from generic `listCopy`: validated skill bytes
+				// are written separately (never to `public/site` on `--host hosted`, and with a host-generated
+				// `skills-index.json` on `--host desktop`).
+				const excluded = new Set<string>([SKILLS_INDEX_FILE]);
+				for (const rawPath of effect.rawSkillPaths ?? []) excluded.add(rawPath);
+				for (const declared of effect.manifest?.skills ?? []) {
+					const normalized = normalizeSkillRelPath(declared.path);
+					if (normalized) excluded.add(normalized);
+				}
+				return {
+					id: effect.id,
+					effect,
+					...(await planCopy(effect.directory, appKey(effect.id, '/package'), excluded)),
+				};
+			})
 	);
 	warnings.push(...host.skipped, ...packages.flatMap(({ skipped }) => skipped));
 
 	await rm(out, { recursive: true, force: true });
 	await mkdir(out, { recursive: true });
 	await copyListed(host.copies, out);
-	for (const { id, copies } of packages) await copyListed(copies, join(out, 'apps', id));
+	for (const { id, effect, copies } of packages) {
+		const appOut = join(out, 'apps', id);
+		await copyListed(copies, appOut);
+		// For non-hosted deployments, write pre-validated skill bytes (no symlinks, strict UTF-8)
+		// and host-generate `skills-index.json` on desktop (phase 8 specification, 2.2).
+		if (!hosted && !refusedIds.has(id) && effect.skills && effect.skills.length > 0) {
+			await writeValidatedSkills(appOut, effect.skills);
+			if (desktop) {
+				await writeFile(join(appOut, SKILLS_INDEX_FILE), buildSkillsIndexJson(effect.skills));
+			}
+		}
+	}
+	if (options.skillsOut) {
+		const skillsOut = await realish(options.skillsOut);
+		await rm(skillsOut, { recursive: true, force: true });
+		const withSkills = packages.filter(
+			({ id, effect }) => !refusedIds.has(id) && effect.skills && effect.skills.length > 0
+		);
+		if (withSkills.length > 0) {
+			await mkdir(skillsOut, { recursive: true, mode: 0o700 });
+			for (const { id, effect } of withSkills) {
+				const instanceSkillsDir = join(skillsOut, id);
+				await mkdir(instanceSkillsDir, { recursive: true, mode: 0o700 });
+				await writeValidatedSkills(
+					instanceSkillsDir,
+					effect.skills as readonly ValidatedSkill[],
+					0o700,
+					0o600
+				);
+			}
+			await writeFile(join(skillsOut, OUTPUT_MARKER), 'Written by loam deployment write.\n', {
+				mode: 0o600,
+			});
+		}
+	}
 	// Stage-B sanitized pack manifests (phase 5 specification, 9.6): ONLY the sanitized `pack-manifest.json`
 	// is written under `packs/<id>/` — NEVER raw pack files, `.mcp.json`, scripts, or `suggestedToml`.
 	for (const pack of analysis.packs) {

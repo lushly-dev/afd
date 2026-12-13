@@ -141,6 +141,9 @@
 				},
 				"inbound": {
 					"type": "boolean"
+				},
+				"skills": {
+					"type": "boolean"
 				}
 			},
 			"additionalProperties": false

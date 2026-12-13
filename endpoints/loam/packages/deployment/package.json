@@ -18,6 +18,10 @@
 			"types": "./dist/frame-policy.d.ts",
 			"import": "./dist/frame-policy.js"
 		},
+		"./skill-uri": {
+			"types": "./dist/skill-uri.d.ts",
+			"import": "./dist/skill-uri.js"
+		},
 		"./toml": {
 			"types": "./dist/toml.d.ts",
 			"import": "./dist/toml.js"
@@ -30,6 +34,7 @@
 		"test": "vitest run"
 	},
 	"dependencies": {
+		"@lushly-dev/afd-server": "workspace:*",
 		"@lushly-dev/loam-manifest": "workspace:*",
 		"smol-toml": "^1.9.1"
 	},

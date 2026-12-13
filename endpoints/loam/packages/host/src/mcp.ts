@@ -30,6 +30,7 @@ import {
 } from '@lushly-dev/afd-server';
 import type { MountAccess } from '@lushly-dev/loam-deployment';
 import {
+	connectionOf,
 	createServerKernel,
 	type McpProviderV1,
 	membershipOf,
@@ -48,6 +49,7 @@ import {
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
+import { SKILLS_DIRECTORY } from './data.js';
 import { originAllowed } from './gate.js';
 import { INERT_POLICY } from './headers.js';
 import {
@@ -66,6 +68,7 @@ import { createHostServices, type MintedServices } from './module-services.js';
 import type { HostProvider } from './provider.js';
 import { createRelay, type Relay, type RelayInstance } from './relay/route.js';
 import { serveSite } from './site.js';
+import { buildHostedSkillCatalog } from './skills.js';
 
 /** Served over MCP by the hosted server (phase 6 section 7, widened by phase 5 step 16, 10.1.5); never in a browser's graph. */
 export const HOSTED_MCP_COMMANDS = Object.freeze([
@@ -406,6 +409,10 @@ export async function openHostedMcp(options: {
 	mounts: readonly MountAccess[];
 	/** Structured operational log writer (8.4 relay pre-session refusal metrics). */
 	log?: HostLogWriter;
+	/** Private host-only skills directory (`<data>/skills`, phase 8 specification, 2.2). Default: `<data>/skills`. */
+	skillsDir?: string;
+	/** Whether `<base>mcp` emits skills (`[skills] emit`, default `true`). */
+	skillsEmit?: boolean;
 }): Promise<HostedMcp> {
 	const { data, origin, basePath, provider } = options;
 	const clientOrigins = options.clientOrigins ?? [];
@@ -472,6 +479,23 @@ export async function openHostedMcp(options: {
 				},
 			},
 		};
+		const emitSkills = options.skillsEmit !== false && options.projection.host?.skills !== false;
+		const skillCatalog = emitSkills
+			? await buildHostedSkillCatalog({
+					skillsDir: options.skillsDir ?? join(data, SKILLS_DIRECTORY),
+					site: options.site,
+					projection: options.projection,
+					baseUrl: `${origin}${basePath}`,
+					warn(warning) {
+						if (options.log) {
+							logHostEvent(options.log, 'skills-warning', {
+								code: warning.code,
+								...(warning.instance ? { instance: warning.instance } : {}),
+							});
+						}
+					},
+				})
+			: undefined;
 		handler = createMcpHandler({
 			name: 'loam',
 			version: hostVersion(),
@@ -479,6 +503,41 @@ export async function openHostedMcp(options: {
 			middleware: [commandsRunning.middleware, ...mcp.middleware, recordActor],
 			contextFields: [...mcp.contextFields],
 			auth: wrappedAuth,
+			...(skillCatalog ? { skills: skillCatalog } : {}),
+			// Phase 8 T7: verify live connected-agent standing and workspace membership directly against
+			// the store on every skills/* and resources/* request without minting a principal in PrincipalRegistry.
+			authorize: async (credentials) => {
+				if (!credentials.clientId || !credentials.subject) {
+					return {
+						ok: false,
+						code: 'AGENT_NOT_CONNECTED',
+						message: 'This app is not connected to the workspace for you',
+					};
+				}
+				const adapter = await providerOf.adapter();
+				const row = await connectionOf(
+					adapter,
+					providerOf.workspace,
+					credentials.clientId,
+					credentials.subject
+				);
+				if (row?.status !== 'active') {
+					return {
+						ok: false,
+						code: 'AGENT_NOT_CONNECTED',
+						message: 'This app is not connected to the workspace for you',
+					};
+				}
+				const membership = await membershipOf(adapter, providerOf.workspace, credentials.subject);
+				if (membership === null) {
+					return {
+						ok: false,
+						code: 'WORKSPACE_NOT_MEMBER',
+						message: 'You are not a member of this workspace',
+					};
+				}
+				return { ok: true };
+			},
 			// Each command its own tool, so `tools/list` is the served list and AFD's meta-tools (7, P6-H4).
 			toolStrategy: 'individual',
 			allowedHosts: [new URL(origin).hostname],

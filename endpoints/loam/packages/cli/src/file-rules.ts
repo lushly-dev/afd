@@ -1,8 +1,11 @@
 /**
  * @fileoverview The rules `path-inside-root` and `files` of spec/plugin-manifest.md, over a map of
  * files rather than a disk, so `checkApp` stays pure. Also Loam's built files: `native.entry`,
- * `view.handlers` and `ui.resources[].path`. No Node.js builtin.
+ * `view.handlers` and `ui.resources[].path`, and Loam's skill content rules (phase 8, 2.2). No Node.js builtin.
  */
+
+import { parseFrontmatter } from '@lushly-dev/afd-server/direct-skills';
+import { skillResourceKey } from '@lushly-dev/loam-deployment/skill-uri';
 
 /**
  * `value` without its trailing `/`s, as `value.replace(/\/+$/, '')` gave it, in linear time: that pattern backtracks
@@ -20,6 +23,10 @@ export interface AppTree {
 	files: Readonly<Record<string, string>>;
 	/** A link's path to its target, relative to the link's directory, as on disk. */
 	symlinks: Readonly<Record<string, string>>;
+	/** Paths whose raw bytes failed strict UTF-8 decoding when read from disk. */
+	invalidUtf8?: ReadonlySet<string>;
+	/** Exact byte lengths on disk, keyed by relative path, when read from disk. */
+	fileSizes?: Readonly<Record<string, number>>;
 }
 
 export interface FileFinding {
@@ -305,4 +312,203 @@ export function builtFileFindings(
 		}
 	}
 	return { refusals, warnings };
+}
+
+const SKILL_FILE_MAX_BYTES = 65_536;
+const SKILL_MAX_FILES = 16;
+const SKILL_MAX_PER_APP = 8;
+const SKILL_CATALOG_MAX_BYTES = 262_144;
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const utf8Encoder = new TextEncoder();
+
+function normalizeSkillDirPath(raw: string): string | undefined {
+	if (raw.length === 0 || raw.includes('\0') || raw.includes('\\') || DRIVE.test(raw)) {
+		return undefined;
+	}
+	if (raw.startsWith('/')) return undefined;
+	let trimmed = withoutTrailingSlashes(raw);
+	while (trimmed.startsWith('./')) trimmed = trimmed.slice(2);
+	if (trimmed.length === 0) return undefined;
+	const segments = trimmed.split('/');
+	if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+		return undefined;
+	}
+	return segments.join('/');
+}
+
+/**
+ * Loam's skill content rules (phase 8 specification, 2.2, T3–T4), pure over `AppTree` so `checkApp`
+ * stays browser-safe: refuses any symlink on or inside a skill directory, invalid UTF-8, byte/count
+ * limits (64 KiB/file, 16 files/skill, 8 skills/app, 256 KiB total), and AFD `SkillCatalog`
+ * frontmatter and relative resource URI rules.
+ */
+export function skillContentFindings(raw: unknown, tree: AppTree): FileFinding[] {
+	const skills = list(table(raw).skills);
+	if (skills.length === 0) return [];
+	const findings: FileFinding[] = [];
+	if (skills.length > SKILL_MAX_PER_APP) {
+		findings.push({
+			code: 'SKILL_LIMIT_EXCEEDED',
+			pointer: '/skills',
+			message: `This app declares ${skills.length} skills, exceeding the maximum of ${SKILL_MAX_PER_APP} skills per app.`,
+			suggestion: `Declare at most ${SKILL_MAX_PER_APP} \`[[skills]]\` entries per app.`,
+		});
+	}
+	let totalBytes = 0;
+	skills.forEach((skill, index) => {
+		const rawPath = skill.path;
+		if (typeof rawPath !== 'string') return;
+		const pointer = `/skills/${index}/path`;
+		const normalized = normalizeSkillDirPath(rawPath);
+		if (normalized === undefined) return;
+
+		// Reject any symlink on any path component of `skill.path` or inside the skill directory.
+		const segments = normalized.split('/');
+		let prefix = '';
+		for (const segment of segments) {
+			prefix = prefix ? `${prefix}/${segment}` : segment;
+			if (tree.symlinks[prefix] !== undefined) {
+				findings.push({
+					code: 'SKILL_SYMLINK_REFUSED',
+					pointer,
+					message: `\`${rawPath}\` traverses a symbolic link at \`${prefix}\`, which is refused for skill directories.`,
+					suggestion: 'Replace symbolic links in the skill directory with regular files.',
+				});
+				return;
+			}
+		}
+		const dirPrefix = `${normalized}/`;
+		const nestedLink = Object.keys(tree.symlinks).find((link) => link.startsWith(dirPrefix));
+		if (nestedLink !== undefined) {
+			findings.push({
+				code: 'SKILL_SYMLINK_REFUSED',
+				pointer,
+				message: `Skill directory \`${normalized}\` contains a symbolic link at \`${nestedLink.slice(dirPrefix.length)}\`.`,
+				suggestion: 'Replace symbolic links in skill directories with regular files.',
+			});
+			return;
+		}
+
+		// Collect every file inside the skill directory (including any flagged invalid UTF-8).
+		const allPaths = new Set<string>();
+		for (const file of Object.keys(tree.files)) {
+			if (file.startsWith(dirPrefix)) allPaths.add(file);
+		}
+		if (tree.invalidUtf8) {
+			for (const file of tree.invalidUtf8) {
+				if (file.startsWith(dirPrefix)) allPaths.add(file);
+			}
+		}
+		if (allPaths.size === 0) return;
+
+		if (allPaths.size > SKILL_MAX_FILES) {
+			findings.push({
+				code: 'SKILL_LIMIT_EXCEEDED',
+				pointer,
+				message: `Skill \`${normalized}\` has ${allPaths.size} files, exceeding the maximum of ${SKILL_MAX_FILES} files per skill.`,
+				suggestion: `Keep at most ${SKILL_MAX_FILES} files in each skill directory.`,
+			});
+			return;
+		}
+
+		const relFiles: string[] = [];
+		for (const full of [...allPaths].sort()) {
+			const rel = full.slice(dirPrefix.length);
+			relFiles.push(rel);
+			const text = tree.files[full];
+			if (tree.invalidUtf8?.has(full) || (text !== undefined && !text.isWellFormed())) {
+				findings.push({
+					code: 'SKILL_INVALID_UTF8',
+					pointer,
+					message: `Skill file \`${full}\` is not valid UTF-8.`,
+					suggestion: 'Encode every skill file as valid UTF-8 text.',
+				});
+				return;
+			}
+			const bytes =
+				tree.fileSizes?.[full] ?? (text !== undefined ? utf8Encoder.encode(text).byteLength : 0);
+			if (bytes > SKILL_FILE_MAX_BYTES) {
+				findings.push({
+					code: 'SKILL_LIMIT_EXCEEDED',
+					pointer,
+					message: `Skill file \`${full}\` is ${bytes} bytes, exceeding the ${SKILL_FILE_MAX_BYTES}-byte (64 KiB) limit.`,
+					suggestion: 'Keep every skill file at or under 64 KiB.',
+				});
+				return;
+			}
+			totalBytes += bytes;
+		}
+
+		const skillMdText = tree.files[`${dirPrefix}SKILL.md`];
+		if (skillMdText === undefined) return;
+
+		const lastSegment = segments[segments.length - 1] as string;
+		let frontmatter: Record<string, unknown>;
+		try {
+			frontmatter = parseFrontmatter(skillMdText);
+		} catch (error) {
+			findings.push({
+				code: 'SKILL_FRONTMATTER_INVALID',
+				pointer,
+				message: `\`${dirPrefix}SKILL.md\` frontmatter is invalid: ${error instanceof Error ? error.message : String(error)}.`,
+				suggestion:
+					'Give `SKILL.md` YAML frontmatter with `name` matching the skill name and a 1–1,024 character `description`.',
+			});
+			return;
+		}
+		const fmName = frontmatter.name;
+		const fmDesc = frontmatter.description;
+		const expectedName = typeof skill.name === 'string' ? skill.name : lastSegment;
+		if (
+			typeof fmName !== 'string' ||
+			fmName.length < 1 ||
+			fmName.length > 64 ||
+			!SKILL_NAME_RE.test(fmName) ||
+			fmName !== lastSegment ||
+			fmName !== expectedName
+		) {
+			findings.push({
+				code: 'SKILL_FRONTMATTER_INVALID',
+				pointer,
+				message: `\`${dirPrefix}SKILL.md\` frontmatter \`name\` must match \`${expectedName}\`.`,
+				suggestion: `Set \`name: ${expectedName}\` in \`${dirPrefix}SKILL.md\` frontmatter.`,
+			});
+			return;
+		}
+		if (typeof fmDesc !== 'string' || fmDesc.length === 0 || [...fmDesc].length > 1024) {
+			findings.push({
+				code: 'SKILL_FRONTMATTER_INVALID',
+				pointer,
+				message: `\`${dirPrefix}SKILL.md\` frontmatter needs a \`description\` of 1 to 1,024 characters.`,
+				suggestion:
+					'Add a non-empty `description` string (at most 1,024 characters) to `SKILL.md` frontmatter.',
+			});
+			return;
+		}
+
+		const seenKeys = new Set<string>();
+		for (const rel of relFiles) {
+			const key = skillResourceKey(fmName, rel);
+			if (key === undefined || seenKeys.has(key)) {
+				findings.push({
+					code: 'SKILL_FRONTMATTER_INVALID',
+					pointer,
+					message: `Skill resource path \`${rel}\` is invalid or duplicates another normalized resource URI.`,
+					suggestion: 'Use distinct, clean relative file paths inside the skill directory.',
+				});
+				return;
+			}
+			seenKeys.add(key);
+		}
+	});
+
+	if (totalBytes > SKILL_CATALOG_MAX_BYTES) {
+		findings.push({
+			code: 'SKILL_LIMIT_EXCEEDED',
+			pointer: '/skills',
+			message: `This app's skills total ${totalBytes} bytes, exceeding the ${SKILL_CATALOG_MAX_BYTES}-byte (256 KiB) catalog limit.`,
+			suggestion: 'Reduce skill file sizes so the catalog stays at or under 256 KiB.',
+		});
+	}
+	return findings;
 }

@@ -282,3 +282,44 @@ describe("P6-E1: a version 4 identity path never shadows the hosted server's own
 		).toBe(true);
 	});
 });
+
+describe('P8-S3: optional host.skills boolean across v4 and v5 deployments and projections (D241)', () => {
+	it('P8-S3: admits boolean [host] skills in deployment v4/v5 and refuses non-boolean values', () => {
+		for (const version of [4, 5]) {
+			for (const skills of [true, false]) {
+				const read = readDeployment({
+					...file({ kind: 'desktop', skills }),
+					deployment_version: version,
+				});
+				expect(read.ok, `v${version} skills=${String(skills)}`).toBe(true);
+			}
+			const bad = readDeployment({
+				...file({ kind: 'desktop', skills: 'yes' }),
+				deployment_version: version,
+			});
+			expect(bad.ok, `v${version} bad`).toBe(false);
+		}
+	});
+
+	it('P8-S3: projection v4/v5 schemas and readProjection agree on host.skills', () => {
+		const ajv = schemaAjv();
+		for (const version of [4, 5] as const) {
+			const validate = ajv.getSchema(readSchema('projection', version).$id);
+			if (!validate) throw new Error(`projection.v${version}.json is not compiled`);
+			const cases = [
+				{ kind: 'desktop', skills: false },
+				{ kind: 'desktop', skills: true },
+				{ kind: 'static', skills: false },
+				{ kind: 'hosted', kernel: 'api/kernel', skills: false },
+				{ kind: 'desktop', skills: 'false' },
+				{ kind: 'hosted', kernel: 'api/kernel', skills: 0 },
+			];
+			for (const host of cases) {
+				const json = { ...PROJECTION, deployment_version: version, host };
+				expect(readProjection(json).ok, `v${version} ${JSON.stringify(host)}`).toBe(
+					validate(json) === true
+				);
+			}
+		}
+	});
+});
