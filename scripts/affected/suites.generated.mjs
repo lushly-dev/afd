@@ -1459,7 +1459,7 @@ export const SUITES = [
 			"pg_dump",
 			"softhsm2-util"
 		],
-		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends, and 17 daily), the per-feature and wasm32-wasip2 clippy legs, the AVX2 check of the onnx job's runner, the Umbel Windows suite (clippy and workspace tests minus PostgreSQL) and the Loam OS host's Windows suite, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM and MSRV 1.97 checks",
+		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends, and 17 daily), the per-feature and wasm32-wasip2 clippy legs, the AVX2 check of the onnx job's runner, the Umbel Windows suite (clippy and workspace tests minus PostgreSQL) and the Loam OS host's Windows suite, plugin isolation, and daily macOS guides, PostgreSQL 18 + SoftHSM and MSRV 1.97 checks",
 		"steps": [
 			{
 				"gate": "host",
@@ -1803,6 +1803,45 @@ export const SUITES = [
 					"job": "Umbel embed (onnx)",
 					"leg": "Umbel embed (onnx)",
 					"step": "Test (umbel-embed, onnx)"
+				}
+			},
+			{
+				"gate": "guides",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo build --locked -p umbel-hook --bin umbel-hook",
+				"origin": {
+					"job": "Umbel guides (${{ matrix.os }})",
+					"leg": null,
+					"step": "Build umbel-hook for guide walk"
+				}
+			},
+			{
+				"gate": "guides",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --no-fail-fast -p umbel --test it -- guide_references::",
+				"origin": {
+					"job": "Umbel guides (${{ matrix.os }})",
+					"leg": null,
+					"step": "Test (generated guide references)"
+				}
+			},
+			{
+				"gate": "guides",
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --no-fail-fast -p umbel-first-party --test it -- guide_walk::",
+				"origin": {
+					"job": "Umbel guides (${{ matrix.os }})",
+					"leg": null,
+					"step": "Test (guide walk)"
 				}
 			},
 			{

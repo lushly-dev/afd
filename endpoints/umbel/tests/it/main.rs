@@ -69,6 +69,7 @@ mod events_index;
 mod events_scale;
 mod first_class_plugins;
 mod grants;
+mod guide_references;
 #[cfg(all(feature = "component", feature = "mounted", feature = "cli"))]
 mod hello_three_ways;
 mod host_redaction;

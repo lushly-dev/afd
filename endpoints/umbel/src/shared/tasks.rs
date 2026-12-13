@@ -1113,8 +1113,8 @@ use kept::{
     waiting_for,
 };
 mod space;
-#[cfg(test)]
-use space::TASK_SPACES_UNSUPPORTED;
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use space::TASK_SPACES_UNSUPPORTED;
 use space::{filter_for, space_of, spaces_not_a_task};
 
 #[cfg(test)]

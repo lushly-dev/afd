@@ -509,13 +509,30 @@ const SUITE_CONFIG = [
 		workflow: 'umbel.yml',
 		tools: ['cargo', 'initdb', 'postgres', 'psql', 'pg_dump', 'softhsm2-util'],
 		remote:
-			"Linux (including PostgreSQL 16, 18 and 19 backends, and 17 daily), the per-feature and wasm32-wasip2 clippy legs, the AVX2 check of the onnx job's runner, the Umbel Windows suite (clippy and workspace tests minus PostgreSQL) and the Loam OS host's Windows suite, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM and MSRV 1.97 checks",
+			"Linux (including PostgreSQL 16, 18 and 19 backends, and 17 daily), the per-feature and wasm32-wasip2 clippy legs, the AVX2 check of the onnx job's runner, the Umbel Windows suite (clippy and workspace tests minus PostgreSQL) and the Loam OS host's Windows suite, plugin isolation, and daily macOS guides, PostgreSQL 18 + SoftHSM and MSRV 1.97 checks",
 		extract(wf) {
 			requireGate(wf, 'host');
 			requireGate(wf, 'loamos');
 			requireGate(wf, 'conformance');
 			requireGate(wf, 'embedonnx');
+			requireGate(wf, 'guides');
 			const cwd = wf.jobs.check.defaultWorkingDirectory;
+			const guidesCwd = wf.jobs.guides?.defaultWorkingDirectory;
+			const guidesSteps = [
+				findStep(wf, 'guides', (s) =>
+					s.run.startsWith('cargo build --locked -p umbel-hook --bin umbel-hook')
+				),
+				findStep(wf, 'guides', (s) =>
+					s.run.startsWith(
+						'cargo test --locked --no-fail-fast -p umbel --test it -- guide_references::'
+					)
+				),
+				findStep(wf, 'guides', (s) =>
+					s.run.startsWith(
+						'cargo test --locked --no-fail-fast -p umbel-first-party --test it -- guide_walk::'
+					)
+				),
+			].map((step) => local(step, { gate: 'guides', tools: ['cargo'], cwd: guidesCwd }));
 			// The `embed-onnx` job's cargo steps (#4097); its AVX2 step reads the runner's
 			// /proc/cpuinfo, which says nothing of the machine running verify.
 			const embedOnnxCwd = wf.jobs['embed-onnx']?.defaultWorkingDirectory;
@@ -740,6 +757,7 @@ const SUITE_CONFIG = [
 					cwd,
 				}),
 				...embedOnnxSteps,
+				...guidesSteps,
 				...loamOsSteps,
 				...confSteps,
 			];

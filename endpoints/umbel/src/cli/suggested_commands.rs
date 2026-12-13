@@ -90,6 +90,16 @@ fn builtins(registered: &mut Registered) {
         .seal()
         .unwrap();
     registry_commands(&host.registry(), registered);
+    // `guide-reference` is a dev-only workspace-free CLI command dispatched in `cli::unsealed`
+    // rather than registered on a sealed host (`loam-os` asserts the sealed CLI built-in set).
+    #[cfg(feature = "testkit")]
+    {
+        let guide = crate::guide_reference::command();
+        registered.names.insert(guide.definition.name.clone());
+        registered
+            .known
+            .insert(guide.definition.name, properties(&guide.schema));
+    }
 }
 
 /// The commands `registry` holds, and of those the ones the command line runs (`expose.cli`,

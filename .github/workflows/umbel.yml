@@ -17,6 +17,7 @@ on:
       - 'packages/server/**'
       - 'packages/testing/**'
       - '.cargo/config.toml'
+      - 'endpoints/umbel/docs/guides/**'
       - 'foundations/specimen/defaults/pack/**'
       - 'foundations/specimen/fixtures/pack/**'
       - 'foundations/specimen/schema/pack/**'
@@ -49,6 +50,7 @@ on:
       - 'packages/server/**'
       - 'packages/testing/**'
       - '.cargo/config.toml'
+      - 'endpoints/umbel/docs/guides/**'
       - 'foundations/specimen/defaults/pack/**'
       - 'foundations/specimen/fixtures/pack/**'
       - 'foundations/specimen/schema/pack/**'
@@ -69,6 +71,11 @@ on:
   schedule:
     - cron: '53 7 * * *'
   workflow_dispatch:
+    inputs:
+      guide_walk_release:
+        description: Optional release tag (e.g. umbel-v0.1.0-preview.1) for the networked guide-walk check
+        required: false
+        type: string
   workflow_call:
 
 permissions:
@@ -107,6 +114,7 @@ jobs:
       loamos: ${{ steps.loamos.outputs.run }}
       conformance: ${{ steps.conformance.outputs.run }}
       embedonnx: ${{ steps.embedonnx.outputs.run }}
+      guides: ${{ steps.guides.outputs.run }}
     env:
       AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
       AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
@@ -136,6 +144,11 @@ jobs:
       # breaks only the `embed-onnx` build is found by the daily run, which always runs this job.
       - id: embedonnx
         run: node scripts/affected.mjs gate --path endpoints/umbel/embed/ --path endpoints/umbel/store/ --path endpoints/umbel/src/meaning.rs --path endpoints/umbel/src/workspace/records.rs --path endpoints/umbel/clippy.toml --path endpoints/umbel/Cargo.toml --path endpoints/umbel/Cargo.lock --path endpoints/umbel/rust-toolchain.toml --path .cargo/config.toml --path .github/workflows/umbel.yml
+      # Phase 7 step 7 (D255, section 9.2): runs generated guide-reference parity and the
+      # guide-walk suite when guide pages, host/SDK/first-party/hook code, schemas, README or
+      # this workflow change. Guide-only edits trigger this gate without the full host matrix.
+      - id: guides
+        run: node scripts/affected.mjs gate --path endpoints/umbel/docs/guides/ --path endpoints/umbel/src/ --path endpoints/umbel/first-party/ --path endpoints/umbel/adapters/hook/ --path endpoints/umbel/sdk/ --path endpoints/umbel/store/ --path endpoints/umbel/schemas/ --path endpoints/umbel/README.md --path endpoints/umbel/Cargo.toml --path endpoints/umbel/Cargo.lock --path endpoints/umbel/rust-toolchain.toml --path .cargo/config.toml --path packages/rust/ --path .github/workflows/umbel.yml
 
   check:
     name: Umbel (fmt, clippy, test)
@@ -532,9 +545,11 @@ jobs:
         env:
           UMBEL_EXIT_REPORT: ${{ runner.temp }}/memory-exit-report.json
           UMBEL_CURATOR_EXIT_REPORT: ${{ runner.temp }}/curator-exit-report.json
-        # The hosted exit's tests (phase 5 step 12) run in the `hosted` job, on Linux alone.
+        # The hosted exit's tests (phase 5 step 12) run in the `hosted` job, on Linux alone; the
+        # shell-executing guide walk (phase 7 step 7) runs in the `guides` job below (its static
+        # marker, allowance and skill cross-check tests still run here and on Windows).
         run: |
-          cargo test --locked --no-fail-fast -p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook -- --skip exit_hosted:: --skip hosted_leaks:: --skip hosted_not_request_path::
+          cargo test --locked --no-fail-fast -p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook -- --skip exit_hosted:: --skip hosted_leaks:: --skip hosted_not_request_path:: --skip guide_walk::walk_all_guides
       - name: Upload the exit reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -578,6 +593,45 @@ jobs:
       - name: Test
         run: |
           cargo test --locked --no-fail-fast -p umbel-first-party --test it -- exit_hosted:: hosted_leaks:: hosted_not_request_path::
+
+  # Phase 7 step 7 (D255, section 9.2): generated reference parity and the guide-walk test
+  # (offline on pull requests and the merge queue on Linux; macOS added on schedule and
+  # workflow_dispatch; set `guide_walk_release` on workflow_dispatch for the networked form).
+  guides:
+    name: Umbel guides (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.guides == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: endpoints/umbel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/umbel
+          key: guides
+      - name: Build umbel-hook for guide walk
+        run: cargo build --locked -p umbel-hook --bin umbel-hook
+      - name: Test (generated guide references)
+        run: 'cargo test --locked --no-fail-fast -p umbel --test it -- guide_references::'
+      - name: Test (guide walk)
+        env:
+          UMBEL_GUIDE_WALK_RELEASE: ${{ inputs.guide_walk_release || '' }}
+        run: 'cargo test --locked --no-fail-fast -p umbel-first-party --test it -- guide_walk::'
 
   # `umbel-embed` with its `onnx` provider (#4097), which no other job builds: the workspace legs
   # run default features and `umbel-first-party` only forwards `embed-onnx`. The provider links
