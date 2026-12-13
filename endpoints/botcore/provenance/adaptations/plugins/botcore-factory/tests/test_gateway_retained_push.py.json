@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_retained_push.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "10de9036dd878b8d34a78d66527093f355150375861265510faf1c6924e37d6e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Isolate each retained effect regression for independent replay (#5076)"
+}

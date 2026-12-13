@@ -55,6 +55,7 @@ from botcore_factory.gateway.admission import (
 )
 from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release, iso
 from botcore_factory.gateway.intake import read_trust, unaccepted
+from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.labels import PARKED
 
 if TYPE_CHECKING:
@@ -840,6 +841,11 @@ def issue_reserve(  # noqa: PLR0913 - reservation acquisition inputs
         from botcore_factory.gateway import claim_commit
 
         holder = _authenticated_holder(gw)
+        require_writable(
+            gw.state,
+            repo,
+            issues=[int(n) for n in membership.split(",")] if membership else [number],
+        )
         ttl = ttl_seconds if ttl_seconds is not None else gw.config.reservations.ttl_seconds
         max_ttl = gw.config.reservations.max_ttl_seconds
         if ttl > max_ttl:
@@ -1327,6 +1333,7 @@ def issue_reservation_release(
 
     with gw.state.lock:
         gw.repo(repo)
+        require_writable(gw.state, repo, issues=[number])
         writers.refuse_writer(gw, "issue-reservation-release")
         from botcore_factory.gateway import claim_commit
 
@@ -1345,6 +1352,7 @@ def issue_reservation_release(
                 reasoning=f"Issue {repo}#{number} has no active reservation to release",
             )
         assert isinstance(active, dict)
+        require_writable(gw.state, repo, issues=sorted(claim_commit._members(active)))
         if active.get("holder") != holder and not (gw.route == "owner" and force):
             raise refuse(
                 "NOT_HOLDER",

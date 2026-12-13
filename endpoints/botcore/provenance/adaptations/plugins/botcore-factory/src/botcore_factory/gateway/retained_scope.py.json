@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/retained_scope.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "08e034fb48fd2d2fae6f378b9673b99f11e90ad2da3947491eb2fe38f817599a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Fence writer issuance and replacement for pending and retained work (#5076).; Fence gateway effects for a retained assignment under independent authorization (#5076); Check all overlapping gateway mutations and preserve unrelated recovery after restart (#5076); Preserve pending targets before retries, replacement, eviction and startup reconciliation (#5076); Protect resolved release and pending push targets and reconcile disjoint review revocations (#5076); Separate post-fence review deferral from unresolved prior writes on resume (#5076)"
+}

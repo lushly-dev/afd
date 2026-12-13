@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "e57d4186c0f24c1695aaa4db11c29be9bb83167a35a1b1888314ee8b2679b436",
+  "current_import_sha256": "7735794ac98e8e3e7d8cc52ced9974feef1d3a97d2886068bd16d92e6990d42b",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Writer tokens for the factory gateway, step 1a of #4365"
+  "import_reason": "Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Disk receipts record their trigger and the space before a run (#4535); gateway claims record the token that made them (#4080); Writer tokens for the factory gateway, step 1a of #4365; Fence gateway effects for a retained assignment under independent authorization (#5076)"
 }

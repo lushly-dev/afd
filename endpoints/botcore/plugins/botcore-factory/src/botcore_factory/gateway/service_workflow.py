@@ -289,7 +289,10 @@ def workflow_rerun(
     from botcore_factory.gateway.service import refuse
 
     gw.repo(repo)
+    from botcore_factory.gateway.retained_scope import require_pull
+
     pull = gw.pull_or_refuse(repo, number)
+    require_pull(gw.state, repo, pull)
     state = gw.pull_state(pull)
     if state != "open":
         raise refuse(

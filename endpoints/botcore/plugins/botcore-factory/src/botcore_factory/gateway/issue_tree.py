@@ -21,6 +21,7 @@ from afd import CommandResult, error, success
 
 from botcore_factory.gateway import owner_holds
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
+from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.service import DEDUPE, Gateway, Refusal, refuse, unkeyed
 
 #: An ``issue-set`` input left out, which leaves that field as it is (``None`` clears it).
@@ -106,6 +107,8 @@ def issue_create(  # noqa: PLR0913 - the command's inputs
     follow_up_only: bool = False,
 ) -> CommandResult[Any]:
     gateway.repo(repo)
+    if parent is not None:
+        require_writable(gateway.state, repo, issues=[parent])
     owner_holds.owner_labels_or_refuse(gateway, labels, had=())
     if follow_up_only:
         follow_up_or_refuse(labels, parent, dedupe_key)
@@ -212,6 +215,7 @@ def _complete(  # noqa: PLR0913 - a retried filing's inputs
     dedupe_key: str,
 ) -> CommandResult[Any]:
     """A retried filing: set the type or parent the issue still lacks, then answer it."""
+    require_writable(gateway.state, repo, issues=[number])
     issue = gateway.issue_or_refuse(repo, number)
     has_type, has_parent = issue.get("type"), issue.get("parent")
     set_type = kind is not None and has_type is None
@@ -255,6 +259,8 @@ def issue_set(  # noqa: PLR0913 - the command's inputs
 ) -> CommandResult[Any]:
     """Change or clear an issue's type, parent or assignees; ``KEEP`` leaves a field as it is."""
     gateway.repo(repo)
+    if isinstance(parent, int):
+        require_writable(gateway.state, repo, issues=[parent])
     if type is KEEP and parent is KEEP and assignees is KEEP and add_assignees is KEEP:
         raise refuse(
             "VALIDATION_ERROR",
@@ -268,6 +274,7 @@ def issue_set(  # noqa: PLR0913 - the command's inputs
             "issue-set cannot combine assignees and add_assignees in one call",
             "Pass assignees to replace the full list, or add_assignees to add without replacing",
         )
+    require_writable(gateway.state, repo, issues=[number])
     issue = gateway.issue_or_refuse(repo, number)
     previous: dict[str, Any] = {"type": issue.get("type"), "parent": issue.get("parent")}
     kind = previous["type"] if type is KEEP else type
@@ -294,6 +301,11 @@ def issue_set(  # noqa: PLR0913 - the command's inputs
         previous["assignees"] = prev_assignees
         target_assignees = list(prev_assignees)
     new_type, new_parent = kind != previous["type"], above != previous["parent"]
+    if new_parent and isinstance(previous["parent"], int):
+        require_writable(gateway.state, repo, issues=[previous["parent"]])
+    if new_parent and isinstance(previous["parent"], str) and above is not None:
+        parent_repo, _, parent_id = previous["parent"].rpartition("#")
+        require_writable(gateway.state, parent_repo, issues=[int(parent_id)])
     if new_parent and above is None and isinstance(previous["parent"], str):
         raise refuse(
             "PARENT_IN_OTHER_REPO",
@@ -363,6 +375,7 @@ def issue_state(
             "issue-state takes a reason only to close an issue",
             "Leave reason out to reopen it",
         )
+    require_writable(gateway.state, repo, issues=[number])
     issue = gateway.issue_or_refuse(repo, number)
     previous = issue.get("state")
     changed = previous != state

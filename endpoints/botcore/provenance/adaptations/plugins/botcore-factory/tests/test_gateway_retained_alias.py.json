@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_retained_alias.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "272b6fad174562be3d28ec95ac9c7beb207a87998e5ed1510318113be1f84576",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Check all overlapping gateway mutations and preserve unrelated recovery after restart (#5076)"
+}

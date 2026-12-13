@@ -245,7 +245,9 @@ def _writer(
 
     async def write(body: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
         def locked() -> CommandResult[Any]:
-            with get().state.lock:
+            gateway = get()
+            with gateway.state.lock:
+                writers.check_retained_writer(gateway)
                 return body()
 
         return await _run(locked)

@@ -16,6 +16,7 @@ from botcore_factory.gateway.github import (
     HeadMoved,
     MergeMethodNotAllowed,
 )
+from botcore_factory.gateway.retained_scope import require_pull, require_writable
 
 if TYPE_CHECKING:
     from botcore_factory.gateway.service import Gateway, Refusal
@@ -24,6 +25,18 @@ RELEASED_MERGES_KEY = "releasedMerges"
 PENDING_MERGES_KEY = "pendingMerges"
 _MAX_RELEASED_MERGES = 500
 _MAX_PENDING_MERGES = 500
+
+
+def opened(
+    gw: Gateway, number: int, created: bool, updated: bool, closes: list[int]
+) -> dict[str, Any]:
+    return {
+        "number": number,
+        "created": created,
+        "updated": updated,
+        "closes": closes,
+        "author": gw.config.bot,
+    }
 
 
 def pr_merge(
@@ -40,6 +53,7 @@ def pr_merge(
 
     gw.repo(repo)
     pull = gw.pull_or_refuse(repo, number)
+    require_pull(gw.state, repo, pull)
     state = gw.pull_state(pull)
     if state == "merged":
         cleaned = False if cancel else _finalize_merged_pull(gw, repo, pull, spend=True)
@@ -94,6 +108,7 @@ def pr_dequeue(gw: Gateway, repo: str, number: int, head: str) -> CommandResult[
     pull = gw.pull_or_refuse(repo, number)
     if pull["head"] != head:
         raise _head_moved(number, pull["head"], head)
+    require_pull(gw.state, repo, pull)
     state = gw.pull_state(pull)
     if state == "merged":
         return success(
@@ -147,6 +162,7 @@ def _cancel(
     changed = dequeued = disabled = False
     refused = ""  # What GitHub said when it would not turn auto-merge off.
     for _ in range(2):
+        require_pull(gw.state, repo, pull)
         queued_now = bool((pull.get("mergeQueue") or {}).get("queued"))
         if not pull.get("autoMerge") and not queued_now:
             break
@@ -167,6 +183,7 @@ def _cancel(
             gw.github.dequeue_pull(repo, number)
             dequeued = True
         pull = gw.pull_or_refuse(repo, number)
+    require_pull(gw.state, repo, pull)
     state = gw.pull_state(pull)
     if state == "merged":
         return success(
@@ -256,6 +273,7 @@ def _merge(
     from botcore_factory.gateway.service import refuse
 
     number, head = pull["number"], pull["head"]
+    _pending_room(gw, repo, number)
     if not gw.validated(repo, head):
         raise refuse(
             "VALIDATION_MISSING",
@@ -484,6 +502,7 @@ def _release_on_merge(gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bo
     finishes any leftover label cleanup without re-posting the release comment."""
     branch = pull.get("branch")
     merged_at = claim_rules.parse_time(pull.get("mergedAt"))
+    require_pull(gw.state, repo, pull)
     claim_commit.clear_pending(gw, repo, set(pull.get("closes", [])))
     merge_reason = f"merged in #{pull['number']}"
     changed = False
@@ -543,8 +562,37 @@ def _drop_pending_merge(gw: Gateway, repo: str, number: int) -> None:
     key = _merge_release_key(repo, number)
     with gw.state.lock:
         pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+        if key in pending:
+            require_pull(gw.state, repo, pending[key])
         if pending.pop(key, None) is not None:
             gw.state.put(PENDING_MERGES_KEY, pending)
+
+
+def _pending_room(gw: Gateway, repo: str, number: int) -> dict[str, Any]:
+    """Plan evictions under the command lock, before enqueueing or replacing evidence."""
+    from botcore_factory.gateway.service import Refusal
+
+    key = _merge_release_key(repo, number)
+    pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+    if key in pending:
+        require_pull(gw.state, repo, pending.pop(key))
+    for old, prior in list(pending.items()):
+        if len(pending) < _MAX_PENDING_MERGES:
+            break
+        try:
+            require_pull(gw.state, prior["repo"], prior)
+        except Refusal:
+            continue
+        del pending[old]
+    if len(pending) >= _MAX_PENDING_MERGES:
+        from botcore_factory.gateway.service import refuse
+
+        raise refuse(
+            "SCOPE_PROTECTED",
+            "Retained work occupies the merge journal",
+            "Reconcile pending merges before accepting another pull request",
+        )
+    return pending
 
 
 def _record_pending_merge(gw: Gateway, repo: str, pull: dict[str, Any]) -> None:
@@ -565,19 +613,17 @@ def _record_pending_merge(gw: Gateway, repo: str, pull: dict[str, Any]) -> None:
             }
     key = _merge_release_key(repo, number)
     with gw.state.lock:
-        pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
-        pending.pop(key, None)
+        pending = _pending_room(gw, repo, number)
         pending[key] = {
             "repo": repo,
             "number": number,
             "head": head,
             "branch": branch,
+            "base": pull.get("base"),
             "closes": closes,
             "claims": claims_snapshot,
             "recordedAt": iso(gw.now()),
         }
-        while len(pending) > _MAX_PENDING_MERGES:
-            pending.pop(next(iter(pending)))
         gw.state.put(PENDING_MERGES_KEY, pending)
 
 
@@ -606,6 +652,13 @@ def _release_recorded_claims(
     """Release only the exact claims captured when this PR was queued, never touching a newer
     claim placed after an issue was reopened."""
     changed = False
+    for ident, info in recorded_claims.items():
+        require_writable(
+            gw.state,
+            repo,
+            info.get("branch") if isinstance(info, dict) else "",
+            issues=[int(ident)],
+        )
     for issue_str, expected in recorded_claims.items():
         if not isinstance(expected, dict):
             continue
@@ -678,6 +731,7 @@ def _finalize_merged_pull(
         current_pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
         live_entry = current_pending.get(key)
         if isinstance(live_entry, dict):
+            require_pull(gw.state, repo, live_entry)
             expected_head = str(live_entry.get("head") or "")
             pull_head = str(pull.get("head") or "")
             changed = False
@@ -704,6 +758,8 @@ def reconcile_pending_merges(
 
     Authorized only for privileged routes (``lane`` or ``owner``); never called by ``gateway-wait``.
     """
+    from botcore_factory.gateway.service import Refusal
+
     if gw.route not in ("lane", "owner"):
         return []
     target = repo.lower()
@@ -731,6 +787,7 @@ def reconcile_pending_merges(
                 live_entry = current_pending.get(key)
                 if not isinstance(live_entry, dict):
                     continue
+                require_pull(gw.state, repo, live_entry)
                 already_released = key in gw.state.get(RELEASED_MERGES_KEY, {})
                 if not already_released and (
                     not expected_head or not probed_head or probed_head == expected_head
@@ -742,6 +799,9 @@ def reconcile_pending_merges(
                 gw.state.put(PENDING_MERGES_KEY, current_pending)
                 _mark_merge_released(gw, repo, number)
                 finalized.append(number)
+        except Refusal as exc:
+            if not exc.result.error or exc.result.error.code != "SCOPE_PROTECTED":
+                raise
         except (GitHubUnavailable, GitHubRefused):
             if not continue_on_error:
                 raise
@@ -763,6 +823,7 @@ def pr_revert(gw: Gateway, repo: str, numbers: list[int], reason: str) -> Comman
     targets = []
     for number in dict.fromkeys(numbers):
         pull = gw.pull_or_refuse(repo, number)
+        require_pull(gw.state, repo, pull)
         if gw.pull_state(pull) != "merged":
             raise refuse(
                 "NOT_MERGED",

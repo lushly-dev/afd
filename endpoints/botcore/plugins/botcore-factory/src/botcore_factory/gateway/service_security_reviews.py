@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from botcore_factory.gateway.claims import iso
 from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
+from botcore_factory.gateway.retained_scope import require_writable, review_fences
 from botcore_factory.gateway.reviews import (
     SECURITY_REVIEW,
     evaluate_security_review_checks,
@@ -39,6 +40,7 @@ from botcore_factory.gateway.reviews import (
 
 if TYPE_CHECKING:
     from botcore_factory.gateway.service import Gateway
+    from botcore_factory.gateway.state import GatewayState
 
 _HEADS_PREFIX = "refs/heads/"
 _MERGE_QUEUE_PREFIX = "refs/heads/gh-readonly-queue/"
@@ -251,6 +253,16 @@ def _build_staged_entry(
     return dict(entry), next_seq, True
 
 
+def protected_target(gateway: Gateway, repo: str, branch: str, head: str) -> str | None:
+    from botcore_factory.gateway.service import Refusal
+
+    try:
+        require_writable(gateway.state, repo, branch, head=head)
+    except Refusal:
+        return "Retained scope, keep the requested check pending"
+    return None
+
+
 def _stage_desired(
     gateway: Gateway,
     repo: str,
@@ -263,6 +275,7 @@ def _stage_desired(
     """Persist desired state with ``pending=True`` atomically under ``state.lock``."""
     with gateway.state.lock:
         tracked = dict(gateway.state.get(_STATE_KEY, {}))
+        require_writable(gateway.state, repo, branch, head=head)
         seq = int(gateway.state.get(_SEQ_KEY, 0))
         entry, next_seq, changed = _build_staged_entry(
             gateway,
@@ -284,12 +297,18 @@ def queued_reconcile_update(gateway: Gateway, repo: str, branch: str, head: str)
     if not gateway.config.publishes_security_review(repo) or not _is_publishable_branch(branch):
         return {}
     queue = dict(gateway.state.get(_QUEUE_KEY, {}))
-    queue[_request_key(repo, branch, head)] = {
+    key = _request_key(repo, branch, head)
+    if key in queue:
+        # Coalescing must preserve the oldest request's position relative to fences.
+        return {}
+    queue[key] = {
         "repo": repo,
         "branch": branch,
         "head": head,
         "queuedAt": iso(gateway.now()),
     }
+    if fences := review_fences(gateway.state, repo):
+        queue[key]["afterFences"] = fences
     return {_QUEUE_KEY: queue}
 
 
@@ -329,6 +348,8 @@ def sync_security_review_entry(
             if not entry.get("pending") and entry.get("publishedGeneration") == target_gen:
                 return published, None
             entry_branch = str(entry["branch"])
+            if blocked := protected_target(gateway, repo, entry_branch, head):
+                return published, blocked
             conclusion = str(entry["desiredConclusion"])
             summary = f"{entry['desiredSummary']} [gen={target_gen}]"
             external_id = f"{SECURITY_REVIEW}:{entry_branch}:{target_gen}"
@@ -476,11 +497,17 @@ def publish_security_review(
 
 
 def _affected_heads(gateway: Gateway, repo: str, branch: str, head: str) -> list[tuple[str, str]]:
+    return affected_targets(gateway.state, repo, branch, head)
+
+
+def affected_targets(
+    state: GatewayState, repo: str, branch: str, head: str
+) -> list[tuple[str, str]]:
     """Every pushed head in ``repo`` whose ``factory/security-review`` may change when
     ``review-record`` writes ``(repo, branch, head)``: direct head, carried heads sourced from
     ``head``, tracked heads on ``branch``, and the currently pushed ``refs/heads/<branch>`` tip."""
     targets: set[tuple[str, str]] = set()
-    tracked = gateway.state.get(_STATE_KEY, {})
+    tracked = state.get(_STATE_KEY, {})
     for entry in tracked.values():
         if not isinstance(entry, dict) or str(entry.get("repo", "")).lower() != repo.lower():
             continue
@@ -491,7 +518,7 @@ def _affected_heads(gateway: Gateway, repo: str, branch: str, head: str) -> list
         if entry_head == head or entry.get("sourceHead") == head or entry_branch == branch:
             targets.add((entry_head, entry_branch))
     if _is_publishable_branch(branch):
-        pushed = gateway.state.get("pushedRefs", {}).get(f"{repo}:{_HEADS_PREFIX}{branch}")
+        pushed = state.get("pushedRefs", {}).get(f"{repo}:{_HEADS_PREFIX}{branch}")
         pushed_head = pushed.get("head") if isinstance(pushed, dict) else pushed
         if isinstance(pushed_head, str) and pushed_head:
             targets.add((pushed_head, branch))
@@ -506,14 +533,20 @@ def _stage_all_affected(
     *,
     clear_request_key: str | None = None,
 ) -> list[tuple[str, str, int]]:
-    """Stage every affected head atomically and clear ``clear_request_key`` in the same write."""
+    """Stage disjoint heads together. Retain the durable request until all can be staged."""
     staged: list[tuple[str, str, int]] = []
     with gateway.state.lock:
+        if protected_target(gateway, repo, branch, head):
+            return []
         targets = _affected_heads(gateway, repo, branch, head)
         tracked = dict(gateway.state.get(_STATE_KEY, {}))
         seq = int(gateway.state.get(_SEQ_KEY, 0))
         any_changed = False
+        blocked = False
         for target_head, target_branch in targets:
+            if protected_target(gateway, repo, target_branch, target_head):
+                blocked = True
+                continue
             _k, prev = _lookup_entry(tracked, repo, target_head, target_branch)
             had_prior = isinstance(prev, dict)
             desired = _desired_state(gateway, repo, target_head, target_branch, had_prior=had_prior)
@@ -529,7 +562,7 @@ def _stage_all_affected(
         if any_changed:
             updates[_STATE_KEY] = tracked
             updates[_SEQ_KEY] = seq
-        if clear_request_key is not None:
+        if clear_request_key is not None and not blocked:
             queue = dict(gateway.state.get(_QUEUE_KEY, {}))
             if clear_request_key in queue:
                 queue.pop(clear_request_key, None)
@@ -615,7 +648,11 @@ def reconcile_pending_security_reviews(gateway: Gateway) -> dict[str, Any]:
         desired = _desired_state(gateway, repo, head, branch, had_prior=True)
         if desired is None:
             continue
-        staged, _ = _stage_desired(gateway, repo, head, branch, desired)
+        with gateway.state.lock:
+            if blocked := protected_target(gateway, repo, branch, head):
+                pending.append({"repo": repo, "head": head, "branch": branch, "error": blocked})
+                continue
+            staged, _ = _stage_desired(gateway, repo, head, branch, desired)
         published, err = sync_security_review_entry(
             gateway,
             repo,

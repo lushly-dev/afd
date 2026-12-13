@@ -19,6 +19,7 @@ from afd import CommandResult, success
 from botcore_factory.gateway import claim_makers, writers
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway.github import HeadMoved
+from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.uploads import MAX_INSPECTED_ENTRIES
 
 if TYPE_CHECKING:
@@ -148,6 +149,7 @@ def evidence_publish(  # noqa: PLR0913 - the command's inputs
 
     gw.repo(repo)
     gw.text(**{f"holder.{key}": value for key, value in holder.items()})
+    require_writable(gw.state, repo, holder["branch"], head=head, issues=[number])
     writers.check_holder(gw, repo, holder)
     ref = f"{EVIDENCE_PREFIX}{number}"
     if ref in gw.config.protected_refs:

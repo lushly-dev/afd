@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_retained_pending.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b0bcaf700c6f69e493c1cda63c6449ce3aaf5e5483cfdce288d2987f76866562",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Preserve pending targets before retries, replacement, eviction and startup reconciliation (#5076); Isolate each retained effect regression for independent replay (#5076)"
+}

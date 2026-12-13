@@ -17,6 +17,8 @@ from afd import CommandResult, success
 
 from botcore_factory.gateway import writers
 from botcore_factory.gateway.github import HeadMoved
+from botcore_factory.gateway.retained_scope import KEY as RETAINED
+from botcore_factory.gateway.retained_scope import require_writable
 from botcore_factory.gateway.secrets import check_text, ref_is_well_formed
 
 if TYPE_CHECKING:
@@ -291,6 +293,46 @@ def _check_host_record(gw: Gateway, repo: str, ref: str, files: dict[str, str]) 
     return alias, machine
 
 
+def pushed_branch(ref: str) -> str | None:
+    """The branch a pushed ref is (``refs/heads/<branch>`` or the lane's
+    ``refs/factory/queue/<branch>``), the name a review record keeps; None for any other ref."""
+    from botcore_factory.gateway.service import HEADS_PREFIX, QUEUE_PREFIX
+
+    for prefix in (HEADS_PREFIX, QUEUE_PREFIX):
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    return None
+
+
+def target_branch(ref: str) -> str:
+    return pushed_branch(ref) or ref.removeprefix(HANDOFF_BRANCH_PREFIX)
+
+
+def check_retained_push(
+    gw: Gateway, repo: str, ref: str, head: str, recorded: Any
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    """Protect both sides of the update, including an unresolved earlier transport."""
+    branch = target_branch(ref)
+    require_writable(gw.state, repo, branch, head=head)
+    pending = recorded.get("pending") if isinstance(recorded, dict) else None
+    if gw.state.get(RETAINED, {}):
+        if pending is not None:
+            prior = pending.get("head") if isinstance(pending, dict) else None
+            require_writable(gw.state, repo, branch, head=prior or "")
+            # Only an explicit null establishes a creation with no previous tip.
+            previous = pending.get("previous", "") if isinstance(pending, dict) else ""
+            if previous is not None:
+                require_writable(gw.state, repo, branch, head=previous)
+        require_writable(gw.state, repo, branch, head=gw.github.ref(repo, ref))
+    if not isinstance(recorded, dict):
+        return recorded, None, None
+    return (
+        recorded.get("head"),
+        recorded.get("previous"),
+        pending if isinstance(pending, dict) else None,
+    )
+
+
 def check_push_ref(gw: Gateway, repo: str, ref: str) -> None:
     """Refuse a ``branch-push`` to a ref its caller may not write: a malformed or protected
     ref, another branch's queue ref for a writer, anything but a queue ref for a cell or a
@@ -330,6 +372,34 @@ def check_push_ref(gw: Gateway, repo: str, ref: str) -> None:
         )
 
 
+_HANDOFF_TARGETS = "retainedInboxTargets"
+
+
+def _check_inbox_target(gw: Gateway, repo: str, ref: str, current: str) -> None:
+    # Inbox refs are opaque. Only a known target bound to this exact commit
+    # can establish that replacement or deletion is unrelated.
+    known = gw.state.get(_HANDOFF_TARGETS, {}).get(f"{repo}:{ref}")
+    if not isinstance(known, dict) or known.get("commit") != current:
+        require_writable(gw.state, repo)
+        return
+    require_writable(gw.state, repo, known["branch"], head=known["head"], issues=known["issues"])
+
+
+def _inbox_binding(
+    gw: Gateway, repo: str, ref: str, parsed: dict[str, Any]
+) -> dict[str, Any] | None:
+    if not gw.state.get(RETAINED, {}):
+        return None
+    current = gw.github.ref(repo, ref)
+    if current is not None:
+        _check_inbox_target(gw, repo, ref, current)
+    return {
+        "branch": parsed.get("branch"),
+        "head": parsed.get("head"),
+        "issues": parsed.get("issues", []),
+    }
+
+
 def ref_publish(
     gw: Gateway, repo: str, ref: str, files: dict[str, str], message: str
 ) -> CommandResult[Any]:
@@ -339,6 +409,7 @@ def ref_publish(
 
     gw.repo(repo)
     gw.text(ref=ref, message=message)
+    inbox: dict[str, Any] | None = None
     if not ref_is_well_formed(ref):
         raise refuse(
             "REF_NOT_ALLOWED",
@@ -391,6 +462,7 @@ def ref_publish(
             )
         parsed = _require_json_object(gw, "request.json", files["request.json"], _MAX_INBOX_BYTES)
         writers.check_inbox(gw, repo, parsed)
+        inbox = _inbox_binding(gw, repo, ref, parsed)
         if gw.route == "cell" and parsed.get("session") is True:
             raise refuse(
                 "FORBIDDEN",
@@ -427,6 +499,7 @@ def ref_publish(
         _require_json_object(gw, "status.json", files["status.json"], _MAX_STATUS_BYTES)
     elif ref.startswith(HANDOFF_EJECTED_PREFIX):
         writers.check_ref(gw)
+        require_writable(gw.state, repo, ref.removeprefix(HANDOFF_EJECTED_PREFIX))
         _check_ejection(gw, ref, files)
     elif ref.startswith(HOSTS_PREFIX):
         writers.check_ref(gw)
@@ -446,6 +519,11 @@ def ref_publish(
         # machine's; a write that failed leaves only a binding the same machine retries under.
         _bind_host_record(gw, repo, alias, machine)
     head = gw.github.write_ref_files(repo, ref, dict(files), message)
+    if inbox is not None:
+        gw.state.put(
+            _HANDOFF_TARGETS,
+            {**gw.state.get(_HANDOFF_TARGETS, {}), f"{repo}:{ref}": {**inbox, "commit": head}},
+        )
     return success(
         {"ref": ref, "head": head, "changed": True, "by": gw.config.bot},
         reasoning=f"Published {ref} at {head[:12]}",
@@ -519,6 +597,10 @@ def ref_delete(
             "Read the queue ref again before deleting it",
             head=current,
         )
+    if matched == INBOX_PREFIX:
+        _check_inbox_target(gw, repo, ref, current)
+    else:
+        require_writable(gw.state, repo, ref.removeprefix(matched), head=current)
     gw.spend("ref-delete")
     try:
         gw.github.delete_ref(repo, ref, current)

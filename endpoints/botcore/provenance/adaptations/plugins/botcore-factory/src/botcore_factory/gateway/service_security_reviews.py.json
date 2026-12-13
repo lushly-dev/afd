@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "284b5cc0e50ccf929bcbe4d347e69c41abe292166db9a31de2ceea4cd6e7d9b3",
+  "current_import_sha256": "15ebbb1f3b05ab66c5edd2335801a910ce61443c9a30d9d515913c18015df926",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012); AFD #4981 gateway security-review check and #4012 restricted provider instance binding and shared-plan quota"
+  "import_reason": "Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012); AFD #4981 gateway security-review check and #4012 restricted provider instance binding and shared-plan quota; Fence gateway effects for a retained assignment under independent authorization (#5076); Check all overlapping gateway mutations and preserve unrelated recovery after restart (#5076); Preserve pending targets before retries, replacement, eviction and startup reconciliation (#5076); Protect resolved release and pending push targets and reconcile disjoint review revocations (#5076); Separate post-fence review deferral from unresolved prior writes on resume (#5076)"
 }

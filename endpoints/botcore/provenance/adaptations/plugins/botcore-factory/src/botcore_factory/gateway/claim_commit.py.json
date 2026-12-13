@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "f0b2f47adc476b379cbd7f95a3841f5bdd9b1f28f6206915766a39ae31cd22a5",
+  "current_import_sha256": "2c09d8fb1954bd7bb49eb157f1965af90b942eefaebfc5037647537205803ada",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Guard reservation membership through the gateway claim commit (#5071).; Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Reuse admission receipt digest and validate the TTL before member reads (#5071)."
+  "import_reason": "Guard reservation membership through the gateway claim commit (#5071).; Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Reuse admission receipt digest and validate the TTL before member reads (#5071).; Check all overlapping gateway mutations and preserve unrelated recovery after restart (#5076)"
 }

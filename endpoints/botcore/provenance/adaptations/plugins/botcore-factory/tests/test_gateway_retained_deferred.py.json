@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_retained_deferred.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f3f906d1aa8a95ae641fe74e6e13e64f2210d2dc518c3c6e34e4ec39e1dd6683",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Separate post-fence review deferral from unresolved prior writes on resume (#5076)"
+}
