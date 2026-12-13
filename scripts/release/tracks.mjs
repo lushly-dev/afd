@@ -48,6 +48,8 @@ export const TRACKS = {
 		provenance: 'scripts/record_provenance.py',
 		// One file per recorded path, `<path>.json`, since #4787.
 		provenanceRecords: 'provenance/adaptations',
+		// Each changed skill must move metadata.version since the last tag (scripts/check-skill-versions.mjs).
+		skills: 'endpoints/botcore/src/botcore/skills',
 	},
 	rust: {
 		package: 'afd-rust',

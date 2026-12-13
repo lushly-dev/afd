@@ -736,6 +736,14 @@ export const SUITES = [
 		"remote": "Python 3.11",
 		"steps": [
 			{
+				"run": "node scripts/check-skill-versions.mjs",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Skill versions"
+				}
+			},
+			{
 				"run": "pnpm -F \"@lushly-dev/afd-testing...\" build",
 				"origin": {
 					"job": "core-and-package",

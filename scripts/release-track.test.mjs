@@ -138,6 +138,10 @@ function stubUnit(id, name, manifest, version) {
 	};
 }
 
+const BOTCORE_SKILL = 'endpoints/botcore/src/botcore/skills/reviewer/SKILL.md';
+const skillText = (version, body) =>
+	`---\nname: reviewer\ndescription: A skill.\nmetadata:\n  source: botcore\n  version: ${version}\n---\n\n${body}\n`;
+
 function fixture(t, { fragments = {} } = {}) {
 	const base = mkdtempSync(join(tmpdir(), 'afd-track-test-'));
 	t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -195,6 +199,7 @@ function fixture(t, { fragments = {} } = {}) {
 	);
 	write('endpoints/botcore/src/botcore/__init__.py', "__version__ = '0.7.0'\n");
 	write('endpoints/botcore/CHANGELOG.md', BOTCORE_CHANGELOG);
+	write(`${BOTCORE_SKILL}`, skillText('1.0.0', 'Guidance.'));
 	write(
 		'endpoints/botcore/uv.lock',
 		'source = { editable = "." }\nsource = { editable = "../../python" }\n'
@@ -279,6 +284,8 @@ function fixture(t, { fragments = {} } = {}) {
 	});
 	shell(base, 'git', ['init', '-b', 'main', 'repo']);
 	commit(root);
+	// The release the fixture's Botcore stands at, which its skills compare with.
+	shell(root, 'git', ['tag', 'botcore-v0.7.0']);
 	return { root, write, read };
 }
 
@@ -1251,6 +1258,31 @@ test('a refused version step writes nothing', (t) => {
 	assert.equal(JSON.parse(f.read('python/package.json')).version, '0.11.0');
 	assert.equal(existsSync(join(f.root, '.changeset/py.md')), true);
 	assert.equal(shell(f.root, 'git', ['status', '--porcelain']), '');
+});
+
+test('version botcore refuses a skill changed since the last tag with its version unmoved', (t) => {
+	const f = fixture(t, {
+		fragments: { bot: fragment('lushly-botcore', 'patch', '### Fixed\n\n- A fix.') },
+	});
+	f.write(BOTCORE_SKILL, skillText('1.0.0', 'Changed guidance.'));
+	commit(f.root, 'change a skill');
+	const version = () =>
+		versionTrack({
+			pendingUnreleased: {},
+			root: f.root,
+			name: 'botcore',
+			invoke: changesets,
+			tools: false,
+		});
+	assert.throws(
+		version,
+		/Bump the skills first: reviewer has changed since botcore-v0\.7\.0, but its metadata\.version is still 1\.0\.0/
+	);
+	assert.equal(shell(f.root, 'git', ['status', '--porcelain']), '', 'nothing is written');
+
+	f.write(BOTCORE_SKILL, skillText('1.0.1', 'Changed guidance.'));
+	commit(f.root, 'bump it');
+	assert.equal(version().version, '0.7.1');
 });
 
 test('without the tools, the step lists the commands it still owes', (t) => {

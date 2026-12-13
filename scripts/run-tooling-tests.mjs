@@ -26,6 +26,7 @@ export const testFiles = [
 	'scripts/check-file-size.test.mjs',
 	'scripts/check-clone-spread.test.mjs',
 	'scripts/check-portability.test.mjs',
+	'scripts/check-skill-versions.test.mjs',
 	'scripts/check-doc-lines.test.mjs',
 	'scripts/check-doc-scenarios.test.mjs',
 	'scripts/check-doc-links.test.mjs',
