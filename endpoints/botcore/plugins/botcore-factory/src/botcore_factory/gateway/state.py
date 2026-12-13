@@ -82,7 +82,11 @@ class GatewayState:
         return self._data.get(key, default)
 
     def put(self, key: str, value: Any) -> None:
-        candidate = {**self._data, key: value}
+        self.put_many({key: value})
+
+    def put_many(self, updates: dict[str, Any]) -> None:
+        """Persist several top-level state keys in one atomic fsync+replace write."""
+        candidate = {**self._data, **updates}
         self.directory.mkdir(parents=True, exist_ok=True)
         # Written beside it and moved over it, so a crash mid-write leaves the old file whole
         # rather than JSON the next start cannot read, and in-memory state only publishes once
@@ -93,7 +97,7 @@ class GatewayState:
             file.flush()
             os.fsync(file.fileno())  # On disk before the rename, so a power cut keeps one.
         os.replace(partial, self.path)
-        self._data[key] = value
+        self._data.update(updates)
 
 
 def _journal_day(path: Path) -> date | None:

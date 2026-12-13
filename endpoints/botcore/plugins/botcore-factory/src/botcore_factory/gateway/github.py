@@ -311,12 +311,14 @@ class FakeGitHub:
         path: Path,
         *,
         bot: str,
+        app_id: int | None = None,
         read_only_token_mtime: float | None = None,
         read_only_token_path: Path | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.path = path
         self.bot = bot
+        self.app_id = app_id
         self._read_only_token_mtime = read_only_token_mtime
         self._read_only_token_path = read_only_token_path
         self._clock = clock
@@ -742,9 +744,18 @@ class FakeGitHub:
 
     def create_check_run(self, repo: str, head: str, run: dict[str, Any]) -> None:
         with self._write(repo) as data:
-            data.setdefault("checkRuns", {}).setdefault(head, []).append(
-                {**run, "app": self.bot, "status": "completed", "completedAt": data.get("now")}
-            )
+            next_id = int(data.get("nextCheckRunId", 1000)) + 1
+            data["nextCheckRunId"] = next_id
+            entry: dict[str, Any] = {
+                **run,
+                "id": next_id,
+                "app": self.bot,
+                "status": "completed",
+                "completedAt": data.get("now"),
+            }
+            if self.app_id is not None:
+                entry["appId"] = self.app_id
+            data.setdefault("checkRuns", {}).setdefault(head, []).append(entry)
 
     def workflow_runs(self, repo: str, head: str) -> list[dict[str, Any]]:
         data = self._check(repo)

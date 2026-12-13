@@ -341,11 +341,18 @@ class T3Plans:
     """
 
     def __init__(
-        self, clock: Clock, caches: Path | None = None, settings: Path | None = None
+        self,
+        clock: Clock,
+        caches: Path | None = None,
+        settings: Path | None = None,
+        plan_groups: Mapping[str, tuple[str, tuple[str, ...]]] | None = None,
+        bindings_path: Path | None = None,
     ) -> None:
         self.clock = clock
         self.caches = caches or Path.home() / ".t3" / "caches"
         self.settings = settings or self.caches.parent / "userdata" / "settings.json"
+        self._plan_groups = dict(plan_groups) if plan_groups is not None else None
+        self._bindings_path = bindings_path
 
     def read(self) -> list[Plan]:
         try:
@@ -355,6 +362,10 @@ class T3Plans:
         plans = []
         now = self.clock.now()
         instances = _provider_instances(self.settings)
+        # Derive shared-plan membership and expected partners from the host registry and T3 Code
+        # settings BEFORE scanning available caches so a restricted cache can never be selected
+        # independently of a missing or exhausted ordinary partner (#4012).
+        configured_groups = _derive_plan_groups(self._plan_groups, self._bindings_path, instances)
         for path in files:
             try:
                 cache = json.loads(path.read_text(encoding="utf-8"))
@@ -364,6 +375,7 @@ class T3Plans:
                 checked = _checked_at(usage.get("checkedAt")) or _checked_at(cache.get("checkedAt"))
             except (OSError, ValueError, AttributeError):
                 continue  # One unreadable provider cache does not hide the others.
+            group, partners = _plan_group_for(path.stem, cache, configured_groups)
             for window in usage.get("windows") or []:
                 if window.get("kind") != "weekly" or not window.get("resetsAt"):
                     continue
@@ -383,11 +395,90 @@ class T3Plans:
                         window["resetsAt"],
                         _instance_gone(path.stem, driver, instances)
                         or _stale(window["resetsAt"], left, checked, length, now),
+                        plan_group=group,
+                        instance_id=path.stem,
+                        expected_partners=partners,
                     )
                 )
         if not plans:
             raise WorldError(f"No weekly plan windows in T3 Code's caches ({self.caches})")
         return plans
+
+
+def _derive_plan_groups(
+    explicit_groups: Mapping[str, tuple[str, tuple[str, ...]]] | None,
+    bindings_path: Path | None,
+    instances: dict[str, Any] | None,
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Derive symmetric shared-plan groups and expected partners from explicit map, host
+    ``cell-instances.json`` bindings, and T3 Code ``providerInstances`` (#4012)."""
+    from botcore_factory import cell_instances
+    from botcore_factory.runtime import Refusal
+
+    groups: dict[str, set[str]] = {}
+    if explicit_groups is not None:
+        for member, (group, partners) in explicit_groups.items():
+            if not group:
+                continue
+            bucket = groups.setdefault(group, set())
+            bucket.add(member)
+            bucket.update(p for p in partners if p)
+    else:
+        target_path = bindings_path or cell_instances.default_bindings_path()
+        explicit_env = bool(os.environ.get(cell_instances.BINDINGS_FILE_ENV, "").strip())
+        if (
+            target_path.exists()
+            or target_path.is_symlink()
+            or bindings_path is not None
+            or explicit_env
+        ):
+            try:
+                loaded = cell_instances.load_bindings(target_path)
+            except Refusal as exc:
+                raise WorldError(
+                    f"Cannot read host restricted-instance bindings ({target_path}): {exc.message}"
+                ) from exc
+            for member, (group, partners) in cell_instances.plan_group_map(loaded).items():
+                bucket = groups.setdefault(group, set())
+                bucket.add(member)
+                bucket.update(partners)
+    if isinstance(instances, dict):
+        for inst_id, entry in instances.items():
+            if not isinstance(entry, dict):
+                continue
+            raw_group = entry.get("planGroup") or entry.get("plan_group")
+            if not isinstance(raw_group, str) or not raw_group.strip():
+                continue
+            bucket = groups.setdefault(raw_group.strip(), set())
+            bucket.add(inst_id)
+            raw_shared = entry.get("sharedPlanWith") or entry.get("shared_plan_with")
+            if isinstance(raw_shared, list):
+                bucket.update(
+                    str(item).strip()
+                    for item in raw_shared
+                    if isinstance(item, str) and item.strip()
+                )
+    mapping: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for group, members in groups.items():
+        ordered = tuple(sorted(members))
+        for member in ordered:
+            partners = tuple(other for other in ordered if other != member)
+            mapping[member] = (group, partners)
+    return mapping
+
+
+def _plan_group_for(
+    instance: str,
+    cache: Mapping[str, Any],
+    configured: Mapping[str, tuple[str, tuple[str, ...]]],
+) -> tuple[str | None, tuple[str, ...]]:
+    """Resolve optional shared-plan group and expected sibling instance ids (#4012)."""
+    if instance in configured:
+        return configured[instance]
+    raw_cache_group = cache.get("planGroup") or cache.get("accountId")
+    if isinstance(raw_cache_group, str) and raw_cache_group.strip():
+        return raw_cache_group.strip(), ()
+    return None, ()
 
 
 def _provider_instances(settings: Path) -> dict[str, Any] | None:

@@ -42,24 +42,30 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
 
 ## The pass
 
-1. Run `labels` (`node scripts/issue-labels.mjs labels`). On factory routes
-   (foreman or owner), keep label inventory read-only and stop or hand missing
-   label definitions to the maintainer (`--create-missing` writes directly via
-   `gh label create`); only interactive sessions or the maintainer may run
-   `--create-missing` until G5. Applying a nonexistent label fails per issue and
-   the pass looks done when it isn't. Extra or changed labels go in the report;
-   the file and GitHub change together, in a PR.
+**Route check before any write.** Check the session's gateway route (`FACTORY_GATEWAY_ROUTE` and a matching route token) before running any write step. Only a session holding a `/foreman` or `/owner` token may run a mutating pass. A session without a `/foreman` or `/owner` token:
+
+- runs the pass in `check` mode (proposals only, no writes, including label creation and gate-decision filing);
+- sends its label and parent proposals to the Trillium coordinator, which applies them from an owner route;
+- never calls the gateway's write routes (`issue-label`, `issue-set`, `issue-comment`, `issue-create`) and never falls back to `gh`.
+
+1. Run `labels` (`node scripts/issue-labels.mjs labels`). Keep label inventory
+   read-only and hand missing label definitions to the maintainer
+   (`--create-missing` writes directly via `gh label create`, so only the
+   maintainer runs it until G5; sessions without a `/foreman` or `/owner` token
+   stay in `check` mode per the route check above). Applying a nonexistent label
+   fails per issue and the pass looks done when it isn't. Extra or changed
+   labels go in the report; the file and GitHub change together, in a PR.
 2. Check contradicted and due gate decisions from `gate-outcome-report --by decision`:
-   run `node scripts/triage-gate-decisions.mjs check --json` in `check` mode or
-   when running on the foreman/owner factory gateway route; interactive sessions
-   in a mutating mode may run `node scripts/triage-gate-decisions.mjs file --json`
-   until G5. It skips cleanly (exit 0) when no gate-outcome record exists on this
-   machine; exit 2 means a failed read or write — stop and report it. On the
-   foreman or owner gateway route in a mutating mode, file each untracked
-   contradicted or due decision reported by `check --json` through gateway
-   `issue-create` (with `labels: ["status:triage", ...]`, `parent: 1549`, and a
-   stable `dedupe_key`) and attach any existing unparented match with `issue-set`
-   (`parent: 1549`), so the next step classifies it in the same pass.
+   run `node scripts/triage-gate-decisions.mjs check --json`. It skips cleanly
+   (exit 0) when no gate-outcome record exists on this machine; exit 2 means a
+   failed read or write — stop and report it. On the `/foreman` or `/owner`
+   gateway route in a mutating mode, file each untracked contradicted or due
+   decision reported by `check --json` through gateway `issue-create` (with
+   `labels: ["status:triage", ...]`, `parent: 1549`, and a stable `dedupe_key`)
+   and attach any existing unparented match with `issue-set` (`parent: 1549`),
+   so the next step classifies it in the same pass. Without a `/foreman` or
+   `/owner` token, stay in `check` mode and include those proposals for the
+   Trillium coordinator instead of running `file` or falling back to `gh`.
 3. Run `check`. Untriaged means no status label or only `status:triage`; "accepted" lists
    deferred issues the owner has since given `intake:accepted`, which you classify too.
    `status:in-progress` is a claim (a cell's or a session's, through
@@ -81,10 +87,11 @@ gate-outcome record (`NOT_COLLECTED`) or lacks `botcore`.
    through the factory gateway's `issue-label` (removing `status:triage` and any
    legacy or conflicting label in the same call), assignees/type/parent through
    `issue-set`, and deferral comments through `issue-comment` (passing a
-   `dedupe_key` so retries never post twice) on the foreman or owner route. On
-   `/session` (which does not serve `issue-label`, `issue-set` or
-   `issue-comment`), stop after `check` and hand the triage writes to the
-   foreman or owner route.
+   `dedupe_key` so retries never post twice) on the `/foreman` or `/owner`
+   route. Without a `/foreman` or `/owner` token, stay in `check` mode: stop
+   after `check`, send your label and parent proposals to the Trillium
+   coordinator (which applies them from an owner route), and never call gateway
+   write routes or fall back to `gh`.
 5. Read back with `check <numbers>`, then `dispatch`, and report counts from the
    readback, never from the writes you issued.
 

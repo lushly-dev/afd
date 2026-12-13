@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path, PurePath
 from typing import Any, cast
 
-from botcore_factory import cell_env, change_report, dials, records
+from botcore_factory import cell_env, cell_instances, change_report, dials, plan_quota, records
 from botcore_factory.claims import (
     Claim,
     claim_body,
@@ -86,14 +86,21 @@ def pace(plan: Plan, ceiling: float, now: datetime) -> float:
     return max(0.0, ceiling - plan.used) / days_to_reset(plan, now)
 
 
+def reconcile_shared_plans(plans: list[Plan]) -> list[Plan]:
+    """Reconcile ordinary and restricted instances sharing one plan as one allowance (#4012)."""
+    return plan_quota.reconcile_shared_plans(plans, provider_family)
+
+
 def choose_plan(plans: list[Plan], ceiling: float, now: datetime) -> PlanChoice:
     """The plan with the highest pace (room below the ceiling per day to its reset) below the
     ceiling.
 
-    A plan at or above ``plans.ceiling``, or a stale one, is skipped. With none left,
-    ``next_reset`` says when the first window resets.
+    A plan at or above ``plans.ceiling``, or a stale one, is skipped. Shared plans (ordinary and
+    restricted instances linked by ``plan_group``) are reconciled into one allowance first. With
+    none left, ``next_reset`` says when the first window resets.
     """
-    live = [plan for plan in plans if plan.stale is None]
+    reconciled = reconcile_shared_plans(plans)
+    live = [plan for plan in reconciled if plan.stale is None]
     open_plans = [plan for plan in live if plan.used < ceiling]
     if open_plans:
         best = max(open_plans, key=lambda plan: (pace(plan, ceiling, now), -plan.used, plan.id))
@@ -132,7 +139,7 @@ def read_plans(factory: Factory) -> list[Plan]:
         plans = factory.world.plans.read()
         if not plans:
             raise WorldError("no weekly plan windows")
-        return plans
+        return reconcile_shared_plans(plans)
     except WorldError as exc:
         raise Refusal(
             "PLANS_UNREADABLE",
@@ -481,7 +488,7 @@ def _check_capacity(factory: Factory, state: dict[str, Any]) -> PlanChoice:
     return choice
 
 
-def register(
+def register(  # noqa: PLR0913 - optional dedicated instance binding parameters (#4012)
     factory: Factory,
     issues: list[int],
     branch: str,
@@ -489,14 +496,26 @@ def register(
     thread: str | None,
     related_because: str | None = None,
     guard: Callable[[dict[str, Any]], None] | None = None,
+    provider_instance: str | None = None,
+    config_revision: str | None = None,
 ) -> dict[str, Any]:
     """Claim ``issues`` for a new cell on ``branch`` and record it; the cell is returned.
 
     More than one issue is a package the foreman names: ``related_because`` says why they share
     a cell, and ``cells.issuesMax`` caps the count. ``guard`` (the foreman's session check) runs
-    first inside the transaction.
+    first inside the transaction. When ``provider_instance`` is supplied, refuses ordinary/built-in
+    instances and records the bound dedicated instance (and optional ``config_revision``) for
+    verification at ``cell-attach`` (#4012).
     """
     _validate(issues, branch, route)
+    if provider_instance is not None and cell_instances.is_ordinary_instance(provider_instance):
+        raise Refusal(
+            "ORDINARY_INSTANCE_REFUSED",
+            f"Instance {provider_instance!r} is an ordinary/built-in instance and cannot run a "
+            "restricted cell",
+            "Register the cell with its dedicated restricted provider_instance",
+            recovery=STOP,
+        )
     with factory.store.update(f"cell-register {branch}") as state:
         if guard is not None:
             guard(state)
@@ -537,6 +556,16 @@ def register(
             # The cell's own record keeps the machine's name; only the public claim uses the alias.
             "machine": world.machine.id(),
             "claimMachine": alias,
+            **(
+                {"providerInstance": provider_instance.strip()}
+                if provider_instance and provider_instance.strip()
+                else {}
+            ),
+            **(
+                {"configRevision": config_revision.strip()}
+                if config_revision and config_revision.strip()
+                else {}
+            ),
         }
         package = {"relatedBecause": (related_because or "").strip()} if len(issues) > 1 else {}
         cell.update(package)
@@ -593,13 +622,20 @@ def find(state: dict[str, Any], branch: str) -> dict[str, Any]:
 
 
 def attach(
-    factory: Factory, branch: str, thread: str, worktree: str | None = None
+    factory: Factory,
+    branch: str,
+    thread: str,
+    worktree: str | None = None,
+    provider_instance: str | None = None,
+    config_revision: str | None = None,
 ) -> dict[str, Any]:
     """Record the T3 Code thread (and optionally its worktree) for a registered cell.
 
     When ``worktree`` is given, records its resolved path in the cell record and writes
     ``<worktree>/.factory/cell.json`` when the directory exists so cell hooks identify the
-    worktree even across branch switches or detached HEADs.
+    worktree even across branch switches or detached HEADs. When the cell is bound to a dedicated
+    restricted ``providerInstance`` (or ``provider_instance`` is supplied), verifies the attached
+    instance and ``config_revision`` before activating the cell or issuing a writer token (#4012).
     """
     if not thread.strip():
         raise Refusal(
@@ -613,6 +649,13 @@ def attach(
         resolved_worktree = str(Path(worktree.strip()).resolve())
     with factory.store.update(f"cell-attach {branch}") as state:
         cell = find(state, branch)
+        verified_instance, verified_revision = cell_instances.verify_attached_instance(
+            cell,
+            thread=thread,
+            provider_instance=provider_instance,
+            config_revision=config_revision,
+            inspector=getattr(factory.world, "instance_inspector", None),
+        )
         cell["thread"] = thread
         # A cell registered before the list was kept may have had other threads: its history
         # stays unknown, and its fold names nobody rather than only some (lushly-dev/afd#1887).
@@ -620,6 +663,10 @@ def attach(
             cell["threads"].append(thread)
         if resolved_worktree is not None:
             cell["worktree"] = resolved_worktree
+        if verified_instance is not None:
+            cell["attachedInstance"] = verified_instance
+        if verified_revision is not None:
+            cell["attachedConfigRevision"] = verified_revision
         if cell.get("state") == "registered":
             cell["state"] = "working"
     if resolved_worktree is not None and Path(resolved_worktree).is_dir():

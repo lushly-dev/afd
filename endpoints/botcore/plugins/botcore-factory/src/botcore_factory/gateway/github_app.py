@@ -955,17 +955,16 @@ class GitHubApp:
         return str(self._call("GET", f"/repos/{repo}/pulls/{number}")["node_id"])
 
     def create_check_run(self, repo: str, head: str, run: dict[str, Any]) -> None:
-        self._call(
-            "POST",
-            f"/repos/{repo}/check-runs",
-            json={
-                "name": run["name"],
-                "head_sha": head,
-                "status": "completed",
-                "conclusion": run["conclusion"],
-                "output": {"title": run["name"], "summary": run.get("summary") or run["name"]},
-            },
-        )
+        payload: dict[str, Any] = {
+            "name": run["name"],
+            "head_sha": head,
+            "status": "completed",
+            "conclusion": run["conclusion"],
+            "output": {"title": run["name"], "summary": run.get("summary") or run["name"]},
+        }
+        if run.get("externalId"):
+            payload["external_id"] = str(run["externalId"])
+        self._call("POST", f"/repos/{repo}/check-runs", json=payload)
 
     def rerun_workflow(self, repo: str, run_id: int) -> None:
         response = self._send("POST", f"/repos/{repo}/actions/runs/{run_id}/rerun")
@@ -1185,12 +1184,17 @@ def _check_shape(row: dict[str, Any]) -> dict[str, Any]:
     details_url = row.get("details_url")
     html_url = row.get("html_url")
     suite_id = (row.get("check_suite") or {}).get("id")
+    app = row.get("app") or {}
+    app_id = app.get("id")
+    external_id = row.get("external_id")
     return {
         "id": row["id"],
         "name": row["name"],
         "status": status,
         "conclusion": row.get("conclusion"),
-        "app": _login({"login": (row.get("app") or {}).get("slug"), "type": "Bot"}),
+        "app": _login({"login": app.get("slug"), "type": "Bot"}),
+        **({"appId": app_id} if isinstance(app_id, int) and not isinstance(app_id, bool) else {}),
+        **({"externalId": str(external_id)} if external_id else {}),
         "queuedAt": row.get("started_at"),
         "completedAt": row.get("completed_at"),
         "runner": None if status == "queued" else "assigned",

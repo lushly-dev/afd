@@ -130,6 +130,7 @@ def _github(
         return FakeGitHub(
             fake,
             bot=config.bot,
+            app_id=config.github_app.app_id if config.github_app is not None else None,
             read_only_token_mtime=read_only_token_mtime,
             read_only_token_path=read_only_token,
         )
