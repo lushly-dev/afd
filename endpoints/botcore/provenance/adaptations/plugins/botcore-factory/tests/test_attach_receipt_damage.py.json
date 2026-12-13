@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_attach_receipt_damage.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "62f21ea95b63cd661a370742f39d534e214b88da70474dd4c6f80e867a032c40",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Check both halves of each retained binding before assigning another child (#5089); Exercise an intact journal after registration pointer loss from a second registration (#5089)"
+}

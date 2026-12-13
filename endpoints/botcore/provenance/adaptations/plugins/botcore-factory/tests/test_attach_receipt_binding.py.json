@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_attach_receipt_binding.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e78f55281c53da623ae08891b7cf1190b6f4d50af8c68e1c97341eb2d92b4cf5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bind the initial child thread once and validate input times before attachment (#5089); Isolate timing and launch binding regressions for independent replay (#5089)"
+}
