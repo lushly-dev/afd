@@ -547,6 +547,31 @@ registration or change to #5057 or #5059 is enabled. Before adoption, reconcile 
 disagreement with the issuer, then recheck the exact winner, authority, coverage, safety
 and capacity at admission. A recommendation never supplies a grant.
 
+#### Confirm recovery before publishing capacity (#5090), 2026-12-13
+
+Implementation in [#5097](https://github.com/lushly-dev/afd/pull/5097).
+
+The first isolated restart on 72c05c300 reproduced the gap. With checkpoint
+confirmation delayed, both status views offered a seat, registration succeeded
+and the hold emitted queue-room. Losing either side of a release record also
+allowed premature admission or a duplicate event. After the fixes, all 107
+cases passed with `uv run --frozen pytest -q
+tests/test_scope_*.py` in the factory plugin. An unrepresented outstanding hold
+still occupies the host and a seat and protects the original attachment targets. Recover a committed reply under the lane lock
+without asking the suppliers to perform another action.
+
+Keep the committed transition readable for the checkpoint comparison. Charge
+the held seat until fresh protection and recovery evidence match the same
+private assignment and claim incarnation under lock. Publish the final record
+and any full-to-free event together. A lost response must read that record.
+The private pin and the finalization ledger are separate from the original
+hold so the checkpoint can verify the committed operation before release.
+Local recovery must stand on its own. Missing or stale proof keeps the seat
+occupied. Keep evidence while any reference or uncertain effect remains.
+The trusted state store cannot detect wholesale rollback of all records.
+A real supplier must prevent reuse across rollback and keep exclusion through commit.
+Production suppliers and activation are outside this work.
+
 #### Completed scopes retain ownership, 2026-12-13 (#5072)
 
 A completed scope can give back execution capacity under the exclusive foreman lease.

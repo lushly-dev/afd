@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime
 from threading import Barrier
 
 import pytest
@@ -82,7 +83,9 @@ def test_full_lane_releases_exactly_one_seat(full):
 
 
 def hold(factory):
-    return scope_hold.transition(factory, BRANCH, "proof-1", "chief", resume=False)
+    receipt = scope_hold.transition(factory, BRANCH, "proof-1", "chief", resume=False)
+    assert scope_hold.finalize(factory, BRANCH, "proof-1", "chief")
+    return receipt
 
 
 def test_missing_receipt_cannot_free_capacity(full):
@@ -113,7 +116,35 @@ class Authority:
             quiescent=True,
             fenced=True,
             authorized=True,
+            incarnation="claim-1",
+            revision="revision-1",
         )
+
+    @contextmanager
+    def confirmations(self, proof):
+        yield self.confirmed()
+
+    def confirmed(self):
+        ev = self.proof
+        at = "2030-01-05T12:00:00Z"
+        row = dict(
+            branch=ev.binding["branch"],
+            proof=ev.proof,
+            state="scope-held",
+            at=at,
+            head=ev.head,
+            scope=ev.scope,
+            resumes=None,
+            repo=ev.repo,
+            run=ev.run,
+            claimUntil=ev.claim_until or ev.binding["leaseUntil"],
+            binding=ev.binding,
+        )
+        digest = scope_hold.target(row, ev.incarnation, ev.revision)
+        protection = scope_hold.Confirmation(
+            "protection", digest, datetime.fromisoformat(at), datetime.fromisoformat(UNTIL)
+        )
+        return scope_hold.Observations(ev, protection, replace(protection, source="checkpoint"))
 
     @contextmanager
     def host_move(self, repo):
@@ -479,6 +510,8 @@ def test_writer_fence_survives_lost_reply_and_restart(full, tmp_path, monkeypatc
         scope_hold.receipt(fresh, "proof-1", "stranger")
     with pytest.raises(Refusal):
         scope_hold.receipt(fresh, "never-committed", "chief")
+    assert run.state()["events"] == []
+    assert scope_hold.finalize(factory, BRANCH, "proof-1", "chief")
     assert len(run.state()["events"]) == 1
 
 
@@ -573,9 +606,9 @@ def test_two_held_owners_compete_for_one_free_slot(full, monkeypatch):
         )
         return other
 
-    scope_hold.transition(
-        owner(second, "hold-2", None), "fix/second", "hold-2", "chief", resume=False
-    )
+    next_owner = owner(second, "hold-2", None)
+    scope_hold.transition(next_owner, "fix/second", "hold-2", "chief", resume=False)
+    assert scope_hold.finalize(next_owner, "fix/second", "hold-2", "chief")
     ready = Barrier(2)
 
     def compete(item):

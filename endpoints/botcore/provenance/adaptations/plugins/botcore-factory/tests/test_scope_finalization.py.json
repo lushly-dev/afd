@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_scope_finalization.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3d6679f828f42b86854cd379b6e5908412ee894d3663ddbc056b99f2a1bda712",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Reproduce early capacity release after restart with delayed recovery confirmation (#5090); Hold completed work occupied until recovery and write protection agree under lock (#5090)"
+}

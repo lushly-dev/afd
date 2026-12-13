@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "1e0060346d5b577332578f70355a50d5b81cb8c434f279e6e915da9150cb5eb8",
+  "current_import_sha256": "10dc3f32dde10a323d8b95ea6c6bc69db568f6db9ca991b2f93c2cf08a37b4aa",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Preserve ownership and host safety during verified scope completion and capacity reacquisition (#5072)."
+  "import_reason": "Preserve ownership and host safety during verified scope completion and capacity reacquisition (#5072).; Hold completed work occupied until recovery and write protection agree under lock (#5090)"
 }

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_scope_reply.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "3cfb100bc8eedd904edb33748ce289cfc73be982c2448210e6f493c1b45ec30e",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Preserve host and execution occupancy after partial restores and reconcile lost finalization replies (#5090)"
+}

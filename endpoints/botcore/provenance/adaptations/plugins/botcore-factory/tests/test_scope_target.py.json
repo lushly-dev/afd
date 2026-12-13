@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_scope_target.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "cd36f1f374b7520f923477d7a9876aa0d9a0302cd33f93d4236a0a5d48b6c0af",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Preserve attachment target protection across partial restores (#5090)"
+}

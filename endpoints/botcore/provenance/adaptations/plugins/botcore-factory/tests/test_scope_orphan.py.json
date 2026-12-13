@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_scope_orphan.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "bc13e47b41799ca6e195df5991e31a5ed0b2928cfde66f1d2f3b3875b3a297e5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Preserve host and execution occupancy after partial restores and reconcile lost finalization replies (#5090)"
+}

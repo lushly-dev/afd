@@ -221,7 +221,7 @@ def waits_on_owner(cell: dict[str, Any], overrides: dict[str, Any]) -> bool:
     and the owner decides (an ``ejection-excuse``, a re-enqueue or a drop), so it frees its
     seat until then (lushly-dev/afd#1593). Interactive session hand-offs are unseated and never
     count as waiting on the owner's fleet ceiling."""
-    if cell.get("session"):
+    if cell.get("session") or scope_hold.protected(cell):
         return False
     return cell.get("state") == "ejected" and counted_ejections(cell) >= dials.value(
         overrides, "cells.maxEjections"
@@ -236,16 +236,16 @@ def seated(state: dict[str, Any]) -> list[dict[str, Any]]:
         for cell in state["cells"]
         if scope_hold.protected(cell)
         or (not cell.get("session") and cell.get("state", "working") in SEATED_STATES)
-    ]
+    ] + scope_hold.orphaned(state)
 
 
 def holding_seats(state: dict[str, Any]) -> list[dict[str, Any]]:
     """The cells that count toward ``cells.max``: the active ones, less those that wait on the
-    owner or have verified completed work."""
+    owner or have finalized recovery and write protection for completed work."""
     return [
         cell
         for cell in seated(state)
-        if not waits_on_owner(cell, state["dials"]) and not scope_hold.verified_hold(state, cell)
+        if not waits_on_owner(cell, state["dials"]) and not scope_hold.released(state, cell)
     ]
 
 
@@ -537,7 +537,7 @@ def register(  # noqa: PLR0913 - optional dedicated instance binding parameters 
                 f"Register under another branch name, or lane-drop {branch} first",
                 recovery=fix_input("branch"),
             )
-        scope_hold.check_target(state, thread, None, issues)
+        scope_hold.check_target(state, thread, None, issues, branch=branch)
         # The host's limits first: a loaded host refuses before anything is read from GitHub.
         choice = _check_capacity(factory, state)
         if choice.plan is None:
@@ -663,7 +663,7 @@ def attach(
     with factory.store.update(f"cell-attach {branch}") as state:
         cell = find(state, branch)
         scope_hold.check_attachment(cell)
-        scope_hold.check_target(state, thread, resolved_worktree)
+        scope_hold.check_target(state, thread, resolved_worktree, cell.get("issues"), branch=branch)
         verified_instance, verified_revision = cell_instances.verify_attached_instance(
             cell,
             thread=thread,
