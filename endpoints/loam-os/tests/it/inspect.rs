@@ -445,10 +445,12 @@ async fn a_mount_with_no_measure_is_null_and_an_old_one_says_so() {
         plugin.with_disk_wait(Duration::from_millis(50))
     });
     // What the volumes hold is measured after the whole disk, and here takes longer than the
-    // host waits for it.
+    // host waits for it: it is held until the first look has seen it unanswered, however long
+    // making the machine takes on a loaded runner (#4972).
     seeded
         .runtime
         .set_disk_delay(Some(Duration::from_millis(600)));
+    seeded.runtime.hold_disk();
     let id = machine(&seeded, "fix/slow-disk").await;
     let warnings =
         |result: &CommandResult<Value>| serde_json::to_value(&result.warnings).unwrap().to_string();
@@ -467,10 +469,12 @@ async fn a_mount_with_no_measure_is_null_and_an_old_one_says_so() {
         "{}",
         warnings(&result)
     );
+    seeded.runtime.release_disk();
     // Once it has answered (the whole disk, then the volumes, each 600 ms here) it is used. That
     // measure began before the machine was made, so it is stale, and a new one starts; then a
     // fresh one answers with no warning.
-    let mut seen: Vec<&str> = Vec::new();
+    // The first look above was the unmeasured one.
+    let mut seen: Vec<&str> = vec!["unmeasured"];
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let result = ok(&seeded.host, "machine-inspect", json!({ "id": id })).await;

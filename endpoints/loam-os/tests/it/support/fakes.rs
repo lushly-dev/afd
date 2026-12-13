@@ -164,6 +164,9 @@ struct RuntimeState {
     copy_error: Option<String>,
     specs: Vec<ContainerSpec>,
     disk_delay: Option<Duration>,
+    /// Whether each measure of what carries the host's label waits, after its delay, until
+    /// [`FakeRuntime::release_disk`].
+    hold_disk: bool,
     disk_calls: usize,
     removal_error: Option<String>,
     stop_error: Option<String>,
@@ -903,6 +906,19 @@ impl FakeRuntime {
     /// answer at once again with `None`.
     pub(crate) fn set_disk_delay(&self, delay: Option<Duration>) {
         locked(&self.state).disk_delay = delay;
+    }
+
+    /// Hold every measure of what carries the host's label (the one each mount's `usedGb` reads)
+    /// until [`Self::release_disk`], so a test sees it unanswered however slowly a loaded machine
+    /// runs what comes first (#4972). The whole disk is not held.
+    pub(crate) fn hold_disk(&self) {
+        locked(&self.state).hold_disk = true;
+    }
+
+    /// Let held disk measures, and every later one, answer.
+    pub(crate) fn release_disk(&self) {
+        locked(&self.state).hold_disk = false;
+        self.wake.notify_all();
     }
 
     /// Hold every checkout command until [`Self::release_checkouts`] and optionally override its exit.
@@ -2044,7 +2060,13 @@ impl Runtime for FakeRuntime {
         if let Some(delay) = delay {
             std::thread::sleep(delay);
         }
-        let state = self.reach()?;
+        let mut state = self.reach()?;
+        while state.hold_disk {
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
         let size = |name: &String| state.sizes.get(name).copied().unwrap_or(0);
         Ok(Disk {
             volumes: state
