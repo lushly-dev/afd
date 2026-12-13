@@ -364,6 +364,18 @@
 			"conformance": [],
 			"errorCodes": [],
 			"capabilities": ["mcp.server-card"]
+		},
+		{
+			"id": "resource-subscriptions",
+			"title": "Resource subscriptions",
+			"version": "1.0",
+			"optIn": "A server that opts into MCP resource subscriptions on a resource provider",
+			"pages": ["spec/resource-subscriptions.md"],
+			"vectors": ["spec/vectors/resource-subscriptions.json"],
+			"fixtures": [],
+			"conformance": [],
+			"errorCodes": [],
+			"capabilities": ["mcp.resource-subscriptions"]
 		}
 	],
 	"parts": [

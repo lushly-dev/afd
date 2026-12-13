@@ -373,6 +373,7 @@ same `_meta["dev.afd/contract"]` member on `InitializeResult`.
 | `authorization` | A bearer token verifier is configured |
 | `tasks` | The server serves the MCP Tasks extension. Its version is 1.1 when the server [asks a person in a task](./tasks.md#asking-a-person-in-a-task) and 1.0 when it does not |
 | `resources-and-skills` | A resource provider or skill catalog is configured |
+| `resource-subscriptions` | Resource subscriptions are enabled on a resource provider over a supported transport ([`resource-subscriptions.md`](./resource-subscriptions.md), RS1–RS2) |
 | `contexts` | Contexts are configured |
 | `journal` | A journal middleware or recorder is configured |
 | `idempotency` | An idempotency step is installed |

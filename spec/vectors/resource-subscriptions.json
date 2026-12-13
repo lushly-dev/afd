@@ -1,0 +1,1345 @@
+{
+	"description": "Specification-authored vectors for the resource-subscriptions 1.0 profile (spec/resource-subscriptions.md, RS1 to RS5): opt-in capability and contract advertisement, config validation, notifyResourceUpdated URI validation, modern subscriptions/listen admission and filtering, legacy stdio resources/subscribe and unsubscribe, issuer-bound ResourceUpdateAudienceDescriptor validation and matching, and epoch-second stream lifetime math.",
+	"defaults": {
+		"maxSubscriptions": 256,
+		"maxSubscriptionsPerPrincipal": 16,
+		"maxUrisPerSubscription": 64,
+		"maxStreamLifetimeMs": 900000,
+		"maxPendingEvents": 64
+	},
+	"shared": {
+		"contextFieldDeclared": true,
+		"contextField": {
+			"name": "scope",
+			"meta": "dev.loam/scope",
+			"schema": {
+				"type": "object",
+				"properties": {
+					"projectId": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"required": ["projectId"],
+				"additionalProperties": false
+			}
+		},
+		"canSubscribeRules": {
+			"prefix:<p>": "Admit uri iff uri starts with exact string prefix <p>",
+			"matches-scope-projectId": "Read caller.contextFields.scope.projectId; admit uri iff projectId is a non-empty string and uri starts with 'doc://' + projectId + '/'"
+		}
+	},
+	"capabilityAdvertisement": [
+		{
+			"id": "no-resources-no-skills",
+			"description": "Server with neither resource provider nor skill catalog declares no resources capability and does not advertise resource-subscriptions",
+			"setup": {
+				"hasResourceProvider": false,
+				"hasSkillCatalog": false,
+				"subscriptionsEnabled": false,
+				"era": "2026-07-28",
+				"transport": "http"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": false,
+				"subscribe": false,
+				"listChanged": false,
+				"advertisesProfile": false
+			}
+		},
+		{
+			"id": "skills-only-modern-http",
+			"description": "Skills-only server declares resources with subscribe false and never advertises resource-subscriptions",
+			"setup": {
+				"hasResourceProvider": false,
+				"hasSkillCatalog": true,
+				"subscriptionsEnabled": false,
+				"era": "2026-07-28",
+				"transport": "http"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": true,
+				"subscribe": false,
+				"listChanged": false,
+				"advertisesProfile": false
+			}
+		},
+		{
+			"id": "provider-not-opted-in-modern-http",
+			"description": "Resource provider without subscription opt-in keeps subscribe false and omits profile",
+			"setup": {
+				"hasResourceProvider": true,
+				"hasSkillCatalog": false,
+				"subscriptionsEnabled": false,
+				"era": "2026-07-28",
+				"transport": "http"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": true,
+				"subscribe": false,
+				"listChanged": false,
+				"advertisesProfile": false
+			}
+		},
+		{
+			"id": "opted-in-modern-http",
+			"description": "Opted-in server on modern 2026-07-28 Streamable HTTP advertises subscribe true, listChanged false, and resource-subscriptions 1.0",
+			"setup": {
+				"hasResourceProvider": true,
+				"hasSkillCatalog": false,
+				"subscriptionsEnabled": true,
+				"era": "2026-07-28",
+				"transport": "http"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": true,
+				"subscribe": true,
+				"listChanged": false,
+				"advertisesProfile": true,
+				"profileVersion": "1.0"
+			}
+		},
+		{
+			"id": "opted-in-modern-stdio",
+			"description": "Opted-in server on modern 2026-07-28 stdio advertises subscribe true, listChanged false, and resource-subscriptions 1.0",
+			"setup": {
+				"hasResourceProvider": true,
+				"hasSkillCatalog": true,
+				"subscriptionsEnabled": true,
+				"era": "2026-07-28",
+				"transport": "stdio"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": true,
+				"subscribe": true,
+				"listChanged": false,
+				"advertisesProfile": true,
+				"profileVersion": "1.0"
+			}
+		},
+		{
+			"id": "opted-in-legacy-stdio",
+			"description": "Opted-in server on legacy 2025-11-25 stateful stdio advertises subscribe true, listChanged false, and resource-subscriptions 1.0",
+			"setup": {
+				"hasResourceProvider": true,
+				"hasSkillCatalog": false,
+				"subscriptionsEnabled": true,
+				"era": "2025-11-25",
+				"transport": "stdio"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": true,
+				"subscribe": true,
+				"listChanged": false,
+				"advertisesProfile": true,
+				"profileVersion": "1.0"
+			}
+		},
+		{
+			"id": "opted-in-legacy-http-excluded",
+			"description": "Opted-in server on legacy 2025-11-25 HTTP keeps subscribe false and omits resource-subscriptions (Decision S1)",
+			"setup": {
+				"hasResourceProvider": true,
+				"hasSkillCatalog": false,
+				"subscriptionsEnabled": true,
+				"era": "2025-11-25",
+				"transport": "http"
+			},
+			"expect": {
+				"resourcesCapabilityDeclared": true,
+				"subscribe": false,
+				"listChanged": false,
+				"advertisesProfile": false
+			}
+		},
+		{
+			"id": "opted-in-deprecated-sse-excluded",
+			"description": "Opted-in server on deprecated 2024-11-05 SSE keeps subscribe false, listChanged false, and omits resource-subscriptions (Decision S1); resourcesCapabilityDeclared is omitted because languages preserve their existing deprecated-SSE resource support (false in TS, true in Python)",
+			"setup": {
+				"hasResourceProvider": true,
+				"hasSkillCatalog": false,
+				"subscriptionsEnabled": true,
+				"era": "2024-11-05",
+				"transport": "sse"
+			},
+			"expect": {
+				"subscribe": false,
+				"listChanged": false,
+				"advertisesProfile": false
+			}
+		}
+	],
+	"configValidation": [
+		{
+			"id": "valid-defaults",
+			"description": "Minimal opt-in configuration with defaults",
+			"config": {
+				"enabled": true
+			},
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "valid-custom-bounds",
+			"description": "Explicit positive integer bounds are accepted",
+			"config": {
+				"enabled": true,
+				"maxSubscriptions": 64,
+				"maxSubscriptionsPerPrincipal": 4,
+				"maxUrisPerSubscription": 16,
+				"maxStreamLifetimeMs": 60000,
+				"maxPendingEvents": 32
+			},
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "invalid-max-subscriptions-zero",
+			"description": "maxSubscriptions of 0 is rejected at construction",
+			"config": {
+				"enabled": true,
+				"maxSubscriptions": 0
+			},
+			"expect": {
+				"accepted": false,
+				"field": "maxSubscriptions"
+			}
+		},
+		{
+			"id": "invalid-max-subscriptions-negative",
+			"description": "Negative maxSubscriptions is rejected at construction",
+			"config": {
+				"enabled": true,
+				"maxSubscriptions": -5
+			},
+			"expect": {
+				"accepted": false,
+				"field": "maxSubscriptions"
+			}
+		},
+		{
+			"id": "invalid-max-subscriptions-per-principal-zero",
+			"description": "maxSubscriptionsPerPrincipal of 0 is rejected at construction",
+			"config": {
+				"enabled": true,
+				"maxSubscriptionsPerPrincipal": 0
+			},
+			"expect": {
+				"accepted": false,
+				"field": "maxSubscriptionsPerPrincipal"
+			}
+		},
+		{
+			"id": "invalid-max-uris-fractional",
+			"description": "Non-integer maxUrisPerSubscription is rejected at construction",
+			"config": {
+				"enabled": true,
+				"maxUrisPerSubscription": 1.5
+			},
+			"expect": {
+				"accepted": false,
+				"field": "maxUrisPerSubscription"
+			}
+		},
+		{
+			"id": "invalid-max-stream-lifetime-zero",
+			"description": "maxStreamLifetimeMs of 0 is rejected at construction",
+			"config": {
+				"enabled": true,
+				"maxStreamLifetimeMs": 0
+			},
+			"expect": {
+				"accepted": false,
+				"field": "maxStreamLifetimeMs"
+			}
+		},
+		{
+			"id": "invalid-max-pending-events-negative",
+			"description": "Negative maxPendingEvents is rejected at construction",
+			"config": {
+				"enabled": true,
+				"maxPendingEvents": -1
+			},
+			"expect": {
+				"accepted": false,
+				"field": "maxPendingEvents"
+			}
+		}
+	],
+	"notifyUriValidation": [
+		{
+			"id": "valid-ui-uri",
+			"uri": "ui://canvas-app/doc/42",
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "valid-custom-scheme",
+			"uri": "doc://workspace-a/item/1",
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "valid-https-uri",
+			"uri": "https://example.com/resources/doc-1",
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "valid-file-uri",
+			"uri": "file:///tmp/project/board.json",
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "reject-empty",
+			"uri": "",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-relative-path",
+			"uri": "docs/42.json",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-no-scheme",
+			"uri": "//example.com/doc/1",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-space",
+			"uri": "doc://workspace/my doc",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-tab",
+			"uri": "doc://workspace/my\tdoc",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-newline",
+			"uri": "doc://workspace/my\ndoc",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-control-char",
+			"uri": "doc://workspace/doc\u0007bell",
+			"expect": {
+				"accepted": false,
+				"reason": "invalid-uri"
+			}
+		},
+		{
+			"id": "reject-skill-scheme",
+			"uri": "skill://my-skill/SKILL.md",
+			"expect": {
+				"accepted": false,
+				"reason": "skill-uri-forbidden"
+			}
+		},
+		{
+			"id": "reject-skill-scheme-uppercase",
+			"uri": "SKILL://my-skill/SKILL.md",
+			"expect": {
+				"accepted": false,
+				"reason": "skill-uri-forbidden"
+			}
+		}
+	],
+	"listenRequests": {
+		"setup": {
+			"maxSubscriptions": 2,
+			"maxSubscriptionsPerPrincipal": 1,
+			"maxUrisPerSubscription": 4,
+			"listedUris": ["doc://proj-a/1", "doc://proj-a/2"],
+			"unlistedTemplateUri": "doc://proj-a/unlisted-99",
+			"otherProjectUri": "doc://proj-b/1",
+			"contextFieldDeclared": true,
+			"caseDefaults": {
+				"authConfigured": false,
+				"hasCredentials": false,
+				"hasCanSubscribe": false,
+				"contextFieldRequired": false,
+				"preExistingOpenSubscriptions": 0,
+				"preExistingPrincipalSubscriptions": 0
+			}
+		},
+		"cases": [
+			{
+				"id": "absent-resource-subscriptions",
+				"description": "Missing params.notifications.resourceSubscriptions returns -32602 without opening a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "non-array-resource-subscriptions",
+				"description": "Non-array params.notifications.resourceSubscriptions returns -32602 without opening a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": "doc://proj-a/1"
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "non-string-uri-element",
+				"description": "Non-string element inside resourceSubscriptions returns -32602 without opening a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1", 42]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "empty-resource-subscriptions",
+				"description": "Empty resourceSubscriptions array returns -32602 without opening a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": []
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "exceeds-max-uris-before-dedup",
+				"description": "Request exceeding maxUrisPerSubscription (5 entries when cap is 4, even with duplicate URIs) returns -32602 before deduplication",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": [
+							"doc://proj-a/1",
+							"doc://proj-a/1",
+							"doc://proj-a/1",
+							"doc://proj-a/1",
+							"doc://proj-a/1"
+						]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "malformed-uri-in-list",
+				"description": "Any syntactically invalid R2 URI in resourceSubscriptions rejects the request with -32602",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1", "not a uri"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "skill-uri-only-zero-honored",
+				"description": "Request naming only skill:// URIs yields zero honored subscriptions and returns -32602 without holding a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["skill://demo/SKILL.md"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "skill-uri-uppercase-zero-honored",
+				"description": "Request naming only uppercase SKILL:// URI is refused case-insensitively and returns -32602 without holding a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["SKILL://demo/SKILL.md"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "mixed-dedup-and-filter",
+				"description": "Duplicate URIs are deduplicated keeping first-seen order while skill:// and unauthorized URIs are omitted from the acknowledgment",
+				"transport": "any",
+				"hasCanSubscribe": true,
+				"canSubscribeRule": "prefix:doc://proj-a/",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": [
+							"doc://proj-a/2",
+							"skill://demo/SKILL.md",
+							"doc://proj-b/1",
+							"doc://proj-a/2"
+						]
+					}
+				},
+				"expect": {
+					"accepted": true,
+					"acknowledgedUris": ["doc://proj-a/2"],
+					"streamOpened": true
+				}
+			},
+			{
+				"id": "duplicate-authorized-uris-preserve-order",
+				"description": "Duplicate authorized URIs within the raw cap are deduplicated keeping first-seen order",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/2", "doc://proj-a/1", "doc://proj-a/2"]
+					}
+				},
+				"expect": {
+					"accepted": true,
+					"acknowledgedUris": ["doc://proj-a/2", "doc://proj-a/1"],
+					"streamOpened": true
+				}
+			},
+			{
+				"id": "all-uris-unauthorized-zero-honored",
+				"description": "When canSubscribe refuses every requested URI, answer -32602 immediately without opening a stream or consuming a slot",
+				"transport": "any",
+				"hasCanSubscribe": true,
+				"canSubscribeRule": "prefix:doc://proj-a/",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-b/1"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "protected-http-no-cansubscribe-allows-listed",
+				"description": "On protected HTTP without canSubscribe, listed URIs from provider.list(caller) are admitted (Decision S2)",
+				"transport": "http",
+				"authConfigured": true,
+				"hasCredentials": true,
+				"hasCanSubscribe": false,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1", "doc://proj-a/unlisted-99"]
+					}
+				},
+				"expect": {
+					"accepted": true,
+					"acknowledgedUris": ["doc://proj-a/1"],
+					"streamOpened": true
+				}
+			},
+			{
+				"id": "protected-http-no-cansubscribe-refuses-unlisted-only",
+				"description": "On protected HTTP without canSubscribe, an unlisted template URI alone yields zero honored URIs and -32602 (Decision S2)",
+				"transport": "http",
+				"authConfigured": true,
+				"hasCredentials": true,
+				"hasCanSubscribe": false,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/unlisted-99"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "host-admitted-credentialed-http-no-cansubscribe-refuses-unlisted",
+				"description": "On HTTP with host-admitted credentials (authConfigured false, credentials present) and no canSubscribe, unlisted URIs still fail closed (Decision S2)",
+				"transport": "http",
+				"authConfigured": false,
+				"hasCredentials": true,
+				"hasCanSubscribe": false,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/unlisted-99"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "unauthenticated-http-no-cansubscribe-allows-unlisted",
+				"description": "On unauthenticated HTTP without auth or credentials and no canSubscribe, valid non-skill URIs are admitted",
+				"transport": "http",
+				"authConfigured": false,
+				"hasCredentials": false,
+				"hasCanSubscribe": false,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/unlisted-99"]
+					}
+				},
+				"expect": {
+					"accepted": true,
+					"acknowledgedUris": ["doc://proj-a/unlisted-99"],
+					"streamOpened": true
+				}
+			},
+			{
+				"id": "stdio-no-cansubscribe-allows-unlisted-m1-exempt",
+				"description": "On stdio without canSubscribe, even when HTTP auth is configured on the server, stdio is M1-exempt and admits valid non-skill URIs",
+				"transport": "stdio",
+				"authConfigured": true,
+				"hasCredentials": false,
+				"hasCanSubscribe": false,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/unlisted-99"]
+					}
+				},
+				"expect": {
+					"accepted": true,
+					"acknowledgedUris": ["doc://proj-a/unlisted-99"],
+					"streamOpened": true
+				}
+			},
+			{
+				"id": "declared-context-field-valid-matches-project",
+				"description": "Valid declared context field in _meta reaches canSubscribe via caller.contextFields and admits matching project URI while omitting cross-project URI",
+				"transport": "any",
+				"hasCanSubscribe": true,
+				"canSubscribeRule": "matches-scope-projectId",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1", "doc://proj-b/1"]
+					},
+					"_meta": {
+						"dev.loam/scope": {
+							"projectId": "proj-a"
+						}
+					}
+				},
+				"expect": {
+					"accepted": true,
+					"acknowledgedUris": ["doc://proj-a/1"],
+					"streamOpened": true
+				}
+			},
+			{
+				"id": "declared-context-field-invalid-schema",
+				"description": "Invalid declared context field in _meta fails subscriptions/listen with -32602 before opening a stream",
+				"transport": "any",
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1"]
+					},
+					"_meta": {
+						"dev.loam/scope": {
+							"projectId": 123
+						}
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "required-context-field-missing",
+				"description": "Missing required declared context field fails subscriptions/listen with -32602 before opening a stream",
+				"transport": "any",
+				"contextFieldRequired": true,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32602,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "per-principal-capacity-full",
+				"description": "When maxSubscriptionsPerPrincipal (1) is already occupied by the same (issuer, subject, clientId) principal on protected HTTP, a second listen returns -32603 even while global maxSubscriptions (2) has room",
+				"transport": "http",
+				"authConfigured": true,
+				"hasCredentials": true,
+				"preExistingOpenSubscriptions": 1,
+				"preExistingPrincipalSubscriptions": 1,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32603,
+					"streamOpened": false
+				}
+			},
+			{
+				"id": "capacity-full-returns-internal-error",
+				"description": "When maxSubscriptions slots are already occupied, a new listen request returns -32603 before acknowledgment",
+				"transport": "any",
+				"preExistingOpenSubscriptions": 2,
+				"params": {
+					"notifications": {
+						"resourceSubscriptions": ["doc://proj-a/1"]
+					}
+				},
+				"expect": {
+					"accepted": false,
+					"errorCode": -32603,
+					"streamOpened": false
+				}
+			}
+		]
+	},
+	"legacyStdioSubscribe": [
+		{
+			"id": "subscribe-valid-uri",
+			"description": "Valid authorized URI over legacy 2025-11-25 stdio succeeds with empty object",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "doc://proj-a/1"
+			},
+			"expect": {
+				"accepted": true,
+				"result": {}
+			}
+		},
+		{
+			"id": "subscribe-skill-uri-refused",
+			"description": "skill:// URI over legacy stdio answers -32602 with data.uri",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "skill://demo/SKILL.md"
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32602,
+				"errorDataUri": "skill://demo/SKILL.md"
+			}
+		},
+		{
+			"id": "subscribe-skill-uri-uppercase-refused",
+			"description": "Uppercase SKILL:// URI over legacy stdio is refused case-insensitively with -32602 and data.uri",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "SKILL://demo/SKILL.md"
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32602,
+				"errorDataUri": "SKILL://demo/SKILL.md"
+			}
+		},
+		{
+			"id": "subscribe-malformed-uri-refused",
+			"description": "Malformed URI over legacy stdio answers -32602 with data.uri",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "not a valid uri"
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32602,
+				"errorDataUri": "not a valid uri"
+			}
+		},
+		{
+			"id": "subscribe-cross-project-refused-via-context-field",
+			"description": "canSubscribe checks caller.contextFields on legacy stdio and refuses a cross-project URI with -32602 and data.uri",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"hasCanSubscribe": true,
+			"canSubscribeRule": "matches-scope-projectId",
+			"params": {
+				"uri": "doc://proj-b/1",
+				"_meta": {
+					"dev.loam/scope": {
+						"projectId": "proj-a"
+					}
+				}
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32602,
+				"errorDataUri": "doc://proj-b/1"
+			}
+		},
+		{
+			"id": "subscribe-invalid-context-field",
+			"description": "Invalid declared context field (shared.contextField) in legacy stdio resources/subscribe answers -32602",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "doc://proj-a/1",
+				"_meta": {
+					"dev.loam/scope": {
+						"projectId": ""
+					}
+				}
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32602
+			}
+		},
+		{
+			"id": "unsubscribe-idempotent",
+			"description": "resources/unsubscribe for an unsubscribed URI succeeds idempotently with empty object",
+			"method": "resources/unsubscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "doc://proj-a/never-subscribed"
+			},
+			"expect": {
+				"accepted": true,
+				"result": {}
+			}
+		},
+		{
+			"id": "subscribe-disabled-returns-method-not-found",
+			"description": "resources/subscribe when subscriptions are not opted in answers -32601 (R5)",
+			"method": "resources/subscribe",
+			"transport": "stdio",
+			"subscriptionsEnabled": false,
+			"params": {
+				"uri": "doc://proj-a/1"
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32601
+			}
+		},
+		{
+			"id": "subscribe-legacy-http-returns-method-not-found",
+			"description": "resources/subscribe on legacy 2025-11-25 HTTP answers -32601 even when opted in (Decision S1)",
+			"method": "resources/subscribe",
+			"transport": "http",
+			"subscriptionsEnabled": true,
+			"params": {
+				"uri": "doc://proj-a/1"
+			},
+			"expect": {
+				"accepted": false,
+				"errorCode": -32601
+			}
+		}
+	],
+	"audienceDescriptors": {
+		"validation": [
+			{
+				"id": "valid-issuer-and-subject",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": true
+				}
+			},
+			{
+				"id": "valid-issuer-and-client-id",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"clientId": "client-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": true
+				}
+			},
+			{
+				"id": "valid-issuer-subject-and-client-id",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1",
+							"clientId": "client-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": true
+				}
+			},
+			{
+				"id": "valid-scopes-only",
+				"descriptor": {
+					"scopes": ["doc:read", "proj:a"]
+				},
+				"expect": {
+					"accepted": true
+				}
+			},
+			{
+				"id": "valid-principals-and-scopes",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						}
+					],
+					"scopes": ["doc:read"]
+				},
+				"expect": {
+					"accepted": true
+				}
+			},
+			{
+				"id": "reject-non-object-descriptor",
+				"descriptor": null,
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-empty-descriptor",
+				"descriptor": {},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-unknown-descriptor-key",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						}
+					],
+					"scope": ["doc:read"]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-unknown-principal-key",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1",
+							"client_id": "client-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-empty-principals-array",
+				"descriptor": {
+					"principals": []
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-empty-scopes-array",
+				"descriptor": {
+					"scopes": []
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-principal-missing-issuer",
+				"descriptor": {
+					"principals": [
+						{
+							"subject": "user-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-principal-non-string-issuer",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": 123,
+							"subject": "user-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-principal-empty-issuer",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "",
+							"subject": "user-1"
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-principal-issuer-only",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example"
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-principal-empty-subject",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": ""
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-principal-empty-client-id",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1",
+							"clientId": ""
+						}
+					]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-empty-scope-token",
+				"descriptor": {
+					"scopes": [""]
+				},
+				"expect": {
+					"accepted": false
+				}
+			},
+			{
+				"id": "reject-scope-with-space",
+				"descriptor": {
+					"scopes": ["doc:read doc:write"]
+				},
+				"expect": {
+					"accepted": false
+				}
+			}
+		],
+		"matching": [
+			{
+				"id": "same-issuer-and-subject-matches",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						}
+					]
+				},
+				"credentials": {
+					"issuer": "https://idp-a.example",
+					"subject": "user-1",
+					"clientId": "client-any",
+					"scopes": []
+				},
+				"expect": {
+					"deliver": true
+				}
+			},
+			{
+				"id": "different-issuer-same-subject-does-not-match",
+				"description": "Same subject under a different issuer MUST NOT match (RFC 7519 §4.1.2 issuer binding)",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						}
+					]
+				},
+				"credentials": {
+					"issuer": "https://idp-b.example",
+					"subject": "user-1",
+					"clientId": "client-1",
+					"scopes": []
+				},
+				"expect": {
+					"deliver": false
+				}
+			},
+			{
+				"id": "client-id-mismatch-does-not-match",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1",
+							"clientId": "client-1"
+						}
+					]
+				},
+				"credentials": {
+					"issuer": "https://idp-a.example",
+					"subject": "user-1",
+					"clientId": "client-2",
+					"scopes": []
+				},
+				"expect": {
+					"deliver": false
+				}
+			},
+			{
+				"id": "multiple-principals-or-matches-second",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						},
+						{
+							"issuer": "https://idp-b.example",
+							"clientId": "worker-2"
+						}
+					]
+				},
+				"credentials": {
+					"issuer": "https://idp-b.example",
+					"subject": "svc-account",
+					"clientId": "worker-2",
+					"scopes": []
+				},
+				"expect": {
+					"deliver": true
+				}
+			},
+			{
+				"id": "scopes-and-all-present",
+				"descriptor": {
+					"scopes": ["doc:read", "proj:a"]
+				},
+				"credentials": {
+					"issuer": "https://idp-a.example",
+					"subject": "user-1",
+					"clientId": "client-1",
+					"scopes": ["proj:a", "doc:read", "extra"]
+				},
+				"expect": {
+					"deliver": true
+				}
+			},
+			{
+				"id": "scopes-and-missing-one",
+				"descriptor": {
+					"scopes": ["doc:read", "proj:a"]
+				},
+				"credentials": {
+					"issuer": "https://idp-a.example",
+					"subject": "user-1",
+					"clientId": "client-1",
+					"scopes": ["doc:read"]
+				},
+				"expect": {
+					"deliver": false
+				}
+			},
+			{
+				"id": "principals-and-scopes-requires-both",
+				"descriptor": {
+					"principals": [
+						{
+							"issuer": "https://idp-a.example",
+							"subject": "user-1"
+						}
+					],
+					"scopes": ["proj:a"]
+				},
+				"credentials": {
+					"issuer": "https://idp-a.example",
+					"subject": "user-1",
+					"clientId": "client-1",
+					"scopes": ["proj:b"]
+				},
+				"expect": {
+					"deliver": false
+				}
+			},
+			{
+				"id": "no-credentials-never-matches",
+				"descriptor": {
+					"scopes": ["doc:read"]
+				},
+				"credentials": null,
+				"expect": {
+					"deliver": false
+				}
+			}
+		]
+	},
+	"streamExpiry": [
+		{
+			"id": "no-token-expiry-uses-max-stream-lifetime",
+			"nowMs": 1700000000000,
+			"maxStreamLifetimeMs": 900000,
+			"expiresAtSec": null,
+			"expect": {
+				"admit": true,
+				"effectiveLifetimeMs": 900000
+			}
+		},
+		{
+			"id": "token-expiry-shorter-than-max-lifetime",
+			"nowMs": 1700000000000,
+			"maxStreamLifetimeMs": 900000,
+			"expiresAtSec": 1700000060,
+			"expect": {
+				"admit": true,
+				"effectiveLifetimeMs": 60000
+			}
+		},
+		{
+			"id": "token-expiry-longer-than-max-lifetime",
+			"nowMs": 1700000000000,
+			"maxStreamLifetimeMs": 900000,
+			"expiresAtSec": 1700003600,
+			"expect": {
+				"admit": true,
+				"effectiveLifetimeMs": 900000
+			}
+		},
+		{
+			"id": "subsecond-now-ms-precision",
+			"nowMs": 1700000000500,
+			"maxStreamLifetimeMs": 900000,
+			"expiresAtSec": 1700000002,
+			"expect": {
+				"admit": true,
+				"effectiveLifetimeMs": 1500
+			}
+		},
+		{
+			"id": "exact-expiry-boundary-not-admitted",
+			"nowMs": 1700000060000,
+			"maxStreamLifetimeMs": 900000,
+			"expiresAtSec": 1700000060,
+			"expect": {
+				"admit": false,
+				"effectiveLifetimeMs": 0
+			}
+		},
+		{
+			"id": "expired-inside-clock-skew-window-not-admitted",
+			"description": "Token 10 seconds past expiresAt (still inside M3 60s skew window) MUST NOT hold a stream open",
+			"nowMs": 1700000070000,
+			"maxStreamLifetimeMs": 900000,
+			"expiresAtSec": 1700000060,
+			"expect": {
+				"admit": false,
+				"effectiveLifetimeMs": 0
+			}
+		}
+	]
+}

@@ -52,13 +52,21 @@ handler run, on every surface:
   call made over MCP see the same values.
 - **MCP `tools/call`, both eras, stdio and HTTP.** The server reads `params._meta[meta]`. Undeclared
   `_meta` keys are still dropped.
+- **MCP resource subscriptions (`resource-subscriptions` profile).** On modern `2026-07-28`
+  `subscriptions/listen` (HTTP and stdio) and legacy `2025-11-25` stdio `resources/subscribe`, the
+  server reads and validates declared context fields from `params._meta` into
+  `ResourceSubscriptionCaller.contextFields` (trusted host values still win, and an invalid value
+  or missing required field fails with JSON-RPC `-32602` before opening a stream or subscribing;
+  [`resource-subscriptions.md`, RS3](./resource-subscriptions.md#rs3-authorization-declared-context-fields-and-per-uri-admission)).
+  On protected HTTP, `canSubscribe` MUST check `caller.credentials` rather than trusting `_meta`
+  alone.
 - **AFD's HTTP lanes.** `/message` reads `tools/call`'s `params._meta`, as MCP does. `/rpc` reads
   `params._meta`, and `/stream` the `_meta` member of its JSON input, and both leave `_meta` out of the
   command input. `/batch` reads the `_meta` member of the request body.
 - **Batches and pipelines.** The request's values apply to every item and step.
 
-An invalid value, or a missing required one, fails the call with `VALIDATION_ERROR` before the
-handler runs. The error's details name the field and its `_meta` key, and its suggestion gives the
+An invalid value, or a missing required one, fails a command call with `VALIDATION_ERROR` before the
+handler runs (and fails a resource subscription request with JSON-RPC `-32602`, above). The error's details name the field and its `_meta` key, and its suggestion gives the
 expected shape. No new error code is added. A schema callback that throws (TypeScript) or a
 validator that raises an exception other than a validation error (Python) fails the call the same
 way; the exception's text reaches the caller only in dev mode, and the exception goes to the

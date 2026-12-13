@@ -58,8 +58,9 @@ All four languages implement these options, including resource templates (R5) vi
 
 A server given a resource provider, a skill catalog or both MUST declare the `resources`
 capability, in the `server/discover` result and in the `initialize` result. It MUST NOT set
-`subscribe` or `listChanged` to `true`: AFD servers push nothing. It MAY omit both or set them to
-`false`.
+`listChanged` to `true`. Unless it opts into the [`resource-subscriptions`](./resource-subscriptions.md)
+profile on a supported transport (RS1, RS2), it MUST NOT set `subscribe` to `true`: it MAY omit
+`subscribe` and `listChanged` or set them to `false`.
 
 A server given neither MUST NOT declare `resources`. No AFD server serves prompts yet, so none may
 declare `prompts`. How a server without resources answers a `resources/*` request is not specified:
@@ -171,8 +172,11 @@ them each time it lists them and answers `-32603` for a list that breaks a rule.
   [#4940](https://github.com/lushly-dev/afd/issues/4940), Rust
   [#4941](https://github.com/lushly-dev/afd/issues/4941), C++
   [#4942](https://github.com/lushly-dev/afd/issues/4942)).
-- **Subscriptions.** None. `resources/subscribe` answers `-32601`, and a modern
-  `subscriptions/listen` asking for `resourceSubscriptions` gets no resource notifications.
+- **Subscriptions.** Off by default. Without the opt-in
+  [`resource-subscriptions`](./resource-subscriptions.md) profile (or on transports that profile
+  excludes, RS2), `resources/subscribe` answers `-32601` and a modern `subscriptions/listen` asking
+  for `resourceSubscriptions` honors no resource subscriptions. Opted-in servers follow
+  [`resource-subscriptions.md`](./resource-subscriptions.md) (RS1 to RS6).
 
 ### R6. Digests in resource `_meta`
 

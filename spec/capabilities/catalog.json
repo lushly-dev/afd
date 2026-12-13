@@ -391,6 +391,10 @@
 			"label": "MCP resource templates ([`spec/mcp-resources.md`](../spec/mcp-resources.md#r5-headers-templates-and-subscriptions), R5): a provider's templates in `resources/templates/list`"
 		},
 		{
+			"id": "mcp.resource-subscriptions",
+			"label": "MCP resource subscriptions ([`spec/resource-subscriptions.md`](../spec/resource-subscriptions.md), RS1–RS5; #4861): opt-in `notifications/resources/updated` over modern `subscriptions/listen` (HTTP and stdio) and legacy stdio `resources/subscribe`"
+		},
+		{
 			"id": "mcp.skills",
 			"label": "Skills over MCP extension ([`spec/mcp-resources.md`](../spec/mcp-resources.md#skills)): `io.modelcontextprotocol/skills`, `skills/list`, `skills/get`, skill files as resources"
 		},
@@ -843,6 +847,9 @@
 				},
 				{
 					"capability": "mcp.resource-templates"
+				},
+				{
+					"capability": "mcp.resource-subscriptions"
 				},
 				{
 					"capability": "mcp.skills"
@@ -1452,6 +1459,17 @@
 					"capability": "middleware.idempotency-step",
 					"label": "The engine's step, the retry rule and the `TIMEOUT` recovery",
 					"view": "status"
+				}
+			]
+		},
+		{
+			"id": "spec.resource-subscriptions.status",
+			"file": "spec/resource-subscriptions.md",
+			"firstColumn": "Rule",
+			"rows": [
+				{
+					"capability": "mcp.resource-subscriptions",
+					"label": "Resource subscriptions (RS1 to RS5) and [`vectors/resource-subscriptions.json`](./vectors/resource-subscriptions.json)"
 				}
 			]
 		}
