@@ -1326,3 +1326,1635 @@ def test_intervening_close_and_reopen_rejects_admission(h: Harness):
     )
     assert code(verdict) == "OWNERSHIP_CHANGED"
     assert verdict["error"]["details"]["field"] == "lastClosedAt"
+
+
+# ── Request-bound authenticated admission (#5019) ───────────────────────
+
+
+def _selection(
+    receipt: dict[str, Any],
+    *,
+    repo: str = REPO,
+    number: int = 4128,
+    scope: str = "proposal",
+    revision: str | None = None,
+    purpose: str | None = "proposal",
+    membership: str | None = None,
+    holder: dict[str, Any] | None = None,
+) -> Any:
+    from botcore_factory.gateway.admission import AdmissionSelection
+
+    return AdmissionSelection(
+        repo=repo,
+        number=number,
+        scope=scope,
+        revision=revision,
+        purpose=purpose,
+        membership=membership,
+        holder=holder if holder is not None else copy.deepcopy(receipt["holder"]),
+    )
+
+
+def _resign_proof(key: bytes, proof: dict[str, Any]) -> dict[str, Any]:
+    from botcore_factory.gateway.admission import sign_admission_payload
+
+    payload = {k: v for k, v in proof.items() if k != "signature"}
+    return {**payload, "signature": sign_admission_payload(key, payload)}
+
+
+def test_receipt_and_local_correlation_alone_cannot_establish_request_bound_admission(
+    h: Harness,
+):
+    """First regression (#5019): a valid reusable receipt, precise ownership observation,
+    and local callback correlation alone cannot establish request-bound authenticated admission;
+    the gateway must sign a versioned admission proof over a fresh one-use caller challenge."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    assert res["success"], res
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    trust = AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    verifier = ReservationAdmissionVerifier(trust)
+
+    # 1. Legacy receipt-only verify (even with precise ownership observation) is rejected.
+    legacy_ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    legacy_response = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+    )
+    assert legacy_response["success"] and legacy_response["data"]["admitted"] is True
+    assert "admissionProof" not in legacy_response["data"]
+    legacy_verdict = verifier.verify(legacy_ticket, legacy_response, finished_at=h.clock())
+    assert legacy_verdict.authorized is False
+    assert legacy_verdict.code == "LEGACY_EVIDENCE_REJECTED"
+
+    # 2. Local callback correlation + caller-asserted authenticated=True + valid receipt is also
+    #    rejected without a gateway-signed request-bound admissionProof.
+    corr_ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    local_only = {
+        "selected": {"repo": REPO, "number": 4128, "scope": "proposal"},
+        "receipt": receipt,
+        "current": legacy_response["data"]["reservation"],
+        "ownership": legacy_response["data"]["ownership"],
+        "active": True,
+        "authenticated": True,
+        "observation": object(),
+        "checkedAtMs": int(h.clock().timestamp() * 1000),
+    }
+    corr_verdict = verifier.verify(corr_ticket, local_only, finished_at=h.clock())
+    assert corr_verdict.authorized is False
+    assert corr_verdict.code == "LEGACY_EVIDENCE_REJECTED"
+
+    # 3. Challenge-bound verification succeeds once with an authentic versioned admissionProof.
+    ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    response = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=ticket.challenge,
+    )
+    assert response["success"], response
+    proof = response["data"]["admissionProof"]
+    assert proof["version"] == 1
+    assert proof["kind"] == "reservation-admission-proof"
+    assert proof["challenge"] == ticket.challenge
+    verdict = verifier.verify(ticket, response, finished_at=h.clock())
+    assert verdict.authorized is True, verdict
+    assert verdict.code == "ADMITTED"
+    assert verifier.outstanding_count() == 0
+
+
+def test_challenge_bound_proof_rejects_versions_downgrade_legacy_malformed_and_missing_trust(
+    h: Harness,
+):
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+        key_id_for,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    key_bytes = (h.data_dir / "reservation.key").read_bytes()
+    trust = AdmissionTrustAnchor.from_key_bytes(key_bytes)
+    verifier = ReservationAdmissionVerifier(trust)
+
+    # Gateway rejects malformed/weak challenges before running verification.
+    for bad_challenge in (
+        "",
+        "short",
+        "a" * 31,
+        "a" * 129,
+        "bad challenge with spaces " + "x" * 20,
+    ):
+        rejected = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=bad_challenge,
+        )
+        assert rejected["success"] is False
+        assert code(rejected) == "VALIDATION_ERROR"
+
+    def fresh_valid() -> tuple[Any, dict[str, Any]]:
+        ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+        resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        assert resp["success"], resp
+        return ticket, resp
+
+    # Missing, downgraded, future, string, and boolean versions are all rejected.
+    for mutate, expected_code in [
+        (lambda p: p.pop("version"), "UNSUPPORTED_VERSION"),
+        (lambda p: p.__setitem__("version", 0), "UNSUPPORTED_VERSION"),
+        (lambda p: p.__setitem__("version", 2), "UNSUPPORTED_VERSION"),
+        (lambda p: p.__setitem__("version", "1"), "UNSUPPORTED_VERSION"),
+        (lambda p: p.__setitem__("version", True), "UNSUPPORTED_VERSION"),
+        (lambda p: p.__setitem__("kind", "receipt"), "MALFORMED_PROOF"),
+        (lambda p: p.__setitem__("algorithm", "none"), "UNSUPPORTED_ALGORITHM"),
+        (lambda p: p.__setitem__("extra", "nope"), "MALFORMED_PROOF"),
+        (lambda p: p.pop("inputs"), "MALFORMED_PROOF"),
+    ]:
+        ticket, resp = fresh_valid()
+        proof = copy.deepcopy(resp["data"]["admissionProof"])
+        mutate(proof)
+        proof = _resign_proof(key_bytes, proof)
+        verdict = verifier.verify(ticket, proof, finished_at=h.clock())
+        assert verdict.authorized is False, expected_code
+        assert verdict.code == expected_code
+
+    # Tampered signature fails cryptographic verification.
+    ticket, resp = fresh_valid()
+    tampered = copy.deepcopy(resp["data"]["admissionProof"])
+    tampered["signature"] = ("0" if tampered["signature"][0] != "0" else "1") + tampered[
+        "signature"
+    ][1:]
+    v_sig = verifier.verify(ticket, tampered, finished_at=h.clock())
+    assert v_sig.authorized is False and v_sig.code == "INVALID_SIGNATURE"
+
+    # Raw receipt presented alone is rejected as legacy evidence.
+    ticket, _ = fresh_valid()
+    v_legacy = verifier.verify(ticket, receipt, finished_at=h.clock())
+    assert v_legacy.authorized is False and v_legacy.code == "LEGACY_EVIDENCE_REJECTED"
+
+    # Outer CommandResult wrapper tampering disagrees with signed proof.
+    ticket, resp = fresh_valid()
+    spoofed_wrapper = copy.deepcopy(resp)
+    spoofed_wrapper["data"]["ownership"]["clear"] = False
+    v_wrap = verifier.verify(ticket, spoofed_wrapper, finished_at=h.clock())
+    assert v_wrap.authorized is False and v_wrap.code == "RESPONSE_MISMATCH"
+
+    # Missing trust anchor, empty trust anchor, wrong key, and pinned keyId mismatch all fail.
+    for bad_trust, expected in [
+        (None, "MISSING_TRUST"),
+        (AdmissionTrustAnchor(), "MISSING_TRUST"),
+        (AdmissionTrustAnchor.from_key_bytes(b"z" * 32), "UNTRUSTED_KEY"),
+        (
+            AdmissionTrustAnchor.from_key_bytes(key_bytes, pinned_key_id=key_id_for(b"y" * 32)),
+            "UNTRUSTED_KEY",
+        ),
+    ]:
+        untrusted = ReservationAdmissionVerifier(bad_trust)
+        ticket = untrusted.begin(selection, receipt=receipt, started_at=h.clock())
+        resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        verdict = untrusted.verify(ticket, resp, finished_at=h.clock())
+        assert verdict.authorized is False and verdict.code == expected
+
+
+def test_challenge_bound_proof_rejects_altered_inputs_results_and_holder_substitution(
+    h: Harness,
+):
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    key_bytes = (h.data_dir / "reservation.key").read_bytes()
+    verifier = ReservationAdmissionVerifier(AdmissionTrustAnchor.from_key_bytes(key_bytes))
+
+    other_holder = {"actor": h.foreman_b.actor, "route": "foreman", "tokenId": h.foreman_b.id}
+    no_token_holder = {"actor": h.foreman_a.actor, "route": "foreman"}
+
+    # Even with a valid signature (testing verifier-side binding checks directly), any altered
+    # input, holder substitution, inactive reservation, or non-clear ownership is rejected.
+    cases: list[tuple[Any, str]] = [
+        (lambda p: p["inputs"].__setitem__("repo", OTHER_REPO), "INPUT_MISMATCH"),
+        (lambda p: p["inputs"].__setitem__("number", 4129), "INPUT_MISMATCH"),
+        (lambda p: p["inputs"].__setitem__("scope", "implementation"), "SCOPE_MISMATCH"),
+        (lambda p: p["inputs"].__setitem__("receiptId", "res_other"), "INPUT_MISMATCH"),
+        (lambda p: p["inputs"].__setitem__("generation", 2), "GENERATION_MISMATCH"),
+        (
+            lambda p: p["inputs"].__setitem__("receiptExpiresAt", "2026-12-12T10:20:00Z"),
+            "EXPIRY_MISMATCH",
+        ),
+        (lambda p: p["inputs"].__setitem__("receiptHolder", other_holder), "HOLDER_MISMATCH"),
+        (lambda p: p["inputs"].__setitem__("maxEvidenceAgeSeconds", 15), "INPUT_MISMATCH"),
+        (lambda p: p.__setitem__("holder", other_holder), "HOLDER_MISMATCH"),
+        (lambda p: p.__setitem__("holder", no_token_holder), "HOLDER_MISMATCH"),
+        (lambda p: p.__setitem__("caller", other_holder), "HOLDER_MISMATCH"),
+        (lambda p: p["result"]["reservation"].__setitem__("active", False), "INACTIVE_RESERVATION"),
+        (lambda p: p["result"]["reservation"].__setitem__("generation", 2), "RESERVATION_MISMATCH"),
+        (
+            lambda p: p["result"]["reservation"].__setitem__("holder", other_holder),
+            "RESERVATION_MISMATCH",
+        ),
+        (lambda p: p["result"]["ownership"].__setitem__("clear", False), "OWNERSHIP_CONFLICT"),
+        (
+            lambda p: p["result"]["ownership"].__setitem__("authoritative", False),
+            "OWNERSHIP_UNCERTAIN",
+        ),
+        (
+            lambda p: p["result"]["ownership"].__setitem__(
+                "uncertainties", [{"kind": "truncated-comments"}]
+            ),
+            "OWNERSHIP_UNCERTAIN",
+        ),
+        (
+            lambda p: p["result"]["ownership"].__setitem__(
+                "liveClaims", [{"holder": {"branch": "b", "machine": "m"}}]
+            ),
+            "OWNERSHIP_CONFLICT",
+        ),
+        (
+            lambda p: p["result"]["ownership"].__setitem__("openLinkedPrs", [99]),
+            "OWNERSHIP_CONFLICT",
+        ),
+        (
+            lambda p: p["result"]["ownership"].__setitem__("assignees", [OWNER]),
+            "OWNERSHIP_CONFLICT",
+        ),
+        (
+            lambda p: p["result"]["ownership"].update(
+                {"labels": ["status:in-progress"], "statusLabels": ["status:in-progress"]}
+            ),
+            "OWNERSHIP_CONFLICT",
+        ),
+        (lambda p: p["result"]["ownership"].__setitem__("parked", True), "OWNERSHIP_CONFLICT"),
+        (
+            lambda p: p["result"]["ownership"].__setitem__("issueState", "closed"),
+            "OWNERSHIP_CONFLICT",
+        ),
+    ]
+    for mutate, expected_code in cases:
+        ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+        resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        assert resp["success"], resp
+        altered = copy.deepcopy(resp["data"]["admissionProof"])
+        mutate(altered)
+        signed = _resign_proof(key_bytes, altered)
+        verdict = verifier.verify(ticket, signed, finished_at=h.clock())
+        assert verdict.authorized is False, expected_code
+        assert verdict.code == expected_code
+
+    # Delegated lane verification succeeds when expected_holder is bound on both sides.
+    delegated_ticket = verifier.begin(
+        selection,
+        receipt=receipt,
+        started_at=h.clock(),
+        expected_holder=receipt["holder"],
+    )
+    delegated_resp = h.call(
+        h.lane,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        expected_holder=receipt["holder"],
+        challenge=delegated_ticket.challenge,
+    )
+    assert delegated_resp["success"], delegated_resp
+    delegated_verdict = verifier.verify(delegated_ticket, delegated_resp, finished_at=h.clock())
+    assert delegated_verdict.authorized is True and delegated_verdict.code == "ADMITTED"
+
+
+def test_challenge_replay_and_concurrent_reuse_rejected_at_same_timestamp_and_generation(
+    h: Harness,
+):
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+
+    # 1. Sequential replay at the exact same timestamp and generation is rejected.
+    ticket1 = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    resp1 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=ticket1.challenge,
+    )
+    first = verifier.verify(ticket1, resp1, finished_at=h.clock())
+    replay = verifier.verify(ticket1, resp1, finished_at=h.clock())
+    assert first.authorized is True and first.code == "ADMITTED"
+    assert replay.authorized is False and replay.code == "CHALLENGE_REPLAY_OR_UNKNOWN"
+
+    # 2. A fresh verification at the same timestamp and generation requires a fresh challenge.
+    ticket2 = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    assert ticket2.challenge != ticket1.challenge
+    # Presenting ticket1's proof against ticket2 fails CHALLENGE_MISMATCH and burns ticket2.
+    cross = verifier.verify(ticket2, resp1, finished_at=h.clock())
+    assert cross.authorized is False and cross.code == "CHALLENGE_MISMATCH"
+    # Even a fresh proof for ticket2 cannot reuse ticket2 once it was burned.
+    resp2 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=ticket2.challenge,
+    )
+    burned = verifier.verify(ticket2, resp2, finished_at=h.clock())
+    assert burned.authorized is False and burned.code == "CHALLENGE_REPLAY_OR_UNKNOWN"
+
+    # 3. Concurrent reuse across threads admits at most one winner at identical clock/generation.
+    ticket3 = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    resp3 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=ticket3.challenge,
+    )
+    workers = 8
+    barrier = threading.Barrier(workers)
+    verdicts: list[Any] = [None] * workers
+
+    def race(idx: int) -> None:
+        barrier.wait()
+        verdicts[idx] = verifier.verify(ticket3, resp3, finished_at=h.clock())
+
+    threads = [threading.Thread(target=race, args=(i,)) for i in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    winners = [v for v in verdicts if v.authorized]
+    losers = [v for v in verdicts if not v.authorized]
+    assert len(winners) == 1 and winners[0].code == "ADMITTED"
+    assert len(losers) == workers - 1
+    assert all(v.code == "CHALLENGE_REPLAY_OR_UNKNOWN" for v in losers)
+
+
+def test_lossless_expiry_request_interval_zero_grace_and_selection_vectors(h: Harness):
+    """Covers Trillium's lossless boundary vectors: expiresAt - 1ms/1us vs expiresAt,
+    lossless request interval [started, finished], zero clock-skew grace, and exact selection."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    # Start on a sub-second timestamp so any whole-second truncation would be caught immediately.
+    h.clock.current = datetime(2026, 12, 12, 10, 0, 0, 250_000, tzinfo=UTC)
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    assert res["success"], res
+    receipt = res["data"]["receipt"]
+    assert receipt["issuedAt"] == "2026-12-12T10:00:00.250000Z"
+    assert receipt["expiresAt"] == "2026-12-12T10:10:00.250000Z"
+
+    selection = _selection(receipt)
+    key_bytes = (h.data_dir / "reservation.key").read_bytes()
+    verifier = ReservationAdmissionVerifier(AdmissionTrustAnchor.from_key_bytes(key_bytes))
+
+    # 1. Exact expiresAt - 1ms and expiresAt - 1us are valid; exact expiresAt is expired.
+    for delta in (timedelta(milliseconds=1), timedelta(microseconds=1)):
+        h.clock.current = datetime(2026, 12, 12, 10, 10, 0, 250_000, tzinfo=UTC) - delta
+        ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+        resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        assert resp["success"], resp
+        verdict = verifier.verify(ticket, resp, finished_at=h.clock())
+        assert verdict.authorized is True, verdict
+
+    # Proof checked at expiresAt - 1us but finished at exact expiresAt -> RESERVATION_EXPIRED.
+    h.clock.current = datetime(2026, 12, 12, 10, 10, 0, 249_999, tzinfo=UTC)
+    t_edge = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    r_edge = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_edge.challenge,
+    )
+    assert r_edge["success"]
+    v_edge = verifier.verify(
+        t_edge,
+        r_edge,
+        finished_at=datetime(2026, 12, 12, 10, 10, 0, 250_000, tzinfo=UTC),
+    )
+    assert v_edge.authorized is False and v_edge.code == "RESERVATION_EXPIRED"
+
+    # Exact expiresAt on gateway -> refused RESERVATION_EXPIRED with authentic refusal proof.
+    h.clock.current = datetime(2026, 12, 12, 10, 10, 0, 250_000, tzinfo=UTC)
+    t_exp = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    r_exp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_exp.challenge,
+    )
+    assert code(r_exp) == "RESERVATION_EXPIRED"
+    v_exp = verifier.verify(t_exp, r_exp, finished_at=h.clock())
+    assert v_exp.authorized is False and v_exp.code == "ADMISSION_REFUSED"
+    assert v_exp.details.get("proofAuthenticated") is True
+
+    # 2. Lossless request interval [started, finished] (zero rounding, zero grace).
+    h.clock.current = datetime(2026, 12, 12, 10, 1, 0, 500_000, tzinfo=UTC)
+    # Re-reserve on issue 4129 at 10:01:00.500000Z with explicit revision & membership.
+    res2 = h.call(
+        h.foreman_a,
+        "issue-reserve",
+        number=4129,
+        scope="proposal",
+        ttl_seconds=600,
+        revision="rev-1",
+        membership="4128,4129",
+    )
+    receipt2 = res2["data"]["receipt"]
+    sel2 = _selection(receipt2, number=4129, revision="rev-1", membership="4128,4129")
+
+    # checkedAt 1us BEFORE started_at (same second!) -> rejected.
+    t_before = verifier.begin(
+        sel2,
+        receipt=receipt2,
+        started_at=datetime(2026, 12, 12, 10, 1, 0, 500_001, tzinfo=UTC),
+    )
+    r_before = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4129,
+        scope="proposal",
+        receipt=receipt2,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge=t_before.challenge,
+    )
+    assert r_before["success"]
+    v_before = verifier.verify(
+        t_before,
+        r_before,
+        finished_at=datetime(2026, 12, 12, 10, 1, 0, 600_000, tzinfo=UTC),
+    )
+    assert v_before.authorized is False and v_before.code == "STALE_OWNERSHIP"
+
+    # checkedAt 1us AFTER finished_at (same second!) -> rejected.
+    t_after = verifier.begin(
+        sel2,
+        receipt=receipt2,
+        started_at=datetime(2026, 12, 12, 10, 1, 0, 400_000, tzinfo=UTC),
+    )
+    r_after = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4129,
+        scope="proposal",
+        receipt=receipt2,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge=t_after.challenge,
+    )
+    assert r_after["success"]
+    v_after = verifier.verify(
+        t_after,
+        r_after,
+        finished_at=datetime(2026, 12, 12, 10, 1, 0, 499_999, tzinfo=UTC),
+    )
+    assert v_after.authorized is False and v_after.code == "STALE_OWNERSHIP"
+
+    # 3. Zero future clock-skew grace & zero freshness rounding on challenge-bound verification.
+    h.edit_world(
+        lambda d: next(i for i in d["issues"] if i["number"] == 4129).__setitem__(
+            "observedAt",
+            "2026-12-12T10:01:01.500000Z",  # +1s future (inside legacy 5s skew)
+        )
+    )
+    r_future = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4129,
+        scope="proposal",
+        receipt=receipt2,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge="A" * 43,
+    )
+    assert code(r_future) == "OWNERSHIP_EVIDENCE_STALE"
+
+    # 30.000001s old (> 30s default ceiling by 1 microsecond) -> stale, no rounding down!
+    h.edit_world(
+        lambda d: next(i for i in d["issues"] if i["number"] == 4129).__setitem__(
+            "observedAt", "2026-12-12T10:00:30.499999Z"
+        )
+    )
+    r_over = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4129,
+        scope="proposal",
+        receipt=receipt2,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge="B" * 43,
+    )
+    assert code(r_over) == "OWNERSHIP_EVIDENCE_STALE"
+    h.edit_world(lambda d: next(i for i in d["issues"] if i["number"] == 4129).pop("observedAt"))
+
+    # 4. Independent selection vectors (purpose/scope mismatch, non-canonical membership, revision).
+    for bad_sel, expected_code in [
+        (
+            _selection(
+                receipt2,
+                number=4129,
+                scope="proposal",
+                purpose="implementation",
+                revision="rev-1",
+                membership="4128,4129",
+            ),
+            "SCOPE_MISMATCH",
+        ),
+        (
+            _selection(receipt2, number=4129, revision="rev-1", membership="4128"),
+            "MEMBERSHIP_MISMATCH",
+        ),
+        (
+            _selection(receipt2, number=4129, revision="rev-1", membership="4129,4128"),
+            "MEMBERSHIP_MISMATCH",
+        ),
+        (
+            _selection(receipt2, number=4129, revision="rev-1", membership="4129,4129"),
+            "MEMBERSHIP_MISMATCH",
+        ),
+        (
+            _selection(receipt2, number=4129, revision="rev-1", membership="04129"),
+            "MEMBERSHIP_MISMATCH",
+        ),
+        (
+            _selection(receipt2, number=4129, revision="rev-1", membership="4128, 4129"),
+            "MEMBERSHIP_MISMATCH",
+        ),
+        (
+            _selection(receipt2, number=4129, revision=" rev-1 ", membership="4128,4129"),
+            "SELECTION_INVALID",
+        ),
+    ]:
+        t_sel = verifier.begin(bad_sel, receipt=receipt2, started_at=h.clock())
+        r_sel = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4129,
+            scope="proposal",
+            receipt=receipt2,
+            revision="rev-1",
+            membership="4128,4129",
+            challenge=t_sel.challenge,
+        )
+        assert r_sel["success"]
+        v_sel = verifier.verify(t_sel, r_sel, finished_at=h.clock())
+        assert v_sel.authorized is False and v_sel.code == expected_code
+
+
+def test_authentic_signed_proof_of_refusal_cannot_authorize_action(h: Harness):
+    """Proves every domain refusal returns a gateway-signed refusal proof when challenged,
+    and that a cryptographically authentic proof of refusal can NEVER authorize action."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    trust = AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    verifier = ReservationAdmissionVerifier(trust)
+
+    def assert_refusal_never_authorizes(
+        resp: dict[str, Any],
+        expected_refusal_code: str,
+        ticket: Any,
+    ) -> None:
+        assert resp["success"] is False
+        assert code(resp) == expected_refusal_code
+        refusal_proof = resp["error"]["details"]["admissionProof"]
+        assert trust.verify_signature(refusal_proof) == (True, "OK")
+        assert refusal_proof["result"]["admitted"] is False
+        assert refusal_proof["result"]["refusalCode"] == expected_refusal_code
+
+        # 1. Full error response rejected.
+        v1 = verifier.verify(ticket, resp, finished_at=h.clock())
+        assert v1.authorized is False and v1.code == "ADMISSION_REFUSED"
+        assert v1.details["proofAuthenticated"] is True
+        assert v1.details["refusalCode"] == expected_refusal_code
+
+        # 2. Raw authentic refusal proof rejected.
+        t2 = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+        # Re-issue challenge on gateway so challenge matches t2.
+        # (Tested directly via spoofed success wrapper below using the refusal proof's challenge.)
+        raw_verifier = ReservationAdmissionVerifier(trust)
+        t_raw = raw_verifier.begin(selection, receipt=receipt, started_at=h.clock())
+        assert (
+            raw_verifier.verify(t2.challenge, refusal_proof, finished_at=h.clock()).authorized
+            is False
+        )
+        assert raw_verifier.verify(t_raw, refusal_proof, finished_at=h.clock()).authorized is False
+
+    # Case A: scope mismatch (proposal receipt for implementation).
+    t_scope = verifier.begin(
+        _selection(receipt, scope="implementation", purpose="implementation"),
+        receipt=receipt,
+        started_at=h.clock(),
+    )
+    r_scope = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="implementation",
+        receipt=receipt,
+        challenge=t_scope.challenge,
+    )
+    assert r_scope["success"] is False and code(r_scope) == "RECEIPT_MISMATCH"
+    v_scope = verifier.verify(t_scope, r_scope, finished_at=h.clock())
+    assert v_scope.authorized is False and v_scope.code == "ADMISSION_REFUSED"
+
+    # Case B: live ownership conflict (external claim) with matching selection & receipt.
+    h.edit_world(
+        lambda d: next(i for i in d["issues"] if i["number"] == 4128)["comments"].append(
+            {
+                "id": 9991,
+                "author": BOT,
+                "at": "2026-12-12T10:00:05Z",
+                "body": claim_body(
+                    {"branch": "lush/conflict", "machine": "shadow-2"},
+                    START + timedelta(hours=12),
+                    status="status:planned",
+                ),
+            }
+        )
+    )
+    t_conflict = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    r_conflict = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_conflict.challenge,
+    )
+    assert_refusal_never_authorizes(r_conflict, "OWNERSHIP_CONFLICT", t_conflict)
+
+    # Even wrapping the authentic refusal proof inside a spoofed success=True envelope fails.
+    t_spoof = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    r_conflict2 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_spoof.challenge,
+    )
+    spoofed_success = {
+        "success": True,
+        "data": {
+            "admitted": True,
+            "reservation": r_conflict2["error"]["details"]["admissionProof"]["result"][
+                "reservation"
+            ],
+            "ownership": r_conflict2["error"]["details"]["admissionProof"]["result"]["ownership"],
+            "admissionProof": r_conflict2["error"]["details"]["admissionProof"],
+        },
+    }
+    v_spoof = verifier.verify(t_spoof, spoofed_success, finished_at=h.clock())
+    assert v_spoof.authorized is False and v_spoof.code == "ADMISSION_REFUSED"
+    assert v_spoof.details["proofAuthenticated"] is True
+
+    # Case C: revoked holder token on delegated lane verification.
+    h.edit_world(lambda d: next(i for i in d["issues"] if i["number"] == 4128)["comments"].clear())
+    h.store.revoke(h.foreman_a.id)
+    t_revoked = verifier.begin(
+        selection,
+        receipt=receipt,
+        started_at=h.clock(),
+        expected_holder=receipt["holder"],
+    )
+    r_revoked = h.call(
+        h.lane,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        expected_holder=receipt["holder"],
+        challenge=t_revoked.challenge,
+    )
+    assert_refusal_never_authorizes(r_revoked, "HOLDER_REVOKED", t_revoked)
+
+    # Case D: stale generation after release.
+    res_b = h.call(h.foreman_b, "issue-reserve", number=4129, scope="proposal", ttl_seconds=600)
+    receipt_b = res_b["data"]["receipt"]
+    sel_b = _selection(receipt_b, number=4129)
+    assert h.call(h.foreman_b, "issue-reservation-release", number=4129)["success"]
+    t_stale = verifier.begin(sel_b, receipt=receipt_b, started_at=h.clock())
+    r_stale = h.call(
+        h.foreman_b,
+        "issue-reservation-verify",
+        number=4129,
+        scope="proposal",
+        receipt=receipt_b,
+        challenge=t_stale.challenge,
+    )
+    assert_refusal_never_authorizes(r_stale, "RESERVATION_STALE", t_stale)
+
+
+def test_trust_anchor_file_loading_refuses_symlinks_and_shared_permissions(h: Harness):
+    import os
+
+    from botcore_factory.gateway.admission import AdmissionTrustAnchor
+    from botcore_factory.gateway.service import Refusal
+
+    # Generate key file via issue-reserve.
+    assert h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal")["success"]
+    key_path = h.data_dir / "reservation.key"
+    anchor = AdmissionTrustAnchor.from_key_file(key_path)
+    assert anchor.has_keys() and len(anchor.key_ids()) == 1
+
+    if os.name != "nt":
+        os.chmod(key_path, 0o644)
+        with pytest.raises(Refusal) as exc_info:
+            AdmissionTrustAnchor.from_key_file(key_path)
+        assert exc_info.value.result.error is not None
+        assert exc_info.value.result.error.code == "RESERVATION_KEY_UNUSABLE"
+        os.chmod(key_path, 0o600)
+
+        link_path = h.data_dir / "reservation-link.key"
+        link_path.symlink_to(key_path)
+        with pytest.raises(Refusal) as link_exc:
+            AdmissionTrustAnchor.from_key_file(link_path)
+        assert link_exc.value.result.error is not None
+        assert link_exc.value.result.error.code == "RESERVATION_KEY_UNUSABLE"
+
+
+# ── Review-driven regression checks (#5019) ─────────────────────────────
+
+
+def test_review_selection_binds_revision_and_membership_authoritatively(h: Harness):
+    """Two different well-formed revisions or canonical member sets cannot authorize the same
+    reservation."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(
+        h.foreman_a,
+        "issue-reserve",
+        number=4128,
+        scope="proposal",
+        ttl_seconds=600,
+        revision="rev-1",
+        membership="4128,4129",
+    )
+    assert res["success"], res
+    receipt = res["data"]["receipt"]
+    assert receipt["revision"] == "rev-1"
+    assert receipt["membership"] == "4128,4129"
+
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+
+    # Exact match succeeds.
+    exact_sel = _selection(receipt, revision="rev-1", membership="4128,4129")
+    t_ok = verifier.begin(exact_sel, receipt=receipt, started_at=h.clock())
+    r_ok = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge=t_ok.challenge,
+    )
+    assert r_ok["success"]
+    assert verifier.verify(t_ok, r_ok, finished_at=h.clock()).authorized is True
+
+    # Different well-formed revision rejected by both gateway and verifier.
+    t_rev = verifier.begin(
+        _selection(receipt, revision="rev-2", membership="4128,4129"),
+        receipt=receipt,
+        started_at=h.clock(),
+    )
+    r_rev_gw = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        revision="rev-2",
+        membership="4128,4129",
+        challenge=t_rev.challenge,
+    )
+    assert code(r_rev_gw) == "RECEIPT_MISMATCH"
+    # Even against a valid rev-1 proof, a rev-2 selection is rejected by the verifier.
+    r_rev1_valid = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge=t_rev.challenge,
+    )
+    v_rev = verifier.verify(t_rev, r_rev1_valid, finished_at=h.clock())
+    assert v_rev.authorized is False and v_rev.code == "SELECTION_MISMATCH"
+
+    # Different canonical member set rejected by both gateway and verifier.
+    t_mem = verifier.begin(
+        _selection(receipt, revision="rev-1", membership="4128,4130"),
+        receipt=receipt,
+        started_at=h.clock(),
+    )
+    r_mem_gw = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        revision="rev-1",
+        membership="4128,4130",
+        challenge=t_mem.challenge,
+    )
+    assert code(r_mem_gw) == "RECEIPT_MISMATCH"
+    r_mem_valid = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        revision="rev-1",
+        membership="4128,4129",
+        challenge=t_mem.challenge,
+    )
+    v_mem = verifier.verify(t_mem, r_mem_valid, finished_at=h.clock())
+    assert v_mem.authorized is False and v_mem.code == "MEMBERSHIP_MISMATCH"
+
+
+def test_review_evidence_age_enforced_at_finished_at_boundary(h: Harness):
+    """A delayed response arriving 1 microsecond past the freshness ceiling at finished_at is
+    rejected even when observedAt was fresh at checkedAt."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+
+    started = h.clock()
+    ticket = verifier.begin(
+        selection, receipt=receipt, started_at=started, max_evidence_age_seconds=10
+    )
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        max_evidence_age_seconds=10,
+        challenge=ticket.challenge,
+    )
+    assert resp["success"], resp
+
+    # Exact 10s boundary passes; 10s + 1us at finished_at is rejected as STALE_OWNERSHIP.
+    v_late = verifier.verify(
+        ticket,
+        resp,
+        finished_at=started + timedelta(seconds=10, microseconds=1),
+    )
+    assert v_late.authorized is False and v_late.code == "STALE_OWNERSHIP"
+
+    ticket2 = verifier.begin(
+        selection, receipt=receipt, started_at=started, max_evidence_age_seconds=10
+    )
+    resp2 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        max_evidence_age_seconds=10,
+        challenge=ticket2.challenge,
+    )
+    v_exact = verifier.verify(ticket2, resp2, finished_at=started + timedelta(seconds=10))
+    assert v_exact.authorized is True and v_exact.code == "ADMITTED"
+
+
+def test_review_nanosecond_timestamp_not_truncated_and_non_rfc3339_rejected(h: Harness):
+    """Sub-microsecond timestamps are compared losslessly at nanosecond precision (never silently
+    truncated), and >9 fractional digits or non-RFC3339 timestamps are rejected."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    h.clock.current = datetime(2026, 12, 12, 10, 0, 0, 250_000, tzinfo=UTC)
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    key_bytes = (h.data_dir / "reservation.key").read_bytes()
+    verifier = ReservationAdmissionVerifier(AdmissionTrustAnchor.from_key_bytes(key_bytes))
+
+    # 1. Gateway rejects observedAt 999ns in the future in challenge mode (zero truncation/grace).
+    h.edit_world(
+        lambda d: next(i for i in d["issues"] if i["number"] == 4128).__setitem__(
+            "observedAt", "2026-12-12T10:00:00.250000999Z"
+        )
+    )
+    gw_ns = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge="C" * 43,
+    )
+    assert code(gw_ns) == "OWNERSHIP_EVIDENCE_STALE"
+
+    # 2. Gateway rejects non-RFC3339 and >9 fractional digit timestamps.
+    for bad_ts in ("20261212T100000Z", "2026-12-12T10:00:00.2500000001Z"):
+        h.edit_world(
+            lambda d, ts=bad_ts: next(i for i in d["issues"] if i["number"] == 4128).__setitem__(
+                "observedAt", ts
+            )
+        )
+        gw_bad = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge="D" * 43,
+        )
+        assert code(gw_bad) == "OWNERSHIP_EVIDENCE_STALE"
+    h.edit_world(lambda d: next(i for i in d["issues"] if i["number"] == 4128).pop("observedAt"))
+
+    # 3. Verifier rejects signed proof with observedAt 1ns after checkedAt.
+    t_ns = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_ns.challenge,
+    )
+    proof = copy.deepcopy(resp["data"]["admissionProof"])
+    proof["result"]["ownership"]["observedAt"] = "2026-12-12T10:00:00.250000001Z"
+    signed = _resign_proof(key_bytes, proof)
+    v_ns = verifier.verify(t_ns, signed, finished_at=h.clock())
+    assert v_ns.authorized is False and v_ns.code == "STALE_OWNERSHIP"
+
+
+def test_review_receipt_version_and_signature_digest_bound_to_ticket(h: Harness):
+    """A ticket created with a missing or altered receipt version or signature cannot be satisfied
+    by a proof issued for a valid receipt."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+
+    altered_sig = copy.deepcopy(receipt)
+    altered_sig["signature"] = ("f" if receipt["signature"][0] != "f" else "0") + receipt[
+        "signature"
+    ][1:]
+    missing_ver = copy.deepcopy(receipt)
+    missing_ver.pop("version")
+
+    for bad_receipt in (altered_sig, missing_ver):
+        ticket = verifier.begin(selection, receipt=bad_receipt, started_at=h.clock())
+        valid_resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        assert valid_resp["success"]
+        verdict = verifier.verify(ticket, valid_resp, finished_at=h.clock())
+        assert verdict.authorized is False
+        assert verdict.code in ("INPUT_MISMATCH", "MALFORMED_INPUT")
+
+
+def test_review_begin_rejects_malformed_expected_holder_and_bool_age(h: Harness):
+    """begin() preserves malformed expected_holder (never collapsing to None) and rejects boolean
+    max_evidence_age_seconds both in begin() and in signed proof inputs."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    key_bytes = (h.data_dir / "reservation.key").read_bytes()
+    verifier = ReservationAdmissionVerifier(AdmissionTrustAnchor.from_key_bytes(key_bytes))
+
+    # Malformed expected_holder must NOT collapse to None and match a non-delegated proof.
+    t_bad_holder = verifier.begin(
+        selection,
+        receipt=receipt,
+        started_at=h.clock(),
+        expected_holder={"actor": "bogus", "route": "invalid"},
+    )
+    resp_non_delegated = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_bad_holder.challenge,
+    )
+    v_holder = verifier.verify(t_bad_holder, resp_non_delegated, finished_at=h.clock())
+    assert v_holder.authorized is False and v_holder.code == "HOLDER_INVALID"
+
+    # Boolean max_evidence_age_seconds=True in begin() must not equate to 1.
+    t_bool_begin = verifier.begin(
+        selection,
+        receipt=receipt,
+        started_at=h.clock(),
+        max_evidence_age_seconds=True,  # type: ignore[arg-type]
+    )
+    resp_age1 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        max_evidence_age_seconds=1,
+        challenge=t_bool_begin.challenge,
+    )
+    v_bool_begin = verifier.verify(t_bool_begin, resp_age1, finished_at=h.clock())
+    assert v_bool_begin.authorized is False and v_bool_begin.code == "MALFORMED_INPUT"
+
+    # Signed proof carrying boolean True for inputs.maxEvidenceAgeSeconds must not match integer 1.
+    t_age1 = verifier.begin(
+        selection, receipt=receipt, started_at=h.clock(), max_evidence_age_seconds=1
+    )
+    resp_age1_b = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        max_evidence_age_seconds=1,
+        challenge=t_age1.challenge,
+    )
+    tampered = copy.deepcopy(resp_age1_b["data"]["admissionProof"])
+    tampered["inputs"]["maxEvidenceAgeSeconds"] = True
+    v_bool_proof = verifier.verify(
+        t_age1, _resign_proof(key_bytes, tampered), finished_at=h.clock()
+    )
+    assert v_bool_proof.authorized is False and v_bool_proof.code == "INPUT_MISMATCH"
+
+
+def test_review_outer_wrapper_type_strict_and_bare_data_rejected(h: Harness):
+    """Outer CommandResult equality is type-strict (True != 1) and bare partial data dicts with
+    admissionProof are rejected."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+
+    # 1. Bare data dict carrying contradictory outer fields alongside valid admissionProof rejected.
+    t_bare = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_bare.challenge,
+    )
+    bare_envelope = {
+        "admitted": False,
+        "ownership": {"clear": False},
+        "admissionProof": resp["data"]["admissionProof"],
+    }
+    v_bare = verifier.verify(t_bare, bare_envelope, finished_at=h.clock())
+    assert v_bare.authorized is False and v_bare.code == "MALFORMED_PROOF"
+
+    # 2. Type confusion (generation=True vs generation=1) in outer CommandResult rejected.
+    t_type = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    resp2 = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_type.challenge,
+    )
+    confused = copy.deepcopy(resp2)
+    confused["data"]["reservation"]["generation"] = True
+    v_type = verifier.verify(t_type, confused, finished_at=h.clock())
+    assert v_type.authorized is False and v_type.code == "RESPONSE_MISMATCH"
+
+
+def test_review_refusal_proof_attribution_requires_matching_request_and_code(h: Harness):
+    """A replayed gateway refusal proof from a different challenge, issue, time, or error code
+    never earns proofAuthenticated=True on a new request."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+
+    # Produce a real historical gateway refusal proof on a different challenge.
+    old_resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="implementation",
+        receipt=receipt,
+        challenge="X" * 43,
+    )
+    old_refusal = old_resp["error"]["details"]["admissionProof"]
+    assert old_refusal["result"]["refusalCode"] == "RECEIPT_MISMATCH"
+
+    # Replay that historical refusal proof inside an error wrapper for a new ticket.
+    h.clock.advance(seconds=10)
+    t_new = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    spoofed_err = {
+        "success": False,
+        "error": {
+            "code": "OWNERSHIP_CONFLICT",
+            "message": "spoofed",
+            "details": {"admissionProof": old_refusal},
+        },
+    }
+    v_spoof = verifier.verify(t_new, spoofed_err, finished_at=h.clock())
+    assert v_spoof.authorized is False and v_spoof.code == "ADMISSION_REFUSED"
+    assert v_spoof.details.get("proofAuthenticated") is False
+
+
+def test_review_receipt_invalid_refusal_leaves_authenticated_holder_absent(h: Harness):
+    """On RECEIPT_INVALID (before signature verification succeeds), the gateway signs holder=None
+    rather than attesting caller-supplied unverified holder data."""
+    from botcore_factory.gateway.admission import AdmissionTrustAnchor
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = copy.deepcopy(res["data"]["receipt"])
+    receipt["holder"] = {"actor": "spoofed-actor", "route": "owner"}
+    receipt["signature"] = "0" * 64
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge="E" * 43,
+    )
+    assert code(resp) == "RECEIPT_INVALID"
+    proof = resp["error"]["details"]["admissionProof"]
+    trust = AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    assert trust.verify_signature(proof) == (True, "OK")
+    assert proof["holder"] is None
+    assert proof["inputs"]["receiptHolder"] == {"actor": "spoofed-actor", "route": "owner"}
+
+
+def test_review_non_standard_scope_enforces_exact_purpose_binding(h: Harness):
+    """Any selection with purpose set requires exact scope == purpose, even for non-standard
+    scopes like triage."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="triage", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+    bad_sel = _selection(receipt, scope="triage", purpose="implementation")
+    ticket = verifier.begin(bad_sel, receipt=receipt, started_at=h.clock())
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="triage",
+        receipt=receipt,
+        challenge=ticket.challenge,
+    )
+    assert resp["success"]
+    verdict = verifier.verify(ticket, resp, finished_at=h.clock())
+    assert verdict.authorized is False and verdict.code == "SCOPE_MISMATCH"
+
+
+def test_review_admission_proof_signature_domain_separated_from_receipt():
+    """MAC-level domain separation ensures sign_admission_payload never matches _sign_payload."""
+    from botcore_factory.gateway.admission import sign_admission_payload
+    from botcore_factory.gateway.reservations import _sign_payload
+
+    key = b"k" * 32
+    payload = {"version": 1, "id": "res_1"}
+    assert sign_admission_payload(key, payload) != _sign_payload(key, payload)
+
+
+def test_review_unicode_superscript_membership_returns_mismatch(h: Harness):
+    """Unicode superscript digits in membership return MEMBERSHIP_MISMATCH instead of crashing."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+    bad_sel = _selection(receipt, membership="4128,\u00b2")
+    ticket = verifier.begin(bad_sel, receipt=receipt, started_at=h.clock())
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=ticket.challenge,
+    )
+    assert resp["success"]
+    verdict = verifier.verify(ticket, resp, finished_at=h.clock())
+    assert verdict.authorized is False and verdict.code == "MEMBERSHIP_MISMATCH"
+
+
+def test_review_ownership_checks_status_labels_and_outside_reason(h: Harness):
+    """Inconsistent statusLabels or a present outsideReason on signed ownership is rejected."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    key_bytes = (h.data_dir / "reservation.key").read_bytes()
+    verifier = ReservationAdmissionVerifier(AdmissionTrustAnchor.from_key_bytes(key_bytes))
+
+    for mutate, expected in [
+        (lambda o: o.__setitem__("outsideReason", "unaccepted"), "OWNERSHIP_CONFLICT"),
+        (lambda o: o.__setitem__("statusLabels", ["status:in-progress"]), "OWNERSHIP_UNCERTAIN"),
+    ]:
+        ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+        resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        proof = copy.deepcopy(resp["data"]["admissionProof"])
+        mutate(proof["result"]["ownership"])
+        verdict = verifier.verify(ticket, _resign_proof(key_bytes, proof), finished_at=h.clock())
+        assert verdict.authorized is False and verdict.code == expected
+
+
+def test_review_pass3_scope_mismatch_refusal_attributes_cleanly(h: Harness):
+    """Genuine RECEIPT_MISMATCH refusal for an implementation request carrying a proposal receipt
+    attributes as proofAuthenticated=True while still denying authorization."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+    impl_sel = _selection(receipt, scope="implementation", purpose="implementation")
+    ticket = verifier.begin(impl_sel, receipt=receipt, started_at=h.clock())
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="implementation",
+        receipt=receipt,
+        challenge=ticket.challenge,
+    )
+    assert code(resp) == "RECEIPT_MISMATCH"
+    verdict = verifier.verify(ticket, resp, finished_at=h.clock())
+    assert verdict.authorized is False and verdict.code == "ADMISSION_REFUSED"
+    assert verdict.details.get("proofAuthenticated") is True
+    assert verdict.details.get("refusalCode") == "RECEIPT_MISMATCH"
+
+
+def test_review_pass3_error_wrapper_missing_code_not_authenticated(h: Harness):
+    """An error wrapper with a missing or non-string error.code must not attribute a refusal proof
+    as proofAuthenticated=True."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+    h.store.revoke(h.foreman_a.id)
+    for bad_error in (
+        lambda p: {"details": {"admissionProof": p}},
+        lambda p: {"code": 123, "details": {"admissionProof": p}},
+    ):
+        ticket = verifier.begin(
+            selection, receipt=receipt, started_at=h.clock(), expected_holder=receipt["holder"]
+        )
+        resp = h.call(
+            h.lane,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=receipt,
+            expected_holder=receipt["holder"],
+            challenge=ticket.challenge,
+        )
+        proof = resp["error"]["details"]["admissionProof"]
+        verdict = verifier.verify(
+            ticket, {"success": False, "error": bad_error(proof)}, finished_at=h.clock()
+        )
+        assert verdict.authorized is False and verdict.code == "ADMISSION_REFUSED"
+        assert verdict.details.get("proofAuthenticated") is False
+
+
+def test_review_pass3_malformed_ticket_inputs_block_refusal_attribution(h: Harness):
+    """A refusal proof for a request omitting expected_holder or max_evidence_age_seconds cannot
+    be attributed as proofAuthenticated=True to a ticket with malformed holder or boolean age."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+    assert h.call(h.foreman_a, "issue-reservation-release", number=4128)["success"]
+
+    # Ticket with malformed explicit expected_holder vs refusal proof omitting expected_holder.
+    t_holder = verifier.begin(
+        selection,
+        receipt=receipt,
+        started_at=h.clock(),
+        expected_holder={"actor": "bogus", "route": "invalid"},
+    )
+    r_holder = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_holder.challenge,
+    )
+    v_holder = verifier.verify(t_holder, r_holder, finished_at=h.clock())
+    assert v_holder.authorized is False and v_holder.details.get("proofAuthenticated") is False
+
+    # Ticket with boolean max_evidence_age_seconds vs refusal proof omitting max_evidence_age.
+    t_age = verifier.begin(
+        selection,
+        receipt=receipt,
+        started_at=h.clock(),
+        max_evidence_age_seconds=True,  # type: ignore[arg-type]
+    )
+    r_age = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=t_age.challenge,
+    )
+    v_age = verifier.verify(t_age, r_age, finished_at=h.clock())
+    assert v_age.authorized is False and v_age.details.get("proofAuthenticated") is False
+
+
+def test_review_pass3_command_rejects_bool_and_float_receipt_version(h: Harness):
+    """Pydantic command validation rejects boolean True and float 1.0 for receipt.version."""
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+
+    for bad_ver in (True, 1.0):
+        mutated = {**receipt, "version": bad_ver}
+        resp = h.call(
+            h.foreman_a,
+            "issue-reservation-verify",
+            number=4128,
+            scope="proposal",
+            receipt=mutated,
+            challenge="F" * 43,
+        )
+        assert resp["success"] is False and code(resp) == "VALIDATION_ERROR"
+
+
+def test_review_pass3_checked_at_ns_is_js_safe_decimal_string(h: Harness):
+    """checkedAtNs is encoded as a canonical decimal string so JavaScript/TypeScript consumers
+    can parse it losslessly with BigInt without IEEE-754 rounding."""
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge="G" * 43,
+    )
+    assert resp["success"]
+    proof = resp["data"]["admissionProof"]
+    assert isinstance(proof["checkedAtNs"], str)
+    assert proof["checkedAtNs"].isascii() and proof["checkedAtNs"].isdigit()
+    assert int(proof["checkedAtNs"]) > (1 << 53)
+
+
+def test_review_pass3_non_ascii_digits_rejected_in_timestamps(h: Harness):
+    """Non-ASCII Unicode decimal digits in timestamps are rejected by parse_time_ns and gateway."""
+    from botcore_factory.gateway.admission import parse_time_ns
+
+    arabic_ts = "\u0662\u0660\u0662\u0666-12-12T10:00:00Z"
+    assert parse_time_ns(arabic_ts) is None
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    h.edit_world(
+        lambda d: next(i for i in d["issues"] if i["number"] == 4128).__setitem__(
+            "observedAt", arabic_ts
+        )
+    )
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge="H" * 43,
+    )
+    assert code(resp) == "OWNERSHIP_EVIDENCE_STALE"
+
+
+def test_review_pass3_calendar_boundary_timestamp_returns_verdict_not_overflow(h: Harness):
+    """Year 1 / 9999 timestamps with offsets crossing UTC calendar bounds return None / verdict
+    instead of raising OverflowError."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+        parse_time_ns,
+    )
+
+    assert parse_time_ns("0001-01-01T00:00:00+02:00") is None
+    assert parse_time_ns("9999-12-31T23:59:59-02:00") is None
+
+    res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
+    receipt = res["data"]["receipt"]
+    selection = _selection(receipt)
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(h.data_dir / "reservation.key")
+    )
+    ticket = verifier.begin(selection, receipt=receipt, started_at=h.clock())
+    resp = h.call(
+        h.foreman_a,
+        "issue-reservation-verify",
+        number=4128,
+        scope="proposal",
+        receipt=receipt,
+        challenge=ticket.challenge,
+    )
+    from datetime import timezone as tz_cls
+
+    overflow_dt = datetime(9999, 12, 31, 23, 59, 59, tzinfo=tz_cls(timedelta(hours=-2)))
+    verdict = verifier.verify(ticket, resp, finished_at=overflow_dt)
+    assert verdict.authorized is False and verdict.code == "INVALID_REQUEST_INTERVAL"
+
+
+def test_review_pass3_overlong_membership_returns_mismatch_without_int_limit_error(h: Harness):
+    """An overlong ASCII digit membership (>512 chars) returns False / MEMBERSHIP_MISMATCH rather
+    than hitting Python's int string conversion limit."""
+    from botcore_factory.gateway.admission import valid_membership
+
+    huge_digits = "9" * 5000
+    assert valid_membership(huge_digits, 4128) is False
+
+
+def test_review_pass4_malformed_selection_number_blocks_refusal_attribution(tmp_path: Path):
+    """A signed refusal for integer issue 1 must not attribute proofAuthenticated=True to a ticket
+    whose selection number is boolean True or float 1.0."""
+    from botcore_factory.gateway.admission import (
+        AdmissionTrustAnchor,
+        ReservationAdmissionVerifier,
+    )
+
+    harness = Harness(tmp_path, issues=[Harness._open_issue(1)])
+    res = harness.call(
+        harness.foreman_a, "issue-reserve", number=1, scope="proposal", ttl_seconds=600
+    )
+    assert res["success"], res
+    receipt = res["data"]["receipt"]
+    assert harness.call(harness.foreman_a, "issue-reservation-release", number=1)["success"]
+
+    verifier = ReservationAdmissionVerifier(
+        AdmissionTrustAnchor.from_key_file(harness.data_dir / "reservation.key")
+    )
+    for bad_number in (True, 1.0):
+        bad_sel = _selection(receipt, number=bad_number)  # type: ignore[arg-type]
+        ticket = verifier.begin(bad_sel, receipt=receipt, started_at=harness.clock())
+        resp = harness.call(
+            harness.foreman_a,
+            "issue-reservation-verify",
+            number=1,
+            scope="proposal",
+            receipt=receipt,
+            challenge=ticket.challenge,
+        )
+        assert code(resp) == "RESERVATION_STALE"
+        verdict = verifier.verify(ticket, resp, finished_at=harness.clock())
+        assert verdict.authorized is False and verdict.code == "ADMISSION_REFUSED"
+        assert verdict.details.get("proofAuthenticated") is False

@@ -166,24 +166,37 @@ stop, and let the foreman lane-drop the branch.
 
 ## Reservations
 
-issue-reserve {repo, number, scope, ttl_seconds?} atomically reserves one open repository issue
-for an exact lowercase scope (such as proposal or implementation) before work starts (#4976),
-without claiming the issue, adding status:in-progress, creating a lane entry or writing to
+issue-reserve {repo, number, scope, ttl_seconds?, revision?, membership?} atomically reserves one
+open repository issue for an exact lowercase scope (such as proposal or implementation) and
+optional selection revision and canonical ascending membership list before work starts (#4976,
+#5019), without claiming the issue, adding status:in-progress, creating a lane entry or writing to
 GitHub. Available on foreman, session and owner routes (writer tokens are refused). Two
 simultaneous contenders yield one winner (ALREADY_RESERVED); an identical retry by the same
-authenticated holder for the same scope returns the same reservation and HMAC-SHA256 receipt
-without extending its lifetime. Conflicting active ownership (live claim, status:in-progress,
-assignees, open/merged closing PR), existing holds (closed, status:parked, unaccepted outside
-issue) and stale or uncertain ownership evidence are refused before reserving.
+authenticated holder for the exact same scope, revision and membership returns the same
+reservation and HMAC-SHA256 receipt without extending its lifetime. Conflicting active ownership
+(live claim, status:in-progress, assignees, open/merged closing PR), existing holds (closed,
+status:parked, unaccepted outside issue) and stale or uncertain ownership evidence are refused
+before reserving.
 issue-reservation-get {repo, number} reads the current reservation (without exposing the signed
 receipt) and live GitHub ownership authoritatively (bypassing scan caches).
-issue-reservation-verify {repo, number, scope, receipt, expected_holder?} authenticates the
+issue-reservation-verify {repo, number, scope, receipt, expected_holder?,
+max_evidence_age_seconds?, challenge?, revision?, membership?} authenticates the
 receipt at admission and rejects tampered receipts (RECEIPT_INVALID), mismatched repo, issue,
-scope or holder (RECEIPT_MISMATCH — a proposal receipt cannot authorize implementation), revoked
-holder tokens (HOLDER_REVOKED), stale
+scope, revision, membership or holder (RECEIPT_MISMATCH — a proposal receipt cannot authorize
+implementation), revoked holder tokens (HOLDER_REVOKED), stale
 generations including after release or reacquisition (RESERVATION_STALE), expired reservations
 (RESERVATION_EXPIRED), changed or conflicting ownership (OWNERSHIP_CHANGED, OWNERSHIP_CONFLICT),
-and stale or uncertain ownership evidence (OWNERSHIP_EVIDENCE_STALE, OWNERSHIP_UNCERTAIN).
+and stale or uncertain ownership evidence (OWNERSHIP_EVIDENCE_STALE, OWNERSHIP_UNCERTAIN). When
+challenge (a fresh unpredictable 32-128 character URL-safe nonce) is passed, the gateway returns
+an additive, versioned (version 1) domain-separated HMAC-SHA256 admissionProof signed with
+reservation.key over the challenge, exact verification inputs (including complete receipt
+version and digest, revision and membership), authenticated caller and holder (absent on
+refusals before receipt verification), lossless nanosecond decision timestamp, live ownership
+observation and verdict (including signed refusal proofs on refusal, which never authorize
+action). Verifiers establish trust via an out-of-band key trust anchor (AdmissionTrustAnchor) and
+accept each outstanding challenge once; because HMAC verification uses reservation.key, every HMAC
+verifier shares issuer signing authority and must be trusted as an issuer (use an asymmetric
+public verification key for verify-only consumers) (#5019).
 issue-reservation-release {repo, number, generation?, force?} clears an active reservation while
 preserving its monotonic generation counter so previously issued receipts remain stale.
 

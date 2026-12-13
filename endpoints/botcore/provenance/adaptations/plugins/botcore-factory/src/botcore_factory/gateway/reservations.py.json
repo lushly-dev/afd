@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "48a62eafa6a44fd802444487433a76af46ff2e114948fc7798291504f09aeabb",
+  "current_import_sha256": "8c03000365a84d429ed9d14b4e961b006d4c11cdd8612ab55a8ff1cf622efdc6",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Add pre-start issue reservations and authoritative admission verification (#4976); Add pre-start issue reservations, authoritative ownership checks, and fail-closed admission verification (#4976)"
+  "import_reason": "Add pre-start issue reservations and authoritative admission verification (#4976); Add pre-start issue reservations, authoritative ownership checks, and fail-closed admission verification (#4976); Authenticate reservation admission against a one-use request challenge (#5019)"
 }

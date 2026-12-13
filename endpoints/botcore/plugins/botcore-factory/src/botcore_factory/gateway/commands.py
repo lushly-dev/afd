@@ -44,8 +44,20 @@ Number = Annotated[int, Field(ge=1)]
 StrictPositiveInt = Annotated[StrictInt, Field(ge=1)]
 #: Exact scope bound to a pre-start issue reservation (lowercase canonical identifier).
 ReservationScope = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9:_-]{0,63}$")]
+#: Strictly typed receipt version (must be integer 1; rejects bool True and float 1.0).
+StrictReceiptVersion = Annotated[StrictInt, Field(ge=1, le=1)]
 #: Hex-encoded HMAC-SHA256 signature on a reservation receipt.
 ReceiptSignature = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+#: Fresh unpredictable caller challenge binding a single reservation admission verification (#5019).
+AdmissionChallenge = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{32,128}$")]
+#: Exact trimmed selection revision identifier bound to a pre-start issue reservation (#5019).
+ReservationRevision = Annotated[
+    str, StringConstraints(min_length=1, max_length=128, pattern=r"^\S(?:.*\S)?$")
+]
+#: Canonical comma-separated ascending positive issue list bound to a reservation (#5019).
+ReservationMembership = Annotated[
+    str, StringConstraints(max_length=512, pattern=r"^[1-9][0-9]*(?:,[1-9][0-9]*)*$")
+]
 
 
 class Holder(BaseModel):
@@ -69,7 +81,7 @@ class ReservationReceipt(BaseModel):
     """Authenticated receipt issued by issue-reserve and verified at admission."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
-    version: Literal[1]
+    version: StrictReceiptVersion
     id: Name
     repo: Repo
     number: StrictPositiveInt
@@ -79,6 +91,8 @@ class ReservationReceipt(BaseModel):
     issued_at: Name = Field(alias="issuedAt")
     expires_at: Name = Field(alias="expiresAt")
     signature: ReceiptSignature
+    revision: ReservationRevision | None = None
+    membership: ReservationMembership | None = None
 
 
 class ReviewLane(BaseModel):
@@ -863,6 +877,8 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
         number: StrictPositiveInt,
         scope: ReservationScope,
         ttl_seconds: Annotated[StrictInt, Field(ge=1, le=86_400)] | None = None,
+        revision: ReservationRevision | None = None,
+        membership: ReservationMembership | None = None,
     ) -> CommandResult[Any]:
         """Atomically reserve one repository issue for an exact scope before work starts.
 
@@ -875,9 +891,13 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
             number: The single issue number to reserve.
             scope: Exact lowercase scope identifier (such as proposal or implementation).
             ttl_seconds: Optional lifetime in seconds (bounded by reservations.maxTtlSeconds).
+            revision: Optional trimmed selection revision identifier bound to the reservation.
+            membership: Optional canonical ascending comma-separated issue list containing number.
         """
         return await write(
-            lambda: reservations.issue_reserve(get(), repo, number, scope, ttl_seconds)
+            lambda: reservations.issue_reserve(
+                get(), repo, number, scope, ttl_seconds, revision, membership
+            )
         )
 
     async def issue_reservation_get(
@@ -898,18 +918,24 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
             )
         )
 
-    async def issue_reservation_verify(
+    async def issue_reservation_verify(  # noqa: PLR0913 - admission verification command inputs
         repo: Repo,
         number: StrictPositiveInt,
         scope: ReservationScope,
         receipt: ReservationReceipt,
         expected_holder: ReservationHolder | None = None,
         max_evidence_age_seconds: Annotated[StrictInt, Field(ge=1, le=300)] | None = None,
+        challenge: AdmissionChallenge | None = None,
+        revision: ReservationRevision | None = None,
+        membership: ReservationMembership | None = None,
     ) -> CommandResult[Any]:
         """Verify an authenticated reservation receipt against current state and live ownership.
 
         Rejects tampered receipts, mismatched repository/issue/scope/holder, stale generations,
         expired reservations, changed or conflicting ownership, and stale or uncertain evidence.
+        When ``challenge`` is supplied, returns an additive versioned ``admissionProof``
+        cryptographically binding that one-use challenge, the exact inputs, authenticated holder,
+        lossless timestamps, live ownership observation and admission verdict.
 
         Args:
             repo: owner/name of the repository being admitted.
@@ -919,6 +945,10 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
             receipt: The authenticated receipt returned by issue-reserve.
             expected_holder: Optional expected authenticated holder (for lane/owner verification).
             max_evidence_age_seconds: Optional freshness ceiling for upstream ownership evidence.
+            challenge: Optional fresh unpredictable caller challenge (32-128 URL-safe characters)
+                to request a versioned HMAC-SHA256 signed ``admissionProof``.
+            revision: Optional exact selection revision bound to the reservation.
+            membership: Optional canonical ascending issue membership list bound to the reservation.
         """
         raw_receipt = receipt.model_dump(by_alias=True, exclude_none=True)
         raw_expected = (
@@ -935,6 +965,9 @@ def _reservation_commands(route: str, get: Callable[[], Gateway]) -> dict[str, A
                 raw_receipt,
                 raw_expected,
                 max_evidence_age_seconds,
+                challenge,
+                revision,
+                membership,
             )
         )
 
