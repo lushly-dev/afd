@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_completed_scope_recovery.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "9cccb946e189fbd6bbc979f0b37e3b0650fce3e37f7352221bd61bc01cd38217",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Exercise offline restoration of an unpublished Git commit and its exact assignment after simulated loss (#5080)."
+}
