@@ -112,10 +112,15 @@ class Step(Merging, Coverage):
         super().__init__(factory, state)
         self._poll_inbox = poll_inbox
         self.failed = False
+        self._pending_gateway_acks: list[tuple[str, tuple[str, ...], list[str]]] = []
 
     def run(self) -> list[str]:
         failed = False
         try:
+            # Ingest owner replies even while paused so an owner answering a stall or lane-error
+            # still wakes the foreman through lane-wait / lane-status (#3471).
+            if self._poll_inbox and not self.lane.get("stopRequested"):
+                self.poll_owner_replies()
             if self.factory.trunk_mode:
                 if not self.lane.get("paused"):
                     if self._poll_inbox and not self.lane.get("stopRequested"):
@@ -1403,6 +1408,12 @@ def step(factory: Factory, *, poll_inbox: bool = True) -> list[str]:
         runner = Step(factory, state, poll_inbox=poll_inbox)
         actions = runner.run()
         failed = runner.failed
+        acks = list(runner._pending_gateway_acks)
+    for consumer, kinds, ids in acks:
+        reader = getattr(factory.world.github, "gateway_events", None)
+        if callable(reader):
+            with contextlib.suppress(WorldError):
+                reader(consumer, kinds, timeout_ms=0, peek=True, ack_ids=ids)
     if not failed:
         actions.extend(check_plan_capacity(factory))
     return actions

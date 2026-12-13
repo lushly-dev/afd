@@ -112,15 +112,16 @@ def record(
 
 def forget(gw: Gateway, repo: str, number: int, holder: dict[str, Any]) -> None:
     """Drop the record of a released claim."""
-    makers = dict(gw.state.get(KEY, {}))
-    issue = dict(makers.get(_issue_key(repo, number), {}))
-    if issue.pop(_holder_key(holder["branch"], holder["machine"]), None) is None:
-        return
-    if issue:
-        makers[_issue_key(repo, number)] = issue
-    else:
-        makers.pop(_issue_key(repo, number), None)
-    gw.state.put(KEY, makers)
+    with gw.state.lock:
+        makers = dict(gw.state.get(KEY, {}))
+        issue = dict(makers.get(_issue_key(repo, number), {}))
+        if issue.pop(_holder_key(holder["branch"], holder["machine"]), None) is None:
+            return
+        if issue:
+            makers[_issue_key(repo, number)] = issue
+        else:
+            makers.pop(_issue_key(repo, number), None)
+        gw.state.put(KEY, makers)
 
 
 def _pruned(makers: dict[str, Any], now: datetime) -> dict[str, Any]:

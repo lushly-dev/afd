@@ -212,8 +212,8 @@ def test_a_write_during_a_scan_is_re_read_after_it():
 
 def test_the_write_list_names_every_write_the_ports_have():
     reads = {
-        "issue", "issues", "pull", "pulls", "branch_pulls", "repo_labels", "comments", "ref",
-        "has_commit", "on_main", "check_runs", "commit_statuses", "variable", "issue_events",
+        "issue", "issues", "pull", "pull_rest", "pulls", "branch_pulls", "repo_labels", "comments",
+        "ref", "has_commit", "on_main", "check_runs", "commit_statuses", "variable", "issue_events",
         "comment_feed",
         "actions_status", "rate_limit", "ages", "now", "issue_types", "workflow_runs", "file",
     }  # fmt: skip

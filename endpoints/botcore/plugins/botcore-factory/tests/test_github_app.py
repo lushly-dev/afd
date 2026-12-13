@@ -2160,3 +2160,249 @@ def test_issue_marks_closed_by_truncated_on_has_next_page_or_null_node(github):
     got_unreadable = app.issue(REPO, 12)
     assert got_unreadable["closedBy"] == [42]
     assert got_unreadable["closedByTruncated"] is True
+
+
+# ── G3 conditional REST ETag / If-None-Match polling (#3471) ────────────
+
+
+def test_conditional_rest_reads_send_if_none_match_and_reuse_cached_bodies_on_304(github):
+    """#3471: repeat REST reads send If-None-Match, reuse a deep-copied cached body on 304,
+    and update the cached ETag when GitHub answers 200 with a newer version."""
+    app, mock, _ = github
+    head = "a" * 40
+    versions = {"pull": 1, "checks": 1, "statuses": 1, "workflows": 1, "events": 1, "comments": 1}
+
+    def pull_handler(req: httpx.Request) -> httpx.Response:
+        tag = f'"pull-v{versions["pull"]}"'
+        if req.headers.get("If-None-Match") == tag:
+            return httpx.Response(304, headers={"ETag": tag})
+        return httpx.Response(
+            200,
+            headers={"ETag": tag},
+            json={
+                "number": 45,
+                "state": "closed" if versions["pull"] > 1 else "open",
+                "merged": versions["pull"] > 1,
+                "merged_at": "2030-02-03T10:00:00Z" if versions["pull"] > 1 else None,
+                "head": {"sha": head, "ref": "feat/g3"},
+                "draft": False,
+            },
+        )
+
+    def checks_handler(req: httpx.Request) -> httpx.Response:
+        tag = f'"checks-v{versions["checks"]}"'
+        if req.headers.get("If-None-Match") == tag:
+            return httpx.Response(304, headers={"ETag": tag})
+        return httpx.Response(
+            200,
+            headers={"ETag": tag},
+            json={
+                "check_runs": [
+                    {
+                        "id": 10,
+                        "name": "ci-ok",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started_at": "2030-02-03T09:00:00Z",
+                    }
+                ]
+            },
+        )
+
+    def statuses_handler(req: httpx.Request) -> httpx.Response:
+        tag = '"status-v1"'
+        if req.headers.get("If-None-Match") == tag:
+            return httpx.Response(304, headers={"ETag": tag})
+        return httpx.Response(
+            200,
+            headers={"ETag": tag},
+            json={"statuses": [{"context": "ci/lint", "state": "success"}]},
+        )
+
+    def workflows_handler(req: httpx.Request) -> httpx.Response:
+        tag = '"wf-v1"'
+        if req.headers.get("If-None-Match") == tag:
+            return httpx.Response(304, headers={"ETag": tag})
+        return httpx.Response(
+            200,
+            headers={"ETag": tag},
+            json={
+                "workflow_runs": [
+                    {
+                        "id": 20,
+                        "name": "CI",
+                        "status": "queued",
+                        "conclusion": None,
+                        "created_at": "2030-02-03T09:00:00Z",
+                    }
+                ]
+            },
+        )
+
+    def events_handler(req: httpx.Request) -> httpx.Response:
+        tag = '"events-v1"'
+        if req.headers.get("If-None-Match") == tag:
+            return httpx.Response(304, headers={"ETag": tag})
+        return httpx.Response(
+            200,
+            headers={"ETag": tag},
+            json=[
+                {
+                    "id": 91,
+                    "event": "labeled",
+                    "created_at": "2030-02-03T09:05:00Z",
+                    "actor": {"login": OWNER_LOGIN, "type": "User"},
+                    "issue": {"number": 101},
+                }
+            ],
+        )
+
+    def comments_handler(req: httpx.Request) -> httpx.Response:
+        tag = '"comments-v1"'
+        if req.headers.get("If-None-Match") == tag:
+            return httpx.Response(304, headers={"ETag": tag})
+        return httpx.Response(
+            200,
+            headers={"ETag": tag},
+            json=[
+                {
+                    "id": 77,
+                    "created_at": "2030-02-03T09:10:00Z",
+                    "updated_at": "2030-02-03T09:10:00Z",
+                    "body": "Go ahead",
+                    "user": {"login": OWNER_LOGIN, "type": "User"},
+                    "issue_url": f"https://api.github.com/repos/{REPO}/issues/101",
+                }
+            ],
+        )
+
+    mock.routes[("GET", f"/repos/{REPO}/pulls/45")] = pull_handler
+    mock.routes[("GET", f"/repos/{REPO}/commits/{head}/check-runs")] = checks_handler
+    mock.routes[("GET", f"/repos/{REPO}/commits/{head}/status")] = statuses_handler
+    mock.routes[("GET", f"/repos/{REPO}/actions/runs")] = workflows_handler
+    mock.routes[("GET", f"/repos/{REPO}/issues/events")] = events_handler
+    mock.routes[("GET", f"/repos/{REPO}/issues/comments")] = comments_handler
+
+    first_pull = app.pull_rest(REPO, 45)
+    assert first_pull and first_pull["state"] == "open"
+    first_pull["state"] = "mutated-by-caller"
+    second_pull = app.pull_rest(REPO, 45)
+    assert second_pull and second_pull["state"] == "open"
+    pull_reqs = [r for r in mock.requests if r.url.path == f"/repos/{REPO}/pulls/45"]
+    assert "If-None-Match" not in pull_reqs[0].headers
+    assert pull_reqs[1].headers["If-None-Match"] == '"pull-v1"'
+    # Version changes on GitHub -> 200 with new ETag updates cache.
+    versions["pull"] = 2
+    third_pull = app.pull_rest(REPO, 45)
+    assert third_pull and third_pull["state"] == "merged" and third_pull["merged"] is True
+    assert app.pull_rest(REPO, 45)["state"] == "merged"
+    pull_reqs = [r for r in mock.requests if r.url.path == f"/repos/{REPO}/pulls/45"]
+    assert pull_reqs[3].headers["If-None-Match"] == '"pull-v2"'
+
+    # All conditional list feeds reuse cached payloads on 304 and send If-None-Match.
+    for call_fn, expected_tag, path in [
+        (
+            lambda: app.check_runs(REPO, head),
+            '"checks-v1"',
+            f"/repos/{REPO}/commits/{head}/check-runs",
+        ),
+        (
+            lambda: app.commit_statuses(REPO, head),
+            '"status-v1"',
+            f"/repos/{REPO}/commits/{head}/status",
+        ),
+        (lambda: app.workflow_runs(REPO, head), '"wf-v1"', f"/repos/{REPO}/actions/runs"),
+        (lambda: app.issue_events(REPO), '"events-v1"', f"/repos/{REPO}/issues/events"),
+        (lambda: app.comment_feed(REPO), '"comments-v1"', f"/repos/{REPO}/issues/comments"),
+    ]:
+        first = call_fn()
+        assert len(first) == 1
+        first[0]["mutated"] = True
+        second = call_fn()
+        assert len(second) == 1 and "mutated" not in second[0]
+        reqs = [r for r in mock.requests if r.url.path == path]
+        assert "If-None-Match" not in reqs[0].headers
+        assert reqs[1].headers["If-None-Match"] == expected_tag
+
+
+def test_conditional_rest_drops_stale_etag_on_404_or_missing_etag_and_refuses_cold_304(github):
+    """#3471: 404 or a 200 without ETag drops any cached entry; a cold 304 fails closed."""
+    app, mock, _ = github
+    head = "b" * 40
+    responses = [
+        httpx.Response(
+            200,
+            headers={"ETag": '"p1"'},
+            json={"number": 9, "state": "open", "head": {"sha": head, "ref": "fix/x"}},
+        ),
+        httpx.Response(404, json={"message": "Not Found"}),
+        httpx.Response(
+            200,
+            json={"number": 9, "state": "open", "head": {"sha": head, "ref": "fix/x"}},
+        ),
+        httpx.Response(304),
+    ]
+    mock.routes[("GET", f"/repos/{REPO}/pulls/9")] = lambda _req: responses.pop(0)
+
+    assert app.pull_rest(REPO, 9)["number"] == 9
+    assert app.pull_rest(REPO, 9) is None  # 404 drops ETag
+    assert app.pull_rest(REPO, 9)["number"] == 9  # 200 without ETag leaves cache empty
+    reqs = [r for r in mock.requests if r.url.path == f"/repos/{REPO}/pulls/9"]
+    assert reqs[1].headers["If-None-Match"] == '"p1"'
+    assert "If-None-Match" not in reqs[2].headers
+    with pytest.raises(GitHubUnavailable, match="304 without a cached ETag"):
+        app.pull_rest(REPO, 9)
+
+    # Cold 304 on a paged conditional read also raises GitHubUnavailable(sent=False).
+    mock.routes[("GET", f"/repos/{REPO}/commits/{head}/check-runs")] = httpx.Response(304)
+    with pytest.raises(GitHubUnavailable, match="304 without a cached ETag") as exc:
+        app.check_runs(REPO, head)
+    assert exc.value.sent is False
+
+
+def test_conditional_pages_caches_next_links_and_lru_evicts_oldest(github):
+    """#3471: multi-page conditional reads cache Link: next per page, and ConditionalCache
+    enforces bounded LRU eviction."""
+    from botcore_factory.gateway.etag_cache import ConditionalCache
+
+    app, mock, _ = github
+    head = "c" * 40
+    base_path = f"/repos/{REPO}/commits/{head}/check-runs"
+    page2_url = f"https://api.github.com{base_path}?page=2"
+
+    def paged_checks(req: httpx.Request) -> httpx.Response:
+        page = req.url.params.get("page")
+        if page == "2":
+            if req.headers.get("If-None-Match") == '"p2"':
+                return httpx.Response(304, headers={"ETag": '"p2"'})
+            return httpx.Response(
+                200,
+                headers={"ETag": '"p2"'},
+                json={"check_runs": [{"id": 2, "name": "two", "status": "completed"}]},
+            )
+        if req.headers.get("If-None-Match") == '"p1"':
+            return httpx.Response(304, headers={"ETag": '"p1"'})
+        return httpx.Response(
+            200,
+            headers={"ETag": '"p1"', "Link": f'<{page2_url}>; rel="next"'},
+            json={"check_runs": [{"id": 1, "name": "one", "status": "completed"}]},
+        )
+
+    mock.routes[("GET", base_path)] = paged_checks
+    first = app.check_runs(REPO, head)
+    second = app.check_runs(REPO, head)
+    assert [r["name"] for r in first] == ["one", "two"]
+    assert [r["name"] for r in second] == ["one", "two"]
+    reqs = [r for r in mock.requests if r.url.path == base_path]
+    assert len(reqs) == 4
+    assert reqs[2].headers["If-None-Match"] == '"p1"'
+    assert reqs[3].headers["If-None-Match"] == '"p2"'
+
+    cache = ConditionalCache(max_entries=2)
+    k1, k2, k3 = cache.key("/a", None), cache.key("/b", None), cache.key("/c", None)
+    cache.put(k1, '"1"', {"a": 1}, None)
+    cache.put(k2, '"2"', {"b": 2}, None)
+    assert cache.get(k1) is not None  # Touch k1 so k2 is least recently used.
+    cache.put(k3, '"3"', {"c": 3}, None)
+    assert len(cache) == 2
+    assert cache.get(k1) is not None and cache.get(k3) is not None and cache.get(k2) is None

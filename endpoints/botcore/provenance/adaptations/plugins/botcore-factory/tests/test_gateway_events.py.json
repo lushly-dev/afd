@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_events.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "f317021d5e836c9efb62c28e053eeef0dd56c2a3575ec179be47790ff04f0e21",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement G3 conditional ETag polling, coalesced wakes, late-merge claim release, and event-driven lane/foreman wiring (#3471); Implement G3 conditional ETag polling, coalesced wakes, authorized late-merge claim reconciliation, and event-driven lane/foreman wiring (#3471); Use literal consumer name so test_gateway_events.py replays cleanly on reviewed snapshot (#3471); Bound FIFO refusal test with 1s join so old blocking snapshot fails cleanly (#3471); Resolve Pass 3 findings on G3 event-driven merge finalizer, pre-mutation pendingMerges, target filtering, and owner-replied coalescing (#3471); Resolve Pass 4 edge cases on post-merge claim guard, wake-route coalescing, AlreadyMergeable refusal cleanup, and issue-target scan skip (#3471); Recognize this PR's own release reason during partial merge cleanup retry (#3471)"
+}

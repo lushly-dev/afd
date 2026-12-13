@@ -1977,6 +1977,40 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Checks:** offline regression and Trillium-vector tests in `tests/test_gateway_reservations.py`
     (synthetic offline trust and fixtures only; no live credentials, gateway requests, rollout, or
     activation).
+- 2026-12-12: G3 events, conditional REST polling, coalesced wakes, late-merge claim release, and
+  event-driven lane/foreman wiring (AFD half of [#3471](https://github.com/lushly-dev/afd/issues/3471),
+  branch `t3/factory-gateway-events-auth-recovery`).
+  - **Conditional REST polling (`gateway/github_app.py`):** added bounded LRU `ETag` /
+    `If-None-Match` conditional caching with HTTP `304 Not Modified` reuse across `check_runs`,
+    `commit_statuses`, `workflow_runs`, `issue_events`, `comment_feed`, and `pull_rest`
+    (deep-copying cached bodies and dropping stale ETags on `404` or missing `ETag`).
+  - **Coalesced T3 Code wakes (`gateway/config.py`, `gateway/wake.py`, `gateway/server.py`):**
+    added `wake` configuration (`enabled`, `coalesceSeconds`, `pollSeconds`, `kinds`) and
+    `GatewayWake` reading `<data_dir>/webhook.json` (private `0600`/ACL regular file, never
+    symlinks or logged secrets), coalescing bursts within `wake.coalesceSeconds` per repository
+    into one compact `X-Factory-Signature: sha256=<hex>` POST with deterministic `eventId` replay
+    keys and exponential retry backoff; wired into `build_gateway_app` lifespan when enabled.
+  - **Late-merge claim reconciliation (`gateway/service_merge.py`, `gateway/wake.py`,
+    `gateway/records.py`):** `gateway-wait` stays strictly read-only. `pr-merge` records queued PRs,
+    heads, and exact `(branch, machine, at)` claim snapshots in `pendingMerges` before mutating
+    GitHub; the authorized background wake worker (`reconcile_pending_merges_safe`) probes each
+    watched PR via conditional REST `pull_rest` and releases only the recorded claims under
+    `GatewayState.lock` (shared with `pr-merge`'s already-merged finalizer and deduplicated via
+    `releasedMerges`), preserving any newer claims on reopened issues.
+  - **Event-driven lane CI wait, stall pause without ejection, and foreman `owner-replied`
+    (`real_github.py`, `fixture_parts.py`, `lane_merge.py`, `lane.py`, `events.py`):**
+    `GhGitHub.check_status` preserves `stalled` from gateway `requiredCheck` and exposes
+    `gateway_events` (`gateway-wait`); `lane_merge.py` consumes `gateway-wait` events and pauses
+    with `LaneTrouble` without ejecting on `checks-stalled` or `status == "stalled"`; `lane.py`
+    surfaces gateway `owner-commented` events as deduplicated `owner-replied` lane events carrying
+    `sharedAccount: true`.
+  - **AFD process docs (`docs/operations/factory-gateway.md`, `.claude/skills/run-fleet/SKILL.md`,
+    `gateway/docs.py`):** documented `gateway-wait`, `ETag` polling, `wake.coalesceSeconds`, and
+    event-driven wakes. Kept `G3.landed: false` in `process.json` and left `#3471` open.
+  - **Remaining for `#3471` exit:** Lushly's process files (`run-fleet`, `merge-lane.md`,
+    `end-session`, `lushly-worktree-discipline`), gateway deploy to `ghostwheel`, and live fleet
+    exit verification (foreman wakes from gateway events; Actions stall pauses lane without
+    ejection).
 
 ## Follow-ups not yet issues
 

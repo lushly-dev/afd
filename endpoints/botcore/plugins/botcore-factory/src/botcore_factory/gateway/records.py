@@ -17,7 +17,7 @@ from typing import Any
 from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
-from botcore_factory.gateway import service_security_reviews, writers
+from botcore_factory.gateway import service_merge, service_security_reviews, writers
 from botcore_factory.gateway.claims import (
     CLAIM,
     RELEASE,
@@ -318,20 +318,22 @@ def _bot_pulls(gateway: Gateway, repo: str, start: datetime | None) -> set[str]:
     return pulls
 
 
-def outside_writes(gateway: Gateway, repo: str, since: str | None) -> list[dict[str, Any]]:
+def outside_writes(
+    gateway: Gateway, repo: str, since: str | None, *, include_pulls: bool = True
+) -> list[dict[str, Any]]:
     """Writes GitHub reports that did not come through the gateway: on an issue while a
     gateway claim held it, and on the bot's pull requests."""
-    return outside_report(gateway, repo, since)[0]
+    return outside_report(gateway, repo, since, include_pulls=include_pulls)[0]
 
 
 def outside_report(
-    gateway: Gateway, repo: str, since: str | None
+    gateway: Gateway, repo: str, since: str | None, *, include_pulls: bool = True
 ) -> tuple[list[dict[str, Any]], str | None]:
     """``outside_writes``, and the time from which it is whole when a feed it reads was cut at
     ``FEED_SIZE`` items after ``since`` (None when nothing in the window was cut)."""
     bot, start, now = gateway.config.bot, parse_time(since), gateway.now()
     claimed = _claimed_issues(gateway, repo, start)
-    pulls = _bot_pulls(gateway, repo, start)
+    pulls = _bot_pulls(gateway, repo, start) if include_pulls else set()
 
     def counted(target: str, at: str | None) -> bool:
         if target in pulls:
@@ -362,11 +364,15 @@ def outside_report(
         if len(feed) >= FEED_SIZE and times and (start is None or min(times) > start):
             oldest = min(times)
             whole_from = oldest if whole_from is None else max(whole_from, oldest)
-    open_bot_pulls = [
-        pull
-        for pull in gateway.scans.cached_pulls(repo)
-        if pull.get("author") == bot and pull.get("state") == "open"
-    ]
+    open_bot_pulls = (
+        [
+            pull
+            for pull in gateway.scans.cached_pulls(repo)
+            if pull.get("author") == bot and pull.get("state") == "open"
+        ]
+        if include_pulls
+        else []
+    )
     if open_bot_pulls:
         # Unscoped by `since`: a branch-push older than `since` still marks an open bot PR as
         # gateway-owned. Bounded by journal.keepDays and skipped whenever no bot PR is open.
@@ -581,45 +587,113 @@ def review_get(gateway: Gateway, repo: str, head: str) -> CommandResult[Any]:
 # ── events (G3) ────────────────────────────────────────────────────────────
 
 
-def events(gateway: Gateway, repo: str, kinds: set[str] | None = None) -> list[dict[str, Any]]:
-    found = []
-    for pull in gateway.scans.cached_pulls(repo):
-        number, state = pull["number"], gateway.pull_state(pull)
-        if state == "merged":
-            found.append(
-                {
-                    "id": f"pr-merged:{number}",
-                    "kind": "pr-merged",
-                    "target": f"pr#{number}",
-                    "at": pull.get("mergedAt"),
-                }
-            )
-        elif state == "open":
-            check = gateway.required_check(repo, pull)
-            if check["state"] in {"passed", "failed", "stalled"}:
-                kind = f"checks-{check['state']}"
+_PULL_EVENT_KINDS = frozenset({"pr-merged", "checks-passed", "checks-failed", "checks-stalled"})
+_CHECK_EVENT_KINDS = frozenset({"checks-passed", "checks-failed", "checks-stalled"})
+
+
+def _target_pr_number(target: str | None) -> int | None:
+    if not isinstance(target, str) or not target.startswith("pr#"):
+        return None
+    suffix = target[3:]
+    return int(suffix) if suffix.isdigit() else None
+
+
+def events(
+    gateway: Gateway,
+    repo: str,
+    kinds: set[str] | None = None,
+    *,
+    target: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read-only event discovery for ``repo``, running only the scans needed for ``kinds`` and
+    optional ``target`` (e.g. ``pr#45`` so idle PR waits skip unrelated open PR check reads)."""
+    found: list[dict[str, Any]] = []
+    is_issue_target = isinstance(target, str) and target.startswith("issue#")
+    want_pulls = (not is_issue_target) and (kinds is None or bool(kinds & _PULL_EVENT_KINDS))
+    want_checks = (not is_issue_target) and (kinds is None or bool(kinds & _CHECK_EVENT_KINDS))
+    want_merged = (not is_issue_target) and (kinds is None or "pr-merged" in kinds)
+    target_pr = _target_pr_number(target)
+    seen_merged: set[int] = set()
+
+    if want_pulls:
+        for pull in gateway.scans.cached_pulls(repo):
+            number = int(pull["number"])
+            if target_pr is not None and number != target_pr:
+                continue
+            state = gateway.pull_state(pull)
+            if state == "merged" and want_merged:
+                seen_merged.add(number)
                 found.append(
                     {
-                        "id": f"{kind}:{number}:{pull['head']}",
-                        "kind": kind,
+                        "id": f"pr-merged:{number}",
+                        "kind": "pr-merged",
                         "target": f"pr#{number}",
-                        "at": iso(gateway.now()),
-                        "detail": check,
+                        "at": pull.get("mergedAt"),
                     }
                 )
-    for comment in gateway.github.comment_feed(repo):
-        if comment.get("by") == gateway.config.owner:
-            found.append(
-                {
-                    "id": f"owner-commented:{comment.get('id') or comment['at']}",
-                    "kind": "owner-commented",
-                    "target": comment["target"],
-                    "at": comment["at"],
-                    "sharedAccount": True,
-                }
-            )
+            elif state == "open" and want_checks:
+                check = gateway.required_check(repo, pull)
+                if check["state"] in {"passed", "failed", "stalled"}:
+                    kind = f"checks-{check['state']}"
+                    found.append(
+                        {
+                            "id": f"{kind}:{number}:{pull['head']}",
+                            "kind": kind,
+                            "target": f"pr#{number}",
+                            "at": iso(gateway.now()),
+                            "detail": check,
+                        }
+                    )
+                queue = pull.get("mergeQueue")
+                group_head = (
+                    str(queue.get("groupHead") or "")
+                    if isinstance(queue, dict) and queue.get("queued")
+                    else ""
+                )
+                if group_head and group_head != pull.get("head"):
+                    group_check = gateway.required_check(repo, {**pull, "head": group_head})
+                    if group_check["state"] in {"passed", "failed", "stalled"}:
+                        kind = f"checks-{group_check['state']}"
+                        found.append(
+                            {
+                                "id": f"{kind}:{number}:{group_head}",
+                                "kind": kind,
+                                "target": f"pr#{number}",
+                                "at": iso(gateway.now()),
+                                "detail": {**group_check, "head": group_head, "mergeGroup": True},
+                            }
+                        )
+    if want_merged:
+        # Watched gateway-queued PRs use conditional REST ETag probes so a merge surfaces
+        # immediately without forcing a full GraphQL scan (#3471).
+        for number in service_merge.pending_merge_numbers(gateway, repo):
+            if (target_pr is not None and number != target_pr) or number in seen_merged:
+                continue
+            probed = gateway.github.pull_rest(repo, number)
+            if probed is not None and probed.get("state") == "merged":
+                seen_merged.add(number)
+                found.append(
+                    {
+                        "id": f"pr-merged:{number}",
+                        "kind": "pr-merged",
+                        "target": f"pr#{number}",
+                        "at": probed.get("mergedAt"),
+                    }
+                )
+    if kinds is None or "owner-commented" in kinds:
+        for comment in gateway.github.comment_feed(repo):
+            if comment.get("by") == gateway.config.owner:
+                found.append(
+                    {
+                        "id": f"owner-commented:{comment.get('id') or comment['at']}",
+                        "kind": "owner-commented",
+                        "target": comment["target"],
+                        "at": comment["at"],
+                        "sharedAccount": True,
+                    }
+                )
     if kinds is None or "outside-write" in kinds:
-        for row in outside_writes(gateway, repo, None):
+        for row in outside_writes(gateway, repo, None, include_pulls=not is_issue_target):
             found.append(
                 {
                     "id": f"outside-write:{row.get('at')}:{row['target']}:{row['kind']}",
@@ -629,11 +703,23 @@ def events(gateway: Gateway, repo: str, kinds: set[str] | None = None) -> list[d
                     "detail": row,
                 }
             )
+    if kinds is not None:
+        found = [event for event in found if event["kind"] in kinds]
+    if target is not None:
+        found = [event for event in found if event.get("target") == target]
     return sorted(found, key=lambda event: event.get("at") or "")
 
 
 async def gateway_wait(
-    gateway: Gateway, repo: str, consumer: str, kinds: list[str] | None, timeout_ms: int
+    gateway: Gateway,
+    repo: str,
+    consumer: str,
+    kinds: list[str] | None,
+    timeout_ms: int,
+    *,
+    peek: bool = False,
+    ack_ids: list[str] | None = None,
+    target: str | None = None,
 ) -> CommandResult[Any]:
     gateway.repo(repo)
     unknown = sorted(set(kinds or ()) - set(EVENT_KINDS))
@@ -643,29 +729,45 @@ async def gateway_wait(
             f"Unknown event kinds: {', '.join(unknown)}",
             suggestion=f"Use kinds from: {', '.join(EVENT_KINDS)}",
         )
+    if ack_ids:
+        with gateway.state.lock:
+            delivered = dict(gateway.state.get("delivered", {}))
+            delivered[consumer] = sorted(
+                set(delivered.get(consumer, [])) | {str(eid) for eid in ack_ids}
+            )
+            gateway.state.put("delivered", delivered)
+        if peek:
+            return success(
+                {"events": [], "acked": len(ack_ids)},
+                reasoning=f"Acknowledged {len(ack_ids)} events for {consumer}",
+            )
     timeout_ms = min(timeout_ms, gateway.config.wait_max_ms)
-    delivered = dict(gateway.state.get("delivered", {}))
-    seen = set(delivered.get(consumer, []))
+    with gateway.state.lock:
+        delivered = dict(gateway.state.get("delivered", {}))
+        seen = set(delivered.get(consumer, []))
     wanted = set(kinds) if kinds else None
 
     def fresh() -> list[dict[str, Any]]:
         return [
             event
-            for event in events(gateway, repo, wanted)
+            for event in events(gateway, repo, wanted, target=target)
             if event["id"] not in seen and (not wanted or event["kind"] in wanted)
         ]
 
     found = await asyncio.to_thread(fresh)  # GitHub reads block; keep the event loop free.
-    if not found:
+    if not found and timeout_ms > 0:
         await asyncio.sleep(timeout_ms / 1000)
         gateway.scans.refresh(repo)  # A wait reads GitHub again, past the shared scans.
         found = await asyncio.to_thread(fresh)
     if not found:
         return success({"events": [], "timedOut": True}, reasoning="Nothing new before the timeout")
-    with gateway.state.lock:
-        delivered = dict(gateway.state.get("delivered", {}))
-        delivered[consumer] = sorted(set(delivered.get(consumer, [])) | {e["id"] for e in found})
-        gateway.state.put("delivered", delivered)
+    if not peek:
+        with gateway.state.lock:
+            delivered = dict(gateway.state.get("delivered", {}))
+            delivered[consumer] = sorted(
+                set(delivered.get(consumer, [])) | {e["id"] for e in found}
+            )
+            gateway.state.put("delivered", delivered)
     rows = [
         {key: value for key, value in event.items() if key != "id"} | {"id": event["id"]}
         for event in found

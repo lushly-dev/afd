@@ -519,6 +519,10 @@ in them. [The example](factory-gateway/gateway.example.json) shows the fields in
 | `allowedVariables` | The repository variables `variable-set` may write; `FACTORY_LANE_HOST` when left out |
 | `laneStaleMinutes` | Minutes after its last `lane-heartbeat` that a repository's lane reads as not running in `gateway-status`; 5 when left out |
 | `cache.graphqlSeconds` | Seconds callers share one read of a repository's issues or pull requests (behind `claim-list`, `gateway-audit` and `gateway-wait`); 15 when left out, 0 to read GitHub every time. A write through the gateway clears it at once |
+| `wake.enabled` | Turn on gateway-side coalesced T3 Code webhook wakes (G3, `#3471`); `false` by default until `<data_dir>/webhook.json` (`0600`) is provisioned |
+| `wake.coalesceSeconds` | Seconds to coalesce a burst of gateway events per repository into one signed webhook post; `30` when left out |
+| `wake.pollSeconds` | Seconds between background event polls when `wake.enabled` is true; `30` when left out |
+| `wake.kinds` | Gateway event kinds posted as coalesced wakes (`pr-merged`, `checks-stalled`, `owner-commented`, `outside-write` by default) |
 
 To change it, copy the installed file, edit the copy and install it. On macOS:
 
@@ -548,6 +552,31 @@ no longer binds what `etc/listen` says. Otherwise it keeps the replaced file as
 `gateway.json.prev` beside the new one, restarts the service and prints its state, the end of
 its log (the journal, on Linux) and each mirror's `main`. To go back, install
 `gateway.json.prev` the same way.
+
+## Events and wakes (G3)
+
+The gateway polls GitHub without opening a public webhook endpoint (owner decision, 2026-11-30,
+`#3471`). Conditional REST requests (`ETag` / `If-None-Match`, reusing cached bodies on HTTP `304
+Not Modified`) cover check runs, commit statuses, workflow runs, issue events, comment feeds, and
+single pull-request probes so repeated polls do not burn REST rate-limit quota.
+
+- **`gateway-wait`** (`/foreman`, `/lane`, `/owner`): read-only wait returning unseen events
+  (`pr-merged`, `checks-passed`, `checks-failed`, `checks-stalled`, `owner-commented`,
+  `outside-write`) once per named `consumer`, or `{events: [], timedOut: true}` after `timeout_ms`
+  (capped at `waitMaxMs`). Optional `peek: true` and `ack_ids` support commit-before-acknowledge
+  consumers (such as the lane's `lane-owner-replies` cursor).
+  - A required check queued without a runner past `stallMinutes` reports `checks-stalled` (for both
+    PR heads and merge-queue group SHAs, with GitHub's unresolved Actions incident as `cause` when
+    present); the lane pauses without ejecting the branch.
+  - `owner-commented` carries `sharedAccount: true` until G5: it wakes triage/foreman to read the
+    comment and is never authority by itself.
+- **Coalesced T3 Code wakes and late-merge reconciliation:** when `wake.enabled` is `true`, place a
+  `0600` regular file `<data_dir>/webhook.json` (`{"url": "https://...", "secret": "..."}`) owned
+  by the service user (never in `gateway.json` or git). The background worker coalesces bursts
+  within `wake.coalesceSeconds` per repository into one compact `X-Factory-Signature: sha256=<hex>`
+  signed POST carrying an immutable deterministic `eventId` across retries with exponential
+  backoff, reconciles gateway-queued PRs (`pendingMerges`) via conditional `pull_rest` probes to
+  release their recorded claims once merged, and surfaces non-secret status in `gateway-status`.
 
 ## Update the code
 

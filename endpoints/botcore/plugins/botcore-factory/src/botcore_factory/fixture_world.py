@@ -66,6 +66,10 @@ WORLD_KEYS = frozenset(
         "branchSlotFiles",  # A branch's own slot files, over slotFiles, by branch.
         "requiredChecks",
         "outcomes",
+        "gatewayEvents",  # Scripted gateway-wait events delivered once per consumer (#3471).
+        "gatewayDelivered",  # Consumer-seen gateway event ids in fixture runs.
+        "gatewayDriven",  # Event-driven CI wait mode in fixture runs (#3471).
+        "gatewayWakeActive",  # Whether the gateway's own coalesced wake is active (#3471).
         "webhookPosts",  # What the lane posted to the foreman's webhook (FixtureWebhook).
         "main",
         "prs",

@@ -52,6 +52,7 @@ from __future__ import annotations
 import contextlib
 import inspect
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from botcore_factory import experience, lane_attribution, lane_machine, loam_os
@@ -93,6 +94,10 @@ QUEUE_SETTLE_MINUTES = 1.0
 MERGED_SETTLE_MINUTES = 5.0
 #: GitHub's word for a removal because the required check failed on the queue's commit.
 FAILED_CHECKS = "failed_checks"
+#: Bounded reconciliation interval (minutes) when CI wait is driven by gateway events (#3471).
+STATUS_RECONCILE_MINUTES = 1.0
+#: Lane-owned gateway cursor for owner comments, kept separate from the foreman's cursor.
+OWNER_REPLIES_CONSUMER = "lane-owner-replies"
 _CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 _UNSET: Any = object()
 
@@ -530,6 +535,200 @@ class Merging(Advancing):
         extra = f"\n{screens_md}" if screens_md else ""
         return f"{text.strip()}\n\n{closes}\n\n## Verification\n\n{verified}\n{extra}".lstrip()
 
+    def _gateway_events(
+        self,
+        consumer: str,
+        kinds: tuple[str, ...],
+        *,
+        peek: bool = False,
+        ack_ids: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> list[dict[str, Any]]:
+        reader = getattr(self.world.github, "gateway_events", None)
+        if not callable(reader):
+            return []
+        kwargs: dict[str, Any] = {"timeout_ms": 0}
+        if peek:
+            kwargs["peek"] = True
+        if ack_ids:
+            kwargs["ack_ids"] = list(ack_ids)
+        if target:
+            kwargs["target"] = target
+        raw = reader(consumer, kinds, **kwargs)
+        return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+
+    def _poll_pr_events(self, pr: int, kinds: tuple[str, ...]) -> list[dict[str, Any]]:
+        target = f"pr#{pr}"
+        try:
+            raw = self._gateway_events(f"lane-pr-{pr}", kinds, target=target)
+        except WorldError as exc:
+            raise LaneTrouble(f"Reading gateway events for PR {pr} failed: {exc}") from exc
+        return [ev for ev in raw if ev.get("target") == target]
+
+    def _should_read_status(
+        self, container: dict[str, Any], pr_events: list[dict[str, Any]]
+    ) -> bool:
+        if not bool(getattr(self.world.github, "has_gateway_events", False)):
+            return True
+        if pr_events:
+            return True
+        last = container.get("lastStatusCheckAt")
+        if not last:
+            return True
+        return self.minutes(last) >= STATUS_RECONCILE_MINUTES
+
+    @staticmethod
+    def _matching_stall(
+        pr_events: list[dict[str, Any]], pr: int, active_head: str, check: str
+    ) -> dict[str, Any] | None:
+        expected_id = f"checks-stalled:{pr}:{active_head}"
+        for ev in pr_events:
+            if ev.get("kind") != "checks-stalled" or ev.get("target") != f"pr#{pr}":
+                continue
+            raw_detail = ev.get("detail")
+            detail: dict[str, Any] = raw_detail if isinstance(raw_detail, dict) else {}
+            ev_check = detail.get("name")
+            if isinstance(ev_check, str) and ev_check and check and ev_check != check:
+                continue
+            ev_id = str(ev.get("id") or "")
+            ev_head = str(detail.get("head") or "")
+            if ev_id == expected_id or (ev_head and ev_head == active_head):
+                return detail
+        return None
+
+    @staticmethod
+    def _stall_reason(check: str, pr: int, branch: str, detail: dict[str, Any] | None) -> str:
+        parts: list[str] = []
+        if isinstance(detail, dict):
+            mins = detail.get("stalledMinutes")
+            if isinstance(mins, (int, float)) and not isinstance(mins, bool):
+                parts.append(f"queued {int(mins)}m without a runner")
+            cause = detail.get("cause")
+            if isinstance(cause, str) and cause.strip():
+                parts.append(cause.strip())
+        why = f" ({'; '.join(parts)})" if parts else ""
+        return (
+            f"{check} on PR {pr} is stalled{why}; paused without ejecting {branch} "
+            "(resume with lane-resume once GitHub Actions recovers)"
+        )
+
+    def poll_owner_replies(self) -> None:
+        """Surface gateway ``owner-commented`` events as a coalesced ``owner-replied`` lane event
+        (G3, #3471). Uses a dedicated lane cursor with post-commit acknowledgment so it never
+        steals ``foreman``'s cursor or loses replies across crashes, runs even while paused, and
+        marks ``gatewayWakes: true`` when the gateway's own coalesced webhook owns waking."""
+        if not callable(getattr(self.world.github, "gateway_events", None)):
+            return
+        try:
+            found = self._gateway_events(OWNER_REPLIES_CONSUMER, ("owner-commented",), peek=True)
+        except WorldError as exc:
+            self.actions.append(f"could not read owner-commented gateway events: {exc}")
+            return
+        if not found:
+            return
+        seen_list: list[str] = list(self.lane.get("seenGatewayEvents") or [])
+        seen = set(seen_list) | {
+            str(e["gatewayEventId"])
+            for e in self.state["events"]
+            if e.get("gatewayEventId") is not None
+        }
+        acked_ids: list[str] = []
+        fresh: list[dict[str, Any]] = []
+        for ev in found:
+            if ev.get("kind") != "owner-commented":
+                continue
+            ev_id = str(ev.get("id") or "")
+            if not ev_id:
+                continue
+            acked_ids.append(ev_id)
+            if ev_id not in seen:
+                seen.add(ev_id)
+                seen_list.append(ev_id)
+                fresh.append(ev)
+        if acked_ids:
+            pending_acks: list[tuple[str, tuple[str, ...], list[str]]] = getattr(
+                self, "_pending_gateway_acks", []
+            )
+            pending_acks.append((OWNER_REPLIES_CONSUMER, ("owner-commented",), acked_ids))
+            self._pending_gateway_acks = pending_acks
+        if not fresh:
+            return
+        self.lane["seenGatewayEvents"] = seen_list[-200:]
+        wake_fn = getattr(self.world.github, "gateway_wake_active", None)
+        gateway_wakes = bool(wake_fn()) if callable(wake_fn) else False
+        targets = list(
+            dict.fromkeys(str(ev.get("target") or "") for ev in fresh if ev.get("target"))
+        )
+        target = targets[0] if len(targets) == 1 else (", ".join(targets[:3]) or None)
+        last_id = str(fresh[-1]["id"])
+        shared = any(bool(ev.get("sharedAccount", True)) for ev in fresh)
+        existing = next(
+            (
+                e
+                for e in self.state["events"]
+                if e.get("open")
+                and e.get("type") == "owner-replied"
+                and not (e.get("deliveredTo") or [])
+                and not (e.get("webhook") or {}).get("postedAt")
+                and bool(e.get("gatewayWakes")) == gateway_wakes
+            ),
+            None,
+        )
+        if existing is not None:
+            total = int(existing.get("count") or 1) + len(fresh)
+            existing["count"] = total
+            existing["gatewayEventId"] = last_id
+            if target:
+                existing["target"] = target
+            if gateway_wakes:
+                existing["gatewayWakes"] = True
+            existing["detail"] = (
+                f"Owner account commented ({total} comments; latest {target or last_id}; "
+                "shared account until G5: read comments before acting)"
+            )
+            self.actions.append(f"owner-replied coalesced ({total} total)")
+            return
+        count = len(fresh)
+        detail = (
+            f"Owner account commented on {target} "
+            "(shared account until G5: read comment before acting)"
+            if count == 1 and target
+            else (
+                f"Owner account commented ({count} comments; latest {target or last_id}; "
+                "shared account until G5: read comments before acting)"
+            )
+        )
+        extra: dict[str, Any] = {
+            "target": target,
+            "sharedAccount": shared,
+            "gatewayEventId": last_id,
+            "count": count,
+            "detail": detail,
+        }
+        if gateway_wakes:
+            extra["gatewayWakes"] = True
+        self.event("owner-replied", **extra)
+        self.actions.append(f"owner-replied on {target or last_id} ({count})")
+
+    def _raise_if_stalled(
+        self,
+        entry: dict[str, Any],
+        pr: int,
+        active_head: str,
+        check: str,
+        pr_events: list[dict[str, Any]],
+        *,
+        queue: bool = False,
+    ) -> None:
+        stall_detail = self._matching_stall(pr_events, pr, active_head, check)
+        if stall_detail is None:
+            return
+        if queue:
+            entry["mergeQueue"]["since"] = self.at
+        else:
+            entry["checkSince"] = self.at
+        raise LaneTrouble(self._stall_reason(check, pr, entry["branch"], stall_detail))
+
     def await_check(self, entry: dict[str, Any]) -> None:
         github, pr, head = self.world.github, entry["pr"], entry["pushedHead"]
         check = self.config.required_check
@@ -537,6 +736,18 @@ class Merging(Advancing):
             raise LaneTrouble(
                 "The repository adapter names no required_check: the lane merges only behind one"
             )
+        pr_events = self._poll_pr_events(
+            pr, ("pr-merged", "checks-passed", "checks-failed", "checks-stalled")
+        )
+        if not self._should_read_status(entry, pr_events):
+            limit = self.dial("lane.checkTimeoutMinutes")
+            if self.minutes(entry.get("checkSince")) > limit:
+                entry["checkSince"] = self.at  # A fresh wait after lane-resume.
+                raise LaneTrouble(
+                    f"{check} on PR {pr} has not finished in {limit} minutes; the PR is left open"
+                )
+            return
+        entry["lastStatusCheckAt"] = self.at
         try:
             progress = github.merge_progress(pr)
             status = github.check_status(pr, check, head)
@@ -549,27 +760,30 @@ class Merging(Advancing):
             self.eject(entry, "pr-closed", f"PR {pr} was closed without merging")
             return
         if progress.removal_reason.strip().lower() == "merged":
-            # Open, and its last removal from a merge queue says ``merged``: GitHub logs that a
-            # second before the pull request reads as merged, and a merged pull request never
-            # reopens. Asking again would find main moved by this pull request's own merge
-            # and validate it again; it waits for ``MERGED`` instead.
             self.enter_queue(entry, progress, "")
             entry["mergeQueue"]["queue"] = True
             return
         if progress.queued:
-            # In GitHub's queue already: a lane that stopped between the request and its
-            # record. Asking again would change nothing, and ejecting it would forget a pull
-            # request GitHub is about to merge. Only the head the lane validated is adopted.
             self.same_head(entry, progress)
             if not self._closing_refs_accepted(entry, progress, dequeue=True):
                 return
             self.enter_queue(entry, progress, progress.removed_at)
+            self._raise_if_stalled(
+                entry, pr, progress.group_head or head, check, pr_events, queue=True
+            )
             return
         pending_rerun = entry.get("cancelledRerunPending")
         pending_status = "cancelled" if pending_rerun is True else pending_rerun
         if pending_status and status != pending_status:
             entry.pop("cancelledRerunPending", None)
             pending_status = None
+        stall_detail = self._matching_stall(pr_events, pr, head, check)
+        if status == "stalled" or stall_detail is not None:
+            entry["checkSince"] = self.at  # Fresh wait after lane-resume.
+            if stall_detail is None:
+                detail_fn = getattr(github, "check_stall_detail", None)
+                stall_detail = detail_fn(pr, head) if callable(detail_fn) else None
+            raise LaneTrouble(self._stall_reason(check, pr, entry["branch"], stall_detail))
         if status == "failure":
             self._handle_failed_check(entry, pr, check, head, pending_status)
             return
@@ -854,6 +1068,17 @@ class Merging(Advancing):
     def await_queue(self, entry: dict[str, Any]) -> None:
         """Read a queued merge again: land it, eject it, or go on waiting within the limit."""
         pr, waiting = entry["pr"], entry["mergeQueue"]
+        pr_events = self._poll_pr_events(pr, ("pr-merged", "checks-stalled"))
+        if not self._should_read_status(waiting, pr_events):
+            limit = self.dial("lane.checkTimeoutMinutes")
+            if self.minutes(waiting.get("since")) > limit:
+                waiting["since"] = self.at
+                raise LaneTrouble(
+                    f"PR {pr} has waited in the merge queue for {limit} minutes; it is left "
+                    "there: read the queue on GitHub, then lane-resume"
+                )
+            return
+        waiting["lastStatusCheckAt"] = self.at
         try:
             progress = self.world.github.merge_progress(pr)
         except WorldError as exc:
@@ -881,6 +1106,13 @@ class Merging(Advancing):
             if not self._closing_refs_accepted(entry, progress, dequeue=True):
                 return
             self.note_queue(entry, progress)
+            check = self.config.required_check or "required check"
+            active_head = (
+                progress.group_head
+                if (progress.queued and progress.group_head)
+                else str(entry["pushedHead"])
+            )
+            self._raise_if_stalled(entry, pr, active_head, check, pr_events, queue=True)
             if not progress.queued and self.check_failed(entry):
                 return  # Auto-merge waits on a check that failed: GitHub will never queue it.
             limit = self.dial("lane.checkTimeoutMinutes")

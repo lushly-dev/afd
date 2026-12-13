@@ -14,6 +14,8 @@ from botcore.failures import disk_full, failing_tests
 from botcore_factory.claims import parse_time
 from botcore_factory.fixture_lock import FixtureValidationLock as FixtureValidationLock
 from botcore_factory.fixture_previews import preview_run, screens_run
+from botcore_factory.fixture_runs import test_changes_run as _test_changes_run
+from botcore_factory.fixture_runs import worktree_run as _worktree_run
 from botcore_factory.fixture_writers import FixtureWriters
 from botcore_factory.gateway.reviews import lane_name, lane_refusal
 from botcore_factory.job import final_attempts, flaky
@@ -290,6 +292,60 @@ class FixtureGitHub(FixtureWriters):
         if found.get("head") and found["head"] != head:
             return "missing"
         return _outcome(self.store, "checks", found["branch"], "success")
+
+    def check_stall_detail(self, pr: int, head: str) -> dict[str, Any] | None:
+        """Optional stall detail from ``outcomes.stallDetail[head]`` or ``[str(pr)]``."""
+        outcomes = self.store.data.get("outcomes")
+        details = outcomes.get("stallDetail", {}) if isinstance(outcomes, dict) else {}
+        if not isinstance(details, dict):
+            return None
+        found = details.get(head) or details.get(str(pr))
+        return dict(found) if isinstance(found, dict) else None
+
+    @property
+    def has_gateway_events(self) -> bool:
+        return bool(self.store.data.get("gatewayDriven"))
+
+    def gateway_wake_active(self) -> bool:
+        return bool(self.store.data.get("gatewayWakeActive"))
+
+    def gateway_events(
+        self,
+        consumer: str,
+        kinds: Sequence[str],
+        *,
+        timeout_ms: int = 0,
+        peek: bool = False,
+        ack_ids: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Deliver unseen fixture ``gatewayEvents`` once per ``consumer`` (G3, #3471)."""
+        _ = timeout_ms
+        _fail(self.store, "gatewayEvents", consumer)
+        delivered = self.store.data.setdefault("gatewayDelivered", {})
+        if ack_ids:
+            seen_now = set(delivered.get(consumer) or [])
+            delivered[consumer] = sorted(seen_now | {str(eid) for eid in ack_ids})
+            self.store.save()
+            if peek:
+                return []
+        raw = self.store.data.get("gatewayEvents")
+        if not isinstance(raw, list) or not raw:
+            return []
+        seen = set(delivered.get(consumer) or [])
+        wanted = set(kinds)
+        fresh = [
+            dict(ev)
+            for ev in raw
+            if isinstance(ev, dict)
+            and ev.get("id") not in seen
+            and (not wanted or ev.get("kind") in wanted)
+            and (target is None or ev.get("target") == target)
+        ]
+        if fresh and not peek:
+            delivered[consumer] = sorted(seen | {str(ev["id"]) for ev in fresh})
+            self.store.save()
+        return fresh
 
     def rerun_check(self, pr: int, name: str, head: str) -> None:
         """Record the re-run in ``reranChecks`` and advance the head's check outcome to
@@ -1384,116 +1440,3 @@ def _units_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
         if prefixes:
             found += table[max(prefixes, key=len)]
     return Completed(args, 0, json.dumps(sorted(set(found))), "")
-
-
-def _test_changes_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
-    """Answer the adapter's ``test_changes`` command in a fixture world.
-
-    Checks ``outcomes.testChanges[branch]`` (or scalar ``outcomes.testChanges``), then the
-    worktree's ``testChanges`` dict/string, then synthesizes ``skip-added`` findings from
-    ``testsSkipped`` (the Phase 5 ``guardrails.json`` fixture shape), else returns a clean
-    zero-findings report.
-    """
-    worktrees = store.data.get("worktrees", {})
-    base = args[args.index("--base") + 1] if "--base" in args[:-1] else "main-0"
-    head = args[args.index("--head") + 1] if "--head" in args[:-1] else "HEAD"
-    root = args[args.index("--root") + 1] if "--root" in args[:-1] else cwd
-    worktree = worktrees.get(root) or worktrees.get(cwd)
-    branch = worktree.get("branch") if worktree else None
-    if branch is None and root.startswith("slots/"):
-        slot = root.split("/", 1)[1]
-        checkout = store.data.get("checkouts", {}).get(slot, {})
-        branch = checkout.get("branch") or None
-        if branch is None:
-            # The trusted review slot holds base, so identify the candidate branch by ``--head``.
-            matched = next(
-                (
-                    item
-                    for item in store.data.get("checkouts", {}).values()
-                    if item.get("head") == head and item.get("branch")
-                ),
-                None,
-            )
-            if matched is not None:
-                branch = matched["branch"]
-        if branch:
-            worktree = next(
-                (wt for wt in worktrees.values() if wt.get("branch") == branch),
-                None,
-            )
-    if branch is None:
-        matched_wt = next((wt for wt in worktrees.values() if wt.get("head") == head), None)
-        if matched_wt is not None:
-            worktree = matched_wt
-            branch = matched_wt.get("branch")
-    outcomes = store.data.get("outcomes")
-    scripted = outcomes.get("testChanges") if isinstance(outcomes, dict) else None
-    if isinstance(scripted, dict) and branch in scripted:
-        value = scripted[branch]
-    elif scripted is not None and not isinstance(scripted, dict):
-        value = scripted
-    elif worktree and "testChanges" in worktree:
-        value = worktree["testChanges"]
-    else:
-        value = None
-    if isinstance(value, str):
-        if value.startswith("error"):
-            raise WorldError(value.removeprefix("error").lstrip(": ") or "test_changes error")
-        if value.startswith("fail"):
-            return Completed(args, 1, "", value.removeprefix("fail").lstrip(": "))
-        return Completed(args, 0, value, "")
-    if isinstance(value, dict):
-        report = {
-            "base": base,
-            "mergeBase": base,
-            "head": head,
-            "testFiles": value.get("testFiles", len(value.get("findings", []))),
-            "totals": value.get("totals", {}),
-            "findings": value.get("findings", []),
-            **{k: v for k, v in value.items() if k not in ("testFiles", "totals", "findings")},
-        }
-        return Completed(args, 0, json.dumps(report), "")
-    skipped = (worktree or {}).get("testsSkipped") or []
-    findings = [
-        {
-            "file": item.split(" > ", 1)[0],
-            "kind": "skip-added",
-            "detail": f"skips 0 -> 1 ({item})",
-        }
-        for item in skipped
-    ]
-    report = {
-        "base": base,
-        "mergeBase": base,
-        "head": head,
-        "testFiles": len(findings),
-        "totals": {},
-        "findings": findings,
-    }
-    return Completed(args, 0, json.dumps(report), "")
-
-
-def _worktree_run(
-    args: tuple[str, ...], worktree: dict[str, Any], label: str, *, trunk_mode: bool = False
-) -> Completed:
-    """Answer a labelled run in a fixture worktree: its review record or a prequeue stage."""
-    if label == "review-evidence":
-        review = worktree.get("review")
-        asked = args[args.index("--head") + 1] if "--head" in args[:-1] else worktree.get("head")
-        reviewed = (review == "passed" and worktree.get("head") == asked) or (
-            isinstance(review, dict) and review.get("head") == worktree.get("head") == asked
-        )
-        # 3 is the verifier's refusal (``scripts/review-record.mjs``'s ``REFUSED``).
-        return Completed(args, 0 if reviewed else 3, "", "" if reviewed else "no review record")
-    if label.startswith("prequeue:"):
-        stage = label.split(":", 1)[1]
-        results = worktree.get("prequeue", {})
-        if stage not in results:
-            if trunk_mode and "prequeue" not in worktree:
-                return Completed(args, 0, "", "")
-            raise WorldError(f"The fixture worktree has no result for the {stage} stage")
-        outcome = str(results[stage])
-        if outcome == "pass":
-            return Completed(args, 0, "", "")
-        return Completed(args, 1, outcome.removeprefix("fail").lstrip(": ").strip(), "")
-    raise WorldError(f"The fixture cannot answer a {label} run")

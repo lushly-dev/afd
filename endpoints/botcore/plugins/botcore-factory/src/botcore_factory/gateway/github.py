@@ -83,6 +83,10 @@ class GitHub(Protocol):
 
     def issues(self, repo: str) -> list[dict[str, Any]]: ...
     def pull(self, repo: str, number: int) -> dict[str, Any] | None: ...
+    def pull_rest(self, repo: str, number: int) -> dict[str, Any] | None:
+        """Conditional REST poll of one pull request (``ETag`` / ``If-None-Match``) for G3."""
+        ...
+
     def pulls(self, repo: str) -> list[dict[str, Any]]: ...
     def branch_pulls(self, repo: str, branch: str) -> list[dict[str, Any]]:
         """Every pull request whose head is ``branch`` of this repository, open, closed or
@@ -381,6 +385,21 @@ class FakeGitHub:
 
     def pull(self, repo: str, number: int) -> dict[str, Any] | None:
         return copy.deepcopy(self._pull(self._check(repo), number))
+
+    def pull_rest(self, repo: str, number: int) -> dict[str, Any] | None:
+        row = self._pull(self._check(repo), number)
+        if row is None:
+            return None
+        merged = row.get("state") == "merged" or bool(row.get("mergedAt"))
+        return {
+            "number": int(row["number"]),
+            "state": "merged" if merged else str(row.get("state") or "").lower(),
+            "merged": merged,
+            "mergedAt": row.get("mergedAt"),
+            "head": str(row.get("head") or ""),
+            "branch": str(row.get("branch") or ""),
+            "draft": bool(row.get("draft")),
+        }
 
     def pulls(self, repo: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = copy.deepcopy(self._check(repo).get("pullRequests", []))

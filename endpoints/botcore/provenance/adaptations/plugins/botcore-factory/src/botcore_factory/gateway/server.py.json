@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "44e450ad2bf15108e0ed8a80a7edc1c716d245c889da9ccb5363d84d99d56017",
+  "current_import_sha256": "6f52d5ca656ba38a191415c39b1d98e1610c7f99b8b1eef1240520426c68bd7f",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Share the gateway's repository scans in a read cache and cut issue-get and pr-status to the reads they need (#2385); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Factory gateway G2: carry a review across a lane's clean merge of main; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595); Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012)"
+  "import_reason": "Share the gateway's repository scans in a read cache and cut issue-get and pr-status to the reads they need (#2385); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Factory gateway: cell follow-up filing and issue-state (#4043), host records through ref-publish and ref-delete (#3851), evidence-publish for UX captures (#3963); Factory gateway G2: carry a review across a lane's clean merge of main; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595); Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012); Rebase #3471 G3 events onto main (#5041)"
 }

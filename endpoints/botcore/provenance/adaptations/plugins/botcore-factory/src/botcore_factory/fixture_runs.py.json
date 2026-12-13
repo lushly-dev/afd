@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/fixture_runs.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "e6e9c43ed45d1d232ef3237705acbc74448fac9c41ddb90dd71bd1082d22c400",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement G3 conditional ETag polling, coalesced wakes, late-merge claim release, and event-driven lane/foreman wiring (#3471); Implement G3 conditional ETag polling, coalesced wakes, authorized late-merge claim reconciliation, and event-driven lane/foreman wiring (#3471)"
+}

@@ -327,6 +327,20 @@ status:parked is the owner's hold on an issue: no work and no questions until th
 unparks it. issue-label and issue-create refuse to add or remove it (FORBIDDEN) on every route
 but owner. It is unrelated to a parked cell (cell-park).
 
+## Events (G3)
+
+gateway-wait {repo, consumer, kinds[]?, timeout_ms?, peek?, ack_ids[]?} returns unseen repository
+events (pr-merged, checks-passed, checks-failed, checks-stalled, owner-commented, outside-write)
+once per named consumer, or {events: [], timedOut: true} after timeout_ms (capped at waitMaxMs).
+REST polling endpoints (check runs, commit statuses, workflow runs, issue events, comment feeds,
+and single pull-request probes) send If-None-Match with cached ETags and reuse cached responses
+on HTTP 304 Not Modified without burning REST rate-limit quota (#3471).
+With wake.enabled and a private 0600 webhook.json in the data directory, the background worker
+coalesces event bursts per repository within wake.coalesceSeconds into one HMAC-SHA256 signed
+webhook post (X-Factory-Signature: sha256=<hex>) carrying an immutable deterministic eventId for
+replay deduplication, reconciles gateway-queued PRs recorded at enqueue to release their original
+claims once merged, and reports non-secret wake diagnostics in gateway-status.
+
 ## The audit
 
 gateway-audit lists the gateway's writes (entries, each with every target it wrote in

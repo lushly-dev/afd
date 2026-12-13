@@ -12,7 +12,9 @@ mirrors. It belongs to the gateway's service account and nothing else reads it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -36,6 +38,7 @@ from botcore_factory.gateway.uploads import (
     mirror_merged_from,
     mirror_rebased_from,
 )
+from botcore_factory.gateway.wake import GatewayWake, Poster
 
 #: The largest bundle the gateway accepts. A branch's own commits are far smaller; a bundle
 #: carrying a repository's whole history is the reason to raise it.
@@ -53,6 +56,7 @@ def build_gateway_app(
     *,
     clock: Callable[[], datetime] | None = None,
     max_upload_bytes: int = MAX_UPLOAD_BYTES,
+    wake_poster: Poster | None = None,
 ) -> Any:
     """The Starlette app serving ``/cell``, ``/session``, ``/foreman``, ``/lane``,
     ``/owner`` and ``/heartbeat``. Every route's host shares one ``GatewayState``, whose lock
@@ -99,7 +103,7 @@ def build_gateway_app(
         data_dir,
         refresh_main=getattr(github, "fetch_main", None),
     )
-    return create_host_http_app(
+    app = create_host_http_app(
         hosts,
         token_store(data_dir),
         uploads=uploads,
@@ -107,3 +111,43 @@ def build_gateway_app(
         # Only a route that pushes takes an upload; the rest are refused before the body.
         upload_routes=frozenset(r for r, served in ROUTES.items() if "branch-push" in served),
     )
+    wake = GatewayWake(
+        Gateway(github, config, state, "owner", clock),
+        data_dir,
+        poster=wake_poster,
+    )
+    app.state.gateway_wake = wake
+    if config.wake.enabled:
+        inner_lifespan = app.router.lifespan_context
+
+        @contextlib.asynccontextmanager
+        async def wake_lifespan(starlette_app: Any) -> AsyncIterator[None]:
+            stop_event = asyncio.Event()
+
+            async def _loop() -> None:
+                failures = 0
+                while not stop_event.is_set():
+                    try:
+                        await asyncio.to_thread(wake.tick)
+                        failures = 0
+                        delay = config.wake.poll_seconds
+                    except Exception as exc:  # noqa: BLE001 - keep worker alive with redacted error
+                        failures += 1
+                        wake.record_worker_error(type(exc).__name__)
+                        delay = min(
+                            config.wake.poll_seconds * (2 ** min(failures - 1, 6)),
+                            1800.0,
+                        )
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+
+            async with inner_lifespan(starlette_app):
+                task = asyncio.create_task(_loop())
+                try:
+                    yield
+                finally:
+                    stop_event.set()
+                    await task
+
+        app.router.lifespan_context = wake_lifespan
+    return app
