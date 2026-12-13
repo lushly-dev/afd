@@ -146,6 +146,17 @@ export function describeStateContracts(createServer: CreateViteServer): void {
 					).toBe(1);
 					expect(check.restoredValue, `${check.tag} restored value`).toEqual(check.initialValue);
 				}
+
+				expect(result.tagBinding.boundCount).toBe(result.declaredControlTags.length + 3);
+				expect(result.tagBinding.multiListboxKind).toBe('choices');
+				expect(result.tagBinding.multiListboxSetOk).toBe(true);
+				expect(result.tagBinding.multiListboxReadBack).toEqual(['low', 'high']);
+				expect(result.tagBinding.multiListboxRestored).toEqual([]);
+				expect(result.tagBinding.passwordSecretBeforeToggle).toBe(true);
+				expect(result.tagBinding.passwordSecretAfterToggle).toBe(true);
+				expect(result.tagBinding.passwordSetForbidden).toBe(true);
+				expect(result.tagBinding.emailFormat).toBe('email');
+				expect(result.tagBinding.emailInvalidRejected).toBe(true);
 			} finally {
 				await context.close();
 			}

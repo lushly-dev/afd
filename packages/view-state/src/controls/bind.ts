@@ -17,6 +17,7 @@ import {
 	readElementProperty,
 	writeElementProperty,
 } from '../element-binding.js';
+import { parseControlContracts, type StateContractsDocument } from './contracts.js';
 import {
 	createConnectionTracker,
 	type DomElementLike,
@@ -72,6 +73,8 @@ export interface ControlContract {
 	property: string;
 	/** Event name the element emits when a person changes its state (e.g. `'change'`). */
 	event: string;
+	/** Optional companion events the element also announces (e.g. `['change']` beside `'input'`). */
+	also?: readonly string[];
 	/** Where the control's label is read from. Falls back to ARIA / `labels` / `label` if omitted. */
 	label?: ControlLabelSource;
 	/** Where a `choice` or `choices` custom element's choices are read from. */
@@ -85,6 +88,11 @@ export interface ControlContract {
 	minProperty?: string;
 	maxProperty?: string;
 	maxLengthProperty?: string;
+	/**
+	 * Property holding the selected values array when a `choice` element has `multiple === true`
+	 * (defaults to `'selectedValues'` when present on the element, else `property`).
+	 */
+	multipleProperty?: string;
 	/** Optional format for `text` controls. */
 	format?: ControlFormat;
 	/** Mark elements matching this contract as secrets (cannot be unmarked). */
@@ -128,6 +136,12 @@ export interface BindControlsOptions {
 	group?: string | ((element: BindableElement) => string | undefined);
 	/** Optional custom-element contracts keyed by lowercase tag name (e.g. `'my-picker'`). */
 	contracts?: Readonly<Record<string, ControlContract>>;
+	/**
+	 * Optional library `state-contracts.json` document(s) (version 1, e.g.
+	 * `@lushly-dev/violet-elements/state-contracts.json`). Merged before `contracts`, so
+	 * explicit entries in `contracts` override entries from `stateContracts` for the same tag.
+	 */
+	stateContracts?: StateContractsDocument | readonly StateContractsDocument[];
 	/** Called when a control inside the container cannot be bound (missing id, missing label, duplicate id). */
 	onSkip?: (skipped: SkippedControl) => void;
 }
@@ -148,6 +162,24 @@ function warnDev(message: string): void {
 	console.warn(`[afd-view-state] ${message}`);
 }
 
+function resolveMultiValueProperty(element: DomElementLike, contract: ControlContract): string {
+	if (contract.multipleProperty !== undefined) return contract.multipleProperty;
+	if ('selectedValues' in element) return 'selectedValues';
+	return contract.property;
+}
+
+function orderedContractEvents(contract: ControlContract): string[] {
+	const raw = [contract.event, ...(contract.also ?? [])];
+	const unique = [...new Set(raw)];
+	const inputIdx = unique.indexOf('input');
+	const changeIdx = unique.indexOf('change');
+	if (inputIdx !== -1 && changeIdx !== -1 && inputIdx > changeIdx) {
+		unique[changeIdx] = 'input';
+		unique[inputIdx] = 'change';
+	}
+	return unique;
+}
+
 function validateContract(element: DomElementLike, contract: ControlContract): void {
 	if (!VALID_KINDS.has(contract.kind)) {
 		throw new Error(`Invalid control kind "${String(contract.kind)}"`);
@@ -157,6 +189,19 @@ function validateContract(element: DomElementLike, contract: ControlContract): v
 	}
 	assertWritableProperty(element, contract.property);
 	assertSupportedEvent(element, contract.event);
+	if (contract.also !== undefined) {
+		if (!Array.isArray(contract.also)) {
+			throw new Error('Contract "also" must be an array of event names');
+		}
+		for (const extraEvent of contract.also) {
+			assertSupportedEvent(element, extraEvent);
+		}
+	}
+	if (contract.multipleProperty !== undefined) {
+		assertWritableProperty(element, contract.multipleProperty);
+	} else if (contract.kind === 'choice' && element.multiple === true) {
+		assertWritableProperty(element, resolveMultiValueProperty(element, contract));
+	}
 	if (
 		typeof contract.label === 'object' &&
 		contract.label !== null &&
@@ -566,21 +611,32 @@ function createContractHandler(
 	};
 
 	let everSecret = isSecretElement(element) || contract.secret === true || options.secret === true;
+	const dispatchEvents = orderedContractEvents(contract);
+
+	const effectiveKindOf = (): ControlKind =>
+		contract.kind === 'choice' && element.multiple === true ? 'choices' : contract.kind;
+
+	const valuePropertyOf = (effectiveKind: ControlKind): string =>
+		effectiveKind === 'choices' && contract.kind === 'choice'
+			? resolveMultiValueProperty(element, contract)
+			: contract.property;
 
 	return {
 		read(): ControlState {
-			const raw = readElementProperty(element, contract.property);
+			const effectiveKind = effectiveKindOf();
+			const valueProperty = valuePropertyOf(effectiveKind);
+			const raw = readElementProperty(element, valueProperty);
 			let value: ControlValue;
-			if (contract.kind === 'boolean') {
+			if (effectiveKind === 'boolean') {
 				value = Boolean(raw);
-			} else if (contract.kind === 'number') {
+			} else if (effectiveKind === 'number') {
 				if (typeof raw === 'number') value = Number.isFinite(raw) ? raw : '';
 				else if (raw === '' || raw === null || raw === undefined) value = '';
 				else {
 					const parsed = Number(raw);
 					value = Number.isFinite(parsed) ? parsed : '';
 				}
-			} else if (contract.kind === 'choices') {
+			} else if (effectiveKind === 'choices') {
 				value = Array.isArray(raw) ? raw.map((item) => String(item)) : [];
 			} else {
 				value = raw === null || raw === undefined ? '' : String(raw);
@@ -594,14 +650,17 @@ function createContractHandler(
 			const error = readTextProp(contract.errorProperty) ?? readNativeError(element);
 			if (isSecretElement(element)) everSecret = true;
 			const secret = everSecret;
+			const format =
+				contract.format ??
+				(effectiveKind === 'text' ? TEXT_INPUT_FORMATS[inputTypeOf(element)] : undefined);
 
 			const state: ControlState = {
-				kind: contract.kind,
+				kind: effectiveKind,
 				label,
 				value,
 				...(options.group !== undefined ? { group: options.group } : {}),
 				...(description !== undefined ? { description } : {}),
-				...(contract.format !== undefined ? { format: contract.format } : {}),
+				...(format !== undefined ? { format } : {}),
 				...(options.required === true ||
 				readBoolProp(contract.requiredProperty, () => isElementRequired(element))
 					? { required: true }
@@ -617,7 +676,7 @@ function createContractHandler(
 				...(secret ? { secret: true } : {}),
 				...(error !== undefined ? { error } : {}),
 			};
-			if (contract.kind === 'number') {
+			if (effectiveKind === 'number') {
 				const min = parseFiniteLimit(
 					contract.minProperty !== undefined
 						? readElementProperty(element, contract.minProperty)
@@ -631,24 +690,33 @@ function createContractHandler(
 				if (min !== undefined) state.min = min;
 				if (max !== undefined) state.max = max;
 			}
-			if (contract.kind === 'text') {
+			if (effectiveKind === 'text') {
 				const maxLength =
 					contract.maxLengthProperty !== undefined
 						? parseFiniteLimit(readElementProperty(element, contract.maxLengthProperty))
 						: readMaxLength(element);
 				if (maxLength !== undefined && maxLength >= 0) state.maxLength = maxLength;
 			}
-			if (contract.kind === 'choice' || contract.kind === 'choices') {
+			if (effectiveKind === 'choice' || effectiveKind === 'choices') {
 				state.choices = readContractChoices(element, contract);
 			}
 			return state;
 		},
 
 		write(value: ControlValue): void {
+			const effectiveKind = effectiveKindOf();
+			const valueProperty = valuePropertyOf(effectiveKind);
+			const written = Array.isArray(value) ? [...value] : value;
+			const detail: Record<string, unknown> =
+				valueProperty !== contract.property && Array.isArray(written)
+					? { [contract.property]: written[0] ?? '', [valueProperty]: [...written] }
+					: { [contract.property]: written };
 			binding.write(
-				() => writeElementProperty(element, contract.property, value),
+				() => writeElementProperty(element, valueProperty, written),
 				() => {
-					element.dispatchEvent(createDomEvent(contract.event, { [contract.property]: value }));
+					for (const eventName of dispatchEvents) {
+						element.dispatchEvent(createDomEvent(eventName, detail));
+					}
 				}
 			);
 		},
@@ -728,7 +796,7 @@ export function bindControl(
 	}
 
 	let bound: ReturnType<typeof store.register> | undefined;
-	const events = contract !== undefined ? [contract.event] : ['input', 'change'];
+	const events = contract !== undefined ? orderedContractEvents(contract) : ['input', 'change'];
 	const binding = createElementBinding(el, events, () => {
 		if (bound === undefined) return;
 		try {
@@ -822,9 +890,14 @@ export function bindControls(
 	}
 
 	const contractsByTag = new Map<string, ControlContract>();
+	if (options.stateContracts) {
+		for (const [tag, contract] of Object.entries(parseControlContracts(options.stateContracts))) {
+			contractsByTag.set(tag, contract);
+		}
+	}
 	if (options.contracts) {
-		for (const [tag, contract] of Object.entries(options.contracts)) {
-			contractsByTag.set(tag.toLowerCase(), contract);
+		for (const [tag, contract] of Object.entries(parseControlContracts(options.contracts))) {
+			contractsByTag.set(tag, contract);
 		}
 	}
 

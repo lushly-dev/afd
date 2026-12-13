@@ -176,20 +176,50 @@ const template = html<TodoApp>`
 			)}
 
 			<form class="add" @submit="${(x, c) => x.addFromForm(c.event)}">
+				<span id="draft-filled-hint" class="sr-only">Filled by Copilot</span>
 				<violet-text-field
 					class="add-title"
+					name="title"
 					label="New todo"
 					required
 					maxlength="200"
+					?data-agent-filled="${(x) => x.state.draft.filledIds.includes('title')}"
+					aria-describedby="${(x) => (x.state.draft.filledIds.includes('title') ? 'draft-filled-hint' : null)}"
 					@keydown="${(x, c) => x.addOnEnter(c.event as KeyboardEvent)}"
 				></violet-text-field>
-				<violet-select class="add-priority" label="Priority" value="medium">
+				<violet-select
+					class="add-priority"
+					name="priority"
+					label="Priority"
+					value="medium"
+					?data-agent-filled="${(x) => x.state.draft.filledIds.includes('priority')}"
+				>
 					<violet-option value="low">Low</violet-option>
 					<violet-option value="medium">Medium</violet-option>
 					<violet-option value="high">High</violet-option>
 				</violet-select>
 				<violet-button class="add-submit" @click="${(x, c) => x.addFromForm(c.event)}">Add</violet-button>
 			</form>
+			<span class="draft-status sr-only" role="status" aria-live="polite" aria-atomic="true">${(
+				x
+			) =>
+				x.state.draft.canTakeBack
+					? 'Copilot filled the form. Review and add, or take it back.'
+					: ''}</span>
+			${when(
+				(x) => x.state.draft.canTakeBack,
+				html<TodoApp>`
+					<div class="draft-notice">
+						<span>Copilot filled the form. Review and add, or take it back.</span>
+						<violet-button
+							class="draft-take-back"
+							appearance="secondary"
+							@click="${(x) => x.session?.takeBackDraft()}"
+							>Take back</violet-button
+						>
+					</div>
+				`
+			)}
 
 			<div class="filters">
 				<violet-segmented-control
@@ -385,6 +415,7 @@ export class TodoApp extends FASTElement {
 	declare state: SessionState;
 	session: TodoSession | undefined;
 	#stop: (() => void) | undefined;
+	#unbindControls: (() => void) | undefined;
 
 	constructor() {
 		super();
@@ -396,28 +427,41 @@ export class TodoApp extends FASTElement {
 			showing: 'live',
 			history: [],
 			log: [],
+			draft: { filledIds: [], canTakeBack: false },
 		};
 	}
 
-	/** Render this session's state from now on. */
+	/** Render this session's state from now on, and bind the add-todo form by tag. */
 	attach(session: TodoSession): void {
 		this.#stop?.();
+		this.#unbindControls?.();
+		this.#unbindControls = undefined;
 		this.session = session;
 		this.#stop = session.subscribe((state) => {
 			this.state = state;
 		});
+		this.#bindAddForm();
+	}
+
+	#bindAddForm(): void {
+		if (!this.session || !this.isConnected || this.#unbindControls) return;
+		const form = this.querySelector<HTMLFormElement>('form.add');
+		if (form) this.#unbindControls = this.session.controls.bindForm(form);
 	}
 
 	override connectedCallback(): void {
 		super.connectedCallback();
 		// Moved in the document: render the session again
 		if (this.session && !this.#stop) this.attach(this.session);
+		else this.#bindAddForm();
 	}
 
 	override disconnectedCallback(): void {
 		super.disconnectedCallback();
 		this.#stop?.();
 		this.#stop = undefined;
+		this.#unbindControls?.();
+		this.#unbindControls = undefined;
 	}
 
 	/** Toggle from the row's checkbox; a failed toggle puts the box back as the list still is. */

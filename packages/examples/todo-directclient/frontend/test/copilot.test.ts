@@ -62,12 +62,55 @@ const SCRIPT: { match: RegExp; calls: ModelCall[]; answer: (result: unknown) => 
 		calls: [{ name: 'todo-create', args: { title: 'Sneaked in' } }],
 		answer: () => 'I am only looking.',
 	},
+	{
+		match: /peek-controls/,
+		calls: [{ name: 'control-list', args: {} }],
+		answer: () => 'Controls are not allowed in look mode.',
+	},
 ];
 
 /** A model that follows {@link SCRIPT}: the calls in its first round, then the answer. */
 const model = {
 	async respond({ messages }: { messages: readonly ModelMessage[] }) {
 		const first = messages[0];
+		if (first?.role === 'user' && /draft/i.test(first.text)) {
+			const last = messages.at(-1);
+			if (last?.role !== 'tool') {
+				return { calls: [{ name: 'control-list', args: {} }] };
+			}
+			const firstResult = last.results[0];
+			if (firstResult?.name === 'control-list') {
+				const controls =
+					(
+						firstResult.result as {
+							data?: { controls?: Array<{ id: string; rev?: string }> };
+						}
+					).data?.controls ?? [];
+				const titleRev = controls.find((c) => c.id === 'title')?.rev ?? '';
+				const priorityRev = controls.find((c) => c.id === 'priority')?.rev ?? '';
+				// Two separate control-set calls in one round (matching a live model filling fields one by one).
+				return {
+					calls: [
+						{
+							name: 'control-set',
+							args: {
+								values: [{ id: 'title', value: 'Buy potting soil', rev: titleRev }],
+							},
+						},
+						{
+							name: 'control-set',
+							args: {
+								values: [{ id: 'priority', value: 'High', rev: priorityRev }],
+							},
+						},
+					],
+				};
+			}
+			return {
+				text: 'I filled the add-todo form for you. Review it and click Add, or take it back.',
+				calls: [],
+			};
+		}
 		const step = SCRIPT.find(({ match }) => first?.role === 'user' && match.test(first.text));
 		if (!step) return { text: 'I did not follow that.', calls: [] };
 		const last = messages.at(-1);
@@ -218,6 +261,77 @@ describe('the copilot page', () => {
 		expect(await card.getAttribute('state')).toBe('output-error');
 		expect(await card.innerText()).toContain('COMMAND_NOT_ALLOWED');
 		expect(store.count()).toBe(0);
+
+		// Job 17 (panels-not-contents): look mode also withholds form controls.
+		await ask(page, 'peek-controls');
+		await expect.poll(() => page.locator('.copilot-entry').count()).toBe(4);
+		expect(await lastAnswer(page)).toBe('Controls are not allowed in look mode.');
+		const controlCard = page.locator('violet-tool-call-card.copilot-call').last();
+		expect(await controlCard.getAttribute('state')).toBe('output-error');
+		expect(await controlCard.innerText()).toContain('COMMAND_NOT_ALLOWED');
+		await page.context().close();
+	});
+
+	it('fills the tag-bound Violet form as a draft, marks filled controls, and lets the person edit and take it back (Phase D)', async () => {
+		const page = await openPage();
+		await ask(page, 'Draft a high-priority todo to buy potting soil');
+
+		expect(await lastAnswer(page)).toContain('filled the add-todo form');
+		// Draft only: nothing submitted to the backend store yet (job 12).
+		expect(store.count()).toBe(0);
+
+		const titleEl = page.locator('violet-text-field.add-title');
+		const priorityEl = page.locator('violet-select.add-priority');
+		expect(await titleEl.evaluate((el) => (el as HTMLInputElement).value)).toBe('Buy potting soil');
+		expect(await priorityEl.evaluate((el) => (el as HTMLInputElement).value)).toBe('high');
+		// Both filled controls are marked for the person (job 15), described for screen readers,
+		// and Take back is offered.
+		expect(await titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+		expect(await priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+		expect(await titleEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+		await expect
+			.poll(() => page.locator('.draft-status[role="status"]').textContent())
+			.toContain('Copilot filled the form');
+		const takeBack = page.locator('violet-button.draft-take-back');
+		await takeBack.waitFor();
+
+		// First verify Take back reverts BOTH fields written by the two separate control-set calls.
+		await takeBack.click();
+		await expect.poll(() => titleEl.evaluate((el) => (el as HTMLInputElement).value)).toBe('');
+		await expect
+			.poll(() => priorityEl.evaluate((el) => (el as HTMLInputElement).value))
+			.toBe('medium');
+		await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+		await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+		await expect.poll(() => takeBack.count()).toBe(0);
+
+		// Draft again, then the person edits the title themselves: its mark clears while priority stays
+		// marked, and Take back reverts only priority while keeping the person's title.
+		await ask(page, 'Draft a high-priority todo to buy potting soil');
+		await expect.poll(() => page.locator('.copilot-entry').count()).toBe(4);
+		await lastAnswer(page);
+		await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+		await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+
+		const innerInput = titleEl.locator('input');
+		await innerInput.fill('Buy organic potting soil');
+		await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+		expect(await priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+
+		await takeBack.click();
+		await expect
+			.poll(() => priorityEl.evaluate((el) => (el as HTMLInputElement).value))
+			.toBe('medium');
+		expect(await titleEl.evaluate((el) => (el as HTMLInputElement).value)).toBe(
+			'Buy organic potting soil'
+		);
+		await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+		await expect.poll(() => takeBack.count()).toBe(0);
+
+		// The person then submits the reviewed form themselves.
+		await page.locator('violet-button.add-submit').click();
+		await page.locator('li.todo', { hasText: 'Buy organic potting soil' }).waitFor();
+		expect(store.count()).toBe(1);
 		await page.context().close();
 	});
 

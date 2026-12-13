@@ -17,6 +17,8 @@ import { type CommandResult, failure } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server';
 import { ViewStateRegistry } from '@lushly-dev/afd-view-state';
 import { createViewStateCommands } from '@lushly-dev/afd-view-state/commands';
+import { ControlRegistry } from '@lushly-dev/afd-view-state/controls';
+import { createControlCommands } from '@lushly-dev/afd-view-state/controls/commands';
 
 /** Runs a view-state command in the person's page and returns the page's result. */
 export interface PageHost {
@@ -48,19 +50,14 @@ function isCommandResult(value: unknown): value is CommandResult<unknown> {
 	);
 }
 
-/**
- * The page-hosted view-state commands: the view-state package's own definitions, with handlers
- * that run them in the page.
- */
-export function createPageViewCommands(): ZodCommandDefinition[] {
-	// The registry only gives the definitions their shape; the page holds the real one
-	const definitions = createViewStateCommands(
-		new ViewStateRegistry()
-	) as unknown as ZodCommandDefinition[];
+function proxyToPage(
+	definitions: readonly ZodCommandDefinition[],
+	describe?: (definition: ZodCommandDefinition) => string
+): ZodCommandDefinition[] {
 	return definitions.map(
 		(definition): ZodCommandDefinition => ({
 			...definition,
-			description: `${definition.description}. Runs in the person's page, which shows the list as the ${PAGE_VIEW.id} view sets it`,
+			...(describe ? { description: describe(definition) } : {}),
 			async handler(input, context) {
 				const page = pageHost.getStore();
 				if (!page) {
@@ -68,7 +65,7 @@ export function createPageViewCommands(): ZodCommandDefinition[] {
 						code: 'PAGE_NOT_CONNECTED',
 						message: 'No page is open to show this in',
 						suggestion:
-							'Answer in the chat instead: the view changes only while the person has the page open',
+							'Answer in the chat instead: the page state changes only while the person has the page open',
 					});
 				}
 				const result = await page.run(
@@ -86,4 +83,32 @@ export function createPageViewCommands(): ZodCommandDefinition[] {
 			},
 		})
 	);
+}
+
+/**
+ * The page-hosted view-state commands: the view-state package's own definitions, with handlers
+ * that run them in the page.
+ */
+export function createPageViewCommands(): ZodCommandDefinition[] {
+	// The registry only gives the definitions their shape; the page holds the real one
+	const definitions = createViewStateCommands(
+		new ViewStateRegistry()
+	) as unknown as ZodCommandDefinition[];
+	return proxyToPage(
+		definitions,
+		(definition) =>
+			`${definition.description}. Runs in the person's page, which shows the list as the ${PAGE_VIEW.id} view sets it`
+	);
+}
+
+/**
+ * The page-hosted control commands (`control-list`, `control-set`, `control-restore`,
+ * `control-choices`): the package's own definitions, with handlers that run them in the page's
+ * tag-bound `ControlRegistry`.
+ */
+export function createPageControlCommands(): ZodCommandDefinition[] {
+	const definitions = createControlCommands(
+		new ControlRegistry()
+	) as unknown as ZodCommandDefinition[];
+	return proxyToPage(definitions);
 }

@@ -153,6 +153,8 @@ describe('package entry points', () => {
 		expect(controlsEntry.ControlRegistry).toBeTypeOf('function');
 		expect(controlsEntry.bindControl).toBeTypeOf('function');
 		expect(controlsEntry.bindControls).toBeTypeOf('function');
+		expect(controlsEntry.parseControlContracts).toBeTypeOf('function');
+		expect(controlsEntry.isStateContractsDocument).toBeTypeOf('function');
 		expect(controlsEntry).not.toHaveProperty('createControlCommands');
 		expect(controlsEntry).not.toHaveProperty('bindViewState');
 		expect(controlCommandsEntry.createControlCommands).toBeTypeOf('function');
@@ -168,6 +170,7 @@ describe('package entry points', () => {
 
 		expect(ownModules(inputs)).toEqual([
 			'src/controls/bind.ts',
+			'src/controls/contracts.ts',
 			'src/controls/dom.ts',
 			'src/controls/index.ts',
 			'src/controls/registry.ts',

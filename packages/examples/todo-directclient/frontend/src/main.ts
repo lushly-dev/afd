@@ -24,5 +24,9 @@ document.querySelector<TodoApp>('todo-app')?.attach(session);
 document.querySelector<TodoCopilot>('todo-copilot')?.attach(session, backend);
 await session.start();
 document.documentElement.dataset.ready = 'true';
-// For tests: the page's session and its view-state commands
-(globalThis as { todoPage?: unknown }).todoPage = { session, view: session.view };
+// For tests: the page's session, view-state commands, and tag-bound controls
+(globalThis as { todoPage?: unknown }).todoPage = {
+	session,
+	view: session.view,
+	controls: session.controls,
+};

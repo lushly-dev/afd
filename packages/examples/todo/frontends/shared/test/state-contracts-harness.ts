@@ -12,10 +12,12 @@ import { createDirectClient } from '@lushly-dev/afd-client';
 import { createDirectRegistry } from '@lushly-dev/afd-server/direct';
 import {
 	bindControl,
+	bindControls,
 	type Control,
 	type ControlContract,
 	ControlRegistry,
 	type ControlValue,
+	parseControlContracts,
 } from '@lushly-dev/afd-view-state/controls';
 import { createControlCommands } from '@lushly-dev/afd-view-state/controls/commands';
 import stateContracts from '@lushly-dev/violet-elements/state-contracts.json';
@@ -62,12 +64,26 @@ export interface BoundControlCheck {
 	restoreError?: string;
 }
 
+export interface TagBindingCheck {
+	boundCount: number;
+	multiListboxKind: string | undefined;
+	multiListboxSetOk: boolean;
+	multiListboxReadBack: ControlValue | undefined;
+	multiListboxRestored: ControlValue | undefined;
+	passwordSecretBeforeToggle: boolean;
+	passwordSecretAfterToggle: boolean;
+	passwordSetForbidden: boolean;
+	emailFormat: string | undefined;
+	emailInvalidRejected: boolean;
+}
+
 export interface HarnessResult {
 	contractVersion: number;
 	contractLibrary: string;
 	declaredControlTags: string[];
 	fixtureTags: string[];
 	checks: BoundControlCheck[];
+	tagBinding: TagBindingCheck;
 }
 
 function element(
@@ -312,12 +328,127 @@ async function runHarness(): Promise<HarnessResult> {
 	}
 
 	form.remove();
+
+	// Phase D: bind all 14 violet control tags + special cases in one `bindControls` call directly
+	// from `@lushly-dev/violet-elements/state-contracts.json` (no hand-written contract mapping).
+	const parsedContracts = parseControlContracts(stateContracts);
+	if (Object.keys(parsedContracts).sort().join(',') !== declaredControlTags.join(',')) {
+		throw new Error('parseControlContracts tags did not match declared control entries');
+	}
+	const phaseDForm = document.createElement('form');
+	for (const tag of declaredControlTags) {
+		const fixture = FIXTURES[tag];
+		if (fixture) phaseDForm.append(fixture.create());
+	}
+	const multiListbox = element(
+		'violet-listbox',
+		{ id: 'multi-listbox', label: 'Priorities', multiple: '' },
+		[
+			element('violet-option', { value: 'low' }, ['Low']),
+			element('violet-option', { value: 'med' }, ['Medium']),
+			element('violet-option', { value: 'high' }, ['High']),
+		]
+	);
+	const passwordField = element('violet-text-field', {
+		id: 'secret-token',
+		label: 'API token',
+		type: 'password',
+		value: 'top-secret-123',
+	});
+	const emailField = element('violet-text-field', {
+		id: 'contact-email',
+		label: 'Contact email',
+		type: 'email',
+		value: '',
+	});
+	phaseDForm.append(multiListbox, passwordField, emailField);
+	document.body.append(phaseDForm);
+	await nextFrame();
+	await nextFrame();
+
+	const tagRegistry = new ControlRegistry();
+	const unbindAll = bindControls(tagRegistry, phaseDForm, {
+		screen: 'All Violet controls',
+		command: 'controls-submit',
+		stateContracts,
+	});
+	const tagDirect = createDirectRegistry(createControlCommands(tagRegistry));
+	const tagAgent = createDirectClient(tagDirect, { actor: { kind: 'agent', id: 'phase-d-test' } });
+
+	let tagBinding: TagBindingCheck;
+	try {
+		const listed = await tagAgent.call<{ controls: Control[] }>('control-list', { limit: 100 });
+		if (!listed.success || !listed.data) {
+			throw new Error(`Phase D control-list failed: ${listed.error?.message}`);
+		}
+		const controls = listed.data.controls;
+		const multiCtrl = controls.find((c) => c.id === 'multi-listbox');
+		const pwCtrl = controls.find((c) => c.id === 'secret-token');
+		const emailCtrl = controls.find((c) => c.id === 'contact-email');
+
+		const multiSet = await tagAgent.call('control-set', {
+			values: [{ id: 'multi-listbox', value: ['low', 'High'], rev: multiCtrl?.rev }],
+		});
+		await nextFrame();
+		const afterMultiSet = await tagAgent.call<{ controls: Control[] }>('control-list', {
+			limit: 100,
+		});
+		const multiAfter =
+			afterMultiSet.success && afterMultiSet.data
+				? afterMultiSet.data.controls.find((c) => c.id === 'multi-listbox')
+				: undefined;
+		await tagAgent.call('control-restore', (multiSet.undoArgs ?? {}) as Record<string, unknown>);
+		await nextFrame();
+		const afterMultiRestore = await tagAgent.call<{ controls: Control[] }>('control-list', {
+			limit: 100,
+		});
+		const multiRestored =
+			afterMultiRestore.success && afterMultiRestore.data
+				? afterMultiRestore.data.controls.find((c) => c.id === 'multi-listbox')
+				: undefined;
+
+		// Show-password toggle must never unmark secret.
+		const pwSetAttempt = await tagAgent.call('control-set', {
+			values: [{ id: 'secret-token', value: 'overwrite', rev: 'fake' }],
+		});
+		passwordField.setAttribute('type', 'text');
+		await nextFrame();
+		const afterPwToggle = await tagAgent.call<{ controls: Control[] }>('control-list', {
+			limit: 100,
+		});
+		const pwAfter =
+			afterPwToggle.success && afterPwToggle.data
+				? afterPwToggle.data.controls.find((c) => c.id === 'secret-token')
+				: undefined;
+
+		const badEmailSet = await tagAgent.call('control-set', {
+			values: [{ id: 'contact-email', value: 'not-an-email', rev: emailCtrl?.rev }],
+		});
+
+		tagBinding = {
+			boundCount: controls.length,
+			multiListboxKind: multiCtrl?.kind,
+			multiListboxSetOk: multiSet.success,
+			multiListboxReadBack: multiAfter?.value,
+			multiListboxRestored: multiRestored?.value,
+			passwordSecretBeforeToggle: pwCtrl?.secret === true && pwCtrl.value === undefined,
+			passwordSecretAfterToggle: pwAfter?.secret === true && pwAfter.value === undefined,
+			passwordSetForbidden: !pwSetAttempt.success && pwSetAttempt.error?.code === 'FORBIDDEN',
+			emailFormat: emailCtrl?.format,
+			emailInvalidRejected: !badEmailSet.success && badEmailSet.error?.code === 'VALIDATION_ERROR',
+		};
+	} finally {
+		unbindAll();
+		phaseDForm.remove();
+	}
+
 	return {
 		contractVersion: stateContracts.version,
 		contractLibrary: stateContracts.library,
 		declaredControlTags,
 		fixtureTags,
 		checks,
+		tagBinding,
 	};
 }
 

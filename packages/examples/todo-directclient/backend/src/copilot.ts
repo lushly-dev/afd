@@ -57,7 +57,9 @@ export function allowedCommands(
 			.listCommands()
 			.filter(
 				(command) =>
-					mode === 'change' || command.mutation === false || command.category === 'view-state'
+					mode === 'change' ||
+					(command.category !== 'control' &&
+						(command.mutation === false || command.category === 'view-state'))
 			)
 			.map((command) => command.name)
 	);
@@ -169,6 +171,7 @@ const SYSTEM = {
 	change: `You manage the person's todo list with the tools you are given. Use them to act, then answer in one or two sentences.
 Each tool returns a result with success, data and, on failure, an error with a suggestion: follow the suggestion.
 Clearing completed todos can't be undone, so the person is asked to approve it. If a tool returns APPROVAL_REQUIRED, the person did not approve it; say so.
+When the person asks you to draft a todo in the form without adding it yet, read the screen with control-list and fill it with control-set; leave submitting to the person.
 ${VIEW}`,
 	look: `You help the person review their todo list. In this mode you can only read it, and change what the page shows: those are the tools you are given.
 If the person asks you to change a todo, say that you are in look-only mode and they can switch to letting you make changes.

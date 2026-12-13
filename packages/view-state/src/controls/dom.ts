@@ -124,11 +124,15 @@ export function elementIdOrName(element: DomElementLike): string {
 
 /** Whether `element` is a password field or carries a secret `autocomplete` token. */
 export function isSecretElement(element: DomElementLike): boolean {
-	if (tagOf(element) === 'INPUT' && inputTypeOf(element) === 'password') return true;
-	const raw = element.getAttribute?.('autocomplete') ?? element.autocomplete ?? '';
-	if (typeof raw !== 'string' || raw.trim() === '') return false;
-	for (const token of raw.trim().toLowerCase().split(/\s+/)) {
-		if (SECRET_AUTOCOMPLETE_TOKENS.has(token)) return true;
+	const typeAttr = element.getAttribute?.('type')?.trim().toLowerCase();
+	const typeProp = typeof element.type === 'string' ? element.type.trim().toLowerCase() : '';
+	if (typeAttr === 'password' || typeProp === 'password') return true;
+	const sources = [element.getAttribute?.('autocomplete'), element.autocomplete];
+	for (const raw of sources) {
+		if (typeof raw !== 'string' || raw.trim() === '') continue;
+		for (const token of raw.trim().toLowerCase().split(/\s+/)) {
+			if (SECRET_AUTOCOMPLETE_TOKENS.has(token)) return true;
+		}
 	}
 	return false;
 }

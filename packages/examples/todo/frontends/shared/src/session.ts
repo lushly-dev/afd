@@ -17,6 +17,7 @@
 import type { ElicitationRequest, ElicitationResponse } from '@lushly-dev/afd-client';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { type CallRecord, TodoClient } from './client.ts';
+import { type DraftFillState, TodoControls } from './controls.ts';
 import { type TrustSummary, trustOf } from './trust.ts';
 import { listInput, type TodoFilter, TodoViewState } from './view-state.ts';
 
@@ -89,6 +90,8 @@ export interface SessionState {
 	error?: PageError;
 	/** The latest notice about changes another client made */
 	remote?: string;
+	/** Agent-filled draft controls on the add-todo form */
+	draft: DraftFillState;
 }
 
 /** How many commands the log keeps. */
@@ -106,6 +109,7 @@ export interface TodoSessionOptions {
 
 export class TodoSession {
 	readonly view = new TodoViewState();
+	readonly controls = new TodoControls();
 	readonly client: TodoClient;
 	private state: SessionState;
 	private readonly listeners = new Set<(state: SessionState) => void>();
@@ -135,10 +139,14 @@ export class TodoSession {
 			showing: 'live',
 			history: [],
 			log: [],
+			draft: this.controls.current,
 		};
 		this.view.subscribe((filter) => {
 			this.update({ filter });
 			void this.refresh();
+		});
+		this.controls.subscribe((draft) => {
+			this.update({ draft });
 		});
 	}
 
@@ -308,12 +316,19 @@ export class TodoSession {
 		}
 	}
 
-	add(title: string, priority: Priority = 'medium', description?: string) {
-		return this.run('todo-create', {
+	async add(title: string, priority: Priority = 'medium', description?: string) {
+		const result = await this.run('todo-create', {
 			title,
 			priority,
 			...(description && { description }),
 		});
+		if (result.success) this.controls.clearMarks();
+		return result;
+	}
+
+	/** Put back the copilot's last form fill, keeping any control the person edited since. */
+	takeBackDraft() {
+		return this.controls.takeBack();
 	}
 
 	toggle(id: string) {

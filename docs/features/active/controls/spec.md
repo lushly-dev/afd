@@ -558,3 +558,35 @@ Added in [#2488](https://github.com/lushly-dev/afd/issues/2488):
   `@lushly-dev/afd-view-state` on the same element-binding core, supporting single or multiple
   settable properties, `get`/`set`/`replace` (with cloned initial defaults), feedback-loop
   suppression, persistence scheduling via `notify(id)`, and idempotent teardown.
+
+## 12. Phase D: tag-based binding from `state-contracts.json`
+
+Added in [#2490](https://github.com/lushly-dev/afd/issues/2490):
+
+- **Library contract loader (`parseControlContracts`, `isStateContractsDocument`).** Exported from
+  `@lushly-dev/afd-view-state/controls` (`src/controls/contracts.ts`, still zero-dependency and
+  browser-safe). Accepts a version-1 `state-contracts.json` document (such as
+  `@lushly-dev/violet-elements/state-contracts.json`, including static JSON imports whose string
+  literals TypeScript widens), a manual `Record<string, ControlContract>`, or an array merging
+  multiple sources with later entries winning on tag collisions:
+  - Extracts each component's single `binds: "control"` entry keyed by lowercase tag name,
+    skips `binds: "view"` entries, strips `binds` and `personMethods`, and preserves `also`.
+  - Refuses unsupported schema versions, invalid custom-element tags, multiple `control` entries
+    on one tag, unknown `binds` values, and `secret` declarations inside a library document
+    (applications mark secrets themselves).
+  - `bindControls(..., { stateContracts })` accepts a `StateContractsDocument` (or array of
+    them) directly, merged before `contracts` so explicit per-tag entries can override library
+    defaults without breaking the existing `contracts` signature.
+- **Companion `also` events.** `ControlContract.also?: readonly string[]` is validated against
+  declared element events at bind time. `bindControl` listens on `[event, ...also]` (deduplicated)
+  so a person's change announced via either event notifies the registry once, and programmatic
+  writes dispatch `[event, ...also]` (ordering `input` before `change` when both are present)
+  while suppressing the binder's own listeners so application listeners on either event run once.
+- **Multi-choice custom elements (`multiple`).** When a `choice` custom element has
+  `multiple === true` (such as `<violet-listbox multiple>`), the binder exposes `kind: "choices"`,
+  reads and writes `contract.multipleProperty` (defaulting to `selectedValues` when present on the
+  element, else `contract.property`), and validates that property at bind time.
+- **Custom-element password latching and format inference.** `isSecretElement` checks
+  `type="password"` on custom elements as well as native `<input>` elements (latching `secret`
+  for the lifetime of the binding), and `text` contracts without an explicit `format` infer
+  `email`, `date`, `time` or `color` from the element's `type`.
