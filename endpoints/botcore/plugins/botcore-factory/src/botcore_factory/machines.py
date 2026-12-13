@@ -219,7 +219,7 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
         nullcontext(True) if authority is None else authority.host_move(world.github.repository())
     )
     with move as clear, factory.store.update(f"lane-host-set {host_id}") as state:
-        if clear is not True:
+        if clear is not True or scope_hold.orphaned(state):
             raise Refusal(
                 "SCOPE_PROTECTED",
                 "Completed-scope reconciliation is outstanding",

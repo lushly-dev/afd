@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -46,7 +49,26 @@ class Evidence:
     quiescent: bool
     fenced: bool
     authorized: bool
+    incarnation: str
+    revision: str
     claim_until: str | None = None
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """An independent supplier's affirmative read under its exclusion guard."""
+
+    source: str
+    target: str
+    observed: datetime
+    expires: datetime
+
+
+@dataclass(frozen=True)
+class Observations:
+    current: Evidence
+    protection: Confirmation | None
+    checkpoint: Confirmation | None
 
 
 class ScopeAuthority(Protocol):
@@ -60,6 +82,13 @@ class ScopeAuthority(Protocol):
     """
 
     def exclusive(self, proof: str) -> AbstractContextManager[Evidence]: ...
+
+    def confirmations(self, proof: str) -> AbstractContextManager[Observations]:
+        """Read the original operation without redeeming it. Serialize ownership and
+        both independent confirmations through the lane commit, including after restart.
+        Never use the lane's own expected digest as either supplier's observation.
+        """
+        ...
 
     def host_move(self, repo: str) -> AbstractContextManager[bool]:
         """Serialize host moves with all completions. True only with no holds or uncertainty."""
@@ -76,7 +105,7 @@ def _refuse(reason: str) -> Refusal:
 
 
 def protected(cell: dict[str, Any]) -> bool:
-    return cell.get("state") == HELD or "scopeHold" in cell
+    return cell.get("state") == HELD or "scopeHold" in cell or "scopeRelease" in cell
 
 
 def require_active(cell: dict[str, Any]) -> None:
@@ -109,6 +138,14 @@ def _complete(binding: dict[str, Any]) -> bool:
     )
 
 
+def _commit_time(value: Any) -> bool:
+    """Only accept the canonical UTC timestamp written by transition()."""
+    try:
+        return _present(value) and format_time(parse_time(value)) == value
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def verified_hold(state: dict[str, Any], cell: dict[str, Any]) -> bool:
     """An unknown or inconsistent hold still costs a seat."""
     hold = cell.get("scopeHold")
@@ -119,6 +156,7 @@ def verified_hold(state: dict[str, Any], cell: dict[str, Any]) -> bool:
         and hold.get("binding") == _binding(cell)
         and all(_present(hold.get(k)) for k in ("proof", "scope", "repo", "at", "head"))
         and _SHA.fullmatch(hold["head"]) is not None
+        and _commit_time(hold.get("at"))
         and _present(hold.get("run"))
         and _present(hold.get("claimUntil"))
         and not cell.get("session")
@@ -132,6 +170,43 @@ def verified_hold(state: dict[str, Any], cell: dict[str, Any]) -> bool:
         )
         and hold.get("state") == HELD
         and hold.get("resumes") is None
+    )
+
+
+def target(hold: dict[str, Any], incarnation: str, revision: str) -> str:
+    """Bind the private transition, including every member, to the original authority."""
+    raw = json.dumps([hold, incarnation, revision], sort_keys=True, allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _pin(state: dict[str, Any], hold: dict[str, Any]) -> str | None:
+    pins = state.get("scopePins")
+    row = pins.get(hold["proof"]) if isinstance(pins, dict) else None
+    if not isinstance(row, dict) or set(row) - {"published"} != {
+        "incarnation",
+        "revision",
+        "target",
+    }:
+        return None
+    if not _present(row["incarnation"]) or not _present(row["revision"]):
+        return None
+    expected = target(hold, row["incarnation"], row["revision"])
+    return expected if row["target"] == expected else None
+
+
+def released(state: dict[str, Any], cell: dict[str, Any]) -> bool:
+    """A committed hold is sufficient for checkpoint comparison, never for admission."""
+    if not verified_hold(state, cell):
+        return False
+    hold = cell["scopeHold"]
+    digest = _pin(state, hold)
+    records = state.get("scopeFinalizations")
+    return (
+        digest is not None
+        and state["scopePins"][hold["proof"]].get("published") == digest
+        and cell.get("scopeRelease") == digest
+        and isinstance(records, dict)
+        and records.get(hold["proof"]) == digest
     )
 
 
@@ -170,15 +245,73 @@ def overlaps(cell: dict[str, Any], entry: dict[str, Any]) -> bool:
     )
 
 
+def orphaned(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Count unresolved records for which a partial restore lost the protected cell.
+
+    Use the binding only to exclude targets. Never recreate registrations or writers.
+    """
+    rows = state.get("scopeTransitions", {})
+    pins = state.get("scopePins", {})
+    finals = state.get("scopeFinalizations", {})
+    if not all(isinstance(table, dict) for table in (rows, pins, finals)):
+        return [{"state": HELD}]
+    represented = {
+        cell["scopeHold"].get("proof")
+        for cell in state["cells"]
+        if isinstance(cell.get("scopeHold"), dict) and _present(cell["scopeHold"].get("proof"))
+    }
+    resumed = set()
+    outstanding = set(pins) | set(finals)
+    for proof, row in rows.items():
+        if not isinstance(row, dict) or not _present(row.get("resumes")):
+            outstanding.add(proof)
+            continue
+        key = row["resumes"]
+        hold = rows.get(key)
+        if (
+            isinstance(hold, dict)
+            and hold.get("state") == HELD
+            and row.get("state") == "working"
+            and row.get("proof") == proof
+            and all(
+                row.get(k) == hold.get(k)
+                for k in ("binding", "head", "branch", "scope", "repo", "run", "claimUntil")
+            )
+        ):
+            resumed.add(key)
+    missing: list[dict[str, Any]] = []
+    for key in outstanding - represented - resumed:
+        row = rows.get(key)
+        binding = row.get("binding") if isinstance(row, dict) else None
+        if (
+            isinstance(row, dict)
+            and row.get("proof") == key
+            and row.get("state") == HELD
+            and isinstance(binding, dict)
+            and _complete(binding)
+            and _pin(state, row) is not None
+        ):
+            missing.append({**binding, "state": HELD})
+        else:
+            missing.append({"state": HELD})
+    return missing
+
+
 def check_target(
-    state: dict[str, Any], thread: str | None, path: str | None, issues: list[int] | None = None
+    state: dict[str, Any],
+    thread: str | None,
+    path: str | None,
+    issues: list[int] | None = None,
+    *,
+    branch: str | None = None,
 ) -> None:
-    for other in state["cells"]:
+    for other in [*state["cells"], *orphaned(state)]:
         if not protected(other):
             continue
         if (
-            thread
-            and other.get("thread") == thread
+            not _complete(_binding(other))
+            or (branch is not None and other.get("branch") == branch)
+            or (thread and other.get("thread") == thread)
             or path
             and (
                 not other.get("worktree")
@@ -198,6 +331,8 @@ def _verify(
     proof: str,
     session: str,
     resume: bool,
+    *,
+    confirming: bool = False,
 ) -> None:
     lane = state["lane"]
     world = factory.world
@@ -214,15 +349,21 @@ def _verify(
         or not _present(ev.scope)
         or not _present(ev.head)
         or not _SHA.fullmatch(ev.head)
-        or ev.resumes != hold.get("proof")
+        or not _present(ev.incarnation)
+        or not _present(ev.revision)
+        or ev.resumes != (hold.get("proof") if resume else None)
         or ev.authorized is not True
         or ev.fenced is not True
         or ev.quiescent is not True
         or ev.completed is not True
     ):
         raise _refuse("Missing or conflicting completion, authorization or fence evidence")
-    if resume and (ev.scope, ev.repo, ev.head) != (hold["scope"], hold["repo"], hold["head"]):
-        raise _refuse("Resume does not match the held work")
+    if (resume or confirming) and (
+        (ev.scope, ev.repo, ev.head, ev.run)
+        != (hold["scope"], hold["repo"], hold["head"], hold["run"])
+        or target(hold, ev.incarnation, ev.revision) != _pin(state, hold)
+    ):
+        raise _refuse("Authority does not match the held work")
     branch, path = cell["branch"], cell["worktree"]
     if (
         cell["machine"] != world.machine.id()
@@ -244,7 +385,7 @@ def _verify(
         cell["claimMachine"],
         ev.claim_until if ev.claim_until is not None else cell["leaseUntil"],
     )
-    if resume and expected.lease_until != hold["claimUntil"]:
+    if (resume or confirming) and expected.lease_until != hold["claimUntil"]:
         raise _refuse("Claim lease changed while held")
     if claims is None or {n for n, c in claims.items() if c.branch == branch} != set(
         cell["issues"]
@@ -287,6 +428,8 @@ def transition(
             raise _refuse("The lane is not accepting transitions")
         cell = _check_cell(state, branch, resume)
         if resume:
+            if not released(state, cell):
+                raise _refuse("Hold is not finalized")
             choice = cells._check_capacity(factory, state, plan_id=cell["plan"])
             if choice.plan is None or choice.plan.id != cell["plan"]:
                 raise _refuse("The original plan is not available")
@@ -308,15 +451,24 @@ def transition(
         ledger[proof] = {**receipt, "binding": _binding(cell)}
         if resume:
             del cell["scopeHold"]
+            del cell["scopeRelease"]
             cell["state"] = "working"
         else:
-            most = dials.value(state["dials"], "cells.max")
-            before = len(cells.holding_seats(state))
+            pins = state.setdefault("scopePins", {})
+            finalized = state.get("scopeFinalizations", {})
+            if (
+                not isinstance(pins, dict)
+                or proof in pins
+                or not isinstance(finalized, dict)
+                or proof in finalized
+            ):
+                raise _refuse("Conflicting recovery record")
+            pins[proof] = {
+                "incarnation": ev.incarnation,
+                "revision": ev.revision,
+                "target": target(ledger[proof], ev.incarnation, ev.revision),
+            }
             cell.update(state=HELD, scopeHold=ledger[proof])
-            if before >= most > len(cells.holding_seats(state)):
-                emit(
-                    state, now, "queue-room", detail=f"A seat is free: {branch} completed its scope"
-                )
     return receipt
 
 
@@ -339,3 +491,93 @@ def check_attachment(cell: dict[str, Any]) -> None:
             "Reconcile the previous attachment before replacing its writer",
             recovery=STOP,
         )
+
+
+def _fresh(
+    value: Confirmation | None, source: str, digest: str, start: datetime, now: datetime
+) -> bool:
+    try:
+        return (
+            isinstance(value, Confirmation)
+            and value.source == source
+            and value.target == digest
+            and start <= value.observed <= now < value.expires
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _already_released(state: dict[str, Any], cell: dict[str, Any], proof: str) -> bool:
+    hold = cell["scopeHold"]
+    digest = _pin(state, hold)
+    records = state.get("scopeFinalizations", {})
+    if hold["proof"] != proof or digest is None or not isinstance(records, dict):
+        raise _refuse("Missing or conflicting private hold")
+    if released(state, cell):
+        return True
+    if (
+        proof in records
+        or "scopeRelease" in cell
+        or "published" in state["scopePins"][proof]
+        or any(e.get("scopeTarget") == digest for e in state["events"])
+    ):
+        raise _refuse("Conflicting finalization")
+    return False
+
+
+def finalize(factory: Factory, branch: str, proof: str, session: str) -> bool:
+    """Publish one release under both locks. False means the exact release already exists."""
+    from botcore_factory import cells
+
+    guard = foreman.leased(factory, session, "cell-scope-hold")
+    authority = factory.scope_authority
+    if not _present(proof):
+        raise _refuse("Missing proof")
+    # Never hold the lane lock while acquiring the outer supplier guard.
+    with factory.store.locked():
+        snapshot = factory.store.read()
+        guard(snapshot)
+        if _already_released(snapshot, _check_cell(snapshot, branch, True), proof):
+            return False
+    observe = getattr(authority, "confirmations", None)
+    if not callable(observe):
+        raise _refuse("Missing recovery suppliers")
+    start = factory.world.clock.now()
+    with observe(proof) as observations, factory.store.update("finalize scope") as state:
+        guard(state)
+        cell = _check_cell(state, branch, True)
+        if _already_released(state, cell, proof):
+            return False
+        hold = cell["scopeHold"]
+        pin = state["scopePins"][proof]
+        digest = pin["target"]
+        lane = state["lane"]
+        if not lane.get("running") or any(
+            lane.get(k) for k in ("paused", "draining", "stopRequested")
+        ):
+            raise _refuse("Lane cannot publish capacity")
+        if not isinstance(observations, Observations):
+            raise _refuse("Unknown recovery evidence")
+        _verify(factory, state, cell, observations.current, proof, session, False, confirming=True)
+        guard(state)
+        now = factory.world.clock.now()
+        if (
+            start < parse_time(hold["at"])
+            or not _fresh(observations.protection, "protection", digest, start, now)
+            or not _fresh(observations.checkpoint, "checkpoint", digest, start, now)
+        ):
+            raise _refuse("Fresh protection and independent recovery confirmation required")
+        most = dials.value(state["dials"], "cells.max")
+        before = len(cells.holding_seats(state))
+        pin["published"] = digest
+        state.setdefault("scopeFinalizations", {})[proof] = digest
+        cell["scopeRelease"] = digest
+        if before >= most > len(cells.holding_seats(state)):
+            emit(
+                state,
+                format_time(now),
+                "queue-room",
+                scopeTarget=digest,
+                detail=f"A seat is free: {branch} completed its scope",
+            )
+    return True

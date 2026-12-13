@@ -332,7 +332,7 @@ def _make_scope_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]
         return await execute(lambda: success(scope_hold.receipt(get(), proof, session)))
 
     async def cell_scope_hold(branch: str, proof: str, session: str) -> CommandResult[Any]:
-        """Release an execution seat for verified completed work. Retain ownership.
+        """Hold completed work. Keep its seat until recovery and protection are confirmed.
 
         Args:
             branch: The registered fleet branch.
