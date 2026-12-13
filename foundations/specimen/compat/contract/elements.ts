@@ -19,6 +19,10 @@ for (const tag of [
 	'x-no-story',
 	'x-state-cleared',
 	'x-state-derived',
+	'x-docs-undefined',
+	'x-docs-empty',
+	'x-a11y-undefined',
+	'x-a11y-empty',
 ])
 	if (!customElements.get(tag)) customElements.define(tag, class extends Plain {});
 
