@@ -38,7 +38,7 @@ fi
 
 ## 2. Add a state-changing command and input schema
 
-Add the `store` and `clock` grants and two commands — `ledger-entry-add` (mutating, `effects = ["store-write"]`) and `ledger-entry-list` (read-only, `effects = ["inspect"]`) — along with closed JSON Schemas (`additionalProperties: false`). Use `context.now()` (provided by the `clock` grant, returning epoch milliseconds) instead of `Date.now()` so `replay()` stays deterministic:
+Add the `store` and `clock` grants and two commands — `ledger-entry-add` (mutating, `effects = ["store-write"]`) and `ledger-entry-list` (read-only, `effects = ["inspect"]`) — along with closed JSON Schemas (`additionalProperties: false`). Valid `effects` values are `"inspect"` (read-only), `"store-write"`, `"plugin-state"`, and `"external"`. Start each command's `description` with a standard action verb (such as `Creates`, `Lists`, `Updates`, `Deletes`, or `Retrieves`) so `loam app check`'s surface-quality check passes with zero warnings. Use `context.now()` (provided by the `clock` grant, returning epoch milliseconds) instead of `Date.now()` so `replay()` stays deterministic. `defineApp` types `handlers` as `Record<string, AppCommandHandlerV1<never>>` so each handler can explicitly annotate its `input` parameter without a cast:
 
 <!-- guide-run -->
 ```sh
@@ -106,7 +106,7 @@ export default defineApp({
   sdk: 1,
   handlers: {
     'ledger-ping': async () => success({ pong: true }, { reasoning: 'The app is loaded.' }),
-    'ledger-entry-add': (async (
+    'ledger-entry-add': async (
       input: { label: string; cents: number },
       context: AppCallContextV1
     ) => {
@@ -119,12 +119,12 @@ export default defineApp({
       const entries = [...existing, entry];
       await context.store?.put(ENTRIES_KEY, entries);
       return success({ entry, count: entries.length }, { reasoning: `Recorded ${input.label}.` });
-    }) as never,
-    'ledger-entry-list': (async (_input: Record<string, never>, context: AppCallContextV1) => {
+    },
+    'ledger-entry-list': async (_input: Record<string, never>, context: AppCallContextV1) => {
       const entries = (await context.store?.get<LedgerEntry[]>(ENTRIES_KEY)) ?? [];
       const totalCents = entries.reduce((sum, entry) => sum + entry.cents, 0);
       return success({ entries, totalCents }, { reasoning: `Listed ${entries.length} entries.` });
-    }) as never,
+    },
   },
 });
 EOF
@@ -179,14 +179,15 @@ EOF
 pnpm --dir ledger test
 ```
 
-## 4. Build, check, and pack the app
+## 4. Typecheck, build, check, and pack the app
 
-Compile `dist/native.js` using the scaffold's `build` script (`vite build` from local `node_modules/.bin`), validate the manifest and built files with `loam app check`, and create a self-contained packed directory with `loam app pack`:
+Typecheck the app, compile `dist/native.js` using the scaffold's `build` script (`vite build` from local `node_modules/.bin`), validate the manifest and built files with `loam app check`, and create a self-contained packed directory with `loam app pack`:
 
 <!-- guide-run -->
 <!-- guide-expect: "success": true -->
 <!-- guide-expect: No refusal, and 0 warnings. -->
 ```sh
+pnpm --dir ledger typecheck
 pnpm --dir ledger build
 loam app check ledger
 loam app pack ledger --out ledger/dist/package

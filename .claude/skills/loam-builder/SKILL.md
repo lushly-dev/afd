@@ -20,22 +20,19 @@ looks is in `loam-design`'s worker-views reference.
   `app-publish`, `app-version-list`, `app-version-restore`, `app-export` and
   `app-artifact-delete`) act on the session's artifact. Leave `artifact` out;
   naming another one is refused with `APP_NOT_BOUND`.
-- `app-create`, `app-import` (with `app-import-chunk` and
-  `app-import-finish` for a package too large for one call),
-  `app-artifact-list`, `app-kit-list` and `app-usage-get` are not bound. A new
-  app the person asks for is a new artifact, built in its own builder session.
+- `app-create { title, description? }`, `app-import` (`app-import-chunk`,
+  `app-import-finish`), `app-artifact-list`, `app-kit-list` and `app-usage-get`
+  are not bound. A new app is a new artifact in its own session.
 - An `app-*` command outside the builder's tools is refused before it runs.
 
 ## The loop
 
 1. **Read before writing.** `app-draft-read` gives the files and the
    `revision`. Read `app-kit-list` before writing a view.
-2. **Write.** `app-draft-write { expectedRevision, files }` with the revision
-   you read; a path set to `null` deletes it. It answers the new `revision`.
-   On `APP_REVISION_CONFLICT` someone else wrote: read again, then write on
-   the current revision. Put a change across files in one write when it fits;
-   on `APP_INPUT_TOO_LARGE`, split it into several writes. Every write ends
-   the running preview.
+2. **Write.** `app-draft-write { expectedRevision, files }` patches `files` by
+   path (`null` deletes it) and answers the new `revision`. On
+   `APP_REVISION_CONFLICT`, read again and write on the current revision.
+   On `APP_INPUT_TOO_LARGE`, split writes. Every write ends the preview.
 3. **Check.** `app-check` links the modules and checks the draft. Read every
    refusal and warning: each has a code, a message, the file or manifest key,
    and a suggestion. Fix them all and check again until `ok` is true; the

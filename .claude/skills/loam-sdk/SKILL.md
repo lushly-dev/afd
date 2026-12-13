@@ -94,10 +94,10 @@ input_schema = { type = "object", properties = { name = { type = "string", minLe
   fine, `document-list` is not): `APP_COMMAND_CONFLICT`.
 - `effects` is `["inspect"]` alone for a read, or the writes it makes, such as
   `["store-write"]`; mutation follows from it.
-- `input_schema` is an inline JSON Schema object, or a path to one in the
-  draft. Close it with `additionalProperties = false`, bound strings with
-  `minLength` and `maxLength`, and mark required properties. An input the
-  schema refuses never reaches the handler.
+- `input_schema` is inline or a draft path. Set `additionalProperties = false`,
+  bound free strings with `minLength`/`maxLength` (omit those on `enum`), mark
+  `required`, and start command descriptions with standard verbs (`Create`,
+  `List`, `Update`, `Delete`, `Retrieve`). Refused inputs never reach handlers.
 - Mark `destructive = true` on a command that deletes, and say whether it is
   `undoable`.
 
@@ -145,12 +145,12 @@ serveWorkerHandlers({
   `suggestion` that says how to recover. A throw answers `HANDLER_THREW`, whose
   result says only that it threw; the thrown message goes to the console. A
   value that is not a result, or does not clone, is `HANDLER_RESULT_INVALID`.
-- `ctx` holds `traceId`, `scope`, `config` and `client`, and only with its
-  grant: `now()` (`clock`), `random()` (`random`), `store` (`store`:
-  `get`, `put`, `delete`, `list(prefix)`; the write is `put`, never `set`),
-  `documents` (`get`, `list`, `links`) and `events.list` (`events`), each of
-  those answering a `CommandResult`. Use `ctx.now()` and `ctx.random()`, not
-  `Date.now()` or `Math.random()`.
+- `ctx` holds `traceId`, `scope`, `config` and `client`, and with its grant:
+  `now()` (`clock`), `random()` (`random`), `store` (`get`, `put`, `delete`,
+  `list(prefix)` — returning values directly; write is `put`, never `set`),
+  `documents` (`get`, `list`, `links`) and `events.list` (returning
+  `CommandResult`). Use `ctx.now()` and `ctx.random()`, not `Date.now()` or
+  `Math.random()`.
 - The store belongs to the artifact and the person, never shared between
   people.
 - `console.log`, `warn` and `error` go to the draft's log, lines cut at 2,000
