@@ -2711,10 +2711,10 @@
       "path": "integrations/violet-afd/package.json",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "743f216f218740ddf0d6deace2e2a95c1bfe676b0a46cc46b400ebcc7ba0fa99",
-      "manifest_shape_sha256": "38391131abeed2f6c8aa0e42d0cf8ffb2f493c08881d964b8f708c3e661936f7",
+      "current_import_sha256": "b3f24a06c064b947ec17f143bfa9c9f8a2bcc66eb5414064e76ef3e62b4b1808",
+      "manifest_shape_sha256": "1dd42c38b7d731ae46a003391dccb2c44476c339d58a7d990d4ff6bd71232905",
       "classification": "afd-authored",
-      "reason": "New integration manifest: the pre-split core entry points, peer violet-core ^0.2.0 || ^0.3.0 (so the first 0.3.0 release keeps the fixed group on a minor bump), the workspace @lushly-dev/afd-core ^2.2.0, version 0.2.0 like its family Formatted as Changesets writes it (arrays expanded), so a version step changes only the version lines. @types/node aligned across the workspace on ^26.6.6 during the post-merge dependency hygiene pass, so every package and every optional peer resolves one copy. Vitest and @vitest/coverage-v8 move from ^3.2.7 to ^4.1.12, the version every other workspace unit uses. TypeScript moves from ^5.9.3 to ^7.0.2, the native compiler every other AFD-owned unit uses (lushly-dev/afd#594). Zod 4 (#599): zod-to-json-schema removed, Zod 4 converts schemas itself; Seeded at 0.3.0-preview for the preview prerelease the owner approved on 2026-11-14 (#1192); the core peer and development dependency are workspace:^, which no preview leaves; Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); #1781: depends on @lushly-dev/afd-server for defineCommand",
+      "reason": "New integration manifest: the pre-split core entry points, peer violet-core ^0.2.0 || ^0.3.0 (so the first 0.3.0 release keeps the fixed group on a minor bump), the workspace @lushly-dev/afd-core ^2.2.0, version 0.2.0 like its family Formatted as Changesets writes it (arrays expanded), so a version step changes only the version lines. @types/node aligned across the workspace on ^26.6.6 during the post-merge dependency hygiene pass, so every package and every optional peer resolves one copy. Vitest and @vitest/coverage-v8 move from ^3.2.7 to ^4.1.12, the version every other workspace unit uses. TypeScript moves from ^5.9.3 to ^7.0.2, the native compiler every other AFD-owned unit uses (lushly-dev/afd#594). Zod 4 (#599): zod-to-json-schema removed, Zod 4 converts schemas itself; Seeded at 0.3.0-preview for the preview prerelease the owner approved on 2026-11-14 (#1192); the core peer and development dependency are workspace:^, which no preview leaves; Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628); #1781: depends on @lushly-dev/afd-server for defineCommand; #4603: add typecheck script covering src/ and scenarios/ via tsconfig.typecheck.json",
       "candidate": {
         "path": "packages/afd/package.json",
         "sha256": "0007e820a3b32fb06d1ea01ae27cfff2ff4e539580b7f6fac5b9e46096b42a91",
@@ -2894,9 +2894,9 @@
       "path": "integrations/violet-afd/scenarios/violet-adapter.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "5758e8d6ced5daac69157027719307664cba0dc4d39a6cfebe91dfe0d98c92db",
+      "current_import_sha256": "9b07c3caf4bd6d74ccdee61caa7d7dafc7df4357ad5121edd8387d36a39d6003",
       "classification": "afd-authored",
-      "reason": "Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0",
+      "reason": "Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; #1781: commands renamed to violet-<domain>-<action> with explicit expose metadata; the old names run as aliases with a COMMAND_RENAMED warning until violet-afd 0.5.0; #4603: import AdapterAppliedCommand and AdapterApplyFixtureResult from @lushly-dev/afd-testing so scenarios/ typechecks",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -5280,6 +5280,19 @@
         "path": "packages/afd/tsconfig.json",
         "sha256": "6738cc5c2ff872bc84bc1f3ececc991ce7a2dbeb91ca05b218b218b4c0612391",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/tsconfig.typecheck.json",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "5303ae89fa6afc75dc2bf69d170cf0e51c78a12b0f5493bf369c825052e59658",
+      "classification": "afd-authored",
+      "reason": "#4603: typecheck src/ and scenarios/ under pre-commit, pre-push and pnpm check (CI); src/**/*.test.ts and src/**/*.test-support.ts stay excluded until #5033",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
       }
     },
     {

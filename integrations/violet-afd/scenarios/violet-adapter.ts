@@ -7,10 +7,10 @@
  */
 
 import type {
+	AdapterAppliedCommand,
+	AdapterApplyFixtureResult,
 	AdapterContext,
 	AppAdapter,
-	AppliedCommand,
-	ApplyFixtureResult,
 	FixtureValidationResult,
 } from '@lushly-dev/afd-testing';
 import {
@@ -152,12 +152,15 @@ export function createVioletAdapter(options: CreateVioletAdapterOptions = {}): A
 				};
 			},
 
-			async apply(rawFixture: unknown, context: AdapterContext): Promise<ApplyFixtureResult> {
+			async apply(
+				rawFixture: unknown,
+				context: AdapterContext,
+			): Promise<AdapterApplyFixtureResult> {
 				if (!context.handler) {
 					throw new Error('Violet fixture adapter requires an in-process command handler');
 				}
 				const fixture = VioletFixtureSchema.parse(rawFixture);
-				const appliedCommands: AppliedCommand[] = [];
+				const appliedCommands: AdapterAppliedCommand[] = [];
 				const parentOf = new Map<string, string | null>();
 				const definedByNode = new Map<string, Set<string>>();
 

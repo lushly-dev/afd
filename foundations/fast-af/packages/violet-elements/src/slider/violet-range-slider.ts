@@ -331,7 +331,7 @@ const template = html<VioletRangeSlider>`
         )}
         <span id="${(x) => x.labelStartId}" hidden>${(x) => x.labelStart}</span>
         <span id="${(x) => x.labelEndId}" hidden>${(x) => x.labelEnd}</span>
-        <div class="control-shell" part="control-shell" style="${(x) => x.controlStyle}">
+        <div class="control-shell" part="control-shell">
             <input
                 id="${(x) => x.inputStartId}"
                 class="input input-start"
@@ -380,7 +380,7 @@ const template = html<VioletRangeSlider>`
                 @change="${(x, c) => x.handleCommit(c.event)}"
             />
             <div class="visual" part="visual" aria-hidden="true">
-                <div class="ticks" part="ticks" style="${(x) => x.tickStyle}"></div>
+                <div class="ticks" part="ticks"></div>
                 <div class="rail" part="rail">
                     <div class="fill" part="fill"></div>
                 </div>
@@ -599,6 +599,7 @@ export class VioletRangeSlider extends FASTElement {
   public orientationChanged(): void {
     if (this.$fastController.isConnected) {
       this.#syncHostAttributes();
+      this.#syncStyles();
     }
   }
 
@@ -640,6 +641,12 @@ export class VioletRangeSlider extends FASTElement {
   }
 
   public get tickStyle(): string {
+    const image = this.tickImage;
+    return image ? `background-image: ${image};` : "";
+  }
+
+  /** The ticks' `linear-gradient`, or `""` when the range takes none. */
+  public get tickImage(): string {
     const min = this.minAsNumber;
     const max = this.maxAsNumber;
     const step = this.stepAsNumber;
@@ -676,7 +683,7 @@ export class VioletRangeSlider extends FASTElement {
     }
 
     const dir = this.orientation === "vertical" ? "to top" : "to right";
-    return `background-image: linear-gradient(${dir}, ${stops.join(", ")});`;
+    return `linear-gradient(${dir}, ${stops.join(", ")})`;
   }
 
   /**
@@ -798,6 +805,26 @@ export class VioletRangeSlider extends FASTElement {
     const inputEnd = this.#inputEndControl;
     if (inputEnd && inputEnd.value !== this.valueEnd) {
       inputEnd.value = this.valueEnd;
+    }
+    this.#syncStyles();
+  }
+
+  /**
+   * Writes the fill's positions and the ticks through the CSSOM, never a `style` attribute, which
+   * a content security policy without `style-src 'unsafe-inline'` refuses (Loam's renderer frame,
+   * #4884).
+   */
+  #syncStyles(): void {
+    const root = this.shadowRoot;
+    const shell = root?.querySelector<HTMLElement>(".control-shell");
+    if (shell) {
+      shell.style.setProperty("--_start-percent", this.startPercent);
+      shell.style.setProperty("--_end-percent", this.endPercent);
+      shell.style.setProperty("--_mid-percent", this.midPercent);
+    }
+    const ticks = root?.querySelector<HTMLElement>(".ticks");
+    if (ticks) {
+      ticks.style.backgroundImage = this.tickImage;
     }
   }
 
