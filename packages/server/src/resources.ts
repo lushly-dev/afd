@@ -3,8 +3,9 @@
  *
  * A server given `resources` serves a {@link ResourceProvider}'s entries; one given `skills`
  * serves a {@link SkillCatalog} through `skills/list`, `skills/get` and the skill files as
- * resources. A server given either declares the `resources` capability (never `subscribe` or
- * `listChanged`: AFD servers push nothing), and one given a catalog also declares
+ * resources. A server given either declares the `resources` capability (`listChanged: false`, and
+ * `subscribe: false` unless the opt-in `resource-subscriptions` profile is enabled on a supported
+ * transport; see `spec/resource-subscriptions.md`), and one given a catalog also declares
  * `io.modelcontextprotocol/skills`.
  *
  * A read runs no command, middleware, confirmation, approval or journal entry, and
@@ -16,6 +17,7 @@ import { ProtocolError, ProtocolErrorCode, type Server } from '@modelcontextprot
 import { z } from 'zod';
 import type { Credentials } from './mcp-auth-rules.js';
 import { checkMetaEntry } from './meta-keys.js';
+import type { ResourceSubscriptionConfig } from './resource-subscriptions-types.js';
 import type { ScopeView } from './scope-view.js';
 import { DIGEST_META_KEY, SKILLS_EXTENSION_ID, type SkillCatalog, sha256Digest } from './skills.js';
 
@@ -135,6 +137,12 @@ export interface ResourceProvider {
 		uri: string,
 		caller?: ResourceCaller
 	): ResourceContents | undefined | Promise<ResourceContents | undefined>;
+	/**
+	 * Optional opt-in resource subscription configuration (`spec/resource-subscriptions.md`, RS1).
+	 * Equivalent to passing `resourceSubscriptions` on `createMcpServer` / `createMcpHandler`;
+	 * specify one or the other, not both.
+	 */
+	readonly subscriptions?: ResourceSubscriptionConfig;
 }
 
 /** What `createMcpServer` and `createMcpHandler` take as `resources`: a provider, or static entries. */
@@ -146,8 +154,8 @@ function bytesOf(content: string | Uint8Array): Uint8Array {
 	return typeof content === 'string' ? utf8.encode(content) : content;
 }
 
-/** The scheme of an absolute URI, when `uri` has one that RFC 3986 allows and no whitespace or control character. */
-function schemeOf(uri: string): string | undefined {
+/** The scheme of an absolute URI, when `uri` has one that RFC 3986 allows and no whitespace or control character (R2). */
+export function resourceUriScheme(uri: string): string | undefined {
 	const match = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/su.exec(uri);
 	if (!match || /[\p{White_Space}\p{Cc}]/u.test(match[2] as string)) return undefined;
 	return match[1];
@@ -198,7 +206,7 @@ function checkTemplates(templates: readonly ResourceTemplate[]): void {
 		const fail = (rule: string) => new Error(`resource template "${String(uri)}": ${rule}`);
 		if (typeof uri !== 'string') throw fail('the uriTemplate must be a string');
 		if (!URI_TEMPLATE.test(uri)) throw fail('the uriTemplate must be an RFC 6570 URI template');
-		const scheme = schemeOf(uri);
+		const scheme = resourceUriScheme(uri);
 		if (scheme === undefined) throw fail('the uriTemplate must start with a literal scheme');
 		if (seen.has(uri)) throw fail('the uriTemplate is used by another template');
 		seen.add(uri);
@@ -235,7 +243,7 @@ export function checkEntries(entries: readonly ResourceEntry[]): void {
 		const uri = (entry as { uri?: unknown } | null)?.uri;
 		const fail = (rule: string) => new Error(`resource "${String(uri)}": ${rule}`);
 		if (typeof uri !== 'string') throw fail('the uri must be a string');
-		const scheme = schemeOf(uri);
+		const scheme = resourceUriScheme(uri);
 		if (scheme === undefined) throw fail('the uri must be an absolute URI with a scheme');
 		if (seen.has(uri)) throw fail('the uri is used by another entry');
 		seen.add(uri);
@@ -311,6 +319,8 @@ export interface ResourceService {
 	readonly capabilities: Record<string, unknown>;
 	/** Whether this service has a {@link ResourceProvider} attached (as opposed to skills only). */
 	readonly hasProvider: boolean;
+	/** The attached {@link ResourceProvider}, when one was supplied. */
+	readonly provider?: ResourceProvider;
 	/** Install the handlers on one `Server` instance. */
 	install(server: Server, options: ResourceServing): void;
 }
@@ -319,10 +329,11 @@ export interface ResourceService {
 export type ResourceAuthorization = { ok: true } | { ok: false; code: string; message: string };
 
 /**
- * Optional per-request authorization check for MCP resources and skills (`resources/list`,
- * `resources/templates/list`, `resources/read`, `skills/list`, `skills/get`, and
- * `resources/directory/read`), invoked with the request's verified {@link Credentials} inside the
- * shared `guarded(...)` wrapper after bearer verification and scope checks.
+ * Optional per-request authorization check for MCP resources, skills, and HTTP resource
+ * subscriptions (`resources/list`, `resources/templates/list`, `resources/read`, `skills/list`,
+ * `skills/get`, `resources/directory/read`, and `subscriptions/listen` admission plus per-delivery
+ * revocation re-checks), invoked with the request's verified {@link Credentials} after bearer
+ * verification and scope checks.
  */
 export type ResourceAuthorizer = (
 	credentials: Credentials
@@ -389,7 +400,7 @@ export function createResourceService(
 		const file = skills?.file(uri);
 		if (file) return { item: contentItem(uri, file.mimeType, file.bytes), fromProvider: false };
 		// The `skill://` scheme is the catalog's alone (R2): a provider is never asked for it.
-		if (!provider || schemeOf(uri)?.toLowerCase() === 'skill') throw notFound(uri);
+		if (!provider || resourceUriScheme(uri)?.toLowerCase() === 'skill') throw notFound(uri);
 		const entry = entriesOf(caller).find((item) => item.uri === uri);
 		if (entry?.content !== undefined) {
 			return {
@@ -430,6 +441,7 @@ export function createResourceService(
 			}),
 		},
 		hasProvider: provider !== undefined,
+		provider,
 		install(
 			server,
 			{ modern, internalError, requestView, authConfigured, requireView, authorize }

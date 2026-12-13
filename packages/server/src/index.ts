@@ -316,6 +316,25 @@ export {
 	principalBinding,
 } from './principal-binding.js';
 export {
+	DEFAULT_MAX_PENDING_EVENTS,
+	DEFAULT_MAX_STREAM_LIFETIME_MS,
+	DEFAULT_MAX_SUBSCRIPTIONS,
+	DEFAULT_MAX_SUBSCRIPTIONS_PER_PRINCIPAL,
+	DEFAULT_MAX_URIS_PER_SUBSCRIPTION,
+	effectiveStreamLifetimeMs,
+	matchesAudienceDescriptor,
+	type ResourceAudiencePrincipal,
+	type ResourceAudienceSelector,
+	type ResourceSubscriptionBus,
+	type ResourceSubscriptionBusEvent,
+	type ResourceSubscriptionCaller,
+	type ResourceSubscriptionConfig,
+	type ResourceUpdateAudienceDescriptor,
+	type ResourceUpdateOptions,
+	validateAudienceDescriptor,
+	validateNotificationUri,
+} from './resource-subscriptions-types.js';
+export {
 	MCP_APP_MIME_TYPE,
 	type ResourceAuthorization,
 	type ResourceAuthorizer,

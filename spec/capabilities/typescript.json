@@ -703,9 +703,15 @@
 			]
 		},
 		"mcp.resource-subscriptions": {
-			"status": "planned",
-			"note": "(Step 1 in active proposal, #4861)",
-			"evidence": ["spec/resource-subscriptions.md"]
+			"status": "yes",
+			"note": "(`resourceSubscriptions` / `resources.subscriptions` opt-in; AFD-owned `subscriptions/listen` on `/mcp` and modern stdio, stateful `resources/subscribe`/`unsubscribe` on legacy stdio, `notifyResourceUpdated` and `revokeResourceSubscriptions`; loads `spec/vectors/resource-subscriptions.json`, #4861)",
+			"evidence": [
+				"packages/server/src/resource-subscriptions-types.ts",
+				"packages/server/src/resource-subscriptions.ts",
+				"packages/server/src/resource-subscriptions-transport.ts",
+				"packages/server/src/resource-subscriptions-vectors.test.ts",
+				"packages/server/src/resource-subscriptions.test.ts"
+			]
 		},
 		"mcp.skills": {
 			"status": "yes",
