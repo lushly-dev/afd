@@ -11,6 +11,7 @@ export {
 	SERVER_BACKUPS_V1,
 	SERVER_DISCOVERY_V1,
 	SERVER_LIMITS_V1,
+	SERVER_SKILLS_V1,
 	type ServerBackupsV1,
 	type ServerConfigRead,
 	type ServerConfigRefusal,
@@ -18,6 +19,7 @@ export {
 	type ServerConfigV1,
 	type ServerDiscoveryV1,
 	type ServerLimitsV1,
+	type ServerSkillsV1,
 	siteOf,
 	splitListen,
 } from './read-server.js';

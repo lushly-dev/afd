@@ -18,6 +18,26 @@ export {
 	type ResolvedPackEffect,
 } from './pack-check.js';
 export { resolvePackForDeployment } from './pack-resolve.js';
+export {
+	buildSkillsIndexJson,
+	compareUtf8,
+	isReservedSkillName,
+	normalizeSkillRelPath,
+	SKILL_CATALOG_MAX_BYTES,
+	SKILL_FILE_MAX_BYTES,
+	SKILL_MAX_FILES,
+	SKILL_MAX_PER_APP,
+	SKILLS_INDEX_FILE,
+	SKILLS_INDEX_VERSION,
+	type SkillFinding,
+	type SkillsIndexEntry,
+	type SkillsIndexV1,
+	scanSkillDirectory,
+	skillContentDigest,
+	type ValidatedSkill,
+	type ValidatedSkillFile,
+	validateAppSkillsOnDisk,
+} from './skills.js';
 export { parseManifestToml } from './toml.js';
 export {
 	type CopyOptions,

@@ -384,6 +384,9 @@
 				},
 				"kernel": {
 					"const": "api/kernel"
+				},
+				"skills": {
+					"type": "boolean"
 				}
 			},
 			"required": ["kind"],

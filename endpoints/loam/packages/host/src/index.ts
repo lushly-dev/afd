@@ -16,7 +16,7 @@ export {
 export { type HostCliIO, runHostCli } from './cli.js';
 export { hostCheckCommand, hostDoctorCommand, hostHealthCommand } from './commands.js';
 export { type LoadedServerConfig, loadServerConfig, withAbsolutePaths } from './config.js';
-export { PUBLIC_DIRECTORY, SITE_DIRECTORY } from './data.js';
+export { PUBLIC_DIRECTORY, SITE_DIRECTORY, SKILLS_DIRECTORY } from './data.js';
 export {
 	AGENT_GUIDE_MEDIA_TYPE,
 	AI_CATALOG_MEDIA_TYPE,

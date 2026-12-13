@@ -64,6 +64,7 @@ export const CEILINGS = Object.freeze({
 	workerMinified: 4_400, // After D115 (D161): phase 7 step 6's new row, the chrome's `worker` chunk, measured 4,181.
 	consoleMinified: 130_000, // D115: phase 5 step 13a console complete — depth-3 nested objects, array add/remove/reorder + keyboard focus/defaults, `oneOf`/`anyOf`, JSON fallback with best-effort preservation, history & activity, capabilities/specialists/`ui://` views, and persistent confirmation/status live regions (measured 127,782).
 	inboundMinified: 46_110, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 45,200 → 46,110, measured 45,197. After D115 (D161): #4181's labels on inbound results, 44,700 → 45,200, measured 45,038. D115: #2675's idempotency keys in the router and engine (43,977, 7f994c7e4). After D115 (D161, `ceiling-amendments.mjs`): #3430's opaque 128-bit trace ids in afd-core and afd-server, 44,300 → 44,700, measured 44,508.
+	inboundSkillsMinified: 119_260, // After D115 (D161): phase 8 step 3b's desktop lazy `inbound-skills` chunk (`@lushly-dev/afd-server/direct-skills` + `use-loam`), new, measured 116,919 (phase 8 spec 7.1).
 	desktopStoreMinified: 11_720, // Planned headroom (owner, 2026-12-08; phase 7 specification, 14.12): 11,500 → 11,720, measured 11,489. D115: phase 6 step 11d's new row (10.5), measured 8,962; 9,325 with `main` at `16ce99a33` merged; step 11e's boot, its fallback and notices, 11,196; #3551's refusal notice and answer check, 11,494 with `main` at `e8b7a508e` merged (76 bytes over `main` at `46bcd57d9`).
 	desktopMoveMinified: 7_000, // D115: phase 6 step 11e's new row (10.5), the move from IndexedDB, measured 6,614 with its review's exclusive, verified drop and synchronous SHA-256.
 	mountMinified: 238_268,
@@ -327,8 +328,13 @@ async function measurePage() {
 	if (mount.size === 0) throw new Error('budget: the build has no `mount` chunk to measure');
 	// The desktop's inbound dispatcher (phase 6 specification, 10.8), loaded once stage B has, on the desktop alone:
 	// charged after `apps`, with the direct registry's tool surface it adds.
-	const inbound = closure(/^assets\/inbound-/, afterApps);
+	const inbound = closure(/^assets\/inbound-(?!skills-)/, afterApps);
 	if (inbound.size === 0) throw new Error('budget: the build has no `inbound` chunk to measure');
+	// Phase 8 step 3b (D241): the desktop's lazy skill catalog loader (`@lushly-dev/afd-server/direct-skills`
+	// and `use-loam`), imported dynamically on the first `skills/*` or `resources/*` request.
+	const inboundSkills = closure(/^assets\/inbound-skills-/, new Set([...afterApps, ...inbound]));
+	if (inboundSkills.size === 0)
+		throw new Error('budget: the build has no `inbound-skills` chunk to measure');
 	// The desktop's store file (phase 6 specification, 10.5): `DesktopStoreAdapter`, `DesktopJournalSink` and the boot's
 	// choice, on the desktop alone and on its first render's path: `createHostKernel` awaits it before the kernel exists,
 	// so it is charged after `initial`.
@@ -495,6 +501,7 @@ async function measurePage() {
 		consoleMinified: sizeOf(consoleFiles),
 		mountMinified: sizeOf(mount),
 		inboundMinified: sizeOf(inbound),
+		inboundSkillsMinified: sizeOf(inboundSkills),
 		desktopStoreMinified: sizeOf(desktopStore),
 		desktopMoveMinified: sizeOf(desktopMove),
 		switcherMinified: sizeOf(switcher),
@@ -616,6 +623,10 @@ const ROWS = [
 	['consoleMinified', 'The `console` chunk and its imports, minified'],
 	['mountMinified', 'The `mount` chunk and its imports, minified: the MCP client'],
 	['inboundMinified', "The desktop's `inbound` chunk and its imports, minified"],
+	[
+		'inboundSkillsMinified',
+		"The desktop's lazy `inbound-skills` chunk (`direct-skills` + `use-loam`), minified",
+	],
 	['desktopStoreMinified', "The desktop's `desktop-store` chunk and its imports, minified"],
 	['desktopMoveMinified', "The desktop's `desktop-move` chunk and its imports, minified"],
 	['switcherMinified', "The chrome's `switcher` chunk and its imports, minified"],

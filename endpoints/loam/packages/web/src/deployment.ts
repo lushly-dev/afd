@@ -9,6 +9,15 @@ import type { AppsLoad } from '@lushly-dev/loam-kernel';
 import { checkProjection } from '@lushly-dev/loam-manifest/validate';
 import { type MountChunk, type ViewChunk, webPorts } from './ports.js';
 
+let lastLoaded: (Extract<AppsLoad, { deployment: unknown }> & { baseUrl: string }) | undefined;
+
+/** The validated projection, ports and base URL stage B loaded, for the desktop's lazy `inbound` chunk (phase 8, 2.2). */
+export function loadedDeployment():
+	| (Extract<AppsLoad, { deployment: unknown }> & { baseUrl: string })
+	| undefined {
+	return lastLoaded;
+}
+
 /** The reader's verdict on `raw`: the validated projection with its ports, or its refusal. */
 export async function readOrNotice(
 	raw: unknown,
@@ -17,6 +26,7 @@ export async function readOrNotice(
 	loadView: () => Promise<ViewChunk>,
 	loadMount: () => Promise<MountChunk>
 ): Promise<AppsLoad> {
+	lastLoaded = undefined;
 	const check = checkProjection(raw);
 	const read =
 		'schemaErrors' in check
@@ -32,6 +42,11 @@ export async function readOrNotice(
 			read.projection.host?.kind === 'desktop',
 			read.projection.host?.kind === 'hosted'
 		);
+		lastLoaded = {
+			deployment: read.projection,
+			ports,
+			baseUrl: ports.baseUrl,
+		};
 		return { deployment: read.projection, ports };
 	}
 	const first = read.refusals[0];

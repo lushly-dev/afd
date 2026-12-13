@@ -374,7 +374,14 @@ export function coreRules(manifest: CoreView): { refusals: Finding[]; warnings: 
 	const skillNames = new Set<string>();
 	skills.forEach((skill, index) => {
 		const pointer = `/skills/${index}/name`;
-		if (skill.name !== plugin.id && !skill.name.startsWith(`${plugin.id}-`)) {
+		if (skill.name === 'use-loam' || skill.name.startsWith('loam-')) {
+			push(
+				'SKILL_NAME_RESERVED',
+				pointer,
+				`The skill name \`${skill.name}\` is reserved for Loam's shell skills.`,
+				`Choose a skill name other than \`use-loam\` and not starting with \`loam-\`.`
+			);
+		} else if (skill.name !== plugin.id && !skill.name.startsWith(`${plugin.id}-`)) {
 			push(
 				'MANIFEST_SKILL_NAME',
 				pointer,

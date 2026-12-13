@@ -68,13 +68,14 @@ const SUBCOMMANDS: Record<string, Subcommand> = {
 	'deployment write': {
 		command: deploymentWriteCommand,
 		usage:
-			'loam deployment write --config <file> --dist <dir> --out <dir> [--mounts-out <path>] [--models-out <path>] [--host static|hosted|desktop]',
+			'loam deployment write --config <file> --dist <dir> --out <dir> [--mounts-out <path>] [--models-out <path>] [--skills-out <dir>] [--host static|hosted|desktop]',
 		options: {
 			config: 'config',
 			dist: 'dist',
 			out: 'out',
 			'mounts-out': 'mountsOut',
 			'models-out': 'modelsOut',
+			'skills-out': 'skillsOut',
 			host: 'host',
 		},
 		positionals: [],

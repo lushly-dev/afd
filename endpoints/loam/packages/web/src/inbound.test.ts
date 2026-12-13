@@ -171,4 +171,39 @@ describe('startInbound (10.8)', () => {
 		await startInbound(target, workspace, () => {});
 		expect(calls).toEqual([]);
 	});
+
+	it('P8-S3: reads /deployment.json from root on a zero-app desktop profile so host.skills === false disables skill emission', async () => {
+		const workspace = await createScopedWorkspace();
+		made.push(workspace);
+		await workspace.kernel.appsReady;
+		const { target, calls } = frame();
+		(target as unknown as { fetch?: typeof fetch }).fetch = (async (input: RequestInfo | URL) => {
+			if (String(input) === '/deployment.json') {
+				return new Response(
+					JSON.stringify({
+						deployment_version: 4,
+						generation: 'g-zero',
+						workspace: { id: 'personal', name: 'Personal' },
+						sandbox_origin: null,
+						host: { kind: 'desktop', skills: false },
+						apps: [],
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response('', { status: 404 });
+		}) as typeof fetch;
+		const stop = await startInbound(target, workspace, () => {});
+		target.dispatchEvent(
+			new CustomEvent(INBOUND_EVENT, {
+				detail: { id: 77, message: { jsonrpc: '2.0', id: 77, method: 'skills/list' } },
+			})
+		);
+		await until(() => calls.some((call) => call.args.id === 77));
+		expect(calls.find((call) => call.args.id === 77)?.args.message).toMatchObject({
+			id: 77,
+			error: { code: -32601 },
+		});
+		stop();
+	});
 });

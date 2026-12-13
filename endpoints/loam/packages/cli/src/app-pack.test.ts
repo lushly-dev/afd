@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { describe, expect, it } from 'vitest';
+import { appCheck } from './app-check.js';
 import { appNew } from './app-new.js';
 import { appPack } from './app-pack.js';
 import { temporaryDirectory } from './test-support.js';
@@ -100,7 +101,11 @@ path = "dist/main.html"
 `
 		);
 		await write(dir, 'schemas/list.json', '{"type":"object","additionalProperties":false}');
-		await write(dir, 'skills/hello-guide/SKILL.md', '# Guide\n');
+		await write(
+			dir,
+			'skills/hello-guide/SKILL.md',
+			'---\nname: hello-guide\ndescription: Guide for the hello view app.\n---\n\n# Guide\n'
+		);
 		await write(dir, 'dist/handlers.html', '<!doctype html><script type="module">1</script>');
 		await write(dir, 'dist/main.html', '<!doctype html><h1>Hi</h1>');
 		await write(dir, 'dist/other.html', 'not named');
@@ -284,5 +289,88 @@ path = "dist/main.html"
 			code: 'MANIFEST_INPUT_SCHEMA_INVALID',
 			key: 'agents[0].input_schema',
 		});
+	});
+
+	it('P8-S2: refuses invalid skill frontmatter, invalid UTF-8 and symlinks inside skills before packing', async () => {
+		const dir = await builtNative();
+		const manifestPath = join(dir, 'loam-app.toml');
+		const base = readFileSync(manifestPath, 'utf8');
+		await writeFile(
+			manifestPath,
+			`${base}\n[[skills]]\nname = "demo-guide"\npath = "skills/demo-guide"\n`
+		);
+
+		// Missing frontmatter.
+		await write(dir, 'skills/demo-guide/SKILL.md', '# Missing frontmatter\n');
+		const badFm = await appPack({ dir, out: join(await temporaryDirectory(), 'out-fm') });
+		expect(badFm.report.ok).toBe(false);
+		expect(badFm.report.refusals.map((r) => r.code)).toContain('SKILL_FRONTMATTER_INVALID');
+
+		// Invalid UTF-8.
+		await writeFile(join(dir, 'skills/demo-guide/SKILL.md'), new Uint8Array([0xff, 0xfe]));
+		const badUtf8 = await appPack({ dir, out: join(await temporaryDirectory(), 'out-utf8') });
+		expect(badUtf8.report.ok).toBe(false);
+		expect(badUtf8.report.refusals.map((r) => r.code)).toContain('SKILL_INVALID_UTF8');
+
+		// Valid SKILL.md + internal symlink inside skill directory.
+		await write(
+			dir,
+			'skills/demo-guide/SKILL.md',
+			'---\nname: demo-guide\ndescription: Guide for demo.\n---\n\n# Demo\n'
+		);
+		await write(dir, 'notes.md', '# shared\n');
+		await symlink('../../notes.md', join(dir, 'skills/demo-guide/ref.md'));
+		const outSym = join(await temporaryDirectory(), 'out-sym');
+		const sym = await appPack({ dir, out: outSym });
+		expect(sym.report.ok).toBe(false);
+		expect(sym.report.refusals.map((r) => r.code)).toContain('SKILL_SYMLINK_REFUSED');
+		expect(existsSync(outSym)).toBe(false);
+	});
+
+	it('P8-S2: refuses oversized > 64 KiB skill files via bounded read without loading the full body', async () => {
+		const dir = await builtNative();
+		const manifestPath = join(dir, 'loam-app.toml');
+		const base = readFileSync(manifestPath, 'utf8');
+		await writeFile(
+			manifestPath,
+			`${base}\n[[skills]]\nname = "demo-guide"\npath = "skills/demo-guide"\n`
+		);
+		await write(
+			dir,
+			'skills/demo-guide/SKILL.md',
+			'---\nname: demo-guide\ndescription: Guide for demo.\n---\n\n# Demo\n'
+		);
+		// 128 KiB reference file (> 65,536 bytes): bounded reader must reject with SKILL_LIMIT_EXCEEDED
+		// and avoid decoding/storing the entire oversized file in readAppTree().files.
+		await write(dir, 'skills/demo-guide/big.md', 'x'.repeat(131_072));
+		const { readAppTree } = await import('./tree.js');
+		const tree = await readAppTree(dir, 'loam-app.toml');
+		expect(tree.fileSizes?.['skills/demo-guide/big.md']).toBe(131_072);
+		expect(tree.files['skills/demo-guide/big.md']).toBe('');
+
+		const packed = await appPack({ dir, out: join(await temporaryDirectory(), 'out-big') });
+		expect(packed.report.ok).toBe(false);
+		expect(packed.report.refusals.map((r) => r.code)).toContain('SKILL_LIMIT_EXCEEDED');
+	});
+
+	it('P8-S2: rejects UTF-8 BOM at the start of SKILL.md with SKILL_FRONTMATTER_INVALID', async () => {
+		const dir = await builtNative();
+		const manifestPath = join(dir, 'loam-app.toml');
+		const base = readFileSync(manifestPath, 'utf8');
+		await writeFile(
+			manifestPath,
+			`${base}\n[[skills]]\nname = "demo-guide"\npath = "skills/demo-guide"\n`
+		);
+		const body = Buffer.from(
+			'---\nname: demo-guide\ndescription: Guide for demo.\n---\n\n# Demo\n',
+			'utf8'
+		);
+		const withBom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]);
+		await mkdir(join(dir, 'skills/demo-guide'), { recursive: true });
+		await writeFile(join(dir, 'skills/demo-guide/SKILL.md'), withBom);
+
+		const checked = await appCheck({ dir });
+		expect(checked.ok).toBe(false);
+		expect(checked.refusals.map((r) => r.code)).toContain('SKILL_FRONTMATTER_INVALID');
 	});
 });

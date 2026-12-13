@@ -175,7 +175,10 @@ beforeAll(async () => {
 		`${baseToml.replace('manifest_version = 1', 'manifest_version = 4')}\n${STUDIO_MANIFEST_EXTRA}`
 	);
 	await mkdir(join(studioDir, 'skills/studio-skill'), { recursive: true });
-	await writeFile(join(studioDir, 'skills/studio-skill/SKILL.md'), '# Studio skill\n');
+	await writeFile(
+		join(studioDir, 'skills/studio-skill/SKILL.md'),
+		'---\nname: studio-skill\ndescription: Guide for the studio fixture app.\n---\n\n# Studio skill\n'
+	);
 	await writeFile(
 		join(studioDir, 'schemas/studio-complex.input.json'),
 		JSON.stringify(COMPLEX_SCHEMA)

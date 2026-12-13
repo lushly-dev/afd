@@ -719,4 +719,82 @@ bearer_env = "LOAM_TEST_TOKEN"
 			expect(existsSync(mountsOut)).toBe(false);
 		}
 	);
+
+	it('P8-S2: `deployment write --host hosted` requires `--skills-out` when an app declares skills and writes them privately when supplied', async () => {
+		const paths = await layout(
+			`deployment_version = 4
+
+[workspace]
+id = "acme"
+
+[host]
+kind = "hosted"
+
+[identity]
+mode = "provider"
+organization = "acme"
+
+[apps.hello]
+app = "hello"
+package = "hello"
+`,
+			{
+				hello: nativePackage('hello', {
+					manifest_version: 5,
+					afd_contract: '1.0',
+					skills: [{ name: 'hello-guide', path: 'skills/hello-guide' }],
+				}),
+			}
+		);
+		await write(
+			paths.root,
+			'deploy/hello/skills/hello-guide/SKILL.md',
+			'---\nname: hello-guide\ndescription: Guide for hello.\n---\n\n# Hello\n'
+		);
+
+		// Without --skills-out: refuses fail-closed instead of silently discarding skills.
+		let refusedOut = '';
+		const refusedCode = await runCli(
+			[
+				'deployment',
+				'write',
+				'--config',
+				paths.config,
+				'--dist',
+				paths.dist,
+				'--out',
+				paths.out,
+				'--host',
+				'hosted',
+			],
+			{ stdout: (chunk) => (refusedOut += chunk) }
+		);
+		expect(refusedCode).toBe(1);
+		expect(JSON.parse(refusedOut).error.code).toBe('DEPLOYMENT_PATH_INVALID');
+		expect(existsSync(paths.out)).toBe(false);
+
+		// With --skills-out: writes skills privately and omits them from the public site.
+		const skillsOut = join(paths.root, 'private-skills');
+		let okOut = '';
+		const okCode = await runCli(
+			[
+				'deployment',
+				'write',
+				'--config',
+				paths.config,
+				'--dist',
+				paths.dist,
+				'--out',
+				paths.out,
+				'--host',
+				'hosted',
+				'--skills-out',
+				skillsOut,
+			],
+			{ stdout: (chunk) => (okOut += chunk) }
+		);
+		expect(okCode, okOut).toBe(0);
+		expect(existsSync(join(skillsOut, 'hello/skills/hello-guide/SKILL.md'))).toBe(true);
+		expect(existsSync(join(paths.out, 'apps/hello/skills/hello-guide/SKILL.md'))).toBe(false);
+	});
 });

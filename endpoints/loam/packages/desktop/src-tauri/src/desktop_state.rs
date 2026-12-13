@@ -46,6 +46,10 @@ const RESERVED_WORKSPACES: &[&str] = &[
     ".well-known",
 ];
 
+fn default_skills_emit() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DesktopState {
@@ -53,6 +57,10 @@ pub struct DesktopState {
     pub workspace: Workspace,
     /// The inbound endpoint's switch (phase 6 specification, 10.8; D137), written into `mounts.json`.
     pub inbound: bool,
+    /// Whether `loam-inbound` emits skills (phase 8 specification, 2.2; D241). Defaults to `true`
+    /// so existing `desktop-state.json` files without `skillsEmit` deserialize with emission enabled.
+    #[serde(default = "default_skills_emit")]
+    pub skills_emit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copilot: Option<Copilot>,
     #[serde(default)]
@@ -160,6 +168,7 @@ impl DesktopState {
                 name: "Personal".into(),
             },
             inbound: true,
+            skills_emit: true,
             copilot: None,
             plugins: Vec::new(),
             pending_revocations: Vec::new(),
@@ -726,5 +735,25 @@ mod tests {
         assert!(mail_bundle.join("plugin-manifest.json").is_file());
         #[cfg(unix)]
         assert!(outside.path().join("keep.txt").is_file());
+    }
+
+    #[test]
+    fn p8_s3_skills_emit_defaults_true_and_round_trips_false() {
+        let mut legacy_val: serde_json::Value =
+            serde_json::from_slice(&bytes(&DesktopState::fresh())).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("skillsEmit");
+        let legacy_bytes = serde_json::to_vec(&legacy_val).unwrap();
+        let parsed: DesktopState =
+            serde_json::from_slice(&legacy_bytes).expect("legacy json parses");
+        assert!(parsed.skills_emit);
+        assert!(parsed.valid());
+
+        let mut off = DesktopState::fresh();
+        off.skills_emit = false;
+        let encoded = bytes(&off);
+        let text = std::str::from_utf8(&encoded).unwrap();
+        assert!(text.contains("\"skillsEmit\": false"));
+        let decoded: DesktopState = serde_json::from_slice(&encoded).unwrap();
+        assert!(!decoded.skills_emit);
     }
 }

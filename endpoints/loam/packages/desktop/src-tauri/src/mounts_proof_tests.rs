@@ -304,6 +304,7 @@ fn p5_s9_6_mounts_rs_parses_materializer_golden_fixture_mounts_json() {
             name: workspace.get("name").unwrap().as_str().unwrap().into(),
         },
         inbound: *inbound,
+        skills_emit: true,
         copilot: Some(Copilot {
             default: copilot
                 .get("default")

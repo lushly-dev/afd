@@ -930,6 +930,8 @@ async function construct(
 				clientOrigins: server.mcp?.client_origins ?? [],
 				basePath: base,
 				site,
+				skillsDir: written.skills,
+				skillsEmit: read.skills.emit && written.projection.host?.skills !== false,
 				projection: written.projection,
 				identity,
 				provider,

@@ -38,6 +38,10 @@
 			"types": "./dist/inbound/index.d.ts",
 			"import": "./dist/inbound/index.js"
 		},
+		"./skills": {
+			"types": "./dist/inbound/use-loam.d.ts",
+			"import": "./dist/inbound/use-loam.js"
+		},
 		"./palette": {
 			"types": "./dist/palette-index.d.ts",
 			"import": "./dist/palette-index.js"

@@ -15,7 +15,7 @@ import {
 import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { copilotEndpointAllowed } from '@lushly-dev/loam-manifest/validate';
 import { backupsDirectory, backupsDirectoryFinding } from './backup.js';
-import { PUBLIC_DIRECTORY } from './data.js';
+import { PUBLIC_DIRECTORY, SKILLS_DIRECTORY } from './data.js';
 import type { HostFinding } from './errors.js';
 import { metaPolicy } from './headers.js';
 import { validateSmtpUrl } from './mail.js';
@@ -391,6 +391,7 @@ async function backupsFindings(
 	const served = await Promise.all(
 		[
 			join(server.data, PUBLIC_DIRECTORY),
+			join(server.data, SKILLS_DIRECTORY),
 			...(dist !== undefined ? [dist] : []),
 			...(analysis?.instances ?? []).map((instance) => instance.directory),
 		].map(realish)

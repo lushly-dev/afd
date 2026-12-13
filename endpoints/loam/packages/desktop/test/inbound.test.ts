@@ -13,11 +13,15 @@
  * `tests/origin.rs`, beside P6-D4's frame barriers, which hold for every command.
  */
 import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { DESKTOP_MCP_COMMANDS } from '@lushly-dev/loam-kernel/inbound';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
 	type Desktop,
+	desktopDeployment,
+	LOAM,
 	openDesktop,
+	packApp,
 	pageText,
 	reloadLeaving,
 	storedText,
@@ -40,18 +44,17 @@ import {
 
 const META_TOOLS = ['afd-call', 'afd-batch', 'afd-pipe', 'afd-discover', 'afd-detail'];
 
-let desktop: Desktop;
-let connection: Connection;
-beforeAll(async () => {
-	desktop = await openDesktop();
-	connection = await untilConnection(desktop.data);
-	await untilReady(connection);
-}, 180_000);
-afterAll(async () => {
-	await desktop?.close();
-});
-
 describe('P6-D6: inbound MCP', () => {
+	let desktop: Desktop;
+	let connection: Connection;
+	beforeAll(async () => {
+		desktop = await openDesktop();
+		connection = await untilConnection(desktop.data);
+		await untilReady(connection);
+	}, 180_000);
+	afterAll(async () => {
+		await desktop?.close();
+	});
 	it('P6-D6: inbound.json is owner-only, names 127.0.0.1 and this run, and leaves no temporary file', () => {
 		expect(connection.url).toBe(`http://127.0.0.1:${connection.port}/mcp`);
 		expect(connection.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -318,5 +321,94 @@ describe('P6-D6: inbound MCP', () => {
 		await quit(desktop, connection.pid);
 		expect(existsSync(connectionFile(desktop.data))).toBe(false);
 		expect((await call(connection, rpc('ping'))).status).toBe(0);
+	});
+});
+
+describe('P8-S3: desktop inbound emitted skills with a deployed app', () => {
+	let desktop: Desktop;
+	let connection: Connection;
+	beforeAll(async () => {
+		const hello = await packApp(join(LOAM, 'apps/hello'), 'manifests/native.toml');
+		desktop = await openDesktop({
+			deployment: desktopDeployment([
+				'[apps.hello]',
+				'app = "hello"',
+				`package = ${JSON.stringify(hello)}`,
+				'config = { default_name = "friend" }',
+			]),
+		});
+		connection = await untilConnection(desktop.data);
+		await untilReady(connection);
+	}, 180_000);
+	afterAll(async () => {
+		await desktop?.close();
+	});
+
+	it('P8-S3: emits use-loam and deployed hello/hello-guide over loopback MCP while server/discover stays -32601', async () => {
+		expect(existsSync(join(desktop.data, 'site/apps/hello/skills-index.json'))).toBe(true);
+
+		const init = await call(
+			connection,
+			rpc('initialize', {
+				protocolVersion: '2025-06-18',
+				capabilities: {},
+				clientInfo: { name: 'p8-skills', version: '1' },
+			})
+		);
+		expect(init.status).toBe(200);
+		expect(JSON.parse(init.body).result.capabilities).toEqual({
+			tools: {},
+			resources: {},
+			experimental: { 'io.modelcontextprotocol/skills': {} },
+		});
+
+		const discover = await call(connection, rpc('server/discover'));
+		expect(JSON.parse(discover.body).error?.code).toBe(-32601);
+
+		const listed = await call(connection, rpc('skills/list'));
+		expect(listed.status).toBe(200);
+		const skills = JSON.parse(listed.body).result.skills as Array<{ uri: string }>;
+		expect(skills.map((s) => s.uri)).toEqual([
+			'skill://use-loam/SKILL.md',
+			'skill://hello/hello-guide/SKILL.md',
+		]);
+
+		const gotShell = await call(
+			connection,
+			rpc('skills/get', { uri: 'skill://use-loam/SKILL.md' })
+		);
+		expect(gotShell.status).toBe(200);
+		expect(JSON.parse(gotShell.body).result.skill.frontmatter.name).toBe('use-loam');
+
+		const gotApp = await call(
+			connection,
+			rpc('skills/get', { uri: 'skill://hello/hello-guide/SKILL.md' })
+		);
+		expect(gotApp.status).toBe(200);
+		expect(JSON.parse(gotApp.body).result.skill.frontmatter.name).toBe('hello-guide');
+
+		const resources = await call(connection, rpc('resources/list'));
+		const list = JSON.parse(resources.body).result.resources as Array<{
+			uri: string;
+			_meta?: { 'dev.afd/digest'?: string };
+		}>;
+		const useLoamRes = list.find((r) => r.uri === 'skill://use-loam/SKILL.md');
+		const helloRes = list.find((r) => r.uri === 'skill://hello/hello-guide/SKILL.md');
+		expect(useLoamRes?._meta?.['dev.afd/digest']).toMatch(/^sha256:[0-9a-f]{64}$/);
+		expect(helloRes?._meta?.['dev.afd/digest']).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+		const readShell = await call(
+			connection,
+			rpc('resources/read', { uri: 'skill://use-loam/SKILL.md' })
+		);
+		expect(readShell.status).toBe(200);
+		expect(JSON.parse(readShell.body).result.contents[0].text).toContain('dev.loam/scope');
+
+		const readApp = await call(
+			connection,
+			rpc('resources/read', { uri: 'skill://hello/hello-guide/SKILL.md' })
+		);
+		expect(readApp.status).toBe(200);
+		expect(JSON.parse(readApp.body).result.contents[0].text).toContain('# Hello guide');
 	});
 });

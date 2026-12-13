@@ -237,6 +237,16 @@
 				}
 			},
 			"additionalProperties": false
+		},
+		"skills": {
+			"description": "Whether the hosted MCP endpoint emits shell and deployed app skills (phase 8 specification, 2.2; D241).",
+			"type": "object",
+			"properties": {
+				"emit": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
 		}
 	},
 	"required": ["server_version", "origin", "listen", "data"],

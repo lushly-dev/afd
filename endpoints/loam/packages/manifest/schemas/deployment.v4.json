@@ -131,6 +131,10 @@
 				"inbound": {
 					"type": "boolean",
 					"description": "The desktop's inbound MCP endpoint (phase 6 specification, 10.8; D137): on unless false. `deployment write --host desktop` writes it to `mounts.json`, which the desktop's Rust host alone reads; no other host serves one."
+				},
+				"skills": {
+					"type": "boolean",
+					"description": "Whether the shell emits skills over MCP (phase 8 specification, 2.2; D241): on unless false."
 				}
 			},
 			"additionalProperties": false

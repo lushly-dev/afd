@@ -1,6 +1,6 @@
 import type { HandlerFrame } from '@lushly-dev/loam-kernel';
 import { describe, expect, it, vi } from 'vitest';
-import { readOrNotice } from './deployment.js';
+import { loadedDeployment, readOrNotice } from './deployment.js';
 import { webPorts } from './ports.js';
 
 const page = {} as Document;
@@ -53,6 +53,23 @@ describe('readOrNotice', () => {
 		// Version 1 is not read: `dist` and its projection are written together.
 		const v1 = { deployment_version: 1, sandbox_origin: null, apps: [] };
 		expect('refused' in (await readOrNotice(v1, page, BASE, noView, noMount))).toBe(true);
+	});
+
+	it('clears loadedDeployment() when a subsequent readOrNotice call is refused', async () => {
+		const ok = await readOrNotice(
+			{
+				...EMPTY,
+				apps: [{ instance: 'hello', app: 'hello', package: 'apps/hello/' }],
+			},
+			page,
+			BASE,
+			noView,
+			noMount
+		);
+		expect('refused' in ok).toBe(false);
+		expect(loadedDeployment()?.deployment.apps[0]?.instance).toBe('hello');
+		expect('refused' in (await readOrNotice(undefined, page, BASE, noView, noMount))).toBe(true);
+		expect(loadedDeployment()).toBeUndefined();
 	});
 });
 
