@@ -13,7 +13,10 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from botcore_factory.scope_hold import ScopeAuthority
 
 from afd import CommandError, CommandResult, Recovery, error, failure
 
@@ -130,6 +133,8 @@ class Factory:
     _store: StateStore | None = field(default=None, repr=False)
     _changes: ChangeStore | None = field(default=None, repr=False)
     _results: ResultStore | None = field(default=None, repr=False)
+
+    scope_authority: ScopeAuthority | None = field(default=None, repr=False)
 
     @property
     def trunk_mode(self) -> bool:

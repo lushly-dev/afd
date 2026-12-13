@@ -492,6 +492,16 @@ no lane seat, destroyed before `lane_enqueue`, never touching another machine or
 - `lane_pause(reason?)`, `lane_resume(reason?)` -> `paused`; resuming answers `lane-error`.
 - `cell_attach(branch, thread)` -> `cell`, whose `threads` lists every thread attached to it.
   Refuses `NOT_FOUND`.
+- `cell_scope_hold(branch, proof, session)` and `cell_scope_resume(branch, proof, session)`
+  require the live exclusive foreman and a trusted writer authority. Both refuse by default.
+  The result identifies the proof, branch, repository, run, scope, head, gateway claim expiry,
+  transition time, state and preceding hold. SCOPE_PROTECTED means work must stay protected.
+  CELLS_FULL means there is no seat to reacquire. Normal foreman and capacity refusals apply.
+  A proof is an opaque non-secret reference. A completed scope keeps the claim, worktree and
+  host occupied while freeing execution capacity. Resume names a fresh proof for the same
+  owner and hold. It reacquires capacity without starting work. On uncertain results the
+  foreman keeps writes fenced and reconciles the durable receipt through
+  `cell_scope_receipt(proof, session)` before any further effect.
 - `cell_park(branch, question, session?)` -> `parked`, `branch`, `issues[]`, `leaseUntil`,
   `answered[]`: parks a cell waiting on an owner decision. Posts one comment with the question
   and an extended lease (at least 7 days), assigns the owner (`@me`) and adds `needs:decision` on

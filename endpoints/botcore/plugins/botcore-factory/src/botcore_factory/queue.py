@@ -22,7 +22,7 @@ import shlex
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from botcore_factory import change_report, dials, records
+from botcore_factory import change_report, dials, records, scope_hold
 from botcore_factory.adapter import matches
 from botcore_factory.body_check import (
     BODY_REFUSED,
@@ -74,6 +74,7 @@ def _worktree(factory: Factory, worktree: str) -> tuple[str, str]:
             "Check out the cell's branch in its worktree, then lane-enqueue again",
             recovery=EXTERNAL,
         )
+    scope_hold.check_branch(factory.store.read(), branch)
     return branch, head
 
 
@@ -525,6 +526,7 @@ def _find_cell(state: dict[str, Any], branch: str) -> dict[str, Any]:
             "without one cannot be queued (interactive sessions pass session=True)",
             recovery=EXTERNAL,
         )
+    scope_hold.require_active(cell)
     cell_dict: dict[str, Any] = cell
     return cell_dict
 
@@ -700,6 +702,7 @@ def _ensure_locked_cell(
         return _find_cell(state, branch)
     existing = next((c for c in state["cells"] if c.get("branch") == branch), None)
     check_session_branch(factory, branch, existing)
+    scope_hold.check_target(state, None, None, session_issues)
     if existing is None:
         created = make_session_cell(
             branch,
