@@ -880,7 +880,9 @@ three times leaves the note for a person.
 **Step B0's probe.** Before any Gmail code, step B0 probes the owner's account read-only with
 [`prototype/gmail_probe.py`](../../../../../docs/features/active/mail/prototype/README.md#the-gmail-api-probe):
 first on 2026-11-24 ([the counts](../../../../../docs/features/active/mail/prototype/gmail-probe.results.json)),
-then on 2026-12-01, 183 hours after signing in ([the record](../../../../../docs/features/active/mail/prototype/gmail-probe-second.results.json)). What it has not observed is marked "not verified".
+then on 2026-12-01, 183 hours after signing in ([the record](../../../../../docs/features/active/mail/prototype/gmail-probe-second.results.json)),
+and with the client in production on 2026-12-13, 212.8 hours after signing in
+([the record](../../../../../docs/features/active/mail/prototype/gmail-probe-production.results.json)). What it has not observed is marked "not verified".
 
 What the first run observed, on an account of 18 247 messages in 17 372 threads, one request
 at a time:
@@ -894,8 +896,13 @@ at a time:
   signing in, found the refresh token refused: Google's token endpoint answered `400` with
   `invalid_grant` and "Token has been expired or revoked." The answer does not say which, but it
   matches [Google's documented limit](https://developers.google.com/identity/protocols/oauth2#expiration) of seven days for a refresh token issued to a client in
-  testing status with an external user type, which a gmail.com account has. Nothing was read after the refusal. Whether a client in production keeps its
-  token longer: not verified.
+  testing status with an external user type, which a gmail.com account has. Nothing was read after the refusal. With the
+  client in production, a third run on 2026-12-13, with no new sign-in, 212.8 hours after the sign-in
+  of 2026-12-04 at 20:13 UTC, had the token refreshed and read on (complete, no errors). The same
+  client signed in twice in between, each for a token of its own: the engine for step B7
+  (2026-12-05, `gmail.readonly`) and step D2's live run (2026-12-06, `gmail.modify`). So this
+  token, from a client in production, outlived the seven days Google documents for testing
+  status; how far beyond 212.79 hours: not verified.
 - **Rate.** Listing ids, 500 a page, read 1 495 ids a second. Fetching a message in raw form
   took about 0.23 seconds a request for the newest 200 messages (10.6 MB in all) and about 1.4
   seconds for 20 messages over 1 MiB (116 MB in all), refused requests included. Gmail refused
@@ -966,9 +973,10 @@ The design:
   documentation, which the second run is consistent with, a client in testing status needs a
   sign-in at least weekly. On 2026-12-03 UTC the owner decided to move the personal OAuth client to
   production (unverified, within Google's 100-user cap) to avoid weekly expiry, and it was published
-  on 2026-12-04; whether a client in production avoids that in practice remains not verified until
-  a run with no new sign-in more than 183 hours after the sign-in at 20:13 UTC that day, when
-  testing status's token had been refused ([16](#16-for-the-owner)).
+  on 2026-12-04. A run with no new sign-in on 2026-12-13, 212.8 hours after the sign-in at 20:13 UTC
+  that day, found the token refreshed, past the 183 hours at which testing status's token had been
+  refused: with the client in production, no sign-in was needed for at least 212.79 hours; longer
+  is not verified ([16](#16-for-the-owner)).
 - **Identity in a mailbox.** Gmail's message id and thread id. Labels are mailboxes; a message
   has one observation per label.
 - **First sync.** List message ids, newest first, then fetch each in raw form. The rate is
@@ -3062,9 +3070,10 @@ for step B0 was created in Google's console on 2026-11-22 in testing status, who
 Google refused after 183 hours; on 2026-12-03 UTC the owner decided to move the personal client to
 production (unverified, within Google's 100-user cap) and approved widening step B0's probe to
 `gmail.modify` and `gmail.send`. The client was published to production on 2026-12-04 and the
-write probe ran that day ([5.5](#55-gmail)); still needed is a run with no new sign-in on or
-after 2026-12-13, past the 183 hours at which testing status's token was refused, to see whether
-the token now outlives that limit. Loam's L8 came in step B1.
+write probe ran that day ([5.5](#55-gmail)). A run with no new sign-in on 2026-12-13, 212.8
+hours after that sign-in, found the token refreshed: past the 183 hours at which testing status's
+token was refused, so the production client needed no sign-in for at least 212.79 hours; longer is
+not verified. Loam's L8 came in step B1.
 
 ## 17. Out of scope
 

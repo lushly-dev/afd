@@ -164,8 +164,8 @@ python3 gmail_probe.py write-probe --client-file ~/.config/loam-mail/gmail-clien
 move the personal client from testing status to production (unverified, within Google's 100-user
 cap) to avoid the seven-day refresh-token expiry. Publishing needs the console's Branding page to
 name an app, a support address, a home page and a privacy policy on an authorized domain; the
-owner gave `afd.dev` for both and published the client on 2026-12-04. Whether tokens outlive
-testing status's limit there remains to be verified (below). The
+owner gave `afd.dev` for both and published the client on 2026-12-04. A token outlived testing
+status's limit there ([the production client's run](#the-production-clients-run)). The
 client file and token files (`gmail-probe-token.json` for read-only,
 `gmail-probe-write-token.json` for write scopes, readable by the user alone) are read from disk,
 never from arguments. Signing in again over a kept token needs `--replace`, because it restarts the
@@ -218,13 +218,9 @@ record and exit 4. An outage, a rate limit or an answer that cannot be read at t
 says nothing about the token: it exits 5 and records nothing. A failure after a good refresh
 writes what was learned, with `complete: false`, and exits 5.
 
-**What still awaits a live run.** A run with no new sign-in on or after 2026-12-13, past the 183
-hours at which testing status's token was refused (the write token was issued at 20:13 UTC on
-2026-12-04): it shows whether the token outlives that limit now that the client is in production.
-`probe --token-file ~/.config/loam-mail/gmail-probe-write-token.json --out <file>` refreshes that
-token and only reads (its record's `scope_asked` still names `gmail.readonly`; the token's scopes
-are under `refresh_token.scope`); `write-probe` would change the mailbox again. The token is kept on the machine that
-ran the first write probe.
+**What still awaits a live run.** Nothing. The last check, a run with no new sign-in 212.8
+hours after the write token was issued, found the token refreshed with the client in production
+([the production client's run](#the-production-clients-run)).
 
 **What it writes.** Counts, timings, status codes and error reasons. No address, subject, label
 name, message id, thread id or token.
@@ -279,6 +275,38 @@ What follows for the engine is in [section 5.5 of its specification](../../../..
 a label change and trash work with `gmail.modify` held (the token also held `gmail.send`, which
 grants no label access by Google's documentation), and Gmail keeps a sent copy itself.
 The probe's one lasting change is the message it sent, by design.
+
+## The production client's run
+
+Run 2026-12-13 at 17:00 UTC on the owner's Gmail account with version 2 of the probe, `probe`
+alone, with no new sign-in: 212.8 hours after the sign-in of 2026-12-04 at 20:13 UTC that the write
+probe used, past the 183 hours at which testing status's token was refused. Google's token endpoint
+refreshed the token (`outcome: ok`, its scopes still `gmail.modify` and `gmail.send`) and the run
+read on. The record is [`gmail-probe-production.results.json`](gmail-probe-production.results.json):
+complete, no errors, in about 3 minutes by the terminal's clock.
+
+| Measure | Result |
+| --- | --- |
+| The refresh token, 212.8 hours after sign-in | refreshed |
+| Messages and threads | 15 116 and 14 368 |
+| Listing ids, 500 a page | 1 285 a second |
+| A message in raw form, a request | about 0.25 s for the newest 200 (9.5 MB); about 1.25 s for 20 over 1 MiB (116 MB) |
+| Retried for the rate | 16 retries after `403 rateLimitExceeded`, every request answered in the end |
+| Quota of the run | 2 377 units by the probe's cost table, which counts 5 for each `messages.get`; by [Google's current table](https://developers.google.com/workspace/gmail/api/guides/quotas) (60 for raw, 20 for metadata) the same calls are about 18 417 ([#5092](https://github.com/lushly-dev/afd/issues/5092)) |
+| History from 33 150 behind the current id | 8 474 records, 199 adding messages |
+| History from an id far too old | `404`, `NOT_FOUND`, `notFound` |
+| Metadata headers against the raw header block | values the same in 38 of the newest 200 and none of the 20 large |
+
+Between the sign-in and this run the same client signed in twice more, each for a token of its own
+that left this one untouched: the engine's sign-in for step B7 on 2026-12-05 at 08:28:55 UTC
+(`gmail.readonly`) and the sign-in for step D2's live run on 2026-12-06 UTC (`gmail.modify`).
+
+So this token, from a client in production, outlived the seven days Google documents for a token
+from a client in testing status: it lived at least 212.79 hours. How long it lives beyond that is
+not verified; by Google's
+[documentation](https://developers.google.com/identity/protocols/oauth2#expiration) it lasts
+until something ends it: a revocation, six months unused, a password change (the token holds Gmail
+scopes) or the limit on tokens a client holds for one account.
 
 ## The store measurement
 

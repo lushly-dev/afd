@@ -1,0 +1,163 @@
+{
+	"tool_version": 2,
+	"observed_at": "2026-12-13T17:00:41.323482+00:00",
+	"scope_asked": "https://www.googleapis.com/auth/gmail.readonly",
+	"complete": true,
+	"errors": [],
+	"refresh_token": {
+		"issued_at": "2026-12-04T20:13:03.761561+00:00",
+		"age_hours": 212.79,
+		"outcome": "ok",
+		"scope": [
+			"https://www.googleapis.com/auth/gmail.modify",
+			"https://www.googleapis.com/auth/gmail.send"
+		]
+	},
+	"profile": {
+		"messages_total": 15116,
+		"threads_total": 14368
+	},
+	"labels": {
+		"by_type": {
+			"system": 14,
+			"user": 2
+		},
+		"system": [
+			"CATEGORY_FORUMS",
+			"CATEGORY_PERSONAL",
+			"CATEGORY_PROMOTIONS",
+			"CATEGORY_SOCIAL",
+			"CATEGORY_UPDATES",
+			"CHAT",
+			"DRAFT",
+			"IMPORTANT",
+			"INBOX",
+			"SENT",
+			"SPAM",
+			"STARRED",
+			"TRASH",
+			"UNREAD"
+		]
+	},
+	"list": {
+		"ids": 5000,
+		"pages": 10,
+		"page_size": 500,
+		"seconds": 3.89,
+		"ids_per_second": 1284.6,
+		"reached_end": false,
+		"threads": 4938
+	},
+	"fetch": {
+		"asked": 200,
+		"fetched_raw": 200,
+		"workers": 1,
+		"seconds": 139.51,
+		"rate_note": "each message costs a raw and a metadata call; a sync makes the raw call alone",
+		"messages_per_second_both_calls": 1.43,
+		"raw_call_seconds_mean": 0.25,
+		"raw_bytes": 9492596,
+		"sizes": {
+			"<=1024KiB": 58,
+			"<=64KiB": 142
+		},
+		"failures": {},
+		"metadata_headers_against_raw": {
+			"<=1024KiB:same": 16,
+			"<=1024KiB:values_differ": 42,
+			"<=64KiB:same": 22,
+			"<=64KiB:values_differ": 120
+		}
+	},
+	"list_large": {
+		"ids": 20,
+		"pages": 1,
+		"page_size": 500,
+		"seconds": 0.31,
+		"ids_per_second": 64.5,
+		"reached_end": false
+	},
+	"fetch_large": {
+		"asked": 20,
+		"fetched_raw": 20,
+		"workers": 1,
+		"seconds": 29.8,
+		"rate_note": "each message costs a raw and a metadata call; a sync makes the raw call alone",
+		"messages_per_second_both_calls": 0.67,
+		"raw_call_seconds_mean": 1.254,
+		"raw_bytes": 116104810,
+		"sizes": {
+			"<=16384KiB": 19,
+			"<=4096KiB": 1
+		},
+		"failures": {},
+		"metadata_headers_against_raw": {
+			"<=16384KiB:values_differ": 19,
+			"<=4096KiB:values_differ": 1
+		}
+	},
+	"history": [
+		{
+			"start": "current",
+			"behind_current": 0,
+			"stopped_at_page_cap": false,
+			"pages": 1,
+			"records": 0,
+			"messages_added": 0
+		},
+		{
+			"start": "newest_sampled",
+			"behind_current": 12,
+			"stopped_at_page_cap": false,
+			"pages": 1,
+			"records": 0,
+			"messages_added": 0
+		},
+		{
+			"start": "oldest_sampled",
+			"behind_current": 33150,
+			"stopped_at_page_cap": false,
+			"pages": 17,
+			"records": 8474,
+			"messages_added": 199
+		},
+		{
+			"start": "one",
+			"behind_current": 2473529,
+			"error": {
+				"http": 404,
+				"status": "NOT_FOUND",
+				"reason": "notFound"
+			},
+			"pages": 0,
+			"records": 0,
+			"messages_added": 0
+		}
+	],
+	"quota": {
+		"units_are": "Google's published cost per method multiplied by the calls counted; not reported by Gmail",
+		"calls": {
+			"profile": 1,
+			"labels.list": 1,
+			"messages.list": 11,
+			"messages.get.raw": 230,
+			"messages.get.metadata": 226,
+			"history.list": 20
+		},
+		"units": 2377,
+		"seconds_in_calls": 132.9,
+		"retries": {
+			"403:rateLimitExceeded": 16
+		},
+		"first_sync_estimate": {
+			"messages": 15116,
+			"list_units": 155,
+			"raw_get_units": 75580
+		}
+	},
+	"not_run": {
+		"label_change_scope": "run 'write-probe --message-id <id> --label <label>' with gmail.modify",
+		"batch_modify_to_trash": "run 'write-probe --message-id <id> --probe-trash' with gmail.modify",
+		"sent_copy_without_append": "run 'write-probe --send-to-self' with gmail.send"
+	}
+}
