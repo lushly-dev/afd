@@ -297,7 +297,7 @@ pub(crate) const HOLD: &str = "store-documents-hold";
 /// The inputs its journal digest keeps: none is content.
 pub(crate) const HOLD_KEPT: &[&str] = &["space", "collection"];
 /// `collection` names no collection of the space that is configured as the person's own.
-const STORE_COLLECTION_NOT_OWN: &str = "STORE_COLLECTION_NOT_OWN";
+pub(crate) const STORE_COLLECTION_NOT_OWN: &str = "STORE_COLLECTION_NOT_OWN";
 
 struct HoldHandler {
     workspace: Arc<Workspace>,

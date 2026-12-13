@@ -31,8 +31,12 @@ mod unsealed;
 #[cfg(feature = "testkit")]
 mod test_env;
 
+#[cfg(feature = "testkit")]
+pub(crate) use preview::CONFIRMATION_PREVIEW_FAILED;
 pub use process::{run_main, run_process};
 pub use prompt::Console;
+#[cfg(feature = "testkit")]
+pub(crate) use stdin::INPUT_TOO_LARGE;
 use store_flags::{normalize_command_flags, rewrite_store_move_flags};
 use unsealed::should_run_direct_cli;
 

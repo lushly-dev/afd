@@ -44,6 +44,8 @@ mod usage;
 mod versions;
 
 #[cfg(feature = "testkit")]
+pub mod guide_reference;
+#[cfg(feature = "testkit")]
 pub use moves::record::register_move_pause_hook;
 #[cfg(feature = "testkit")]
 pub mod testkit;

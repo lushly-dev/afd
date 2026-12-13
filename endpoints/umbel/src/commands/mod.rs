@@ -12,6 +12,8 @@ mod event_ack;
 mod event_list;
 mod event_rebuild;
 mod person_page;
+#[cfg(feature = "testkit")]
+pub(crate) use person_page::PERSON_PAGE_BIND_FAILED;
 mod plugin_check;
 mod plugin_list;
 mod plugin_manifest_upgrade;
@@ -40,6 +42,11 @@ mod store_move;
 mod store_rebind;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_records;
+#[cfg(all(
+    feature = "testkit",
+    any(feature = "store-embedded", feature = "store-postgres")
+))]
+pub(crate) use store_records::STORE_COLLECTION_NOT_OWN;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 mod store_records_eval;
 mod store_rekey;

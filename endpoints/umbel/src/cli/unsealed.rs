@@ -22,6 +22,10 @@ use crate::workspace::Workspace;
 /// Whether `command` runs locally without opening or locating a workspace, so a CLI [`super::Forward`]
 /// must never intercept it (phase 7 specification, sections 1.7 and 7.5).
 pub(super) fn is_workspace_free(command: &str) -> bool {
+    #[cfg(feature = "testkit")]
+    if command == "guide-reference" {
+        return true;
+    }
     matches!(
         command,
         "plugin-manifest-upgrade" | "plugin-new" | "plugin-check"
@@ -52,6 +56,8 @@ where
         "plugin-check" => {
             Ok(Box::pin(run_plugin_check(input, configure, environment, writers)).await)
         }
+        #[cfg(feature = "testkit")]
+        "guide-reference" => Ok(Box::pin(run_guide_reference(input, environment, writers)).await),
         _ => {
             let _ = (flag, configure);
             Err(input)
@@ -228,6 +234,32 @@ where
     }
     run_unsealed(
         crate::commands::plugin_check(setup.compiled),
+        input,
+        environment,
+        writers,
+    )
+    .await
+}
+
+/// `guide-reference` on the command line (phase 7 specification, section 7.4; development only,
+/// behind `testkit`): writes `manifest.md`, `grants.md` and `errors.md` from the binary's tables.
+#[cfg(feature = "testkit")]
+async fn run_guide_reference(
+    input: Input,
+    environment: &Environment,
+    writers: &mut Writers<'_>,
+) -> i32 {
+    let Some(mut input) = read_input(input, environment, writers) else {
+        return 1;
+    };
+    if let Some(dir) = input.get("dir").and_then(Value::as_str)
+        && !dir.is_empty()
+    {
+        let absolute = environment.cwd.join(dir).display().to_string();
+        input["dir"] = Value::String(absolute);
+    }
+    run_unsealed(
+        crate::guide_reference::command(),
         input,
         environment,
         writers,

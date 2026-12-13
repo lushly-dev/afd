@@ -433,6 +433,9 @@ export const WORKFLOW_GRAPH = {
 			'cargoConfig',
 		],
 		extra: [
+			// Phase 7 step 7 (D255, section 9.2): guide changes run the `guides` job without
+			// widening other Umbel doc edits or `umbel-release-build.yml`.
+			'endpoints/umbel/docs/guides/**',
 			'foundations/specimen/defaults/pack/**',
 			'foundations/specimen/fixtures/pack/**',
 			'foundations/specimen/schema/pack/**',

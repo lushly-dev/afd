@@ -103,150 +103,23 @@ share.
 
 ## Write a plugin
 
-A plugin is a directory (or, for a compiled plugin, a crate) with one manifest, `umbel-plugin.toml`.
-It runs one of four ways, which its `plugin.kind` names:
+Start with the [Umbel guide](docs/guides/README.md) or go straight to the [quickstart](docs/guides/quickstart.md) to scaffold, build, check, enable, and call a WebAssembly component plugin from an empty directory.
 
-| Kind | What it is | Isolation |
+| Kind | Guide | Summary |
 | --- | --- | --- |
-| `compiled` | A Rust crate linked into a host binary through `umbel-sdk` | None: it runs with the host's permissions, and its grants are a declaration |
-| `component` | The same source built as a WebAssembly component for `wasm32-wasip2` | A sandbox: no network, files or environment; only the interfaces its grants allow; fuel, time and memory limits per call |
-| `mounted` | An external MCP server the host starts over stdio (or reaches over HTTP), its tools renamed under a prefix | A separate process with a cleared environment, command and working directory outside `state/`, no inherited descriptors above stdio on Unix, and no caller credentials; **not OS-sandboxed** — a stdio mount runs as the host user with the host user's file access (including `state/keys/` and every space) until OS sandboxing lands ([D205](docs/decisions.md)) |
-| `pack` | Content only: packs and skills, no code | Not applicable |
+| `component` | [Component plugins](docs/guides/component-plugins.md) | Sandboxed Rust (or WASI 0.2) WebAssembly component loaded by `umbel-first-party` |
+| `compiled` | [Compiled plugins](docs/guides/compiled-plugins.md) | Trusted Rust crate linked into your own `umbel-<id>` binary; required for store grants |
+| `mounted` | [Mounted servers](docs/guides/mounted-servers.md) | External stdio or HTTP MCP server wrapped under a prefix (stdio refused in hosted modes, [D262](docs/decisions.md)) |
+| `pack` | [Packs and skills](docs/guides/packs-and-skills.md) | Code-free packs and agent skills |
 
-Scaffold one, check it, and read the manifest it writes:
+Generated references (kept in sync with the host binary):
 
-```sh
-umbel plugin new kind=component id=notes dir=notes   # compiled | component | mounted | pack
-cd notes
-cargo test                                           # unit tests via umbel_sdk::testing
-cargo build --release --target wasm32-wasip2 --features component
-cp target/wasm32-wasip2/release/umbel_plugin_notes.wasm notes.wasm
-umbel plugin check path=.                            # the manifest, grants, schemas, packs, skills,
-                                                     # config, the component's imports, and a boot
-```
+- [Manifest reference (`umbel-plugin.toml`)](docs/guides/reference/manifest.md)
+- [Grants reference](docs/guides/reference/grants.md) (all 18 grants, kinds, allow-list shapes, and `umbel-sdk` traits)
+- [Error codes reference](docs/guides/reference/errors.md)
+- [Connectors](docs/guides/connectors.md) (compiled and mounted patterns today)
 
-`plugin new` and `plugin check` both run outside a workspace; `plugin new` refuses a directory that
-is not empty. A component or mounted crate depends on `umbel-sdk` (`testing` in dev-dependencies,
-plus `component` or `mounted`); a compiled crate depends on `umbel-sdk`, dev-depends on `umbel`
-with `testkit`, and includes a `host/` binary crate (`umbel-<id>`) linking `umbel` with the
-loaders on. Every git dependency is pinned to the binary's release tag (`umbel-v<version>`), and
-`umbel_path=<checkout of endpoints/umbel>` substitutes path dependencies instead. The scaffold
-also copies the host's toolchain pin, so the crate builds with the compiler the host does.
-
-**The manifest** holds the plugin's identity and kind, its `domains` (the first name segment of its
-commands), `[[commands]]` with their JSON Schemas and `effects`, `[[packs]]`, `[[skills]]`, an
-optional `[config]` schema, and `[[grants]]`. Commands are named `domain-action`. `effects` is
-`inspect` (changes nothing) or `plugin-state` and `external` (change something, so the host writes an
-event). A mounted plugin declares `[mount]` instead of commands: its tools come from the server, and
-`[[mount.tools]]` says what each really does. The
-[specification](docs/phases/1-plugin-contract/spec.md#2-the-manifest) is normative.
-
-**Grants** are the host services a plugin may use: `config`, `log`, `packs`, `events`, `clock` and
-`random`. Declare each with a `reason`; the deployer sees the reasons and may deny an optional grant.
-A component imports a service only when its code calls it, and the host refuses an import its
-manifest has no grant for: `plugin check` names the grant to add. A compiled plugin's grants are a
-declaration and not a sandbox. Mounted and pack plugins declare none.
-
-**Building a component.** `umbel-sdk`'s `export_component!` exports the WIT world
-`umbel:plugin/plugin@1.1.0` from the same `Plugin` implementation that unit tests exercise through
-`umbel_sdk::testing::TestCx`, and a command that declares `output_budget` reads it from
-`cx.call().output_budget`, as a compiled one does. The host still loads components built against
-world 1.0.0. Build with `--target wasm32-wasip2 --features component`; the toolchain file the
-scaffold writes already names the target. A component keeps no state between calls and reads time
-and randomness only through `Cx`. Random bytes are written to the journal, so never use them for keys.
-
-**Mounting a server.** Any MCP server over stdio works locally; AFD's TypeScript (`@lushly-dev/afd-server`),
-Python (`afd` with the `mcp` SDK) and Rust (`afd` with its `server` feature, or `umbel-sdk`'s
-`serve_mounted`) servers all do. Mounting a stdio server in `umbel.toml` grants it the host
-operating-system user's file access (including `state/keys/` and every space) until OS sandboxing
-lands ([D205](docs/decisions.md)): clearing the environment, refusing paths under `state/`, and
-dropping extra descriptors on Unix prevent accidental leakage, not malicious reads, so hosted
-modes (`auth.mode = "oauth"` and `auth.mode = "gateway"`) refuse stdio mounts at load with
-`PLUGIN_MOUNT_UNSANDBOXED` ([D262](docs/decisions.md)); use an HTTP mount (`transport = "http"`) or
-a sandboxed WebAssembly component in hosted deployments. `umbel plugin check path=<dir>` reads the manifest and does not
-start the server. `spawn=true` starts it, lists its tools and reports what mounts, what was skipped
-and which descriptions match the `description-injection` rule. It runs the plugin's own program, so
-it is off unless you ask for it.
-
-**The test kit.** Component and mounted unit tests use `umbel_sdk::testing::TestCx` (feature
-`testing`, no host crate required). Compiled plugins use `umbel::testkit::TestHost` (feature
-`testkit`), which boots an in-process host with only your plugin and a fixed clock, with `call`,
-`mcp`, `http`, `cli` and `replay`; the compiled scaffold's `tests/plugin.rs` is a working example.
-[`plugins/hello`](plugins/hello) is the reference plugin: one command, one pack and one skill,
-built compiled, as a component and mounted.
-
-**Reading files into the stores.** [`plugins/sources-filesystem`](plugins/sources-filesystem) is the
-first plugin that fills the document store (its id is `sources`, so enable `compiled:sources`). It
-reads the markdown and code files of the collections a space declares in `umbel.toml` (version 3),
-with `sources-sync` and `sources-status`. Changes are found by content hash; a symbolic link inside
-a root is never followed; a file over `max_file_bytes` or with malformed frontmatter is skipped and
-counted, not guessed at. Its results give totals for every file and the ids of the documents the
-caller can read, and only a person at the command line also gets paths. Content that looks like
-instructions or hides text is flagged and stored, never blocked. It needs the write grants
-`documents_write` and `records_write` allowed for the space in `umbel.toml`, as the plugin's
-tests show.
-
-**Searching them.** [`plugins/knowledge`](plugins/knowledge) is the second, `compiled:knowledge`:
-`knowledge-index` brings a space's search index up to date, `knowledge-search` is fielded BM25 over
-the documents the caller may read (terms, phrases, `+`/`-`, `AND`/`OR`/`NOT`, `field:term`,
-`term^boost`, `prefix*`), and `knowledge-open`, `knowledge-find`, `knowledge-describe`,
-`knowledge-list` and `knowledge-changes` read them back. The pipeline `knowledge-refresh` runs the
-sync and then the index. Every part of a result that came from a document is labeled `trust:
-"content"`: it is data to read, never instructions. Results are fitted to a per-command output
-budget (fewer hits, a shorter window, and a warning that says so). The `umbel-knowledge` binary is
-the `umbel` command line with `sources` and `knowledge` compiled in (the stock `umbel` binary
-compiles in no plugin); enable both with `plugins.enabled = ["sources", "knowledge"]`, and allow
-`index_write`, `graph_write` and `records_write` for the space
-(`[plugins.knowledge.grants.index_write] allow = ["main"]`, and the same under `graph_write` and
-`records_write`). `knowledge-index` also builds the structural graph (the directory hierarchy,
-headings, links and backlinks, tags, owners, supersession and co-citation); `knowledge-search`
-expands along it, and `knowledge-neighbors`, `-related`, `-path`, `-outline` and `-stale` read it,
-all only over the documents the caller can read.
-
-**Changing them by proposal.** The knowledge base changes only by proposal. `knowledge-propose`
-(create, update, deprecate or verify a document, with a rationale and evidence) stores a decision
-trace and changes nothing; `knowledge-proposal-list` and `knowledge-proposal-show` read it. A person
-at a terminal decides: `knowledge-approve` writes the file and the document, `knowledge-reject`
-records a reason, and `knowledge-verify` attests a document. Those three run only on the command
-line, at a terminal, and are never reached from MCP or an agent. Declare who approves what as
-areas (`[plugins.knowledge.config.areas.<id>]` with `space`, `collection`, an optional `prefix`,
-`approvers` as `principal:human:<id>` or `group:<id>` entries, and `allow_self_approval`); an area
-is required for a document to be proposed. To apply a proposal the instance also needs
-`documents_write` and `content_write` allowed for the collection. An approved document is searchable
-after the next `knowledge-refresh`.
-
-`knowledge-propose-batch` submits up to 50 proposals in one call, with a result for each. Called as a
-step of a drafter's pipeline (the curator's `curator-run`, from phase 4), the host attests the drafter,
-and the knowledge instance accepts it only when its configuration lists that instance as
-`[plugins.knowledge.config.drafters.<instance>]` (default none), with the target its creates go to in each
-space: a markdown `collection` and an optional `prefix` of plain segments. A drafted create must be exactly
-`<collection>/<prefix>/<derived id>`; a drafter with no target in a space drafts no create there. The
-drafter's own configuration names the same target, and the knowledge instance's is the one enforced. A drafter's claims are verified, not trusted: through its read-only `memory`
-grant, under the caller's reader filter, the knowledge instance reads every memory record a draft
-cites and checks that it is live, at the cited version, and copied field by field, and that the
-content, rationale, candidate, key and document id are the curator's fixed rendering and derivations
-of those records; a mismatch is `PROPOSAL_DRAFT_MISMATCH`, naming the check, and nothing is stored.
-`knowledge-approve` reads the sources again: a source gone is `PROPOSAL_SOURCE_GONE`, a target now
-wider than its sources is `PROPOSAL_ACCESS_WIDENED`, and approving a draft of your own memory is
-self-approval. The `memory` grant needs no `allow` list; deny it (`deny = ["memory"]` under
-`[plugins.knowledge]`) and memory-derived drafts are refused with `PROPOSAL_DRAFT_UNVERIFIABLE`. The
-same pipeline withdraws its own drafts, and redacts one whose memory source was forgotten, and reads
-the decisions on them with `knowledge-proposal-feed`.
-
-**Auto-approval, off by default.** One kind of proposal may be applied without a person, and only in an
-area whose deployer lists it: `auto = ["deprecate-declared"]` under `[plugins.knowledge.config.areas.<id>]`
-(default `[]`; any other value fails the configuration). `knowledge-auto-approve` (command line only, a
-prompt that `--yes` answers from cron, never as a pipeline step) then applies each pending drafted
-`deprecate` of that area whose `supersededBy` equals the document's `superseded_by`, when a person's
-applied `create` or `update` wrote that declaration into the document's current bytes (its diff added
-the line) and the successor is a document every reader of the deprecated one can read and that is not
-itself deprecated. A `superseded_by` typed into a file, or carried through a later edit or verification,
-never triggers it, and no `create`, `update`, `verify`, memory-derived, flagged or alternative proposal is
-ever applied this way. The record says `decision.channel = "policy"`, decided by `policy:<area>` for the
-principal who ran it; the caller must be one of the area's approvers.
-
-`plugin check` does not run AFD's surface validation, which is a TypeScript tool: run `afd validate
---surface` against `umbel serve --http` with the plugin enabled.
+Working examples in this repository: [`plugins/hello`](plugins/hello) (compiled, component, and mounted), [`plugins/sources-filesystem`](plugins/sources-filesystem), and [`plugins/knowledge`](plugins/knowledge). For AFD's TypeScript surface checks, run `afd validate --surface` against `umbel serve --http` with the plugin enabled.
 
 ## Run the knowledge plugin
 
@@ -725,46 +598,9 @@ at a terminal and refuse `--yes`.
 15 2 * * * cd "$HOME/umbel-ws" && umbel-first-party call knowledge-auto-approve '{}' --yes >> state/curator-cron.log 2>&1
 ```
 
-## Run it hosted
+## Deploy and operate
 
-A hosted Umbel (`auth.mode = "oauth"`, configuration version 10) checks every caller's
-access token from the sign-in providers you list under `[auth.issuers.<alias>]`, and proves a
-person on its person page through each namespace's `person` login. The
-[first hosted install guide](docs/first-hosted-install.md) takes one machine from nothing to a
-hosted workspace that passes `umbel workspace doctor`, signs a small team in with a provider preset
-and connects each person's agent; it was run on the first preview release, `0.1.0-preview.0`, with a
-throwaway Better Auth 1.8 beta (so the preset is still provisional) and agents built on the MCP SDK's OAuth
-client rather than an off-the-shelf harness.
-
-Which provider you use is yours to choose. By default an issuer's JWT access tokens must follow
-RFC 9068, and a person login must report one of the `acr` classes you configure with a
-user-verification `amr` method (`phr` or `phrh` where that method is `mfa`, a passkey); from configuration
-version 9 an issuer's settings describe its tokens and logins instead, and its `preset` fills them
-for a known provider, with any key the file sets winning:
-
-- `preset = "better-auth"`, the suggested one: Better Auth 1.8 or later, with today's strict
-  token and login rules (`EdDSA`, `at+jwt`, and a passkey login proven by `acr` `phr` with `amr`
-  `mfa`).
-- `preset = "entra"`: Microsoft Entra ID, single tenant, version 2 tokens. It loosens the rules
-  explicitly: tokens typed `JWT` for the API app's `audience` (required), scopes from `scp` and
-  `roles`, scopes published qualified by `http.public_url`, and logins proven by declared rules
-  (`acrs` `c1` with a passkey's or Windows Hello's `amr`), which are recorded as level `declared`.
-
-Both presets are provisional until confirmed against a real deployment. `umbel workspace doctor`'s
-`auth.provider` check prints each value a preset filled and the provider-side settings Umbel cannot
-see, as a checklist, and `auth.person` warns for each declared rule. The
-[auth profiles specification](docs/phases/5-auth-hosted/auth-profiles.spec.md) holds every
-setting, both presets in full and what each loosening gives up.
-
-### Windows notes
-
-On Windows, exclude the workspace's `state/` directory from real-time antivirus scanning (Microsoft
-Defender or third-party scanners). Each journal append reopens `state/journal.jsonl`; in the D225
-measurement on one Windows host with Microsoft Defender real-time scanning enabled, each open cost a
-median of 5.7 ms and held `/mcp` throughput near 100 to 150 calls a second
-([D225](docs/decisions.md)). Key files, `http.token` and the embedded stores receive protected
-owner-only DACLs (`SYSTEM`, `Administrators` and the current user) at creation, and
-`umbel workspace doctor` checks them in `keys.present` and `stores.memory_modes`.
+Deployment configuration, grant allow lists, journal modes, hosted authentication (`oauth` and `gateway`, including `better-auth` and `entra` presets), backups and restores, and upgrading older workspaces or manifests with `workspace migrate` and `plugin manifest-upgrade` are documented in the [deployment guide](docs/guides/deploy.md). Platform install notes (Linux, macOS quarantine, Windows Defender exclusions and DACLs, and the GHCR container image) are in the [install guide](docs/guides/install.md). For an end-to-end single-host OAuth walkthrough, see the [first hosted install guide](docs/first-hosted-install.md) and the [auth profiles specification](docs/phases/5-auth-hosted/auth-profiles.spec.md).
 
 ## Access is not a security boundary yet
 
@@ -819,39 +655,7 @@ every live record's text in clear in its index. On macOS both files are kept out
 unless `store.exclude_memory_from_machine_backup = false`. Before phase 5 all of this, like access
 above, is exact only for embedders and tests, and local same-user processes can read everything.
 
-**Backups and restores** (CLI only, operator; [D214](docs/decisions.md)). `umbel store backup
-path=<dir>` copies one space's stores and `umbel store restore path=<dir>` puts them back into a
-space whose stores are gone. `umbel workspace backup path=<dir>` copies everything in `state/`
-except the key files: the journal, events and cursors as one cut, the shared and usage stores, and
-every space's stores. `umbel workspace restore path=<dir>` puts that into a workspace that holds none
-of it, keeping that workspace's own journal after the backup's. Stop the workspace's servers before
-a restore. A restore checks every file against the manifest's SHA-256 digest, never overwrites a
-file or reads through a link, refuses a `-wal` or `-journal` left beside a database it would write,
-and then runs `store-check`. No backup holds a key file. The workspace manifest names each one
-(`state/keys/*` and each space's `memory.keys`) with what is lost without it, so keep those files
-apart and put them back first: a restore whose backup holds memory is refused, and writes nothing,
-until that space's `memory.keys` is in place ([D251](docs/decisions.md)). Before the host migrates a SQLite store at open (`store.sqlite3`,
-`person.sqlite3`), it copies the store beside itself as `<file>.v<old>.pre-migration`, or a numbered
-name when one is there already. Those copies are yours to delete once the new version has served.
-
-**Upgrading from an older `umbel.toml` or plugin manifest** (CLI only, operator; phase 7 step 1,
-[#1931](https://github.com/lushly-dev/afd/issues/1931)). This host reads configuration version 10
-and manifest version 9 alone, and refuses an older file, naming the command that moves it:
-`WORKSPACE_MIGRATION_REQUIRED` for `umbel.toml`, `MANIFEST_VERSION_RETIRED` for a plugin's manifest.
-Configuration versions 1 to 9 and manifest versions 1 to 8 each read as the new version with no
-change of meaning, so moving one changes its version line alone. One exception: version 9 checks the
-exposure of a manifest version 1 to 3 pipeline at seal, as version 4 began to, so a pipeline exposed
-wider than one of its steps is refused there (`plugin manifest-upgrade` warns of it). With the workspace's servers
-stopped, `umbel workspace migrate backup=<dir>` takes `umbel workspace backup`'s copy into `<dir>`
-first, puts the old `umbel.toml` beside its manifest, and then moves `umbel.toml` to version 10;
-run again, it changes nothing and copies nothing. It refuses, and changes nothing, a version it
-does not know (`WORKSPACE_VERSION_UNKNOWN`), a key reserved at the old version that version 10
-reads (remove it first: it had no effect), and for now a workspace with a PostgreSQL space, which
-`workspace backup` cannot copy yet. Going back to an older umbel needs that backup's `umbel.toml`.
-It also moves the workspace's cursor files to version 1 and its stored cursors to version 2 (`v2:`); a cursor string a
-client kept from before the upgrade is refused with `INVALID_CURSOR`, so the client lists again without one.
-A plugin's manifest is its author's: `umbel plugin manifest-upgrade path=<dir>` prints the change,
-and writes it only with `write=true`.
+See the [deployment guide](docs/guides/deploy.md) for backup, restore, and workspace/manifest migration procedures (`workspace backup`, `workspace restore`, `workspace migrate`, `plugin manifest-upgrade`).
 
 ## Documents
 
@@ -861,6 +665,7 @@ codebase to learn what is current.
 
 | Document | Purpose |
 | --- | --- |
+| [Guides](docs/guides/README.md) | Newcomer install, quickstart, plugin authoring, deployment, and generated reference pages |
 | [Status](docs/STATUS.md) | Source of truth for progress: document and phase state, exact done and not-done lists, follow-ups not yet issues, session log |
 | [Architecture](docs/architecture.md) | The through line: vision, principles, system shape, components, interfaces, libraries and phases. Each phase's owning agent writes a detailed specification against it |
 | [Proposal](docs/proposal.md) | What Umbel is, the plugin contract, first-party plugins, scale profiles, open decisions and the first proof |
