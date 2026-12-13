@@ -12,6 +12,7 @@ import {
   createAnchorName,
   LazyFallbackPositionController,
 } from "../shared/overlay-anchor";
+import { TriggerPress } from "../shared/trigger-press";
 import { violetActionTokenDefaults } from "../theme/violet-token-defaults";
 import type { VioletMenuItem } from "./violet-menu-item";
 
@@ -106,7 +107,8 @@ const template = html<VioletMenu>`
     <span class="anchor" part="anchor">
         <slot
             name="trigger"
-            @click="${(x) => x.handleTriggerClick()}"
+            @pointerdown="${(x) => x.handleTriggerPointerDown()}"
+            @click="${(x, c) => x.handleTriggerClick(c.event as MouseEvent)}"
             @keydown="${(x, c) => x.handleTriggerKeydown(c.event as KeyboardEvent)}"
         ></slot>
     </span>
@@ -174,6 +176,7 @@ export class VioletMenu extends FASTElement {
    * that follows carries it out.
    */
   #cause: string | null | undefined = undefined;
+  #triggerPress = new TriggerPress();
 
   public constructor() {
     super();
@@ -199,6 +202,7 @@ export class VioletMenu extends FASTElement {
     this.#clearTypeAhead();
     this.#fallbackPosition.stop(this.#panel);
     this.#cause = undefined;
+    this.#triggerPress.reset();
     super.disconnectedCallback();
   }
 
@@ -246,14 +250,32 @@ export class VioletMenu extends FASTElement {
   /* -------------------------------------------------------------- */
 
   /**
-   * Handles click on the trigger slot. Toggles the menu.
+   * Handles pointerdown on the trigger slot: notes whether the press begins with the menu open.
+   * Returns `true` so the template's binding keeps the press's default: focus and mouse events.
    */
-  public handleTriggerClick(): void {
+  public handleTriggerPointerDown(): boolean {
+    this.#triggerPress.down(this.#panel);
+    return true;
+  }
+
+  /**
+   * Handles click on the trigger slot. Toggles the menu, unless the pointer press that made the
+   * click has already light-dismissed it, which is then the trigger's close (#4623).
+   */
+  public handleTriggerClick(event?: MouseEvent): void {
     const panel = this.#panel;
-    if (panel) {
-      this.#cause = "trigger";
-      panel.togglePopover();
+    if (!panel) {
+      this.#triggerPress.reset();
+      return;
     }
+    if (this.#triggerPress.closedBy(event, panel)) {
+      if (this.open) {
+        this.#cause = "trigger";
+      }
+      return;
+    }
+    this.#cause = "trigger";
+    panel.togglePopover();
   }
 
   /**

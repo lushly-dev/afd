@@ -11,6 +11,7 @@ import {
   createAnchorName,
   LazyFallbackPositionController,
 } from "../shared/overlay-anchor";
+import { TriggerPress } from "../shared/trigger-press";
 import { violetSurfaceTokenDefaults } from "../theme/violet-token-defaults";
 
 let violetPopoverId = 0;
@@ -112,7 +113,7 @@ const styles = css`
     }
 `;
 
-const template = html<VioletPopover>`<span class="anchor" part="anchor"><slot name="trigger" @click="${(x) => x.handleTriggerClick()}"></slot></span><div class="surface" part="surface" id="${(x) => x.surfaceId}" popover="auto" @toggle="${(x, c) => x.handleToggle(c.event as ToggleEvent)}"><slot></slot></div>`;
+const template = html<VioletPopover>`<span class="anchor" part="anchor"><slot name="trigger" @pointerdown="${(x) => x.handleTriggerPointerDown()}" @click="${(x, c) => x.handleTriggerClick(c.event as MouseEvent)}"></slot></span><div class="surface" part="surface" id="${(x) => x.surfaceId}" popover="auto" @toggle="${(x, c) => x.handleToggle(c.event as ToggleEvent)}"><slot></slot></div>`;
 
 /**
  * Generic anchored floating surface.
@@ -140,6 +141,7 @@ export class VioletPopover extends FASTElement {
    * that follows carries it out.
    */
   #cause: string | null | undefined = undefined;
+  #triggerPress = new TriggerPress();
 
   public constructor() {
     super();
@@ -167,6 +169,7 @@ export class VioletPopover extends FASTElement {
     this.#fallbackPosition.stop(this.#surface);
     this.#detachExternalAnchor();
     this.#cause = undefined;
+    this.#triggerPress.reset();
   }
 
   public openChanged(): void {
@@ -226,8 +229,14 @@ export class VioletPopover extends FASTElement {
     surface.togglePopover();
   }
 
-  public handleTriggerClick(): void {
-    this.#triggerToggle();
+  /** Returns `true` so the template's binding keeps the press's default: focus and mouse events. */
+  public handleTriggerPointerDown(): boolean {
+    this.#triggerPress.down(this.#surface);
+    return true;
+  }
+
+  public handleTriggerClick(event?: MouseEvent): void {
+    this.#triggerToggle(event);
   }
 
   public handleToggle(event: ToggleEvent): void {
@@ -304,6 +313,7 @@ export class VioletPopover extends FASTElement {
     }
 
     this.#externalAnchor = element;
+    element.addEventListener("pointerdown", this.#onTriggerPointerDown);
     element.addEventListener("click", this.#onTriggerClick);
   }
 
@@ -312,17 +322,35 @@ export class VioletPopover extends FASTElement {
       return;
     }
 
+    this.#externalAnchor.removeEventListener("pointerdown", this.#onTriggerPointerDown);
     this.#externalAnchor.removeEventListener("click", this.#onTriggerClick);
     this.#externalAnchor = null;
   }
 
-  readonly #onTriggerClick = (): void => {
-    this.#triggerToggle();
+  readonly #onTriggerPointerDown = (): void => {
+    this.handleTriggerPointerDown();
   };
 
-  /** A person's press of its trigger or external anchor, which always changes `open`. */
-  #triggerToggle(): void {
-    if (!this.#surface || !this.isConnected) {
+  readonly #onTriggerClick = (event: MouseEvent): void => {
+    this.#triggerToggle(event);
+  };
+
+  /**
+   * A person's click of its trigger or external anchor: toggles `open`, or confirms the close the
+   * pointer press that made the click has already made.
+   */
+  #triggerToggle(event?: MouseEvent): void {
+    const surface = this.#surface;
+    if (!surface || !this.isConnected) {
+      this.#triggerPress.reset();
+      return;
+    }
+    // A pointer press that began open has already light-dismissed the surface; the close is the
+    // trigger's. While `open` is still true that close's `toggle` is pending and takes the reason.
+    if (this.#triggerPress.closedBy(event, surface)) {
+      if (this.open) {
+        this.#cause = "trigger";
+      }
       return;
     }
     this.#cause = "trigger";

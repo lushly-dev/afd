@@ -197,4 +197,72 @@ describe("violet-popover's open state (#4226)", () => {
       ["open-change", { open: false, reason: "light-dismiss" }],
     ]);
   });
+
+  it("closes once on a pointer click of its trigger while open (#4623)", async () => {
+    const popover = await renderPopover(`
+            <violet-popover><button slot="trigger" type="button">Open</button>Body</violet-popover>
+        `);
+    const trigger = popover.querySelector("button") as HTMLButtonElement;
+    const surface = popover.shadowRoot?.querySelector(".surface") as HTMLElement;
+    const heard = listen(popover, ["open-change"]);
+    await userEvent.click(trigger);
+    await settled();
+    await userEvent.click(trigger);
+    await settled();
+    expect(surface.matches(":popover-open")).toBe(false);
+    expect(popover.open).toBe(false);
+    expect(heard).toEqual([
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "trigger" }],
+    ]);
+  });
+
+  it("closes once on a pointer click of its external anchor while open (#4623)", async () => {
+    const popover = await renderPopover(`
+            <button id="pointer-anchor" type="button">Anchor</button>
+            <violet-popover anchor="pointer-anchor">Body</violet-popover>
+        `);
+    const anchor = document.getElementById("pointer-anchor") as HTMLButtonElement;
+    const heard = listen(popover, ["open-change"]);
+    await userEvent.click(anchor);
+    await settled();
+    await userEvent.click(anchor);
+    await settled();
+    await userEvent.click(anchor);
+    await settled();
+    expect(popover.open).toBe(true);
+    expect(heard).toEqual([
+      ["open-change", { open: true, reason: "trigger" }],
+      ["open-change", { open: false, reason: "trigger" }],
+      ["open-change", { open: true, reason: "trigger" }],
+    ]);
+  });
+
+  it("keeps a pointer press's default, so its trigger takes focus", async () => {
+    const popover = await renderPopover(`
+            <violet-popover><button slot="trigger" type="button">Open</button>Body</violet-popover>
+        `);
+    const trigger = popover.querySelector("button") as HTMLButtonElement;
+    await userEvent.click(trigger);
+    await settled();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("opens on a keyboard click after a press on its open trigger was released elsewhere", async () => {
+    const popover = await renderPopover(`
+            <violet-popover><button slot="trigger" type="button">Open</button>Body</violet-popover>
+        `);
+    const trigger = popover.querySelector("button") as HTMLButtonElement;
+    popover.show();
+    await settled();
+    // A press that began on the open trigger, then a close it did not finish.
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, composed: true }));
+    popover.hide();
+    await settled();
+    const heard = listen(popover, ["open-change"]);
+    trigger.click();
+    await settled();
+    expect(popover.open).toBe(true);
+    expect(heard).toEqual([["open-change", { open: true, reason: "trigger" }]]);
+  });
 });
