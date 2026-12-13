@@ -37,7 +37,7 @@ fn main() -> ExitCode {
     let home = Home::resolve(|name| std::env::var(name).ok()).ok();
 
     let (secrets, imap_endpoint, smtp_endpoint, gmail_endpoint, unsubscribe_poster, transport_tag) =
-        match build_transport(is_meta) {
+        match build_transport(is_meta, home.as_ref()) {
             Ok(transport) => transport,
             Err(problem) => {
                 eprintln!("{}: {problem}", loam_mail::PROGRAM);
@@ -236,13 +236,17 @@ type Transport = (
 /// Builds the sign-in store and provider endpoints. Under `test-doubles`,
 /// honours `LOAM_MAIL_TEST_SECRETS` + `LOAM_MAIL_TEST_ENDPOINTS` (both or
 /// neither; loopback IP literals only; never silently falling back on empty or
-/// non-UTF-8 values). Without `test-doubles`, ignores both variables and always
-/// uses the real keychain and iCloud/Gmail endpoints.
-fn build_transport(is_meta: bool) -> Result<Transport, String> {
+/// non-UTF-8 values), and falls back to `<home>/test-doubles.json` when
+/// neither variable is set (for clean-environment launches such as desktop
+/// plugin supervision). Without `test-doubles`, ignores both variables and any
+/// fixture file and always uses the real keychain and iCloud/Gmail endpoints.
+fn build_transport(is_meta: bool, home: Option<&Home>) -> Result<Transport, String> {
     #[cfg(feature = "test-doubles")]
     if !is_meta
-        && let Some(config) =
-            loam_mail::doubles::config::TestDoubleConfig::from_env(|name| std::env::var_os(name))?
+        && let Some(config) = loam_mail::doubles::config::TestDoubleConfig::from_env_or_home(
+            |name| std::env::var_os(name),
+            home,
+        )?
     {
         let tag = config.transport_tag();
         let imap = Endpoint {
@@ -272,7 +276,7 @@ fn build_transport(is_meta: bool) -> Result<Transport, String> {
         ));
     }
     #[cfg(not(feature = "test-doubles"))]
-    let _ = is_meta;
+    let _ = (is_meta, home);
     Ok((
         Arc::new(Keychain),
         Endpoint::icloud(),

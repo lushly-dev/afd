@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -21,7 +21,7 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::home::{create_private_dir, create_private_file, open_private_file};
+use crate::home::{Home, create_private_dir, create_private_file, open_private_file};
 use crate::provider::http::{UnsubscribeOutcome, UnsubscribePoster};
 use crate::secrets::{Secrets, SecretsError};
 use crate::tokens::random_hex;
@@ -31,6 +31,89 @@ pub const TEST_SECRETS_VAR: &str = "LOAM_MAIL_TEST_SECRETS";
 
 /// Environment variable naming the loopback test endpoints JSON file.
 pub const TEST_ENDPOINTS_VAR: &str = "LOAM_MAIL_TEST_ENDPOINTS";
+
+/// Optional fixture file inside the engine's home directory (`<home>/test-doubles.json`)
+/// read by `test-doubles` builds when neither `LOAM_MAIL_TEST_SECRETS` nor
+/// `LOAM_MAIL_TEST_ENDPOINTS` is set (e.g., when launched under a clean environment
+/// that strips custom variables). Never compiled into release builds.
+pub const TEST_DOUBLES_FILE: &str = "test-doubles.json";
+
+/// Maximum byte size accepted for `<home>/test-doubles.json` and `LOAM_MAIL_TEST_ENDPOINTS`.
+const MAX_FIXTURE_BYTES: usize = 64 * 1024;
+
+/// Maximum byte size accepted for `LOAM_MAIL_TEST_SECRETS`.
+const MAX_SECRETS_BYTES: usize = 1024 * 1024;
+
+/// JSON schema of `<home>/test-doubles.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HomeTestDoubles {
+    endpoints: PathBuf,
+    secrets: PathBuf,
+}
+
+/// Opens `path` as a regular file without following symlinks, reparse points, or blocking on FIFOs.
+fn open_regular_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file: std::fs::File = {
+        use rustix::fs::{Mode, OFlags, open};
+        let fd = open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        fd.into()
+    };
+    #[cfg(windows)]
+    let file: std::fs::File = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: opens a symlink/junction/reparse point itself so the
+        // attribute check below rejects it rather than following it.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0x0020_0000)
+            .open(path)?
+    };
+    #[cfg(not(any(unix, windows)))]
+    let file: std::fs::File = std::fs::OpenOptions::new().read(true).open(path)?;
+
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "reparse points are refused",
+            ));
+        }
+    }
+    if meta.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a regular file",
+        ))
+    }
+}
+
+/// Reads UTF-8 text from a regular, non-link file capped at `max_bytes`.
+fn read_regular_text_bounded(path: &Path, max_bytes: usize) -> std::io::Result<String> {
+    let file = open_regular_no_follow(path)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("exceeds the {max_bytes}-byte limit"),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
 
 /// One loopback TCP endpoint (`host` IP literal + non-zero `port`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +199,7 @@ impl TestEndpoints {
     /// When the file cannot be read, is not valid JSON, or any endpoint host
     /// is not a loopback IP literal (`127.0.0.0/8` or `::1`) or has port 0.
     pub fn load(path: &Path) -> Result<ValidatedEndpoints, String> {
-        let text = std::fs::read_to_string(path).map_err(|error| {
+        let text = read_regular_text_bounded(path, MAX_FIXTURE_BYTES).map_err(|error| {
             format!(
                 "could not read {TEST_ENDPOINTS_VAR} at `{}`: {error}",
                 path.display()
@@ -193,7 +276,7 @@ impl FileSecrets {
     }
 
     fn read_map(&self) -> Result<BTreeMap<String, String>, SecretsError> {
-        match std::fs::read_to_string(&self.path) {
+        match read_regular_text_bounded(&self.path, MAX_SECRETS_BYTES) {
             Ok(text) => {
                 if text.trim().is_empty() {
                     return Ok(BTreeMap::new());
@@ -240,6 +323,9 @@ impl FileSecrets {
             create_private_dir(parent).map_err(|_| SecretsError::Refused)?;
         }
         let body = serde_json::to_string_pretty(map).map_err(|_| SecretsError::Refused)?;
+        if body.len() > MAX_SECRETS_BYTES {
+            return Err(SecretsError::Refused);
+        }
         let temp = self.unique_temp_path()?;
         let write_result = (|| -> std::io::Result<()> {
             let mut file = create_private_file(&temp)?;
@@ -347,6 +433,66 @@ impl TestDoubleConfig {
                     endpoints,
                 }))
             }
+        }
+    }
+
+    /// Reads `<home>/test-doubles.json` when present in `home`.
+    /// - Missing file -> `Ok(None)`.
+    /// - Symlink, directory, oversized file, invalid JSON, non-absolute path, or
+    ///   non-loopback endpoint -> `Err(...)` (fail closed; never fall back to real providers).
+    ///
+    /// # Errors
+    /// When the fixture file exists and cannot be read safely or fails validation.
+    pub fn from_home(home: &Home) -> Result<Option<Self>, String> {
+        let path = home.root().join(TEST_DOUBLES_FILE);
+        let text = match read_regular_text_bounded(&path, MAX_FIXTURE_BYTES) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "could not read `{}` (must be a regular, bounded UTF-8 file, never a symlink): {error}",
+                    path.display()
+                ));
+            }
+        };
+        let fixture: HomeTestDoubles = serde_json::from_str(&text).map_err(|error| {
+            format!("invalid test-doubles fixture `{}`: {error}", path.display())
+        })?;
+        if fixture.endpoints.as_os_str().is_empty() || !fixture.endpoints.is_absolute() {
+            return Err(format!(
+                "`{}` `endpoints` must be a non-empty absolute path",
+                path.display()
+            ));
+        }
+        if fixture.secrets.as_os_str().is_empty() || !fixture.secrets.is_absolute() {
+            return Err(format!(
+                "`{}` `secrets` must be a non-empty absolute path",
+                path.display()
+            ));
+        }
+        let endpoints = TestEndpoints::load(&fixture.endpoints)?;
+        Ok(Some(Self {
+            secrets: FileSecrets::new(fixture.secrets),
+            endpoints,
+        }))
+    }
+
+    /// Loads test-double wiring from environment variables first ([`Self::from_env`]),
+    /// falling back to `<home>/test-doubles.json` ([`Self::from_home`]) only when
+    /// neither environment variable is set.
+    ///
+    /// # Errors
+    /// Propagates any error from [`Self::from_env`] or [`Self::from_home`].
+    pub fn from_env_or_home(
+        variable: impl Fn(&str) -> Option<OsString>,
+        home: Option<&Home>,
+    ) -> Result<Option<Self>, String> {
+        if let Some(config) = Self::from_env(variable)? {
+            return Ok(Some(config));
+        }
+        match home {
+            Some(home) => Self::from_home(home),
+            None => Ok(None),
         }
     }
 
@@ -486,5 +632,251 @@ mod tests {
             .post_one_click("https://lists.example.com/u/1")
             .await;
         assert!(matches!(outcome, UnsubscribeOutcome::Failed(_)));
+    }
+
+    #[test]
+    fn from_home_reads_valid_fixture_and_env_takes_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+
+        // Missing fixture file returns Ok(None).
+        assert!(TestDoubleConfig::from_home(&home).unwrap().is_none());
+        assert!(
+            TestDoubleConfig::from_env_or_home(|_| None, Some(&home))
+                .unwrap()
+                .is_none()
+        );
+
+        let endpoints_path = dir.path().join("endpoints.json");
+        let secrets_path = dir.path().join("secrets.json");
+        std::fs::write(
+            &endpoints_path,
+            r#"{"imap":{"host":"127.0.0.1","port":1430},"smtp":{"host":"127.0.0.1","port":2525}}"#,
+        )
+        .unwrap();
+        let fixture = serde_json::json!({
+            "endpoints": endpoints_path,
+            "secrets": secrets_path,
+        });
+        std::fs::write(
+            home.root().join(TEST_DOUBLES_FILE),
+            serde_json::to_vec(&fixture).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = TestDoubleConfig::from_env_or_home(|_| None, Some(&home))
+            .unwrap()
+            .expect("fixture should load");
+        assert_eq!(loaded.endpoints.imap.port(), 1430);
+        assert_eq!(loaded.endpoints.smtp.unwrap().port(), 2525);
+        assert_eq!(loaded.secrets.path(), secrets_path.as_path());
+
+        // Environment variables take precedence over the home fixture.
+        let env_endpoints = dir.path().join("env-endpoints.json");
+        let env_secrets = dir.path().join("env-secrets.json");
+        std::fs::write(
+            &env_endpoints,
+            r#"{"imap":{"host":"127.0.0.1","port":1993}}"#,
+        )
+        .unwrap();
+        let from_env = TestDoubleConfig::from_env_or_home(
+            |name| match name {
+                TEST_ENDPOINTS_VAR => Some(env_endpoints.as_os_str().to_os_string()),
+                TEST_SECRETS_VAR => Some(env_secrets.as_os_str().to_os_string()),
+                _ => None,
+            },
+            Some(&home),
+        )
+        .unwrap()
+        .expect("env config should win");
+        assert_eq!(from_env.endpoints.imap.port(), 1993);
+
+        // Half-set env vars still fail closed even when the home fixture exists.
+        assert!(
+            TestDoubleConfig::from_env_or_home(
+                |name| (name == TEST_ENDPOINTS_VAR)
+                    .then(|| env_endpoints.as_os_str().to_os_string()),
+                Some(&home),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn from_home_refuses_relative_paths_unknown_fields_non_loopback_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("home"));
+        std::fs::create_dir_all(home.root()).unwrap();
+        let fixture_path = home.root().join(TEST_DOUBLES_FILE);
+
+        let endpoints_path = dir.path().join("endpoints.json");
+        let secrets_path = dir.path().join("secrets.json");
+        std::fs::write(
+            &endpoints_path,
+            r#"{"imap":{"host":"127.0.0.1","port":1430}}"#,
+        )
+        .unwrap();
+
+        // Relative path refused.
+        std::fs::write(
+            &fixture_path,
+            r#"{"endpoints":"endpoints.json","secrets":"secrets.json"}"#,
+        )
+        .unwrap();
+        assert!(TestDoubleConfig::from_home(&home).is_err());
+
+        // Unknown field refused.
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&serde_json::json!({
+                "endpoints": endpoints_path,
+                "secrets": secrets_path,
+                "extra": true,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(TestDoubleConfig::from_home(&home).is_err());
+
+        // Non-loopback endpoint in referenced file refused.
+        let bad_endpoints = dir.path().join("bad-endpoints.json");
+        std::fs::write(
+            &bad_endpoints,
+            r#"{"imap":{"host":"imap.mail.me.com","port":993}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&serde_json::json!({
+                "endpoints": bad_endpoints,
+                "secrets": secrets_path,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(TestDoubleConfig::from_home(&home).is_err());
+
+        // Oversized valid fixture file refused (would parse as valid JSON without the cap).
+        let big_fixture = format!(
+            "{}{}",
+            serde_json::to_string(&serde_json::json!({
+                "endpoints": endpoints_path,
+                "secrets": secrets_path,
+            }))
+            .unwrap(),
+            " ".repeat(MAX_FIXTURE_BYTES)
+        );
+        assert!(big_fixture.len() > MAX_FIXTURE_BYTES);
+        std::fs::write(&fixture_path, &big_fixture).unwrap();
+        assert!(TestDoubleConfig::from_home(&home).is_err());
+
+        // Directory at `<home>/test-doubles.json` refused.
+        std::fs::remove_file(&fixture_path).unwrap();
+        std::fs::create_dir(&fixture_path).unwrap();
+        assert!(TestDoubleConfig::from_home(&home).is_err());
+        std::fs::remove_dir(&fixture_path).unwrap();
+
+        // Oversized valid referenced endpoints file refused (valid JSON padded past the cap).
+        let big_endpoints = dir.path().join("big-endpoints.json");
+        let big_endpoints_json = format!(
+            r#"{{"imap":{{"host":"127.0.0.1","port":1430}}}}{}"#,
+            " ".repeat(MAX_FIXTURE_BYTES)
+        );
+        assert!(big_endpoints_json.len() > MAX_FIXTURE_BYTES);
+        std::fs::write(&big_endpoints, &big_endpoints_json).unwrap();
+        assert!(TestEndpoints::load(&big_endpoints).is_err());
+
+        // Directory referenced as endpoints or secrets refused.
+        let endpoints_dir = dir.path().join("endpoints-dir");
+        std::fs::create_dir(&endpoints_dir).unwrap();
+        assert!(TestEndpoints::load(&endpoints_dir).is_err());
+        std::fs::write(
+            &fixture_path,
+            serde_json::to_vec(&serde_json::json!({
+                "endpoints": endpoints_dir,
+                "secrets": secrets_path,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(TestDoubleConfig::from_home(&home).is_err());
+        std::fs::remove_file(&fixture_path).unwrap();
+
+        let secrets_dir = dir.path().join("secrets-dir");
+        std::fs::create_dir(&secrets_dir).unwrap();
+        assert!(matches!(
+            FileSecrets::new(&secrets_dir).get("icloud:a@example.com"),
+            Err(SecretsError::Refused)
+        ));
+
+        // Oversized valid secrets file refused on read, and `set` refuses writing past the cap
+        // without clobbering existing readable secrets.
+        let big_secrets = dir.path().join("big-secrets.json");
+        let big_secrets_json = format!(
+            r#"{{"icloud:a@example.com":"{}"}}"#,
+            "x".repeat(MAX_SECRETS_BYTES)
+        );
+        assert!(big_secrets_json.len() > MAX_SECRETS_BYTES);
+        std::fs::write(&big_secrets, &big_secrets_json).unwrap();
+        assert!(matches!(
+            FileSecrets::new(&big_secrets).get("icloud:a@example.com"),
+            Err(SecretsError::Refused)
+        ));
+
+        let capped_secrets_path = dir.path().join("capped-secrets.json");
+        let capped_secrets = FileSecrets::new(&capped_secrets_path);
+        capped_secrets.set("icloud:keep@example.com", "pw").unwrap();
+        let oversized_value = "y".repeat(MAX_SECRETS_BYTES);
+        assert!(matches!(
+            capped_secrets.set("icloud:too-big@example.com", &oversized_value),
+            Err(SecretsError::Refused)
+        ));
+        assert_eq!(
+            capped_secrets.get("icloud:keep@example.com").unwrap(),
+            Some("pw".to_string())
+        );
+
+        // Symlink fixture, symlinked endpoints, and symlinked secrets refused on Unix.
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.json");
+            std::fs::write(
+                &target,
+                serde_json::to_vec(&serde_json::json!({
+                    "endpoints": endpoints_path,
+                    "secrets": secrets_path,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&target, &fixture_path).unwrap();
+            assert!(TestDoubleConfig::from_home(&home).is_err());
+
+            // Symlinked endpoints referenced from a regular fixture file.
+            std::fs::remove_file(&fixture_path).unwrap();
+            let linked_endpoints = dir.path().join("linked-endpoints.json");
+            std::os::unix::fs::symlink(&endpoints_path, &linked_endpoints).unwrap();
+            std::fs::write(
+                &fixture_path,
+                serde_json::to_vec(&serde_json::json!({
+                    "endpoints": linked_endpoints,
+                    "secrets": secrets_path,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(TestDoubleConfig::from_home(&home).is_err());
+
+            // Symlinked secrets file refused on read.
+            let real_secrets = dir.path().join("real-secrets.json");
+            std::fs::write(&real_secrets, r#"{"icloud:a@example.com":"pw"}"#).unwrap();
+            let linked_secrets = dir.path().join("linked-secrets.json");
+            std::os::unix::fs::symlink(&real_secrets, &linked_secrets).unwrap();
+            assert!(matches!(
+                FileSecrets::new(&linked_secrets).get("icloud:a@example.com"),
+                Err(SecretsError::Refused)
+            ));
+        }
     }
 }
