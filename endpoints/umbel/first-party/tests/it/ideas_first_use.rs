@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use umbel::testkit::mcp::{Stdio, command_result};
+use umbel::workspace::MAX_COMPILED_TIMEOUT_MS;
 use umbel::{Host, HostBuilder};
 
 const README: &str = include_str!("../../../plugins/ideas/README.md");
@@ -543,8 +544,15 @@ async fn the_readme_local_instance_walks_from_capture_to_the_report() {
 async fn staging_500_and_applying_250_on_the_page_are_timed() {
     // The specification's follow-ups: staging 500 took 3.4 s and applying 250 about 5 s in a
     // debug build, to be measured again in a release build at the first use. Printed, not held:
-    // `cargo test --release -p umbel-first-party --test ideas_first_use -- --nocapture`.
-    let mut garden = Instance::start().await;
+    // `cargo test --release -p umbel-first-party --test it -- ideas_first_use:: --nocapture`.
+    //
+    // The largest deadline a workspace may set, for the 250 applied in one call on a loaded
+    // Windows debug runner.
+    let config = format!(
+        "{}\n[limits]\ncompiled_timeout_ms = {MAX_COMPILED_TIMEOUT_MS}\n",
+        readme_instance()
+    );
+    let mut garden = Instance::start_with(config).await;
     let ids = garden.capture(&beds(0, 500)).await;
     assert_eq!(ids.len(), 500);
     let proposals: Vec<Value> = ids
@@ -552,12 +560,21 @@ async fn staging_500_and_applying_250_on_the_page_are_timed() {
         .enumerate()
         .map(|(i, id)| affirm(id, if i < 250 { "east" } else { "west" }))
         .collect();
+    // One review, staged in calls of 100: each proposal is a `synchronous = FULL` commit, and
+    // 500 in one call passed the deadline on Windows beside this binary's other tests (#5054).
+    // `plugins/ideas/tests/it/review_apply.rs` covers 500 (`stage_max`) in one call.
+    let mut review = None;
+    let mut staged = Value::Null;
     let started = Instant::now();
-    let staged = garden
-        .call("ideas-review-stage", json!({ "proposals": proposals }))
-        .await;
+    for chunk in proposals.chunks(100) {
+        let mut input = json!({ "proposals": chunk });
+        if let Some(review) = &review {
+            input["review"] = Value::clone(review);
+        }
+        staged = data(&garden.call("ideas-review-stage", input).await).clone();
+        review = Some(staged["review"].clone());
+    }
     let staging = started.elapsed();
-    let staged = data(&staged).clone();
     assert_eq!(staged["staged"], 500);
     let east = staged["parts"]
         .as_array()
@@ -575,7 +592,9 @@ async fn staging_500_and_applying_250_on_the_page_are_timed() {
     let applied = garden.apply(&input).await;
     let applying = started.elapsed();
     assert_eq!(data(&applied)["applied"]["affirm"], 250, "{applied}");
-    eprintln!("staged 500 in {staging:?}; applied 250 in one decision in {applying:?}");
+    eprintln!(
+        "staged 500 in 5 calls of 100 in {staging:?}; applied 250 in one decision in {applying:?}"
+    );
 }
 
 /// The README's "Reading the page from another computer" (host-review A46 to A50): its

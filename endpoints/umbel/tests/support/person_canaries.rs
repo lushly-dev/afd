@@ -11,8 +11,8 @@ pub(super) fn assert_absent(dir: &Path, canaries: &[&str]) {
     for attempt in 1..=MAX_SCANS {
         match scan(dir, canaries) {
             Ok(()) => return,
-            // The running host can remove a temporary file while we walk. Start over so
-            // the next scan also checks any file that took its place.
+            // A file can disappear while we walk. Start over so the next scan also
+            // checks any file that took its place.
             Err((_, error)) if error.kind() == ErrorKind::NotFound && attempt < MAX_SCANS => {}
             Err((path, error)) => panic!(
                 "scanning {} for person-page canaries: {error}",
