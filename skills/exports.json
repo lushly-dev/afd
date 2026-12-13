@@ -64,26 +64,35 @@
 			"targets": ["endpoints/botcore/src/botcore/skills/gate-discipline/scripts/prove-added-js.mjs"]
 		}
 	],
-	"canonical": {
-		"owner": "botcore",
-		"root": "endpoints/botcore/src/botcore/skills",
-		"skills": [
-			"agent-config",
-			"bloat-sweeper",
-			"botcore-config",
-			"browser-automation",
-			"code-reviewer",
-			"disk-hygiene",
-			"docs-manager",
-			"gate-discipline",
-			"mcp-builder",
-			"plugin-builder",
-			"security-auditor",
-			"skill-manager"
-		],
-		"export": "wheel-and-sdist",
-		"resources": "complete-tree"
-	},
+	"canonical": [
+		{
+			"owner": "botcore",
+			"root": "endpoints/botcore/src/botcore/skills",
+			"skills": [
+				"agent-config",
+				"bloat-sweeper",
+				"botcore-config",
+				"browser-automation",
+				"code-reviewer",
+				"disk-hygiene",
+				"docs-manager",
+				"gate-discipline",
+				"mcp-builder",
+				"plugin-builder",
+				"security-auditor",
+				"skill-manager"
+			],
+			"export": "wheel-and-sdist",
+			"resources": "complete-tree"
+		},
+		{
+			"owner": "umbel",
+			"root": "endpoints/umbel/src/skills",
+			"skills": ["build-umbel-plugins", "setup-umbel"],
+			"export": "binary-embedded",
+			"resources": "complete-tree"
+		}
+	],
 	"profiles": {
 		"afd": {
 			"root": ".claude/skills",
@@ -105,6 +114,11 @@
 				{
 					"name": "build-mcp-servers",
 					"canonical": "mcp-builder"
+				},
+				{
+					"name": "build-umbel-plugins",
+					"canonical": "build-umbel-plugins",
+					"owner": "umbel"
 				},
 				{
 					"name": "configure-botcore",

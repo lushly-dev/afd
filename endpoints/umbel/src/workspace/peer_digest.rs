@@ -17,6 +17,7 @@ use super::journal_config::JournalConfig;
 use super::person::PersonConfig;
 use super::plugins_config::PluginsConfig;
 use super::records::ModelProvider;
+use super::skills_config::SkillsConfig;
 
 impl Config {
     /// Canonical JSON representation of every shared-deployment semantic field of [`Config`].
@@ -35,6 +36,7 @@ impl Config {
             profile,
             spaces,
             plugins,
+            skills,
             mcp,
             http,
             journal,
@@ -628,6 +630,8 @@ impl Config {
             instructions,
         } = mcp;
 
+        let SkillsConfig { host: skills_host } = skills;
+
         let RateLimits {
             ip_requests_per_minute,
             calls_per_minute,
@@ -742,6 +746,9 @@ impl Config {
                 "enabled": plugins_enabled,
                 "instances": plugins_json,
             },
+            "skills": {
+                "host": skills_host,
+            },
         })
     }
 }
@@ -779,5 +786,22 @@ mod tests {
             "changing meaning.weight must change peer digest"
         );
         assert_ne!(a, b_k, "changing meaning.k must change peer digest");
+    }
+
+    #[test]
+    fn skills_host_affects_canonical_peer_json() {
+        let enabled = ConfigFile::parse("config_version = 10\n")
+            .expect("parse default config")
+            .into_config(Path::new("."))
+            .expect("resolve default config");
+        let disabled = ConfigFile::parse("config_version = 10\n[skills]\nhost = false\n")
+            .expect("parse skills.host = false config")
+            .into_config(Path::new("."))
+            .expect("resolve skills.host = false config");
+        assert_ne!(
+            enabled.canonical_peer_json(),
+            disabled.canonical_peer_json(),
+            "changing skills.host must change peer digest"
+        );
     }
 }

@@ -84,7 +84,10 @@ pub use packs::{MAX_PACK_BYTES, MAX_PACK_FILES, PackManifest, PackReport, check_
 pub(crate) use pipelines::PipelineState;
 #[cfg(any(feature = "store-embedded", feature = "store-postgres"))]
 pub(crate) use record_services::scan_text as scan_record_text;
-pub(crate) use skills::{LoadedSkill, ORIGIN_FILE, origin_file};
+pub(crate) use skills::{
+    LoadedSkill, ORIGIN_FILE, SkillFile, SkillOrigin, digest, legacy_plugin_origin_file,
+    origin_file,
+};
 pub use skills::{MAX_SKILL_BYTES, MAX_SKILL_FILES, SkillReport, check_skill};
 pub use source::{CompiledCatalog, ResolvedSource, SourceSpec, resolve_source};
 pub use umbel_sdk::{
@@ -119,7 +122,8 @@ pub const PACK_VERSION: u32 = 1;
 /// The file a plugin's manifest is read from, at the root of its source.
 pub const MANIFEST_FILE: &str = "umbel-plugin.toml";
 
-/// First name segments the host owns: no plugin command or prefix may use one.
+/// First name segments the host owns: no command domain or mount prefix may use one, and no
+/// plugin id may be `umbel`.
 pub const HOST_DOMAINS: &[&str] = &[
     "workspace",
     "space",
@@ -128,6 +132,7 @@ pub const HOST_DOMAINS: &[&str] = &[
     "skill",
     "afd",
     "store",
+    "umbel",
 ];
 
 /// The grants of this host's catalog: phase 1's six, phase 2's ten (specification section 3.3)

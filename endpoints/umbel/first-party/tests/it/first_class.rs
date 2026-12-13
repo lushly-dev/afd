@@ -140,7 +140,7 @@ async fn the_six_plugins_suggest_five_first_class_tools_under_the_cap() {
             "{lane}"
         );
 
-        // Every plugin's skill, in `plugins.enabled` order.
+        // Every plugin's skill, in `plugins.enabled` order, followed by the two host skills.
         let skills = client.request("skills/list", json!({})).await;
         let names: Vec<_> = skills["result"]["skills"]
             .as_array()
@@ -157,6 +157,8 @@ async fn the_six_plugins_suggest_five_first_class_tools_under_the_cap() {
                 "context-guide",
                 "components-guide",
                 "curator-guide",
+                "setup-umbel",
+                "build-umbel-plugins",
             ],
             "{lane}"
         );

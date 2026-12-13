@@ -6,7 +6,7 @@
 
 Slice 3 of the [approach](https://github.com/lushly-dev/afd/issues/3700#issuecomment-7339151451)
 as the [owner decided it](https://github.com/lushly-dev/afd/issues/3700#issuecomment-7356587287).
-[`skills/setup-local/SKILL.md`](../../skills/setup-local/SKILL.md) is the skill an agent follows to
+[`skills/setup-local/SKILL.md`](../../src/skills/setup-umbel/SKILL.md) is the skill an agent follows to
 set up a local instance for Claude Code, outside `.claude/skills/` (decision 1). It holds no
 configuration or settings of its own: it asks for the workspace, whether to capture and the plugins
 (`memory` and `context`; `ideas` is slice 4), shows `init --plugins memory,context --dry-run` and

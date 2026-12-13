@@ -460,22 +460,105 @@ async fn the_listings_name_only_the_spaces_the_caller_reads() {
         "{text}"
     );
 
-    // cy reads none of the instance's spaces: it is not listed, its skill is not listed, and
-    // plugin-show answers as for an instance that does not exist.
+    // cy reads none of the instance's spaces: it is not listed, its plugin skill is not listed
+    // (only host skills, which hold no workspace data, appear), and plugin-show answers as for an
+    // instance that does not exist.
     let plugins = data(call(&running, &cy, "plugin-list", json!({})).await);
     assert_eq!(plugins["plugins"], json!([]), "{plugins}");
     let skills = data(call(&running, &cy, "skill-list", json!({})).await);
-    assert_eq!(skills["skills"], json!([]), "{skills}");
+    let cy_skills: Vec<(&str, &str)> = skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["origin"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        cy_skills,
+        [("setup-umbel", "host"), ("build-umbel-plugins", "host")],
+        "{skills}"
+    );
+    // In OAuth mode, cy can also list and fetch host skills over MCP Skills and Resources.
+    let mcp_listed =
+        support::oauth::modern(&running.client, "skills/list", json!({}), Some(cy.as_str()))
+            .await
+            .json();
+    let mcp_names: Vec<_> = mcp_listed["result"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["frontmatter"]["name"].as_str().unwrap())
+        .collect();
+    assert!(mcp_names.contains(&"setup-umbel"), "{mcp_listed}");
+    assert!(mcp_names.contains(&"build-umbel-plugins"), "{mcp_listed}");
+    let mcp_got = support::oauth::modern(
+        &running.client,
+        "skills/get",
+        json!({ "uri": "skill://build-umbel-plugins/SKILL.md" }),
+        Some(cy.as_str()),
+    )
+    .await
+    .json();
+    assert_eq!(
+        mcp_got["result"]["skill"]["frontmatter"]["name"], "build-umbel-plugins",
+        "{mcp_got}"
+    );
+    let mcp_read = support::oauth::modern(
+        &running.client,
+        "resources/read",
+        json!({ "uri": "skill://setup-umbel/SKILL.md" }),
+        Some(cy.as_str()),
+    )
+    .await
+    .json();
+    assert!(
+        mcp_read["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("name: setup-umbel"),
+        "{mcp_read}"
+    );
+    // Operator CLI `skill export` writes host skills in an OAuth workspace too.
+    let export_dir = support::tempdir();
+    let export_arg = format!("dir={}", export_dir.path().display());
+    let exported = support::cli_with(
+        running.dir.path(),
+        &["skill", "export", &export_arg],
+        support::Scripted::no_terminal(),
+        configure_cli,
+    )
+    .await;
+    assert_eq!(exported.code, 0, "{}", exported.stdout);
+    assert!(export_dir.path().join("setup-umbel/SKILL.md").exists());
+    assert!(
+        export_dir
+            .path()
+            .join("build-umbel-plugins/SKILL.md")
+            .exists()
+    );
     let hidden = call(&running, &cy, "plugin-show", json!({ "plugin": "probe" })).await;
     let missing = call(&running, &cy, "plugin-show", json!({ "plugin": "probf" })).await;
     let normalize = |reply: &Reply| stable(reply).replace("probf", "probe");
     assert_eq!(normalize(&hidden), normalize(&missing));
     assert!(hidden.text.contains("PLUGIN_NOT_FOUND"), "{}", hidden.text);
-    // ada does see them.
+    // ada does see them (plugin skill plus host skills).
     let plugins = data(call(&running, &ada, "plugin-list", json!({})).await);
     assert_eq!(plugins["plugins"][0]["id"], json!("probe"));
     let skills = data(call(&running, &ada, "skill-list", json!({})).await);
-    assert_eq!(skills["skills"][0]["name"], json!("probe-guide"));
+    let ada_skills: Vec<(&str, &str)> = skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["origin"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        ada_skills,
+        [
+            ("probe-guide", "plugin"),
+            ("setup-umbel", "host"),
+            ("build-umbel-plugins", "host"),
+        ],
+        "{skills}"
+    );
 
     // The operator sees everything.
     let run = support::cli_with(

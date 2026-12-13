@@ -190,7 +190,7 @@ async fn a_mounted_hello_serves_its_skill_from_the_plugin_directory() {
         .iter()
         .map(|skill| skill["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["hello-guide"]);
+    assert_eq!(names, ["hello-guide", "setup-umbel", "build-umbel-plugins"]);
 }
 
 #[tokio::test]
@@ -1206,9 +1206,16 @@ async fn two_instances_with_their_own_prefixes_serve_disjoint_commands_and_one_c
     assert_eq!(one.data.clone().unwrap()["greeting"], "Hello, A!");
     assert_eq!(two.data.clone().unwrap()["greeting"], "Hello, B!");
     assert_eq!(metadata(&one)["dev.umbel/plugin"]["id"], "h1");
-    // The plugin's skill is served once, however many instances mount it.
+    // The plugin's skill is served once, however many instances mount it (beside the two host skills).
     let skills = call(&host, "skill-list", json!({})).await.data.unwrap();
-    assert_eq!(skills["skills"].as_array().unwrap().len(), 1);
+    let plugin_skills: Vec<_> = skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|skill| skill["origin"] == "plugin")
+        .collect();
+    assert_eq!(plugin_skills.len(), 1, "{skills}");
+    assert_eq!(plugin_skills[0]["name"], "hello-guide");
 
     // Without their own prefixes the two instances would collide.
     let dir = workspace(&config(

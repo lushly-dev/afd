@@ -41,6 +41,7 @@ use super::records::{
     VerifiedAdmits, check_meaning_models, check_own_collections, collection_own, command_writable,
     space_standing,
 };
+use super::skills_config::SkillsConfig;
 use super::space::SpaceId;
 
 pub use super::config_version::{CONFIG_VERSION, CONFIG_VERSIONS, RETIRED_CONFIG_VERSIONS};
@@ -398,47 +399,15 @@ pub struct Config {
     pub record_quota: umbel_store::lane::RecordQuota,
     /// The backends, keyring and deployment, version 9 (D142); nothing acts on them yet.
     pub backends: super::backends::BackendsConfig,
+    /// `[skills]`, version 10 (phase 7 section 6.1, D254): host skills toggle.
+    pub skills: SkillsConfig,
     /// The command-writable collections, as `(space, collection)` (the records host
     /// specification, section 3), judged when the configuration was read:
     /// [`Config::command_writable`] answers from it.
     pub(super) command_writable: Vec<(SpaceId, String)>,
 }
 
-/// Values that override the file: flags first, then environment variables.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Overrides {
-    /// `--bind` or `UMBEL_HTTP_BIND`; loopback only, unless `http.bind` may be non-loopback.
-    pub http_bind: Option<String>,
-    /// `--log` or `UMBEL_LOG`, a `tracing` filter.
-    pub log_filter: Option<String>,
-    /// `--person-bind` or `UMBEL_HTTP_PERSON_BIND`: `http.person.bind`, the person page's own
-    /// listener in mode `gateway`, so several processes can serve one workspace (phase 5 section
-    /// 6.2, amendment from step 5b). Only where `[http.person]` is set.
-    pub http_person_bind: Option<String>,
-}
-
-impl Overrides {
-    /// The environment variables `UMBEL_HTTP_BIND`, `UMBEL_LOG` and `UMBEL_HTTP_PERSON_BIND`; an
-    /// empty one counts as unset.
-    pub fn from_env() -> Self {
-        let read = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
-        Self {
-            http_bind: read("UMBEL_HTTP_BIND"),
-            log_filter: read("UMBEL_LOG"),
-            http_person_bind: read("UMBEL_HTTP_PERSON_BIND"),
-        }
-    }
-
-    /// `self` where it has a value, else `lower`: `flags.or(Overrides::from_env())`.
-    #[must_use]
-    pub fn or(self, lower: Self) -> Self {
-        Self {
-            http_bind: self.http_bind.or(lower.http_bind),
-            log_filter: self.log_filter.or(lower.log_filter),
-            http_person_bind: self.http_person_bind.or(lower.http_person_bind),
-        }
-    }
-}
+pub use super::discovery::Overrides;
 
 /// Unknown and reserved keys found in a configuration file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -511,7 +480,8 @@ impl ConfigFile {
     pub fn scan_keys(&self) -> KeyScan {
         let scan = super::call_limits::known(self.version, self.scan_keys_as(self.version));
         let scan = super::record_limits::known(&self.table, self.version, scan);
-        super::backends::known(&self.table, self.version, scan)
+        let scan = super::backends::known(&self.table, self.version, scan);
+        super::skills_config::known(&self.table, self.version, scan)
     }
 
     /// The unknown and reserved keys, were the file of configuration version `version`.
@@ -744,6 +714,7 @@ impl ConfigFile {
             person: rest.person,
             record_quota,
             backends,
+            skills: rest.skills,
             command_writable: writable
                 .into_iter()
                 .map(|entry| (entry.space, entry.collection))
@@ -1095,6 +1066,7 @@ impl ConfigFile {
             .map(|(spaces, _)| spaces.into_iter().map(|space| space.id).collect());
         let auth = self.auth(declared.as_deref())?;
         let person = self.person(auth.mode)?;
+        let skills = super::skills_config::parse(self.section("skills")?, self.version)?;
         let store = Reader::new(self.section("store")?, "store");
         let store = StoreConfig {
             lock_timeout_ms: store
@@ -1121,6 +1093,7 @@ impl ConfigFile {
             usage: self.usage()?,
             models: self.models()?,
             person,
+            skills,
         })
     }
 
@@ -1248,6 +1221,7 @@ struct Rest {
     usage: UsageConfig,
     models: Vec<ModelConfig>,
     person: PersonConfig,
+    skills: SkillsConfig,
 }
 
 impl Rest {

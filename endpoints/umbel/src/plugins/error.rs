@@ -60,6 +60,8 @@ pub mod codes {
     pub const PACK_INVALID: &str = "PACK_INVALID";
     /// A skill breaks a rule.
     pub const SKILL_INVALID: &str = "SKILL_INVALID";
+    /// A plugin skill uses a name reserved by the host (phase 7 section 6.1, D254).
+    pub const SKILL_NAME_RESERVED: &str = "SKILL_NAME_RESERVED";
 }
 
 /// A plugin rule that a manifest, an instance or a pack breaks.
@@ -396,6 +398,20 @@ impl PluginError {
             codes::SKILL_INVALID,
             format!("{path}: the skill {problem}"),
             format!("Fix the skill at {path}: {problem}."),
+        )
+    }
+
+    /// `SKILL_NAME_RESERVED`: a plugin skill uses a name reserved by the host.
+    pub(crate) fn skill_name_reserved(instance: &str, name: &str) -> Self {
+        Self::new(
+            codes::SKILL_NAME_RESERVED,
+            format!(
+                "plugin instance `{instance}` declares skill `{name}`, which is reserved by the host"
+            ),
+            format!(
+                "Choose another skill name; the host reserves {}.",
+                crate::skills::HOST_SKILL_NAMES.join(", ")
+            ),
         )
     }
 }

@@ -340,10 +340,10 @@ async fn the_skill_is_served_by_the_extension_and_as_a_resource_in_both_eras() {
     for mut client in Client::lanes(host.host()).await {
         let lane = client.label();
 
-        // 1. The Skills extension.
+        // 1. The Skills extension (plugin skill followed by the two host skills).
         let listed = client.request("skills/list", json!({})).await;
         let skills = listed["result"]["skills"].as_array().unwrap();
-        assert_eq!(skills.len(), 1, "{lane}");
+        assert_eq!(skills.len(), 3, "{lane}");
         let entry = &skills[0];
         assert_eq!(entry["uri"], SKILL_URI, "{lane}");
         assert_eq!(entry["frontmatter"]["name"], "components-guide", "{lane}");
@@ -358,10 +358,10 @@ async fn the_skill_is_served_by_the_extension_and_as_a_resource_in_both_eras() {
             .await;
         assert_eq!(got["result"]["skill"], *entry, "{lane}");
 
-        // 2. Resources: the same bytes.
+        // 2. Resources: the same bytes (plugin skill plus the two host skills).
         let resources = client.request("resources/list", json!({})).await;
         let listed_files = resources["result"]["resources"].as_array().unwrap();
-        assert_eq!(listed_files.len(), 1, "{lane}");
+        assert_eq!(listed_files.len(), 3, "{lane}");
         assert_eq!(listed_files[0]["uri"], SKILL_URI, "{lane}");
         assert_eq!(listed_files[0]["mimeType"], "text/markdown", "{lane}");
         assert_eq!(
@@ -391,18 +391,21 @@ async fn skill_list_and_skill_export_deliver_the_skill() {
     // 3. The commands `skill-list` and `skill-export` (CLI only), called in process: the export
     // writes the skill into a harness's directory.
     let listed = value(host.call("skill-list", json!({})).await);
+    let skills = data(&listed)["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 3, "{listed}");
     assert_eq!(
-        data(&listed)["skills"],
-        json!([{
+        skills[0],
+        json!({
             "name": "components-guide",
             "description": frontmatter_description(),
+            "origin": "plugin",
             "instance": "components",
             "plugin": "components",
             "version": "0.1.0",
             "uri": SKILL_URI,
             "digest": sha256(&bytes),
             "files": 1,
-        }])
+        })
     );
 
     let out = tempfile::tempdir().unwrap();
@@ -418,6 +421,7 @@ async fn skill_list_and_skill_export_deliver_the_skill() {
     assert_eq!(std::fs::read(skill.join("SKILL.md")).unwrap(), bytes);
     let origin: Value =
         serde_json::from_slice(&std::fs::read(skill.join(".umbel-origin.json")).unwrap()).unwrap();
+    assert_eq!(origin["origin"], "plugin");
     assert_eq!(origin["skill"], "components-guide");
     assert_eq!(origin["plugin"], "components");
     assert_eq!(origin["uri"], SKILL_URI);

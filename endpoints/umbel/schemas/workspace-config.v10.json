@@ -561,6 +561,17 @@
 				"$ref": "#/$defs/model"
 			}
 		},
+		"skills": {
+			"description": "Host skills shipped inside the Umbel binary (phase 7 specification, section 6.1; D254).",
+			"type": "object",
+			"additionalProperties": false,
+			"properties": {
+				"host": {
+					"description": "Whether the host serves its built-in skills (setup-umbel and build-umbel-plugins). Default true. Turning this off hides host skills; plugins' skills are unaffected.",
+					"type": "boolean"
+				}
+			}
+		},
 		"person": {
 			"description": "Person decisions on this host (the Ideas host-review specification, sections 4 and 6.1).",
 			"type": "object",
@@ -735,6 +746,7 @@
 							"skill",
 							"afd",
 							"store",
+							"umbel",
 							"init",
 							"serve",
 							"help",

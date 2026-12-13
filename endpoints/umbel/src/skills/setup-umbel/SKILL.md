@@ -1,5 +1,5 @@
 ---
-name: setup-local
+name: setup-umbel
 description: >
   Sets up a local Umbel instance for one person: a workspace with memory and context, and ideas if
   they want it, the MCP server in the harness and, if they want it, session capture through
@@ -35,7 +35,7 @@ umbel-first-party --version
 ```
 
 If either binary is missing, install both with the `cargo install` lines in the README's
-[Capture sessions with umbel-hook](../../README.md#capture-sessions-with-umbel-hook), run from a
+[Capture sessions with umbel-hook](../../../README.md#capture-sessions-with-umbel-hook), run from a
 checkout of this repository.
 
 ## 2. Ask
@@ -50,7 +50,7 @@ Ask, in one message:
 3. Whether to keep their ideas. This skill always sets up `memory` and `context`, which capture
    needs, and adds `ideas` if they want a store of their own views and claims that their agent
    captures and asks before speaking in their voice (the
-   [Ideas README](../../plugins/ideas/README.md)). Tell them an idea is kept for good: no command
+   [Ideas README](../../../plugins/ideas/README.md)). Tell them an idea is kept for good: no command
    deletes one.
 
 ## 3. Write the workspace
@@ -108,7 +108,7 @@ sign-in, so anything on this machine can approve there. Give the person that war
 words; it leaves the doctor healthy. The plugin list must show `memory` and `context` loaded, and
 `ideas` if they chose it. A workspace kept from before may lack them: `init` never edits one, so
 stop and point the person at the README's paragraph on adding the two tables by hand, or, for
-`ideas`, the [Ideas README's local instance](../../plugins/ideas/README.md#a-local-instance).
+`ideas`, the [Ideas README's local instance](../../../plugins/ideas/README.md#a-local-instance).
 
 ## 5. Connect the server
 
@@ -152,7 +152,7 @@ mv ~/.claude/settings.json.umbel-new ~/.claude/settings.json
 ```
 
 On a no, remove the `.umbel-new` file, print the fragment for the person to add by hand and point
-them at the README's [Capture sessions with umbel-hook](../../README.md#capture-sessions-with-umbel-hook):
+them at the README's [Capture sessions with umbel-hook](../../../README.md#capture-sessions-with-umbel-hook):
 
 ```sh
 umbel-hook print-settings claude-code --workspace ~/umbel-ws
@@ -176,7 +176,7 @@ umbel-first-party --workspace ~/umbel-ws call ideas-match '{"statements": ["Seed
 
 From the next session, the agent captures with `ideas-capture` and answers in the person's voice
 only after `ideas-ask`. When seeds pile up, it stages a review and gives the person the page's
-address, as the Ideas README's [A local instance](../../plugins/ideas/README.md#a-local-instance)
+address, as the Ideas README's [A local instance](../../../plugins/ideas/README.md#a-local-instance)
 says, numbered steps included; the page is served from a terminal while they read it.
 
 Capture can't be proved in the session doing the setup (a window closes after 20 turns, the rest at
@@ -211,5 +211,5 @@ Tell the person how to reverse each step:
   ```
 
 - Ideas: no command deletes one. To leave with them, export them as the Ideas README's
-  [Leaving with everything](../../plugins/ideas/README.md#leaving-with-everything) says.
+  [Leaving with everything](../../../plugins/ideas/README.md#leaving-with-everything) says.
 - The workspace directory is the person's to delete; this skill never deletes it.
