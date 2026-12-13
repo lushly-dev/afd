@@ -89,7 +89,8 @@ describe('AFD commands agree with the native token API', () => {
 			{ nodeId: 'missing', format: 'css' },
 			context,
 		);
-		const native = await exportTokens(context.db, 'missing', { format: 'css' }).catch(
+		const native = await exportTokens(context.db, 'missing', { format: 'css' }).then(
+			() => expect.unreachable('exporting a missing node should refuse'),
 			(error: TokenDomainError) => error,
 		);
 		expect(command.error).toMatchObject({

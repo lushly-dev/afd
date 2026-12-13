@@ -6,6 +6,7 @@
 import { createMemoryDatabase } from '@lushly-dev/violet-core';
 import { beforeAll, beforeEach } from 'vitest';
 import { initializeCore } from '../../index.js';
+import type { CommandResult } from '../../types/command-result.js';
 import type { CallScope } from '../call-scope.js';
 import { type CommandContext, registry } from '../registry.js';
 import { registerKeyCommands } from './register-store.js';
@@ -36,6 +37,16 @@ export interface KeyHarness {
 	/** Run a command as `scope`; `'none'` runs it with no scope on the context at all. */
 	// biome-ignore lint/suspicious/noExplicitAny: the tests read loosely typed results
 	run(name: string, input: unknown, scope?: CallScope | 'none'): Promise<any>;
+}
+
+/** `registry.execute` for a test that builds its own context: a typed result with a loosely typed payload. */
+export function execute(
+	name: string,
+	input: unknown,
+	context: CommandContext,
+	// biome-ignore lint/suspicious/noExplicitAny: the tests read loosely typed payloads
+): Promise<CommandResult<any>> {
+	return registry.execute(name, input, context);
 }
 
 /** Registers the hooks that give each test a fresh tree and key store. */

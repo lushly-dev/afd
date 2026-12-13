@@ -77,7 +77,9 @@ async function recordedRun(context: CommandContext): Promise<void> {
 		),
 	);
 	await run(tokenSubtractCommand.handler({ nodeId: 'app', tokenId: 'color.b' }, context));
-	await run(nodeUpdateCommand.handler({ id: 'app', updates: { description: 'The app' } }, context));
+	await run(
+		nodeUpdateCommand.handler({ id: 'app', updates: { owner: 'design-systems' } }, context),
+	);
 	await run(nodeDeleteCommand.handler({ id: 'old' }, context));
 	await run(
 		importJsonCommand.handler(
@@ -130,7 +132,7 @@ async function written(context: CommandContext) {
 	return {
 		nodes,
 		operations,
-		audit: await db.getAuditEvents({ limit: 1000 }),
+		audit: await db.getAuditEvents({}),
 		snapshots: await db.listCheckSnapshots(),
 	};
 }

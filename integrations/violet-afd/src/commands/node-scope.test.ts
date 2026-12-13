@@ -30,6 +30,7 @@ import {
 } from '../index.js';
 import type { CommandResult } from '../types/command-result.js';
 import { success } from '../types/command-result.js';
+import { VIOLET_EXPOSE, defineVioletCommand } from './registry.js';
 
 const ROOT_SCOPE: CallScope = { key: 'root', node: null, scopes: ['*'] };
 const KEY_A: CallScope = { key: 'key-a', node: 'client-a', scopes: ['read', 'write'] };
@@ -946,16 +947,19 @@ describe('node-bound scope enforcement (registry-wide)', () => {
 
 	it('fails closed on any command without nodeScope and on malformed scopes', async () => {
 		const isolated = new CommandRegistry();
-		isolated.register({
-			name: 'unscoped.probe',
-			description: 'Command missing nodeScope',
-			category: 'system',
-			inputSchema: z.object({}),
-			outputSchema: z.object({ ok: z.boolean() }),
-			async handler() {
-				return success({ ok: true });
-			},
-		});
+		isolated.register(
+			defineVioletCommand({
+				name: 'unscoped.probe',
+				expose: VIOLET_EXPOSE,
+				description: 'Command missing nodeScope',
+				category: 'system',
+				inputSchema: z.object({}),
+				outputSchema: z.object({ ok: z.boolean() }),
+				async handler() {
+					return success({ ok: true });
+				},
+			}),
+		);
 
 		const db = createMemoryDatabase();
 		const boundRes = await isolated.execute('unscoped.probe', {}, { db, scope: KEY_A });

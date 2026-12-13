@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { registry } from '../registry.js';
-import { ROOT, useKeyHarness } from './keys.test-support.js';
+import { ROOT, execute, useKeyHarness } from './keys.test-support.js';
 import { hashKeyToken } from './store.js';
 
 describe('API key audit events (#3819)', () => {
@@ -13,7 +12,7 @@ describe('API key audit events (#3819)', () => {
 			scope: { ...ROOT, key: 'root-admin' },
 		};
 
-		const created = await registry.execute(
+		const created = await execute(
 			'violet-key-create',
 			{
 				id: 'client-a-build',
@@ -30,16 +29,16 @@ describe('API key audit events (#3819)', () => {
 		const token = created.data.token as string;
 		const tokenHash = await hashKeyToken(token);
 
-		const revoked = await registry.execute('violet-key-revoke', { id: 'client-a-build' }, rootCtx);
+		const revoked = await execute('violet-key-revoke', { id: 'client-a-build' }, rootCtx);
 		expect(revoked.success).toBe(true);
 		expect(revoked.data.revokedNow).toBe(true);
 
 		// A repeat revoke is a no-op and must not record a duplicate audit event.
-		const repeat = await registry.execute('violet-key-revoke', { id: 'client-a-build' }, rootCtx);
+		const repeat = await execute('violet-key-revoke', { id: 'client-a-build' }, rootCtx);
 		expect(repeat.success).toBe(true);
 		expect(repeat.data.revokedNow).toBe(false);
 
-		const listed = await registry.execute(
+		const listed = await execute(
 			'violet-audit-list',
 			{ eventTypes: ['api_key_created', 'api_key_revoked'] },
 			rootCtx,
@@ -109,14 +108,14 @@ describe('API key audit events (#3819)', () => {
 
 	it('isolates key audit events from node/subtree audit queries even when the key id matches a node id', async () => {
 		const rootCtx = { ...harness.context, actor: 'root', scope: ROOT };
-		const created = await registry.execute(
+		const created = await execute(
 			'violet-key-create',
 			{ id: 'base', name: 'Unbound key named base', scopes: ['tokens:read'] },
 			rootCtx,
 		);
 		expect(created.success).toBe(true);
 
-		const baseAudit = await registry.execute(
+		const baseAudit = await execute(
 			'violet-audit-list',
 			{ nodeId: 'base', subtree: true },
 			rootCtx,
@@ -129,7 +128,7 @@ describe('API key audit events (#3819)', () => {
 			),
 		).toBe(false);
 
-		const keyAudit = await registry.execute(
+		const keyAudit = await execute(
 			'violet-audit-list',
 			{ eventTypes: ['api_key_created'] },
 			rootCtx,
@@ -144,18 +143,13 @@ describe('API key audit events (#3819)', () => {
 	it('writes no audit event when creation fails (duplicate id or invalid scope)', async () => {
 		const rootCtx = { ...harness.context, actor: 'root', scope: ROOT };
 		expect(
-			(
-				await registry.execute(
-					'violet-key-create',
-					{ id: 'bad-scope', name: 'Bad', scopes: ['*'] },
-					rootCtx,
-				)
-			).success,
+			(await execute('violet-key-create', { id: 'bad-scope', name: 'Bad', scopes: ['*'] }, rootCtx))
+				.success,
 		).toBe(false);
 
 		expect(
 			(
-				await registry.execute(
+				await execute(
 					'violet-key-create',
 					{ id: 'dup-key', name: 'First', scopes: ['tokens:read'] },
 					rootCtx,
@@ -165,7 +159,7 @@ describe('API key audit events (#3819)', () => {
 
 		expect(
 			(
-				await registry.execute(
+				await execute(
 					'violet-key-create',
 					{ id: 'dup-key', name: 'Second', scopes: ['tokens:read'] },
 					rootCtx,
@@ -173,7 +167,7 @@ describe('API key audit events (#3819)', () => {
 			).success,
 		).toBe(false);
 
-		const keyAudit = await registry.execute(
+		const keyAudit = await execute(
 			'violet-audit-list',
 			{ eventTypes: ['api_key_created'] },
 			rootCtx,
@@ -188,21 +182,17 @@ describe('API key audit events (#3819)', () => {
 			scope: { ...ROOT, key: 'authorized-root' },
 		};
 
-		const created = await registry.execute(
+		const created = await execute(
 			'violet-key-create',
 			{ id: 'actor-check', name: 'Actor check', scopes: ['tokens:read'] },
 			mismatchedCtx,
 		);
 		expect(created.success).toBe(true);
 
-		const revoked = await registry.execute(
-			'violet-key-revoke',
-			{ id: 'actor-check' },
-			mismatchedCtx,
-		);
+		const revoked = await execute('violet-key-revoke', { id: 'actor-check' }, mismatchedCtx);
 		expect(revoked.success).toBe(true);
 
-		const listed = await registry.execute(
+		const listed = await execute(
 			'violet-audit-list',
 			{ eventTypes: ['api_key_created', 'api_key_revoked'] },
 			mismatchedCtx,

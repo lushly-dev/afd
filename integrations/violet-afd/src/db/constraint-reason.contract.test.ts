@@ -32,6 +32,7 @@ const ROOT: Node = {
 	tags: [],
 	createdAt: CREATED,
 	updatedAt: CREATED,
+	deletedAt: null,
 };
 
 const disabled: Constraint = {

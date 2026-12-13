@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { registry } from '../registry.js';
-import { ROOT, useKeyHarness } from './keys.test-support.js';
+import { ROOT, execute, useKeyHarness } from './keys.test-support.js';
 import { isApiKeyExpired } from './store.js';
 
 describe('API key expiry (#3785)', () => {
@@ -21,9 +20,9 @@ describe('API key expiry (#3785)', () => {
 			...harness.context,
 			actor: 'root',
 			scope: ROOT,
-			now: () => '2026-12-02T12:00:00.000Z',
+			now: () => Date.parse('2026-12-02T12:00:00.000Z'),
 		};
-		const created = await registry.execute(
+		const created = await execute(
 			'violet-key-create',
 			{
 				id: 'temp-key',
@@ -36,7 +35,7 @@ describe('API key expiry (#3785)', () => {
 		expect(created.success).toBe(true);
 		expect(created.data.expiresAt).toBe('2027-01-15T00:00:00.000Z');
 
-		const listed = await registry.execute('violet-key-list', {}, ctx);
+		const listed = await execute('violet-key-list', {}, ctx);
 		expect(listed.success).toBe(true);
 		expect(listed.data.keys).toEqual([
 			expect.objectContaining({
@@ -45,11 +44,7 @@ describe('API key expiry (#3785)', () => {
 			}),
 		]);
 
-		const audit = await registry.execute(
-			'violet-audit-list',
-			{ eventTypes: ['api_key_created'] },
-			ctx,
-		);
+		const audit = await execute('violet-audit-list', { eventTypes: ['api_key_created'] }, ctx);
 		expect(audit.data.events[0]?.metadata).toMatchObject({
 			keyId: 'temp-key',
 			expiresAt: '2027-01-15T00:00:00.000Z',
@@ -61,10 +56,10 @@ describe('API key expiry (#3785)', () => {
 			...harness.context,
 			actor: 'root',
 			scope: ROOT,
-			now: () => '2026-12-02T12:00:00.000Z',
+			now: () => Date.parse('2026-12-02T12:00:00.000Z'),
 		};
 
-		const bad = await registry.execute(
+		const bad = await execute(
 			'violet-key-create',
 			{ id: 'bad-exp', name: 'Bad', scopes: ['tokens:read'], expiresAt: 'tomorrow' },
 			ctx,
@@ -73,7 +68,7 @@ describe('API key expiry (#3785)', () => {
 		expect(bad.error?.code).toBe('VALIDATION_ERROR');
 		expect(bad.error?.suggestion).toBeTruthy();
 
-		const past = await registry.execute(
+		const past = await execute(
 			'violet-key-create',
 			{
 				id: 'past-exp',
@@ -88,7 +83,7 @@ describe('API key expiry (#3785)', () => {
 		expect(past.error?.message).toContain('future');
 		expect(past.error?.suggestion).toBeTruthy();
 
-		const noTimezone = await registry.execute(
+		const noTimezone = await execute(
 			'violet-key-create',
 			{
 				id: 'no-tz',
@@ -128,7 +123,7 @@ describe('API key expiry (#3785)', () => {
 		);
 
 		const ctx = { ...harness.context, actor: 'root-a', scope: { ...ROOT, key: 'root-a' } };
-		const blocked = await registry.execute(
+		const blocked = await execute(
 			'violet-key-create',
 			{ id: 'blocked-child', name: 'Blocked', scopes: ['tokens:read'] },
 			ctx,
@@ -138,10 +133,10 @@ describe('API key expiry (#3785)', () => {
 		expect(blocked.error?.suggestion).toContain('violet-key-revoke');
 
 		// Operator can still list and revoke the extra root key
-		const revoked = await registry.execute('violet-key-revoke', { id: 'root-b' }, ctx);
+		const revoked = await execute('violet-key-revoke', { id: 'root-b' }, ctx);
 		expect(revoked.success).toBe(true);
 
-		const allowed = await registry.execute(
+		const allowed = await execute(
 			'violet-key-create',
 			{ id: 'allowed-child', name: 'Allowed', scopes: ['tokens:read'] },
 			ctx,
