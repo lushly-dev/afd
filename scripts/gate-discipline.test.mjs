@@ -4809,7 +4809,7 @@ test('prove-added built-in engine: pre-existing failure, timeout, importsNodeTes
 		join(root, 'src/hang.test.mjs'),
 		"import { it } from 'node:test';\n" +
 			"it('fast', () => {});\n" +
-			"it('hangs forever', () => new Promise(() => {}));\n"
+			"it('hangs forever', () => new Promise(() => { setInterval(() => {}, 10_000); }));\n"
 	);
 
 	const proof = await proveAddedTests({
