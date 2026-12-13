@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { type CallScope, checkCommandAccess, isRootScope, scopesAllow } from '../call-scope.js';
 import { hashApiKeyToken } from './keys.js';
 import {
@@ -58,7 +58,9 @@ describe('the call scope', () => {
 			const byOld = checkCommandAccess({ name: old, mutation: true }, reader, input);
 			const byCurrent = checkCommandAccess({ name: current, mutation: true }, reader, input);
 			expect(byOld?.error?.details).toEqual(byCurrent?.error?.details);
-			expect(byCurrent?.error?.details?.scopes?.length ?? 0).toBeGreaterThan(0);
+			expect(byCurrent?.error?.details).toMatchObject({
+				scopes: expect.arrayContaining([expect.any(String)]),
+			});
 		}
 	});
 

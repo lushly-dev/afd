@@ -5,8 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { registry } from '../registry.js';
-import { ROOT, useKeyHarness } from './keys.test-support.js';
+import { ROOT, execute, useKeyHarness } from './keys.test-support.js';
 
 describe('API key lifecycle atomic audit rollback (#3819)', () => {
 	const harness = useKeyHarness();
@@ -24,7 +23,7 @@ describe('API key lifecycle atomic audit rollback (#3819)', () => {
 		};
 
 		// Failed audit write on create must not reserve the key id
-		const failedCreate = await registry.execute(
+		const failedCreate = await execute(
 			'violet-key-create',
 			{ id: 'atomic-key', name: 'Atomic', scopes: ['tokens:read'] },
 			rootCtx,
@@ -33,7 +32,7 @@ describe('API key lifecycle atomic audit rollback (#3819)', () => {
 		expect((await harness.keys.list({ limit: 50, offset: 0 })).keys).toEqual([]);
 
 		// Retry succeeds cleanly and writes the audit event
-		const retriedCreate = await registry.execute(
+		const retriedCreate = await execute(
 			'violet-key-create',
 			{ id: 'atomic-key', name: 'Atomic', scopes: ['tokens:read'] },
 			rootCtx,
@@ -42,20 +41,16 @@ describe('API key lifecycle atomic audit rollback (#3819)', () => {
 
 		// Failed audit write on revoke must roll back revocation so a retry still revokes and audits
 		failNextAudit = true;
-		const failedRevoke = await registry.execute('violet-key-revoke', { id: 'atomic-key' }, rootCtx);
+		const failedRevoke = await execute('violet-key-revoke', { id: 'atomic-key' }, rootCtx);
 		expect(failedRevoke.success).toBe(false);
 		const listedAfterFail = await harness.keys.list({ limit: 50, offset: 0 });
 		expect(listedAfterFail.keys[0]?.revokedAt).toBeUndefined();
 
-		const retriedRevoke = await registry.execute(
-			'violet-key-revoke',
-			{ id: 'atomic-key' },
-			rootCtx,
-		);
+		const retriedRevoke = await execute('violet-key-revoke', { id: 'atomic-key' }, rootCtx);
 		expect(retriedRevoke.success).toBe(true);
 		expect(retriedRevoke.data.revokedNow).toBe(true);
 
-		const audit = await registry.execute(
+		const audit = await execute(
 			'violet-audit-list',
 			{ eventTypes: ['api_key_created', 'api_key_revoked'] },
 			rootCtx,

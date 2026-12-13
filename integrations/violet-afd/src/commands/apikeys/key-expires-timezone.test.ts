@@ -4,9 +4,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { registry } from '../registry.js';
 import { selectApiKeySeeds } from './keys.js';
-import { ROOT, useKeyHarness } from './keys.test-support.js';
+import { ROOT, execute, useKeyHarness } from './keys.test-support.js';
 
 describe('API key expiresAt explicit timezone and canonical UTC (#3785)', () => {
 	const harness = useKeyHarness();
@@ -50,7 +49,7 @@ describe('API key expiresAt explicit timezone and canonical UTC (#3785)', () => 
 	it('rejects timezone-less expiresAt in violet-key-create and normalizes offsets to UTC', async () => {
 		const ctx = { ...harness.context, actor: 'root', scope: ROOT };
 
-		const rejected = await registry.execute(
+		const rejected = await execute(
 			'violet-key-create',
 			{
 				id: 'no-tz',
@@ -63,7 +62,7 @@ describe('API key expiresAt explicit timezone and canonical UTC (#3785)', () => 
 		expect(rejected.success).toBe(false);
 		expect(rejected.error?.code).toBe('VALIDATION_ERROR');
 
-		const accepted = await registry.execute(
+		const accepted = await execute(
 			'violet-key-create',
 			{
 				id: 'offset-created',

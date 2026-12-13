@@ -170,7 +170,7 @@ describe('violet-docs-generate command', () => {
 
 			expect(allResult.success).toBe(true);
 			expect(filteredResult.success).toBe(true);
-			expect(filteredResult.data?.commandCount).toBeLessThan(allResult.data?.commandCount);
+			expect(filteredResult.data?.commandCount).toBeLessThan(allResult.data?.commandCount ?? 0);
 			const names = filteredResult.data?.commands.map((c) => c.name) ?? [];
 			expect(names).toContain('violet-node-create');
 			expect(names).not.toContain('violet-token-resolve');

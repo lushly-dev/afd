@@ -3,6 +3,7 @@
  */
 
 import { createMemoryDatabase, initializeExport } from '@lushly-dev/violet-core/engine';
+import type { Node } from '@lushly-dev/violet-core/types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { nodeCreateCommand } from '../node/create.js';
 import type { CommandContext } from '../registry.js';
@@ -544,41 +545,53 @@ describe('export command', () => {
 			initializeCore();
 			const localDb = createMemoryDatabase();
 			const now = new Date().toISOString();
-			await localDb.createNode({
-				id: 'base',
-				name: 'Base',
-				type: 'shared',
-				parentId: null,
+			const stored = (
+				node: Pick<Node, 'id' | 'name' | 'type' | 'parentId'> & Partial<Node>,
+			): Node => ({
+				status: 'active',
+				includes: [],
+				includePolicy: 'merge',
+				tags: [],
 				createdAt: now,
 				updatedAt: now,
+				deletedAt: null,
+				...node,
 			});
+			await localDb.createNode(
+				stored({
+					id: 'base',
+					name: 'Base',
+					type: 'shared',
+					parentId: null,
+				}),
+			);
 			// Stored cross-branch include cycle: client-a -> client-b -> client-a
-			await localDb.createNode({
-				id: 'client-a',
-				name: 'Client A',
-				type: 'custom',
-				parentId: 'base',
-				includes: ['client-b'],
-				createdAt: now,
-				updatedAt: now,
-			});
-			await localDb.createNode({
-				id: 'client-b',
-				name: 'Client B',
-				type: 'custom',
-				parentId: 'base',
-				includes: ['client-a'],
-				createdAt: now,
-				updatedAt: now,
-			});
-			await localDb.createNode({
-				id: 'client-a-web',
-				name: 'Client A Web',
-				type: 'product',
-				parentId: 'client-a',
-				createdAt: now,
-				updatedAt: now,
-			});
+			await localDb.createNode(
+				stored({
+					id: 'client-a',
+					name: 'Client A',
+					type: 'custom',
+					parentId: 'base',
+					includes: ['client-b'],
+				}),
+			);
+			await localDb.createNode(
+				stored({
+					id: 'client-b',
+					name: 'Client B',
+					type: 'custom',
+					parentId: 'base',
+					includes: ['client-a'],
+				}),
+			);
+			await localDb.createNode(
+				stored({
+					id: 'client-a-web',
+					name: 'Client A Web',
+					type: 'product',
+					parentId: 'client-a',
+				}),
+			);
 
 			const boundCtx: CommandContext = {
 				db: localDb,

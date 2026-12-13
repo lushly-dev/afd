@@ -3,6 +3,7 @@
  */
 
 import { createMemoryDatabase } from '@lushly-dev/violet-core/engine';
+import type { NodeType } from '@lushly-dev/violet-core/types';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { listCommand as constraintsListCommand } from '../constraints/list.js';
 import { setCommand as constraintsSetCommand } from '../constraints/set.js';
@@ -55,7 +56,7 @@ describe('violet-export-tree command', () => {
 
 	beforeEach(async () => {
 		context = { db: createMemoryDatabase(), actor: 'test' };
-		const create = (name: string, type: string, parentId: string | null, includes?: string[]) =>
+		const create = (name: string, type: NodeType, parentId: string | null, includes?: string[]) =>
 			nodeCreateCommand.handler({ name, type, parentId, includes }, context);
 		await create('focus', 'shared', null);
 		await create('example', 'product', null, ['focus']);

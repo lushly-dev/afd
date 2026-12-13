@@ -30,14 +30,6 @@ const validStyleDictionaryJson = JSON.stringify({
 
 const invalidJson = '{ invalid json }';
 
-const missingValueJson = JSON.stringify({
-	color: {
-		brand: {
-			primary: '#0078D4', // Missing { value: ... } wrapper
-		},
-	},
-});
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // TEST SETUP
 // ═══════════════════════════════════════════════════════════════════════════════
