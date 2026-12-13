@@ -11,7 +11,7 @@ each owns (pages, vectors, fixtures, conformance cases, error codes and capabili
 [`registry.json`](./registry.json) is its machine-readable copy. [`VERSION`](./VERSION) is the
 core's version; each profile's version is in the registry. Core 1.0 is declared by
 [#1926](https://github.com/lushly-dev/afd/issues/1926), on the owner's decision of 2026-11-21
-([AR2](../docs/features/active/architecture-review/decisions.md)). It covers the core below, not
+([AR2](../docs/features/complete/architecture-review/decisions.md)). It covers the core below, not
 the profiles, each of which is at its own 1.0.
 
 - **The core:** result and errors, dispatch, validation, batch and pipeline, exposure and the

@@ -8,10 +8,10 @@
 | --- | --- |
 | Status | Decided 2026-11-28: the owner accepted S1, S2, S4 and S5 and rejected S3, because C++ users need the new profiles ([the owner's decisions](#the-owners-decisions)). S2 is [#3132](https://github.com/lushly-dev/afd/issues/3132), S4 [#3133](https://github.com/lushly-dev/afd/issues/3133) and S5 [#3134](https://github.com/lushly-dev/afd/issues/3134) |
 | Author | The owner (drafted with Claude) |
-| Issue | [#1742](https://github.com/lushly-dev/afd/issues/1742), found by the 2026-11-21 architecture review ([#1732](https://github.com/lushly-dev/afd/issues/1732); [status](../../active/architecture-review/STATUS.md), line 46) |
+| Issue | [#1742](https://github.com/lushly-dev/afd/issues/1742), found by the 2026-11-21 architecture review ([#1732](https://github.com/lushly-dev/afd/issues/1732); [status](../../complete/architecture-review/STATUS.md), line 46) |
 | Measured at | `main` at `44c2b141b`; GitHub figures read on 2026-11-28 |
 | Packages | None changed by this record. The options concern `spec/`, `packages/core`, `packages/server`, `packages/rust`, `packages/cpp` and `python/` |
-| Related | [Language parity](../../../language-parity.md); [contract registry](../../../../spec/registry.md); [architecture review decisions](../../active/architecture-review/decisions.md) (AR1, AR4); [parity closure plan](../../complete/parity-closure/parity-closure.plan.md); [C++ support proposal](../../complete/cpp-support/proposal.md) |
+| Related | [Language parity](../../../language-parity.md); [contract registry](../../../../spec/registry.md); [architecture review decisions](../../complete/architecture-review/decisions.md) (AR1, AR4); [parity closure plan](../../complete/parity-closure/parity-closure.plan.md); [C++ support proposal](../../complete/cpp-support/proposal.md) |
 
 ## The question
 
@@ -321,7 +321,7 @@ Python core plus server.
 
 Most of the mechanism exists. The owner decided on 2026-11-21 that the contract is a core plus
 optional, versioned profiles, and that "a language says which it implements"
-([decisions](../../active/architecture-review/decisions.md), AR1, line 14). There are 13 profiles
+([decisions](../../complete/architecture-review/decisions.md), AR1, line 14). There are 13 profiles
 (AR4, line 17). "A profile is optional"
 ([`spec/registry.md`](../../../../spec/registry.md), line 49), and the parity document already
 renders each language's status per profile, with N/A where a language leaves one out by design

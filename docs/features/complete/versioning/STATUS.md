@@ -17,5 +17,5 @@ tables are historical; current publishing rules belong to the `cut-release` skil
 
 ## Closure
 
-Closed as complete on 2026-11-14. The two open criteria continue as issues: declaring contract 1.0 was the owner's decision in [#541](https://github.com/lushly-dev/afd/issues/541), made on 2026-11-21 (core 1.0 now: [the record](../../active/architecture-review/decisions.md), AR2) and carried out by [#1926](https://github.com/lushly-dev/afd/issues/1926), and live per-language versions on the site were [#551](https://github.com/lushly-dev/afd/issues/551), which the Pages deploy now stamps. Both are done. Independent version policy is ongoing maintenance; it is not by itself an unfinished
+Closed as complete on 2026-11-14. The two open criteria continue as issues: declaring contract 1.0 was the owner's decision in [#541](https://github.com/lushly-dev/afd/issues/541), made on 2026-11-21 (core 1.0 now: [the record](../architecture-review/decisions.md), AR2) and carried out by [#1926](https://github.com/lushly-dev/afd/issues/1926), and live per-language versions on the site were [#551](https://github.com/lushly-dev/afd/issues/551), which the Pages deploy now stamps. Both are done. Independent version policy is ongoing maintenance; it is not by itself an unfinished
 implementation phase. This audit made no publication or registry checks.

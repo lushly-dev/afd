@@ -7,7 +7,7 @@ owner's pages, vectors, fixtures, conformance cases, error codes and capabilitie
 `node scripts/check-spec-registry.mjs`, which `pnpm check` runs, keeps it complete.
 
 The owner decided the split on 2026-11-21 (AR1, AR2 and AR3 in the
-[architecture review's decisions](../docs/features/active/architecture-review/decisions.md)) and the
+[architecture review's decisions](../docs/features/complete/architecture-review/decisions.md)) and the
 list of profiles on 2026-11-27 (AR4).
 
 ## The core
