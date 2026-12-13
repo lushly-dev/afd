@@ -864,8 +864,16 @@ async fn the_page_never_shows_or_keeps_what_it_must_not() {
     )
     .await;
     assert_eq!(approve.status, 403);
-    // Nothing of the preview, nor the input's text, is in any file of the workspace.
-    person_canaries::assert_absent(page.dir.path(), &[PREVIEW_CANARY, "reason-canary-7a"]);
+    // Nothing of the preview, nor the input's text, is in any file of the workspace. Stop the
+    // server and drop the host before scanning (#5062): stopping joins the usage writer, and
+    // Windows refuses to read `usage.sqlite3-shm` while a write locks it (os error 33). The person
+    // service's stores stay open and idle: it and the registry hold each other.
+    let Page {
+        dir, host, served, ..
+    } = page;
+    served.stop().await;
+    drop(host);
+    person_canaries::assert_absent(dir.path(), &[PREVIEW_CANARY, "reason-canary-7a"]);
 }
 
 // ── Serving and limits ─────────────────────────────────────────────────────────────────────────

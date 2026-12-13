@@ -1197,7 +1197,20 @@ async fn the_page_never_shows_or_keeps_what_it_must_not() {
     )
     .await;
     assert_eq!(approve.status, 403);
-    person_canaries::assert_absent(gw.dir.path(), &[PREVIEW_CANARY, "reason-canary-5b"]);
+    // Stop both servers and drop the host before scanning (#5062): stopping joins the usage
+    // writer, and Windows refuses to read `usage.sqlite3-shm` while a write locks it (os error
+    // 33). The person service's stores stay open and idle: it and the registry hold each other.
+    let Gateway {
+        dir,
+        host,
+        served,
+        person,
+        ..
+    } = gw;
+    served.stop().await;
+    person.stop().await;
+    drop(host);
+    person_canaries::assert_absent(dir.path(), &[PREVIEW_CANARY, "reason-canary-5b"]);
 }
 
 // ── Serving ────────────────────────────────────────────────────────────────────────────────────
