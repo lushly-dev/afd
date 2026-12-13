@@ -507,7 +507,7 @@ pub(crate) fn memory_checks(workspace: &Workspace, stores: &Hub, now: i64) -> [C
     let files: Vec<PathBuf> = provisioned
         .iter()
         .flat_map(|(_, memory)| memory.files())
-        .filter(|path| path.exists())
+        .filter(|path| crate::doctor::path_exists_or_unreadable(path))
         .collect();
     #[cfg(not(feature = "store-embedded"))]
     let files: Vec<PathBuf> = Vec::new();
@@ -600,16 +600,14 @@ pub(crate) fn memory_erase_check(config: &crate::workspace::Config) -> Check {
     )
 }
 
-/// `stores.memory_modes`: no group or other bits on the memory files, on Unix.
+/// `stores.memory_modes`: no group or other bits on the memory files on Unix, and an owner-only
+/// ACL (this user, SYSTEM and Administrators) on Windows.
 fn modes_check(files: &[PathBuf]) -> Check {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let wide: Vec<String> = files
             .iter()
-            .filter(|path| {
-                std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0)
-            })
+            .filter(|path| crate::doctor::permissions_wider_than_owner(path))
             .map(|path| path.display().to_string())
             .collect();
         if wide.is_empty() {
@@ -628,7 +626,30 @@ fn modes_check(files: &[PathBuf]) -> Check {
             )
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let wide: Vec<String> = files
+            .iter()
+            .filter(|path| crate::doctor::permissions_wider_than_owner(path))
+            .map(|path| path.display().to_string())
+            .collect();
+        if wide.is_empty() {
+            Check::pass(
+                "stores.memory_modes",
+                "the memory files are readable by their owner, SYSTEM and Administrators alone",
+            )
+        } else {
+            Check::fail(
+                "stores.memory_modes",
+                format!(
+                    "memory files readable beyond their owner, SYSTEM and Administrators: {}",
+                    wide.join(", ")
+                ),
+                "Restrict each file's ACL to this user, SYSTEM and Administrators with icacls (/inheritance:r /grant:r and /remove:g for any other explicit grants), then rerun umbel workspace doctor: they hold whole conversations and their keys.",
+            )
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = files;
         Check::pass(

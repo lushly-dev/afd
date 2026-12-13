@@ -626,13 +626,39 @@ fn state_lock(layout: &Layout, timeout_ms: u64) -> Check {
     }
 }
 
-fn permissions_wider_than_owner(path: &Path) -> bool {
+/// Returns `true` unless `path` is confirmed absent (`NotFound`), so permission or I/O errors
+/// reading metadata are handed to the fail-closed mode/ACL checks rather than skipped as absent.
+pub(crate) fn path_exists_or_unreadable(path: &Path) -> bool {
+    !matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+pub(crate) fn permissions_wider_than_owner(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0)
+        match fs::metadata(path) {
+            Ok(meta) => meta.permissions().mode() & 0o077 != 0,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            // Fail closed when file metadata cannot be read.
+            Err(_) => true,
+        }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        match (
+            umbel_windows::security::current_user(),
+            umbel_windows::security::security_of_path(path),
+        ) {
+            (Ok(me), Ok(sec)) => !umbel_windows::security::is_owner_only_secret(&sec, &me),
+            (_, Err(err)) if err.kind() == std::io::ErrorKind::NotFound => false,
+            // Fail closed when the current user SID or the file's ACL cannot be read.
+            _ => true,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         false
@@ -648,7 +674,7 @@ fn keys_present(layout: &Layout) -> Check {
         ("approval.key", layout.approval_key()),
         ("confirmation.key", layout.confirmation_key()),
     ] {
-        if path.exists() {
+        if path_exists_or_unreadable(&path) {
             if let Err(error) = read_key(&path) {
                 return Check::fail("keys.present", error.message(), SUGGESTION_DELETE);
             }
@@ -666,7 +692,7 @@ fn keys_present(layout: &Layout) -> Check {
         }
     }
     let token = layout.http_token();
-    if token.exists() {
+    if path_exists_or_unreadable(&token) {
         if let Err(error) = read_token(&token) {
             return Check::fail("keys.present", error.message(), SUGGESTION_DELETE);
         }
@@ -674,7 +700,27 @@ fn keys_present(layout: &Layout) -> Check {
             wide.push("http.token");
         }
     }
+    for (name, path) in [
+        ("limits.key", layout.limits_key()),
+        ("cursor.key", layout.cursor_key()),
+        ("person.key", layout.person_key()),
+        ("relay.key", layout.relay_key()),
+    ] {
+        if path_exists_or_unreadable(&path) && permissions_wider_than_owner(&path) {
+            wide.push(name);
+        }
+    }
     if !wide.is_empty() {
+        #[cfg(windows)]
+        return Check::warn(
+            "keys.present",
+            format!(
+                "Wider permissions than owner-only (this user, SYSTEM, Administrators): {}",
+                wide.join(", ")
+            ),
+            "Restrict each key file's ACL to this user, SYSTEM and Administrators with icacls (/inheritance:r /grant:r and /remove:g for any other explicit grants), then rerun umbel workspace doctor.",
+        );
+        #[cfg(not(windows))]
         return Check::warn(
             "keys.present",
             format!("Wider permissions than 0600: {}", wide.join(", ")),
@@ -1010,5 +1056,50 @@ fn http_config(file: Option<&ConfigFile>) -> Check {
             "http.config",
             format!("Binds {} at {}", http.bind, http.path),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{path_exists_or_unreadable, permissions_wider_than_owner};
+
+    #[test]
+    fn missing_path_is_absent_and_unreadable_parent_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent.key");
+        assert!(!path_exists_or_unreadable(&absent));
+        assert!(!permissions_wider_than_owner(&absent));
+
+        #[cfg(unix)]
+        {
+            use std::fs;
+            use std::os::unix::fs::PermissionsExt;
+            let locked = dir.path().join("locked");
+            fs::create_dir(&locked).unwrap();
+            let file = locked.join("secret.key");
+            fs::write(&file, b"secret").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(path_exists_or_unreadable(&file));
+            assert!(!permissions_wider_than_owner(&file));
+
+            // Remove search permission on the parent so metadata inspection fails with
+            // PermissionDenied rather than NotFound.
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = fs::symlink_metadata(&file)
+                .err()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+            if unreadable {
+                assert!(
+                    path_exists_or_unreadable(&file),
+                    "metadata PermissionDenied must not drop the path as absent"
+                );
+                assert!(
+                    permissions_wider_than_owner(&file),
+                    "metadata PermissionDenied must fail closed"
+                );
+            }
+            // Restore permissions so tempdir cleanup succeeds.
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+        }
     }
 }

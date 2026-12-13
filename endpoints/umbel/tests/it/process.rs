@@ -479,18 +479,29 @@ mod http {
     use super::*;
 
     struct Served {
-        // Signalled by the Unix-only shutdown test.
-        #[cfg_attr(not(unix), allow(dead_code))]
+        // Signalled by the Unix and Windows shutdown tests.
+        #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
         process: Process,
         port: u16,
         token: String,
     }
 
     fn serve(dir: &Path) -> Served {
-        let process = Process::spawn(
+        serve_with(Process::spawn(
             dir,
             &["serve", "--http", "--bind", "127.0.0.1:0", "--print-token"],
-        );
+        ))
+    }
+
+    #[cfg(windows)]
+    fn serve_with_console(dir: &Path) -> Served {
+        serve_with(Process::spawn_with_console(
+            dir,
+            &["serve", "--http", "--bind", "127.0.0.1:0", "--print-token"],
+        ))
+    }
+
+    fn serve_with(process: Process) -> Served {
         let line = process.stderr_line();
         let port = listening_port(&line);
         assert!(line.contains("(token in "), "{line}");
@@ -548,6 +559,15 @@ mod http {
             assert_eq!(
                 std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
                 0o600
+            );
+        }
+        #[cfg(windows)]
+        {
+            let me = umbel_windows::security::current_user().unwrap();
+            let sec = umbel_windows::security::security_of_path(&file).unwrap();
+            assert!(
+                umbel_windows::security::is_owner_only_secret(&sec, &me),
+                "expected owner-only ACL on http.token: {sec:?}"
             );
         }
 
@@ -608,6 +628,27 @@ mod http {
                 .unwrap();
             assert!(killed.success());
             assert_eq!(served.process.wait(), Some(0), "{signal}");
+            // The port is free again.
+            assert!(std::net::TcpStream::connect(("127.0.0.1", served.port)).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_interrupt_stops_it_with_exit_code_0() {
+        for event in ["ctrl-c", "ctrl-break"] {
+            let dir = minimal();
+            let mut served = serve_with_console(dir.path());
+            let (status, _) = http(
+                served.port,
+                "GET",
+                "/health",
+                &[("Authorization", &bearer(&served.token))],
+                None,
+            );
+            assert_eq!(status, 200);
+            served.process.send_console_ctrl(event);
+            assert_eq!(served.process.wait(), Some(0), "{event}");
             // The port is free again.
             assert!(std::net::TcpStream::connect(("127.0.0.1", served.port)).is_err());
         }

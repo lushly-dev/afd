@@ -21,7 +21,8 @@ pub(crate) mod restore;
 pub(crate) mod stream;
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -220,27 +221,43 @@ pub(crate) fn rename_dir_noreplace(from: &Path, to: &Path) -> std::io::Result<()
     }
 }
 
-/// Create directory `path` with mode `0700` on Unix.
+/// Create directory `path` with owner-only permissions (`0700` on Unix, protected owner-only DACL
+/// on Windows).
 pub(crate) fn create_dir_0700(path: &Path) -> std::io::Result<()> {
-    fs::create_dir(path)?;
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        umbel_windows::security::create_owner_only_dir(path)
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        fs::create_dir(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
 }
 
-/// Create a brand-new regular file at `path` with mode `0600` on Unix.
+/// Create a brand-new regular file at `path` with owner-only permissions (`0600` on Unix,
+/// protected owner-only DACL on Windows).
 pub(crate) fn create_file_0600(path: &Path) -> std::io::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        umbel_windows::security::create_owner_only_file(path)
     }
-    opts.open(path)
+    #[cfg(not(windows))]
+    {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(path)
+    }
 }
 
 /// fsync `dir` on Unix so renames and directory entries survive a crash.

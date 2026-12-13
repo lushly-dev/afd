@@ -54,7 +54,22 @@ fn lines<R: std::io::Read + Send + 'static>(reader: R) -> Receiver<String> {
 
 impl Process {
     pub fn spawn(cwd: &Path, args: &[&str]) -> Self {
-        let mut child = command(cwd, args)
+        Self::spawn_command(command(cwd, args))
+    }
+
+    /// Spawn `umbel` with its own invisible Windows console (`CREATE_NO_WINDOW`) so a detached
+    /// helper can attach and deliver a real `Ctrl+C` or `Ctrl+Break` event without touching the
+    /// test runner's console.
+    #[cfg(windows)]
+    pub fn spawn_with_console(cwd: &Path, args: &[&str]) -> Self {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = command(cwd, args);
+        cmd.creation_flags(umbel_windows::console::CREATE_NO_WINDOW);
+        Self::spawn_command(cmd)
+    }
+
+    fn spawn_command(mut cmd: Command) -> Self {
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -175,6 +190,24 @@ impl Process {
             .status()
             .unwrap();
         assert!(status.success());
+    }
+
+    /// Deliver a Windows console interrupt (`"ctrl-c"` or `"ctrl-break"`) to a child spawned with
+    /// [`Self::spawn_with_console`] via a detached helper process.
+    #[cfg(windows)]
+    pub fn send_console_ctrl(&self, event: &str) {
+        use std::os::windows::process::CommandExt;
+        let output = Command::new(env!("CARGO_BIN_EXE_umbel-mount-fixture"))
+            .args(["--send-console-ctrl", &self.child.id().to_string(), event])
+            .creation_flags(umbel_windows::console::DETACHED_PROCESS)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "send_console_ctrl({event}) failed: status={:?}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Everything the process printed, once it has exited: its code, stdout and stderr lines.

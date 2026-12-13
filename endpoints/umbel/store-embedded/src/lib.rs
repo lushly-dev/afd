@@ -34,7 +34,6 @@ mod connection;
 mod documents;
 #[cfg(feature = "store")]
 mod error;
-#[cfg(feature = "sqlite")]
 mod files;
 #[cfg(feature = "store")]
 mod graph;

@@ -979,14 +979,24 @@ mod tests {
         std::fs::write(&path, "x").unwrap();
         let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        // OWNER RIGHTS suppresses the owner's implicit READ_CONTROL. Keep DELETE allowed:
-        // this disposable file is removed before checking the results, even after a panic.
+        // Replace the DACL with a protected one that suppresses the owner's implicit READ_CONTROL
+        // (via OWNER RIGHTS) and denies ReadPermissions to Everyone (blocking explicit/inherited
+        // Administrator and current-user FullControl grants too). Keep Delete and ReadAttributes
+        // allowed so this disposable file can still be removed before checking the results, even
+        // after a panic.
         let inspection = std::panic::catch_unwind(|| {
             let script = r"
 $ErrorActionPreference='Stop'
 $acl=Get-Acl -LiteralPath $env:UMBEL_ACL_TEST_PATH
-$rule=New-Object System.Security.AccessControl.FileSystemAccessRule ([System.Security.Principal.SecurityIdentifier]'S-1-3-4'),([System.Security.AccessControl.FileSystemRights]::ReadPermissions),([System.Security.AccessControl.AccessControlType]::Deny)
-$acl.AddAccessRule($rule)
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($r in @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))) { [void]$acl.RemoveAccessRuleSpecific($r) }
+$cleanup=[System.Security.AccessControl.FileSystemRights]([System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::ReadAttributes)
+$readPerms=[System.Security.AccessControl.FileSystemRights]::ReadPermissions
+$allow=[System.Security.AccessControl.AccessControlType]::Allow
+$deny=[System.Security.AccessControl.AccessControlType]::Deny
+$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule ([System.Security.Principal.SecurityIdentifier]'S-1-1-0'),$readPerms,$deny))
+$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule ([System.Security.Principal.SecurityIdentifier]'S-1-3-4'),$cleanup,$allow))
+$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule ([System.Security.Principal.SecurityIdentifier]'S-1-1-0'),$cleanup,$allow))
 Set-Acl -LiteralPath $env:UMBEL_ACL_TEST_PATH -AclObject $acl
 ";
             let output = std::process::Command::new(powershell)

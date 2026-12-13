@@ -526,12 +526,17 @@ fn start_failed(what: &str, error: impl Display) -> HostError {
     )
 }
 
-/// SIGINT and SIGTERM, registered when installed so that none is missed after that point.
+/// OS stop signals (`SIGINT` and `SIGTERM` on Unix; `Ctrl+C` and `Ctrl+Break` on Windows),
+/// registered when installed so that none is missed after that point.
 struct Signals {
     #[cfg(unix)]
     interrupt: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
     terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
+    #[cfg(windows)]
+    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
 }
 
 impl Signals {
@@ -544,7 +549,23 @@ impl Signals {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn install() -> Self {
+        let signals = Self {
+            ctrl_c: tokio::signal::windows::ctrl_c().ok(),
+            ctrl_break: tokio::signal::windows::ctrl_break().ok(),
+        };
+        // Clear any inherited `SetConsoleCtrlHandler(NULL, TRUE)` attribute (for example from a
+        // parent spawned with `CREATE_NEW_PROCESS_GROUP`) so `CTRL_C_EVENT` reaches Tokio's
+        // handler. Done after registering the handler, and only when it registered, so there is
+        // never an unguarded window.
+        if signals.ctrl_c.is_some() {
+            let _ = umbel_windows::console::enable_ctrl_c();
+        }
+        signals
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn install() -> Self {
         Self {}
     }
@@ -565,7 +586,31 @@ impl Signals {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    async fn wait(mut self) {
+        async fn next_c(signal: &mut Option<tokio::signal::windows::CtrlC>) {
+            match signal {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+        async fn next_break(signal: &mut Option<tokio::signal::windows::CtrlBreak>) {
+            match signal {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+        tokio::select! {
+            () = next_c(&mut self.ctrl_c) => {}
+            () = next_break(&mut self.ctrl_break) => {}
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     async fn wait(self) {
         let _ = tokio::signal::ctrl_c().await;
     }

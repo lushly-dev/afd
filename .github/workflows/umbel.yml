@@ -63,9 +63,9 @@ on:
       - '.github/workflows/umbel.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
-  # The macOS leg, the Linux PostgreSQL 17 backends leg, the MSRV check and the Windows stores
-  # job run daily and on demand; Windows clippy runs on every run that reaches the host, and the
-  # Loam OS host's Windows job on every run that reaches the Loam OS host.
+  # The macOS leg, the Linux PostgreSQL 17 backends leg and the MSRV check run daily and on demand;
+  # the Umbel Windows suite (clippy and workspace tests minus PostgreSQL) runs on every run that
+  # reaches the host, and the Loam OS host's Windows job on every run that reaches the Loam OS host.
   schedule:
     - cron: '53 7 * * *'
   workflow_dispatch:
@@ -314,18 +314,22 @@ jobs:
       - name: Check
         run: cargo +1.97.0 check --locked --workspace --exclude umbel-store-embedded --all-targets
 
-  # Windows, daily and on demand: the workspace's clippy steps and the tests of the stores, the
-  # person store's migration, the PostgreSQL store's file cleanup and files keyring (#4065) and the
-  # host's moves, where
-  # Windows gaps reached main unseen (#2847: an unused `mut` off Unix, and a flush Windows refuses
-  # on a handle opened only to read; #4612: move code no Windows build compiled). The rest of the
-  # suite is not yet run on Windows (the 2026-10-31 follow-up "Windows in the `umbel.yml` matrix").
+  # Windows, on every run that reaches the host (pull requests, merge groups, pushes, daily and
+  # manual runs; phase 7 step 4, D265, #4918): clippy, the component and mounted fixtures, the full
+  # workspace test suite minus the PostgreSQL server tests, and the server-free library unit tests
+  # in `umbel-testkit-pg` and `umbel-store-postgres` plus the host's moves tests (`#4588`, `#4612`,
+  # `#4828`). Split into two parallel slices (`host` and `plugins`) so the Windows leg finishes
+  # inside the pull request and merge queue window without adding a third Windows cache entry.
   windows:
-    name: Umbel (Windows stores and clippy)
-    needs: queue
-    if: needs.queue.outputs.run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    name: Umbel (Windows, ${{ matrix.slice }})
+    needs: scope
+    if: needs.scope.outputs.host == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [host, plugins]
     runs-on: windows-latest
-    # A cold cache took 24 minutes on 2026-11-28 (run 46100451303); 60 is two and a half times that.
+    # Two parallel slices; 60 leaves room for a cold cache inside ci-ok's 120-minute cap.
     timeout-minutes: 60
     defaults:
       run:
@@ -346,81 +350,56 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: endpoints/umbel
-          key: windows
+          key: windows-${{ matrix.slice }}
       - name: Clippy
+        if: matrix.slice == 'host'
         run: cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings
       - name: Clippy (stores)
+        if: matrix.slice == 'host'
         run: cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings
       # The host's move code (`src/moves/`) is behind `store-postgres`, which no other step turns on
       # for Windows (#4612).
       - name: Clippy (the host with store-postgres)
+        if: matrix.slice == 'host'
         run: cargo clippy --locked -p umbel --features store-postgres --all-targets -- -D warnings
-      - name: Test (stores)
-        run: cargo test --locked --no-fail-fast -p umbel-windows -p umbel-store -p umbel-store-embedded
-      - name: Test (the person store)
-        run: cargo test --locked --no-fail-fast -p umbel --lib shared::person
-      # The PostgreSQL store's file cleanup and the host's moves, with their Windows file identity
-      # tests (#4588, #4612). Neither needs a PostgreSQL server: `moves::guard_tests` starts one, so
-      # it is skipped. A filter that matches nothing passes, so each step also fails when no test ran
-      # (`--color never` keeps the result line free of escapes it would not match).
-      - name: Test (the PostgreSQL store's file cleanup)
+      - name: Build the components
+        if: matrix.slice == 'host'
+        run: cargo build --locked --release --target wasm32-wasip2 -p umbel-fixture-behaviors -p umbel-fixture-imports -p umbel-fixture-sockets -p umbel-fixture-future -p umbel-fixture-budget -p umbel-plugin-hello -p umbel-plugin-components --features umbel-plugin-hello/component,umbel-plugin-components/component,umbel-fixture-budget/component
+      - name: Build hello-mcp
+        if: matrix.slice == 'host'
+        run: cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp
+      - name: Test (host workspace)
+        if: matrix.slice == 'host'
+        run: cargo test --locked --no-fail-fast --workspace --exclude umbel-store-embedded --exclude umbel-okf --exclude umbel-scan --exclude umbel-plugin-sources-filesystem --exclude umbel-plugin-knowledge --exclude umbel-plugin-memory --exclude umbel-plugin-context --exclude umbel-plugin-components --exclude umbel-plugin-ideas --exclude umbel-plugin-curator --exclude umbel-first-party --exclude umbel-hook --exclude umbel-testkit-pg --exclude umbel-store-postgres
+      - name: Test (umbel-sdk all features)
+        if: matrix.slice == 'host'
+        run: cargo test --locked --no-fail-fast -p umbel-sdk --all-features
+      # Server-free unit tests in the PostgreSQL crates (file cleanup, files keyring, index codec
+      # and instance cache, version parsing, and the host's moves with their Windows file identity
+      # tests: #4065, #4588, #4612, #4828, #4918). None starts a PostgreSQL server (`moves::guard_tests`
+      # does, so it is skipped). A filter that matches nothing passes, so each step also fails when
+      # no test ran (`--color never` keeps the result line free of escapes it would not match).
+      - name: Test (PostgreSQL crate unit tests, server-free)
+        if: matrix.slice == 'host'
         run: |
-          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib state::fs_cleanup:: -- --color never 2>&1 | tee "$RUNNER_TEMP/fs-cleanup.log"
-          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/fs-cleanup.log" || { echo "::error::no file cleanup test ran"; exit 1; }
-      # The files keyring, whose backup verification is refused off Unix (#4065).
-      - name: Test (the PostgreSQL store's files keyring)
-        run: |
-          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib keyring:: -- --color never 2>&1 | tee "$RUNNER_TEMP/keyring.log"
-          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/keyring.log" || { echo "::error::no keyring test ran"; exit 1; }
-      # Each instance's private index cache, whose owner lock Windows keeps beside its directory
-      # because it will not rename a directory with a file open inside it (#4828).
-      - name: Test (the PostgreSQL store's instance index cache)
-        run: |
-          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib index::instance_cache:: -- --color never 2>&1 | tee "$RUNNER_TEMP/instance-cache.log"
-          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/instance-cache.log" || { echo "::error::no instance index cache test ran"; exit 1; }
+          cargo test --locked --no-fail-fast -p umbel-testkit-pg --lib -- --color never 2>&1 | tee "$RUNNER_TEMP/testkit-pg.log"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/testkit-pg.log" || { echo "::error::no testkit-pg unit test ran"; exit 1; }
+          cargo test --locked --no-fail-fast -p umbel-store-postgres --lib -- --color never 2>&1 | tee "$RUNNER_TEMP/store-postgres-lib.log"
+          grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/store-postgres-lib.log" || { echo "::error::no store-postgres unit test ran"; exit 1; }
       - name: Test (the host's moves)
+        if: matrix.slice == 'host'
         run: |
           cargo test --locked --no-fail-fast -p umbel --features store-postgres --lib moves:: -- --skip moves::guard_tests --color never 2>&1 | tee "$RUNNER_TEMP/moves.log"
           grep -Eq '^test result: ok\. [1-9]' "$RUNNER_TEMP/moves.log" || { echo "::error::no moves test ran"; exit 1; }
-
-  # Windows clippy on every run that reaches the host: pull requests, merge groups, pushes, a
-  # release tag's run, and the daily and manual runs, where the job
-  # above runs the same steps again before its tests (a condition on the event here would tell a
-  # pull request from its merge group, which `scripts/merge-group-contract.mjs` refuses). Code
-  # only Windows leaves unused failed the daily job unseen for days while nothing else compiled it
-  # on Windows (#4096, #4465).
-  windows-clippy:
-    name: Umbel (Windows clippy)
-    needs: scope
-    if: needs.scope.outputs.host == 'true'
-    runs-on: windows-latest
-    # The daily job's clippy steps are most of its 24-minute cold run (run 46100451303).
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: endpoints/umbel
-    env:
-      # aws-lc-sys's prebuilt NASM objects, so the runner needs no NASM.
-      AWS_LC_SYS_PREBUILT_NASM: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: endpoints/umbel
-          key: windows-clippy
-      - name: Clippy
-        run: cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings
-      - name: Clippy (stores)
-        run: cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings
-      - name: Clippy (the host with store-postgres)
-        run: cargo clippy --locked -p umbel --features store-postgres --all-targets -- -D warnings
+      - name: Test (stores and knowledge)
+        if: matrix.slice == 'plugins'
+        run: cargo test --locked --no-fail-fast -p umbel-windows -p umbel-store -p umbel-store-embedded -p umbel-okf -p umbel-scan -p umbel-plugin-sources-filesystem -p umbel-plugin-knowledge
+      - name: Test (knowledge without code)
+        if: matrix.slice == 'plugins'
+        run: cargo test --locked --no-fail-fast -p umbel-plugin-knowledge --no-default-features
+      - name: Test (memory, first-party and hook)
+        if: matrix.slice == 'plugins'
+        run: cargo test --locked --no-fail-fast -p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook
 
   # The knowledge stack's crates (phase 2 specification, section 12): the store traits and the
   # conformance suite, and the embedded backend with its bundled SQLite and tantivy builds. Each

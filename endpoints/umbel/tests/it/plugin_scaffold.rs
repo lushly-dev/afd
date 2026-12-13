@@ -769,6 +769,21 @@ fn assert_built(output: &std::process::Output, what: &str) {
     );
 }
 
+fn host_triple() -> String {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .expect("rustc -vV must run");
+    assert_built(&output, "rustc -vV");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("rustc -vV must report a host triple")
+        .trim()
+        .to_owned()
+}
+
 #[tokio::test]
 async fn the_compiled_template_builds_passes_its_own_tests_and_the_check() {
     let empty_cwd = tempfile::tempdir().unwrap();
@@ -780,7 +795,19 @@ async fn the_compiled_template_builds_passes_its_own_tests_and_the_check() {
     );
 
     // Phase 7 sections 5.3 & 9.5: the compiled scaffold resolves a single `umbel-sdk` crate.
-    let meta_out = cargo(&dir, &["metadata", "--format-version", "1"]);
+    // Filter to the host platform so `--offline` does not try to fetch non-host target crates
+    // (for example `android_system_properties`) that were never cached on Windows CI runners.
+    let target = host_triple();
+    let meta_out = cargo(
+        &dir,
+        &[
+            "metadata",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            &target,
+        ],
+    );
     assert_built(&meta_out, "cargo metadata in the compiled scaffold");
     let metadata: Value = serde_json::from_slice(&meta_out.stdout).unwrap();
     let sdk_packages: Vec<&Value> = metadata["packages"]
@@ -1083,7 +1110,17 @@ async fn pinned_git_dependency_scaffolds_resolve_and_test_against_tagged_mirror(
         )
         .unwrap();
     }
-    let meta = cargo_git(&compiled_dir, &["metadata", "--format-version", "1"]);
+    let target = host_triple();
+    let meta = cargo_git(
+        &compiled_dir,
+        &[
+            "metadata",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            &target,
+        ],
+    );
     assert_built(&meta, "cargo metadata on git-pinned compiled scaffold");
     let metadata: Value = serde_json::from_slice(&meta.stdout).unwrap();
     let sdks: Vec<&Value> = metadata["packages"]

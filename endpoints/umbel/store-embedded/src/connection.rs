@@ -116,9 +116,16 @@ impl Pool {
             return Err(StoreError::Busy);
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            crate::files::ensure_dir_private(parent)
                 .map_err(|e| StoreError::Io(format!("{}: {e}", parent.display())))?;
         }
+        // On Windows, create/narrow the file's protected owner-only DACL before SQLite opens it.
+        // On Unix, avoid opening and closing a separate descriptor for an existing `store.sqlite3`,
+        // because closing any FD for that inode releases process-wide POSIX `fcntl` locks held by
+        // another pool in the same process (`opened_file.rs`).
+        #[cfg(windows)]
+        crate::files::ensure_file_private(&path)
+            .map_err(|e| StoreError::Io(format!("{}: {e}", path.display())))?;
         // Its identity is the file this first connection opened (`crate::idle`).
         let idle = Idle::for_file(&space_dir, crate::DATABASE_FILE, MAX_IDLE, timeout);
         let mut conn = idle

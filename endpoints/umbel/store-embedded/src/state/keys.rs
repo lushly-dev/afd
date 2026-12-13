@@ -12,7 +12,9 @@
 //! The directory is the caller's: this store creates key files in it, never the directory, so a
 //! workspace that has not been opened gets no `state/keys/` from a read.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -163,13 +165,19 @@ fn create_once(path: &Path, content: &[u8]) -> StateResult<()> {
         std::process::id(),
         hex(&suffix)
     ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(&temporary)
+    #[cfg(windows)]
+    let mut file = umbel_windows::security::create_owner_only_file(&temporary)
         .map_err(|error| failed(path, error))?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+            .open(&temporary)
+            .map_err(|error| failed(path, error))?
+    };
     let written = file.write_all(content).and_then(|()| file.sync_all());
     drop(file);
     let linked = written.and_then(|()| fs::hard_link(&temporary, path));
@@ -194,6 +202,9 @@ impl KeyStore for FileKeys {
                 create_once(&path, &bytes)?;
             }
         }
+        #[cfg(windows)]
+        umbel_windows::security::restrict_to_owner_only(&path)
+            .map_err(|error| failed(&path, error))?;
         read_key_at(&path)?.ok_or_else(|| failed(&path, "it was removed as it was created"))
     }
 
@@ -213,6 +224,9 @@ impl KeyStore for FileKeys {
                 create_once(&path, hex(&bytes).as_bytes())?;
             }
         }
+        #[cfg(windows)]
+        umbel_windows::security::restrict_to_owner_only(&path)
+            .map_err(|error| failed(&path, error))?;
         read_token_at(&path)?.ok_or_else(|| failed(&path, "it was removed as it was created"))
     }
 }

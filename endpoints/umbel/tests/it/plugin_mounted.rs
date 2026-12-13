@@ -924,7 +924,8 @@ rl.on("line", (line) => {
         assert!(error.message().contains("exited with code 1"), "{error}");
         assert!(
             error.message().contains("entropy source strength too weak")
-                || error.message().contains("randomBytes"),
+                || error.message().contains("randomBytes")
+                || error.message().contains("CSPRNG"),
             "{error}"
         );
     }

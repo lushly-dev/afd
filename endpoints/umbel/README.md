@@ -756,6 +756,16 @@ see, as a checklist, and `auth.person` warns for each declared rule. The
 [auth profiles specification](docs/phases/5-auth-hosted/auth-profiles.spec.md) holds every
 setting, both presets in full and what each loosening gives up.
 
+### Windows notes
+
+On Windows, exclude the workspace's `state/` directory from real-time antivirus scanning (Microsoft
+Defender or third-party scanners). Each journal append reopens `state/journal.jsonl`; in the D225
+measurement on one Windows host with Microsoft Defender real-time scanning enabled, each open cost a
+median of 5.7 ms and held `/mcp` throughput near 100 to 150 calls a second
+([D225](docs/decisions.md)). Key files, `http.token` and the embedded stores receive protected
+owner-only DACLs (`SYSTEM`, `Administrators` and the current user) at creation, and
+`umbel workspace doctor` checks them in `keys.present` and `stores.memory_modes`.
+
 ## Access is not a security boundary yet
 
 Phase 2 gives every document, chunk, node and edge an access set and turns the caller's principal

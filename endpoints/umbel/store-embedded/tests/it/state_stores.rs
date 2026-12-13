@@ -1064,3 +1064,56 @@ fn export_refuses_current_version_sqlite_db_with_extra_user_table() {
         "expected Corrupt naming principal disagreement, got {usage_err:?}"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_keys_token_and_stores_get_owner_only_acls_under_widened_parent() {
+    use umbel_store::Backend;
+    use umbel_store::state::KeyStore;
+    use umbel_store_embedded::state::FileKeys;
+    use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
+
+    let dir = tempdir().unwrap();
+    let grant = std::process::Command::new("icacls")
+        .arg(dir.path())
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+
+    let me = umbel_windows::security::current_user().unwrap();
+    let assert_private = |path: &std::path::Path| {
+        let sec = umbel_windows::security::security_of_path(path).unwrap_or_else(|e| {
+            panic!("security_of_path({}): {e}", path.display());
+        });
+        assert!(
+            umbel_windows::security::is_owner_only_secret(&sec, &me),
+            "expected owner-only ACL for {}, got {sec:?}",
+            path.display()
+        );
+    };
+
+    // 1. Key files and bearer token via FileKeys.
+    let keys_dir = dir.path().join("state/keys");
+    std::fs::create_dir_all(&keys_dir).unwrap();
+    let keys = FileKeys::new(&keys_dir);
+    keys.ensure_key("approval").unwrap();
+    keys.ensure_token("http").unwrap();
+    assert_private(&keys_dir.join("approval.key"));
+    assert_private(&keys_dir.join("http.token"));
+
+    // 2. Host-state SQLite store and its directory.
+    let nonces_db = dir.path().join("state/shared/nonces.sqlite3");
+    let nonces = SqliteNonces::new(&nonces_db, 1_000);
+    assert!(nonces.consume("acl-n1", 60_000, 1_000).unwrap());
+    assert_private(&dir.path().join("state/shared"));
+    assert_private(&nonces_db);
+
+    // 3. Space document store (`store.sqlite3`) and index directory.
+    let space_dir = dir.path().join("state/spaces/main");
+    let backend = EmbeddedBackend::new(dir.path().join("state/spaces"), StoreOptions::default());
+    let _space = backend.open_space("main").unwrap();
+    assert_private(&space_dir.join("store"));
+    assert_private(&space_dir.join("store/store.sqlite3"));
+    assert_private(&space_dir.join("index/v2"));
+}

@@ -727,9 +727,12 @@ fn init_move_target_store_db(
     timeout: Duration,
 ) -> Result<(), StoreError> {
     let store_dir = space_dir.join(STORE_DIR);
-    std::fs::create_dir_all(&store_dir)
+    crate::files::ensure_dir_private(&store_dir)
         .map_err(|e| StoreError::Io(format!("{}: {e}", store_dir.display())))?;
     let db_path = store_dir.join(DATABASE_FILE);
+    #[cfg(windows)]
+    crate::files::ensure_file_private(&db_path)
+        .map_err(|e| StoreError::Io(format!("{}: {e}", db_path.display())))?;
     let mut conn = crate::connection::connect(&db_path, timeout).map_err(StoreError::from)?;
     // Write the move-bound `mv:` `meta.store_id` INSIDE the schema-creation transaction so no
     // crash window can ever commit an ordinary random `store_id` on a move target (R7 #1).

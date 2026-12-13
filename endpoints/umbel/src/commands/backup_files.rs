@@ -282,7 +282,7 @@ pub(super) fn place(
     if let Some(parent) = staging.parent() {
         fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
     }
-    fs::create_dir(staging).map_err(|e| {
+    crate::archive::create_dir_0700(staging).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             refusal(
                 codes::STORE_RESTORE_NOT_EMPTY,
@@ -313,11 +313,7 @@ fn stage_and_link(planned: &[Planned], state: &Path, staging: &Path) -> Result<u
             return Err(damaged(&file.name, "is not the size its manifest gives"));
         }
         let path = staging.join(n.to_string());
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut out = options.open(&path).map_err(|e| io_error(&path, e))?;
+        let mut out = crate::archive::create_file_0600(&path).map_err(|e| io_error(&path, e))?;
         let mut written = Ok(());
         let read = stream(&file.from, |block| {
             if written.is_ok() {
@@ -339,17 +335,22 @@ fn stage_and_link(planned: &[Planned], state: &Path, staging: &Path) -> Result<u
     }
     let mut linked: Vec<&Path> = Vec::with_capacity(planned.len());
     for (file, path) in planned.iter().zip(&staged) {
-        let parent = file.to.parent().unwrap_or(state);
-        let made = fs::create_dir_all(parent).and_then(|()| {
-            let resolved = parent.canonicalize()?;
-            if resolved.starts_with(state.canonicalize()?) {
-                fs::hard_link(path, &file.to)
-            } else {
-                Err(std::io::Error::other(
-                    "its directory resolves outside state/",
-                ))
-            }
-        });
+        #[cfg(windows)]
+        let made = link_into_pinned_state(state, &file.to, path);
+        #[cfg(not(windows))]
+        let made = {
+            let parent = file.to.parent().unwrap_or(state);
+            fs::create_dir_all(parent).and_then(|()| {
+                let resolved = parent.canonicalize()?;
+                if resolved.starts_with(state.canonicalize()?) {
+                    fs::hard_link(path, &file.to)
+                } else {
+                    Err(std::io::Error::other(
+                        "its directory resolves outside state/",
+                    ))
+                }
+            })
+        };
         if let Err(error) = made {
             for done in linked {
                 let _ = fs::remove_file(done);
@@ -379,6 +380,38 @@ fn stage_and_link(planned: &[Planned], state: &Path, staging: &Path) -> Result<u
         }
     }
     Ok(total)
+}
+
+#[cfg(all(windows, feature = "store-embedded"))]
+fn link_into_pinned_state(state: &Path, target: &Path, staged: &Path) -> std::io::Result<()> {
+    let rel = target
+        .strip_prefix(state)
+        .map_err(|_| std::io::Error::other("its directory resolves outside state/"))?;
+    let mut parts: Vec<&str> = Vec::new();
+    for component in rel.components() {
+        let Component::Normal(segment) = component else {
+            return Err(std::io::Error::other(
+                "its directory resolves outside state/",
+            ));
+        };
+        let Some(name) = segment.to_str() else {
+            return Err(std::io::Error::other(
+                "its directory resolves outside state/",
+            ));
+        };
+        parts.push(name);
+    }
+    let Some((file_name, dirs)) = parts.split_last() else {
+        return Err(std::io::Error::other(
+            "its directory resolves outside state/",
+        ));
+    };
+    let mut cur = umbel_windows::security::open_pinned_dir_no_reparse(state)?;
+    for dir in dirs {
+        cur = umbel_windows::security::ensure_owner_only_subdir_in_dir(&cur, dir)?;
+    }
+    let dest = umbel_windows::security::child_path_in_dir(&cur, file_name)?;
+    fs::hard_link(staged, &dest)
 }
 
 /// Remove what a restore put in place, and the write-ahead log and shared memory SQLite made
