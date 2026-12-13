@@ -99,6 +99,7 @@ Cross-language gaps (TypeScript, Python, Rust, C++) are tracked in [Language Par
 | [Code Client](./proposed/code-client/) | Code-based client research |
 | [Design to Code](./proposed/design-to-code/) | Figma-to-code generation pipeline |
 | [MCP Progress](./proposed/mcp-progress/mcp-progress.proposal.md) | A progress hook on the command context, delivered as MCP progress notifications, `/stream` chunks and DirectClient callbacks (MCP follow-on, rank 3) |
+| [MCP Resource Subscriptions](./proposed/mcp-resource-subscriptions/mcp-resource-subscriptions.proposal.md) | Opt-in MCP resource change notifications (`subscriptions/listen` on `2026-07-28`, legacy stdio `resources/subscribe`) with authorization and stream bounds, enabling Loam `mount-notified` ([#4861](https://github.com/lushly-dev/afd/issues/4861)) |
 | [Multi-Tool Registration](./proposed/multi-tool-registration/) | Batch MCP tool registration |
 | [Plugin Discovery](./proposed/plugin-discovery/) | Auto-discovery of AFD plugins |
 | [Public AFD Server](./proposed/public-afd-server/public-afd-server.proposal.md) | One hosted, read-only Umbel instance where anyone signs in and their agent searches AFD's documentation, loads its skills and runs compute-only tools over MCP (epic [#4215](https://github.com/lushly-dev/afd/issues/4215)). **Hosting deferred by the owner** (2026-12-06): the proposal and the owner's answers on #4215 stay; no trial, spending or DNS until the owner resumes it |
