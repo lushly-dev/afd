@@ -108,6 +108,7 @@ export interface BindControlsOptions {
 	command?: string;
 	group?: string | ((element: BindableElement) => string | undefined);
 	contracts?: Readonly<Record<string, ControlContract>>;
+	stateContracts?: StateContractsDocument | readonly StateContractsDocument[];
 	onSkip?: (skipped: SkippedControl) => void;
 }
 export interface BindableContainer {
@@ -152,6 +153,7 @@ export interface ControlContract {
 	kind: ControlKind;
 	property: string;
 	event: string;
+	also?: readonly string[];
 	label?: ControlLabelSource;
 	choices?: ControlChoicesSource;
 	descriptionProperty?: string;
@@ -162,9 +164,11 @@ export interface ControlContract {
 	minProperty?: string;
 	maxProperty?: string;
 	maxLengthProperty?: string;
+	multipleProperty?: string;
 	format?: ControlFormat;
 	secret?: boolean;
 }
+export type ControlContractsInput = Readonly<Record<string, ControlContract>> | StateContractsDocument | readonly (Readonly<Record<string, ControlContract>> | StateContractsDocument)[];
 export type ControlFormat = 'email' | 'date' | 'time' | 'color';
 export interface ControlHandler {
 	read(): ControlState;
@@ -212,8 +216,51 @@ export interface SkippedControl {
 	id?: string;
 	reason: 'no-id' | 'no-label' | 'duplicate-id';
 }
+export interface StateContractControlEntry extends Omit<ControlContract, 'secret'> {
+	readonly binds: 'control';
+	readonly personMethods?: readonly string[];
+}
+export type StateContractEntry = StateContractControlEntry | StateContractViewEntry;
+export interface StateContractEntryLike {
+	readonly binds: string;
+	readonly property: string;
+	readonly event: string;
+	readonly also?: readonly string[];
+	readonly lifecycle?: boolean;
+	readonly reasons?: readonly string[];
+	readonly personMethods?: readonly string[];
+	readonly kind?: string;
+	readonly label?: string | { readonly property: string; } | { readonly attribute: string; };
+	readonly choices?: { readonly property: string; readonly valueKey?: string; readonly labelKey?: string; } | { readonly selector: string; readonly valueProperty?: string; readonly valueAttribute?: string; readonly labelProperty?: string; readonly labelAttribute?: string; };
+	readonly descriptionProperty?: string;
+	readonly errorProperty?: string;
+	readonly disabledProperty?: string;
+	readonly readOnlyProperty?: string;
+	readonly requiredProperty?: string;
+	readonly minProperty?: string;
+	readonly maxProperty?: string;
+	readonly maxLengthProperty?: string;
+	readonly multipleProperty?: string;
+	readonly format?: string;
+}
+export interface StateContractViewEntry {
+	readonly binds: 'view';
+	readonly property: string;
+	readonly event: string;
+	readonly also?: readonly string[];
+	readonly lifecycle?: boolean;
+	readonly reasons?: readonly string[];
+	readonly personMethods?: readonly string[];
+}
+export interface StateContractsDocument {
+	readonly version: number;
+	readonly library: string;
+	readonly components: Readonly<Record<string, readonly StateContractEntryLike[]>>;
+}
 export function bindControl(registry: ControlRegistry, element: BindableElement | readonly BindableElement[], options?: BindControlOptions): () => void;
 export function bindControls(registry: ControlRegistry, container: BindableContainer, options?: BindControlsOptions): () => void;
+export function isStateContractsDocument(value: unknown): value is StateContractsDocument;
+export function parseControlContracts(source: ControlContractsInput): Record<string, ControlContract>;
 ```
 
 ## `./controls/commands`

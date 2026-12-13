@@ -121,7 +121,7 @@ person typed without having read it. See the
 | Entry | Exports |
 | --- | --- |
 | `@lushly-dev/afd-view-state` | `ViewStateRegistry`, `bindViewState`, and the view-state types |
-| `@lushly-dev/afd-view-state/controls` | `ControlRegistry`, `bindControl`, `bindControls`, `ControlContract`, and the Controls types (`ControlHandler`, `ControlState`, `Control`, `ControlChangeNotice`, …). It loads no command definition |
+| `@lushly-dev/afd-view-state/controls` | `ControlRegistry`, `bindControl`, `bindControls`, `parseControlContracts`, `isStateContractsDocument`, `ControlContract`, `StateContractsDocument`, and the Controls types (`ControlHandler`, `ControlState`, `Control`, `ControlChangeNotice`, …). It loads no command definition |
 | `@lushly-dev/afd-view-state/controls/commands` | `createControlCommands`, its options and result types |
 
 Both Controls entries are browser-safe, like `/commands`, and neither loads the
@@ -189,12 +189,18 @@ to a `ViewStateRegistry` id.
   or closed `<details>` stay bound and list as `hidden: true`), writes via
   native prototype setters so React controlled inputs follow writes, unbinds
   elements that leave the document (and re-binds them if re-attached), and
-  accepts a `contracts` map for custom elements. `bindControl` binds one native
-  control, radio/checkbox group, or custom element with a `ControlContract`,
-  validating missing or read-only properties at bind time (and checking event
-  names against `events`/`observedEvents` when the element or its constructor
-  declares one). Secret status is latched for the lifetime of the binding, so
-  toggling `type="password"` to `type="text"` cannot unmark a secret.
+  accepts a `contracts` map for custom elements and/or `stateContracts` for
+  library `state-contracts.json` document(s) (version 1, such as
+  `@lushly-dev/violet-elements/state-contracts.json`, parsed with
+  `parseControlContracts`). `bindControl` binds one
+  native control, radio/checkbox group, or custom element with a
+  `ControlContract` (including companion `also` events and `multiple` choice
+  mode on `selectedValues`), validating missing or read-only properties at bind
+  time (and checking event names against `events`/`observedEvents` when the
+  element or its constructor declares one). Secret status is latched for the
+  lifetime of the binding for both native inputs and custom elements with
+  `type="password"` or secret `autocomplete` tokens, so toggling
+  `type="password"` to `type="text"` cannot unmark a secret.
 
 ## Persistence
 

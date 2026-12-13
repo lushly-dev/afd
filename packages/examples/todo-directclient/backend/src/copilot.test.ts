@@ -65,8 +65,10 @@ describe('the model tools', () => {
 		expect(tools.map((tool) => tool.name).sort()).toEqual(
 			[...allowedCommands(registry, 'change')].sort()
 		);
-		expect(tools).toHaveLength(16);
+		expect(tools).toHaveLength(20);
 		expect(tools.some((tool) => tool.name.startsWith('afd-'))).toBe(false);
+		expect(tools.some((tool) => tool.name === 'control-list')).toBe(true);
+		expect(tools.some((tool) => tool.name === 'control-set')).toBe(true);
 		const create = tools.find((tool) => tool.name === 'todo-create');
 		expect(create?.parameters).toMatchObject({
 			type: 'object',

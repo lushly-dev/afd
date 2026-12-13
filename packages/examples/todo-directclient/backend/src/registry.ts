@@ -21,7 +21,7 @@ import {
 	createDirectToolSurface,
 	type DirectCommandRegistry,
 } from '@lushly-dev/afd-server';
-import { createPageViewCommands } from './page.js';
+import { createPageControlCommands, createPageViewCommands } from './page.js';
 
 /**
  * The copilot's registry. The middleware is the MCP server's (`createTodoMiddleware`), so a call
@@ -38,9 +38,12 @@ import { createPageViewCommands } from './page.js';
  */
 export function createCopilotRegistry(env: Env, deps: TodoServerDeps = {}): DirectCommandRegistry {
 	// With APPROVALS=off, todo-clear comes without its approval policy, as on the MCP server.
-	return createDirectRegistry([...createTodoCommands(env), ...createPageViewCommands()], {
-		middleware: createTodoMiddleware(env, deps),
-		tools: createDirectToolSurface(),
-		devMode: env.NODE_ENV === 'development',
-	});
+	return createDirectRegistry(
+		[...createTodoCommands(env), ...createPageViewCommands(), ...createPageControlCommands()],
+		{
+			middleware: createTodoMiddleware(env, deps),
+			tools: createDirectToolSurface(),
+			devMode: env.NODE_ENV === 'development',
+		}
+	);
 }

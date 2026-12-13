@@ -13,7 +13,7 @@ import type {
 	TodoSession,
 } from '@afd/example-todo-ui/session';
 import type { PriorityFilter, StatusFilter } from '@afd/example-todo-ui/view-state';
-import { type KeyboardEvent, useRef } from 'react';
+import { type KeyboardEvent, useEffect, useRef } from 'react';
 import { useElementEvents, useSessionState } from './hooks';
 
 const PRIORITY_COLOR: Record<Priority, string> = {
@@ -79,7 +79,7 @@ export function App({ session }: Props) {
 					</h2>
 					<PageError session={session} state={state} />
 					<RemoteChange session={session} state={state} />
-					<AddForm session={session} titleRef={titleRef} />
+					<AddForm session={session} state={state} titleRef={titleRef} />
 					<Filters session={session} state={state} />
 					{state.todos.length > 0 ? (
 						<ul
@@ -196,12 +196,21 @@ function RemoteChange({ session, state }: PartProps) {
 
 function AddForm({
 	session,
+	state,
 	titleRef,
 }: {
 	session: TodoSession;
+	state: SessionState;
 	titleRef: React.RefObject<HTMLInputElement | null>;
 }) {
+	const formRef = useRef<HTMLFormElement>(null);
 	const priorityRef = useRef<HTMLInputElement>(null);
+
+	useEffect(() => {
+		const form = formRef.current;
+		if (!form) return;
+		return session.controls.bindForm(form);
+	}, [session]);
 
 	const add = async () => {
 		const field = titleRef.current;
@@ -222,30 +231,63 @@ function AddForm({
 	};
 
 	return (
-		<form
-			className="add"
-			onSubmit={(event) => {
-				event.preventDefault();
-				void add();
-			}}
-		>
-			<violet-text-field
-				ref={titleRef}
-				className="add-title"
-				label="New todo"
-				required
-				maxlength="200"
-				onKeyDown={onKeyDown}
-			/>
-			<violet-select ref={priorityRef} className="add-priority" label="Priority" value="medium">
-				<violet-option value="low">Low</violet-option>
-				<violet-option value="medium">Medium</violet-option>
-				<violet-option value="high">High</violet-option>
-			</violet-select>
-			<violet-button className="add-submit" onClick={() => void add()}>
-				Add
-			</violet-button>
-		</form>
+		<>
+			<form
+				ref={formRef}
+				className="add"
+				onSubmit={(event) => {
+					event.preventDefault();
+					void add();
+				}}
+			>
+				<span id="draft-filled-hint" className="sr-only">
+					Filled by Copilot
+				</span>
+				<violet-text-field
+					ref={titleRef}
+					className="add-title"
+					name="title"
+					label="New todo"
+					required
+					maxlength="200"
+					data-agent-filled={state.draft.filledIds.includes('title') ? '' : undefined}
+					aria-describedby={
+						state.draft.filledIds.includes('title') ? 'draft-filled-hint' : undefined
+					}
+					onKeyDown={onKeyDown}
+				/>
+				<violet-select
+					ref={priorityRef}
+					className="add-priority"
+					name="priority"
+					label="Priority"
+					value="medium"
+					data-agent-filled={state.draft.filledIds.includes('priority') ? '' : undefined}
+				>
+					<violet-option value="low">Low</violet-option>
+					<violet-option value="medium">Medium</violet-option>
+					<violet-option value="high">High</violet-option>
+				</violet-select>
+				<violet-button className="add-submit" onClick={() => void add()}>
+					Add
+				</violet-button>
+			</form>
+			<span className="draft-status sr-only" role="status" aria-live="polite" aria-atomic="true">
+				{state.draft.canTakeBack ? 'Copilot filled the form. Review and add, or take it back.' : ''}
+			</span>
+			{state.draft.canTakeBack && (
+				<div className="draft-notice">
+					<span>Copilot filled the form. Review and add, or take it back.</span>
+					<violet-button
+						className="draft-take-back"
+						appearance="secondary"
+						onClick={() => void session.takeBackDraft()}
+					>
+						Take back
+					</violet-button>
+				</div>
+			)}
+		</>
 	);
 }
 

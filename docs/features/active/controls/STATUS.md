@@ -27,12 +27,14 @@ is not, so an agent never has to scan the code to learn what is current.
 - **Phase A's contract** is [spec.md](spec.md); **phase C's** is
   [state-contract.spec.md](state-contract.spec.md), drafted in #4189; the owner's decisions on
   its five questions are its section 9.
-- **Phases A, B and C are built:** the registry, the four commands, the change notices (`onChange` /
-  `notify`), the native and custom-element binders (`bindControl`, `bindControls`), and the
-  shared view-state binder (`bindViewState`) in `@lushly-dev/afd-view-state`, plus Specimen's
-  `component-state@1` check, all 33 declared and 17 stateless `violet-elements` guides, and
-  `@lushly-dev/violet-elements/state-contracts.json` enforced at `"error"` by default. Phase D is
-  not started.
+- **Phases A, B and C are built; Phase D is in progress:** the registry, the four commands, the
+  change notices (`onChange` / `notify`), the native and custom-element binders (`bindControl`,
+  `bindControls`, `parseControlContracts`, `stateContracts`), and the shared view-state binder
+  (`bindViewState`) in `@lushly-dev/afd-view-state`, Specimen's `component-state@1` check and all
+  33 declared + 17 stateless `violet-elements` guides with
+  `@lushly-dev/violet-elements/state-contracts.json` enforced at `"error"` by default, plus Phase D's
+  Todo Copilot tag-binding integration and application measure ([measure.md](measure.md)) in
+  progress on `t3/phase-d-tag-binding-measure`.
 
 ## Steps
 
@@ -102,23 +104,32 @@ is not, so an agent never has to scan the code to learn what is current.
   [Phase C6's build](#phase-c6s-build-2026-12-12-merged-in-5001).
 
 - **Phase D, in an application, with the measure**
-  ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Not started; waits on B and C.
+  ([#2490](https://github.com/lushly-dev/afd/issues/2490)). In progress on
+  `t3/phase-d-tag-binding-measure` (deferral lifted 2026-12-13 after B and C merged):
+  `parseControlContracts` / `isStateContractsDocument` and `BindControlsOptions.stateContracts` in
+  `@lushly-dev/afd-view-state/controls` (with companion `also` events, `multiple` choice mode on
+  `selectedValues`, and custom-element password latching + format inference), verified in unit
+  tests and Chromium over all 14 Violet `control` tags; Todo Copilot (`@afd/example-todo-ui`,
+  FAST-AF, React 19, and `todo-directclient`) wired by tag from
+  `@lushly-dev/violet-elements/state-contracts.json` with agent-fill marks, accessible live status,
+  and multi-call person take-back (`control-restore`); and the sequential live Claude Sonnet
+  measure across all three arms on both tasks recorded in [measure.md](measure.md) and
+  [measure-results.json](measure-results.json).
 
 ## What is not done
 
-- **Phase D, the tag-based binder and application measure, is not built.** Native controls,
-  contracted custom elements, React 19 controlled inputs, change notices, and `bindViewState`
-  are verified in Chromium (phase B), and `violet-elements` holds `component-state@1` at `"error"`
-  and ships `state-contracts.json` (phase C, #2489 / #4227); measuring a model on a real
-  application form bound by tag (phase D, #2490) remains.
-- **The survey of `violet-elements`' components was sampled** for the proposal; phase C's
-  specification (section 1) repeats it over all 50 candidate tags, on 2026-12-04.
-- **No model has used the commands,** so nothing shows they serve a real form.
+- **Follow-ups filed under epic [#3741](https://github.com/lushly-dev/afd/issues/3741)** remain
+  open for future slices: [#4623](https://github.com/lushly-dev/afd/issues/4623) (popover trigger
+  close), [#4977](https://github.com/lushly-dev/afd/issues/4977) (composite widgets + tree
+  expansion), [#4978](https://github.com/lushly-dev/afd/issues/4978) (fields' popup `open`
+  lifecycle), [#4979](https://github.com/lushly-dev/afd/issues/4979) (overlay `open-change` ->
+  `toggle`), and [#4980](https://github.com/lushly-dev/afd/issues/4980) (combobox `value`).
 - **The fixtures can be applied only in the package's tests.** The `controls` fixture adapter
   is in `packages/view-state/src/controls/scenarios.test.ts`, so the CLI's `scenario run` has
   no adapter for them.
-- **What the walks left for the specification** is listed in the proposal's sections 6 and 9,
-  and what phase A's specification settled of it in its section 9.
+- **What the walks and measure left open:** async framework render settling after `view-state-set`
+  inside `afd-batch` (observed in [measure.md](measure.md)), and the remaining open points in the
+  proposal's section 9 (journal redaction, `pattern`, repeated rows).
 
 ## How it was checked
 
@@ -600,14 +611,47 @@ is not, so an agent never has to scan the code to learn what is current.
   event delivery, and restores via `control-restore`; passes in Chromium with zero page or console
   errors.
 
+### Phase D's build and measure, 2026-12-13, on `t3/phase-d-tag-binding-measure`
+
+- **Tag-based contract binding (`@lushly-dev/afd-view-state/controls`):** added
+  `parseControlContracts`, `isStateContractsDocument`, `StateContractsDocument`,
+  `BindControlsOptions.stateContracts`, `ControlContract.also`, `ControlContract.multipleProperty`
+  (defaulting to `selectedValues` for `multiple` choice custom elements), custom-element
+  `type="password"` secret latching, and custom-element `type` format inference (`email`/`date`/`time`/`color`).
+  Verified with 13 unit test files (339 tests), browser bundle isolation (`entry.test.ts`),
+  Node-only `.d.ts` compilation (`ES2024` without DOM lib), `api-report.mjs --check`, and Chromium
+  `state-contracts.test.ts` binding all 14 Violet `control` tags plus `<violet-listbox multiple>`,
+  `<violet-text-field type="password">` and `<violet-text-field type="email">` in one
+  `bindControls(..., { stateContracts })` call.
+- **Application (Todo Copilot):** bound `<todo-app>`'s add-todo form by tag from
+  `@lushly-dev/violet-elements/state-contracts.json` in `@afd/example-todo-ui/controls`, wired
+  page-hosted `control-*` commands into `todo-directclient` (excluded from `look` mode for job 17),
+  highlighted agent-filled controls via `onChange` (`data-agent-filled`, `aria-describedby`, and
+  mounted `role="status"` live region, job 15), and added multi-call person take-back
+  (`control-restore` as `human`, job 11). Verified in unit tests (`controls.test.ts`) and Chromium
+  across FAST-AF, React 19, and `todo-directclient` browser suites (19/19 copilot + page tests,
+  14/14 FAST-AF, 10/10 React).
+- **Live model measure ([measure.md](measure.md), [measure-results.json](measure-results.json)):**
+  ran Claude Sonnet sequentially with rotated arm order (3 runs per arm across all three arms on
+  both tasks) on the Project Settings screen (`violet-elements`) in headless Chromium via
+  `packages/examples/todo/frontends/shared/benchmark/run-measure.mjs`. On UI SDK's Project Settings
+  task: `afd-controls` 12 calls / 14.0k chars / 23 s / 138.1k tokens / $0.091 (3/3),
+  `afd-workaround` 5 calls / 6.2k chars / 12 s / 48.9k tokens / $0.048 (3/3), `browser` 17 calls /
+  50.3k chars / 31 s / 284.4k tokens / $0.150 (3/3). On the guardrails task (concurrent person
+  edit, `type="password"` secret without `autocomplete`, invalid choice, draft-only):
+  `afd-controls` 0 wrong fills (3/3); `afd-workaround` (with hand-coded enum and manual secret
+  omission) 0 wrong fills via prompt-driven TOCTOU polling (3/3); `browser` 3 wrong fills across
+  3 runs (1 median, 0/3: Playwright `ariaSnapshot` exposed the password secret in plaintext).
+
 ## Follow-ups not yet issues
 
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
 | 2026-11-24 | The survey for this proposal | `violet-elements`' `attribute-taxonomy.jsonc` lists `violet-date-range-picker` under `name.usedBy`, and the component has no `name` attribute. Checked first-hand | Fixed in #508's taxonomy check, which removes the entry and fails any such drift in `fast-af.yml` |
 | 2026-11-24 | This proposal | Whether a journal should skip `control-*` commands, whose input is a person's draft, as two recorders skip `auth-*` | Open; the proposal's section 9 |
-| 2026-11-24 | This proposal | The measure in the proposal's section 7: one form filled by a model through these commands, through a workaround and through UI SDK's public benchmark task | Filed as part of [#2490](https://github.com/lushly-dev/afd/issues/2490) |
+| 2026-11-24 | This proposal | The measure in the proposal's section 7: one form filled by a model through these commands, through a workaround and through UI SDK's public benchmark task | Done 2026-12-13 in [#2490](https://github.com/lushly-dev/afd/issues/2490); results in [measure.md](measure.md) |
 | 2026-11-24 | Phase A's review | A read of `NaN` or an infinity, as a value or a limit, is taken as a number and listed as `null`, which the output schema does not allow. Decide it with phase B's binder, which reads an empty number input | Settled in phase B ([#2488](https://github.com/lushly-dev/afd/issues/2488)): `normalizeState` refuses non-finite numbers (`INTERNAL_ERROR`) and empty native number inputs read as `""` (restorable to `""`) |
+| 2026-12-13 | Phase D's review | `<violet-select>` ignores host `aria-describedby` (unlike `<violet-text-field>`), so only the title text field carries the per-field "Filled by Copilot" description; the mounted `role="status"` live region still announces the fill | Open; forward host `aria-describedby` in `violet-select` in a follow-up Violet PR |
 
 ## Session log
 
@@ -627,3 +671,4 @@ is not, so an agent never has to scan the code to learn what is current.
 | 2026-12-07 | Phase C4 (#4225) | Claimed C4 and C5 together. Declared the state of the seven navigation and disclosure components, fixed each to announce only a person's change with the property in its detail, moved Loam's tree to the new `activate`, gave each a `State` story and held all seven at `"error"` |
 | 2026-12-07 | Phase C5 (#4226) | Declared the seven overlays' `open` as lifecycle entries, gave each a pending cause so every open and close is announced once with a `reason` for a person's change and none for a script's, added confirm-dialog's `open-change`, gave each a `State` story and held all seven at `"error"` |
 | 2026-12-12 | Phase C6 (#4227) | Cleared stale `blocked` on #4227, filed follow-up issues #4977–#4980 under #3741, added `stateless` guides for the remaining 12 tags, shipped `state-contracts.json` with drift and export checks, raised `contract.state.default` to `"error"`, rebuilt pack and `site/js/vendor/fast-af.js`, and added the Chromium `bindControl` test covering all 14 `control` entries |
+| 2026-12-13 | Phase D (#2490) | Lifted deferral on #2490 and claimed it. Added `parseControlContracts` and `BindControlsOptions.stateContracts` (plus `also` events, `multiple` choice mode, and custom-element secret/format detection) in `@lushly-dev/afd-view-state/controls`, wired tag-based binding + agent-fill marks + person take-back (`control-restore`) into Todo Copilot (`@afd/example-todo-ui` + `todo-directclient`), and ran the live Claude Sonnet measure across `afd-controls`, `afd-workaround`, and `browser` on UI SDK's Project Settings task and a guardrails task ([measure.md](measure.md)) |

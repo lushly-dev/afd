@@ -264,6 +264,77 @@ export function describePage(name: string, distUrl: URL): void {
 			await page.context().close();
 		});
 
+		it('marks agent-filled form controls, clears a mark on edit, and takes back the rest (jobs 11, 15)', async () => {
+			const page = await openPage();
+			const draftFill = () =>
+				page.evaluate(async () => {
+					const controls = (
+						globalThis as unknown as {
+							todoPage: {
+								controls: {
+									execute(
+										name: string,
+										input: Record<string, unknown>
+									): Promise<{
+										success: boolean;
+										data?: { controls?: Array<{ id: string; rev: string }> };
+									}>;
+								};
+							};
+						}
+					).todoPage.controls;
+					const list = await controls.execute('control-list', {});
+					const byId = new Map((list.data?.controls ?? []).map((c) => [c.id, c.rev]));
+					await controls.execute('control-set', {
+						values: [{ id: 'title', value: 'Buy compost', rev: byId.get('title') }],
+					});
+					await controls.execute('control-set', {
+						values: [{ id: 'priority', value: 'High', rev: byId.get('priority') }],
+					});
+				});
+
+			// Fill title and priority in two separate control-set calls so Take back must restore both.
+			await draftFill();
+
+			const titleEl = page.locator('violet-text-field.add-title');
+			const priorityEl = page.locator('violet-select.add-priority');
+			await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+			await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+			expect(await titleEl.getAttribute('aria-describedby')).toBe('draft-filled-hint');
+			await expect
+				.poll(() => page.locator('.draft-status[role="status"]').textContent())
+				.toContain('Copilot filled the form');
+
+			// Taking back reverts BOTH controls from the two separate control-set calls.
+			await page.locator('violet-button.draft-take-back').click();
+			await expect.poll(() => titleEl.evaluate((el) => (el as HTMLInputElement).value)).toBe('');
+			await expect
+				.poll(() => priorityEl.evaluate((el) => (el as HTMLInputElement).value))
+				.toBe('medium');
+			await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+			await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+			await expect.poll(() => titleEl.getAttribute('aria-describedby')).toBeNull();
+
+			// Draft again, then the person edits the title: its mark clears while priority stays marked,
+			// and Take back reverts only priority while keeping the person's edit.
+			await draftFill();
+			await expect.poll(() => titleEl.getAttribute('data-agent-filled')).not.toBeNull();
+			await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+			await titleEl.locator('input').fill('Buy peat-free compost');
+			await expect.poll(() => titleEl.getAttribute('data-agent-filled')).toBeNull();
+			expect(await priorityEl.getAttribute('data-agent-filled')).not.toBeNull();
+
+			await page.locator('violet-button.draft-take-back').click();
+			await expect
+				.poll(() => priorityEl.evaluate((el) => (el as HTMLInputElement).value))
+				.toBe('medium');
+			expect(await titleEl.evaluate((el) => (el as HTMLInputElement).value)).toBe(
+				'Buy peat-free compost'
+			);
+			await expect.poll(() => priorityEl.getAttribute('data-agent-filled')).toBeNull();
+			await page.context().close();
+		});
+
 		it('applies the AFD Refined theme in light, dark and forced-colors modes', async () => {
 			const page = await openPage('light');
 			const light = await page.evaluate(() => {

@@ -231,6 +231,11 @@ export class TodoCopilot extends FASTElement {
 				mode: this.mode,
 				signal: this.leaving.signal,
 				runView: async (command, input) => {
+					if (command.startsWith('control-')) {
+						const controls = this.session?.controls;
+						if (!controls) throw new Error('No controls');
+						return controls.execute(command, input);
+					}
 					const view = this.session?.view.commands;
 					if (!view) throw new Error('No view');
 					return view.execute(command, input);
@@ -271,8 +276,14 @@ export class TodoCopilot extends FASTElement {
 				call.summary = resultSummary(event);
 				call.output = json(event.result);
 			}
-			// A change to the todos shows in the list at once; a view change already has
-			if (event.success && !event.name.startsWith('view-state-')) void this.session?.refresh();
+			// A change to the todos shows in the list at once; a view or draft control change already has
+			if (
+				event.success &&
+				!event.name.startsWith('view-state-') &&
+				!event.name.startsWith('control-')
+			) {
+				void this.session?.refresh();
+			}
 		} else if (event.type === 'approval') {
 			const summary = event.summary || `Run ${event.command}?`;
 			reply.approvals.push(new ApprovalView(turn, event.ask, event.command, summary));

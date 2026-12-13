@@ -16,5 +16,9 @@ const app = document.querySelector<TodoApp>('todo-app');
 app?.attach(session);
 await session.start();
 document.documentElement.dataset.ready = 'true';
-// For an in-page agent (phase 4) and for tests: the page's view-state commands
-(globalThis as { todoPage?: unknown }).todoPage = { session, view: session.view };
+// For an in-page agent (phase 4) and for tests: the page's view-state and control commands
+(globalThis as { todoPage?: unknown }).todoPage = {
+	session,
+	view: session.view,
+	controls: session.controls,
+};
