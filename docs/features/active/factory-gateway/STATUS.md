@@ -361,6 +361,20 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
 ## Session log
 
+### 2026-12-13 · #5085 private recovery checkpoint (merged in #5102)
+
+The offline fixture restores the retained commit and tree in an empty repository
+after removing the source and upload. It compares the complete #5075 transition
+with an independent digest, generation, claim incarnation and revision. The reopened
+lane supplies its committed timestamp and #5090 pin. Both status views still
+show an occupied seat before independent finalization. A terminal,
+unreferenced checkpoint can be replaced with a digest that prevents reuse.
+Uncertain outcomes retain the objects. No production reader or route is enabled.
+
+The checkpoint suites passed 20 cases, including cross-cell conflicts, changed
+runs and heads, incomplete publication, lost replies, unrelated work and cleanup.
+From the factory plugin, run `uv run --frozen pytest -q tests/test_gateway_recovery_checkpoint.py tests/test_gateway_checkpoint_*.py`.
+
 - 2026-12-13, [#5076](https://github.com/lushly-dev/afd/issues/5076), isolated
   [retained assignment write protection](retained-scope.md) in
   [#5096](https://github.com/lushly-dev/afd/pull/5096). The gateway serializes
