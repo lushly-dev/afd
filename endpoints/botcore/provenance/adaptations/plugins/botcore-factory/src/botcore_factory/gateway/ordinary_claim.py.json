@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/ordinary_claim.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "1e578fbfda0ff73eced98b1e14c4174ba30425f7b53336eaa83d4bde6870c5af",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Distinguish definitively unsent claims from ambiguous writes and recheck live leases (#5071)."
+}

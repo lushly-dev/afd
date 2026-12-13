@@ -728,9 +728,11 @@ def _validate_active_slot(
     gw: Gateway, repo: str, number: int, normalized: dict[str, Any], now: datetime
 ) -> dict[str, Any]:
     """Validate that ``normalized`` matches the authoritative, non-expired slot in ``gw.state``."""
+    from botcore_factory.gateway import claim_commit
     from botcore_factory.gateway.service import refuse
 
     with gw.state.lock:
+        claim_commit.clear_pending(gw, repo, {number})
         slot = dict(gw.state.get(STATE_KEY, {}).get(_issue_key(repo, number)) or {})
     if not slot:
         raise refuse(
@@ -835,6 +837,8 @@ def issue_reserve(  # noqa: PLR0913 - reservation acquisition inputs
                 "Pass a sorted comma-separated list of positive issue numbers including this issue",
                 field="membership",
             )
+        from botcore_factory.gateway import claim_commit
+
         holder = _authenticated_holder(gw)
         ttl = ttl_seconds if ttl_seconds is not None else gw.config.reservations.ttl_seconds
         max_ttl = gw.config.reservations.max_ttl_seconds
@@ -847,6 +851,8 @@ def issue_reserve(  # noqa: PLR0913 - reservation acquisition inputs
                 maxTtlSeconds=max_ttl,
             )
 
+        evidence: list[tuple[dict[str, Any], datetime, int]] = []
+        members = claim_commit.reserve_members(gw, repo, number, membership, evidence)
         ownership, issue, trust, claim_marker, _, _ = _inspect_ownership(gw, repo, number)
         _enforce_ownership(
             ownership, issue, trust, number=number, done="reserved", claim_marker=claim_marker
@@ -895,6 +901,7 @@ def issue_reserve(  # noqa: PLR0913 - reservation acquisition inputs
                 expiresAt=active["expiresAt"],
             )
 
+        claim_commit.check_age(gw, evidence)
         gw.spend("issue-reserve")
         generation = int(slot.get("generation") or 0) + 1
         expires_at = iso_lossless(now + timedelta(seconds=ttl))
@@ -919,6 +926,8 @@ def issue_reserve(  # noqa: PLR0913 - reservation acquisition inputs
             record["revision"] = revision
         if membership is not None:
             record["membership"] = membership
+        if members:
+            record["memberOwnership"] = members
         receipt = _make_receipt(gw, record)
         reservations[key] = {"generation": generation, "active": record}
         gw.state.put(STATE_KEY, reservations)
@@ -944,12 +953,18 @@ def issue_reservation_get(
 ) -> CommandResult[Any]:
     """Authoritatively read the current reservation state and live GitHub ownership."""
     gw.repo(repo)
+    from botcore_factory.gateway import claim_commit
+
     ownership, _, _, _, _, _ = _inspect_ownership(
         gw, repo, number, max_evidence_age_seconds=max_evidence_age_seconds
     )
     with gw.state.lock:
         now = gw.now()
-        slot = dict(gw.state.get(STATE_KEY, {}).get(_issue_key(repo, number)) or {})
+        covers = claim_commit._overlap(gw, repo, {number})
+        if len(covers) > 1:
+            raise claim_commit.uncertain()
+        key = _issue_key(repo, covers[0]["number"] if covers else number)
+        slot = dict(gw.state.get(STATE_KEY, {}).get(key) or {})
     generation = int(slot.get("generation") or 0)
     active = slot.get("active")
     if isinstance(active, dict):
@@ -1313,6 +1328,9 @@ def issue_reservation_release(
     with gw.state.lock:
         gw.repo(repo)
         writers.refuse_writer(gw, "issue-reservation-release")
+        from botcore_factory.gateway import claim_commit
+
+        claim_commit.clear_pending(gw, repo, {number})
         holder = _authenticated_holder(gw)
         now = gw.now()
         reservations = dict(gw.state.get(STATE_KEY, {}))

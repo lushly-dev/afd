@@ -63,6 +63,7 @@ class Claim:
     legacy: bool = False
     order: int = 0
     prior_status: str | None = None
+    commit_id: str | None = None
 
     def holder(self) -> dict[str, Any]:
         return {"branch": self.branch, "machine": self.machine}
@@ -216,7 +217,14 @@ def read_claims(
                             b: c for b, c in by_branch.items() if not c.stale(now) and b != branch
                         }
                         by_branch[branch] = Claim(
-                            number, branch, machine, until, at, order=seq, prior_status=prior
+                            number,
+                            branch,
+                            machine,
+                            until,
+                            at,
+                            order=seq,
+                            prior_status=prior,
+                            commit_id=value.get("commitId"),
                         )
                         releases_by_holder.pop((branch, machine), None)
                 elif kind == RELEASE and {"branch", "machine"} <= set(value):
@@ -286,8 +294,16 @@ def read_claim(
     return last_release
 
 
-def claim_body(holder: dict[str, Any], lease_until: datetime, *, status: str | None = None) -> str:
+def claim_body(
+    holder: dict[str, Any],
+    lease_until: datetime,
+    *,
+    status: str | None = None,
+    commit_id: str | None = None,
+) -> str:
     payload: dict[str, Any] = {**holder, "leaseUntil": iso(lease_until)}
+    if commit_id is not None:
+        payload["commitId"] = commit_id
     prior = valid_prior_status(status)
     if prior is not None:
         payload["status"] = prior

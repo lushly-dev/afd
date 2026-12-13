@@ -139,7 +139,8 @@ writer-list {branch?}: the writers, never a token; on the session route only tho
 
 ## Claims
 
-issue-claim takes numbers[] and a holder {branch, machine}: all are claimed or none
+issue-claim checks all numbers[] for holder {branch, machine} before writing. A conflict
+refuses the entire batch
 (ALREADY_CLAIMED names the holder and its lease). The comment is public: machine is an
 alias, never a host name (FACTORY_MACHINE_ALIAS, else what ~/.config/factory/machine-alias
 holds). A claim made under the host name renews and releases only under that name until its
@@ -166,9 +167,16 @@ stop, and let the foreman lane-drop the branch.
 
 ## Reservations
 
-issue-reserve {repo, number, scope, ttl_seconds?, revision?, membership?} atomically reserves one
+A live reservation blocks ordinary claims on any member (RESERVATION_CONFLICT). Conversion
+requires the exact reservation and an independently authorized attempt. Missing or mismatched
+grants return CLAIM_NOT_AUTHORIZED. An interrupted claim
+holds all members across restart (CLAIM_UNCERTAIN). Reconcile with the identical request
+only. A matching complete result returns reconciled: true without duplicating claim markers.
+A spent reserved attempt returns CLAIM_REPLAY. Never treat admission proof as a claim.
+
+issue-reserve {repo, number, scope, ttl_seconds?, revision?, membership?} reserves one
 open repository issue for an exact lowercase scope (such as proposal or implementation) and
-optional selection revision and canonical ascending membership list before work starts (#4976,
+optional selection revision and canonical ascending membership list covering all its members (#4976,
 #5019), without claiming the issue, adding status:in-progress, creating a lane entry or writing to
 GitHub. Available on foreman, session and owner routes (writer tokens are refused). Two
 simultaneous contenders yield one winner (ALREADY_RESERVED); an identical retry by the same
@@ -178,7 +186,8 @@ reservation and HMAC-SHA256 receipt without extending its lifetime. Conflicting 
 status:parked, unaccepted outside issue) and stale or uncertain ownership evidence are refused
 before reserving.
 issue-reservation-get {repo, number} reads the current reservation (without exposing the signed
-receipt) and live GitHub ownership authoritatively (bypassing scan caches).
+receipt) including a reservation covering the requested member. An unresolved claim returns
+CLAIM_UNCERTAIN. Ownership reads bypass scan caches.
 issue-reservation-verify {repo, number, scope, receipt, expected_holder?,
 max_evidence_age_seconds?, challenge?, revision?, membership?} authenticates the
 receipt at admission and rejects tampered receipts (RECEIPT_INVALID), mismatched repo, issue,
