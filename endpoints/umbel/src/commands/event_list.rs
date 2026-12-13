@@ -66,16 +66,10 @@ fn stored_cursor_problem(error: EventsError, seals: bool) -> CommandError {
     match error {
         // A stored cursor of a retired or newer version is the operator's, not the caller's to
         // replace; a caller whose positions are sealed is told no path or position (D125).
-        error if error.is_the_operators() => {
-            if seals {
-                error.to_sealed_command_error()
-            } else {
-                error.to_command_error()
-            }
-        }
+        error if error.is_the_operators() => error.to_caller_error(seals),
         EventsError::Damaged(_) if seals => sealed_stored_cursor_damaged(),
         EventsError::Damaged(message) => invalid_cursor(message).with_suggestion(STORE_ANOTHER),
-        other => other.to_command_error(),
+        other => other.to_caller_error(seals),
     }
 }
 
@@ -263,8 +257,9 @@ fn list(
             caller,
             reader,
         } = request;
-        let events_error = |error: EventsError| error.to_command_error();
         let presenter = Presenter::of(workspace, &reader)?;
+        // A caller whose positions are sealed is told no path or line (D125, #4872).
+        let events_error = |error: EventsError| error.to_caller_error(presenter.seals());
         let effective = reader.principal().map(str::to_owned);
         // Who may read the space, and which of its events (phase 2 specification, section 2.2):
         // `SPACE_NOT_READABLE` before anything is read.

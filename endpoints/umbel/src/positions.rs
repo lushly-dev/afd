@@ -205,7 +205,7 @@ impl Presenter {
     /// The presenter for `caller`, reading the cursor key only when it seals.
     ///
     /// # Errors
-    /// The workspace's error when the cursor key cannot be read or created.
+    /// The workspace's error code, with no path, when the cursor key cannot be read or created.
     pub(crate) fn of(
         workspace: &crate::workspace::Workspace,
         caller: &crate::access::Caller,
@@ -213,9 +213,16 @@ impl Presenter {
         if !caller.seals_positions() {
             return Ok(Self { sealer: None });
         }
-        let key = workspace
-            .cursor_key()
-            .map_err(|error| error.to_command_error())?;
+        // Only a caller whose positions are sealed reads the key, so its failure names no path
+        // (D125, #4872): the code, and what the operator does.
+        let key = workspace.cursor_key().map_err(|error| {
+            let code = error.to_command_error().code;
+            afd::CommandError::new(&code, "this workspace's cursor key cannot be read")
+                .with_suggestion(
+                    "The operator repairs the workspace's cursor key, which the same call made as the operator names, then retry.",
+                )
+                .with_retryable(false)
+        })?;
         Ok(Self {
             sealer: Some((Positions::new(&key), caller.position_identity().to_owned())),
         })

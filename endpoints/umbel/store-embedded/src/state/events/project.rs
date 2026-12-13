@@ -43,14 +43,14 @@ fn event_line(
     space: &str,
     seq: u64,
 ) -> Result<String, EventsError> {
-    entry.event(space, seq).map_err(|problem| {
-        EventsError::damaged(
-            path,
-            format!(
-                "journal entry {} cannot be event {seq}: {problem}",
-                entry.seq()
-            ),
-        )
+    entry.event(space, seq).map_err(|error| {
+        let message = format!(
+            "{} is damaged: journal entry {} cannot be event {seq}: {}",
+            path.display(),
+            entry.seq(),
+            error.problem()
+        );
+        EventsError::of_line(&error, message)
     })
 }
 

@@ -250,7 +250,7 @@ impl JournalEntryView for CanaryJournalView {
     fn space(&self) -> Option<String> {
         self.0["space"].as_str().map(str::to_owned)
     }
-    fn event(&self, space: &str, seq: u64) -> Result<String, String> {
+    fn event(&self, space: &str, seq: u64) -> Result<String, LineError> {
         Ok(json!({
             "version": 5,
             "seq": seq,

@@ -140,6 +140,9 @@ pub enum StoreError {
     /// phase 7 specification section 1.4; D259): `umbel workspace migrate` moves it to the one
     /// version this build reads. Nothing was read or written.
     MigrationRequired(String),
+    /// The store holds what a newer build wrote (a line of a newer version): the operator
+    /// upgrades. The message names the upgrade. Nothing was read or written.
+    UpgradeRequired(String),
 }
 
 impl StoreError {
@@ -230,6 +233,7 @@ impl fmt::Display for StoreError {
                 f,
                 "{what}, which this umbel no longer reads; run `umbel workspace migrate backup=<dir>`"
             ),
+            Self::UpgradeRequired(what) => f.write_str(what),
         }
     }
 }

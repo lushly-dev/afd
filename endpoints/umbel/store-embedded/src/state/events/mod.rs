@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use umbel_store::ReaderFilter;
 use umbel_store::state::{
     CaughtUp, EventLog, EventTail, EventView, JournalAppend, JournalEntryView, JournalScan,
-    Projection, ReadableCount, ReadableRange, ReadableScan, StateError, StateResult,
+    LineError, Projection, ReadableCount, ReadableRange, ReadableScan, StateError, StateResult,
     event_readable,
 };
 
@@ -86,6 +86,10 @@ pub(crate) enum LogError {
     Damaged(String),
     /// A file cannot be read or written.
     Io(String),
+    /// A stream line or journal entry of a version this umbel no longer reads (the migrator's).
+    MigrationRequired(String),
+    /// A stream line or journal entry a newer umbel wrote (an upgrade's).
+    UpgradeRequired(String),
 }
 
 impl LogError {
@@ -99,13 +103,26 @@ impl LogError {
     pub(crate) fn damaged(path: &Path, problem: impl std::fmt::Display) -> Self {
         Self::Damaged(format!("{} is damaged: {problem}", path.display()))
     }
+
+    /// `error` as the log's, reported as `message`, keeping whether it is damage or the
+    /// operator's to migrate or upgrade.
+    pub(crate) fn of_line(error: &LineError, message: String) -> Self {
+        match error {
+            LineError::Damaged(_) => Self::Damaged(message),
+            LineError::UpgradeRequired(_) => Self::UpgradeRequired(message),
+            LineError::MigrationRequired(_) => Self::MigrationRequired(message),
+        }
+    }
 }
 
 impl std::fmt::Display for LogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Lock => f.write_str("a lock was not taken in time"),
-            Self::Damaged(message) | Self::Io(message) => f.write_str(message),
+            Self::Damaged(message)
+            | Self::Io(message)
+            | Self::MigrationRequired(message)
+            | Self::UpgradeRequired(message) => f.write_str(message),
         }
     }
 }
@@ -119,6 +136,14 @@ impl From<LogError> for StateError {
                 message,
             },
             LogError::Io(message) => Self::Failed {
+                store: STORE,
+                message,
+            },
+            LogError::MigrationRequired(message) => Self::MigrationRequired {
+                store: STORE,
+                message,
+            },
+            LogError::UpgradeRequired(message) => Self::UpgradeRequired {
                 store: STORE,
                 message,
             },

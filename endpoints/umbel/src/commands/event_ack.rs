@@ -60,9 +60,11 @@ impl CommandHandler for Handler {
         let reader = Caller::of(self.workspace.config(), &context);
         let stored = blocking(move || {
             let presenter = Presenter::of(&workspace, &reader)?;
+            // A caller whose positions are sealed is told no path or line (D125, #4872).
+            let seals = presenter.seals();
             let head = projector
                 .tail(&space)
-                .map_err(|error| error.to_command_error())?
+                .map_err(|error| error.to_caller_error(seals))?
                 .seq;
             let cursor = if presenter.seals() {
                 let seq = presenter
@@ -85,24 +87,17 @@ impl CommandHandler for Handler {
             ) {
                 Ok(Some(found)) => found,
                 Ok(None) => Cursor::zero(space.clone()),
-                // A stored cursor of a retired version is the migrator's to move, not one to
-                // replace (D259).
-                // A caller whose positions are sealed is told no path or position (D125).
-                Err(error) if presenter.seals() && error.is_the_operators() => {
-                    return Err(error.to_sealed_command_error());
-                }
                 // A stored cursor of a retired or newer version is the operator's to move, not
-                // one to replace (D259).
-                Err(error) if error.is_the_operators() => return Err(error.to_command_error()),
+                // one to replace (D259); a sealed caller is told no path or position (D125).
+                Err(error) if error.is_the_operators() => return Err(error.to_caller_error(seals)),
                 Err(_) if !workspace.is_shared_deployment() => {
                     // Local file cursor: a damaged previous file is replaced so it does not block ack.
                     Cursor::zero(space.clone())
                 }
-                Err(EventsError::Damaged(_)) if presenter.seals() => {
+                Err(EventsError::Damaged(_)) if seals => {
                     return Err(sealed_stored_cursor_damaged());
                 }
-                Err(error) if presenter.seals() => return Err(error.to_sealed_command_error()),
-                Err(error) => return Err(error.to_command_error()),
+                Err(error) => return Err(error.to_caller_error(seals)),
             };
             let updated_at =
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -114,7 +109,7 @@ impl CommandHandler for Handler {
                 &cursor,
                 &updated_at,
             )
-            .map_err(|error| error.to_command_error())?;
+            .map_err(|error| error.to_caller_error(seals))?;
             let (acknowledged, previous) = if presenter.seals() {
                 // The previous position as the last event the caller can read at or before it.
                 let filter = reader_filter(workspace.config(), space.as_str(), &reader)?;

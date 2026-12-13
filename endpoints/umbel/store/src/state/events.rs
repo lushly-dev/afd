@@ -26,8 +26,9 @@ use std::any::Any;
 use std::fmt;
 
 use crate::access::ReaderFilter;
+use crate::error::StoreError;
 
-use super::StateResult;
+use super::{StateError, StateResult};
 
 /// A journal entry for the log to number and keep.
 pub struct JournalAppend {
@@ -75,8 +76,10 @@ pub trait JournalEntryView: Send {
     /// This entry as event `seq` of `space`: the event's line, JSON without a newline.
     ///
     /// # Errors
-    /// Why it cannot be one (a space that is not a space id).
-    fn event(&self, space: &str, seq: u64) -> Result<String, String>;
+    /// Why it cannot be one: [`LineError::Damaged`] (a space that is not a space id), or an entry
+    /// of a newer ([`LineError::UpgradeRequired`]) or retired ([`LineError::MigrationRequired`]) event
+    /// version.
+    fn event(&self, space: &str, seq: u64) -> Result<String, LineError>;
     /// The host's own value, for the host to take back.
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send>;
 }
@@ -105,8 +108,52 @@ pub enum LineError {
     /// place ("line 3 is not JSON: …") in a damage report.
     Damaged(String),
     /// It is an event this host cannot read (a newer version): the whole sentence after the
-    /// line's place, naming what to do, reported as it is.
-    Unreadable(String),
+    /// line's place, naming what to do, reported as it is. The operator upgrades the host.
+    UpgradeRequired(String),
+    /// It is an event of a version this host no longer reads (a retired one): the whole sentence
+    /// after the line's place, naming what to do, reported as it is. The operator migrates it.
+    MigrationRequired(String),
+}
+
+impl fmt::Display for LineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.problem())
+    }
+}
+
+impl LineError {
+    /// The problem as the log reports it, after the line's place.
+    #[must_use]
+    pub fn problem(&self) -> &str {
+        match self {
+            Self::Damaged(problem)
+            | Self::UpgradeRequired(problem)
+            | Self::MigrationRequired(problem) => problem,
+        }
+    }
+
+    /// The same problem, reported as `message`, as the state error of `store`: damage is
+    /// [`StateError::Corrupt`], a newer event [`StateError::UpgradeRequired`] and a retired one
+    /// [`StateError::MigrationRequired`], so a host tells them apart without reading the message.
+    #[must_use]
+    pub fn into_state(self, store: &'static str, message: String) -> StateError {
+        match self {
+            Self::Damaged(_) => StateError::Corrupt { store, message },
+            Self::UpgradeRequired(_) => StateError::UpgradeRequired { store, message },
+            Self::MigrationRequired(_) => StateError::MigrationRequired { store, message },
+        }
+    }
+
+    /// The same, as a store error: [`StoreError::Corrupt`], [`StoreError::UpgradeRequired`] or
+    /// [`StoreError::MigrationRequired`].
+    #[must_use]
+    pub fn into_store(self, message: String) -> StoreError {
+        match self {
+            Self::Damaged(_) => StoreError::Corrupt(message),
+            Self::UpgradeRequired(_) => StoreError::UpgradeRequired(message),
+            Self::MigrationRequired(_) => StoreError::MigrationRequired(message),
+        }
+    }
 }
 
 /// What the host knows about its journal entries and events, which a log does not (D29): an
@@ -397,5 +444,37 @@ mod tests {
             !event_readable(&derivation, Some(&shared)),
             "the derivation filter holds no token"
         );
+    }
+}
+
+#[cfg(test)]
+mod line_error_tests {
+    use super::*;
+
+    /// Each class of line keeps its class as a state and a store error, whatever its message
+    /// says (#4872): the host reads the variant, never the words.
+    #[test]
+    fn a_line_error_keeps_its_class() {
+        let message = || "/srv/upgrade umbel/umbel workspace migrate".to_owned();
+        let cases = [
+            (LineError::Damaged(message()), "corrupt"),
+            (LineError::UpgradeRequired(message()), "upgrade"),
+            (LineError::MigrationRequired(message()), "migrate"),
+        ];
+        for (error, class) in cases {
+            let state = match error.clone().into_state("events", message()) {
+                StateError::Corrupt { .. } => "corrupt",
+                StateError::UpgradeRequired { .. } => "upgrade",
+                StateError::MigrationRequired { .. } => "migrate",
+                other => panic!("{other}"),
+            };
+            let store = match error.into_store(message()) {
+                StoreError::Corrupt(_) => "corrupt",
+                StoreError::UpgradeRequired(_) => "upgrade",
+                StoreError::MigrationRequired(_) => "migrate",
+                other => panic!("{other}"),
+            };
+            assert_eq!((state, store), (class, class));
+        }
     }
 }

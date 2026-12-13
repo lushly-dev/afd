@@ -873,6 +873,10 @@ pub(crate) fn host_error(error: StoreError) -> umbel_sdk::HostError {
             "{}: {other}",
             crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED
         )),
+        other @ StoreError::UpgradeRequired(_) => HostError::Io(format!(
+            "{}: {other}",
+            crate::workspace::codes::WORKSPACE_UNHEALTHY
+        )),
         other => HostError::Io(other.to_string()),
     }
 }
@@ -1030,6 +1034,11 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
         StoreError::MigrationRequired(_) => (
             crate::workspace::codes::WORKSPACE_MIGRATION_REQUIRED,
             crate::workspace::codes::MIGRATE_SUGGESTION,
+            false,
+        ),
+        StoreError::UpgradeRequired(_) => (
+            crate::workspace::codes::WORKSPACE_UNHEALTHY,
+            "A newer umbel wrote this; upgrade umbel to read it, and leave the line as it is.",
             false,
         ),
         _ => (

@@ -88,6 +88,22 @@ pub enum StateError {
         /// Diagnostic detail for the host log.
         message: String,
     },
+    /// Stored state is of a version this build no longer reads; the operator migrates it
+    /// (`umbel workspace migrate`). Not damage: a caller does not replace it.
+    MigrationRequired {
+        /// The store's name.
+        store: &'static str,
+        /// Diagnostic detail for the host log, naming what to do.
+        message: String,
+    },
+    /// Stored state is of a version a newer build wrote; the operator upgrades. Not damage: a
+    /// caller does not replace it.
+    UpgradeRequired {
+        /// The store's name.
+        store: &'static str,
+        /// Diagnostic detail for the host log, naming what to do.
+        message: String,
+    },
 }
 
 impl StateError {
@@ -113,6 +129,12 @@ impl fmt::Display for StateError {
             }
             Self::Failed { store, message } => {
                 write!(f, "state store `{store}` failed: {message}")
+            }
+            Self::MigrationRequired { store, message } => {
+                write!(f, "state store `{store}` needs a migration: {message}")
+            }
+            Self::UpgradeRequired { store, message } => {
+                write!(f, "state store `{store}` needs a newer umbel: {message}")
             }
         }
     }

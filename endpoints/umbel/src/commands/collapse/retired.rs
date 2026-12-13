@@ -393,7 +393,8 @@ pub(super) fn migrate_line(line: &Line, space: &SpaceId) -> Result<Option<Value>
     // each version read.
     let moved: JournalEntry = serde_json::from_value(value.clone())
         .map_err(|error| LineRefusal::Unplaceable(format!("does not read back: {error}")))?;
-    let event = Event::from_entry(&moved, space, 1).map_err(LineRefusal::Unplaceable)?;
+    let event = Event::from_entry(&moved, space, 1)
+        .map_err(|error| LineRefusal::Unplaceable(error.to_string()))?;
     if event.provenance != old.envelope {
         return Err(LineRefusal::Unplaceable(
             "would not read the same envelope at event version 5".to_owned(),

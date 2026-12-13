@@ -50,8 +50,8 @@ impl JournalEntryView for HostEntry {
         candidate_space(&self.0.result).map(|space| space.to_string())
     }
 
-    fn event(&self, space: &str, seq: u64) -> Result<String, String> {
-        let space = SpaceId::parse(space).map_err(|error| error.to_string())?;
+    fn event(&self, space: &str, seq: u64) -> Result<String, LineError> {
+        let space = SpaceId::parse(space).map_err(|error| LineError::Damaged(error.to_string()))?;
         Event::from_entry(&self.0, &space, seq).map(|event| event.to_line())
     }
 
@@ -115,12 +115,12 @@ impl Projection for HostProjection {
         match value.get("version").and_then(Value::as_u64) {
             Some(version) if version == u64::from(EVENT_VERSION) => {}
             Some(version) if version < u64::from(EVENT_VERSION) => {
-                return Err(LineError::Unreadable(format!(
+                return Err(LineError::MigrationRequired(format!(
                     "is event version {version}, which this umbel no longer reads; it reads event version {EVENT_VERSION}. Run `umbel workspace migrate backup=<dir>` to move it."
                 )));
             }
             other => {
-                return Err(LineError::Unreadable(format!(
+                return Err(LineError::UpgradeRequired(format!(
                     "is event version {}; this umbel reads event version {EVENT_VERSION}; upgrade umbel to read it.",
                     other.map_or_else(|| "unknown".to_owned(), |version| version.to_string())
                 )));
@@ -135,11 +135,11 @@ impl Projection for HostProjection {
         {
             let shown = cursor.chars().take(64).collect::<String>();
             return Err(if super::Cursor::parse_retired(cursor).is_ok() {
-                LineError::Unreadable(format!(
+                LineError::MigrationRequired(format!(
                     "holds cursor `{shown}`, of a cursor version this umbel no longer reads; it reads cursor version {CURSOR_VERSION}. Run `umbel workspace migrate backup=<dir>` to move it."
                 ))
             } else if let Some(version) = super::Cursor::newer_version(cursor) {
-                LineError::Unreadable(format!(
+                LineError::UpgradeRequired(format!(
                     "holds a cursor of version {version}; this umbel reads cursor version {CURSOR_VERSION}; upgrade umbel to read it."
                 ))
             } else {
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn an_event_of_another_version_is_refused_naming_the_upgrade() {
-        let Err(LineError::Unreadable(problem)) =
+        let Err(LineError::UpgradeRequired(problem)) =
             HostProjection.event(b"{\"version\":7,\"seq\":1,\"journalSeq\":1}")
         else {
             panic!("a newer event was read");
@@ -200,12 +200,14 @@ mod tests {
             serde_json::to_vec(&line).unwrap()
         };
         assert!(HostProjection.event(&with("v2:main:88")).is_ok());
-        let unreadable = |cursor: &str| match HostProjection.event(&with(cursor)) {
-            Err(LineError::Unreadable(problem)) => problem,
-            _ => panic!("{cursor} was read"),
-        };
-        assert!(unreadable("v0:main:88").contains("umbel workspace migrate"));
-        assert!(unreadable("v3:main:88").contains("upgrade umbel"));
+        assert!(matches!(
+            HostProjection.event(&with("v0:main:88")),
+            Err(LineError::MigrationRequired(problem)) if problem.contains("umbel workspace migrate")
+        ));
+        assert!(matches!(
+            HostProjection.event(&with("v3:main:88")),
+            Err(LineError::UpgradeRequired(problem)) if problem.contains("upgrade umbel")
+        ));
         for damaged in ["v0:main:088", "v1.AAAA", "v2.AAAA", "main:88"] {
             let Err(LineError::Damaged(problem)) = HostProjection.event(&with(damaged)) else {
                 panic!("{damaged} was read");
@@ -312,20 +314,18 @@ mod tests {
                 .expect("an entry");
             let problem = entry.event("main", 1).expect_err("a retired event");
             assert!(
-                problem.contains("umbel workspace migrate"),
-                "{version}: {problem}"
+                matches!(&problem, LineError::MigrationRequired(text) if text.contains("umbel workspace migrate")),
+                "{version}: {problem:?}"
             );
         }
         let entry = HostProjection
             .entry(&journal_line(6, None, None))
             .expect("an entry");
-        assert!(
-            entry
-                .event("main", 1)
-                .unwrap_err()
-                .contains("upgrade umbel")
-        );
-        let Err(LineError::Unreadable(problem)) =
+        assert!(matches!(
+            entry.event("main", 1),
+            Err(LineError::UpgradeRequired(problem)) if problem.contains("upgrade umbel")
+        ));
+        let Err(LineError::MigrationRequired(problem)) =
             HostProjection.event(b"{\"version\":4,\"seq\":1,\"journalSeq\":1}")
         else {
             panic!("a retired event line was read");

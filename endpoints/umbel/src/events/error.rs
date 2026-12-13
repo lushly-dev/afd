@@ -12,13 +12,6 @@ pub const INVALID_CURSOR: &str = "INVALID_CURSOR";
 const REBUILD: &str =
     "Run umbel workspace doctor, then umbel event rebuild to rebuild the streams from the journal.";
 
-/// What the message of a journal entry or stream line of a retired event version names (see
-/// `Event::from_entry` and the projection's line reader).
-pub(crate) const MIGRATE: &str = "umbel workspace migrate";
-
-/// What the message of one of a newer event version says.
-pub(crate) const UPGRADE: &str = "upgrade umbel";
-
 /// A failure of the event log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EventsError {
@@ -28,6 +21,12 @@ pub(crate) enum EventsError {
     Damaged(String),
     /// A file cannot be read or written.
     Io(String),
+    /// A stream line, journal entry or cursor file of a version the collapse retired, which the
+    /// migrator moves (D259): the operator's, not damage a caller may replace.
+    MigrationRequired(String),
+    /// A stream line, journal entry or cursor file a newer umbel wrote, which an upgrade reads:
+    /// the operator's, not damage a caller may replace.
+    UpgradeRequired(String),
     /// The log refused the call itself (a space id that is not one, a call from an async task):
     /// a host defect, not the workspace's.
     Internal(String),
@@ -44,12 +43,12 @@ impl EventsError {
     /// Whether this is a line or file of a version the collapse retired, which the migrator moves
     /// (D259): `WORKSPACE_MIGRATION_REQUIRED` as a command error, whoever reports it.
     pub(crate) fn needs_migration(&self) -> bool {
-        matches!(self, Self::Damaged(message) if message.contains(MIGRATE))
+        matches!(self, Self::MigrationRequired(_))
     }
 
     /// Whether this is something a newer umbel wrote, which an upgrade reads.
     pub(crate) fn needs_upgrade(&self) -> bool {
-        matches!(self, Self::Damaged(message) if message.contains(UPGRADE))
+        matches!(self, Self::UpgradeRequired(_))
     }
 
     /// Whether this is state the operator moves (a migration or an upgrade), not damage a caller
@@ -69,6 +68,8 @@ impl EventsError {
         match error {
             StateError::Timeout { .. } => Self::Lock(WorkspaceError::lock_timeout(lock_timeout_ms)),
             StateError::Corrupt { message, .. } => Self::Damaged(message),
+            StateError::MigrationRequired { message, .. } => Self::MigrationRequired(message),
+            StateError::UpgradeRequired { message, .. } => Self::UpgradeRequired(message),
             StateError::Failed { message, .. } | StateError::Unavailable { message, .. } => {
                 Self::Io(message)
             }
@@ -84,12 +85,12 @@ impl EventsError {
             Self::Lock(error) => error.to_command_error(),
             // A line of an event version the collapse retired (D259) is not damage: the
             // migrator moves it, and a rebuild would refuse it again.
-            Self::Damaged(message) if message.contains(MIGRATE) => {
+            Self::MigrationRequired(message) => {
                 CommandError::new(codes::WORKSPACE_MIGRATION_REQUIRED, message)
                     .with_suggestion(codes::MIGRATE_SUGGESTION)
                     .with_retryable(false)
             }
-            Self::Damaged(message) if message.contains(UPGRADE) => CommandError::new(
+            Self::UpgradeRequired(message) => CommandError::new(
                 codes::WORKSPACE_UNHEALTHY,
                 message,
             )
@@ -119,10 +120,10 @@ impl EventsError {
         let error = self.to_command_error();
         let message = match self {
             Self::Lock(_) => return error,
-            _ if self.needs_migration() => {
+            Self::MigrationRequired(_) => {
                 "this space's state predates this umbel's upgrade; the operator migrates it"
             }
-            _ if self.needs_upgrade() => {
+            Self::UpgradeRequired(_) => {
                 "a newer umbel wrote this space's state; the operator upgrades umbel"
             }
             Self::Damaged(_) => "this space's event stream is damaged; the operator repairs it",
@@ -133,6 +134,16 @@ impl EventsError {
             sealed = sealed.with_suggestion(suggestion);
         }
         sealed
+    }
+
+    /// The error as `seals` says the caller is told of it: [`Self::to_sealed_command_error`] for a
+    /// caller whose positions are sealed, [`Self::to_command_error`] for any other.
+    pub(crate) fn to_caller_error(&self, seals: bool) -> CommandError {
+        if seals {
+            self.to_sealed_command_error()
+        } else {
+            self.to_command_error()
+        }
     }
 
     /// The same, for opening or repairing a host.
@@ -155,9 +166,11 @@ impl std::fmt::Display for EventsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Lock(error) => write!(f, "{error}"),
-            Self::Damaged(message) | Self::Io(message) | Self::Internal(message) => {
-                f.write_str(message)
-            }
+            Self::Damaged(message)
+            | Self::Io(message)
+            | Self::MigrationRequired(message)
+            | Self::UpgradeRequired(message)
+            | Self::Internal(message) => f.write_str(message),
         }
     }
 }
@@ -216,5 +229,27 @@ mod tests {
             assert!(!sealed.message.contains("4127"), "{}", sealed.message);
             assert!(!sealed.message.contains("/srv"), "{}", sealed.message);
         }
+    }
+
+    /// Under a workspace whose path names the migrator or an upgrade, damage is still damage: a
+    /// class is its variant, never a phrase in its message (#4872).
+    #[test]
+    fn a_path_naming_the_migrator_or_an_upgrade_does_not_change_the_class() {
+        for root in ["/srv/umbel workspace migrate", "/srv/upgrade umbel"] {
+            let path = Path::new(root).join("state/spaces/main/cursors/a.json");
+            let damaged = EventsError::damaged(&path, "it holds a cursor of space other");
+            assert!(!damaged.is_the_operators(), "{damaged}");
+            let error = damaged.to_command_error();
+            assert_eq!(error.code, codes::WORKSPACE_UNHEALTHY, "{damaged}");
+            assert_eq!(error.suggestion.as_deref(), Some(REBUILD), "{damaged}");
+        }
+        let retired = EventsError::MigrationRequired("anything at all".to_owned());
+        assert!(retired.needs_migration() && !retired.needs_upgrade());
+        assert_eq!(
+            retired.to_command_error().code,
+            codes::WORKSPACE_MIGRATION_REQUIRED
+        );
+        let newer = EventsError::UpgradeRequired("anything at all".to_owned());
+        assert!(newer.needs_upgrade() && !newer.needs_migration());
     }
 }

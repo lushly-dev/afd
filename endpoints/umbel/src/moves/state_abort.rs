@@ -166,7 +166,9 @@ pub(super) fn map_state(err: StateError) -> StoreError {
         StateError::Conflict(msg) => StoreError::Conflict { current: Some(msg) },
         StateError::Timeout { .. } => StoreError::Busy,
         StateError::Unavailable { retryable, .. } => StoreError::Unavailable { retryable },
-        StateError::Corrupt { message, .. } => StoreError::Corrupt(message),
+        StateError::Corrupt { message, .. }
+        | StateError::MigrationRequired { message, .. }
+        | StateError::UpgradeRequired { message, .. } => StoreError::Corrupt(message),
         StateError::Failed { message, .. } => StoreError::Io(message),
         other => StoreError::Io(other.to_string()),
     }

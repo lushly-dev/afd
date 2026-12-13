@@ -173,7 +173,8 @@ fn an_event_of_another_version_is_refused_naming_the_upgrade() {
     let Err(error) = read_after(&TestProjection, &path, 0, 10, 1) else {
         panic!("a newer event was read");
     };
-    let EventsError::Damaged(message) = &error else {
+    // Told apart by its variant, not its message (#4872).
+    let EventsError::UpgradeRequired(message) = &error else {
         panic!("{error:?}");
     };
     assert!(

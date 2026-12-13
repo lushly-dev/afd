@@ -11,6 +11,7 @@ use crate::workspace::SpaceId;
 use afd::{Actor, JournalEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use umbel_store::state::LineError;
 
 pub use crate::versions::EVENT_VERSION;
 
@@ -146,8 +147,9 @@ impl Event {
     /// newer one.
     ///
     /// # Errors
-    /// The problem, worded to follow "journal entry N cannot be event M: ".
-    pub fn from_entry(entry: &JournalEntry, space: &SpaceId, seq: u64) -> Result<Self, String> {
+    /// The problem, worded to follow "journal entry N cannot be event M: ": an entry of a retired
+    /// version is [`LineError::MigrationRequired`] and one of a newer version [`LineError::UpgradeRequired`].
+    pub fn from_entry(entry: &JournalEntry, space: &SpaceId, seq: u64) -> Result<Self, LineError> {
         let extra = entry
             .result
             .metadata
@@ -159,13 +161,13 @@ impl Event {
             .unwrap_or(0);
         if stamped != u64::from(EVENT_VERSION) {
             return Err(if stamped < u64::from(EVENT_VERSION) {
-                format!(
+                LineError::MigrationRequired(format!(
                     "it is event version {stamped}, which this umbel no longer reads; run `umbel workspace migrate backup=<dir>` to move the journal to event version {EVENT_VERSION}"
-                )
+                ))
             } else {
-                format!(
+                LineError::UpgradeRequired(format!(
                     "it is event version {stamped}, newer than this umbel reads ({EVENT_VERSION}); upgrade umbel"
-                )
+                ))
             });
         }
         let changes = extra

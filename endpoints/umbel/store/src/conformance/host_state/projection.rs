@@ -56,7 +56,7 @@ impl JournalEntryView for SuiteEntry {
             .map(str::to_owned)
     }
 
-    fn event(&self, space: &str, seq: u64) -> Result<String, String> {
+    fn event(&self, space: &str, seq: u64) -> Result<String, LineError> {
         // A catch-up child stops here, mid-projection, at the entry the parent names.
         if std::env::var(ENV_PAUSE_AT)
             .ok()
@@ -126,7 +126,7 @@ impl Projection for SuiteProjection {
         let value: Value = serde_json::from_slice(line)
             .map_err(|error| LineError::Damaged(format!("is not JSON: {error}")))?;
         if number(&value, "version") != Some(1) {
-            return Err(LineError::Unreadable(
+            return Err(LineError::UpgradeRequired(
                 "is not a version 1 event; upgrade to read it.".to_owned(),
             ));
         }

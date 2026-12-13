@@ -729,13 +729,18 @@ pub(super) fn parse_line(
     line_number: u64,
     line: &[u8],
 ) -> Result<Box<dyn EventView>, EventsError> {
-    projection.event(line).map_err(|error| match error {
-        LineError::Damaged(problem) => {
-            EventsError::damaged(path, format!("line {line_number} {problem}"))
-        }
-        LineError::Unreadable(problem) => {
-            EventsError::Damaged(format!("{} line {line_number} {problem}", path.display()))
-        }
+    projection.event(line).map_err(|error| {
+        let problem = error.problem();
+        let message = match error {
+            LineError::Damaged(_) => {
+                format!(
+                    "{} is damaged: line {line_number} {problem}",
+                    path.display()
+                )
+            }
+            _ => format!("{} line {line_number} {problem}", path.display()),
+        };
+        EventsError::of_line(&error, message)
     })
 }
 
