@@ -1947,6 +1947,36 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Open:** `#4981` staged rollout (IT gateway deploy, live Lushly observation, Lushly consumer
     verification, operator activation). `#4012` remains open for IT host provisioning of dedicated
     instances and live multi-host Linux delegation proofs before lifting Claude-only AFD cells.
+- 2026-12-12: request-bound reservation admission proofs and offline single-use challenge verifier
+  ([#5019](https://github.com/lushly-dev/afd/issues/5019), branch
+  `t3/reservation-request-challenge-5019`).
+  - **Gateway & verifier (`gateway/admission.py`, `reservations.py`, `commands.py`, `docs.py`):**
+    added an optional `challenge` (32–128 character unpredictable URL-safe nonce) input and
+    optional `revision`/`membership` selection bindings to `issue-reserve` and
+    `issue-reservation-verify`, preserving existing receipt semantics and legacy non-challenge
+    verification when omitted. When `challenge` is passed, the gateway signs an additive,
+    versioned (`version: 1`, `kind: "reservation-admission-proof"`) domain-separated HMAC-SHA256
+    `admissionProof` using `<data_dir>/reservation.key` (tagged with domain-separated `keyId`)
+    over the caller challenge, exact verification inputs (complete versioned receipt digest,
+    receipt identity, generation, repository, issue, scope, revision, membership, receipt
+    bindings, expected holder, evidence-age ceiling), authenticated caller and holder (left `null`
+    on refusals before receipt verification), lossless RFC3339 nanosecond timestamps (`checkedAt`,
+    canonical decimal string `checkedAtNs` for lossless JS/BigInt parsing), live `ownership`
+    observation, and verdict (`admitted: true`, or
+    `admitted: false` with `refusalCode` on domain refusals). `ReservationAdmissionVerifier`
+    establishes trust exclusively through an out-of-band `AdmissionTrustAnchor` (documenting that
+    symmetric HMAC verifiers share issuer authority and verify-only consumers require asymmetric
+    keys), atomically consumes each challenge once under a lock (rejecting replay and concurrent
+    reuse at the same timestamp and generation), rejects absent/unsupported versions, downgrade,
+    legacy receipt-only evidence, bare partial wrappers, malformed/altered fields, bool-as-int
+    confusion, holder substitution, missing trust, unattributed refusal replays, and authentic
+    refusal proofs, and enforces independent exact selection (`revision`, `purpose`, `membership`),
+    live ownership (including `statusLabels`/`outsideReason`), revocation, lossless nanosecond
+    expiry (`expiresAt - 1` vs `expiresAt`), evidence age at both `checkedAt` and `finished_at`,
+    and request-interval bounds with zero rounding or clock grace.
+  - **Checks:** offline regression and Trillium-vector tests in `tests/test_gateway_reservations.py`
+    (synthetic offline trust and fixtures only; no live credentials, gateway requests, rollout, or
+    activation).
 
 ## Follow-ups not yet issues
 

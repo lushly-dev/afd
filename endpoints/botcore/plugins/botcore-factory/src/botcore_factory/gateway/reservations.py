@@ -45,6 +45,14 @@ from afd import CommandResult, success
 
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway import owner_holds, writers
+from botcore_factory.gateway.admission import (
+    build_admission_proof,
+    epoch_ns,
+    iso_lossless,
+    parse_time_ns,
+    valid_membership,
+    validate_challenge,
+)
 from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release, iso
 from botcore_factory.gateway.intake import read_trust, unaccepted
 from botcore_factory.labels import PARKED
@@ -268,7 +276,7 @@ def _signing_key(gw: Gateway, *, create: bool = True) -> bytes | None:
 
 
 def _receipt_payload(record: dict[str, Any]) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "version": RECEIPT_VERSION,
         "id": record["id"],
         "repo": record["repo"],
@@ -279,6 +287,11 @@ def _receipt_payload(record: dict[str, Any]) -> dict[str, Any]:
         "issuedAt": record["issuedAt"],
         "expiresAt": record["expiresAt"],
     }
+    if record.get("revision") is not None:
+        payload["revision"] = record["revision"]
+    if record.get("membership") is not None:
+        payload["membership"] = record["membership"]
+    return payload
 
 
 def _sign_payload(key: bytes, payload: dict[str, Any]) -> str:
@@ -294,11 +307,11 @@ def _make_receipt(gw: Gateway, record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a validated receipt dict (stripping unset optional holder.tokenId)."""
+    """Normalize a validated receipt dict (stripping unset optional fields)."""
     holder = dict(receipt["holder"])
     if holder.get("tokenId") is None:
         holder.pop("tokenId", None)
-    return {
+    normalized: dict[str, Any] = {
         "version": receipt["version"],
         "id": receipt["id"],
         "repo": receipt["repo"],
@@ -310,9 +323,14 @@ def _normalize_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
         "expiresAt": receipt["expiresAt"],
         "signature": receipt["signature"],
     }
+    if receipt.get("revision") is not None:
+        normalized["revision"] = receipt["revision"]
+    if receipt.get("membership") is not None:
+        normalized["membership"] = receipt["membership"]
+    return normalized
 
 
-def _verify_receipt_signature(gw: Gateway, receipt: dict[str, Any]) -> None:
+def _verify_receipt_signature(gw: Gateway, receipt: dict[str, Any]) -> bytes:
     from botcore_factory.gateway.service import refuse
 
     key = _signing_key(gw, create=False)
@@ -331,18 +349,19 @@ def _verify_receipt_signature(gw: Gateway, receipt: dict[str, Any]) -> None:
             "Reservation receipt signature is invalid or does not match its fields",
             "Pass the exact unmodified receipt returned by issue-reserve",
         )
-    if _time_or_none(receipt["issuedAt"]) is None or _time_or_none(receipt["expiresAt"]) is None:
+    if parse_time_ns(receipt["issuedAt"]) is None or parse_time_ns(receipt["expiresAt"]) is None:
         raise refuse(
             "RECEIPT_INVALID",
             "Reservation receipt carries an unreadable timestamp",
             "Acquire a fresh reservation with issue-reserve",
         )
+    return key
 
 
 def _public_reservation(record: dict[str, Any], now: datetime) -> dict[str, Any]:
-    expires = _time_or_none(record.get("expiresAt"))
-    active = expires is not None and expires > now
-    return {
+    expires_ns = parse_time_ns(record.get("expiresAt"))
+    active = expires_ns is not None and expires_ns > epoch_ns(now)
+    pub: dict[str, Any] = {
         "id": record["id"],
         "repo": record["repo"],
         "number": record["number"],
@@ -353,38 +372,50 @@ def _public_reservation(record: dict[str, Any], now: datetime) -> dict[str, Any]
         "expiresAt": record["expiresAt"],
         "active": active,
     }
+    if record.get("revision") is not None:
+        pub["revision"] = record["revision"]
+    if record.get("membership") is not None:
+        pub["membership"] = record["membership"]
+    return pub
 
 
 def _is_active(record: dict[str, Any] | None, now: datetime) -> bool:
     if not isinstance(record, dict):
         return False
-    expires = _time_or_none(record.get("expiresAt"))
-    return expires is not None and expires > now
+    expires_ns = parse_time_ns(record.get("expiresAt"))
+    return expires_ns is not None and expires_ns > epoch_ns(now)
 
 
-def _check_freshness(
+def _check_freshness(  # noqa: PLR0913 - structured freshness inputs
     issue: dict[str, Any],
     read_started: datetime,
     decision_now: datetime,
     max_age: int,
     uncertainties: list[dict[str, Any]],
+    *,
+    strict_clock: bool = False,
 ) -> None:
-    """Verify freshness of both upstream ``observedAt`` and elapsed live read time."""
+    """Verify freshness of both upstream ``observedAt`` and elapsed live read time losslessly."""
     raw_observed = issue.get("observedAt")
-    oldest_dt = read_started
+    decision_ns = epoch_ns(decision_now)
+    read_started_ns = epoch_ns(read_started)
+    oldest_ns = read_started_ns
     if raw_observed is not None:
-        observed_dt = _time_or_none(raw_observed)
-        if observed_dt is None:
+        observed_ns = parse_time_ns(raw_observed)
+        if observed_ns is None:
             uncertainties.append(
                 {
                     "kind": "stale-evidence",
-                    "reason": "observedAt is not a valid timezone-aware ISO 8601 timestamp",
+                    "reason": (
+                        "observedAt is not a valid RFC3339 timestamp with at most nanosecond "
+                        "precision"
+                    ),
                     "observedAt": raw_observed,
                 }
             )
             return
-        skew = (decision_now - observed_dt).total_seconds()
-        if skew < -MAX_CLOCK_SKEW_SECONDS:
+        future_limit_ns = 0 if strict_clock else MAX_CLOCK_SKEW_SECONDS * 1_000_000_000
+        if observed_ns - decision_ns > future_limit_ns:
             uncertainties.append(
                 {
                     "kind": "stale-evidence",
@@ -393,16 +424,19 @@ def _check_freshness(
                 }
             )
             return
-        oldest_dt = min(observed_dt, read_started)
-    age = (decision_now - oldest_dt).total_seconds()
-    if age > max_age:
+        oldest_ns = min(observed_ns, read_started_ns)
+    elapsed_ns = decision_ns - oldest_ns
+    if elapsed_ns > max_age * 1_000_000_000:
+        age = elapsed_ns / 1_000_000_000
         uncertainties.append(
             {
                 "kind": "stale-evidence",
                 "reason": f"ownership evidence is {int(age)}s old (max {max_age}s)",
                 "ageSeconds": round(age, 3),
                 "maxAgeSeconds": max_age,
-                "observedAt": raw_observed if isinstance(raw_observed, str) else iso(oldest_dt),
+                "observedAt": raw_observed
+                if isinstance(raw_observed, str)
+                else iso_lossless(read_started),
             }
         )
 
@@ -498,6 +532,7 @@ def _inspect_ownership(
     number: int,
     *,
     max_evidence_age_seconds: int | None = None,
+    strict_clock: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], Any, dict[str, Any] | None, datetime, int]:
     """Read live GitHub ownership and admission gates authoritatively (never from scan cache)."""
     max_age = _effective_max_age(gw, max_evidence_age_seconds)
@@ -529,7 +564,9 @@ def _inspect_ownership(
 
     # Evaluate claims and freshness against decision time after all live GitHub reads complete.
     decision_now = gw.now()
-    _check_freshness(issue, read_started, decision_now, max_age, uncertainties)
+    _check_freshness(
+        issue, read_started, decision_now, max_age, uncertainties, strict_clock=strict_clock
+    )
 
     standing, releases_by_holder, last_release = claim_rules.read_claims(
         number,
@@ -563,7 +600,7 @@ def _inspect_ownership(
     raw_observed = issue.get("observedAt")
     ownership: dict[str, Any] = {
         "authoritative": authoritative,
-        "observedAt": raw_observed if isinstance(raw_observed, str) else iso(read_started),
+        "observedAt": raw_observed if isinstance(raw_observed, str) else iso_lossless(read_started),
         "issueState": issue_state,
         "parked": parked,
         "unacceptedOutside": outside is not None,
@@ -724,7 +761,16 @@ def _validate_active_slot(
             receiptGeneration=normalized["generation"],
             currentGeneration=current_gen,
         )
-    for field in ("repo", "number", "scope", "holder", "issuedAt", "expiresAt"):
+    for field in (
+        "repo",
+        "number",
+        "scope",
+        "revision",
+        "membership",
+        "holder",
+        "issuedAt",
+        "expiresAt",
+    ):
         if active.get(field) != normalized.get(field):
             raise refuse(
                 "RECEIPT_MISMATCH",
@@ -732,13 +778,14 @@ def _validate_active_slot(
                 "Call issue-reservation-get and present the current reservation receipt",
                 field=field,
             )
-    expires_dt = _time_or_none(active.get("expiresAt"))
-    receipt_expires_dt = _time_or_none(normalized.get("expiresAt"))
+    now_ns = epoch_ns(now)
+    expires_ns = parse_time_ns(active.get("expiresAt"))
+    receipt_expires_ns = parse_time_ns(normalized.get("expiresAt"))
     if (
-        expires_dt is None
-        or receipt_expires_dt is None
-        or now >= expires_dt
-        or now >= receipt_expires_dt
+        expires_ns is None
+        or receipt_expires_ns is None
+        or now_ns >= expires_ns
+        or now_ns >= receipt_expires_ns
     ):
         raise refuse(
             "RESERVATION_EXPIRED",
@@ -747,17 +794,19 @@ def _validate_active_slot(
             number=number,
             generation=active["generation"],
             expiresAt=active["expiresAt"],
-            now=iso(now),
+            now=iso_lossless(now),
         )
     return dict(active)
 
 
-def issue_reserve(
+def issue_reserve(  # noqa: PLR0913 - reservation acquisition inputs
     gw: Gateway,
     repo: str,
     number: int,
     scope: str,
     ttl_seconds: int | None = None,
+    revision: str | None = None,
+    membership: str | None = None,
 ) -> CommandResult[Any]:
     """Atomically reserve one repository issue for an exact scope without modifying GitHub."""
     from botcore_factory.gateway.service import refuse
@@ -765,7 +814,27 @@ def issue_reserve(
     with gw.state.lock:
         gw.repo(repo)
         writers.refuse_writer(gw, "issue-reserve")
-        gw.text(scope=scope)
+        gw.text(scope=scope, revision=revision, membership=membership)
+        if revision is not None and (
+            not isinstance(revision, str)
+            or not revision
+            or revision.strip() != revision
+            or len(revision) > 128
+        ):
+            raise refuse(
+                "VALIDATION_ERROR",
+                "revision must be a non-empty trimmed string of at most 128 characters",
+                "Pass a canonical trimmed revision identifier or omit revision",
+                field="revision",
+            )
+        if membership is not None and not valid_membership(membership, number):
+            raise refuse(
+                "VALIDATION_ERROR",
+                f"membership {membership!r} must be a canonical ascending issue list containing "
+                f"{number}",
+                "Pass a sorted comma-separated list of positive issue numbers including this issue",
+                field="membership",
+            )
         holder = _authenticated_holder(gw)
         ttl = ttl_seconds if ttl_seconds is not None else gw.config.reservations.ttl_seconds
         max_ttl = gw.config.reservations.max_ttl_seconds
@@ -791,7 +860,12 @@ def issue_reserve(
 
         if _is_active(active, now):
             assert isinstance(active, dict)
-            if active.get("holder") == holder and active.get("scope") == scope:
+            if (
+                active.get("holder") == holder
+                and active.get("scope") == scope
+                and active.get("revision") == revision
+                and active.get("membership") == membership
+            ):
                 # Identical retry: return the exact same reservation without extending lifetime.
                 receipt = _make_receipt(gw, active)
                 return success(
@@ -823,15 +897,15 @@ def issue_reserve(
 
         gw.spend("issue-reserve")
         generation = int(slot.get("generation") or 0) + 1
-        expires_at = iso(now + timedelta(seconds=ttl))
-        record = {
+        expires_at = iso_lossless(now + timedelta(seconds=ttl))
+        record: dict[str, Any] = {
             "id": f"res_{secrets.token_hex(12)}",
             "repo": repo,
             "number": number,
             "scope": scope,
             "holder": holder,
             "generation": generation,
-            "issuedAt": iso(now),
+            "issuedAt": iso_lossless(now),
             "expiresAt": expires_at,
             "ownership": {
                 "state": ownership["issueState"],
@@ -841,6 +915,10 @@ def issue_reserve(
                 "lastClosedAt": issue.get("lastClosedAt"),
             },
         }
+        if revision is not None:
+            record["revision"] = revision
+        if membership is not None:
+            record["membership"] = membership
         receipt = _make_receipt(gw, record)
         reservations[key] = {"generation": generation, "active": record}
         gw.state.put(STATE_KEY, reservations)
@@ -898,23 +976,20 @@ def issue_reservation_get(
     )
 
 
-def issue_reservation_verify(  # noqa: PLR0913 - admission verification inputs
+def _check_verify_bindings(  # noqa: PLR0913 - exact verification binding inputs
     gw: Gateway,
     repo: str,
     number: int,
     scope: str,
-    receipt: dict[str, Any],
-    expected_holder: dict[str, Any] | None = None,
-    max_evidence_age_seconds: int | None = None,
-) -> CommandResult[Any]:
-    """Verify an authenticated reservation receipt against current state and live ownership."""
+    revision: str | None,
+    membership: str | None,
+    normalized: dict[str, Any],
+    caller: dict[str, Any],
+    target_holder: dict[str, Any] | None,
+) -> None:
+    """Enforce exact repository, issue, scope, revision, membership, and holder bindings."""
     from botcore_factory.gateway.service import refuse
 
-    gw.repo(repo)
-    normalized = _normalize_receipt(receipt)
-    _verify_receipt_signature(gw, normalized)
-
-    # 1. Exact request bindings (repo, number, scope, holder).
     if normalized["repo"] != repo:
         raise refuse(
             "RECEIPT_MISMATCH",
@@ -943,12 +1018,25 @@ def issue_reservation_verify(  # noqa: PLR0913 - admission verification inputs
             expected=scope,
             actual=normalized["scope"],
         )
-
-    caller = _authenticated_holder(gw)
-    if expected_holder is not None:
-        target_holder = dict(expected_holder)
-        if target_holder.get("tokenId") is None:
-            target_holder.pop("tokenId", None)
+    if normalized.get("revision") != revision:
+        raise refuse(
+            "RECEIPT_MISMATCH",
+            f"Receipt is bound to revision {normalized.get('revision')!r}, not {revision!r}",
+            "Present a reservation receipt issued for this exact selection revision",
+            field="revision",
+            expected=revision,
+            actual=normalized.get("revision"),
+        )
+    if normalized.get("membership") != membership:
+        raise refuse(
+            "RECEIPT_MISMATCH",
+            f"Receipt is bound to membership {normalized.get('membership')!r}, not {membership!r}",
+            "Present a reservation receipt issued for this exact selection membership",
+            field="membership",
+            expected=membership,
+            actual=normalized.get("membership"),
+        )
+    if target_holder is not None:
         if gw.route not in ("lane", "owner"):
             if target_holder != caller or normalized["holder"] != caller:
                 raise refuse(
@@ -964,8 +1052,8 @@ def issue_reservation_verify(  # noqa: PLR0913 - admission verification inputs
                 "RECEIPT_MISMATCH",
                 f"Receipt holder {normalized['holder']['actor']} does not match expected "
                 f"{target_holder['actor']}",
-                "Present a reservation receipt bound to the exact expected authenticated holder "
-                "(including tokenId when token-bound)",
+                "Present a reservation receipt bound to the exact expected authenticated "
+                "holder (including tokenId when token-bound)",
                 field="holder",
                 expected=target_holder,
                 actual=normalized["holder"],
@@ -981,42 +1069,230 @@ def issue_reservation_verify(  # noqa: PLR0913 - admission verification inputs
             actual=normalized["holder"],
         )
 
-    # 2. Fast-fail pre-I/O checks (token still active, slot still current and unexpired).
-    _verify_holder_token_active(gw, normalized["holder"])
-    _validate_active_slot(gw, repo, number, normalized, gw.now())
 
-    # 3. Authoritative live GitHub ownership & admission gate check (bypassing scan caches).
-    ownership, issue, trust, claim_marker, read_started, max_age = _inspect_ownership(
-        gw, repo, number, max_evidence_age_seconds=max_evidence_age_seconds
+def _sign_refusal_error(  # noqa: PLR0913 - structured refusal proof attachment
+    gw: Gateway,
+    exc: Any,
+    *,
+    verified_key: bytes | None,
+    challenge: str,
+    decision_now: datetime | None,
+    repo: str,
+    number: int,
+    scope: str,
+    revision: str | None,
+    membership: str | None,
+    normalized: dict[str, Any],
+    target_holder: dict[str, Any] | None,
+    max_evidence_age_seconds: int | None,
+    effective_max_age: int,
+    caller: dict[str, Any],
+    authenticated_holder: dict[str, Any] | None,
+    public: dict[str, Any] | None,
+    ownership: dict[str, Any] | None,
+) -> Any:
+    """Attach a gateway-signed refusal ``admissionProof`` to ``exc`` when a key is available."""
+    from botcore_factory.gateway.service import Refusal, refuse
+
+    if exc.result.error is None:
+        return exc
+    key = verified_key
+    if key is None:
+        try:
+            key = _signing_key(gw, create=False)
+        except Refusal:
+            key = None
+    if key is None:
+        return exc
+    refusal_proof = build_admission_proof(
+        key,
+        challenge=challenge,
+        decision_now=decision_now if decision_now is not None else gw.now(),
+        repo=repo,
+        number=number,
+        scope=scope,
+        revision=revision,
+        membership=membership,
+        receipt=normalized,
+        expected_holder=target_holder,
+        requested_max_evidence_age_seconds=max_evidence_age_seconds,
+        effective_max_evidence_age_seconds=effective_max_age,
+        caller=caller,
+        holder=authenticated_holder,
+        admitted=False,
+        refusal_code=exc.result.error.code,
+        reservation=public,
+        ownership=ownership,
+    )
+    details = dict(exc.result.error.details or {})
+    details["admissionProof"] = refusal_proof
+    return refuse(
+        exc.result.error.code,
+        exc.result.error.message,
+        exc.result.error.suggestion or "",
+        **details,
     )
 
-    # 4. Re-validate slot, expiry, token and evidence freshness under state.lock at decision time.
-    with gw.state.lock:
-        decision_now = gw.now()
-        _verify_holder_token_active(gw, normalized["holder"])
-        active = _validate_active_slot(gw, repo, number, normalized, decision_now)
-        if not any(u.get("kind") == "stale-evidence" for u in ownership["uncertainties"]):
-            _check_freshness(issue, read_started, decision_now, max_age, ownership["uncertainties"])
-            if ownership["uncertainties"]:
-                ownership["authoritative"] = False
-                ownership["clear"] = False
-        _enforce_ownership(
-            ownership,
-            issue,
-            trust,
-            number=number,
-            done="admitted",
-            claim_marker=claim_marker,
-            snapshot=active.get("ownership"),
-        )
-        public = _public_reservation(active, decision_now)
 
+def issue_reservation_verify(  # noqa: PLR0913 - admission verification inputs
+    gw: Gateway,
+    repo: str,
+    number: int,
+    scope: str,
+    receipt: dict[str, Any],
+    expected_holder: dict[str, Any] | None = None,
+    max_evidence_age_seconds: int | None = None,
+    challenge: str | None = None,
+    revision: str | None = None,
+    membership: str | None = None,
+) -> CommandResult[Any]:
+    """Verify an authenticated reservation receipt against current state and live ownership.
+
+    When ``challenge`` is provided (a fresh unpredictable 32-128 character URL-safe caller nonce),
+    attaches an additive, versioned HMAC-SHA256 ``admissionProof`` binding the challenge, exact
+    verification inputs, authenticated caller/holder, lossless decision timestamp, live ownership
+    observation and verdict (including signed refusal proofs on domain refusals, which can never
+    authorize action).
+    """
+    from botcore_factory.gateway.service import Refusal, refuse
+
+    gw.repo(repo)
+    if challenge is not None and validate_challenge(challenge) is None:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "challenge must be an unpredictable 32 to 128 character URL-safe token",
+            "Generate a fresh random challenge (such as secrets.token_urlsafe(32)) per request",
+            field="challenge",
+        )
+    effective_max_age = _effective_max_age(gw, max_evidence_age_seconds)
+    normalized = _normalize_receipt(receipt)
+    caller = _authenticated_holder(gw)
+    target_holder: dict[str, Any] | None = None
+    if expected_holder is not None:
+        target_holder = dict(expected_holder)
+        if target_holder.get("tokenId") is None:
+            target_holder.pop("tokenId", None)
+
+    verified_key: bytes | None = None
+    ownership: dict[str, Any] | None = None
+    public: dict[str, Any] | None = None
+    # Leave authenticated holder absent until the receipt authenticator is verified.
+    authenticated_holder: dict[str, Any] | None = None
+    decision_now: datetime | None = None
+
+    try:
+        verified_key = _verify_receipt_signature(gw, normalized)
+        authenticated_holder = dict(normalized["holder"])
+        _check_verify_bindings(
+            gw,
+            repo,
+            number,
+            scope,
+            revision,
+            membership,
+            normalized,
+            caller,
+            target_holder,
+        )
+
+        # 2. Fast-fail pre-I/O checks (token still active, slot still current and unexpired).
+        _verify_holder_token_active(gw, normalized["holder"])
+        _validate_active_slot(gw, repo, number, normalized, gw.now())
+
+        # 3. Authoritative live GitHub ownership & admission gate check (bypassing scan caches).
+        ownership, issue, trust, claim_marker, read_started, max_age = _inspect_ownership(
+            gw,
+            repo,
+            number,
+            max_evidence_age_seconds=max_evidence_age_seconds,
+            strict_clock=challenge is not None,
+        )
+
+        # 4. Re-validate slot, expiry, token and evidence freshness under state.lock at decision
+        # time.
+        with gw.state.lock:
+            decision_now = gw.now()
+            _verify_holder_token_active(gw, normalized["holder"])
+            active = _validate_active_slot(gw, repo, number, normalized, decision_now)
+            authenticated_holder = dict(active["holder"])
+            public = _public_reservation(active, decision_now)
+            if not any(u.get("kind") == "stale-evidence" for u in ownership["uncertainties"]):
+                _check_freshness(
+                    issue,
+                    read_started,
+                    decision_now,
+                    max_age,
+                    ownership["uncertainties"],
+                    strict_clock=challenge is not None,
+                )
+                if ownership["uncertainties"]:
+                    ownership["authoritative"] = False
+                    ownership["clear"] = False
+            _enforce_ownership(
+                ownership,
+                issue,
+                trust,
+                number=number,
+                done="admitted",
+                claim_marker=claim_marker,
+                snapshot=active.get("ownership"),
+            )
+            proof: dict[str, Any] | None = None
+            if challenge is not None:
+                proof = build_admission_proof(
+                    verified_key,
+                    challenge=challenge,
+                    decision_now=decision_now,
+                    repo=repo,
+                    number=number,
+                    scope=scope,
+                    revision=revision,
+                    membership=membership,
+                    receipt=normalized,
+                    expected_holder=target_holder,
+                    requested_max_evidence_age_seconds=max_evidence_age_seconds,
+                    effective_max_evidence_age_seconds=effective_max_age,
+                    caller=caller,
+                    holder=authenticated_holder,
+                    admitted=True,
+                    refusal_code=None,
+                    reservation=public,
+                    ownership=ownership,
+                )
+    except Refusal as exc:
+        if challenge is not None:
+            raise _sign_refusal_error(
+                gw,
+                exc,
+                verified_key=verified_key,
+                challenge=challenge,
+                decision_now=decision_now,
+                repo=repo,
+                number=number,
+                scope=scope,
+                revision=revision,
+                membership=membership,
+                normalized=normalized,
+                target_holder=target_holder,
+                max_evidence_age_seconds=max_evidence_age_seconds,
+                effective_max_age=effective_max_age,
+                caller=caller,
+                authenticated_holder=authenticated_holder,
+                public=public,
+                ownership=ownership,
+            ) from None
+        raise
+
+    data: dict[str, Any] = {
+        "admitted": True,
+        "reservation": public,
+        "ownership": ownership,
+    }
+    if proof is not None:
+        data["checkedAt"] = proof["checkedAt"]
+        data["admissionProof"] = proof
     return success(
-        {
-            "admitted": True,
-            "reservation": public,
-            "ownership": ownership,
-        },
+        data,
         reasoning=(
             f"Verified reservation {active['id']} (generation {active['generation']}, "
             f"scope {scope}) on {repo}#{number}"
