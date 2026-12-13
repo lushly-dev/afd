@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_selection_match.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "6e748780a86e3a3bb0d5f227f2a28b0bf2fe185b230b3ebd6c8c6981bc46a720",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Offline selection match evaluator and synthetic acceptance tests: one reassessment when selection and eligibility first match (#5057)"
+}

@@ -526,6 +526,34 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Offline selection match evaluator, one reassessment per first match, 2026-12-12
+
+Branch `fleet/5057-offline-selection-match-r26-g1`, for
+[#5057](https://github.com/lushly-dev/afd/issues/5057) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- **Evaluator (`selection_match.py`, new and unimported):** while capacity is healthy and older
+  signals are delivered, persists one record when the selection first exactly matches the first
+  eligible uncovered issue and its head, in either arrival order. It is keyed by selection id and
+  immutable scope revision and binds repository, lane, run, issue, action and generation. Inputs
+  are persisted before evaluation and every load evaluates again, so a missed change is recovered.
+  An older revision never rolls an input back, and one revision with two contents is conflicting.
+  A record that loses scope currency closes at once, and is rechecked at delivery, receipt (with
+  the store unlocked in flight) and simulated admission, so a key never revives; unhealthy
+  capacity only holds it back. An acknowledgment
+  never consumes; an ambiguous registration is held, blocking the selection until reconciled; a
+  key the registry holds for another trigger is refused, at admission and at reconciliation.
+- **Limits:** offline only. No live inputs, runtime wiring, notices, ranking (#5038), capacity
+  recovery (#5010) or registration. Nothing in the factory imports it yet. The lock file is not
+  broken when its holder dies, delivery is at least once to a receiver that applies each record
+  once, and a different selection id always replaces the stored one; stale-lock recovery and
+  ordering across ids belong to whoever wires it in.
+- **Checks:** `tests/test_selection_match.py` (red first in a test-only commit, then 43 synthetic
+  cases: both orders, races, restarts at each persistence and receipt boundary, a lost reply,
+  coalescing, each fail-closed reason, expiry at equality, non-revival after coverage ends,
+  out-of-order revisions, closures an incomplete coverage report cannot hide, and serialized
+  registration racing another trigger).
+
 #### Emit `plan-capacity-restored` once when allowed plan capacity returns, 2026-12-12
 
 Pull request [#5036](https://github.com/lushly-dev/afd/pull/5036), for
