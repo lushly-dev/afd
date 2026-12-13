@@ -38,6 +38,23 @@ const BASELINE = /overview|default/i;
 /** How a story file documents turning axe off, when no parameter does. */
 const EXCEPTION_COMMENT = /A11Y_EXCEPTION:/;
 
+/**
+ * Whether a serialized parameter says anything. `describe()` gives `undefined` as the truthy
+ * `{ $undefined: true }`, so a truthiness test counted a field set to `undefined` as present; a
+ * blank string, or an object or array holding nothing stated (`{ component: '' }`), is absent too
+ * (#4762).
+ */
+function stated(value: unknown): boolean {
+	if (typeof value === 'string') return value.trim() !== '';
+	if (Array.isArray(value)) return value.some(stated);
+	if (value !== null && typeof value === 'object') {
+		if (Object.keys(value).length === 1 && (value as { $undefined?: unknown }).$undefined === true)
+			return false;
+		return Object.values(value).some(stated);
+	}
+	return Boolean(value);
+}
+
 export interface ContractHost {
 	config: LoadedConfig;
 	prepare(): Promise<void>;
@@ -375,7 +392,7 @@ export async function runContract(
 			const docs = (await inspectWithRetry(entry.id)).story?.parameters.docs as
 				| { description?: unknown }
 				| undefined;
-			if (docs?.description) {
+			if (stated(docs?.description)) {
 				described = true;
 				break;
 			}
@@ -387,7 +404,7 @@ export async function runContract(
 			const documented = EXCEPTION_COMMENT.test(await readFile(file, 'utf8'));
 			for (const { entry } of off) {
 				const parameters = (await inspectWithRetry(entry.id)).story?.parameters;
-				if (!documented && !parameters?.a11yException)
+				if (!documented && !stated(parameters?.a11yException))
 					find(
 						'UNDOCUMENTED_A11Y_EXCEPTION',
 						`${entry.id} turns axe off without saying why.`,
