@@ -169,4 +169,87 @@ describe("violet-range-slider", () => {
     pointerAt(start, "pointerup", 0.41);
     expect(events).toEqual(["input:40-75", "change:40-75"]);
   });
+
+  it("keeps its fill and ticks in step with its values under a strict CSP", async () => {
+    const defineUrl = new URL("./violet-range-slider.define.ts", import.meta.url).href;
+    const frame = document.createElement("iframe");
+    frame.style.width = "400px";
+    frame.style.height = "200px";
+    frame.srcdoc = [
+      "<!doctype html>",
+      "<html><head>",
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${window.location.origin}; style-src 'none'">`,
+      "</head><body>",
+      `<script type="module" src="${defineUrl}"></script>`,
+      "</body></html>",
+    ].join("");
+    const loaded = new Promise<void>((resolve) =>
+      frame.addEventListener("load", () => resolve(), { once: true }),
+    );
+    document.body.append(frame);
+    await loaded;
+
+    const frameDocument = frame.contentDocument!;
+    const frameWindow = frame.contentWindow!;
+    await frameWindow.customElements.whenDefined("violet-range-slider");
+    const frameRaf = () =>
+      new Promise<void>((resolve) => {
+        frameWindow.requestAnimationFrame(() => resolve());
+      });
+
+    // Confirm the policy is live: an inline style attribute is refused and fires a violation event.
+    const probeViolation = new Promise<SecurityPolicyViolationEvent>((resolve) => {
+      frameDocument.addEventListener("securitypolicyviolation", resolve, { once: true });
+    });
+    const probe = frameDocument.createElement("div");
+    probe.setAttribute("style", "--inline-probe: 1px");
+    frameDocument.body.append(probe);
+    await probeViolation;
+    expect(frameWindow.getComputedStyle(probe).getPropertyValue("--inline-probe")).toBe("");
+    probe.remove();
+
+    const violations: string[] = [];
+    frameDocument.addEventListener("securitypolicyviolation", (event) => {
+      violations.push(event.violatedDirective);
+    });
+
+    frameDocument.body.innerHTML = `<violet-range-slider value-start="20" value-end="80" min="0" max="100" step="10" show-ticks></violet-range-slider>`;
+    await frameRaf();
+
+    const slider = frameDocument.querySelector("violet-range-slider") as VioletRangeSlider;
+    const root = slider.shadowRoot as ShadowRoot;
+    const shell = root.querySelector(".control-shell") as HTMLElement;
+    const rail = root.querySelector(".rail") as HTMLElement;
+    const fill = root.querySelector(".fill") as HTMLElement;
+    const ticks = root.querySelector(".ticks") as HTMLElement;
+
+    expect(shell.style.getPropertyValue("--_start-percent")).toBe("20%");
+    expect(shell.style.getPropertyValue("--_end-percent")).toBe("80%");
+    expect(shell.style.getPropertyValue("--_mid-percent")).toBe("50%");
+    const railBox = rail.getBoundingClientRect();
+    expect(railBox.width).toBeGreaterThan(0);
+    const initialFill = fill.getBoundingClientRect();
+    expectWithinPixel(initialFill.left, railBox.left + railBox.width * 0.2);
+    expectWithinPixel(initialFill.right, railBox.left + railBox.width * 0.8);
+    expect(frameWindow.getComputedStyle(ticks).backgroundImage).toContain("linear-gradient");
+
+    slider.valueStart = "10";
+    slider.valueEnd = "60";
+    await frameRaf();
+    expect(shell.style.getPropertyValue("--_start-percent")).toBe("10%");
+    expect(shell.style.getPropertyValue("--_end-percent")).toBe("60%");
+    expect(shell.style.getPropertyValue("--_mid-percent")).toBe("35%");
+    const updatedFill = fill.getBoundingClientRect();
+    expectWithinPixel(updatedFill.left, railBox.left + railBox.width * 0.1);
+    expectWithinPixel(updatedFill.right, railBox.left + railBox.width * 0.6);
+
+    slider.orientation = "vertical";
+    await frameRaf();
+    expect(frameWindow.getComputedStyle(ticks).backgroundImage).toContain("to top");
+    // Drain queued violation tasks before asserting no CSP violations fired.
+    await new Promise<void>((resolve) => {
+      frameWindow.setTimeout(resolve, 0);
+    });
+    expect(violations).toEqual([]);
+  });
 });

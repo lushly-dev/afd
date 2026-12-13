@@ -42666,6 +42666,17 @@
             },
             {
               "kind": "method",
+              "name": "#syncStyles",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              },
+              "description": "Writes the fill's positions and the ticks through the CSSOM, never a `style` attribute, which\na content security policy without `style-src 'unsafe-inline'` refuses (Loam's renderer frame,\n#4884)."
+            },
+            {
+              "kind": "method",
               "name": "#syncValues",
               "privacy": "private",
               "return": {
@@ -43243,6 +43254,16 @@
                 }
               ],
               "description": "A thumb's name: the visible label, when there is one, then the thumb's own label, so a\nscreen reader says \"Price Minimum\" and voice control can use the visible label (WCAG 2.5.3)."
+            },
+            {
+              "kind": "field",
+              "name": "tickImage",
+              "type": {
+                "text": "string"
+              },
+              "privacy": "public",
+              "description": "The ticks' `linear-gradient`, or `\"\"` when the range takes none.",
+              "readonly": true
             },
             {
               "kind": "field",
