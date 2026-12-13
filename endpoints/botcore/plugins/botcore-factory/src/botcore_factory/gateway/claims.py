@@ -85,6 +85,7 @@ class Release:
     at: datetime
     order: int = 0
     prior_status: str | None = None
+    reason: str | None = None
 
 
 def _markers(body: str) -> list[tuple[str, dict[str, Any]]]:
@@ -228,6 +229,9 @@ def read_claims(
                         at,
                         order=seq,
                         prior_status=valid_prior_status(value.get("status")),
+                        reason=str(value["reason"])
+                        if isinstance(value.get("reason"), str)
+                        else None,
                     )
                     releases_by_holder[(branch, machine)] = rel
                     last_release = rel

@@ -8,16 +8,22 @@ from afd import CommandResult, success
 
 from botcore_factory.gateway import claim_makers, service_security_reviews
 from botcore_factory.gateway import claims as claim_rules
-from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release
+from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release, iso
 from botcore_factory.gateway.github import (
     AlreadyMergeable,
     GitHubRefused,
+    GitHubUnavailable,
     HeadMoved,
     MergeMethodNotAllowed,
 )
 
 if TYPE_CHECKING:
     from botcore_factory.gateway.service import Gateway, Refusal
+
+RELEASED_MERGES_KEY = "releasedMerges"
+PENDING_MERGES_KEY = "pendingMerges"
+_MAX_RELEASED_MERGES = 500
+_MAX_PENDING_MERGES = 500
 
 
 def pr_merge(
@@ -36,7 +42,7 @@ def pr_merge(
     pull = gw.pull_or_refuse(repo, number)
     state = gw.pull_state(pull)
     if state == "merged":
-        cleaned = False if cancel else _release_on_merge(gw, repo, pull, spend=True)
+        cleaned = False if cancel else _finalize_merged_pull(gw, repo, pull, spend=True)
         return success(
             {
                 "state": "merged",
@@ -205,6 +211,7 @@ def _cancel(
     else:
         was = "is no longer" if changed else "was not"
         reasoning = f"Pull request {number} {was} set to merge"
+    _drop_pending_merge(gw, repo, number)
     return success(data, reasoning=reasoning)
 
 
@@ -274,6 +281,7 @@ def _merge(
         )
     queue = pull.get("mergeQueue") or {}
     if queue.get("queued") or (not enqueue_only and pull.get("autoMerge")):
+        _record_pending_merge(gw, repo, pull)
         where = "in the merge queue" if queue.get("queued") else "queued to merge"
         return success(
             queued(pull, changed=False),
@@ -307,11 +315,16 @@ def _merge(
     if clean and gw.required_check(repo, pull)["state"] == "passed":
         return _merge_now(gw, repo, pull)
     method = gw.config.merge_method(repo)
+    # Persist claim snapshot and enqueue intent BEFORE the GitHub mutation so a failed read or
+    # transport error after GitHub accepts auto-merge still reconciles later (#3471).
+    _record_pending_merge(gw, repo, pull)
     try:
         gw.github.enable_auto_merge(repo, number, head, method)
     except MergeMethodNotAllowed:
+        _drop_pending_merge(gw, repo, number)
         raise _merge_method_refusal(repo, method) from None
     except HeadMoved as moved:
+        _drop_pending_merge(gw, repo, number)
         raise refuse(
             "HEAD_MOVED",
             f"Pull request {number}'s head moved to {moved.head} before auto-merge was set",
@@ -368,6 +381,9 @@ def _enqueue(
     number, head = pull["number"], pull["head"]
     method = gw.config.merge_method(repo)
     entry: dict[str, Any] | None = None  # GitHub's own answer to the enqueue, when one was made.
+    # Persist claim snapshot and enqueue intent BEFORE mutating GitHub so a failed post-enqueue
+    # read cannot lose the watched PR (#3471).
+    _record_pending_merge(gw, repo, pull)
     try:
         if enqueue_only or gw.required_check(repo, pull)["state"] == "passed":
             entry = gw.github.enqueue_pull(repo, number, head)
@@ -377,8 +393,10 @@ def _enqueue(
             except AlreadyMergeable:
                 entry = gw.github.enqueue_pull(repo, number, head)
     except MergeMethodNotAllowed:
+        _drop_pending_merge(gw, repo, number)
         raise _merge_method_refusal(repo, method) from None
     except HeadMoved as moved:
+        _drop_pending_merge(gw, repo, number)
         raise refuse(
             "HEAD_MOVED",
             f"Pull request {number}'s head moved to {moved.head} before it was queued",
@@ -388,12 +406,13 @@ def _enqueue(
     now = gw.pull_or_refuse(repo, number)
     state = gw.pull_state(now)
     if state == "merged":
-        _release_on_merge(gw, repo, pull)
+        _finalize_merged_pull(gw, repo, pull, spend=False)
         return success(
             {"state": "merged", "autoMerge": False, "changed": True},
             reasoning=f"Merged {number} at {head[:12]}",
         )
     if state == "closed":
+        _drop_pending_merge(gw, repo, number)
         raise refuse(
             "PR_CLOSED",
             f"Pull request {number} was closed as it was queued",
@@ -428,8 +447,10 @@ def _merge_now(gw: Gateway, repo: str, pull: dict[str, Any]) -> CommandResult[An
     try:
         gw.github.merge_pull(repo, number, head, gw.config.merge_method(repo))
     except MergeMethodNotAllowed as refused:
+        _drop_pending_merge(gw, repo, number)
         raise _merge_method_refusal(repo, refused.method) from None
     except HeadMoved as moved:
+        _drop_pending_merge(gw, repo, number)
         raise refuse(
             "HEAD_MOVED",
             f"Pull request {number}'s head moved to {moved.head} during the merge",
@@ -437,6 +458,8 @@ def _merge_now(gw: Gateway, repo: str, pull: dict[str, Any]) -> CommandResult[An
             head=moved.head,
         ) from None
     _release_on_merge(gw, repo, pull)
+    _drop_pending_merge(gw, repo, number)
+    _mark_merge_released(gw, repo, number)
     return success(
         {"state": "merged", "autoMerge": False, "changed": True},
         reasoning=f"Merged {number} at {head[:12]}",
@@ -460,30 +483,272 @@ def _release_on_merge(gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bo
     issue this pull request closes. Idempotent, so retrying ``pr-merge`` after a partial write
     finishes any leftover label cleanup without re-posting the release comment."""
     branch = pull.get("branch")
+    merged_at = claim_rules.parse_time(pull.get("mergedAt"))
+    merge_reason = f"merged in #{pull['number']}"
     changed = False
     for number in pull.get("closes", []):
         record = gw.claim(repo, number)
+        issue = gw.github.issue(repo, number) if isinstance(record, (Claim, Release)) else None
         if isinstance(record, Claim) and record.branch == branch:
+            # Preserve a newer claim placed after merge on a reopened (open) issue even if
+            # releasedMerges evicted this PR; a closed issue still finishes merge cleanup.
+            if (
+                merged_at is not None
+                and record.at > merged_at
+                and issue is not None
+                and issue.get("state") == "open"
+            ):
+                continue
             if spend and not changed:
                 gw.spend("pr-merge")
             changed = True
-            reason = f"merged in #{pull['number']}"
-            gw.github.add_comment(repo, number, claim_rules.release_body(record.holder(), reason))
+            gw.github.add_comment(
+                repo, number, claim_rules.release_body(record.holder(), merge_reason)
+            )
             claim_makers.forget(gw, repo, number, record.holder())
-            issue = gw.github.issue(repo, number)
             if issue is not None and IN_PROGRESS in issue.get("labels", []):
                 gw.github.remove_label(repo, number, IN_PROGRESS)
         elif isinstance(record, Release) and record.branch == branch:
+            if merged_at is not None and record.at > merged_at and record.reason != merge_reason:
+                continue
             claim_makers.forget(
                 gw, repo, number, {"branch": record.branch, "machine": record.machine}
             )
-            issue = gw.github.issue(repo, number)
             if issue is not None and IN_PROGRESS in issue.get("labels", []):
                 if spend and not changed:
                     gw.spend("pr-merge")
                 changed = True
                 gw.github.remove_label(repo, number, IN_PROGRESS)
     return changed
+
+
+def _merge_release_key(repo: str, number: int) -> str:
+    return f"{repo.lower()}#{int(number)}"
+
+
+def _mark_merge_released(gw: Gateway, repo: str, number: int) -> None:
+    key = _merge_release_key(repo, number)
+    with gw.state.lock:
+        seen = dict(gw.state.get(RELEASED_MERGES_KEY, {}))
+        seen.pop(key, None)
+        seen[key] = True
+        while len(seen) > _MAX_RELEASED_MERGES:
+            seen.pop(next(iter(seen)))
+        gw.state.put(RELEASED_MERGES_KEY, seen)
+
+
+def _drop_pending_merge(gw: Gateway, repo: str, number: int) -> None:
+    key = _merge_release_key(repo, number)
+    with gw.state.lock:
+        pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+        if pending.pop(key, None) is not None:
+            gw.state.put(PENDING_MERGES_KEY, pending)
+
+
+def _record_pending_merge(gw: Gateway, repo: str, pull: dict[str, Any]) -> None:
+    """Record a gateway-queued PR, its validated head, and its closing issues' exact claim
+    identities so an authorized worker can finalize release when GitHub lands it later (#3471)."""
+    number = int(pull["number"])
+    branch = str(pull.get("branch") or "")
+    head = str(pull.get("head") or "")
+    closes = [int(n) for n in (pull.get("closes") or [])]
+    claims_snapshot: dict[str, dict[str, str]] = {}
+    for issue_num in closes:
+        record = gw.claim(repo, issue_num)
+        if isinstance(record, Claim) and record.branch == branch:
+            claims_snapshot[str(issue_num)] = {
+                "branch": record.branch,
+                "machine": record.machine,
+                "at": iso(record.at),
+            }
+    key = _merge_release_key(repo, number)
+    with gw.state.lock:
+        pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+        pending.pop(key, None)
+        pending[key] = {
+            "repo": repo,
+            "number": number,
+            "head": head,
+            "branch": branch,
+            "closes": closes,
+            "claims": claims_snapshot,
+            "recordedAt": iso(gw.now()),
+        }
+        while len(pending) > _MAX_PENDING_MERGES:
+            pending.pop(next(iter(pending)))
+        gw.state.put(PENDING_MERGES_KEY, pending)
+
+
+def pending_merge_numbers(gw: Gateway, repo: str) -> list[int]:
+    """PR numbers currently watched as gateway-queued merges for ``repo``."""
+    target = repo.lower()
+    with gw.state.lock:
+        pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+    numbers: list[int] = []
+    for entry in pending.values():
+        if isinstance(entry, dict) and str(entry.get("repo") or "").lower() == target:
+            num = entry.get("number")
+            if isinstance(num, int) and not isinstance(num, bool):
+                numbers.append(num)
+    return sorted(set(numbers))
+
+
+def _release_recorded_claims(
+    gw: Gateway,
+    repo: str,
+    number: int,
+    recorded_claims: dict[str, Any],
+    *,
+    spend: bool = False,
+) -> bool:
+    """Release only the exact claims captured when this PR was queued, never touching a newer
+    claim placed after an issue was reopened."""
+    changed = False
+    for issue_str, expected in recorded_claims.items():
+        if not isinstance(expected, dict):
+            continue
+        issue_num = int(issue_str)
+        exp_branch = expected.get("branch")
+        exp_machine = expected.get("machine")
+        exp_at = expected.get("at")
+        issue = gw.github.issue(repo, issue_num)
+        if issue is None:
+            continue
+        standing, _, last_release = claim_rules.read_claims(
+            issue_num,
+            issue.get("comments", []),
+            gw.config,
+            gw.now(),
+            closed_at=claim_rules.reopened_close_at(issue),
+        )
+        matched = next(
+            (
+                c
+                for c in standing
+                if c.branch == exp_branch and c.machine == exp_machine and iso(c.at) == exp_at
+            ),
+            None,
+        )
+        if matched is not None:
+            if spend and not changed:
+                gw.spend("pr-merge")
+            changed = True
+            reason = f"merged in #{number}"
+            gw.github.add_comment(
+                repo, issue_num, claim_rules.release_body(matched.holder(), reason)
+            )
+            claim_makers.forget(gw, repo, issue_num, matched.holder())
+            if IN_PROGRESS in issue.get("labels", []):
+                gw.github.remove_label(repo, issue_num, IN_PROGRESS)
+        elif (
+            not standing
+            and last_release is not None
+            and last_release.branch == exp_branch
+            and last_release.machine == exp_machine
+        ):
+            claim_makers.forget(
+                gw,
+                repo,
+                issue_num,
+                {"branch": last_release.branch, "machine": last_release.machine},
+            )
+            if IN_PROGRESS in issue.get("labels", []):
+                if spend and not changed:
+                    gw.spend("pr-merge")
+                changed = True
+                gw.github.remove_label(repo, issue_num, IN_PROGRESS)
+    return changed
+
+
+def _finalize_merged_pull(
+    gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bool = False
+) -> bool:
+    """Shared finalizer for ``pr-merge`` cleanup on an already-merged PR: honors the completion
+    marker ``releasedMerges`` and any exact claim snapshot in ``pendingMerges`` so lane cleanup
+    can never release a newer claim on a reopened issue (#3471)."""
+    number = int(pull["number"])
+    key = _merge_release_key(repo, number)
+    with gw.state.lock:
+        if key in gw.state.get(RELEASED_MERGES_KEY, {}):
+            _drop_pending_merge(gw, repo, number)
+            return False
+        current_pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+        live_entry = current_pending.get(key)
+        if isinstance(live_entry, dict):
+            expected_head = str(live_entry.get("head") or "")
+            pull_head = str(pull.get("head") or "")
+            changed = False
+            if not expected_head or not pull_head or pull_head == expected_head:
+                recorded_claims = live_entry.get("claims")
+                if isinstance(recorded_claims, dict) and recorded_claims:
+                    changed = _release_recorded_claims(
+                        gw, repo, number, recorded_claims, spend=spend
+                    )
+            current_pending.pop(key, None)
+            gw.state.put(PENDING_MERGES_KEY, current_pending)
+            _mark_merge_released(gw, repo, number)
+            return changed
+        changed = _release_on_merge(gw, repo, pull, spend=spend)
+        _mark_merge_released(gw, repo, number)
+        return changed
+
+
+def reconcile_pending_merges(
+    gw: Gateway, repo: str, *, continue_on_error: bool = False
+) -> list[int]:
+    """Reconcile gateway-queued PRs in ``repo`` using conditional REST ``pull_rest`` probes and
+    release their recorded claims under ``gw.state.lock`` once GitHub merges them (#3471).
+
+    Authorized only for privileged routes (``lane`` or ``owner``); never called by ``gateway-wait``.
+    """
+    if gw.route not in ("lane", "owner"):
+        return []
+    target = repo.lower()
+    with gw.state.lock:
+        pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+    entries = [
+        (key, dict(entry))
+        for key, entry in pending.items()
+        if isinstance(entry, dict) and str(entry.get("repo") or "").lower() == target
+    ]
+    finalized: list[int] = []
+    for key, entry in entries:
+        number = int(entry["number"])
+        try:
+            probed = gw.github.pull_rest(repo, number)
+            if probed is None or probed.get("state") == "closed":
+                _drop_pending_merge(gw, repo, number)
+                continue
+            if probed.get("state") != "merged":
+                continue
+            expected_head = str(entry.get("head") or "")
+            probed_head = str(probed.get("head") or "")
+            with gw.state.lock:
+                current_pending = dict(gw.state.get(PENDING_MERGES_KEY, {}))
+                live_entry = current_pending.get(key)
+                if not isinstance(live_entry, dict):
+                    continue
+                already_released = key in gw.state.get(RELEASED_MERGES_KEY, {})
+                if not already_released and (
+                    not expected_head or not probed_head or probed_head == expected_head
+                ):
+                    recorded_claims = live_entry.get("claims")
+                    if isinstance(recorded_claims, dict) and recorded_claims:
+                        _release_recorded_claims(gw, repo, number, recorded_claims)
+                current_pending.pop(key, None)
+                gw.state.put(PENDING_MERGES_KEY, current_pending)
+                _mark_merge_released(gw, repo, number)
+                finalized.append(number)
+        except (GitHubUnavailable, GitHubRefused):
+            if not continue_on_error:
+                raise
+    return finalized
+
+
+def reconcile_pending_merges_safe(gw: Gateway, repo: str) -> list[int]:
+    """Best-effort late-merge reconciliation: transient GitHub errors on one pending PR leave
+    only that PR pending so independent merged PRs still finish cleanup."""
+    return reconcile_pending_merges(gw, repo, continue_on_error=True)
 
 
 def pr_revert(gw: Gateway, repo: str, numbers: list[int], reason: str) -> CommandResult[Any]:

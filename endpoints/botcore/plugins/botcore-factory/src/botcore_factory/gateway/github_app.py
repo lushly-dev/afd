@@ -20,6 +20,7 @@ closed ones (``RECENT_CLOSED``), and the repository-wide feeds' latest ``FEED_SI
 from __future__ import annotations
 
 import base64
+import copy
 import re
 import threading
 import time
@@ -32,6 +33,7 @@ import httpx
 import jwt
 
 from botcore_factory.gateway import uploads
+from botcore_factory.gateway.etag_cache import ETAG_CACHE_MAX, ConditionalCache
 from botcore_factory.gateway.github import (
     FEED_SIZE,
     AlreadyMergeable,
@@ -113,6 +115,7 @@ class GitHubApp:
         )
         self._token: tuple[str, float] | None = None
         self._token_lock = threading.Lock()
+        self._etag = ConditionalCache(ETAG_CACHE_MAX)
 
     # ── credentials ───────────────────────────────────────────────────────
 
@@ -186,14 +189,21 @@ class GitHubApp:
     # ── transport ─────────────────────────────────────────────────────────
 
     def _send(
-        self, method: str, url: str, *, auth: str | None = None, **kwargs: Any
+        self,
+        method: str,
+        url: str,
+        *,
+        auth: str | None = None,
+        headers: dict[str, str] | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
         try:
-            headers = {"Authorization": auth or f"Bearer {self.token()}"}
+            merged = dict(headers or {})
+            merged["Authorization"] = auth or f"Bearer {self.token()}"
         except GitHubUnavailable as exc:
             raise GitHubUnavailable(str(exc), sent=False) from None  # Nothing was sent yet.
         try:
-            response = self._http.request(method, url, headers=headers, **kwargs)
+            response = self._http.request(method, url, headers=merged, **kwargs)
         except httpx.HTTPError as exc:
             # A connection that never opened sent nothing; any later failure may follow a write.
             sent = not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
@@ -225,6 +235,38 @@ class GitHubApp:
             raise GitHubRefused(response.status_code, _message(response))
         return response.json() if response.content else None
 
+    def _call_conditional(
+        self,
+        url: str,
+        params: dict[str, Any] | None = None,
+        *,
+        none: tuple[int, ...] = (),
+    ) -> Any:
+        """Conditional REST GET using ``ETag`` / ``If-None-Match``, returning a cached deep copy on
+        HTTP 304 Not Modified without spending GitHub REST rate-limit quota (#3471)."""
+        key = self._etag.key(url, params)
+        cached = self._etag.get(key)
+        extra = {"If-None-Match": cached[0]} if cached is not None else None
+        response = self._send("GET", url, params=params, headers=extra)
+        if response.status_code == 304:
+            if cached is None:
+                raise GitHubUnavailable(
+                    f"GET {_path(url)} answered 304 without a cached ETag", sent=False
+                )
+            return copy.deepcopy(cached[1])
+        if response.status_code in none:
+            self._etag.drop(key)
+            return None
+        if response.status_code != 200:
+            raise GitHubRefused(response.status_code, _message(response))
+        body = response.json() if response.content else None
+        etag = response.headers.get("ETag")
+        if etag:
+            self._etag.put(key, etag, body, None)
+        else:
+            self._etag.drop(key)
+        return body
+
     def _pages(
         self,
         url: str,
@@ -234,25 +276,50 @@ class GitHubApp:
         items_key: str = "check_runs",
         none: tuple[int, ...] = (),
         denied_hint: str | None = None,
+        conditional: bool = False,
     ) -> list[dict[str, Any]]:
-        """Every item a paginated REST list returns, following its Link header."""
+        """Every item a paginated REST list returns, following its Link header.
+
+        When ``conditional=True``, sends ``If-None-Match`` with the cached ``ETag`` per page and
+        reuses the cached page body and next link on HTTP 304 Not Modified (#3471).
+        """
         items: list[dict[str, Any]] = []
         next_url: str | None = url
         query: dict[str, Any] | None = {"per_page": 100, **(params or {})}
         while next_url and (limit is None or len(items) < limit):
-            response = self._send("GET", next_url, params=query)
-            if response.status_code in none:
-                return items
-            if response.status_code != 200:
-                message = _message(response)
-                if denied_hint and response.status_code in (401, 403):
-                    message = f"{denied_hint}: {message}"
-                raise GitHubRefused(response.status_code, message)
-            body = response.json()
+            key = self._etag.key(next_url, query) if conditional else None
+            cached = self._etag.get(key) if key is not None else None
+            extra = {"If-None-Match": cached[0]} if cached is not None else None
+            response = self._send("GET", next_url, params=query, headers=extra)
+            if conditional and response.status_code == 304:
+                if cached is None:
+                    raise GitHubUnavailable(
+                        f"GET {_path(next_url)} answered 304 without a cached ETag", sent=False
+                    )
+                body = copy.deepcopy(cached[1])
+                page_next = cached[2]
+            else:
+                if response.status_code in none:
+                    if key is not None:
+                        self._etag.drop(key)
+                    return items
+                if response.status_code != 200:
+                    message = _message(response)
+                    if denied_hint and response.status_code in (401, 403):
+                        message = f"{denied_hint}: {message}"
+                    raise GitHubRefused(response.status_code, message)
+                body = response.json()
+                page_next = response.links.get("next", {}).get("url")
+                if page_next and not page_next.startswith(f"{API}/"):
+                    raise GitHubRefused(0, "a page link left the GitHub API")
+                if key is not None:
+                    etag = response.headers.get("ETag")
+                    if etag:
+                        self._etag.put(key, etag, body, page_next)
+                    else:
+                        self._etag.drop(key)
             items += body if isinstance(body, list) else body.get(items_key, [])
-            next_url = response.links.get("next", {}).get("url")
-            if next_url and not next_url.startswith(f"{API}/"):
-                raise GitHubRefused(0, "a page link left the GitHub API")
+            next_url = page_next
             query = None  # The next link carries the query.
         return items if limit is None else items[:limit]
 
@@ -468,8 +535,25 @@ class GitHubApp:
         )
         return body is not None and body.get("status") in {"identical", "behind"}
 
+    def pull_rest(self, repo: str, number: int) -> dict[str, Any] | None:
+        """Conditional REST poll of one pull request (``ETag`` / ``304 Not Modified``) for G3."""
+        row = self._call_conditional(f"/repos/{repo}/pulls/{number}", none=(404,))
+        if not isinstance(row, dict):
+            return None
+        raw_head = row.get("head")
+        head_obj: dict[str, Any] = raw_head if isinstance(raw_head, dict) else {}
+        return {
+            "number": int(row["number"]),
+            "state": "merged" if row.get("merged_at") else str(row.get("state") or "").lower(),
+            "merged": bool(row.get("merged") or row.get("merged_at")),
+            "mergedAt": row.get("merged_at"),
+            "head": str(head_obj.get("sha") or ""),
+            "branch": str(head_obj.get("ref") or ""),
+            "draft": bool(row.get("draft")),
+        }
+
     def check_runs(self, repo: str, head: str) -> list[dict[str, Any]]:
-        rows = self._pages(f"/repos/{repo}/commits/{head}/check-runs")
+        rows = self._pages(f"/repos/{repo}/commits/{head}/check-runs", conditional=True)
         runs = [_check_shape(row) for row in rows]
         return sorted(
             runs,
@@ -488,6 +572,7 @@ class GitHubApp:
             denied_hint=(
                 "commit statuses read denied (grant 'Commit statuses: read' to the GitHub App)"
             ),
+            conditional=True,
         )
         return [
             {"context": str(row.get("context") or ""), "state": str(row.get("state") or "")}
@@ -507,6 +592,7 @@ class GitHubApp:
             {"head_sha": head, "event": "pull_request"},
             items_key="workflow_runs",
             denied_hint="grant Actions: Read on the gateway App",
+            conditional=True,
         )
         return [
             {
@@ -543,7 +629,7 @@ class GitHubApp:
         ]
 
     def issue_events(self, repo: str) -> list[dict[str, Any]]:
-        rows = self._pages(f"/repos/{repo}/issues/events", limit=FEED_SIZE)
+        rows = self._pages(f"/repos/{repo}/issues/events", limit=FEED_SIZE, conditional=True)
         return [
             {
                 "id": row["id"],
@@ -561,6 +647,7 @@ class GitHubApp:
             f"/repos/{repo}/issues/comments",
             {"sort": "updated", "direction": "desc"},
             limit=FEED_SIZE,
+            conditional=True,
         )
         return [
             {

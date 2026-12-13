@@ -762,6 +762,9 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         consumer: Name,
         kinds: list[str] | None = None,
         timeout_ms: Annotated[int, Field(ge=0, le=300_000)] = 30_000,
+        peek: bool = False,
+        ack_ids: list[str] | None = None,
+        target: str | None = None,
     ) -> CommandResult[Any]:
         """Return events this consumer has not seen, waiting up to timeout_ms for one.
 
@@ -771,10 +774,23 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             kinds: Only these kinds (pr-merged, checks-passed, checks-failed, checks-stalled,
                 owner-commented, outside-write).
             timeout_ms: Most milliseconds to wait (at most 300000).
+            peek: When true, return unseen events without advancing the consumer's cursor.
+            ack_ids: Event IDs to mark delivered for this consumer after durable ingestion.
+            target: Optional target filter (for example ``pr#45``) applied before check reads and
+                cursor updates.
         """
         try:
             writers.check_scope()  # It runs outside _run, which checks every other command.
-            return await records.gateway_wait(get(), repo, consumer, kinds, timeout_ms)
+            return await records.gateway_wait(
+                get(),
+                repo,
+                consumer,
+                kinds,
+                timeout_ms,
+                peek=peek,
+                ack_ids=ack_ids,
+                target=target,
+            )
         except Refusal as refusal:
             return refusal.result
         except GitHubUnavailable as exc:

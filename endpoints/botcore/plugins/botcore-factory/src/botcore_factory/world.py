@@ -468,7 +468,7 @@ class GitHub(Protocol):
 
     def check_status(self, pr: int, name: str, head: str) -> str:
         """Check ``name`` on commit ``head`` (never another head of the PR): ``success``,
-        ``failure``, ``cancelled``, ``pending`` or ``missing``."""
+        ``failure``, ``cancelled``, ``stalled``, ``pending`` or ``missing``."""
         ...
 
     def rerun_check(self, pr: int, name: str, head: str) -> None:

@@ -144,7 +144,7 @@ def body(factory: Factory, event: dict[str, Any], open_count: int, status: dict[
 
 def _due(event: dict[str, Any], now: datetime) -> bool:
     record = event.get("webhook") or {}
-    if not is_open(event) or record.get("postedAt"):
+    if not is_open(event) or record.get("postedAt") or event.get("gatewayWakes"):
         return False
     next_at = record.get("nextAt")
     return next_at is None or parse_time(next_at) <= now
@@ -258,7 +258,11 @@ def summary(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
     view: dict[str, Any] = {
         "enabled": enabled(state),
         "configured": not isinstance(config, str),
-        "pending": sum(1 for e in opened if not (e.get("webhook") or {}).get("postedAt")),
+        "pending": sum(
+            1
+            for e in opened
+            if not (e.get("webhook") or {}).get("postedAt") and not e.get("gatewayWakes")
+        ),
         "failing": failing,
     }
     if isinstance(config, str):

@@ -38,6 +38,11 @@ EVENT_FIELDS = (
     "excused",
     "needsOwner",
     "drainPendingHost",
+    "target",
+    "sharedAccount",
+    "gatewayEventId",
+    "gatewayWakes",
+    "count",
     "at",
     "open",
 )

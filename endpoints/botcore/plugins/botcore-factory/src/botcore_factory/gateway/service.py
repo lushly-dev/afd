@@ -336,18 +336,23 @@ class Gateway:
         }
         if ages.get("readOnlyToken") is not None:
             reported_ages["readOnlyToken"] = ages["readOnlyToken"]
+        payload: dict[str, Any] = {
+            "host": host,
+            "writes": writes,
+            "identity": self.config.bot,
+            "app": self.config.app,
+            "repos": self.config.repositories,
+            "rateLimit": rate_limit,
+            "ages": reported_ages,
+            "journal": {"bytes": size, "oldest": oldest},
+            "lanes": [self._lane(repo) for repo in self.config.repositories],
+        }
+        if self.config.wake.enabled:
+            from botcore_factory.gateway.wake import summarize_wake
+
+            payload["wake"] = summarize_wake(self.config, self.state, self.state.directory)
         return success(
-            {
-                "host": host,
-                "writes": writes,
-                "identity": self.config.bot,
-                "app": self.config.app,
-                "repos": self.config.repositories,
-                "rateLimit": rate_limit,
-                "ages": reported_ages,
-                "journal": {"bytes": size, "oldest": oldest},
-                "lanes": [self._lane(repo) for repo in self.config.repositories],
-            },
+            payload,
             reasoning=f"{host} on {self.config.app}, writing as {self.config.bot}",
         )
 

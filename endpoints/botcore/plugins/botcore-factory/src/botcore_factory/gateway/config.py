@@ -53,6 +53,41 @@ class Cache(_Model):
     graphql_seconds: float = Field(default=15, ge=0, alias="graphqlSeconds")
 
 
+WakeKind = Literal[
+    "pr-merged",
+    "checks-passed",
+    "checks-failed",
+    "checks-stalled",
+    "owner-commented",
+    "outside-write",
+]
+DEFAULT_WAKE_KINDS: tuple[WakeKind, ...] = (
+    "pr-merged",
+    "checks-stalled",
+    "owner-commented",
+    "outside-write",
+)
+
+
+def _default_wake_kinds() -> list[WakeKind]:
+    return list(DEFAULT_WAKE_KINDS)
+
+
+class Wake(_Model):
+    """Coalesced T3 Code webhook wakes for gateway events (G3, #3471)."""
+
+    #: Enable gateway-side coalesced webhook wakes (requires private ``webhook.json`` in data dir).
+    enabled: bool = False
+    #: Seconds to coalesce a burst of events per repository into one webhook post.
+    coalesce_seconds: float = Field(
+        default=30, ge=0, le=3600, allow_inf_nan=False, alias="coalesceSeconds"
+    )
+    #: Seconds between background event polls when ``wake.enabled`` is true.
+    poll_seconds: float = Field(default=30, gt=0, le=3600, allow_inf_nan=False, alias="pollSeconds")
+    #: Gateway event kinds that trigger a coalesced foreman wake.
+    kinds: list[WakeKind] = Field(default_factory=_default_wake_kinds, min_length=1)
+
+
 class Journal(_Model):
     #: UTC days of daily journal files to retain; older day files are pruned at start and on
     #: UTC day rollover. 0 disables pruning.
@@ -138,6 +173,7 @@ class GatewayConfig(_Model):
     #: Most milliseconds gateway-wait blocks on one call over MCP.
     wait_max_ms: int = Field(300_000, alias="waitMaxMs")
     cache: Cache = Field(default_factory=lambda: Cache())
+    wake: Wake = Field(default_factory=lambda: Wake())
     journal: Journal = Field(default_factory=lambda: Journal())
     writers: Writers = Field(default_factory=lambda: Writers())
     reservations: Reservations = Field(default_factory=lambda: Reservations())

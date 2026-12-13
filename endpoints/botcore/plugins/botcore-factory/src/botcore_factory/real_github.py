@@ -184,6 +184,12 @@ class GhGitHub(GitHubRerunMixin):
         self._gateway = gateway if isinstance(gateway, GatewayBridge) else GatewayBridge(gateway)
         self._heartbeat = HeartbeatBridge(heartbeat_client)
         self._repository: str | None = repository
+        self._stall_details: dict[tuple[int, str], dict[str, Any]] = {}
+        self._wake_active_cache: tuple[float, frozenset[str]] | None = None
+
+    @property
+    def has_gateway_events(self) -> bool:
+        return True
 
     def repository(self) -> str:
         if self._repository is None:
@@ -555,26 +561,92 @@ class GhGitHub(GitHubRerunMixin):
         """The check run (else the commit status) called ``name`` on ``head`` itself.
 
         Uses gateway ``pr-status`` when ``head`` is the PR's head and ``name`` appears in its
-        check runs; falls back to read-only ``gh api`` for merge-queue group commits (whose SHA
-        differs from the PR's head) or legacy commit statuses.
+        check runs (preserving ``stalled`` from ``requiredCheck`` so a GitHub Actions outage
+        pauses the lane without ejecting, #3471); falls back to read-only ``gh api`` for
+        merge-queue group commits (whose SHA differs from the PR's head) or legacy commit
+        statuses.
         """
         data = self._gateway.call("pr-status", {"repo": self.repository(), "number": int(pr)})
         if str(data.get("head") or "") == head and "checks" in data:
+            required = data.get("requiredCheck")
+            if isinstance(required, dict) and required.get("name") == name:
+                state = required.get("state")
+                if state == "stalled":
+                    key = (int(pr), head)
+                    self._stall_details.pop(key, None)
+                    self._stall_details[key] = dict(required)
+                    while len(self._stall_details) > 256:
+                        self._stall_details.pop(next(iter(self._stall_details)))
+                    return "stalled"
+                self._stall_details.pop((int(pr), head), None)
             found = _gateway_check_state(data.get("checks") or (), name)
             if found is not None:
                 return found
-            required = data.get("requiredCheck")
             if isinstance(required, dict) and required.get("name") == name:
                 state = required.get("state")
                 if state == "passed":
                     return "success"
                 if state == "failed":
                     return "failure"
-                if state in ("running", "stalled"):
+                if state == "running":
                     return "pending"
             # Check runs did not name ``name``; check read-only commit statuses if available.
             return self._commit_status_only(head, name)
         return self._gh_check_status(head, name)
+
+    def check_stall_detail(self, pr: int, head: str) -> dict[str, Any] | None:
+        """Return the last gateway ``requiredCheck`` stall detail observed for ``(pr, head)``."""
+        found = self._stall_details.get((int(pr), head))
+        return dict(found) if found is not None else None
+
+    def gateway_events(
+        self,
+        consumer: str,
+        kinds: Sequence[str],
+        *,
+        timeout_ms: int = 0,
+        peek: bool = False,
+        ack_ids: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read unseen gateway events for ``consumer`` via ``gateway-wait`` (G3, #3471)."""
+        args: dict[str, Any] = {
+            "repo": self.repository(),
+            "consumer": consumer,
+            "kinds": list(kinds),
+            "timeout_ms": int(timeout_ms),
+        }
+        if peek:
+            args["peek"] = True
+        if ack_ids:
+            args["ack_ids"] = [str(eid) for eid in ack_ids]
+        if target:
+            args["target"] = target
+        data = self._gateway.call("gateway-wait", args)
+        events = data.get("events")
+        return [dict(e) for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+
+    def gateway_wake_active(self, kind: str = "owner-commented") -> bool:
+        """Whether the gateway's own coalesced webhook wake is enabled, configured, and handles
+        ``kind``."""
+        import time
+
+        now = time.monotonic()
+        cached = self._wake_active_cache
+        if cached is not None and now - cached[0] < 60.0:
+            return kind in cached[1]
+        try:
+            data = self._gateway.call("gateway-status", {})
+        except WorldError:
+            return False
+        wake = data.get("wake")
+        active_kinds: frozenset[str] = frozenset()
+        if isinstance(wake, dict) and wake.get("enabled") and wake.get("configured"):
+            raw_kinds = wake.get("kinds")
+            if isinstance(raw_kinds, list):
+                active_kinds = frozenset(str(k) for k in raw_kinds if isinstance(k, str))
+        self._wake_active_cache = (now, active_kinds)
+        return kind in active_kinds
 
     def _commit_status_only(self, head: str, name: str) -> str:
         repository = self.repository()

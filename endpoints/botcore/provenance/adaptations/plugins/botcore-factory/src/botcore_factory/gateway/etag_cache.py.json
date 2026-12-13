@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/etag_cache.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "dc07421d6e8856682764e0db8fc4e858a04c7f9e8ddd7e191f9858f6ee282c86",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Implement G3 conditional ETag polling, coalesced wakes, late-merge claim release, and event-driven lane/foreman wiring (#3471); Implement G3 conditional ETag polling, coalesced wakes, authorized late-merge claim reconciliation, and event-driven lane/foreman wiring (#3471)"
+}
