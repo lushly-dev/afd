@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/attach_receipt.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "cfe815575565d91642b4c60dabc870b3725b36eedbd2467c0d066cc48fe3e947",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Keep the initial launch and exact attachment outcome across restart in isolated stores (#5089); Prevent another registration from reusing a retained launch (#5089); Bind the initial child thread once and validate input times before attachment (#5089); Check both halves of each retained binding before assigning another child (#5089)"
+}

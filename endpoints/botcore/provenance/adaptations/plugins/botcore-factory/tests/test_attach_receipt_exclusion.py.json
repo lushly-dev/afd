@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_attach_receipt_exclusion.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "2916e73b135d4538630335cd2a6fcd2ec6afbde2fcfde2d9d88f716a89dc2c2c",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Prevent another registration from reusing a retained launch (#5089); Bind the initial child thread once and validate input times before attachment (#5089)"
+}

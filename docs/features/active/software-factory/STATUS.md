@@ -526,6 +526,26 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Recovering an attachment after restart (#5089), merged in #5098 on 2026-12-13
+
+The isolated attachment journal binds one existing registration to the trusted launch
+environment and the original child thread and run. Local parent receipts supply
+`childThreadId` and `childRunId`. Remote receipts supply the pair under `remoteChild`.
+A temporary `StateStore` retains the preparation and records intent before any effect.
+The current restricted attempt must still match under the store lock. A committed
+operation returns its saved outcome on retry. An interrupted effect stays pending.
+
+One environment and child thread belong to only one registration, even after a retry
+changes the run. The thread projection's `updatedAt` describes the thread. It cannot
+establish observation time, environment or reply order. A real adapter would need to
+authenticate the environment, correlate each fresh read, reject delayed replies and
+serialize attempt validation with the effect. The store lock alone cannot do this.
+
+The offline tests use synthetic observations and recording effects. This component
+assumes trusted local state and cannot detect rollback of the entire store. It has
+no production reader, command or launcher integration. Registration (#5059), real
+restricted access (#4012) and adoption remain separate.
+
 #### Comparing factory outcomes offline (#5060), 2026-12-13
 
 Script dispatch, native intake and both status views can compare the existing dispatch list
