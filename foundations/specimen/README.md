@@ -342,11 +342,11 @@ const run = await bench.contract({ component: 'violet-button' });
 | `MISSING_GLOBAL_A11Y_ERROR_POLICY` | The preview's own `a11y.test` is `error` |
 | `MISSING_AUTODOCS_TAG` | A story's index tags |
 | `MISSING_PLAY_FUNCTION` | A play ran |
-| `MISSING_DOCS_DESCRIPTION` (warning) | The composed `parameters.docs.description` |
+| `MISSING_DOCS_DESCRIPTION` (warning) | The composed `parameters.docs.description`, not `undefined`, blank or holding only blank values |
 | `MISSING_BASELINE_STORY` | A story exported as `Overview` or `Default` |
 | `MISSING_STATE_STORY` | The element seen as `disabled`, `invalid`, `readonly`, `checked`, `selected` or `busy`, by attribute, live property or `data-` attribute, or that attribute set during a play |
 | `MISSING_FORMDATA_ASSERTION`, `MISSING_VALIDITY_ASSERTION` | For a form-associated element: a play ran `new FormData(form)` with it in the form, and something checked its validity |
-| `UNDOCUMENTED_A11Y_EXCEPTION` | A story turning axe off has `parameters.a11yException`, or an `A11Y_EXCEPTION:` comment in its file |
+| `UNDOCUMENTED_A11Y_EXCEPTION` | A story turning axe off has `parameters.a11yException`, not `undefined`, blank or holding only blank values, or an `A11Y_EXCEPTION:` comment in its file |
 
 This is parity, and coverage asks more. A story named `Disabled` that never disables anything fails here, where a check of its name would pass.
 
