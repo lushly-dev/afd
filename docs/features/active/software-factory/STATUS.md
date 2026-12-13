@@ -707,6 +707,19 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Isolated recovery of retained work (#5080), 2026-12-13
+
+A temporary Git repository loses its only unpublished child. The offline test restores the
+exact commit from an independent bundle and checks its tree, branch and assignment against
+an independently pinned digest and the latest synthetic hold journal. A base clone, a
+short-lived upload or another commit with the same tree cannot establish recovery.
+
+Disposable build output can be regenerated. An existing durable copy qualifies only if it
+retains the exact reachable history and matching assignment through the hold. Uncommitted
+work requiring preservation still blocks adoption. Adoption also needs independently
+retained storage and evidence, integration with the committed transition, and exclusion
+of conflicting execution and publication. A restore grants no seat or permission to resume.
+
 #### Machine overhead check (#4748) still waits on clean post-#4814 solo drops, 2026-12-12
 
 Checked ghostwheel (`host-0a77e34c`) live on 2026-12-12 for
