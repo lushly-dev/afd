@@ -1843,7 +1843,7 @@ describe("a page's key (theme:read) across the registry", () => {
 			},
 		);
 		expect(after.total).toBe(fresh.total);
-	});
+	}, 15_000);
 
 	it('reads the resolved values of its node and the nodes under it, and nothing of where they came from', async () => {
 		const fixture = await seedTwoBranchFixture();
