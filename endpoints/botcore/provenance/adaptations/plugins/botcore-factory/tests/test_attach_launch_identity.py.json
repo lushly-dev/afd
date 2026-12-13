@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_attach_launch_identity.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "df53f857518feeae1a91b986e4d2183845a9c2bf7edc7e04fb13504b5ba809e5",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Exercise the synthetic launch identity contract through attachment (#4012); Require the exact opaque thread id in the synthetic attach comparison (#4012); Assert restricted provider refusals and complete fixture effects (#4012)"
+}
