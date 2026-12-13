@@ -1178,10 +1178,24 @@ def test_intervening_claim_and_release_cycle_rejects_admission(h: Harness):
     res = h.call(h.foreman_a, "issue-reserve", number=4128, scope="proposal", ttl_seconds=600)
     receipt = res["data"]["receipt"]
 
-    # Another caller claims and then releases the issue, restoring status:planned.
+    # The gateway refuses the rival. Simulate an out-of-band marker from an older writer.
     holder = {"branch": "lush/intervening", "machine": "shadow-2"}
     claimed = h.call(h.foreman_b, "issue-claim", numbers=[4128], holder=holder)
-    assert claimed["success"], claimed
+    assert code(claimed) == "RESERVATION_CONFLICT"
+
+    def inject(data):
+        issue = next(i for i in data["issues"] if i["number"] == 4128)
+        issue["labels"] = ["status:in-progress"]
+        issue["comments"].append(
+            {
+                "id": 1,
+                "author": BOT,
+                "at": "2026-12-12T09:59:59Z",
+                "body": claim_body(holder, START + timedelta(hours=12), status="status:planned"),
+            }
+        )
+
+    h.edit_world(inject)
     h.clock.advance(seconds=10)
     released = h.call(h.foreman_b, "issue-release", number=4128, holder=holder, reason="abandoned")
     assert released["success"] and released["data"]["changed"] is True
@@ -1814,6 +1828,8 @@ def test_lossless_expiry_request_interval_zero_grace_and_selection_vectors(h: Ha
 
     # 2. Lossless request interval [started, finished] (zero rounding, zero grace).
     h.clock.current = datetime(2026, 12, 12, 10, 1, 0, 500_000, tzinfo=UTC)
+    # The clock rewind made 4128 active again. Release it before the overlapping vector.
+    assert h.call(h.foreman_a, "issue-reservation-release", number=4128)["success"]
     # Re-reserve on issue 4129 at 10:01:00.500000Z with explicit revision & membership.
     res2 = h.call(
         h.foreman_a,

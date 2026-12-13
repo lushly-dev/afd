@@ -2011,6 +2011,12 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `end-session`, `lushly-worktree-discipline`), gateway deploy to `ghostwheel`, and live fleet
     exit verification (foreman wakes from gateway events; Actions stall pauses lane without
     ejection).
+- 2026-12-13, [#5071](https://github.com/lushly-dev/afd/issues/5071), in progress.
+  Both scopes reproduced a competing ordinary claim after successful verification.
+  The gateway now checks all members under the write lock and journals reserved transitions
+  before effects. Isolated `uv run --frozen pytest -q tests/test_gateway_claim_commit.py`
+  covered both arrival orders, races, changed authority and interrupted writes across restart.
+  Grant enrollment and deployment remain separate. No live conversion was exercised.
 
 ## Follow-ups not yet issues
 

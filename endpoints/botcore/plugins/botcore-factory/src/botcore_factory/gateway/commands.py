@@ -311,6 +311,8 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
         numbers: Annotated[list[int], Field(min_length=1, max_length=20)],
         holder: Holder,
         lease_hours: Annotated[float, Field(gt=0, le=168)] | None = None,
+        attempt: Name | None = None,
+        reservation: ReservationReceipt | None = None,
     ) -> CommandResult[Any]:
         """Claim issues for a holder, all or none; claiming again as the same holder renews.
 
@@ -319,9 +321,18 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
             numbers: The issues to claim together.
             holder: The branch and machine that hold them.
             lease_hours: How long the lease lasts (default 24).
+            attempt: Pre-authorized single-use attempt for a reserved transition.
+            reservation: Matching holder-bound receipt. Cannot authorize a claim alone.
         """
         return await write(
-            lambda: get().issue_claim(repo, numbers, holder.model_dump(), lease_hours)
+            lambda: get().issue_claim(
+                repo,
+                numbers,
+                holder.model_dump(),
+                lease_hours,
+                attempt,
+                reservation.model_dump(by_alias=True, exclude_none=True) if reservation else None,
+            )
         )
 
     async def issue_release(

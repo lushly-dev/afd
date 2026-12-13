@@ -176,6 +176,30 @@ ref's existence is the whole test, and a cell or session may push one, which wid
 lane's reach. The owner route acts for any holder; the owner's own claims are bound to it. A renewal keeps the claim's maker. A claim made
 before this binding keeps working, unbound, until its lease runs out.
 
+### Resolving a reserved claim
+
+The gateway serializes reservation and claim writers on the same gateway state. Run one
+gateway writer process per state directory. A reservation covers every issue in its membership
+until release or expiry. An ordinary `issue-claim` that overlaps it returns
+`RESERVATION_CONFLICT`. Check all members before changing an assignment. A successful
+`issue-reservation-verify` describes the observation at verification time only.
+
+A conversion needs the original holder's token, the exact signed `reservation` with a revision
+and explicit membership, and an independently authorized `attempt`. The trusted enrollment must
+bind the caller, repository, sorted issue list, branch, machine, lease request, receipt digest
+and validity. The gateway has no public grant writer. Without enrollment the conversion refuses
+with `CLAIM_NOT_AUTHORIZED`. Ordinary claims on unrelated issues keep their existing behavior.
+
+Before either kind of claim writes to GitHub, the gateway records a pending attempt and a unique marker in its
+durable state. Preserve that state across restarts. GitHub writes can fail partway through
+a batch. On `CLAIM_UNCERTAIN`, keep all members protected, including after lease expiry.
+An ordinary retry can finish a status swap only after confirming every marker for the same
+caller and request. A reserved request can confirm a previous write only when every live claim and
+status matches that attempt. A recovered result reports `reconciled: true`. Reserved reconciliation issues no new
+writes to GitHub. A committed replay returns `CLAIM_REPLAY`. Neither response is a signed
+admission proof. If proof is incomplete, preserve the state and refer the discrepancy to the
+gateway operator. Do not clear the journal, substitute a holder or replay partial writes.
+
 ## Callers and tokens
 
 A caller needs the URL, its route and a token for that route. The routes are `cell`,

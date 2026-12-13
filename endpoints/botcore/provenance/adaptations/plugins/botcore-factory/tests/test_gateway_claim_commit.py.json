@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_claim_commit.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "94ee36f8e97f50db7aeb55ee025d61fed66beba0875b6da0fa38e1d913e4e5ca",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Guard reservation membership through the gateway claim commit (#5071).; Protect delayed writes, confirm exact complete batches and expose member conflicts (#5071).; Reuse admission receipt digest and validate the TTL before member reads (#5071).; Distinguish definitively unsent claims from ambiguous writes and recheck live leases (#5071)."
+}

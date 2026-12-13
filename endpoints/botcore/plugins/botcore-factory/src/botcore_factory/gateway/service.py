@@ -16,9 +16,9 @@ from typing import Any, TypeVar, cast
 from afd import CommandResult, error, success
 from botcore.context import current_call
 
-from botcore_factory.gateway import claim_makers as makers
-from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway import (
+    claim_commit,
+    ordinary_claim,
     owner_holds,
     service_merge,
     service_refs,
@@ -27,6 +27,8 @@ from botcore_factory.gateway import (
     service_workflow,
     writers,
 )
+from botcore_factory.gateway import claim_makers as makers
+from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.claims import (
     IN_PROGRESS,
@@ -217,6 +219,9 @@ class Gateway:
 
     def spend(self, command: str, count: int = 1) -> None:
         """Count ``count`` writes against the caller's hourly budget, or refuse them all."""
+        self.state.put("writes", self.write_budget(command, count))
+
+    def write_budget(self, command: str, count: int) -> list[dict[str, Any]]:
         budget = self.config.writes_per_hour.get(self.route)
         actor = _actor().get("id") or self.route
         now = self.now()
@@ -237,7 +242,7 @@ class Gateway:
                 route=self.route,
             )
         log += [{"at": iso(now), "actor": actor, "command": command}] * count
-        self.state.put("writes", log)
+        return log
 
     def offset(self, cursor: str | None) -> int:
         if cursor is None:
@@ -297,6 +302,7 @@ class Gateway:
                 )
 
     def claim_lost(self, repo: str, closes: list[int], branch: str | None) -> None:
+        claim_commit.clear_pending(self, repo, set(closes))
         if branch is None:
             return
         for number in closes:
@@ -628,14 +634,22 @@ class Gateway:
     # ── claims ────────────────────────────────────────────────────────────
 
     def issue_claim(
-        self, repo: str, numbers: list[int], holder: dict[str, Any], lease_hours: float | None
+        self,
+        repo: str,
+        numbers: list[int],
+        holder: dict[str, Any],
+        lease_hours: float | None,
+        attempt: str | None = None,
+        reservation: dict[str, Any] | None = None,
     ) -> CommandResult[Any]:
-        """All or none: every issue is checked, and the whole write budget spent, before the
-        first write. A GitHub outage part-way leaves some claimed; retrying the same call
-        renews those and claims the rest."""
+        """Preflight every member and persist intent before writing to GitHub."""
         self.repo(repo)
         writers.refuse_writer(self, "issue-claim")
         self.text(**{f"holder.{key}": value for key, value in holder.items()})
+        args = self, repo, numbers, holder, lease_hours, attempt, reservation
+        if recovered := claim_commit.reconcile(*args):
+            return success(recovered, reasoning="Confirmed the earlier claim")
+        claim_commit.clear_pending(self, repo, set(numbers))
         now = self.now()
         trust = read_trust(self.github, self.config, repo)
         plan = []
@@ -697,14 +711,17 @@ class Gateway:
                 prior_status = TRIAGE
             plan.append((issue, record, live, prior_status))
         until = now + timedelta(hours=lease_hours or self.config.lease_hours)
-        self.spend("issue-claim", len(plan))
-        rows = []
+        seal = claim_commit.begin(*args, (iso(until), [live for _, _, live, _ in plan]))
+        rows: list[dict[str, Any]] = []
         for issue, record, live, prior_status in plan:
             number = issue["number"]
-            makers.record(self, repo, number, holder, until, renewal=bool(live))
-            self.github.add_comment(
-                repo, number, claim_rules.claim_body(holder, until, status=prior_status)
-            )
+            with ordinary_claim.dispatch(self, seal if attempt is None and not rows else None):
+                makers.record(self, repo, number, holder, until, renewal=bool(live))
+                self.github.add_comment(
+                    repo,
+                    number,
+                    claim_rules.claim_body(holder, until, status=prior_status, commit_id=seal),
+                )
             self._swap_status(repo, number, list(issue.get("labels", [])), IN_PROGRESS)
             row = {
                 "number": number,
@@ -715,6 +732,10 @@ class Gateway:
             if isinstance(record, Claim) and not live:
                 row["previousHolder"] = record.holder()
             rows.append(row)
+        if attempt is None:
+            ordinary_claim.finish(self, seal)
+        else:
+            claim_commit.reconcile(self, repo, numbers, holder, lease_hours, attempt, reservation)
         return success(
             {"claims": rows, "record": {"label": IN_PROGRESS, "commentAuthor": self.config.bot}},
             reasoning=f"Claimed {', '.join(str(row['number']) for row in rows)} until {iso(until)}",
@@ -744,6 +765,9 @@ class Gateway:
 
         requested = next((c for c in standing if c.branch == holder["branch"]), None)
         target_claim: Claim | None = None
+        if requested is not None and requested.held_by(*same) and not force:
+            makers.check(self, repo, requested, "nothing was released")
+        claim_commit.clear_pending(self, repo, {number})
         if requested is not None:
             if not requested.held_by(*same) and not force:
                 if same in releases_by_holder:
@@ -771,8 +795,6 @@ class Gateway:
                     "releases a claim",
                     holder=requested.holder(),
                 )
-            if not force:
-                makers.check(self, repo, requested, "nothing was released")
             target_claim = requested
         elif force and standing:
             target_claim = live_standing[-1] if live_standing else standing[-1]

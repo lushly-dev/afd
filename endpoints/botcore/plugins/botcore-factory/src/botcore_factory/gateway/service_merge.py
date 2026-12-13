@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from afd import CommandResult, success
 
-from botcore_factory.gateway import claim_makers, service_security_reviews
+from botcore_factory.gateway import claim_commit, claim_makers, service_security_reviews
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release, iso
 from botcore_factory.gateway.github import (
@@ -484,6 +484,7 @@ def _release_on_merge(gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bo
     finishes any leftover label cleanup without re-posting the release comment."""
     branch = pull.get("branch")
     merged_at = claim_rules.parse_time(pull.get("mergedAt"))
+    claim_commit.clear_pending(gw, repo, set(pull.get("closes", [])))
     merge_reason = f"merged in #{pull['number']}"
     changed = False
     for number in pull.get("closes", []):
