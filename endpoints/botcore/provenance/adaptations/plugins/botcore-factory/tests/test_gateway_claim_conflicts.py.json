@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_claim_conflicts.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "b8dd92d03d16595185286db06d9a7b155dc9645fa46e87d902a2403684857b64",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Isolate the evidence for each claim outcome regression (#5074)"
+}

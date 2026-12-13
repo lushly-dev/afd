@@ -139,6 +139,12 @@ writer-list {branch?}: the writers, never a token; on the session route only tho
 
 ## Claims
 
+Isolated hosts with an independent claim reader can compare a reserved request with
+issue-claim-outcome. Supply the exact issue-claim arguments including explicit membership.
+CLAIM_READ_REFUSED means the current caller or request lacks matching read authority.
+History (confirmed, pending-partial or unknown) and current ownership are separate.
+An empty ownership list means unknown. This inspection cannot admit or retry work.
+
 issue-claim checks all numbers[] for holder {branch, machine} before writing. A conflict
 refuses the entire batch
 (ALREADY_CLAIMED names the holder and its lease). The comment is public: machine is an

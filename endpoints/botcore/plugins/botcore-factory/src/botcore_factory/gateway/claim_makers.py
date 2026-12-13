@@ -85,6 +85,7 @@ def record(
     holder: dict[str, Any],
     lease_until: datetime,
     *,
+    seal: str,
     renewal: bool = False,
 ) -> None:
     """Keep the caller as the maker of a new claim; on a renewal, keep the maker it had.
@@ -105,9 +106,27 @@ def record(
         row = {**existing, "leaseUntil": iso(lease_until)}
     else:
         row = {"actor": _caller() or gw.route, "route": gw.route, "leaseUntil": iso(lease_until)}
-    issue[key] = row
+    # Changing any member's claim supersedes every older positive observation of it.
+    # Keep maker authorization independent of the seal used only for readback.
+    issue = {k: _unsealed(v) for k, v in issue.items()}
+    issue[key] = {**row, "seal": seal}
     makers[_issue_key(repo, number)] = issue
     gw.state.put(KEY, makers)
+
+
+def _unsealed(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k != "seal"}
+
+
+def releasing(gw: Gateway, repo: str, number: int) -> None:
+    """Invalidate current evidence before a release can escape, even if its reply is lost."""
+    with gw.state.lock:
+        makers = dict(gw.state.get(KEY, {}))
+        key = _issue_key(repo, number)
+        existing = makers.get(key, {})
+        if any("seal" in row for row in existing.values()):
+            makers[key] = {k: _unsealed(row) for k, row in existing.items()}
+            gw.state.put(KEY, makers)
 
 
 def forget(gw: Gateway, repo: str, number: int, holder: dict[str, Any]) -> None:

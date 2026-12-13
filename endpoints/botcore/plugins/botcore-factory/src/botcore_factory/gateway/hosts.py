@@ -14,8 +14,9 @@ from typing import Any
 from afd import Actor
 from afd.server.journal import create_journal_middleware
 from botcore.context import ExecutionContext
-from botcore.host import CommandHost
+from botcore.host import CommandHost, CommandPolicy
 
+from botcore_factory.gateway.claim_outcome import Reader, outcome_handler
 from botcore_factory.gateway.commands import POLICIES, make_commands
 from botcore_factory.gateway.commands import ROUTES as ROUTES
 from botcore_factory.gateway.config import GatewayConfig
@@ -39,6 +40,7 @@ def build_gateway_host(  # noqa: PLR0913 - the host and the mirror reads it shar
     inspect: Callable[[str, str, int, int], dict[str, Any] | None] | None = None,
     merged_from: Callable[[str, str, Callable[[str], bool]], list[str]] | None = None,
     rebased_from: Callable[[str, str, list[str]], str | None] | None = None,
+    claim_reader: Reader | None = None,
 ) -> CommandHost:
     """Build ``gateway-<route>``. ``context`` must use the ``remote-caller`` profile, whose
     target is the gateway's data directory; ``actor`` is who a call without its own
@@ -55,6 +57,12 @@ def build_gateway_host(  # noqa: PLR0913 - the host and the mirror reads it shar
     host = CommandHost(name, context, actor=actor)
     for command, handler in make_commands(route, lambda: gateway, name).items():
         host.register(command, handler, POLICIES[command])
+    if claim_reader is not None and route in ("foreman", "session", "owner"):
+        host.register(
+            "issue-claim-outcome",
+            outcome_handler(gateway, claim_reader),
+            CommandPolicy(("inspect",)),
+        )
     host.middleware = [
         create_journal_middleware(
             state.journal_sink(keep_days=config.journal.keep_days, clock=clock),

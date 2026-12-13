@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_claim_release_reply.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "bb3a653db9e1b5fa146a8fb771b74515d43c6790ea7f02eccfdfb699b4a96cca",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Bind current ownership to the exact reserved claim and invalidate it before release (#5074)"
+}

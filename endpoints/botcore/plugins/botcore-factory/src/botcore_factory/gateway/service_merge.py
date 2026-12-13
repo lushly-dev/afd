@@ -503,6 +503,7 @@ def _release_on_merge(gw: Gateway, repo: str, pull: dict[str, Any], *, spend: bo
             if spend and not changed:
                 gw.spend("pr-merge")
             changed = True
+            claim_makers.releasing(gw, repo, number)
             gw.github.add_comment(
                 repo, number, claim_rules.release_body(record.holder(), merge_reason)
             )
@@ -635,6 +636,7 @@ def _release_recorded_claims(
                 gw.spend("pr-merge")
             changed = True
             reason = f"merged in #{number}"
+            claim_makers.releasing(gw, repo, issue_num)
             gw.github.add_comment(
                 repo, issue_num, claim_rules.release_body(matched.holder(), reason)
             )
