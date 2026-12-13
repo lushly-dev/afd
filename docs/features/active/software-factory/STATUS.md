@@ -526,6 +526,18 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Completed scopes retain ownership, 2026-12-13 (#5072)
+
+A completed scope can give back execution capacity under the exclusive foreman lease.
+The cell still binds the host. Both status views use the same seat count. Only a verified
+full-to-available transition emits queue-room. No event or thread status authorizes a resume.
+
+The foreman must reconcile the exact durable receipt, live claim and writer fence after a
+lost reply or restart. Keep the branch frozen on any disagreement. Resume needs fresh
+same-owner authority and a seat before any writer can reopen. A trusted authority must
+cover all writers, pending operations and admission through commit. Only isolated fixtures
+provide one. Production binding, adoption and use require separate authorization.
+
 #### Offline selection match evaluator, one reassessment per first match, 2026-12-12
 
 Branch `fleet/5057-offline-selection-match-r26-g1`, for

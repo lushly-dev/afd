@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path, PurePath
 from typing import Any, cast
 
+import botcore_factory.scope_hold as scope_hold
 from botcore_factory import cell_env, cell_instances, change_report, dials, plan_quota, records
 from botcore_factory.claims import (
     Claim,
@@ -47,7 +48,7 @@ from botcore_factory.world import GatewayError, GatewayUnavailable, Plan, WorldE
 #: Cell states that hold a seat; a parked cell (waiting on the owner) frees its seat, and so
 #: does an ejected one that waits on the owner toward ``cells.max`` (``holding_seats``).
 SEATED_STATES = frozenset(
-    {"registered", "working", "queued", "held", "validating", "ready", "ejected"}
+    {"registered", "working", "queued", "held", "validating", "ready", "ejected", scope_hold.HELD}
 )
 
 
@@ -233,14 +234,19 @@ def seated(state: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         cell
         for cell in state["cells"]
-        if not cell.get("session") and cell.get("state", "working") in SEATED_STATES
+        if scope_hold.protected(cell)
+        or (not cell.get("session") and cell.get("state", "working") in SEATED_STATES)
     ]
 
 
 def holding_seats(state: dict[str, Any]) -> list[dict[str, Any]]:
     """The cells that count toward ``cells.max``: the active ones, less those that wait on the
-    owner."""
-    return [cell for cell in seated(state) if not waits_on_owner(cell, state["dials"])]
+    owner or have verified completed work."""
+    return [
+        cell
+        for cell in seated(state)
+        if not waits_on_owner(cell, state["dials"]) and not scope_hold.verified_hold(state, cell)
+    ]
 
 
 #: Where the lane's slots keep their build output; empty keeps it beside the slots.
@@ -447,7 +453,9 @@ def _check_issues(
     return backlog
 
 
-def _check_capacity(factory: Factory, state: dict[str, Any]) -> PlanChoice:
+def _check_capacity(
+    factory: Factory, state: dict[str, Any], *, plan_id: str | None = None
+) -> PlanChoice:
     overrides = state["dials"]
     most = dials.value(overrides, "cells.max")
     if len(holding_seats(state)) >= most:
@@ -459,6 +467,8 @@ def _check_capacity(factory: Factory, state: dict[str, Any]) -> PlanChoice:
             recovery=call("lane-status"),
         )
     plans = cell_plans(read_plans(factory), overrides)
+    if plan_id is not None:
+        plans = [plan for plan in reconcile_shared_plans(plans) if plan.id == plan_id]
     choice = choose_plan(plans, dials.value(overrides, "plans.ceiling"), factory.world.clock.now())
     if choice.plan is None:
         code, message, suggestion = no_plan_reason(plans, choice, overrides)
@@ -527,6 +537,7 @@ def register(  # noqa: PLR0913 - optional dedicated instance binding parameters 
                 f"Register under another branch name, or lane-drop {branch} first",
                 recovery=fix_input("branch"),
             )
+        scope_hold.check_target(state, thread, None, issues)
         # The host's limits first: a loaded host refuses before anything is read from GitHub.
         choice = _check_capacity(factory, state)
         if choice.plan is None:
@@ -618,6 +629,7 @@ def find(state: dict[str, Any], branch: str) -> dict[str, Any]:
             "lane-status lists the cells; register one with cell-register",
             recovery=call("lane-status"),
         )
+    scope_hold.require_active(cell)
     return cast("dict[str, Any]", cell)
 
 
@@ -647,8 +659,11 @@ def attach(
     resolved_worktree: str | None = None
     if worktree is not None and worktree.strip():
         resolved_worktree = str(Path(worktree.strip()).resolve())
+    issuing = resolved_worktree is not None and Path(resolved_worktree).is_dir()
     with factory.store.update(f"cell-attach {branch}") as state:
         cell = find(state, branch)
+        scope_hold.check_attachment(cell)
+        scope_hold.check_target(state, thread, resolved_worktree)
         verified_instance, verified_revision = cell_instances.verify_attached_instance(
             cell,
             thread=thread,
@@ -663,17 +678,20 @@ def attach(
             cell["threads"].append(thread)
         if resolved_worktree is not None:
             cell["worktree"] = resolved_worktree
+            if issuing:
+                cell_env.write_cell_marker(Path(resolved_worktree), branch)
+                cell["writerPending"] = True
         if verified_instance is not None:
             cell["attachedInstance"] = verified_instance
         if verified_revision is not None:
             cell["attachedConfigRevision"] = verified_revision
         if cell.get("state") == "registered":
             cell["state"] = "working"
-    if resolved_worktree is not None and Path(resolved_worktree).is_dir():
-        cell_env.write_cell_marker(Path(resolved_worktree), branch)
+    if issuing and resolved_worktree is not None:
         writer = _issue_writer(factory, branch, Path(resolved_worktree))
         with factory.store.update(f"cell-attach {branch} writer") as state:
             cell = find(state, branch)
+            cell.pop("writerPending", None)
             cell.pop("writer", None)
             cell.pop("writerRefused", None)
             cell.update(writer)

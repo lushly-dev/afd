@@ -14,12 +14,13 @@ confirmations yet).
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from afd import Recovery
 
-from botcore_factory import capacity, handoff, queue
+from botcore_factory import capacity, handoff, queue, scope_hold
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.intake import read_backlog
@@ -211,7 +212,22 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
             else f"Run lane-host-set {host_id} with drain on {current}",
             recovery=EXTERNAL,
         )
-    with factory.store.update(f"lane-host-set {host_id}") as state:
+    # Deployment must enroll every eligible host before enabling the first hold.
+    # An absent or older published snapshot cannot clear a configured authority.
+    authority = factory.scope_authority
+    move = (
+        nullcontext(True) if authority is None else authority.host_move(world.github.repository())
+    )
+    with move as clear, factory.store.update(f"lane-host-set {host_id}") as state:
+        if clear is not True:
+            raise Refusal(
+                "SCOPE_PROTECTED",
+                "Completed-scope reconciliation is outstanding",
+                "Keep the host in place until all held work is reconciled",
+                recovery=EXTERNAL,
+            )
+        for cell in state["cells"]:
+            scope_hold.require_active(cell)
         if recover:
             # Judged and rebuilt first, then the variable, and only then origin's writes: a
             # variable write that fails rolls the local state back with nothing on origin
@@ -345,6 +361,7 @@ def _read_session_snapshots(
         for c in snap.get("cells", []):
             if not isinstance(c, dict) or not isinstance(c.get("branch"), str):
                 continue
+            scope_hold.require_active(c)
             branch_name = c["branch"].strip()
             if not branch_name:
                 continue

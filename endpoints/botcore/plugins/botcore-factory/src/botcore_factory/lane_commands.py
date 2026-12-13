@@ -21,6 +21,7 @@ from botcore_factory import (
     machines,
     report,
     revert,
+    scope_hold,
 )
 from botcore_factory.commands import GIT, GITHUB, executor
 from botcore_factory.runtime import Factory
@@ -38,6 +39,10 @@ LANE_POLICIES: dict[str, CommandPolicy] = {
     "lane_report": CommandPolicy(("inspect",)),
     # Opens revert PRs for factory-merged PRs.
     "lane_revert": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    # Completed scopes keep their claim and host occupancy.
+    "cell_scope_receipt": CommandPolicy(("inspect",)),
+    "cell_scope_hold": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    "cell_scope_resume": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     # Parks a cell waiting on an owner decision, freeing its seat.
     "cell_park": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     # Frees the lane's foreman lease (lushly-dev/afd#1432).
@@ -228,6 +233,7 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         lane_host_set,
         lane_report,
         lane_revert,
+        *_make_scope_commands(get),
         cell_park,
         foreman_handoff,
         ejection_excuse,
@@ -311,3 +317,42 @@ def _make_handoff_commands(get: Callable[[], Factory]) -> list[Callable[..., Any
         return await execute(lambda: success(handoff.lane_handoff_sync(get(), worktree)))
 
     return [lane_handoff, lane_handoff_status, lane_handoff_watch, lane_handoff_sync]
+
+
+def _make_scope_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
+    execute = executor()
+
+    async def cell_scope_receipt(proof: str, session: str) -> CommandResult[Any]:
+        """Read the durable receipt after an uncertain transition. Never authorizes a retry.
+
+        Args:
+            proof: Exact transition reference.
+            session: The current exclusive foreman.
+        """
+        return await execute(lambda: success(scope_hold.receipt(get(), proof, session)))
+
+    async def cell_scope_hold(branch: str, proof: str, session: str) -> CommandResult[Any]:
+        """Release an execution seat for verified completed work. Retain ownership.
+
+        Args:
+            branch: The registered fleet branch.
+            proof: A non-secret reference to independent completion and writer exclusion.
+            session: The current exclusive foreman.
+        """
+        return await execute(
+            lambda: success(scope_hold.transition(get(), branch, proof, session, resume=False))
+        )
+
+    async def cell_scope_resume(branch: str, proof: str, session: str) -> CommandResult[Any]:
+        """Reacquire capacity for the same owner under fresh authority. Launch nothing.
+
+        Args:
+            branch: The held fleet branch.
+            proof: A non-secret reference to new authorization naming the exact hold.
+            session: The current exclusive foreman.
+        """
+        return await execute(
+            lambda: success(scope_hold.transition(get(), branch, proof, session, resume=True))
+        )
+
+    return [cell_scope_receipt, cell_scope_hold, cell_scope_resume]

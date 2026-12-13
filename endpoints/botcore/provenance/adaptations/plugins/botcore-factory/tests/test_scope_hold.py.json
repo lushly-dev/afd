@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_scope_hold.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "1e0060346d5b577332578f70355a50d5b81cb8c434f279e6e915da9150cb5eb8",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Preserve ownership and host safety during verified scope completion and capacity reacquisition (#5072)."
+}

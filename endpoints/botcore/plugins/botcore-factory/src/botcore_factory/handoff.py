@@ -33,7 +33,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from botcore_factory import change_report, queue, records
+from botcore_factory import change_report, queue, records, scope_hold
 from botcore_factory.adapter import matches
 from botcore_factory.cells import seated
 from botcore_factory.claims import format_time, parse_time
@@ -577,6 +577,8 @@ def _select_eligible_inbox_requests(
     for req in requests:
         if not isinstance(req, dict):
             continue
+        if any(scope_hold.protected(c) and scope_hold.overlaps(c, req) for c in state["cells"]):
+            continue  # Keep the pending ref intact for exact-owner reconciliation.
         req_id = str(req.get("id") or "")
         if req.get("_malformed"):
             _drop_inbox_ref(factory, req_id)
@@ -945,6 +947,7 @@ def _find_cell_in_view(state_or_snap: dict[str, Any], branch: str) -> dict[str, 
             "without one cannot be handed off (interactive sessions pass session=True)",
             recovery=EXTERNAL,
         )
+    scope_hold.require_active(cell)
     cell_dict: dict[str, Any] = cell
     return cell_dict
 
@@ -1066,6 +1069,7 @@ def lane_handoff(
         session_issues = queue.resolve_session_issues(
             issues, preview_body, (existing or {}).get("issues") if existing else None
         )
+        scope_hold.check_target(view_state, None, None, session_issues)
         # Only transmit ``issues`` in the inbox request when the caller supplied explicit input
         # (including ``[]`` to clear) or the body declared closing lines; never copy stale
         # snapshot issues back over a lane's newer issue list when the caller omitted them.
