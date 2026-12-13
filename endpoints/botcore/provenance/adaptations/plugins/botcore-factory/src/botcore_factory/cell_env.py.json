@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "3546604161dc53d7b4935beaf79950d25360ebb37b03b4eb703ba1d508a90554",
+  "current_import_sha256": "1399f9ae147cac6757ed9d08ebc53f2709d79f0defd59f00f5d1eaf29e9b27f1",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605); factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006); Writer tokens wired into cells, sessions and the lane, step 1b of #4365"
+  "import_reason": "Factory gateway G1 (#3465): cell read-only token helper, cell-attach worktree binding, and live gateway-status ages.readOnlyToken reporting; Issue #3467: report lane-heartbeat on /heartbeat and accept authenticated /session hand-offs; Decouple botcore_factory.cell_env from extra-only httpx by moving private-file readers to botcore_factory.private_files (#3605); factory-cell binds the gateway cell route over an inherited foreman or session route (#3921); factory-cell binds the gateway's cell route (#3921); Hold cells to the read-only GitHub token and read the lane host from its published status (lushly-dev/afd#4007, #4006); Writer tokens wired into cells, sessions and the lane, step 1b of #4365; Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012)"
 }

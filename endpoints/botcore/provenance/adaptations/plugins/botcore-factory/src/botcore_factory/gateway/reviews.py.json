@@ -4,8 +4,8 @@
   "upstream_sha256": null,
   "staged_sha256": null,
   "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-  "current_import_sha256": "c9f0107be9d346f45e314289a122547b7bb48608542eca27420f7ea8f433ade2",
+  "current_import_sha256": "e57b1c299daae231ad6028af00d6016c7413b0338df4099d5a4d1121ef11299b",
   "stage_classification": "not-in-staging",
   "import_classification": "added-after-staging",
-  "import_reason": "Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595)"
+  "import_reason": "Factory gateway G2 (lushly-dev/afd#3470): review-record keeps reviews per repository under one pass rule; factory-cell review-record; review_source = gateway reads review-get in lane-enqueue and the lane; Factory gateway G2: carry a review across a lane's clean rebase onto main (#4595); Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012); AFD #4981 gateway security-review check and #4012 restricted provider instance binding and shared-plan quota"
 }

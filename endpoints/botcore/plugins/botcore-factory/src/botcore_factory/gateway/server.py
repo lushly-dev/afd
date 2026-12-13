@@ -27,6 +27,7 @@ from botcore_factory.gateway.config import GatewayConfig
 from botcore_factory.gateway.github import GitHub
 from botcore_factory.gateway.hosts import build_gateway_host
 from botcore_factory.gateway.service import Gateway
+from botcore_factory.gateway.service_security_reviews import reconcile_pending_security_reviews
 from botcore_factory.gateway.state import GatewayState
 from botcore_factory.gateway.uploads import (
     BundleUploads,
@@ -89,8 +90,12 @@ def build_gateway_app(
         )
         for route in ROUTES
     }
+    recovery_gateway = Gateway(
+        github, config, state, "owner", clock, contains, inspect, merged_from, rebased_from
+    )
+    reconcile_pending_security_reviews(recovery_gateway)
     uploads = BundleUploads(
-        Gateway(github, config, state, "owner", clock),
+        recovery_gateway,
         data_dir,
         refresh_main=getattr(github, "fetch_main", None),
     )

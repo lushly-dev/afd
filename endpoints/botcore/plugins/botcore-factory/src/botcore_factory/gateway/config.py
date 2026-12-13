@@ -141,6 +141,11 @@ class GatewayConfig(_Model):
     journal: Journal = Field(default_factory=lambda: Journal())
     writers: Writers = Field(default_factory=lambda: Writers())
     reservations: Reservations = Field(default_factory=lambda: Reservations())
+    #: Repositories scoped to publish and reconcile ``factory/security-review`` checks (#4981).
+    #: Scoped to Lushly by default so other repositories remain unaffected.
+    security_review_repos: list[str] = Field(
+        default_factory=lambda: ["lushly-dev/lushly"], alias="securityReviewRepos"
+    )
     #: Each repository's trusted-author list (#4343), a path the gateway reads from the
     #: repository's default branch, never a branch's copy: issue-claim holds an issue from an
     #: account not on it until the owner adds intake:accepted. A repository it does not name has
@@ -172,3 +177,6 @@ class GatewayConfig(_Model):
 
     def is_owner_email(self, email: str) -> bool:
         return email.strip().lower() in {owned.lower() for owned in self.owner_emails}
+
+    def publishes_security_review(self, repo: str) -> bool:
+        return repo.lower() in {r.lower() for r in self.security_review_repos}

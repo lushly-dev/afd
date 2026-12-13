@@ -1027,6 +1027,7 @@ def real_world(
     base_branch: str | None = None,
 ) -> World:
     """The world for a repository checked out at ``target``."""
+    from botcore_factory.cell_instances import HostInstanceInspector
     from botcore_factory.loam_os import HttpLoamOsHost, default_workspace
 
     run = make_runner(str(target))
@@ -1057,6 +1058,7 @@ def real_world(
             trunk_repo,
             owner_emails=getattr(config, "trunk_owner_emails", ()),
         )
+    plans = T3Plans(clock, caches)
     return World(
         github=github,
         git=CliGit(
@@ -1068,10 +1070,11 @@ def real_world(
         ),
         clock=clock,
         machine=LocalMachine(run),
-        plans=T3Plans(clock, caches),
+        plans=plans,
         processes=processes,
         validation_lock=ValidationLock(processes=processes, clock=clock),
         webhook=HttpWebhook(),
         loam_os=loam_os,
         trunk=trunk,
+        instance_inspector=HostInstanceInspector(settings_path=plans.settings),
     )

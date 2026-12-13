@@ -17,7 +17,7 @@ from typing import Any
 from afd import Actor, CommandResult, JournalRecord, error, success
 from afd.core.journal import JournalEntry
 
-from botcore_factory.gateway import writers
+from botcore_factory.gateway import service_security_reviews, writers
 from botcore_factory.gateway.claims import (
     CLAIM,
     RELEASE,
@@ -521,18 +521,29 @@ def review_record(
     token = writers.caller_token()
     if token is not None and writers.writer_scope(token) is not None:
         record["writer"] = writers.writer_of(token)  # The writer bound to this branch (#4365).
-    reviews = dict(gateway.state.get("reviews", {}))
-    # Recorded again, a review moves to the end: the order breaks ties of one second.
-    reviews.pop(review_key(repo, head), None)
-    reviews[review_key(repo, head)] = record
-    gateway.spend("review-record")
-    gateway.state.put("reviews", reviews)
+    with gateway.state.lock:
+        reviews = dict(gateway.state.get("reviews", {}))
+        # Recorded again, a review moves to the end: the order breaks ties of one second.
+        reviews.pop(review_key(repo, head), None)
+        reviews[review_key(repo, head)] = record
+        gateway.spend("review-record")
+        updates: dict[str, Any] = {"reviews": reviews}
+        updates.update(
+            service_security_reviews.queued_reconcile_update(gateway, repo, branch, head)
+        )
+        gateway.state.put_many(updates)
+    reconciled = service_security_reviews.reconcile_on_review_record(gateway, repo, branch, head)
+    data: dict[str, Any] = {
+        "record": {key: record[key] for key in ("head", "verdict", "lanes")}
+        | _base(record)
+        | _writer(record)
+    }
+    if reconciled["reconciled"]:
+        data["securityChecksReconciled"] = reconciled["reconciled"]
+    if reconciled["pending"]:
+        data["securityChecksPending"] = reconciled["pending"]
     return success(
-        {
-            "record": {key: record[key] for key in ("head", "verdict", "lanes")}
-            | _base(record)
-            | _writer(record)
-        },
+        data,
         reasoning=f"Recorded a {verdict} review of {head[:12]}; {REVIEW} is published when "
         "the head is pushed",
     )

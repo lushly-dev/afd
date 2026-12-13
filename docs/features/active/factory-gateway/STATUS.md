@@ -1915,6 +1915,39 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Open:** Botcore release and gateway deploy on `ghostwheel` (owner); Trillium consumption is
     tracked separately.
 
+- 2026-12-12: Lushly `factory/security-review` publication/reconciliation
+  ([#4981](https://github.com/lushly-dev/afd/issues/4981)) and restricted provider instance
+  binding checkpoint ([#4012](https://github.com/lushly-dev/afd/issues/4012)), branch
+  `t3/factory-gateway-cell-auth`.
+  - **Lushly `factory/security-review` (`#4981`, `gateway/reviews.py`, `config.py`, `github.py`,
+    `github_app.py`, `service_security_reviews.py`, `service.py`, `service_merge.py`, `records.py`,
+    `commands.py`, `server.py`):** scoped to `securityReviewRepos` (default `lushly-dev/lushly`)
+    with `factory/review` unchanged and ordinary PRs unaffected. Publishes `factory/security-review`
+    on pushed `refs/heads/<branch>` heads only when a valid passing review for the exact repo and
+    branch (preserving `#4365` writer binding) carries exactly one explicit passing
+    `lushly-security-auditor` lane; prefers direct records and carries only across proven clean
+    merges of `main` (nearest controlling record wins). Reconciles `review-record` replacements
+    without another push across direct and affected carried heads, persists monotonic generations
+    and `pending=True` before GitHub calls (covering overlapping/out-of-order writes, partial API
+    errors, same-head retries, startup recovery, and transition back to pass), and refuses
+    `pr-merge` admission while a revocation or refresh is pending. Verified with synthetic records
+    and `FakeGitHub` in `tests/test_gateway_security_reviews.py`; staged rollout documented in
+    [factory-gateway.md](../../../operations/factory-gateway.md#security-auditor-check-factorysecurity-review).
+  - **Restricted instance binding & shared-plan quota (`#4012` first engineering checkpoint,
+    `cell_env.py`, `cell_instances.py`, `world.py`, `real_system.py`, `cells.py`, `commands.py`):**
+    added `build_instance_env` (first-command read-only GitHub/git isolation and non-secret SHA-256
+    digest without pinning a single branch), `launch_restricted_child` (fail-closed pre-launch
+    binding of host/role/provider/dedicated instance/approved config revision + T3 Code
+    `providerInstances` check + credential-free arg guard, keeping Codex prohibited for `cell`
+    workers and verifying worker vs reviewer separately), second check at `cell-attach`, and
+    shared-plan quota reconciliation (`reconcile_shared_plans` + `T3Plans`). Verified in
+    `tests/test_cell_instances.py` with an inert launcher (zero calls on rejection) and real Linux
+    subprocess checks using stub `gh` and `git` across valid, missing, invalid and rotated
+    synthetic identities.
+  - **Open:** `#4981` staged rollout (IT gateway deploy, live Lushly observation, Lushly consumer
+    verification, operator activation). `#4012` remains open for IT host provisioning of dedicated
+    instances and live multi-host Linux delegation proofs before lifting Claude-only AFD cells.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |

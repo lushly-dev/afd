@@ -417,14 +417,44 @@ credential control until G4/G5 removes the owner credential from cell hosts.
   configuration, or a `GH_TOKEN` GitHub refuses when there is no token. Neither file holds a secret.
   A session that is a cell when it starts gets the same as plain assignments instead, which Claude
   Code also gives its PowerShell tool.
-- **Not covered** (until G4/G5 takes the owner's credential off cell hosts):
-  - Antigravity runs none of these hooks and Codex has neither an env file nor the prompt hook, so a
-    cell or a second reviewer running there keeps the host's sign-in in its own shell, unless
-    `build_cell_env` launched it (#4012). Its `factory-cell` calls do not.
+- **Dedicated restricted provider instances (`#4012` engineering checkpoint):** T3 Code supports
+  per-instance environment variables on named provider instances (`target.providerInstanceId`).
+  `botcore_factory.cell_env.build_instance_env` builds a restricted instance environment carrying
+  every `build_cell_env` control from the first command (read-only `GH_TOKEN`/`GITHUB_TOKEN`,
+  `git` credential/SSH isolation, `.netrc` refusal, cleared inherited privileged/gateway variables,
+  `FACTORY_CELL=1`, `FACTORY_CELL_INSTANCE`, `FACTORY_CELL_ROLE`, `FACTORY_CELL_CONFIG_REVISION`,
+  and the cell-scoped gateway route) without pinning a single branch (`.factory/cell.json` carries
+  the branch), returning a non-secret SHA-256 token digest for rotation checks.
+  `botcore_factory.cell_instances.launch_restricted_child` binds `(host, role, provider,
+  instance_id, config_revision)` against the host's private binding file
+  (`~/.config/factory-gateway/cell-instances.json`) and T3 Code's `providerInstances` settings
+  (requiring a matching driver and host-derived `env` evidence of the installed revision, instance,
+  role, and read-only token digest) before invoking the launcher—refusing missing,
+  ordinary/built-in, disabled, host/role/provider mismatched, stale-revision, rotated-digest,
+  credential-carrying (in keys or values), or unverifiable requests with zero launch calls and
+  never falling back. `cell-register` and `cell-attach` enforce a second check via
+  `HostInstanceInspector`, resolving the thread's actual provider instance and revalidating it
+  against current host bindings and T3 Code settings before activating a bound cell or issuing a
+  writer token. Worker (`cell`, admitting Claude and Antigravity only; Codex/Astra implementation
+  remains prohibited) and `reviewer` roles are verified separately. `T3Plans` automatically loads
+  host bindings (`cell-instances.json`) and symmetric `providerInstances` groups before scanning
+  caches, and `reconcile_shared_plans` collapses ordinary and restricted instances linked in one
+  `plan_group` into a single allowance (taking the conservative maximum usage and failing closed on
+  stale, missing-partner, or conflicting reset evidence) while preserving `plans.ceiling`.
+- **Not covered** (until IT provisions restricted instances, live multi-host Linux delegation
+  evidence closes `#4012`, and G4/G5 `#3472` takes the owner's credential off cell hosts):
+  - Antigravity runs none of the repository hooks and Codex has neither an env file nor the prompt
+    hook, so a cell or second reviewer launched outside a verified restricted instance or
+    `build_cell_env` keeps the host's sign-in in its own shell (#4012). Keep AFD cells Claude-only
+    until host provisioning, controlled Linux delegation proofs on each proposed host (stub `gh`
+    and `git` recording synthetic digests only across valid, missing, invalid and rotated
+    identities), and separate Neon worker / Codex reviewer verification are reviewed and `#4012`
+    is closed. Its `factory-cell` calls already bind the read-only token.
   - In a Claude Code first session the guard reaches Bash alone, so PowerShell is refused. On Windows
     there is no guard: the first prompt marks the worktree and is stopped, and the same session works
     once started again.
-  - A program that reads the account's stored credential itself.
+  - A program that reads the account's stored credential itself (an OS user or host isolation
+    control under G4/G5 `#3472` is still required to defend against credential reads on disk).
 - **`FACTORY_LANE_HOST`:** reading it takes the "Variables: Read-only" permission, which the
   token need not have. Refused it, `factory-cell` takes the host from the status the lane publishes
   to `refs/factory/handoff/status` (#4006). That status can be older than a move of the lane, so it
@@ -483,6 +513,7 @@ in them. [The example](factory-gateway/gateway.example.json) shows the fields in
 | `owner`, `ownerEmails` | The owner's GitHub login and every address his commits use. A push that adds a commit by any other author is refused (`COMMIT_AUTHOR_NOT_OWNER`) |
 | `repositories` | The repositories the gateway serves; the App must be installed on each |
 | `trustedAuthors` | Each repository's trusted-author list, a path the gateway reads from the default branch (`{"lushly-dev/afd": "scripts/policy/trusted-authors.json"}`). `issue-claim`, and `issue-label` adding `status:planned` or `status:in-progress`, then refuse an issue from an account off it that the owner has not accepted (`NOT_DISPATCHABLE`). A list missing from the default branch, not a file, over 1 MB, not UTF-8 or misshapen trusts no one, so only an issue the owner has accepted goes ahead. A repository not named has no author rule ([outside trust](../features/complete/outside-trust/STATUS.md)) |
+| `securityReviewRepos` | Repositories scoped to publish and reconcile the separate `factory/security-review` check (#4981); defaults to `["lushly-dev/lushly"]`. Keep `factory/review` unchanged |
 | `mergeMethods` | How `pr-merge` merges in each repository: `rebase`, `squash` or `merge` (the default). See [Merges and credit](#merges-and-credit) |
 | `githubApp` | The App's ID and its installation's ID. The example holds `0` for both; the real values are in the host's `gateway.json`, on the App's settings page and in the owner's private operations repository |
 | `allowedVariables` | The repository variables `variable-set` may write; `FACTORY_LANE_HOST` when left out |
@@ -935,6 +966,69 @@ merge queue remains the only writer to `main`.
    answers `statusPublished: false`, and the watch waits. If ejected, fetch the lane's
    copy and redacted attempt log with `lane_handoff_sync`, fix, re-review, and call
    `lane_handoff(..., session=True)` again.
+
+## Security-auditor check (`factory/security-review`)
+
+For repositories in `securityReviewRepos` (default `lushly-dev/lushly`, [#4981](https://github.com/lushly-dev/afd/issues/4981)),
+the gateway publishes a separate GitHub check run named `factory/security-review` from the gateway
+App (`lushly-factory-gateway`, observed App ID `5777732`) on exact pushed `refs/heads/<branch>`
+pull request heads while keeping `factory/review` unchanged:
+
+- **Authorization rule:** `success` requires a valid passing review for the exact repository and
+  branch with writer protections intact (`#4365`; when `writers.required` is on, a branch-bound
+  writer token is required) and **exactly one** explicit passing `lushly-security-auditor` lane
+  under the existing lane-name normalization and duplicate rules. The lane is never inferred from
+  free-text summaries, ordinary commit statuses, another App, a sibling pull request or a
+  merge-group SHA.
+- **Provenance limits of caller-reported lanes:** The gateway enforces route authentication,
+  branch-bound writer tokens (`#4365`), exact repository/branch matching, and lane-name/duplicate
+  rules, while the lane verdict payload itself is caller-reported by the recording cell or session.
+  Keeping `writers.required` enabled and isolating the recording credential are therefore required
+  complementary controls.
+- **Direct-first & clean-merge carry only:** The gateway prefers a direct review record for
+  `(repo, head)`. Without one, it carries only across proven clean merges of `main`
+  (`mirror_merged_from`), publishing on the resulting head and retaining the reviewed `sourceHead`
+  for reconciliation. It stops at the nearest controlling record for the branch so an older pass
+  never overrides a newer failing or incomplete review, refuses ambiguous or unverifiable
+  provenance, and does not carry across rebases or hand-edited merges.
+- **Ordinary work unaffected:** Pull requests whose controlling review has no
+  `lushly-security-auditor` lane and no prior `factory/security-review` check receive no
+  `factory/security-review` check run. A missing check never proves review.
+- **Reconciliation without another push:** Replacing a review via `review-record` persists a
+  durable reconciliation request (`securityReviewReconcileQueue`) atomically alongside the review
+  record in `state.json`, then stages the direct head and every tracked carried head referencing it
+  (or controlled by the branch) in one atomic write (excluding `refs/heads/gh-readonly-queue/`
+  merge-group refs), revoking prior green checks to `failure` when the controlling record fails,
+  loses `lushly-security-auditor`, or fails branch/writer checks, and restoring `success` when a
+  valid pass is recorded again. Each staged head carries a monotonic generation
+  (`external_id: factory/security-review:<branch>:<gen>`) and `pending: true` before calling
+  GitHub, so crashes before staging, overlapping/out-of-order writes, and partial API errors
+  recover cleanly on startup, and `pr-merge` refuses admission (`SECURITY_REVIEW_NOT_PASSED`) while
+  any revocation or refresh is pending, when a sibling PR shares one SHA with another branch's
+  review, or when an explicit security review lacks a completed authoritative check run.
+- **Trusted consumer contract & freshness requirement:** Lushly's consuming workflow checks each
+  affected pull request independently on its exact pushed head SHA and branch, filters check runs
+  strictly to `name == "factory/security-review"` from `lushly-factory-gateway` (App ID `5777732`),
+  requires parseable `factory/security-review:<branch>:<gen>` provenance on every authoritative
+  run, matches the PR branch and fresh gateway generation (`gateway_state` / `expected_generation`),
+  requires the latest authoritative run to be `completed` and `success`, and fails closed on
+  missing, pending, stale, branch-mismatched, conflicting or unreadable evidence
+  (`evaluate_security_review_checks`). Because a transient GitHub API outage during a revocation
+  leaves the prior green check visible on GitHub until the gateway's pending refresh completes,
+  consumers enforcing admission outside gateway `pr-merge` must also require fresh gateway state
+  after any gateway/GitHub outage (or gate admission through the gateway's authoritative state /
+  `pr-merge`).
+- **Staged rollout (keep existing controls intact at every step):**
+  1. **Deploy through IT under separate authority:** update the gateway from `origin/main` using
+     [Update the code](#update-the-code); no ruleset or permission change yet.
+  2. **Observe live evidence on Lushly PRs:** confirm ordinary PRs stay without
+     `factory/security-review`, direct security-reviewed PRs publish green with App ID `5777732`,
+     clean-merge carried PR heads publish green naming their source SHA, and record replacement
+     without a push revokes both direct and carried heads to `failure`.
+  3. **Verify the Lushly consumer:** run Lushly's consuming workflow against direct, carried,
+     revoked, missing, pending and conflicting cases and confirm fail-closed behavior.
+  4. **Operator activation:** only after observation and consumer verification succeed may the
+     operator enable any organization ruleset or enforcement gate under separate authority.
 
 ## When something is wrong
 

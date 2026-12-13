@@ -31,7 +31,7 @@ and a build of the packages your tests and the pre-queue typecheck import before
 lane-enqueue's lint stage fails without it. A flake you cannot reproduce in one run becomes a needs:repro issue:
 file it yourself with the cell route's `issue-create`, `labels: ["needs:repro"]` and a `dedupe_key`.
 If ejected from a Loam OS lane (`machineRun` in the ejection) for a failure that does not reproduce
-on this host, you may reproduce it through `loam-os --workspace ~/loam-os call ...`: `run-get` the
+on this host, you may reproduce it through `<loam-os bin> --workspace <machine_workspace> call ...`: `run-get` the
 ejected run for its `head`, `base` and `steps`, `machine-create` one machine for your own branch
 (`size: "cell"` on the 16 GB lane host, or the host's configured cell size), `run-start` with
 `install` first (each run starts in a fresh checkout with an empty `work` volume) followed by the
@@ -61,6 +61,12 @@ Read .claude/skills/start-session/SKILL.md and .claude/skills/prepare-pr/SKILL.m
 listing may be truncated).
 Report the branch, the enqueue result, follow-up issues and anything left undone.
 ```
+
+On the lane host, `<loam-os bin>` is `/dev-work/loam-os/host/bin/loam-os` (or `loam-os` where it is
+on `PATH`) and `<machine_workspace>` comes from `machine_workspace` in `botcore.toml` (currently
+`/dev-work/loam-os/workspace`, never hardcoded as `~/loam-os`): fill both in the brief as you do
+`<hardware thread>` and `<factory thread>`, so an ejected cell on the lane host can run the brief's
+`run-get` step without changing the command.
 
 In Claude Code the cell hook reads the brief's first line and marks the worktree from it before the
 cell's first command, so the cell's Bash never runs on the host's own GitHub sign-in. Keep it on a
@@ -129,7 +135,7 @@ until it is resolved.
 | Cell ended, branch queued | Nothing. Start another cell if `canStartCell` |
 | Cell ended without queueing | The lane cannot see this; T3 Code tells you. If its thread has a run in progress (`t3_thread_read`), it resumed itself, as a cell does when a background reviewer returns: wait. Otherwise answer a question about the work; access or authority goes to the owner. Otherwise `lane-drop` it with the reason |
 | Cell reports `GATE_EDIT_IN_REPAIR` | A diagnosis on the stronger route, never a looser check. If the gate edit is the right repair, `gate-allow` it with the reason, your `session` (it needs your live lease) and the `head` the cell's refusal names, and resume the cell to enqueue that head again; a later commit needs a new `gate-allow`. A repair the lane holds as `gate-change` with "its repair after …" reasons is the same case: `gate-allow` the held head, then the cell enqueues again, at the back of the queue |
-| `ejected` | Resume the cell's thread (`t3_thread_send`) with the reason, detail, `logPath`, and `machineRun` when present (on a `validate_in = "machine"` lane, `machineRun` lets the cell read the run with `loam-os call run-get` and reproduce a Linux-only failure in a machine of its own). It repairs and enqueues again, at the front. An event with `excused` (a `conflict` with a moved `main`, or the push, PR or merge plumbing) does not count toward `cells.maxEjections`, so nothing stops a loop of them: when `lane-status` shows `ejections` growing with no counted ones (a branch never rebased, or one GitHub refuses as empty), diagnose it as a second counted ejection |
+| `ejected` | Resume the cell's thread (`t3_thread_send`) with the reason, detail, `logPath`, and `machineRun` when present (on a `validate_in = "machine"` lane, `machineRun` lets the cell read the run with `<loam-os bin> --workspace <machine_workspace> call run-get` and reproduce a Linux-only failure in a machine of its own). It repairs and enqueues again, at the front. An event with `excused` (a `conflict` with a moved `main`, or the push, PR or merge plumbing) does not count toward `cells.maxEjections`, so nothing stops a loop of them: when `lane-status` shows `ejections` growing with no counted ones (a branch never rebased, or one GitHub refuses as empty), diagnose it as a second counted ejection |
 | `ejected` after the merge queue | The pull request left GitHub's queue unmerged. `ci-failed` whose detail names the commit the merge queue built: `ci-ok` failed on the branch's commit rebased onto `main` and whatever was queued ahead; it counts, and the cell repairs it as any failed check. If the detail quotes a `Co-authored-by:` line, the code is not at fault: the commit carries it, and `ci-ok` refuses it. Resume the cell to take the line out of its messages and enqueue again. The lane's fold drops such lines, but keeps a branch that already is one commit on `main` as it is; if every cell is ejected so, the agent harness on that machine adds the line to its commits (its commit attribution setting), which is the owner's to fix. `merge-failed` whose detail says it left the merge queue (a conflict there, or someone removed it) is excused: resume the cell to enqueue again, and ask the owner first if a person took it out. One you took out with `pr-dequeue` is no reason to enqueue again: resume the cell with why you removed it, or `lane-drop` it |
 | `ejected` by a known flake | A failure the diagnosis finds on `main` too or names in an open flake issue (such as #1408) is not the branch's: `ejection-excuse {"branch", "reason": "<the issue>", "session"}` so it stops counting, then resume the cell as for any ejection |
 | `ejected` with `review-unverified` | The factory gateway holds no passing review of the queued head (`review-get`): none was recorded, the head moved after review, or the record fails the gateway's rule (a self-review alone, a failing lane). Resume the cell to record its review of the head again with `factory-cell call review-record` and enqueue again; a worktree whose `factory-cell` has no `review-record` (a base from before #4257) runs `pnpm base:sync` first, has the merged head reviewed again, then records. A change to `review_source` binds only once it is on `main` and the lane restarts: restart it as soon as such a change merges. Until then the lane still checks the old way, so a head with a passing `review-get` that it ejects `review-unverified`, a head queued before the change that it ejects after, and a head whose worktree's `factory-cell` has no `review-record` (enqueued with only the old worktree record), is a migration ejection: `ejection-excuse` it so it does not count, then resume the cell |
@@ -245,6 +251,9 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
 - **Loam OS host (`validate_in = "machine"`):** when the adapter validates in Loam OS machines,
   the host service (`loam-os serve --http`) must be running on loopback with
   `capacity.machines.max >= lane.slots + 1` (keeping one seat for a cell's own reproduction run).
+  On the lane host, the binary is `/dev-work/loam-os/host/bin/loam-os` (not on `PATH`) and the
+  workspace is `machine_workspace` in `botcore.toml` (currently `/dev-work/loam-os/workspace`); fill
+  both into the cell brief's `<loam-os bin>` and `<machine_workspace>` placeholders.
   On the 16 GB Colima VM lane host, `sizes.lane` gets 12 GB / up to 6 CPUs and `sizes.cell` gets
   4 GB / 2 CPUs so one lane validation and one cell machine fit without swapping. Cells call
   `loam-os` directly in M1 under the cell brief's limits; see the

@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/src/botcore_factory/gateway/service_security_reviews.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "284b5cc0e50ccf929bcbe4d347e69c41abe292166db9a31de2ceea4cd6e7d9b3",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Lushly factory/security-review publication and reconciliation (#4981); restricted cell/reviewer instance binding and shared-plan quota reconciliation (#4012); AFD #4981 gateway security-review check and #4012 restricted provider instance binding and shared-plan quota"
+}

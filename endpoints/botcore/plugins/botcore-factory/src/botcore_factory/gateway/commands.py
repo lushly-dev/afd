@@ -189,14 +189,12 @@ POLICIES: dict[str, CommandPolicy] = {
         for name in records.WRITE_COMMANDS
         if name
         not in (
-            "review-record",
             "writer-issue",
             "writer-revoke",
             "issue-reserve",
             "issue-reservation-release",
         )
     },
-    "review-record": CommandPolicy(("history-write",)),
     # Writer tokens live in the gateway's own token store; nothing reaches GitHub (#4365).
     "writer-issue": CommandPolicy(("history-write",)),
     "writer-revoke": CommandPolicy(("history-write",)),

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from afd import CommandResult, success
 
-from botcore_factory.gateway import claim_makers
+from botcore_factory.gateway import claim_makers, service_security_reviews
 from botcore_factory.gateway import claims as claim_rules
 from botcore_factory.gateway.claims import IN_PROGRESS, Claim, Release
 from botcore_factory.gateway.github import (
@@ -256,6 +256,7 @@ def _merge(
             "Validate this head in the lane and record it with verification-record, then merge",
             head=head,
         )
+    service_security_reviews.check_security_review_admission(gw, repo, head, pull.get("branch"))
     _check_closing_refs(pull, allowed_closes)
     gw.claim_lost(repo, pull.get("closes", []), pull.get("branch"))
     if not gw.config.required_check.required_on_main:

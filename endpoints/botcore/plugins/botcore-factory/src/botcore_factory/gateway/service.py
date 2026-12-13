@@ -23,6 +23,7 @@ from botcore_factory.gateway import (
     service_merge,
     service_refs,
     service_reviews,
+    service_security_reviews,
     service_workflow,
     writers,
 )
@@ -1053,6 +1054,9 @@ class Gateway:
                 repo, ref, head, current, ref_key, pushed_refs, pushed_head, pushed_prev
             )
             published = service_reviews.publish_review(self, repo, head, branch=_pushed_branch(ref))
+            published += service_security_reviews.publish_security_review(
+                self, repo, head, ref=ref, reconcile=False
+            )
         else:
             if ref.startswith(HEADS_PREFIX) and pending_matched and pending_entry is not None:
                 pushed_refs[ref_key] = {
@@ -1064,6 +1068,9 @@ class Gateway:
             # Reconcile any recorded review check whose publication failed on an earlier try.
             published = service_reviews.publish_review(
                 self, repo, head, reconcile=True, branch=_pushed_branch(ref)
+            )
+            published += service_security_reviews.publish_security_review(
+                self, repo, head, ref=ref, reconcile=True
             )
         self.consume_upload(bundle)
         return success(

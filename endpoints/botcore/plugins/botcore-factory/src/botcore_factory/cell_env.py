@@ -10,6 +10,7 @@ directed to the factory gateway.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,12 @@ from botcore_factory.world import WorldError
 CELL_FLAG_ENV = "FACTORY_CELL"
 #: Names the branch a factory cell owns.
 CELL_BRANCH_ENV = "FACTORY_CELL_BRANCH"
+#: Dedicated restricted T3 Code provider instance id bound to a cell or reviewer (#4012).
+CELL_INSTANCE_ENV = "FACTORY_CELL_INSTANCE"
+#: Role bound to the restricted provider instance ("cell" or "reviewer", #4012).
+CELL_ROLE_ENV = "FACTORY_CELL_ROLE"
+#: Approved configuration revision bound to the restricted provider instance (#4012).
+CELL_CONFIG_REVISION_ENV = "FACTORY_CELL_CONFIG_REVISION"
 #: Optional inline read-only GitHub token supplied by a launcher.
 READ_ONLY_TOKEN_ENV = "FACTORY_CELL_READ_ONLY_TOKEN"
 #: Path to the private file holding the cells' read-only GitHub token.
@@ -340,6 +347,63 @@ def build_cell_env(
         result["FACTORY_GATEWAY_ROUTE"] = "cell"
         result["FACTORY_GATEWAY_TOKEN_FILE"] = str(gw_path)
     return result
+
+
+def token_digest(token: str) -> str:
+    """Non-secret SHA-256 hex digest of a credential, for synthetic verification records."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def build_instance_env(
+    *,
+    instance_id: str,
+    role: str,
+    config_revision: str,
+    base_env: Mapping[str, str] | None = None,
+    token_file: Path | None = None,
+    gateway_token_file: Path | None = None,
+) -> tuple[dict[str, str], str]:
+    """Build the environment for a dedicated restricted provider instance (#4012).
+
+    Applies every protection in ``build_cell_env`` from the first command (read-only ``GH_TOKEN``
+    and ``GITHUB_TOKEN``, ``git`` credential/SSH isolation, ``.netrc`` refusal, cleared inherited
+    privileged/gateway variables, ``FACTORY_CELL=1``, and optional cell-scoped gateway route)
+    without binding a single ``FACTORY_CELL_BRANCH`` (``.factory/cell.json`` carries the branch).
+    Returns ``(env, read_only_token_sha256)`` so callers can verify digests without logging raw
+    credentials.
+    """
+    if not instance_id or not instance_id.strip():
+        raise ValueError("instance_id must be a non-empty provider instance id")
+    if role not in ("cell", "reviewer"):
+        raise ValueError(f"role must be 'cell' or 'reviewer', got {role!r}")
+    if not config_revision or not config_revision.strip():
+        raise ValueError("config_revision must be a non-empty approved revision")
+
+    source: Mapping[str, str] = os.environ if base_env is None else base_env
+    token, resolved_path, _ = load_cell_read_only_token(token_file, env=source)
+
+    gw_path: Path | None = None
+    if gateway_token_file is not None:
+        gw_path = Path(gateway_token_file).expanduser()
+        raw_gw, _ = read_private_key_with_mtime(gw_path, owner_label="the cell user")
+        _validate_token_text(raw_gw, str(gw_path))
+
+    result = dict(source)
+    for key in _CLEARED_GATEWAY_ENV:
+        result.pop(key, None)
+    result.pop(CELL_BRANCH_ENV, None)
+    _apply_read_only_github(result, token)
+    if resolved_path is not None:
+        result.pop(READ_ONLY_TOKEN_ENV, None)
+        result[READ_ONLY_TOKEN_FILE_ENV] = str(resolved_path)
+    result[CELL_FLAG_ENV] = "1"
+    result[CELL_INSTANCE_ENV] = instance_id.strip()
+    result[CELL_ROLE_ENV] = role
+    result[CELL_CONFIG_REVISION_ENV] = config_revision.strip()
+    if gw_path is not None:
+        result["FACTORY_GATEWAY_ROUTE"] = "cell"
+        result["FACTORY_GATEWAY_TOKEN_FILE"] = str(gw_path)
+    return result, token_digest(token)
 
 
 def private_dir(worktree: Path) -> Path:

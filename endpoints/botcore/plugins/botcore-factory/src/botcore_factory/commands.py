@@ -138,6 +138,8 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         thread: str | None = None,
         session: str | None = None,
         related_because: str | None = None,
+        provider_instance: str | None = None,
+        config_revision: str | None = None,
     ) -> CommandResult[Any]:
         """Claim issues for a new cell on GitHub and assign it a plan: the highest pace among
         the plans whose provider cells.providers admits (Claude and Antigravity by default,
@@ -154,12 +156,25 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             session: The foreman's own session (its T3 Code thread id), which holds the lane.
             related_because: Required with more than one issue: what the package shares, such
                 as the files it edits, so one PR beats separate cells that would conflict.
+            provider_instance: Optional dedicated restricted T3 Code providerInstanceId bound to
+                this cell and verified at cell-attach (#4012).
+            config_revision: Optional approved configuration revision bound to provider_instance.
         """
 
         def body() -> CommandResult[Any]:
             factory = get()
             guard = foreman.acting(factory, session, "cell-register")
-            cell = cells.register(factory, issues, branch, route, thread, related_because, guard)
+            cell = cells.register(
+                factory,
+                issues,
+                branch,
+                route,
+                thread,
+                related_because,
+                guard,
+                provider_instance=provider_instance,
+                config_revision=config_revision,
+            )
             return success(
                 {"cell": cell},
                 reasoning=f"Claimed {', '.join(f'#{n}' for n in issues)} for {branch} on "
@@ -289,7 +304,11 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         return await run(lambda: success(events.lane_resume(get(), reason)))
 
     async def cell_attach(
-        branch: str, thread: str, worktree: str | None = None
+        branch: str,
+        thread: str,
+        worktree: str | None = None,
+        provider_instance: str | None = None,
+        config_revision: str | None = None,
     ) -> CommandResult[Any]:
         """Record the T3 Code thread (and optional worktree) delegate_task returned for a cell.
 
@@ -301,8 +320,24 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
                 during rebases. The cell's own writer token, bound to its branch, is issued into
                 ``.factory/cell.token`` there (the cell's ``writer`` id, or ``writerRefused``
                 naming why the gateway issued none, #4365).
+            provider_instance: Actual T3 Code providerInstanceId the cell launched on; verified
+                against the cell's bound restricted instance before activating (#4012).
+            config_revision: Approved configuration revision verified at attachment (#4012).
         """
-        return await run(lambda: success({"cell": cells.attach(get(), branch, thread, worktree)}))
+        return await run(
+            lambda: success(
+                {
+                    "cell": cells.attach(
+                        get(),
+                        branch,
+                        thread,
+                        worktree,
+                        provider_instance=provider_instance,
+                        config_revision=config_revision,
+                    )
+                }
+            )
+        )
 
     async def lane_drop(branch: str, reason: str, session: str | None = None) -> CommandResult[Any]:
         """Dequeue a branch, release its issues and forget its cell. A released issue goes back

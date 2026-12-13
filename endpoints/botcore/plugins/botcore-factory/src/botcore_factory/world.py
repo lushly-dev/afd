@@ -199,6 +199,12 @@ class Plan:
     #: Why the window's figures are out of date (its cache was not refreshed in time), or None.
     #: A stale plan is listed but never assigned.
     stale: str | None = None
+    #: Shared plan identifier when ordinary and restricted instances draw on one allowance (#4012).
+    plan_group: str | None = None
+    #: T3 Code provider instance identifier that produced this cache, when known.
+    instance_id: str | None = None
+    #: Sibling instance ids expected to share ``plan_group``; missing caches fail closed.
+    expected_partners: tuple[str, ...] = ()
 
     @property
     def room(self) -> float:
@@ -1197,6 +1203,23 @@ class Trunk(Protocol):
         ...
 
 
+@runtime_checkable
+class InstanceInspector(Protocol):
+    """Reads live host restricted-instance bindings, T3 Code settings, and thread instance id."""
+
+    def bindings(self) -> tuple[Any, ...]:
+        """Current host restricted-instance bindings (fails closed when unreadable)."""
+        ...
+
+    def provider_instances(self) -> Any:
+        """Current T3 Code ``providerInstances`` mapping (fails closed when unreadable)."""
+        ...
+
+    def thread_instance(self, thread: str) -> str | None:
+        """Actual ``providerInstanceId`` bound to ``thread``, or None when unverifiable."""
+        ...
+
+
 @dataclass(frozen=True)
 class World:
     """Everything outside the plugin's own state, injected into every command."""
@@ -1211,3 +1234,4 @@ class World:
     webhook: Webhook | None = None
     loam_os: LoamOsHost | None = None
     trunk: Trunk | None = None
+    instance_inspector: InstanceInspector | None = None
