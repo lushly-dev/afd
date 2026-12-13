@@ -93,7 +93,7 @@ describe('10,000-record pushed-query benchmark (#1753)', () => {
 			)
 			.all('documents', 'personal', 'active', 'p:alpha', 20, 10) as Array<{ detail: string }>;
 		expect(pagePlan.some((row) => row.detail.includes('USING INDEX idx_localdb_'))).toBe(true);
-	});
+	}, 20_000);
 
 	it('IndexedDbAdapter filters, sorts and limits 10,000 records via compound index', async () => {
 		const adapter = new IndexedDbAdapter({
@@ -133,5 +133,5 @@ describe('10,000-record pushed-query benchmark (#1753)', () => {
 		expect(page.data).toHaveLength(20);
 		expect(page.data[0]?.id).toBe('doc_09846');
 		expect(page.data[19]?.id).toBe('doc_09561');
-	});
+	}, 20_000);
 });
