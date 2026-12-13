@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from botcore_factory.claims import Claim, current_claim
+from botcore_factory.factory_order import Opening, compare
 from botcore_factory.labels import (
     ACCEPTED,
     IN_PROGRESS,
@@ -521,6 +522,7 @@ class Ranking:
 
     ready: list[int]
     coverage: Coverage | None = None
+    comparison: dict[str, Any] | None = None
 
     @property
     def covered(self) -> list[dict[str, Any]]:
@@ -585,6 +587,11 @@ class Ranking:
         )
 
 
-def rank(backlog: Backlog, coverage: Coverage | None) -> Ranking:
+def rank(backlog: Backlog, coverage: Coverage | None, *, opening: Opening | None = None) -> Ranking:
     """The one ranking lane_status and compact_status share."""
-    return Ranking(dispatchable(backlog), coverage)
+    ready = dispatchable(backlog)
+    if opening is None:
+        return Ranking(ready, coverage)
+    covered = None if coverage is None or coverage.unknown else set(coverage.covering)
+    now = (backlog.now - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
+    return Ranking(ready, coverage, compare(opening, ready, covered, now))
