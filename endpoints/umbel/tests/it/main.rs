@@ -55,6 +55,8 @@ mod cursors;
 mod default_tools;
 #[cfg(all(feature = "store-postgres", feature = "cli"))]
 mod deployment;
+#[cfg(feature = "auth")]
+mod discovery;
 mod doctor;
 mod doctor_auth;
 mod doctor_auth_provider;

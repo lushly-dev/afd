@@ -22,6 +22,7 @@ use toml::{Table, Value};
 
 use super::PluginsConfig;
 use super::access::{AccessToken, ReaderEntry, check_member, is_group_id};
+use super::discovery_config::DiscoveryConfig;
 use super::error::WorkspaceError;
 use super::hosted::{
     AuthConfig, GROUP_KEYS_V5, GroupClaim, HTTP_KEYS_V5, PRINCIPAL_KEYS_V5, PersonListener,
@@ -401,6 +402,9 @@ pub struct Config {
     pub backends: super::backends::BackendsConfig,
     /// `[skills]`, version 10 (phase 7 section 6.1, D254): host skills toggle.
     pub skills: SkillsConfig,
+    /// `[discovery]`, version 10 (phase 7 sections 4.2 and 4.3, D267): opt-in Server Card and
+    /// AI Catalog discovery routes (`auth.mode = "oauth"` only).
+    pub discovery: DiscoveryConfig,
     /// The command-writable collections, as `(space, collection)` (the records host
     /// specification, section 3), judged when the configuration was read:
     /// [`Config::command_writable`] answers from it.
@@ -481,7 +485,8 @@ impl ConfigFile {
         let scan = super::call_limits::known(self.version, self.scan_keys_as(self.version));
         let scan = super::record_limits::known(&self.table, self.version, scan);
         let scan = super::backends::known(&self.table, self.version, scan);
-        super::skills_config::known(&self.table, self.version, scan)
+        let scan = super::skills_config::known(&self.table, self.version, scan);
+        super::discovery_config::known(&self.table, self.version, scan)
     }
 
     /// The unknown and reserved keys, were the file of configuration version `version`.
@@ -715,6 +720,7 @@ impl ConfigFile {
             record_quota,
             backends,
             skills: rest.skills,
+            discovery: rest.discovery,
             command_writable: writable
                 .into_iter()
                 .map(|entry| (entry.space, entry.collection))
@@ -1067,6 +1073,8 @@ impl ConfigFile {
         let auth = self.auth(declared.as_deref())?;
         let person = self.person(auth.mode)?;
         let skills = super::skills_config::parse(self.section("skills")?, self.version)?;
+        let discovery =
+            super::discovery_config::parse(self.section("discovery")?, self.version, auth.mode)?;
         let store = Reader::new(self.section("store")?, "store");
         let store = StoreConfig {
             lock_timeout_ms: store
@@ -1094,6 +1102,7 @@ impl ConfigFile {
             models: self.models()?,
             person,
             skills,
+            discovery,
         })
     }
 
@@ -1222,6 +1231,7 @@ struct Rest {
     models: Vec<ModelConfig>,
     person: PersonConfig,
     skills: SkillsConfig,
+    discovery: DiscoveryConfig,
 }
 
 impl Rest {

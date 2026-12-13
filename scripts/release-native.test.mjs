@@ -2150,6 +2150,14 @@ test('Umbel release workflow and Containerfile contracts preserve tags, pins, ga
 	assert.match(build, /--artifacts-only/);
 	assert.match(build, /pack-umbel-release\.py matrix/);
 	assert.match(build, /pack-umbel-release\.py assemble/);
+	assert.match(build, /pack-umbel-release\.py bundle\b/);
+	assert.match(build, /pack-umbel-release\.py bundle-inspect\b/);
+	assert.match(build, /scripts\/release\/mcpb-cli-lock\.json/);
+	assert.match(build, /npm ci --ignore-scripts/);
+	assert.match(build, /mcpb" validate/);
+	assert.match(build, /mcpb" info/);
+	assert.match(build, /pack-umbel-release\.py check-server-json/);
+	assert.match(build, /--dry-run/);
 	assert.match(build, /serve --stdio --init-if-empty/);
 	assert.doesNotMatch(build, /inputs\.ref/);
 	assert.match(umbel, /^ {2}workflow_call:/m);
@@ -2157,12 +2165,31 @@ test('Umbel release workflow and Containerfile contracts preserve tags, pins, ga
 	assert.match(publish, /--verify-receipt/);
 	assert.match(publish, /ghcr-inspect/);
 	assert.match(publish, /skopeo copy --all --preserve-digests/);
-	assert.match(publish, /--prerelease/);
+	assert.match(publish, /--prerelease\b/);
 	assert.match(publish, /--latest=false/);
+	assert.match(publish, /--prerelease=false/);
+	assert.match(publish, /should-advance-preview/);
+	assert.match(publish, /should-advance-latest/);
+	assert.match(publish, /ROLLING_TAG="preview"/);
+	assert.match(publish, /ROLLING_TAG="latest"/);
 	assert.match(publish, /actions\/attest@[a-f0-9]{40} # v\d/);
 	assert.match(publish, /push-to-registry: true/);
-	assert.doesNotMatch(publish, /:latest\b/);
-	// Rolling :preview advances only after both provenance attestations and GitHub Release succeed.
+	// MCP Registry publication is non-preview only, in umbel-release, with cosign verification (section 4.1).
+	assert.match(publish, /^ {2}registry:\n/m);
+	assert.match(publish, /if: \$\{\{ !contains\(needs\.version\.outputs\.version, '-'\) \}\}/);
+	assert.match(publish, /sigstore\/cosign-installer@[a-f0-9]{40} # v\d/);
+	assert.match(publish, /MCP_PUBLISHER_SHA256:\s+[a-f0-9]{64}/);
+	assert.match(publish, /sha256sum -c -/);
+	assert.match(publish, /cosign verify-blob/);
+	assert.match(
+		publish,
+		/https:\/\/github\.com\/modelcontextprotocol\/registry\/\.github\/workflows\/release\.yml@refs\/tags\/\$\{MCP_PUBLISHER_VERSION\}/
+	);
+	assert.match(publish, /https:\/\/token\.actions\.githubusercontent\.com/);
+	assert.match(publish, /login github-oidc/);
+	assert.match(publish, /publish endpoints\/umbel\/first-party\/server\.json/);
+	assert.match(publish, /check-server-json[\s\S]*--require-non-prerelease/);
+	// Rolling tags advance only after both provenance attestations and GitHub Release succeed.
 	assert.ok(
 		publish.lastIndexOf('actions/attest@') < publish.indexOf('should-advance-preview'),
 		':preview must advance after provenance attestations'
@@ -2173,7 +2200,7 @@ test('Umbel release workflow and Containerfile contracts preserve tags, pins, ga
 	);
 	// Every checkout in publish-umbel.yml takes the exact tag ref with full history.
 	const steps = publish.split('uses: actions/checkout@').slice(1);
-	assert.ok(steps.length >= 2);
+	assert.ok(steps.length >= 3);
 	for (const step of steps) {
 		const block = step.split(/\n {6}- /)[0];
 		assert.match(block, /^ {10}ref: \$\{\{ github\.ref \}\}$/m);
@@ -2865,4 +2892,347 @@ test('umbel_targets.py requires image.binary to be listed in binaries', (t) => {
 	]);
 	assert.equal(badMatrix.status, 1);
 	assert.match(badMatrix.stderr, /image\.binary .* must be listed in binaries/);
+});
+
+test('pack-umbel-release.py builds and inspects desktop .mcpb bundles, enforces non-prerelease latest/registry gates, and renders stable release notes', (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'afd-umbel-p7-step8b-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+	// 1. should-advance-latest: refuses prereleases; monotonically compares non-prerelease tags.
+	const preRejected = run(python3().file, [
+		...python3().args,
+		packer,
+		'should-advance-latest',
+		'--version',
+		'0.1.0-preview.2',
+	]);
+	assert.equal(preRejected.status, 1);
+	assert.match(preRejected.stderr, /non-prerelease SemVer/);
+
+	const firstStable = run(
+		python3().file,
+		[...python3().args, packer, 'should-advance-latest', '--version', '0.1.0'],
+		{ input: '0.1.0-preview.0\n0.1.0-preview.5\n' }
+	);
+	assert.equal(firstStable.status, 0, firstStable.stderr);
+	assert.equal(firstStable.stdout.trim(), 'true');
+
+	const olderStable = run(
+		python3().file,
+		[...python3().args, packer, 'should-advance-latest', '--version', '0.1.0'],
+		{ input: '0.1.0-preview.0\n0.2.0\n' }
+	);
+	assert.equal(olderStable.status, 0, olderStable.stderr);
+	assert.equal(olderStable.stdout.trim(), 'false');
+
+	const newerStable = run(
+		python3().file,
+		[...python3().args, packer, 'should-advance-latest', '--version', '0.2.0'],
+		{ input: '0.1.0\n0.1.1\n' }
+	);
+	assert.equal(newerStable.status, 0, newerStable.stderr);
+	assert.equal(newerStable.stdout.trim(), 'true');
+
+	// 2. check-server-json on current repo: dry-run passes (eligibleForRegistry=false), require-non-prerelease fails closed.
+	const serverDry = run(python3().file, [
+		...python3().args,
+		packer,
+		'check-server-json',
+		'--root',
+		'.',
+		'--dry-run',
+	]);
+	assert.equal(serverDry.status, 0, serverDry.stderr);
+	const serverSummary = JSON.parse(serverDry.stdout);
+	assert.equal(serverSummary.name, 'io.github.lushly-dev/umbel');
+	assert.equal(serverSummary.eligibleForRegistry, false);
+	assert.equal(serverSummary.dryRun, true);
+
+	const serverStrictPre = run(python3().file, [
+		...python3().args,
+		packer,
+		'check-server-json',
+		'--root',
+		'.',
+		'--require-non-prerelease',
+	]);
+	assert.equal(serverStrictPre.status, 1);
+	assert.match(serverStrictPre.stderr, /prerelease/);
+
+	// 3. Build and inspect desktop .mcpb bundle (macOS-only when Windows is disabled in repo umbel-targets.json).
+	const archivesDir = join(dir, 'archives');
+	const bundleOut = join(dir, 'bundle');
+	const macFp = join(dir, 'mac-fp');
+	const macHook = join(dir, 'mac-hook');
+	writeFileSync(macFp, fakeMachOUniversal());
+	writeFileSync(macHook, fakeMachOUniversal());
+
+	const packedMac = run(python3().file, [
+		...python3().args,
+		packer,
+		'pack',
+		'--root',
+		'.',
+		'--target',
+		'universal-apple-darwin',
+		'--binary',
+		macFp,
+		'--hook-binary',
+		macHook,
+		'--version',
+		'0.1.0-preview.0',
+		'--output-dir',
+		archivesDir,
+		'--source-date-epoch',
+		'1700000000',
+	]);
+	assert.equal(packedMac.status, 0, packedMac.stderr);
+
+	const builtBundle = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle',
+		'--root',
+		'.',
+		'--version',
+		'0.1.0-preview.0',
+		'--input-dir',
+		archivesDir,
+		'--output-dir',
+		bundleOut,
+		'--source-date-epoch',
+		'1700000000',
+	]);
+	assert.equal(builtBundle.status, 0, builtBundle.stderr);
+	assert.match(builtBundle.stdout, /^bundle=umbel-0\.1\.0-preview\.0\.mcpb$/m);
+	assert.match(builtBundle.stdout, /^platforms=darwin$/m);
+
+	const bundlePath = join(bundleOut, 'umbel-0.1.0-preview.0.mcpb');
+	const inspected = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle-inspect',
+		'--root',
+		'.',
+		'--version',
+		'0.1.0-preview.0',
+		'--bundle',
+		bundlePath,
+		'--archives-dir',
+		archivesDir,
+		'--require-sidecar',
+	]);
+	assert.equal(inspected.status, 0, inspected.stderr);
+	const inspectJson = JSON.parse(inspected.stdout);
+	assert.deepEqual(inspectJson.platforms, ['darwin']);
+	assert.equal(inspectJson.version, '0.1.0-preview.0');
+
+	// Negative case: wrong version fails closed.
+	const wrongVer = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle-inspect',
+		'--root',
+		'.',
+		'--version',
+		'0.1.0',
+		'--bundle',
+		bundlePath,
+	]);
+	assert.equal(wrongVer.status, 1);
+
+	// Negative case: Draft-07 schema violations inside bundle manifest fail closed.
+	const badBundle = join(dir, 'umbel-0.1.0-preview.0.mcpb');
+	const makeBadBundle = run(python3().file, [
+		...python3().args,
+		'-c',
+		`
+import json, pathlib, sys, zipfile
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+with zipfile.ZipFile(src, 'r') as zin, zipfile.ZipFile(dst, 'w') as zout:
+    for info in zin.infolist():
+        data = zin.read(info)
+        if info.filename == 'manifest.json':
+            m = json.loads(data.decode('utf-8'))
+            m['server']['entry_point'] = 5
+            m['server']['mcp_config']['platform_overrides']['darwin']['command'] = 7
+            m['user_config']['workspace']['required'] = 'yes'
+            data = json.dumps(m).encode('utf-8')
+        zout.writestr(info, data)
+`,
+		bundlePath,
+		badBundle,
+	]);
+	assert.equal(makeBadBundle.status, 0, makeBadBundle.stderr);
+	const badManifestRes = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle-inspect',
+		'--root',
+		'.',
+		'--version',
+		'0.1.0-preview.0',
+		'--bundle',
+		badBundle,
+	]);
+	assert.equal(badManifestRes.status, 1);
+	assert.match(badManifestRes.stderr, /expected type/);
+
+	// Negative case: Draft-07 schema violation in server.json (isRequired: "yes") fails closed.
+	const badServerRepo = join(dir, 'bad-server-repo');
+	mkdirSync(join(badServerRepo, 'endpoints/umbel/first-party/tests/fixtures'), { recursive: true });
+	mkdirSync(join(badServerRepo, 'scripts/release'), { recursive: true });
+	writeFileSync(
+		join(badServerRepo, 'endpoints/umbel/first-party/Cargo.toml'),
+		readFileSync('endpoints/umbel/first-party/Cargo.toml')
+	);
+	writeFileSync(
+		join(badServerRepo, 'endpoints/umbel/first-party/Containerfile'),
+		readFileSync('endpoints/umbel/first-party/Containerfile')
+	);
+	writeFileSync(
+		join(badServerRepo, 'endpoints/umbel/first-party/tests/fixtures/server.schema.2025-12-11.json'),
+		readFileSync('endpoints/umbel/first-party/tests/fixtures/server.schema.2025-12-11.json')
+	);
+	writeFileSync(
+		join(badServerRepo, 'scripts/release/inventory.json'),
+		readFileSync('scripts/release/inventory.json')
+	);
+	writeFileSync(
+		join(badServerRepo, 'scripts/release/umbel-targets.json'),
+		readFileSync('scripts/release/umbel-targets.json')
+	);
+	const badServerJson = JSON.parse(readFileSync('endpoints/umbel/first-party/server.json', 'utf8'));
+	badServerJson.packages[0].runtimeArguments[0].isRequired = 'yes';
+	writeFileSync(
+		join(badServerRepo, 'endpoints/umbel/first-party/server.json'),
+		JSON.stringify(badServerJson, null, 2)
+	);
+	const badServerRes = run(python3().file, [
+		...python3().args,
+		packer,
+		'check-server-json',
+		'--root',
+		badServerRepo,
+		'--dry-run',
+	]);
+	assert.equal(badServerRes.status, 1);
+	assert.match(badServerRes.stderr, /isRequired|anyOf/);
+
+	// 4. Synthetic repo with Windows enabled produces ["darwin", "win32"] bundle with both binaries.
+	const winRepo = join(dir, 'win-repo');
+	mkdirSync(join(winRepo, 'scripts/release'), { recursive: true });
+	mkdirSync(join(winRepo, 'endpoints/umbel/first-party/tests/fixtures'), { recursive: true });
+	writeFileSync(join(winRepo, 'LICENSE'), readFileSync('LICENSE'));
+	writeFileSync(
+		join(winRepo, 'endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json'),
+		readFileSync('endpoints/umbel/first-party/tests/fixtures/mcpb-manifest-v0.3.schema.json')
+	);
+	const targetsWithWin = JSON.parse(readFileSync('scripts/release/umbel-targets.json', 'utf8'));
+	for (const entry of targetsWithWin.targets) {
+		if (entry.target === 'x86_64-pc-windows-msvc') entry.enabled = true;
+	}
+	writeFileSync(
+		join(winRepo, 'scripts/release/umbel-targets.json'),
+		JSON.stringify(targetsWithWin, null, 2)
+	);
+
+	const winArchives = join(dir, 'win-archives');
+	const winBundleOut = join(dir, 'win-bundle');
+	const winFp = join(dir, 'win-fp.exe');
+	const winHook = join(dir, 'win-hook.exe');
+	writeFileSync(winFp, fakePe32Plus());
+	writeFileSync(winHook, fakePe32Plus());
+
+	for (const [target, fp, hk] of [
+		['universal-apple-darwin', macFp, macHook],
+		['x86_64-pc-windows-msvc', winFp, winHook],
+	]) {
+		const res = run(python3().file, [
+			...python3().args,
+			packer,
+			'pack',
+			'--root',
+			winRepo,
+			'--target',
+			target,
+			'--binary',
+			fp,
+			'--hook-binary',
+			hk,
+			'--version',
+			'0.1.0',
+			'--output-dir',
+			winArchives,
+			'--source-date-epoch',
+			'1700000000',
+		]);
+		assert.equal(res.status, 0, res.stderr);
+	}
+
+	const builtWinBundle = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle',
+		'--root',
+		winRepo,
+		'--version',
+		'0.1.0',
+		'--input-dir',
+		winArchives,
+		'--output-dir',
+		winBundleOut,
+		'--source-date-epoch',
+		'1700000000',
+	]);
+	assert.equal(builtWinBundle.status, 0, builtWinBundle.stderr);
+	assert.match(builtWinBundle.stdout, /^platforms=darwin,win32$/m);
+
+	const inspectedWin = run(python3().file, [
+		...python3().args,
+		packer,
+		'bundle-inspect',
+		'--root',
+		winRepo,
+		'--version',
+		'0.1.0',
+		'--bundle',
+		join(winBundleOut, 'umbel-0.1.0.mcpb'),
+		'--archives-dir',
+		winArchives,
+		'--require-sidecar',
+	]);
+	assert.equal(inspectedWin.status, 0, inspectedWin.stderr);
+	assert.deepEqual(JSON.parse(inspectedWin.stdout).platforms, ['darwin', 'win32']);
+
+	// 5. Non-preview release notes omit "preview release" framing.
+	const enabledTargets = JSON.parse(
+		readFileSync('scripts/release/umbel-targets.json', 'utf8')
+	).targets.filter((t) => t.enabled);
+	const sumsPath = join(dir, 'SHA256SUMS');
+	writeFileSync(
+		sumsPath,
+		enabledTargets
+			.map((t) => `${'a'.repeat(64)}  umbel-0.1.0-${t.target}.${t.archiveFormat}\n`)
+			.join('')
+	);
+	const stableNotes = run(python3().file, [
+		...python3().args,
+		packer,
+		'release-notes',
+		'--root',
+		'.',
+		'--version',
+		'0.1.0',
+		'--commit',
+		'b'.repeat(40),
+		'--checksums',
+		sumsPath,
+		'--image-digest',
+		`sha256:${'c'.repeat(64)}`,
+	]);
+	assert.equal(stableNotes.status, 0, stableNotes.stderr);
+	assert.match(stableNotes.stdout, /\*\*Version:\*\* `0\.1\.0` \(release; tag `umbel-v0\.1\.0`\)/);
+	assert.match(stableNotes.stdout, /## Upgrade and downgrade notice \(D234 F2\)/);
+	assert.doesNotMatch(stableNotes.stdout, /This is a \*\*preview release\*\*/);
 });

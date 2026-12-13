@@ -12,6 +12,7 @@ use super::config::{
     AccessConfig, CollectionConfig, Config, HttpConfig, LogConfig, McpConfig, PrincipalConfig,
     SpaceConfig, StoreConfig,
 };
+use super::discovery_config::DiscoveryConfig;
 use super::hosted::{AuthConfig, ClientAuth, RateLimits, TlsConfig, UsageConfig};
 use super::journal_config::JournalConfig;
 use super::person::PersonConfig;
@@ -37,6 +38,7 @@ impl Config {
             spaces,
             plugins,
             skills,
+            discovery,
             mcp,
             http,
             journal,
@@ -632,6 +634,11 @@ impl Config {
 
         let SkillsConfig { host: skills_host } = skills;
 
+        let DiscoveryConfig {
+            server_card: discovery_server_card,
+            catalog: discovery_catalog,
+        } = discovery;
+
         let RateLimits {
             ip_requests_per_minute,
             calls_per_minute,
@@ -749,6 +756,10 @@ impl Config {
             "skills": {
                 "host": skills_host,
             },
+            "discovery": {
+                "serverCard": discovery_server_card,
+                "catalog": discovery_catalog,
+            },
         })
     }
 }
@@ -802,6 +813,27 @@ mod tests {
             enabled.canonical_peer_json(),
             disabled.canonical_peer_json(),
             "changing skills.host must change peer digest"
+        );
+    }
+
+    #[test]
+    fn discovery_flags_affect_canonical_peer_json() {
+        let mut base = ConfigFile::parse("config_version = 10\n")
+            .expect("parse default config")
+            .into_config(Path::new("."))
+            .expect("resolve default config");
+        let off = base.canonical_peer_json();
+        base.discovery.server_card = true;
+        let card_only = base.canonical_peer_json();
+        base.discovery.catalog = true;
+        let card_and_catalog = base.canonical_peer_json();
+        assert_ne!(
+            off, card_only,
+            "changing discovery.server_card must change peer digest"
+        );
+        assert_ne!(
+            card_only, card_and_catalog,
+            "changing discovery.catalog must change peer digest"
         );
     }
 }

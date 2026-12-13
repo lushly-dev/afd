@@ -57,6 +57,26 @@ Local workspaces default to `auth.mode = "none"` (stdio or loopback HTTP with a 
 - **No stdio mounts in hosted modes:** Both `oauth` and `gateway` refuse stdio mounted plugins at load with `PLUGIN_MOUNT_UNSANDBOXED` (D262). Use Streamable HTTP mounts (`transport = "http"`) or sandboxed WebAssembly components instead.
 - **PostgreSQL backends:** Linux and macOS release binaries include `store-postgres` (Windows archives ship embedded stores only). Run `store certify` before opening a PostgreSQL backend in production (`STORE_BACKEND_UNCERTIFIED`).
 
+## Public discovery (`[discovery]`)
+
+Hosted `auth.mode = "oauth"` deployments can opt into two public, unauthenticated discovery routes in `umbel.toml` (D267). Both are **off by default** (returning `404` without CORS headers) and are refused at workspace load in `auth.mode = "none"` and `auth.mode = "gateway"`:
+
+```toml
+[discovery]
+server_card = true
+catalog = true
+```
+
+- **MCP Server Card (`<http.path>/server-card`):** Served when `discovery.server_card = true` with `Content-Type: application/mcp-server-card+json` (SEP-2127). Announces `io.github.lushly-dev/umbel`, `AFD Umbel`, the binary's `serverInfo.version`, the repository link, and the `streamable-http` remote (`http.public_url`) with negotiated protocol versions. It never discloses workspace names, spaces, plugins, commands, people, or deployment details.
+- **AI Catalog (`/.well-known/ai-catalog.json`):** Served at the origin root when `discovery.catalog = true` (which requires `discovery.server_card = true`) with `Content-Type: application/ai-catalog+json`, `specVersion: "0.9"`, and one entry (`urn:air:lushly-dev:umbel:mcp`) pointing to `<http.public_url>/server-card`.
+- **Caching, CORS, and limits:** Both routes answer `GET`, `HEAD`, and `OPTIONS` (`204`) without a bearer token, send `Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=3600`, a strong SHA-256 `ETag`, and `304 Not Modified` on a matching `If-None-Match`. Both remain behind TLS, `http.max_body_bytes`, `limits.ip_requests_per_minute`, and `http.allowed_hosts` (`403` without CORS on disallowed hosts). Every other route (`/health`, protected-resource metadata, and `<http.path>`) sends no CORS headers, and `OPTIONS <http.path>` still requires a bearer token.
+
+## Desktop bundle (`.mcpb`)
+
+The release build pipeline builds and validates a deterministic desktop bundle (`umbel-<version>.mcpb`, MCPB manifest version `0.3`, `server.type = "binary"`) containing the universal macOS binary (plus Windows when Windows archives are enabled) and a `workspace` directory prompt that runs `umbel-first-party --workspace "${user_config.workspace}" serve --stdio --init-if-empty`.
+
+While upstream [mcpb#294](https://github.com/modelcontextprotocol/mcpb/issues/294) breaks binary servers on macOS, the bundle is built and inspected on every release build (`umbel-release-build.yml`: vendored `0.3` Draft-07 schema validation, `mcpb validate`, and `mcpb info`) as a workflow artifact but is **not** attached to GitHub Releases or listed in `server.json` (D268). Use the platform archives or container image in [Install Umbel](install.md) instead.
+
 ## Windows deployment notes
 
 - **Exclude `state/` from real-time antivirus scanning (D225):** Exclude the workspace's `state/` directory in Microsoft Defender or third-party scanners. Every journal append reopens `state/journal.jsonl`; in the D225 measurement with Defender real-time scanning enabled, each open cost a median of 5.7 ms and held `/mcp` throughput near 100 to 150 calls per second.

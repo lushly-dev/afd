@@ -1,15 +1,23 @@
-# Publish the multi-platform Umbel release archives (GitHub Release) and two-platform OCI image
-# index (GHCR, linux/amd64 + linux/arm64) from one tag push matching `umbel-v*`
-# (first-hosted-release.spec.md, #3625; phase 7 distribution spec sections 3.1 to 3.5, #4917).
+# Publish the multi-platform Umbel release archives (GitHub Release), two-platform OCI image
+# index (GHCR, linux/amd64 + linux/arm64), and—for non-preview releases—the MCP Registry entry
+# from one tag push matching `umbel-v*` (first-hosted-release.spec.md, #3625; phase 7 distribution
+# spec sections 3.1 to 3.5, 4.1 and 8, #4917, #4925).
 #
-# Triggers only on pushed tags matching `umbel-v*` (e.g., `umbel-v0.1.0-preview.0`). The tag must
-# match `[package].version` in `endpoints/umbel/first-party/Cargo.toml` (with `publish = false`),
-# and `origin/main` must contain its commit.
+# Triggers only on pushed tags matching `umbel-v*` (e.g., `umbel-v0.1.0-preview.0` or
+# `umbel-v0.1.0`). The tag must match `[package].version` in `endpoints/umbel/first-party/Cargo.toml`
+# (with `publish = false`), and `origin/main` must contain its commit.
 #
-# Calls `umbel-release-build.yml` (multi-platform build, native + container smoke, OCI index merge)
-# and `umbel.yml` (full Umbel CI), then waits for maintainer approval in GitHub environment
-# `umbel-release` before publishing.
-name: Publish Umbel Preview
+# Preview tags (`-` in version): prerelease GitHub Release (`--prerelease --latest=false`), rolling
+# GHCR `:preview` tag, never `:latest`, and never MCP Registry publication.
+# Non-preview tags (no `-` in version): require `maturity: beta` in `scripts/release/inventory.json`
+# (enforced by `scripts/release-native.py` in `version`), create a non-prerelease GitHub Release
+# (`--prerelease=false`), advance monotonic rolling GHCR `:latest`, and publish to the MCP Registry
+# via the `registry` job.
+#
+# Calls `umbel-release-build.yml` (multi-platform build, native + container smoke, OCI index merge,
+# desktop bundle build/inspect, server.json dry-run) and `umbel.yml` (full Umbel CI), then waits
+# for maintainer approval in GitHub environment `umbel-release` before publishing.
+name: Publish Umbel
 
 on:
   push:
@@ -210,7 +218,7 @@ jobs:
           subject-digest: ${{ steps.ghcr.outputs.digest }}
           push-to-registry: true
 
-      - name: Create or verify GitHub Release (prerelease, never latest)
+      - name: Create or verify GitHub Release (prerelease for previews; latest for stable)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.version.outputs.version }}
@@ -218,6 +226,12 @@ jobs:
           IMAGE_DIGEST: ${{ steps.ghcr.outputs.digest }}
         run: |
           set -euo pipefail
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PREVIEW="true"
+          else
+            IS_PREVIEW="false"
+          fi
+
           SUMS="$RUNNER_TEMP/umbel-dist/SHA256SUMS"
           SIZES_FILE="$RUNNER_TEMP/umbel-metrics/sizes.json"
           NOTES_FILE="$RUNNER_TEMP/umbel-release-notes.md"
@@ -236,6 +250,7 @@ jobs:
           python3 "${NOTES_ARGS[@]}"
 
           # Build the exact release asset list: every archive in SHA256SUMS, its .sha256, plus SHA256SUMS.
+          # The desktop .mcpb bundle is intentionally excluded while mcpb#294 is open (section 4.4).
           mapfile -t ARCHIVES < <(awk '{print $2}' "$SUMS")
           RELEASE_ASSETS=()
           for arch in "${ARCHIVES[@]}"; do
@@ -253,7 +268,7 @@ jobs:
 
           if [ "$http_code" = "200" ]; then
             verify_dir=$(mktemp -d "$RUNNER_TEMP/release-verify.XXXXXX")
-            python3 - "$resp_file" "$verify_dir" "$GH_TOKEN" "$COMMIT" "$IMAGE_DIGEST" "$SUMS" "${RELEASE_ASSETS[@]}" <<'PY'
+            python3 - "$resp_file" "$verify_dir" "$GH_TOKEN" "$COMMIT" "$IMAGE_DIGEST" "$SUMS" "$IS_PREVIEW" "${RELEASE_ASSETS[@]}" <<'PY'
           import hashlib, json, pathlib, sys, urllib.parse, urllib.request
 
           class _StripAuthRedirect(urllib.request.HTTPRedirectHandler):
@@ -270,8 +285,11 @@ jobs:
           rel = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
           if rel.get("draft") is not False:
               raise SystemExit("Existing release is a draft; refusing to treat as published.")
-          if rel.get("prerelease") is not True:
-              raise SystemExit("Existing release is not marked prerelease; refusing to continue.")
+          expected_prerelease = sys.argv[7] == "true"
+          if rel.get("prerelease") is not expected_prerelease:
+              raise SystemExit(
+                  f"Existing release prerelease={rel.get('prerelease')!r} disagrees with expected {expected_prerelease!r}; refusing to continue."
+              )
           body = rel.get("body") or ""
           needles = [("commit", sys.argv[4]), ("image digest", sys.argv[5])]
           for line in pathlib.Path(sys.argv[6]).read_text(encoding="utf-8").splitlines():
@@ -284,7 +302,7 @@ jobs:
                       f"Existing release body does not record expected {label} ({needle}); refusing to treat as matching."
                   )
 
-          expected = {pathlib.Path(p).name: pathlib.Path(p) for p in sys.argv[7:]}
+          expected = {pathlib.Path(p).name: pathlib.Path(p) for p in sys.argv[8:]}
           verify_dir = pathlib.Path(sys.argv[2])
           token = sys.argv[3]
           assets = {a["name"]: a for a in rel.get("assets", [])}
@@ -333,18 +351,32 @@ jobs:
           if any(r.get("tag_name") == tag for page in pages for r in page):
               raise SystemExit(f"A draft or hidden release already exists for tag {tag}; resolve it before retrying.")
           PY
-            gh release create "$RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Umbel v${VERSION}" \
-              --notes-file "$NOTES_FILE" \
-              --prerelease \
-              --latest=false
+            if [ "$IS_PREVIEW" = "true" ]; then
+              gh release create "$RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "Umbel v${VERSION}" \
+                --notes-file "$NOTES_FILE" \
+                --prerelease \
+                --latest=false
+            else
+              REMOTE_TAGS=$(git ls-remote --tags origin 'refs/tags/umbel-v*' \
+                | awk '{print $2}' \
+                | sed -e 's/\^{}$//' -e 's|^refs/tags/umbel-v||' \
+                | sort -u)
+              MARK_LATEST=$(printf '%s\n' "$REMOTE_TAGS" | python3 scripts/pack-umbel-release.py should-advance-latest --version "$VERSION")
+              gh release create "$RELEASE_TAG" "${RELEASE_ASSETS[@]}" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "Umbel v${VERSION}" \
+                --notes-file "$NOTES_FILE" \
+                --prerelease=false \
+                --latest="$MARK_LATEST"
+            fi
           else
             echo "::error::GitHub Release lookup for ${RELEASE_TAG} returned HTTP ${http_code}; failing closed."
             exit 1
           fi
 
-      - name: Advance rolling GHCR preview tag (strictly monotonic, after attestations and release)
+      - name: Advance rolling GHCR tag (strictly monotonic, after attestations and release)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
@@ -361,22 +393,32 @@ jobs:
             | awk '{print $2}' \
             | sed -e 's/\^{}$//' -e 's|^refs/tags/umbel-v||' \
             | sort -u)
-          ADVANCE=$(printf '%s\n' "$REMOTE_TAGS" | python3 scripts/pack-umbel-release.py should-advance-preview --version "$VERSION")
+
+          if [[ "$VERSION" == *-* ]]; then
+            ROLLING_TAG="preview"
+            ADVANCE=$(printf '%s\n' "$REMOTE_TAGS" | python3 scripts/pack-umbel-release.py should-advance-preview --version "$VERSION")
+            RELEASE_LABEL="preview release"
+          else
+            ROLLING_TAG="latest"
+            ADVANCE=$(printf '%s\n' "$REMOTE_TAGS" | python3 scripts/pack-umbel-release.py should-advance-latest --version "$VERSION")
+            RELEASE_LABEL="release"
+          fi
+
           if [ "$ADVANCE" = "true" ]; then
             skopeo copy --all --preserve-digests \
               --authfile "$HOME/.docker/config.json" \
               "docker://${IMAGE_REPO}@${IMAGE_DIGEST}" \
-              "docker://${IMAGE_REPO}:preview"
+              "docker://${IMAGE_REPO}:${ROLLING_TAG}"
           else
-            echo "::notice::Keeping ${IMAGE_REPO}:preview at a newer version."
+            echo "::notice::Keeping ${IMAGE_REPO}:${ROLLING_TAG} at a newer version."
           fi
 
           {
-            echo "### Umbel preview release ${VERSION}"
+            echo "### Umbel ${RELEASE_LABEL} ${VERSION}"
             echo ""
             echo "- Tag: \`${RELEASE_TAG}\` (\`${COMMIT}\`)"
             echo "- Image index: \`${IMAGE_REPO}@${IMAGE_DIGEST}\`"
-            echo "- Rolling \`:preview\` advanced: \`${ADVANCE}\`"
+            echo "- Rolling \`:${ROLLING_TAG}\` advanced: \`${ADVANCE}\`"
             echo ""
             echo "#### SHA256SUMS"
             echo ""
@@ -384,3 +426,82 @@ jobs:
             cat "$RUNNER_TEMP/umbel-dist/SHA256SUMS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  registry:
+    name: Publish MCP Registry entry (non-preview only)
+    needs: [version, build-and-smoke, check, publish]
+    if: ${{ !contains(needs.version.outputs.version, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: umbel-release
+      url: https://registry.modelcontextprotocol.io/v0/servers?search=io.github.lushly-dev/umbel
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Pinned release >= 3 days old (2026-12-06) with exact archive SHA-256 + Sigstore verification.
+      MCP_PUBLISHER_VERSION: v1.8.23
+      MCP_PUBLISHER_SHA256: d338561760933e87af6dfce4673b0b9e76d2bb7b954f8d090a9285a77a2d449c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify non-prerelease version and server.json agreement (fail closed)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          case "$VERSION" in
+            *-*)
+              echo "::error::MCP Registry job refuses prerelease version ${VERSION}; failing closed."
+              exit 1
+              ;;
+          esac
+          python3 scripts/pack-umbel-release.py check-server-json \
+            --root . \
+            --version "$VERSION" \
+            --require-non-prerelease
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Download and verify pinned mcp-publisher (SHA-256 and cosign)
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/mcp-publisher"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR"
+          cd "$WORK_DIR"
+
+          ARCHIVE="mcp-publisher_linux_amd64.tar.gz"
+          BASE_URL="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$ARCHIVE" "${BASE_URL}/${ARCHIVE}"
+          curl --fail --location --silent --show-error --output "${ARCHIVE}.sigstore.json" "${BASE_URL}/${ARCHIVE}.sigstore.json"
+
+          printf '%s  %s\n' "$MCP_PUBLISHER_SHA256" "$ARCHIVE" | sha256sum -c -
+
+          cosign verify-blob \
+            --bundle "${ARCHIVE}.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$ARCHIVE"
+
+          tar -xzf "$ARCHIVE" mcp-publisher
+          chmod 0755 mcp-publisher
+          rm -f "$ARCHIVE" "${ARCHIVE}.sigstore.json"
+
+      - name: Authenticate via GitHub OIDC and publish server.json to MCP Registry
+        run: |
+          set -euo pipefail
+          PUBLISHER="$RUNNER_TEMP/mcp-publisher/mcp-publisher"
+          "$PUBLISHER" login github-oidc
+          "$PUBLISHER" publish endpoints/umbel/first-party/server.json

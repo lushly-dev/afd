@@ -133,6 +133,29 @@ pub(crate) fn build_server(
     if let Some(authorization) = super::http::base_authorization(workspace)? {
         server = server.with_authorization(authorization);
     }
+    #[cfg(feature = "auth")]
+    if workspace.config().discovery.server_card
+        && workspace.config().auth.mode == crate::workspace::AuthMode::Oauth
+    {
+        let public_url = workspace
+            .config()
+            .http
+            .public_url
+            .as_deref()
+            .ok_or_else(|| {
+                HostError::from(crate::workspace::WorkspaceError::config_invalid(
+                    "http.public_url",
+                    "is required when discovery.server_card = true",
+                ))
+            })?;
+        let card = super::http::discovery::build_server_card(public_url)?;
+        server = server.with_server_card(card).map_err(|message| {
+            HostError::from(crate::workspace::WorkspaceError::config_invalid(
+                "http.public_url",
+                format!("cannot serve Server Card: {message}"),
+            ))
+        })?;
+    }
     #[cfg(not(feature = "auth"))]
     if workspace.config().auth.mode.is_hosted() {
         return Err(crate::workspace::WorkspaceError::config_invalid(

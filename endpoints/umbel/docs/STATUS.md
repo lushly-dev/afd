@@ -265,7 +265,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 8a, AFD first — `spec/server-card.md` and Rust `ServerCard` ([#4924](https://github.com/lushly-dev/afd/issues/4924)): merged 2026-12-11 in [#4936](https://github.com/lushly-dev/afd/pull/4936) as `5f54ae694` (`spec/server-card.md`, vendored SEP-2127 schema, `spec/vectors/server-card.json`, and Rust `McpServer::with_server_card` across `server` and `server-auth`).
 
-  - 8b, Umbel server card, `ai-catalog.json`, `server.json`, bundle build and non-preview publish path ([#4925](https://github.com/lushly-dev/afd/issues/4925)): not started (blocked on steps 3, 7).
+  - 8b, Umbel server card, `ai-catalog.json`, `server.json`, bundle build and non-preview publish path ([#4925](https://github.com/lushly-dev/afd/issues/4925), [D256](decisions.md), [D266](decisions.md), [D267](decisions.md), [D268](decisions.md)): merged 2026-12-13 in [#5100](https://github.com/lushly-dev/afd/pull/5100) ([session](sessions/2026-12-13-t3-umbel-p7-step8b-4925.md)): adds `[discovery]` (`server_card`, `catalog`) to config v10, AFD `McpServer::with_server_card` and `/.well-known/ai-catalog.json` in `oauth` mode (`tests/it/discovery.rs`), `first-party/server.json` with vendored `2025-12-11` schema and `mcp-publisher` workflow guard, `.mcpb` bundle build/inspect (`manifest 0.3`, `mcpb validate` + `mcpb info`) and `registry-dry-run` in `umbel-release-build.yml`, non-preview `:latest` and cosign-verified `registry` job in `publish-umbel.yml`, and docs in `deploy.md` and `docs/operations/platform-releases.md`.
 
   - 9, phase 7 exit ([#4926](https://github.com/lushly-dev/afd/issues/4926)): not started (blocked on steps 2–3, 5a–7, 8b, plus step 4 or Windows exclusion; owner tags preview).
 

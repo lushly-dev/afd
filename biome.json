@@ -39,11 +39,13 @@
 			"!foundations/specimen/defaults/pack",
 			"!endpoints/umbel/plugins/components/packs",
 			"!endpoints/umbel/tests/fixtures/migrate",
+			"!endpoints/umbel/first-party/tests/fixtures/*.json",
 			"!spec/wire/*.json",
 			"!spec/schema/server-card.schema.json",
 			"!docs/features/complete/agent-first-design/bench/held/checks/*.json",
 			"!docs/features/complete/agent-first-design/bench/held/fault-proofs.mjs",
 			"!scripts/affected/suites.generated.mjs",
+			"!scripts/release/mcpb-cli-lock.json",
 			"!scripts/policy/gate-decisions",
 			"!endpoints/umbel/src/person/style.css"
 		]
