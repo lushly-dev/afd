@@ -1,0 +1,11 @@
+{
+  "path": "plugins/botcore-factory/tests/test_gateway_claim_outcome.py",
+  "origin": "local-after-import",
+  "upstream_sha256": null,
+  "staged_sha256": null,
+  "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+  "current_import_sha256": "fdfb98c6246bf42bdcb269592f9e2e10f38fbe22fb211259a8e113f0b907c97a",
+  "stage_classification": "not-in-staging",
+  "import_classification": "added-after-staging",
+  "import_reason": "Compare independently authorized reserved claim outcomes without replaying effects (#5074); Isolate the evidence for each claim outcome regression (#5074); Bind current ownership to the exact reserved claim and invalidate it before release (#5074)"
+}

@@ -200,6 +200,31 @@ writes to GitHub. A committed replay returns `CLAIM_REPLAY`. Neither response is
 admission proof. If proof is incomplete, preserve the state and refer the discrepancy to the
 gateway operator. Do not clear the journal, substitute a holder or replay partial writes.
 
+### Comparing a reserved claim offline
+
+An isolated session, foreman or owner host can inject a trusted `claim_reader`. Ordinary
+hosts omit it and do not expose `issue-claim-outcome`. The caller repeats the original
+`issue-claim` arguments, including the ordered list selected before reservation, even for
+one issue. The reader looks up the authenticated caller, repository and attempt and returns
+an independently pinned `claim_commit.binding` under `binding` and a current UTC
+`validUntil`. Never build permission from the submitted request or the journal. The host
+checks it before and after inspection. A mismatch returns `CLAIM_READ_REFUSED`.
+
+Only the matching durable batch commit gives `history: confirmed`, even after release or
+expiry. An unresolved send gives `pending-partial` with zero, some or all markers visible.
+Missing or inconsistent history gives `unknown`. Independently check `ownership` for
+every issue. Each row has `issue`, `state` (`matching` or `changed-rival`), and a half-open
+UTC millisecond interval from `observedAt` to `validUntil`. An empty list or expired
+observation means unknown. Keep unresolved work held. The command never retries a write,
+grants admission or changes the journal. No live reader or additional signature is supplied.
+
+A positive observation also requires the private maker record for this exact claim
+attempt. A replacement or renewal supersedes that evidence even when the holder and
+expiry match. Release clears the evidence before sending the request, keeping maker
+authorization separate. A lost release reply or a legacy maker without this evidence
+cannot establish current ownership from a delayed marker. Historical results remain
+independent of that check.
+
 ## Callers and tokens
 
 A caller needs the URL, its route and a token for that route. The routes are `cell`,

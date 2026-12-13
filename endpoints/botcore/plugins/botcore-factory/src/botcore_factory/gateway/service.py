@@ -716,7 +716,7 @@ class Gateway:
         for issue, record, live, prior_status in plan:
             number = issue["number"]
             with ordinary_claim.dispatch(self, seal if attempt is None and not rows else None):
-                makers.record(self, repo, number, holder, until, renewal=bool(live))
+                makers.record(self, repo, number, holder, until, seal=seal, renewal=live)
                 self.github.add_comment(
                     repo,
                     number,
@@ -849,6 +849,7 @@ class Gateway:
 
         self.spend("issue-release")
         released = target_claim.holder() if force else holder
+        makers.releasing(self, repo, number)
         self.github.add_comment(
             repo,
             number,

@@ -2030,6 +2030,14 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   covered both arrival orders, races, changed authority and interrupted writes across restart.
   Grant enrollment and deployment remain separate. No live conversion was exercised.
 
+- 2026-12-13, [#5074](https://github.com/lushly-dev/afd/issues/5074), isolated comparison.
+  Both scopes first reproduced a missing command after a verified reserved claim and restart.
+  `tests/test_gateway_claim_outcome.py` now checks exact read authority, durable history
+  and independent fresh ownership, including missing membership and interrupted batches.
+  Replacement and release invalidate the attempt seal before dispatch so a delayed
+  marker cannot reestablish ownership after a lost reply or same-holder reacquisition.
+  A trusted reader must supply the original binding. Production registration stays disabled.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |
