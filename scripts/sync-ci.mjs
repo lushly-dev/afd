@@ -349,7 +349,12 @@ const SUITE_CONFIG = [
 			const buildStep = findStep(wf, 'core-and-package', (s) =>
 				s.run.includes('afd-testing..." build')
 			);
-			const steps = [local(buildStep)];
+			// The tag fetch stays remote: a local run uses the clone's tags (fetch them to be current),
+			// and the check names the tag it compared with.
+			const skillStep = findStep(wf, 'core-and-package', (s) =>
+				s.run.includes('check-skill-versions.mjs')
+			);
+			const steps = [local(skillStep), local(buildStep)];
 			steps.push(...extractUvSteps(wf, 'core-and-package', { includeRuffFormat: true }));
 			for (const script of ['scripts/package_tests.py', 'scripts/package_smoke.py']) {
 				const s = findStep(wf, 'core-and-package', (st) => st.run.includes(script));

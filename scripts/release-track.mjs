@@ -26,6 +26,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { readWorkspace } from './affected/workspace.mjs';
+import { checkSkillVersions } from './check-skill-versions.mjs';
 import { loadInventory, parseFragments, safePath } from './release/control.mjs';
 import {
 	checkMajorWindows,
@@ -461,6 +462,19 @@ export function versionTrack({
 	if (problems.length)
 		throw new Error(
 			`Fix the tracks first: ${problems.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
+		);
+	// A skill changed since the last tag with its version unmoved ships as `ok` to stale copies.
+	const skillProblems = track.skills
+		? checkSkillVersions({
+				root,
+				directory: track.skills,
+				prefix: track.tagPrefix,
+				versionFile: stubFile(track),
+			})
+		: [];
+	if (skillProblems.length)
+		throw new Error(
+			`Bump the skills first: ${skillProblems.map((entry) => `${entry.message}. ${entry.suggestion}`).join('; ')}`
 		);
 	const fragments = parseFragments(root, loadInventory(root)).filter((fragment) =>
 		fragment.units.includes(track.unit)

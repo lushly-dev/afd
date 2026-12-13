@@ -14,6 +14,7 @@ on:
       - 'packages/testing/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/publish-botcore.yml'
+      - 'scripts/check-skill-versions.mjs'
       - 'docs/features/active/test-effectiveness/scenarios/**'
       - 'docs/features/complete/test-effectiveness/scenarios/**'
       - '.github/workflows/botcore.yml'
@@ -32,6 +33,7 @@ on:
       - 'packages/testing/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/publish-botcore.yml'
+      - 'scripts/check-skill-versions.mjs'
       - 'docs/features/active/test-effectiveness/scenarios/**'
       - 'docs/features/complete/test-effectiveness/scenarios/**'
       - '.github/workflows/botcore.yml'
@@ -87,6 +89,14 @@ jobs:
       # TypeScript scenario runner (tests/test_gate_outcome_scenarios.py).
       - name: Setup Node.js and pnpm
         uses: ./.github/actions/setup-node-pnpm
+      # The shallow checkout holds no tags; the skill check compares with the last botcore-v* one.
+      - name: Fetch Botcore release tags
+        working-directory: .
+        run: git fetch --no-tags --depth=1 origin '+refs/tags/botcore-v*:refs/tags/botcore-v*'
+      # A skill changed since the last release must move metadata.version (#4904).
+      - name: Skill versions
+        working-directory: .
+        run: node scripts/check-skill-versions.mjs
       - name: Build AFD's scenario runner
         working-directory: .
         run: pnpm -F "@lushly-dev/afd-testing..." build
