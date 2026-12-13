@@ -113,6 +113,10 @@ const assertTools = (tools) => {
 // directories from one of its own, so that the `afd-proof-*` log folders a proof keeps for a
 // person to read are removed with it (#3989).
 const ownTemporary = realpathSync(mkdtempSync(join(tmpdir(), 'afd-findings-prove-test-')));
+// A compiler cache daemon can outlive this suite and retain its deleted temp root.
+// Empty values also override Cargo config. Keep the real rustc and Cargo proof steps.
+process.env.RUSTC_WRAPPER = '';
+process.env.RUSTC_WORKSPACE_WRAPPER = '';
 for (const name of ['TMPDIR', 'TMP', 'TEMP']) process.env[name] = ownTemporary;
 const temporary = [];
 after(() => {
@@ -3392,6 +3396,12 @@ process.exitCode = result.code;
 		writeFileSync(
 			join(fx.root, 'crate/Cargo.toml'),
 			'[package]\nname = "proof-fixture"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n'
+		);
+		// Prove with real rustc even if Cargo config would start a persistent wrapper.
+		mkdirSync(join(fx.root, 'crate/.cargo'));
+		writeFileSync(
+			join(fx.root, 'crate/.cargo/config.toml'),
+			'[build]\nrustc-wrapper = "./missing-cache"\nrustc-workspace-wrapper = "./missing-workspace-cache"\n'
 		);
 		writeFileSync(join(fx.root, 'crate/src/lib.rs'), REVIEWED);
 		writeFileSync(join(fx.root, 'pnpm-workspace.yaml'), 'packages:\n  - "none/*"\n');
