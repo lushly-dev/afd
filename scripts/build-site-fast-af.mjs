@@ -95,6 +95,8 @@ function bundle(entry, outFile, banner) {
 			'--target=es2022',
 			'--minify',
 			'--legal-comments=none',
+			// A dropped side-effect import ships a bundle missing its setup (#5002).
+			'--log-override:ignored-bare-import=error',
 			`--banner:js=/* ${banner} Do not edit. */`,
 			`--outfile=${outFile}`,
 		],
@@ -108,55 +110,62 @@ function bundle(entry, outFile, banner) {
 mkdirSync(vendorDir, { recursive: true });
 mkdirSync(dirname(dataFile), { recursive: true });
 
-// 1. FAST-AF: the whole library and the runtime calls the pages make. The two
-// entry files sit inside the package so its imports of the runtime resolve.
-const entryFile = join(libraryDir, '.site-entry.mjs');
-const enableFile = join(libraryDir, '.site-enable.mjs');
-// The definition schema is opt-in and has to be on before an element is
-// defined, so it is its own module, imported first.
-writeFileSync(
-	enableFile,
-	[
-		"import { enableDefinitionSchema } from '@lushly-dev/fast-element/definition-schema.js';",
-		'enableDefinitionSchema();',
-		'',
-	].join('\n')
-);
-// The icons are data an application registers. The page registers all of them.
-const iconsFile = join(libraryDir, '.site-icons.mjs');
-writeFileSync(
-	iconsFile,
-	[
-		"import * as icons from './dist/icon/generated/index.js';",
-		"import { registerVioletIcons } from './dist/icon/icon-registry.js';",
-		"registerVioletIcons(Object.values(icons).filter((icon) => typeof icon?.svg === 'string'));",
-		'',
-	].join('\n')
-);
-writeFileSync(
-	entryFile,
-	[
-		"import './.site-enable.mjs';",
-		"import './.site-icons.mjs';",
-		// The root registers every element.
-		"export { applyVioletThemeRoot, getVioletThemePresets, installVioletTheme, installVioletThemeSet, loadVioletBuiltInTheme } from './dist/index.js';",
-		"export { FASTElement, FASTElementDefinition, html } from '@lushly-dev/fast-element';",
-		"export { ensureScopedRegistrySupport, supportsScopedRegistries } from '@lushly-dev/fast-element/scoped.js';",
-		"export { getAllSchemas, getSchema } from '@lushly-dev/fast-element/definition-schema.js';",
-		'',
-	].join('\n')
-);
+// 1. FAST-AF: the whole library and the runtime calls the pages make. The
+// entry files sit inside the package so its imports of the runtime resolve,
+// but in a folder of their own whose package.json declares side effects: the
+// library's "sideEffects" list covers only its dist files, so esbuild would
+// otherwise drop the two bare imports below (#5002).
+const buildDir = join(libraryDir, '.site-build');
+const entryFile = join(buildDir, 'entry.mjs');
 let bundled;
+// Everything written goes inside the try, so a failed write leaves nothing behind.
 try {
+	rmSync(buildDir, { recursive: true, force: true });
+	mkdirSync(buildDir);
+	writeFileSync(
+		join(buildDir, 'package.json'),
+		`${JSON.stringify({ private: true, type: 'module', sideEffects: true }, null, 2)}\n`
+	);
+	// The definition schema is opt-in and has to be on before an element is
+	// defined, so it is its own module, imported first.
+	writeFileSync(
+		join(buildDir, 'enable.mjs'),
+		[
+			"import { enableDefinitionSchema } from '@lushly-dev/fast-element/definition-schema.js';",
+			'enableDefinitionSchema();',
+			'',
+		].join('\n')
+	);
+	// The icons are data an application registers. The page registers all of them.
+	writeFileSync(
+		join(buildDir, 'icons.mjs'),
+		[
+			"import * as icons from '../dist/icon/generated/index.js';",
+			"import { registerVioletIcons } from '../dist/icon/icon-registry.js';",
+			"registerVioletIcons(Object.values(icons).filter((icon) => typeof icon?.svg === 'string'));",
+			'',
+		].join('\n')
+	);
+	writeFileSync(
+		entryFile,
+		[
+			"import './enable.mjs';",
+			"import './icons.mjs';",
+			// The root registers every element.
+			"export { applyVioletThemeRoot, getVioletThemePresets, installVioletTheme, installVioletThemeSet, loadVioletBuiltInTheme } from '../dist/index.js';",
+			"export { FASTElement, FASTElementDefinition, html } from '@lushly-dev/fast-element';",
+			"export { ensureScopedRegistrySupport, supportsScopedRegistries } from '@lushly-dev/fast-element/scoped.js';",
+			"export { getAllSchemas, getSchema } from '@lushly-dev/fast-element/definition-schema.js';",
+			'',
+		].join('\n')
+	);
 	bundled = bundle(
 		entryFile,
 		bundleFile,
 		`${library.name} ${library.version} on ${runtime.name} ${runtime.version}, bundled for the FAST-AF pages by scripts/build-site-fast-af.mjs.`
 	);
 } finally {
-	rmSync(entryFile, { force: true });
-	rmSync(enableFile, { force: true });
-	rmSync(iconsFile, { force: true });
+	rmSync(buildDir, { recursive: true, force: true });
 }
 
 // 2. Microsoft's runtime, from npm, at the release FAST-AF carries.
