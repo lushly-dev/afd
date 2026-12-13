@@ -15,6 +15,7 @@ mechanically generated files are guarded in CI against unflagged drift
 | `app-calls.json` | App-to-app calls ([`spec/app-calls.md`](../app-calls.md)): the `apps` exposure flag's default, and which calls with the `apps` interface run or get the one `CALL_NOT_GRANTED` refusal | Specification-authored |
 | `tool-strategies.json` | The hybrid tool strategy ([`spec/tool-strategies.md`](../tool-strategies.md#conformance)): each server's `tools/list` names in order, its `ttlMs`, call outcomes, and the configurations that must fail construction | Specification-authored |
 | `mcp-resources.json` | MCP resources, the Skills extension, extra tool `_meta` keys and catalog validation ([`spec/mcp-resources.md`](../mcp-resources.md#conformance)): `toolMetaKeys`, a two-skill catalog (`skills/list`, `resources/list`, reads, `skills/get`, errors), `catalogFailures` and `resourceTemplates` | Specification-authored |
+| `resource-subscriptions.json` | The MCP resource subscriptions profile ([`spec/resource-subscriptions.md`](../resource-subscriptions.md#rs6-conformance-and-implementation-status), RS1 to RS5): opt-in capability/profile advertisement, config bounds, `notifyResourceUpdated` URI validation, `subscriptions/listen` admission, legacy stdio `resources/subscribe`, issuer-bound audience descriptors and epoch-second stream lifetime math | Specification-authored |
 | `output-budgets.json` | Per-command output budgets ([`spec/output-budgets.md`](../output-budgets.md#conformance)): declarations (B1), asks and effective budgets (B2–B4), canonical-JSON byte measurement (B5), read/mutation enforcement and reports (B5–B6), per-item batch budgets (B7), and journal recording (B8) | Specification-authored |
 | `approval-tokens.json` | Approval tokens ([`spec/approvals.md`](../approvals.md)): canonical JSON, the keyed input and actor digests, the payload layout, every acceptance and rejection reason, and rule 6 token delivery (`tokenDelivery`) | Format-generated (`generate-approval-tokens.mjs`) |
 | `approver-client.json` | Approval evidence from an approver client and the approval display rules ([`spec/approvals.md`](../approvals.md#approval-evidence-from-an-approver-client)): an approver's token and its principal binding, the `_meta` carrier over MCP, and every display limit and hidden range | Format-generated (`generate-approver-client.mjs`) |
@@ -46,7 +47,8 @@ Every vector file in `spec/vectors/` falls into one of three categories, enforce
    (`error-codes.json`, `recovery.json`, `dispatch.json`, `execution-controls.json`, `app-calls.json`,
    `tool-strategies.json`, `mcp-resources.json`, `output-budgets.json`, `journal-seams.json`,
    `idempotency.json`, `streaming.json`, `contract-advertisement.json`, `http.json`,
-   `authorization.json`, `authorization-client.json`, `plugin-manifest.json`, `canonical-json.json`, and
+   `authorization.json`, `authorization-client.json`, `plugin-manifest.json`, `canonical-json.json`,
+   `server-card.json`, `resource-subscriptions.json`, and
    `spec/protocol-conformance.json` beside its spec page) **MUST** be specification-authored.
 2. **Format-generated (permitted only when hand computation is infeasible).** Allowed strictly for
    vectors whose expected outputs are deterministic cryptographic digests or exact byte/code-unit

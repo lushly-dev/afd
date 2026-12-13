@@ -643,6 +643,11 @@
 				"packages/rust/tests/mcp_resources_vectors.rs"
 			]
 		},
+		"mcp.resource-subscriptions": {
+			"status": "planned",
+			"note": "(Step 3 parity follow-up from #4861)",
+			"evidence": ["spec/resource-subscriptions.md"]
+		},
 		"mcp.skills": {
 			"status": "yes",
 			"note": "(`McpServer::with_skills`, `SkillCatalog`, optional `with_directory_read`)",

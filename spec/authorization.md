@@ -537,14 +537,21 @@ beyond what the resolver's own `known` costs.
 
 ### Other methods
 
-`tools/list`, `server/discover`, `resources/*` and `tasks/*` need a valid token and
-`requiredScopes`. A `tasks/*` request is also checked against the task's owner
+`tools/list`, `server/discover`, `resources/*`, `subscriptions/listen` and `tasks/*` need a valid
+token and `requiredScopes`. A `tasks/*` request is also checked against the task's owner
 ([tasks](./tasks.md)). A task whose command no longer exists for the owner
 ([hidden commands](#hidden-commands)) answers as a task that does not exist; `tasks/get` and
 `tasks/update` on one that exists also need what the command needs, as far as it is known
 without the input: its `scopes` under the static rule, `visible` and `known` under a resolver. A resource provider is given the caller's credentials
 for `resources/list` and `resources/read`, so a host may list and read resources per caller (an
-unreadable resource answers as an absent one).
+unreadable resource answers as an absent one). On protected HTTP (including host-admitted lanes),
+an opted-in [`resource-subscriptions`](./resource-subscriptions.md) server MUST also run any
+configured host authorizer hook ([RS3](./resource-subscriptions.md#rs3-authorization-declared-context-fields-and-per-uri-admission))
+before acknowledging or opening a `subscriptions/listen` stream, enforce per-URI fail-closed
+admission (RS3), suppress delivery after revocation while a token remains unexpired via authorizer
+re-check and explicit invalidation ([RS5](./resource-subscriptions.md#rs5-revocation-bounded-stream-lifetime-and-backpressure)),
+and cap HTTP stream lifetime against `credentials.expiresAt` in epoch seconds (RS5), while stdio
+stays exempt from HTTP bearer authorization under [M1](#m1-where-it-applies).
 
 ## M7. Protected-resource metadata
 

@@ -702,6 +702,11 @@
 				"packages/server/src/mcp-resources-vectors.test.ts"
 			]
 		},
+		"mcp.resource-subscriptions": {
+			"status": "planned",
+			"note": "(Step 1 in active proposal, #4861)",
+			"evidence": ["spec/resource-subscriptions.md"]
+		},
 		"mcp.skills": {
 			"status": "yes",
 			"note": "(`skills: new SkillCatalog(...)`, `skillFromDirectory`, optional `directoryRead`)",
