@@ -378,7 +378,8 @@ fn state_lock_warns_after_a_second_and_fails_after_the_timeout() {
 #[test]
 fn keys_present_passes_warns_and_fails() {
     let (_dir, root) = fresh();
-    let approval = root.join("state/keys/approval.key");
+    let keys_dir = root.join("state").join("keys");
+    let approval = keys_dir.join("approval.key");
 
     // A missing key that can be created passes.
     fs::remove_file(&approval).unwrap();
@@ -392,38 +393,202 @@ fn keys_present_passes_warns_and_fails() {
     fs::write(&approval, [1u8; 31]).unwrap();
     let report = doctor::run(&root);
     assert_eq!(status(&report, "keys.present"), CheckStatus::Fail);
-    assert!(
-        check(&report, "keys.present")
-            .message
-            .contains("approval.key")
+    let approval_check = check(&report, "keys.present");
+    assert!(approval_check.message.contains("approval.key"));
+    assert_eq!(
+        approval_check.suggestion.as_deref(),
+        Some(format!(
+            "Delete {}; the next open creates a new key.",
+            approval.display()
+        ))
+        .as_deref()
     );
     fs::remove_file(&approval).unwrap();
     Workspace::open(&root).unwrap();
 
-    // A malformed token fails; a good one passes.
-    let token = root.join("state/keys/http.token");
-    fs::write(&token, "NOT-HEX").unwrap();
+    // A malformed token fails with a file-specific suggestion, redacted output and unchanged
+    // bytes; a good one passes without leaking its contents.
+    let token = keys_dir.join("http.token");
+    let bad_token = "SECRET-NOT-HEX";
+    write_owner_only(&token, bad_token.as_bytes());
+    let report = doctor::run(&root);
+    assert_eq!(status(&report, "keys.present"), CheckStatus::Fail);
+    let token_check = check(&report, "keys.present");
+    assert!(token_check.message.contains("http.token"));
     assert_eq!(
-        status(&doctor::run(&root), "keys.present"),
-        CheckStatus::Fail
+        token_check.suggestion.as_deref(),
+        Some(format!(
+            "Delete {}; the next open creates a new key.",
+            token.display()
+        ))
+        .as_deref()
     );
+    let bad_token_data = report.data().to_string();
+    let bad_token_result = serde_json::to_string(&report.into_result()).unwrap();
+    assert!(
+        !bad_token_data.contains(bad_token) && !bad_token_result.contains(bad_token),
+        "doctor output must not leak malformed http.token bytes"
+    );
+    assert_eq!(fs::read(&token).unwrap(), bad_token.as_bytes());
     fs::remove_file(&token).unwrap();
-    Workspace::open(&root).unwrap().http_token().unwrap();
+    let valid_token = Workspace::open(&root).unwrap().http_token().unwrap();
+    let valid_token_report = doctor::run(&root);
     assert_eq!(
-        status(&doctor::run(&root), "keys.present"),
+        status(&valid_token_report, "keys.present"),
         CheckStatus::Pass
     );
+    let valid_token_data = valid_token_report.data().to_string();
+    let valid_token_result = serde_json::to_string(&valid_token_report.into_result()).unwrap();
+    assert!(
+        !valid_token_data.contains(&valid_token) && !valid_token_result.contains(&valid_token),
+        "doctor output must not leak valid http.token bytes"
+    );
+    assert_eq!(fs::read_to_string(&token).unwrap(), valid_token);
 
     // A missing key that cannot be created fails.
     fs::remove_file(&approval).unwrap();
     fs::remove_file(&token).unwrap();
-    fs::remove_file(root.join("state/keys/confirmation.key")).unwrap();
-    fs::remove_dir(root.join("state/keys")).unwrap();
-    fs::write(root.join("state/keys"), "a file").unwrap();
+    fs::remove_file(keys_dir.join("confirmation.key")).unwrap();
+    fs::remove_dir(&keys_dir).unwrap();
+    fs::write(&keys_dir, "a file").unwrap();
     assert_eq!(
         status(&doctor::run(&root), "keys.present"),
         CheckStatus::Fail
     );
+}
+
+fn write_owner_only(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    #[cfg(windows)]
+    umbel_windows::security::restrict_to_owner_only(path).unwrap();
+}
+
+#[test]
+fn keys_present_fails_on_unreadable_optional_keys_without_creating_or_leaking() {
+    let (_dir, root) = fresh();
+    let keys_dir = root.join("state").join("keys");
+    let optional_keys = ["cursor.key", "limits.key", "person.key", "relay.key"];
+    let token_path = keys_dir.join("http.token");
+
+    // Baseline: absent optional keys and http.token pass and are never created by doctor.
+    let report = doctor::run(&root);
+    assert_eq!(status(&report, "keys.present"), CheckStatus::Pass);
+    assert!(report.healthy());
+    for name in optional_keys {
+        assert!(
+            !keys_dir.join(name).exists(),
+            "doctor must not create absent {name}"
+        );
+    }
+    assert!(
+        !token_path.exists(),
+        "doctor must not create absent http.token"
+    );
+
+    // Every optional raw key format fails when truncated (even with normal owner-only
+    // permissions), names the file in both message and suggestion, keeps output redacted, leaves
+    // the file unmodified, and passes with a valid 32+-byte control key.
+    for name in optional_keys {
+        let path = keys_dir.join(name);
+        let truncated_secret = format!("SECRET-TRUNC-{name}");
+        assert!(truncated_secret.len() < 32);
+        write_owner_only(&path, truncated_secret.as_bytes());
+
+        let report = doctor::run(&root);
+        let found = check(&report, "keys.present");
+        assert_eq!(found.status, CheckStatus::Fail, "{name}: {found:?}");
+        assert!(!report.healthy(), "{name}");
+        assert!(found.message.contains(name), "{name}: {found:?}");
+        assert_eq!(
+            found.suggestion.as_deref(),
+            Some(format!(
+                "Delete {}; the next open creates a new key.",
+                path.display()
+            ))
+            .as_deref(),
+            "{name}: {found:?}"
+        );
+        let serialized_data = report.data().to_string();
+        let serialized_result = serde_json::to_string(&report.into_result()).unwrap();
+        assert!(
+            !serialized_data.contains(&truncated_secret)
+                && !serialized_result.contains(&truncated_secret),
+            "doctor output must not leak broken {name} bytes"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            truncated_secret.as_bytes(),
+            "doctor must not modify broken {name}"
+        );
+        for other in optional_keys.iter().copied().filter(|other| *other != name) {
+            assert!(
+                !keys_dir.join(other).exists(),
+                "doctor must not create absent {other} while checking {name}"
+            );
+        }
+
+        // Valid 32+-byte control passes without modifying or leaking key material.
+        let valid_secret = format!("VALID-SECRET-KEY-0123456789abcde-{name}");
+        write_owner_only(&path, valid_secret.as_bytes());
+        let valid_report = doctor::run(&root);
+        assert_eq!(
+            status(&valid_report, "keys.present"),
+            CheckStatus::Pass,
+            "{name}: {:?}",
+            check(&valid_report, "keys.present")
+        );
+        assert!(valid_report.healthy(), "{name}");
+        let valid_data = valid_report.data().to_string();
+        let valid_result = serde_json::to_string(&valid_report.into_result()).unwrap();
+        assert!(
+            !valid_data.contains(&valid_secret) && !valid_result.contains(&valid_secret),
+            "doctor output must not leak valid {name} bytes"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            valid_secret.as_bytes(),
+            "doctor must not modify valid {name}"
+        );
+        fs::remove_file(&path).unwrap();
+    }
+
+    // Unreadable (chmod 000) key file fails rather than passing on Unix, and suggests fixing
+    // readability instead of only telling the operator to delete a potentially valid key.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let cursor = keys_dir.join("cursor.key");
+        let valid_secret = b"VALID-UNREADABLE-CURSOR-KEY-1234";
+        write_owner_only(&cursor, valid_secret);
+        fs::set_permissions(&cursor, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = fs::read(&cursor)
+            .err()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        if unreadable {
+            let report = doctor::run(&root);
+            let found = check(&report, "keys.present");
+            assert_eq!(found.status, CheckStatus::Fail, "{found:?}");
+            assert!(found.message.contains("cursor.key"), "{found:?}");
+            assert_eq!(
+                found.suggestion.as_deref(),
+                Some(format!(
+                    "Make {} readable by this user, or delete it so the next open creates a new key.",
+                    cursor.display()
+                ))
+                .as_deref(),
+                "{found:?}"
+            );
+            let serialized = report.data().to_string();
+            assert!(!serialized.contains("VALID-UNREADABLE-CURSOR-KEY-1234"));
+        }
+        let _ = fs::set_permissions(&cursor, fs::Permissions::from_mode(0o600));
+        let _ = fs::remove_file(&cursor);
+    }
 }
 
 #[cfg(unix)]
