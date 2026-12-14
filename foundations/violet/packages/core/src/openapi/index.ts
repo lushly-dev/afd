@@ -4,6 +4,8 @@
  * `violet api spec` so the two cannot drift.
  */
 
+import { openApiComponents } from './components.js';
+
 /**
  * Formats served by GET /api/v1/export/{nodeId}/{format} (`ts` is an alias of
  * typescript). The API routes, the OpenAPI spec and the CLI's sync workflow
@@ -52,7 +54,13 @@ function servers(options: OpenApiSpecOptions): OpenApiServer[] {
 }
 
 /** Paths outside auth and rate limiting. */
-const PUBLIC_PATHS = new Set(['/api/v1/health']);
+const PUBLIC_PATHS = new Set([
+	'/api/v1/health',
+	'/api/v1/health/commands',
+	'/api/v1/openapi',
+	'/api/v1/openapi/spec.json',
+	'/api/v1/openapi/spec.yaml',
+]);
 
 /**
  * OpenAPI specification for the hosted Violet API (`/api/v1`). The API serves
@@ -102,6 +110,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 			'/api/v1/health': {
 				get: {
 					tags: ['system'],
+					security: [] as Array<Record<string, string[]>>,
 					summary: 'Health check',
 					responses: {
 						'200': {
@@ -120,6 +129,102 @@ function baseSpec(options: OpenApiSpecOptions) {
 								'application/json': {
 									schema: {
 										$ref: '#/components/schemas/HealthResponse',
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			'/api/v1/health/commands': {
+				get: {
+					tags: ['system'],
+					security: [] as Array<Record<string, string[]>>,
+					summary: 'List registered commands',
+					description:
+						'Returns the count and metadata (`name`, `description`, `category`) of every registered core command. Public; no API key or rate limit applies.',
+					responses: {
+						'200': {
+							description: 'Registered command list (`data.total`, `data.commands`)',
+							content: {
+								'application/json': {
+									schema: {
+										$ref: '#/components/schemas/HealthCommandsResponse',
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			'/api/v1/openapi': {
+				get: {
+					tags: ['system'],
+					security: [] as Array<Record<string, string[]>>,
+					summary: 'Get OpenAPI specification (enveloped)',
+					description:
+						'Returns the hosted OpenAPI 3.1.0 document inside the standard `{ success, data, meta }` command result envelope. Public; no API key or rate limit applies.',
+					responses: {
+						'200': {
+							description: 'OpenAPI 3.1.0 document wrapped in the command result envelope',
+							content: {
+								'application/json': {
+									schema: {
+										type: 'object',
+										required: ['success', 'data'],
+										properties: {
+											success: { type: 'boolean' },
+											data: { $ref: '#/components/schemas/OpenApiDocument' },
+											meta: {
+												type: 'object',
+												properties: {
+													requestId: { type: 'string' },
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			'/api/v1/openapi/spec.json': {
+				get: {
+					tags: ['system'],
+					security: [] as Array<Record<string, string[]>>,
+					summary: 'Get raw OpenAPI JSON specification',
+					description:
+						'Returns the raw OpenAPI 3.1.0 JSON object directly (not wrapped in the response envelope) for OpenAPI tooling. Public; no API key or rate limit applies.',
+					responses: {
+						'200': {
+							description: 'Raw OpenAPI 3.1.0 JSON document',
+							content: {
+								'application/json': {
+									schema: {
+										$ref: '#/components/schemas/OpenApiDocument',
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			'/api/v1/openapi/spec.yaml': {
+				get: {
+					tags: ['system'],
+					security: [] as Array<Record<string, string[]>>,
+					summary: 'Get OpenAPI YAML specification (not implemented)',
+					description:
+						'Placeholder YAML spec route. Currently returns 501 `NOT_IMPLEMENTED` directing callers to `/api/v1/openapi/spec.json`. Public; no API key or rate limit applies.',
+					responses: {
+						'501': {
+							description:
+								'NOT_IMPLEMENTED: YAML export is not implemented; use `/api/v1/openapi/spec.json` instead',
+							content: {
+								'application/json': {
+									schema: {
+										$ref: '#/components/schemas/CommandResult',
 									},
 								},
 							},
@@ -321,6 +426,107 @@ function baseSpec(options: OpenApiSpecOptions) {
 					responses: {
 						'201': { description: 'Token added' },
 						'400': { description: 'Validation error' },
+					},
+				},
+			},
+			'/api/v1/nodes/{id}/tokens/{token}': {
+				put: {
+					tags: ['tokens'],
+					summary: 'Override a token value at a node',
+					description:
+						'Runs `violet-token-override` to override an existing token resolved at the node (inherited, included, copied, or added). Needs the `tokens:write` scope.',
+					parameters: [
+						{
+							name: 'id',
+							in: 'path',
+							required: true,
+							description: 'Node ID',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'token',
+							in: 'path',
+							required: true,
+							description: 'Token ID to override',
+							schema: { type: 'string' },
+						},
+					],
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': {
+								schema: { $ref: '#/components/schemas/OverrideTokenInput' },
+							},
+						},
+					},
+					responses: {
+						'200': {
+							description:
+								'Token overridden (`nodeId`, `tokenId`, `oldValue`, `newValue`, `operationId`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'BAD_REQUEST / VALIDATION_ERROR / INVALID_TOKEN_VALUE / CIRCULAR_REFERENCE / OPERATION_NOT_ALLOWED: invalid request body, unsafe token ID or value, circular inheritance reference, or protected node refusal',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `tokens:write`' },
+						'404': {
+							description:
+								'NODE_NOT_FOUND / TOKEN_NOT_FOUND: node not found (or deleted), or token does not exist on the node or its ancestors',
+						},
+					},
+				},
+				delete: {
+					tags: ['tokens'],
+					summary: 'Subtract (remove) a token from a node',
+					description:
+						'Runs `violet-token-subtract` to remove a resolved token from the node and its descendants. Needs the `tokens:write` scope.',
+					parameters: [
+						{
+							name: 'id',
+							in: 'path',
+							required: true,
+							description: 'Node ID',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'token',
+							in: 'path',
+							required: true,
+							description: 'Token ID to subtract',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'reason',
+							in: 'query',
+							description: 'Optional explanation recorded on the operation and audit event',
+							schema: { type: 'string' },
+						},
+					],
+					responses: {
+						'200': {
+							description: 'Token subtracted (`nodeId`, `tokenId`, `operationId`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'CIRCULAR_REFERENCE / OPERATION_NOT_ALLOWED: circular inheritance reference or protected node refusal',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `tokens:write`' },
+						'404': {
+							description:
+								'NODE_NOT_FOUND / TOKEN_NOT_FOUND: node not found (or deleted), or token does not exist on the node or its ancestors',
+						},
 					},
 				},
 			},
@@ -573,6 +779,119 @@ function baseSpec(options: OpenApiSpecOptions) {
 					},
 				},
 			},
+			'/api/v1/tokens/{token}/lineage': {
+				get: {
+					tags: ['tokens'],
+					summary: 'Trace a token through the inheritance chain',
+					description:
+						'Runs `violet-token-lineage` to show how a token resolved at the given node, including source nodes for copies, includes, and resets. Needs the `tokens:read` scope.',
+					parameters: [
+						{
+							name: 'token',
+							in: 'path',
+							required: true,
+							description: 'Token ID to trace',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'node',
+							in: 'query',
+							required: true,
+							description: 'Target node ID to trace the token at',
+							schema: { type: 'string' },
+						},
+					],
+					responses: {
+						'200': {
+							description: 'Lineage trace (`tokenId`, `currentValue`, `resolvedAt`, `chain`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'VALIDATION_ERROR / CIRCULAR_REFERENCE: missing required `node` query parameter or circular inheritance reference',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `tokens:read`' },
+						'404': {
+							description:
+								'NODE_NOT_FOUND / TOKEN_NOT_FOUND: node not found (or deleted), or token does not resolve at the node',
+						},
+					},
+				},
+			},
+			'/api/v1/tokens/copy': {
+				post: {
+					tags: ['tokens'],
+					summary: 'Copy a token from another node',
+					description:
+						'Runs `violet-token-copy` to create a live copy link from `fromNodeId` onto `nodeId`, optionally renamed to `asTokenId`. Needs the `tokens:write` scope.',
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': {
+								schema: { $ref: '#/components/schemas/CopyTokenInput' },
+							},
+						},
+					},
+					responses: {
+						'201': {
+							description:
+								'Token copied (`nodeId`, `tokenId`, `fromNode`, `fromTokenId`, `operationId`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'BAD_REQUEST / VALIDATION_ERROR / CIRCULAR_REFERENCE / OPERATION_NOT_ALLOWED: invalid request body, self-copy, unsafe token ID, circular dependency, or protected node refusal',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `tokens:write`' },
+						'404': {
+							description: 'NODE_NOT_FOUND: target node or source node not found (or deleted)',
+						},
+					},
+				},
+			},
+			'/api/v1/tokens/reset': {
+				post: {
+					tags: ['tokens'],
+					summary: 'Reset a token to an ancestor value',
+					description:
+						'Runs `violet-token-reset` to revert local overrides at `nodeId` back to the parent (or a named `ancestorId`). Needs the `tokens:write` scope.',
+					requestBody: {
+						required: true,
+						content: {
+							'application/json': {
+								schema: { $ref: '#/components/schemas/ResetTokenInput' },
+							},
+						},
+					},
+					responses: {
+						'200': {
+							description: 'Token reset (`nodeId`, `tokenId`, `toAncestor`, `operationId`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'BAD_REQUEST / VALIDATION_ERROR / INVALID_PARENT / OPERATION_NOT_ALLOWED: invalid request body, root node with no ancestor, `ancestorId` is not an ancestor, or protected node refusal',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `tokens:write`' },
+						'404': { description: 'NODE_NOT_FOUND: node not found (or deleted)' },
+					},
+				},
+			},
 			'/api/v1/analyze/violations': {
 				get: {
 					tags: ['analyze'],
@@ -702,6 +1021,183 @@ function baseSpec(options: OpenApiSpecOptions) {
 					},
 				},
 			},
+			'/api/v1/analyze/{nodeId}/compliance': {
+				get: {
+					tags: ['analyze'],
+					summary: 'Get compliance report for a node',
+					description:
+						'Runs `violet-analyze-compliance` on a single node, returning compliance score, issues, summary counts, and recommendations. Needs the `analyze:read` scope.',
+					parameters: [
+						{
+							name: 'nodeId',
+							in: 'path',
+							required: true,
+							description: 'Node ID to evaluate',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'format',
+							in: 'query',
+							description: 'Compliance report format',
+							schema: {
+								type: 'string',
+								enum: ['summary', 'detailed', 'json'],
+								default: 'summary',
+							},
+						},
+					],
+					responses: {
+						'200': {
+							description:
+								'Compliance report (`nodeId`, `compliant`, `score`, `issues`, `summary`, `recommendations`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'VALIDATION_ERROR / VALIDATION_FAILED: invalid `format` query value or token validation failure',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `analyze:read`' },
+						'404': { description: 'NODE_NOT_FOUND: node not found' },
+					},
+				},
+			},
+			'/api/v1/analyze/{nodeId}/deviations': {
+				get: {
+					tags: ['analyze'],
+					summary: 'List token deviations from an ancestor',
+					description:
+						'Runs `violet-analyze-deviations` to list overrides and subtractions between an ancestor (root by default, or `?from`) and `nodeId`. Needs the `analyze:read` scope.',
+					parameters: [
+						{
+							name: 'nodeId',
+							in: 'path',
+							required: true,
+							description: 'Node ID to inspect',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'from',
+							in: 'query',
+							description:
+								'Specific ancestor node ID to compare against (mapped to `fromAncestor`)',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'filter',
+							in: 'query',
+							description: 'Glob pattern to filter token IDs (e.g. `color.*`)',
+							schema: { type: 'string' },
+						},
+					],
+					responses: {
+						'200': {
+							description:
+								'Deviations report (`nodeId`, `comparedTo`, `deviations`, `totalDeviations`, `breakdown`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': {
+							description:
+								'INVALID_ANCESTOR / CIRCULAR_REFERENCE: `from` is not an ancestor of `nodeId`, or circular inheritance reference',
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `analyze:read`' },
+						'404': { description: 'NODE_NOT_FOUND: node or `from` ancestor node not found' },
+					},
+				},
+			},
+			'/api/v1/analyze/compare/{nodeA}/{nodeB}': {
+				get: {
+					tags: ['analyze'],
+					deprecated: true,
+					summary: 'Compare two nodes side by side',
+					description:
+						'Runs `violet-node-compare` for a two-node diff and similarity percentage. New callers should prefer `GET /api/v1/tokens/compare?nodes=a,b`. Needs the `analyze:read` scope.',
+					parameters: [
+						{
+							name: 'nodeA',
+							in: 'path',
+							required: true,
+							description: 'First node ID (baseline)',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'nodeB',
+							in: 'path',
+							required: true,
+							description: 'Second node ID to compare against `nodeA`',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'filter',
+							in: 'query',
+							description: 'Glob pattern to filter token IDs (e.g. `color.*`)',
+							schema: { type: 'string' },
+						},
+					],
+					responses: {
+						'200': {
+							description:
+								'Two-node diff (`nodeA`, `nodeB`, `differences`, `summary`, `similarity`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'400': { description: 'RESOLUTION_FAILED: token resolution failure' },
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `analyze:read`' },
+						'404': { description: 'NODE_NOT_FOUND: either `nodeA` or `nodeB` not found' },
+					},
+				},
+			},
+			'/api/v1/analyze/{nodeId}/constraints': {
+				get: {
+					tags: ['analyze'],
+					summary: 'List constraints for a node',
+					description:
+						'Runs `violet-constraint-list` for a node, including inherited constraints unless `includeInherited=false`. Needs the `analyze:read` scope.',
+					parameters: [
+						{
+							name: 'nodeId',
+							in: 'path',
+							required: true,
+							description: 'Node ID',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'includeInherited',
+							in: 'query',
+							description:
+								'Include constraints inherited from ancestors (`false` returns local constraints only)',
+							schema: { type: 'boolean', default: true },
+						},
+					],
+					responses: {
+						'200': {
+							description:
+								'Node constraints (`nodeId`, `constraints`, `inheritedCount`, `localCount`)',
+							content: {
+								'application/json': {
+									schema: { $ref: '#/components/schemas/CommandResult' },
+								},
+							},
+						},
+						'401': { description: 'UNAUTHORIZED: missing or invalid API key' },
+						'403': { description: 'INSUFFICIENT_SCOPE: API key lacks `analyze:read`' },
+						'404': { description: 'NODE_NOT_FOUND: node not found' },
+					},
+				},
+			},
 			'/api/v1/audit': {
 				get: {
 					tags: ['audit'],
@@ -816,6 +1312,24 @@ function baseSpec(options: OpenApiSpecOptions) {
 						},
 						{ name: 'filter', in: 'query', schema: { type: 'string' } },
 						{ name: 'prefix', in: 'query', schema: { type: 'string' } },
+						{
+							name: 'selector',
+							in: 'query',
+							description: 'CSS selector wrapping exported custom properties',
+							schema: { type: 'string' },
+						},
+						{
+							name: 'groupByCategory',
+							in: 'query',
+							description: 'Group exported tokens by category',
+							schema: { type: 'boolean' },
+						},
+						{
+							name: 'exportStyle',
+							in: 'query',
+							description: 'Export style variant for formats that support multiple styles',
+							schema: { type: 'string', enum: ['flat', 'nested'], default: 'nested' },
+						},
 					],
 					responses: {
 						'200': { description: 'Exported tokens in data.content' },
@@ -825,263 +1339,7 @@ function baseSpec(options: OpenApiSpecOptions) {
 				},
 			},
 		},
-		components: {
-			responses: {
-				RateLimited: {
-					description:
-						'Rate limit exceeded (error code RATE_LIMITED). Wait Retry-After seconds before retrying.',
-					headers: {
-						'Retry-After': {
-							description: 'Seconds until the window resets',
-							schema: { type: 'integer' },
-						},
-						'X-RateLimit-Limit': { schema: { type: 'integer' } },
-						'X-RateLimit-Remaining': { schema: { type: 'integer' } },
-						'X-RateLimit-Reset': {
-							description: 'Unix time (seconds) when the window resets',
-							schema: { type: 'integer' },
-						},
-					},
-					content: {
-						'application/json': {
-							schema: { $ref: '#/components/schemas/CommandResult' },
-							example: {
-								success: false,
-								error: {
-									code: 'RATE_LIMITED',
-									message: 'Rate limit exceeded. Try again in 42 seconds.',
-								},
-								meta: { requestId: 'req_123' },
-							},
-						},
-					},
-				},
-			},
-			securitySchemes: {
-				ApiKeyAuth: {
-					type: 'apiKey',
-					in: 'header',
-					name: 'X-API-Key',
-				},
-			},
-			schemas: {
-				HealthResponse: {
-					type: 'object',
-					properties: {
-						success: { type: 'boolean' },
-						data: {
-							type: 'object',
-							properties: {
-								status: { type: 'string', enum: ['healthy', 'degraded', 'misconfigured'] },
-								version: { type: 'string' },
-								commands: { type: 'number' },
-								timestamp: { type: 'string', format: 'date-time' },
-								environment: { type: 'string' },
-								storage: { type: 'string', enum: ['neon', 'memory', 'unavailable'] },
-								corsOrigins: { type: 'number' },
-								apiKeySeeds: {
-									type: 'object',
-									properties: {
-										accepted: { type: 'number' },
-										skipped: { type: 'number' },
-									},
-								},
-								migrations: {
-									type: 'object',
-									properties: {
-										applied: { type: 'number' },
-										pending: { type: 'array', items: { type: 'string' } },
-									},
-								},
-								issues: {
-									type: 'array',
-									items: {
-										type: 'object',
-										properties: {
-											severity: { type: 'string', enum: ['error', 'warning'] },
-											variable: { type: 'string' },
-											code: { type: 'string' },
-											entry: { type: 'number' },
-											keyId: { type: 'string' },
-											message: { type: 'string' },
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-				CreateNodeInput: {
-					type: 'object',
-					required: ['name'],
-					properties: {
-						name: { type: 'string', minLength: 1, maxLength: 100 },
-						parentId: { type: 'string' },
-						type: {
-							type: 'string',
-							enum: [
-								'root',
-								'product',
-								'platform',
-								'device',
-								'locale',
-								'theme',
-								'experiment',
-								'shared',
-								'custom',
-							],
-						},
-						description: { type: 'string' },
-						tags: { type: 'array', items: { type: 'string' } },
-						includes: { type: 'array', items: { type: 'string' } },
-						status: { type: 'string', enum: ['active', 'deprecated', 'experimental'] },
-						sunsetAt: {
-							type: 'string',
-							format: 'date',
-							description: 'The day a deprecated node goes away (YYYY-MM-DD)',
-						},
-						replacedBy: { type: 'string', description: 'The node that replaces it' },
-					},
-				},
-				UpdateNodeInput: {
-					type: 'object',
-					properties: {
-						name: { type: 'string', minLength: 1 },
-						type: { type: 'string' },
-						owner: { type: 'string' },
-						status: {
-							type: 'string',
-							enum: ['active', 'deprecated', 'experimental'],
-						},
-						sunsetAt: {
-							type: ['string', 'null'],
-							format: 'date',
-							description: 'The day a deprecated node goes away (YYYY-MM-DD); null clears it',
-						},
-						replacedBy: {
-							type: ['string', 'null'],
-							description: 'The node that replaces it; null clears it',
-						},
-						tags: { type: 'array', items: { type: 'string' } },
-						includes: { type: 'array', items: { type: 'string' } },
-						includePolicy: { type: 'string', enum: ['merge', 'override'] },
-						protected: {
-							type: 'boolean',
-							description:
-								'When true, changes that reach this node must go through a proposal and be applied by a key with changes:approve',
-						},
-					},
-				},
-				SpecimenMapInput: {
-					type: 'object',
-					required: ['map'],
-					properties: {
-						map: {
-							type: 'object',
-							description:
-								'{ component: { role: tokenId } }, e.g. { "button": { "background": "btn.bg" } }; a null token removes the role',
-							additionalProperties: {
-								type: 'object',
-								additionalProperties: { type: ['string', 'null'] },
-							},
-						},
-						replace: { type: 'boolean', description: 'Replace the stored map instead of merging' },
-					},
-				},
-				AddTokenInput: {
-					type: 'object',
-					required: ['token', 'value'],
-					properties: {
-						token: { type: 'string', minLength: 1 },
-						value: {
-							oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'object' }],
-						},
-						description: { type: 'string' },
-					},
-				},
-				ImpactInput: {
-					type: 'object',
-					required: ['nodeId', 'changes'],
-					properties: {
-						nodeId: { type: 'string', minLength: 1 },
-						changes: {
-							type: 'array',
-							minItems: 1,
-							maxItems: 50,
-							items: {
-								type: 'object',
-								required: ['type', 'tokenId'],
-								properties: {
-									type: { type: 'string', enum: ['add', 'override', 'subtract', 'reset'] },
-									tokenId: { type: 'string', minLength: 1 },
-									value: {
-										description: 'Required for add and override',
-										oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'object' }],
-									},
-									metadata: { type: 'object', description: 'add only' },
-									toAncestor: { type: 'string', description: 'reset only; defaults to the parent' },
-								},
-							},
-						},
-						includeViolations: { type: 'boolean', default: true },
-						limit: {
-							type: 'integer',
-							minimum: 1,
-							maximum: 200,
-							default: 200,
-							description: 'Maximum number of affected nodes to return per page (max 200)',
-						},
-						offset: {
-							type: 'integer',
-							minimum: 0,
-							default: 0,
-							description: 'Number of affected nodes to skip when paging through large trees',
-						},
-					},
-				},
-				CommandRequest: {
-					type: 'object',
-					required: ['command'],
-					properties: {
-						command: {
-							type: 'string',
-							minLength: 1,
-							maxLength: 100,
-							description: 'The command name, e.g. violet-import-tree or violet-token-override',
-						},
-						input: {
-							type: 'object',
-							description: "The command's input, as `violet call <command> --schema` shows it",
-						},
-					},
-				},
-				CommandResult: {
-					type: 'object',
-					properties: {
-						success: { type: 'boolean' },
-						data: {},
-						error: {
-							type: 'object',
-							properties: {
-								code: {
-									type: 'string',
-									description:
-										'Command error codes (e.g. NODE_NOT_FOUND, VALIDATION_ERROR, OPERATION_NOT_ALLOWED) or HTTP-level codes: BAD_REQUEST, UNAUTHORIZED, FORBIDDEN (403, e.g. self-approval or out-of-branch approval), INSUFFICIENT_SCOPE (403, with error.details.scopes), ORIGIN_NOT_ALLOWED (403, a page key used from an origin it does not list), COMMAND_NOT_ALLOWED, NOT_FOUND, CONFLICT (409, e.g. stale or already-decided proposal), PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR (5xx only)',
-								},
-								message: { type: 'string' },
-								suggestion: { type: 'string' },
-							},
-						},
-						meta: {
-							type: 'object',
-							properties: {
-								requestId: { type: 'string' },
-							},
-						},
-					},
-				},
-			},
-		},
+		components: openApiComponents(),
 		security: [{ ApiKeyAuth: [] }],
 	};
 }
