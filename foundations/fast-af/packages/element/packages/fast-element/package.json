@@ -202,7 +202,7 @@
     "test:webui-integration": "pnpm run build:fixtures:webui && playwright test --config=playwright.declarative.webui.config.ts"
   },
   "dependencies": {
-    "@webcomponents/scoped-custom-element-registry": "^0.0.10"
+    "@webcomponents/scoped-custom-element-registry": "^0.0.11"
   },
   "devDependencies": {
     "@ast-grep/cli": "^0.51.3",
@@ -214,7 +214,7 @@
     "esbuild": "0.28.2",
     "rollup": "4.68.9",
     "typescript": "^7.0.2",
-    "vite": "8.3.5"
+    "vite": "8.4.2"
   },
   "files": [
     "dist",
