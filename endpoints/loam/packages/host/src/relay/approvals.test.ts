@@ -35,6 +35,8 @@ describe('#3571: the approvals the relay holds (phase 5, 7.2)', () => {
 		['input', { input: { id: 'n2', to: 'a@x.test' } }],
 		['project', { scope: { workspace: 'acme', project: 'prj_vault0000' } }],
 		['scope', { scope: undefined }],
+		['caller kind', { agentRequest: true }],
+		['workspace folder', { workspaceFolder: 'exports' }],
 		['calling app', { claimedCaller: 'files' }],
 	] as Array<[string, Partial<ApprovedCall>]>)(
 		'refuses a handle on another %s, and spends it',

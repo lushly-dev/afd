@@ -110,7 +110,15 @@ export function rebuildMessage(
 		case 'tools/call': {
 			const tool = toolParams(
 				decision as Extract<Decision, { kind: 'discovery' | 'command' }>,
-				meta
+				decision.kind === 'command'
+					? {
+							...meta,
+							'dev.loam/callerKind': message.agentRequest ? 'agent' : 'person',
+							...(decision.command.workspaceFolder
+								? { 'dev.loam/workspaceFolder': decision.command.workspaceFolder }
+								: {}),
+						}
+					: meta
 			);
 			return { method: message.method, body: envelope(tool.params), name: tool.name, ...shared };
 		}

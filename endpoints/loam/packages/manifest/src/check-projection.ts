@@ -7,6 +7,7 @@
  */
 
 import { optionalRefusals } from './approvals-rules.js';
+import { isWorkspaceFolder } from './naming.js';
 import { keyOf } from './pointers.js';
 import { PACK_ID_PATTERN, PACK_SEMVER_PATTERN } from './read-pack.js';
 import type { DeploymentRefusal, ProjectionRead, ProjectionV5 } from './types.js';
@@ -190,6 +191,24 @@ export function checkProjection(json: unknown): ProjectionRead | ProjectionSchem
 				params: {},
 			};
 			return { ok: false, schemaErrors: [error] };
+		}
+		// The shared v2 validator knows nothing of v5 folder grants. Check them before removing them from its copy.
+		if (version === 5 && Array.isArray(rest.apps)) {
+			rest.apps = rest.apps.map((app) => {
+				if (
+					!app ||
+					typeof app !== 'object' ||
+					Array.isArray(app) ||
+					!Object.hasOwn(app, 'workspace_folder')
+				)
+					return app;
+				const { workspace_folder, ...base } = app;
+				return isWorkspaceFolder(workspace_folder) &&
+					base.transport &&
+					(base.boot === undefined || base.boot?.kind === 'mounted')
+					? base
+					: app;
+			});
 		}
 		checked = { ...rest, deployment_version: 2 };
 		if (

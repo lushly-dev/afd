@@ -347,10 +347,31 @@ describe('P6-E5: a command at its scope, or with none (8.1 step 11)', () => {
 			name: 'notes-get',
 			arguments: { meta: { 'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id } } },
 		});
-		expect(sent.params._meta).toBeUndefined();
+		expect(sent.params._meta).toEqual({ 'dev.loam/callerKind': 'person' });
 		expect(sent.params.arguments).toEqual({
 			command: 'notes-get',
 			input: { meta: { 'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id } } },
+		});
+	});
+
+	it('takes a write folder from the server catalog alone', () => {
+		const sent = forwarded(
+			{
+				name: 'notes-get',
+				_meta: { 'dev.loam/workspaceFolder': 'other', 'dev.loam/callerKind': 'agent' },
+			},
+			{
+				catalog: {
+					...CATALOG,
+					commands: [
+						command('notes-get', { firstClass: true, mutation: true, workspaceFolder: 'exports' }),
+					],
+				},
+			}
+		);
+		expect(sent.params._meta).toEqual({
+			'dev.loam/workspaceFolder': 'exports',
+			'dev.loam/callerKind': 'person',
 		});
 	});
 
@@ -408,6 +429,7 @@ describe('P6-E5: a command at its scope, or with none (8.1 step 11)', () => {
 			input: { text: 'x', space: 'main' },
 		});
 		expect(sent.params._meta).toEqual({
+			'dev.loam/callerKind': 'person',
 			'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
 		});
 		expect(
@@ -502,10 +524,12 @@ describe('P6-E5: the rebuilt message (8.1 steps 12 to 14)', () => {
 		expect(
 			forwarded({ name: 'notes-get', arguments: { confirm: true, text: 'x' } }).params
 		).toEqual({
+			_meta: { 'dev.loam/callerKind': 'person' },
 			name: 'afd-call',
 			arguments: { command: 'notes-get', input: { text: 'x' } },
 		});
 		expect(forwarded({ name: 'notes-confirmed', arguments: { confirm: true } }).params).toEqual({
+			_meta: { 'dev.loam/callerKind': 'person' },
 			name: 'afd-call',
 			arguments: { command: 'notes-confirmed', input: { confirm: true } },
 		});
@@ -523,7 +547,11 @@ describe('P6-E5: the rebuilt message (8.1 steps 12 to 14)', () => {
 					extra: 1,
 				},
 			}).params
-		).toEqual({ name: 'afd-call', arguments: { command: 'notes-list', input: { text: 'x' } } });
+		).toEqual({
+			_meta: { 'dev.loam/callerKind': 'person' },
+			name: 'afd-call',
+			arguments: { command: 'notes-list', input: { text: 'x' } },
+		});
 	});
 
 	it("P6-E5: a page's `params.task`, `inputResponses`, `requestState`, extra fields and every `_meta` key but those named never reach the instance", () => {
@@ -535,6 +563,9 @@ describe('P6-E5: the rebuilt message (8.1 steps 12 to 14)', () => {
 			requestState: 'x',
 			extra: true,
 			_meta: {
+				'dev.loam/agentRequest': true,
+				'dev.loam/callerKind': 'person',
+				'dev.loam/workspaceFolder': 'other',
 				'dev.afd/confirm': true,
 				'dev.afd/outputBudget': 10,
 				traceparent: '00-x',
@@ -544,7 +575,7 @@ describe('P6-E5: the rebuilt message (8.1 steps 12 to 14)', () => {
 			},
 		}) as unknown as { params: Record<string, unknown> };
 		expect(Object.keys(sent.params).sort()).toEqual(['_meta', 'arguments', 'name']);
-		expect(sent.params._meta).toEqual({ progressToken: 'p' });
+		expect(sent.params._meta).toEqual({ 'dev.loam/callerKind': 'agent', progressToken: 'p' });
 	});
 
 	it("P6-E5: `initialize`'s capabilities replaced, and `server/discover` decided at workspace level with `clientCapabilities` replaced and the modern keys kept", () => {
@@ -674,6 +705,7 @@ describe('#3836: expose.apps-only mounted commands with server-verified caller g
 		const rebuilt = rebuildMessage(parsed, decision as Decision);
 		const body = JSON.parse(rebuilt.body);
 		expect(body.params._meta).toEqual({
+			'dev.loam/callerKind': 'person',
 			'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
 		});
 		expect(body.params._meta['dev.loam/caller']).toBeUndefined();

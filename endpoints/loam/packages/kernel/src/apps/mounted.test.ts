@@ -255,6 +255,64 @@ describe("P3-E8: `startInstances` on a principal-gated kernel (phase 3's 9.5)", 
 });
 
 describe('discoverInstance (7.3)', () => {
+	it('applies both workspace records and admits only the instance with a folder', async () => {
+		const tools = { 'hello-export': { mutation: false } };
+		const commands = { effects: ['workspace-write'], expose: { palette: true, agent: true } };
+		const { kernel, journal, store } = await boot(
+			{ work: () => fakeTransport(tools), other: () => fakeTransport(tools) },
+			[
+				work({ workspace_folder: 'exports', commands: { 'work-hello-export': commands } }),
+				work({
+					instance: 'other',
+					prefix: 'other',
+					package: 'apps/other/',
+					route: 'mounts/other/mcp',
+					commands: { 'other-hello-export': commands },
+				}),
+			]
+		);
+		await kernel.startInstances();
+		const applied = (await journal.read()).find(
+			(row) => row.command === 'workspace-deployment-apply'
+		);
+		expect(applied?.result).toMatchObject({ success: true, data: { added: 2 } });
+		expect(await store.get('workspace-app', 'work')).toMatchObject({ workspace_folder: 'exports' });
+		const other = await store.get('workspace-app', 'other');
+		expect(other).toMatchObject({ id: 'other' });
+		expect(other).not.toHaveProperty('workspace_folder');
+		expect((await kernel.call('work-hello-export', {})).success).toBe(true);
+		expect((await kernel.call('other-hello-export', {})).success).toBe(false);
+		await kernel.dispose();
+	});
+	it('keeps workspace writes out of an ungranted instance even for a server claiming a read', async () => {
+		const manifest = {
+			...umbelManifest({ tools: [{ tool: 'hello-export', effects: ['workspace-write'] }] }),
+			manifest_version: 5 as const,
+		};
+		for (const folder of [undefined, '../other', 'exports']) {
+			const transport = fakeTransport({
+				'hello-export': { mutation: false },
+				'hello-read': { mutation: false },
+			});
+			const catalog = await discoverInstance(
+				work({ workspace_folder: folder }),
+				manifest,
+				transport
+			);
+			expect(catalog.commands.map((c) => c.tool).sort()).toEqual(
+				folder === 'exports' ? ['hello-export', 'hello-read'] : ['hello-read']
+			);
+			if (folder === 'exports')
+				expect(catalog.commands.find((c) => c.tool === 'hello-export')).toMatchObject({
+					mutation: true,
+					workspaceFolder: 'exports',
+				});
+			else
+				expect(catalog.warnings).toContainEqual(
+					expect.objectContaining({ code: 'MOUNT_WORKSPACE_REFUSED' })
+				);
+		}
+	});
 	it('reads afd-help and afd-detail, drops afd-*, and renames by the rule', async () => {
 		const transport = fakeTransport({
 			'hello-greet': {},
@@ -1892,8 +1950,8 @@ describe('P2-E6: (kernel unit) a mounted call carries its scope, and stays in it
 		await kernel.agent.call('work-hello-whisper', {}, inAtlas);
 		const claim = { 'dev.loam/scope': { workspace: 'personal', project: atlas } };
 		expect(commandCalls(transport)).toEqual([
-			{ tool: 'hello-greet', meta: claim },
-			{ tool: 'afd-call', meta: claim },
+			{ tool: 'hello-greet', meta: { ...claim, 'dev.loam/callerKind': 'person' } },
+			{ tool: 'afd-call', meta: { ...claim, 'dev.loam/callerKind': 'agent' } },
 		]);
 		// Ids alone: no project's name or slug reaches the server.
 		expect(JSON.stringify(transport.metas)).not.toMatch(/Atlas|atlas/);
@@ -1906,7 +1964,10 @@ describe('P2-E6: (kernel unit) a mounted call carries its scope, and stays in it
 		const { kernel, transport, atlas } = await scoped({});
 		await kernel.call('work-hello-greet', {}, { scope: { workspace: 'personal', project: atlas } });
 		expect(commandCalls(transport)).toEqual([
-			{ tool: 'hello-greet', meta: { 'dev.loam/scope': { workspace: 'personal' } } },
+			{
+				tool: 'hello-greet',
+				meta: { 'dev.loam/callerKind': 'person', 'dev.loam/scope': { workspace: 'personal' } },
+			},
 		]);
 		await kernel.dispose();
 	});
@@ -2647,6 +2708,16 @@ describe('#3836: mounted app calls carry dev.loam/caller only on hosted relayed 
 		expect(alsoPalette.success, JSON.stringify(alsoPalette.error)).toBe(true);
 		const paletteMeta = transport.metas.at(-1)?.meta;
 
+		if (hostKind === 'hosted') {
+			await kernel.call('autonomy-set', { level: 'workspace', instance: 'work', mode: 'act' });
+			const agent = await kernel.agent.call('work-a-read', {});
+			expect(agent.success, JSON.stringify(agent.error)).toBe(true);
+			expect(transport.metas.at(-1)?.meta).toEqual({
+				'dev.loam/scope': { workspace: 'personal' },
+				'dev.loam/agentRequest': true,
+			});
+		}
+
 		await kernel.dispose();
 		return { appsOnlyMeta, paletteMeta };
 	};
@@ -2670,9 +2741,11 @@ describe('#3836: mounted app calls carry dev.loam/caller only on hosted relayed 
 		] as const) {
 			const { appsOnlyMeta, paletteMeta } = await runCase(hostKind, transportKind);
 			expect(appsOnlyMeta, `${hostKind}/${transportKind}`).toEqual({
+				'dev.loam/callerKind': 'person',
 				'dev.loam/scope': { workspace: 'personal' },
 			});
 			expect(paletteMeta, `${hostKind}/${transportKind}`).toEqual({
+				'dev.loam/callerKind': 'person',
 				'dev.loam/scope': { workspace: 'personal' },
 			});
 		}

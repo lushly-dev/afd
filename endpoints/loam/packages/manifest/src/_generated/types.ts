@@ -1767,8 +1767,8 @@ export interface ManifestV5 {
 			 * @minItems 1
 			 */
 			effects?: [
-				'inspect' | 'plugin-state' | 'external' | 'store-write',
-				...('inspect' | 'plugin-state' | 'external' | 'store-write')[]
+				'inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write',
+				...('inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write')[]
 			];
 		}[];
 	};
@@ -3806,6 +3806,7 @@ export interface DeploymentV5 {
 			};
 			labels?: 'whole' | 'per-part';
 			approvals?: 'none' | 'shell';
+			workspace_folder?: string;
 			views?: boolean;
 			tasks?: boolean;
 			expose?: {
@@ -4120,6 +4121,7 @@ export interface ProjectionV5 {
 		};
 		labels?: 'whole' | 'per-part';
 		approvals?: 'none' | 'shell';
+		workspace_folder?: string;
 		views?: boolean;
 		tasks?: boolean;
 		expose?: {

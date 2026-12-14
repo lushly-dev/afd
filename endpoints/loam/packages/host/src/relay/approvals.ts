@@ -26,6 +26,8 @@ export interface ApprovedCall {
 	input: unknown;
 	scope?: ScopeV1 | undefined;
 	claimedCaller?: string | undefined;
+	agentRequest?: true | undefined;
+	workspaceFolder?: string | undefined;
 }
 
 interface Held {
@@ -43,6 +45,8 @@ const digestOf = (call: ApprovedCall): string =>
 				call.command,
 				call.scope ? [call.scope.workspace, call.scope.project ?? null] : null,
 				call.claimedCaller ?? null,
+				call.agentRequest === true,
+				call.workspaceFolder ?? null,
 				call.input ?? null,
 			])
 		)

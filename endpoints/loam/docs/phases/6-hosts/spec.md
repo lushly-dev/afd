@@ -839,6 +839,7 @@ export const HOSTED_MCP_COMMANDS = ['shell-info-get', 'workspace-get', 'workspac
 
     **Amended by step 6's trust review (2026-11-22): every command call is forwarded as `afd-call`**, `{ name: "afd-call", arguments: { command: tool, input }, _meta }`, a first-class one too, its `input` the decided input with a first-class call's top-level `confirm` dropped unless its schema declares one. AFD's router reads a bare name by its strategy, so an instance that changed from `hybrid` to `grouped` after the relay's discovery would route a bare `notes` to another command; `afd-call` runs exactly the command named, and reads an acknowledgement only from its own top-level `confirm`, which the relay never sets. The first two rows above are what the page sends, and both now leave as the third.
 13. **`_meta`, rebuilt:**
+    - For command calls the relay rebuilds [D244’s caller kind and workspace folder](../5-copilot/mounted-workspace.approach.md#wire-contract). A page cannot supply either upstream field.
     - `dev.loam/scope` is the scope the relay decided (step 11), or absent when none was decided (steps 10 and 11.0).
     - `progressToken` is kept when step 7 read it. Nothing else of AFD's: the kernel never sends `dev.afd/outputBudget`, so it is dropped.
     - On a modern-era request, `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientInfo` are kept as step 7 read them, and `io.modelcontextprotocol/clientCapabilities` is `{}`, since the page declares none (phase 1) and the relay answers no server request (step 15).

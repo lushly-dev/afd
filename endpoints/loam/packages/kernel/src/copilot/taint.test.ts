@@ -445,7 +445,7 @@ describe('P5-A4: taint and what it lowers (5.3)', () => {
 			{
 				tool: 'afd-call',
 				args: { command: 'mailfix-thread-open', input: { thread: 'thr_1' } },
-				meta: { 'dev.loam/scope': { workspace: 'personal' } },
+				meta: { 'dev.loam/callerKind': 'agent', 'dev.loam/scope': { workspace: 'personal' } },
 			},
 		]);
 	});

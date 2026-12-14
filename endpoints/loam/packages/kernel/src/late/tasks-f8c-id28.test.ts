@@ -25,7 +25,7 @@ afterEach(async () => {
 });
 
 describe('F8c ID 28: agent task-cancel reconciles and settles expired running tasks', () => {
-	it('transitions past-upstreamExpiresAt mutation task to unreadable, journals task-settle, and projects mount-mutated', async () => {
+	it('starts a workspace write as the agent, then settles the expired mutation as unreadable and projects mount-mutated', async () => {
 		let clockMs = Date.parse('2026-12-08T09:00:00Z');
 		const journal = new MemoryJournalSink();
 
@@ -43,6 +43,7 @@ describe('F8c ID 28: agent task-cancel reconciles and settles expired running ta
 			mount: { prefix: 'mail', transport: 'http' },
 		} as unknown as ManifestV5;
 
+		let taskMeta: unknown;
 		const transport: MountTransport = {
 			async connect() {
 				return { protocolVersion: '2026-07-28' };
@@ -79,7 +80,8 @@ describe('F8c ID 28: agent task-cancel reconciles and settles expired running ta
 				}
 				return asResult({ success: true, data: {} });
 			},
-			async callToolAsTask() {
+			async callToolAsTask(_name, _args, _signal, meta) {
+				taskMeta = meta;
 				const info: McpTaskInfo = {
 					taskId: 'up_id28_1',
 					status: 'working',
@@ -118,8 +120,11 @@ describe('F8c ID 28: agent task-cancel reconciles and settles expired running ta
 					labels: 'per-part',
 					approvals: 'none',
 					tasks: true,
+					workspace_folder: 'exports',
 					expose: { agent: true, palette: true },
-					commands: { 'mail-sync': { expose: { agent: true, palette: true } } },
+					commands: {
+						'mail-sync': { effects: ['workspace-write'], expose: { agent: true, palette: true } },
+					},
 				} as never,
 			],
 		};
@@ -180,6 +185,10 @@ describe('F8c ID 28: agent task-cancel reconciles and settles expired running ta
 			input: {},
 		});
 		expect(started.success).toBe(true);
+		expect(taskMeta).toMatchObject({
+			'dev.loam/callerKind': 'agent',
+			'dev.loam/workspaceFolder': 'exports',
+		});
 		const taskId = started.data?.task.id as string;
 
 		// Advance clock past upstreamExpiresAt (3_600_000 ms).

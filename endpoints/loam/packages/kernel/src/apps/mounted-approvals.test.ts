@@ -155,6 +155,7 @@ describe('P5-A6: one confirmation with the preview, and the token never leaves t
 		const tokens = (made.mailfix?.held ?? []).map((request) => request.approvalToken);
 		expect(tokens).toHaveLength(1);
 		expect(carried(made).map((call) => call.meta?.['dev.afd/approval'])).toEqual(tokens);
+		expect(carried(made)[0]?.meta?.['dev.loam/callerKind']).toBe('agent');
 		// The preview was read again on confirm, before the send.
 		const reads = (made.mailfix?.transport.calls ?? []).filter(
 			(call) => (call.args as { command?: string }).command === MAILFIX_SEND_PREVIEW.command

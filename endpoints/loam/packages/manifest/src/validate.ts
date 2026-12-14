@@ -7,7 +7,7 @@ export { checkManifest, type ManifestSchemaErrors } from './check-manifest.js';
 export { checkProjection, type ProjectionSchemaErrors } from './check-projection.js';
 export { inputSchemaProblem, needsInput } from './core-rules.js';
 export { fromJsonSchema, stripOwnProto } from './json-schema.js';
-export { deriveMutation, mountCommandName } from './naming.js';
+export { deriveMutation, isWorkspaceFolder, mountCommandName } from './naming.js';
 export { keyOf } from './pointers.js';
 export { readCoreManifest } from './read-core-manifest.js';
 export {

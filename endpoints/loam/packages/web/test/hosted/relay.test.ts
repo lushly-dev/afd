@@ -283,11 +283,13 @@ describe('P6-H6: the hosted relay', () => {
 		const message = bodyOf(request);
 		expect(Object.keys(message.params).sort()).toEqual(['_meta', 'arguments', 'name']);
 		expect(Object.keys(message.params._meta).sort()).toEqual([
+			'dev.loam/callerKind',
 			'dev.loam/scope',
 			'io.modelcontextprotocol/clientCapabilities',
 			'io.modelcontextprotocol/clientInfo',
 			'io.modelcontextprotocol/protocolVersion',
 		]);
+		expect(message.params._meta['dev.loam/callerKind']).toBe('person');
 		expect(message.params._meta['io.modelcontextprotocol/clientCapabilities']).toEqual({});
 	});
 

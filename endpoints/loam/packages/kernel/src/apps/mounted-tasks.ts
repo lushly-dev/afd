@@ -16,6 +16,7 @@ import { MOUNT_TIMEOUT_UNSETTLED } from './mounted-failures.js';
 import { previewSpecOf } from './mounted-release.js';
 import type { AppRecord } from './operations.js';
 import type { AppsHost } from './types.js';
+import { mountedCallMeta } from './workspace-grant.js';
 
 export const MODERN_MCP_VERSION = '2026-07-28';
 
@@ -158,28 +159,6 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 		);
 	};
 
-	const buildMeta = (
-		command: CatalogCommandV1,
-		context: CommandContext
-	): Record<string, unknown> | undefined => {
-		const { scope, caller } = context as KernelFieldContext;
-		const appCaller =
-			relayed &&
-			entry.transport === 'http' &&
-			context.interface === 'apps' &&
-			typeof caller === 'string' &&
-			command.expose.apps === true &&
-			!command.expose.palette &&
-			!command.expose.agent
-				? caller
-				: undefined;
-		if (!scope && !appCaller) return undefined;
-		return {
-			...(scope ? { 'dev.loam/scope': scope } : {}),
-			...(appCaller ? { 'dev.loam/caller': appCaller } : {}),
-		};
-	};
-
 	return {
 		instance,
 		taskInfo(commandName) {
@@ -230,7 +209,7 @@ export function createMountedTaskHost(deps: MountedTaskHostDeps): MountedTaskHos
 			const signal = context.signal
 				? AbortSignal.any([deadline.signal, context.signal])
 				: deadline.signal;
-			const meta = buildMeta(command, context);
+			const meta = mountedCallMeta(command, context, relayed, entry.transport);
 			try {
 				const answer = await raced(
 					command.firstClass

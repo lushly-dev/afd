@@ -125,6 +125,7 @@ export interface ParsedMessage {
 	scope?: ScopeV1;
 	/** The calling app instance for an `expose.apps`-only command (#3836), or none. */
 	caller?: string;
+	agentRequest?: true;
 }
 
 export const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -378,6 +379,9 @@ export function parseMessage(
 		return invalid('The caller in `_meta` and in `arguments.meta` differ');
 	const caller = callerFromMeta ?? callerFromArguments;
 	if (caller) message.caller = caller;
+	// A session acts as its person (D54). The trusted kernel can restrict a copilot call to agent authority.
+	if (accepted === 'tools/call' && meta?.['dev.loam/agentRequest'] === true)
+		message.agentRequest = true;
 	if (accepted === 'subscriptions/listen' && message.caller !== undefined) {
 		return invalid('`subscriptions/listen` carries no caller');
 	}

@@ -98,10 +98,10 @@ function makePlainTransport(options: {
 
 async function bootPlain(options: {
 	manifest?: ManifestV5;
-	entry?: Partial<ProjectionV4['apps'][number]> & {
-		labels?: 'whole' | 'per-part';
-		views?: boolean;
-	};
+	entry?: { workspace_folder?: string } & Partial<ProjectionV4['apps'][number]> & {
+			labels?: 'whole' | 'per-part';
+			views?: boolean;
+		};
 	transport: () => MountTransport;
 	sandbox?: string;
 }) {
@@ -145,6 +145,66 @@ async function bootPlain(options: {
 }
 
 describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
+	it('gives only the granted plain tool a folder and ignores attempts to replace shell metadata', async () => {
+		const manifest: ManifestV5 = {
+			...plainManifest({ tools: [{ tool: 'save', effects: ['workspace-write'] }] }),
+			manifest_version: 5,
+		};
+		for (const granted of [false, true]) {
+			const { transport } = makePlainTransport({
+				tools: [{ name: 'save', inputSchema: { type: 'object' } }],
+			});
+			const calls: unknown[] = [];
+			const send = transport.callTool.bind(transport);
+			transport.callTool = async (name, args, signal, meta) => {
+				if (name === 'save') calls.push(meta);
+				return send(name, args, signal, meta);
+			};
+			const { kernel } = await bootPlain({
+				manifest,
+				entry: {
+					...(granted ? { workspace_folder: 'exports' } : {}),
+					commands: { 'prism-save': { expose: { palette: true, agent: true } } },
+				},
+				transport: () => transport,
+			});
+			await kernel.startInstances();
+			const result = await kernel.call('prism-save', {
+				_meta: { 'dev.loam/workspaceFolder': 'other', 'dev.loam/callerKind': 'agent' },
+			});
+			expect(result.success, JSON.stringify(result.error)).toBe(granted);
+			expect(calls).toEqual(
+				granted
+					? [
+							expect.objectContaining({
+								'dev.loam/workspaceFolder': 'exports',
+								'dev.loam/callerKind': 'person',
+							}),
+						]
+					: []
+			);
+			await kernel.dispose();
+		}
+	});
+
+	it('refuses a plain tool declared as a writer solely by the deployment override', async () => {
+		const { transport } = makePlainTransport({
+			tools: [{ name: 'save', inputSchema: { type: 'object' } }],
+		});
+		const catalog = await discoverInstance(
+			{
+				instance: 'prism',
+				commands: { 'prism-save': { effects: ['workspace-write'], expose: { agent: true } } },
+			},
+			plainManifest(),
+			transport
+		);
+		expect(catalog.commands).toEqual([]);
+		expect(catalog.warnings).toContainEqual(
+			expect.objectContaining({ code: 'MOUNT_WORKSPACE_REFUSED' })
+		);
+	});
+
 	it('falls back from MOUNT_NOT_AFD to listTools(), normalizes names, detects collisions, and forces firstClass + mutation defaults', async () => {
 		const manifest = plainManifest({
 			tools: [{ tool: 'node.list', effects: ['inspect'] }],

@@ -553,6 +553,16 @@ describe('readProjection', () => {
 		expect(readProjection(PROJECTION).ok).toBe(true);
 		expect(readProjection(EMPTY).ok).toBe(true);
 	});
+	it('accepts a granted mounted folder without a boot record only in v5', () => {
+		const grant = (folder: string) => ({
+			...EMPTY,
+			deployment_version: 5,
+			apps: [{ ...PROJECTION.apps[1], workspace_folder: folder }],
+		});
+		expect(readProjection(grant('project/exports')).ok).toBe(true);
+		expect(readProjection({ ...grant('exports'), deployment_version: 4 }).ok).toBe(false);
+		expect(readProjection(grant('../other')).ok).toBe(false);
+	});
 
 	it('reads no version 1 projection: dist and its projection are written together', () => {
 		const read = readProjection({ deployment_version: 1, sandbox_origin: null, apps: [] });

@@ -10,6 +10,10 @@
 		"node": ">=22.12.0"
 	},
 	"exports": {
+		"./mounted-workspace": {
+			"types": "./dist/mounted-workspace.d.ts",
+			"import": "./dist/mounted-workspace.js"
+		},
 		".": {
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js"

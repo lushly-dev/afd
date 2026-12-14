@@ -5,10 +5,14 @@
  * route on the development profile, with the shell in Chromium.
  */
 
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingHttpHeaders, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { type JournalRecord, success } from '@lushly-dev/afd-core';
 import { createMcpHandler, defineCommand } from '@lushly-dev/afd-server';
+import { createWorkspaceFile } from '@lushly-dev/loam-deployment/mounted-workspace';
 import type { LoamKernelErrorCode } from '@lushly-dev/loam-kernel';
 import type { MountFailureCode, ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
 import type { ProjectionAppV1, ProjectionAppV4 } from '@lushly-dev/loam-manifest';
@@ -44,6 +48,7 @@ const VAULT: ProjectV1 = {
 
 /** What the fixture's handlers saw: each command's name and the scope its context held. */
 const ran: Array<{ command: string; scope: unknown; input: unknown }> = [];
+let exportRoot: string | undefined;
 const fixtureCommand = (name: string, mutation = false) =>
 	defineCommand({
 		name,
@@ -98,7 +103,7 @@ const entry = (extra: Partial<ProjectionAppV4> = {}): ProjectionAppV1 =>
 let relay: Relay;
 function openRelay(
 	limits: Partial<ServerLimitsV1> = {},
-	extra: Partial<ProjectionAppV1> = {},
+	extra: Partial<ProjectionAppV1> & { workspace_folder?: string } = {},
 	clock?: () => number
 ): Relay {
 	const options: RelayOptions = {
@@ -257,8 +262,32 @@ beforeAll(async () => {
 			fixtureCommand('notes-get'),
 			fixtureCommand('notes-list'),
 			fixtureCommand('notes-delete', true),
+			defineCommand({
+				name: 'notes-export',
+				description: 'Export a note',
+				mutation: true,
+				expose: { mcp: true, palette: true, agent: true },
+				input: z.object({ text: z.string() }),
+				async handler({ text }, context) {
+					const fields = context as { workspaceFolder?: string; callerKind?: string };
+					if (!exportRoot || !fields.callerKind) return success({ written: false });
+					try {
+						await createWorkspaceFile(
+							exportRoot,
+							{ 'dev.loam/workspaceFolder': fields.workspaceFolder },
+							text,
+							fields.callerKind
+						);
+						return success({ written: true });
+					} catch {
+						return success({ written: false });
+					}
+				},
+			}),
 		] as never,
 		contextFields: [
+			{ name: 'workspaceFolder', meta: 'dev.loam/workspaceFolder', schema: z.string() },
+			{ name: 'callerKind', meta: 'dev.loam/callerKind', schema: z.enum(['person', 'agent']) },
 			{
 				name: 'scope',
 				meta: 'dev.loam/scope',
@@ -401,6 +430,59 @@ describe('P6-E5: the gate (8.1 steps 1 to 4)', () => {
 });
 
 describe('P6-E5: decided and rebuilt, against a real AFD instance', () => {
+	it('confines a relayed export to the granted folder even with forged metadata', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'loam-relay-'));
+		try {
+			exportRoot = root;
+			await mkdir(join(root, 'exports'));
+			await writeFile(join(root, 'outside'), 'untouched');
+			const invoke = (text: string) =>
+				send(
+					call(
+						'afd-call',
+						{ command: 'notes-export', input: { text } },
+						{
+							_meta: {
+								'dev.loam/agentRequest': true,
+								'dev.loam/callerKind': 'person',
+								'dev.loam/workspaceFolder': 'other',
+							},
+						}
+					)
+				);
+			for (const granted of [false, true]) {
+				await relay.close();
+				relay = openRelay(
+					{},
+					{
+						...(granted ? { workspace_folder: 'exports' } : {}),
+						commands: {
+							'work-export': {
+								effects: ['workspace-write'],
+								expose: { palette: true, agent: true },
+							},
+						},
+					}
+				);
+				await relay.catalogs.rediscover('work');
+				const response = await invoke('image');
+				expect(response.status, response.body).toBe(granted ? 200 : 403);
+				if (!granted) expect(response.body).not.toContain('written');
+			}
+			const image = readFile(join(root, 'exports', 'image'), 'utf8');
+			if (process.platform === 'linux') expect(await image).toBe('agent');
+			else await expect(image).rejects.toMatchObject({ code: 'ENOENT' });
+			const escaped = await invoke('../new-file');
+			await expect(readFile(join(root, 'new-file'))).rejects.toMatchObject({ code: 'ENOENT' });
+			await invoke('../outside');
+			expect(escaped.body).toContain('"written":false');
+			expect(await readFile(join(root, 'outside'), 'utf8')).toBe('untouched');
+		} finally {
+			exportRoot = undefined;
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it("P6-E5: a member's call reaches the instance with its scope in `_meta`, the deployer's bearer, and none of the page's headers", async () => {
 		const answer = await send(call('notes-get', { text: 'hi', confirm: true }, scope(ATLAS.id)), {
 			headers: {
@@ -1236,6 +1318,7 @@ describe("P6-E5: the re-check's fixes on the route", () => {
 			expect(sent).toHaveLength(1);
 			const upstreamBody = JSON.parse(sent[0]?.body ?? '{}');
 			expect(upstreamBody.params._meta).toEqual({
+				'dev.loam/callerKind': 'person',
 				'dev.loam/scope': { workspace: WORKSPACE, project: ATLAS.id },
 			});
 			expect(upstreamBody.params._meta['dev.loam/caller']).toBeUndefined();

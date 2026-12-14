@@ -79,6 +79,50 @@
 			"if": {
 				"type": "object",
 				"properties": {
+					"manifest_version": {
+						"const": 5
+					},
+					"plugin": {
+						"type": "object",
+						"properties": {
+							"kind": {
+								"const": "mounted"
+							}
+						}
+					}
+				}
+			},
+			"else": {
+				"type": "object",
+				"properties": {
+					"mount": {
+						"type": "object",
+						"properties": {
+							"tools": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"properties": {
+										"effects": {
+											"type": "array",
+											"items": {
+												"not": {
+													"const": "workspace-write"
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		},
+		{
+			"if": {
+				"type": "object",
+				"properties": {
 					"plugin": {
 						"type": "object",
 						"properties": {
@@ -414,14 +458,6 @@
 			"type": "object",
 			"$ref": "https://afd.dev/spec/plugin-manifest.core.v2.json#/$defs/mountTool",
 			"properties": {
-				"effects": {
-					"type": "array",
-					"items": {
-						"not": {
-							"const": "workspace-write"
-						}
-					}
-				},
 				"confirm_prompt": false,
 				"approval": false,
 				"first_class": false
