@@ -1,6 +1,8 @@
 # Architecture review: status
 
-Epic: [#1732](https://github.com/lushly-dev/afd/issues/1732), complete (archived 2026-12-12). All 90 sub-issues are closed, finishing with [#4204](https://github.com/lushly-dev/afd/issues/4204) in [#5024](https://github.com/lushly-dev/afd/pull/5024); the breaking CLI default flip ([#4265](https://github.com/lushly-dev/afd/issues/4265)) remains tracked under the `afd-npm` 4.0.0 epic ([#4446](https://github.com/lushly-dev/afd/issues/4446)). File new work for any area as a standalone issue or under that area's epic.
+Epic: [#1732](https://github.com/lushly-dev/afd/issues/1732), complete (archived 2026-12-12). All 90 direct sub-issues are closed, finishing with [#4204](https://github.com/lushly-dev/afd/issues/4204) in [#5024](https://github.com/lushly-dev/afd/pull/5024); the breaking CLI default flip ([#4265](https://github.com/lushly-dev/afd/issues/4265)) remains tracked under the `afd-npm` 4.0.0 epic ([#4446](https://github.com/lushly-dev/afd/issues/4446)). File new work for any area as a standalone issue or under that area's epic.
+
+**Follow-up checked 2026-12-13.** The TypeScript registry change [#1747](https://github.com/lushly-dev/afd/issues/1747) merged in [#4660](https://github.com/lushly-dev/afd/pull/4660). Its Python parity follow-up [#4427](https://github.com/lushly-dev/afd/issues/4427) is still open under that issue. It is outside the 90 direct children of this epic.
 
 This file tracked the follow-up work from an architecture review of the whole repository on 2026-11-21, at `e6395319d`. Per-issue notes below were not back-filled at archive time (the closed GitHub issues are the record). Active 2026-11-21 to 2026-12-12.
 
@@ -43,7 +45,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1741](https://github.com/lushly-dev/afd/issues/1741) mcp: read-only hints from Python, Rust and C++, and a typed error in every outputSchema; merged in #3422
 
-- [#1742](https://github.com/lushly-dev/afd/issues/1742) docs: a decision record on four hand-written implementations, a shared core or explicit tiers; merged in #3103, [decided](../../active/implementation-strategy/proposal.md#the-owners-decisions) 2026-11-28 (follow-ups #3132, #3133, #3134)
+- [#1742](https://github.com/lushly-dev/afd/issues/1742) docs: a decision record on four hand-written implementations, a shared core or explicit tiers; merged in #3103, [decided](../../complete/implementation-strategy/proposal.md#the-owners-decisions) 2026-11-28 (follow-ups #3132, #3133, #3134)
 
 - [#1925](https://github.com/lushly-dev/afd/issues/1925) spec: the contract as a core and versioned profiles, in one registry; 13 profiles decided 2026-11-27 ([decisions.md](decisions.md), AR4); merged in #2929
 
@@ -63,7 +65,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1746](https://github.com/lushly-dev/afd/issues/1746) server: stop recomputing tool lists, context-field schemas and the SDK server on every request; merged in #2660
 
-- [#1747](https://github.com/lushly-dev/afd/issues/1747) core: createCommandRegistry.execute runs the server engine, or is deprecated; deprecated, with `createDirectTestRegistry` in testing, in review on `fleet/1747-registry-execute`
+- [#1747](https://github.com/lushly-dev/afd/issues/1747) core: createCommandRegistry.execute runs the server engine, or is deprecated; deprecated, with `createDirectTestRegistry` in testing, merged in [#4660](https://github.com/lushly-dev/afd/pull/4660)
 
 - [#1748](https://github.com/lushly-dev/afd/issues/1748) packages: zod as a peer dependency of server, testing and view-state; merged in #2645
 

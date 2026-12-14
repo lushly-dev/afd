@@ -27,14 +27,14 @@ is not, so an agent never has to scan the code to learn what is current.
 - **Phase A's contract** is [spec.md](spec.md); **phase C's** is
   [state-contract.spec.md](state-contract.spec.md), drafted in #4189; the owner's decisions on
   its five questions are its section 9.
-- **Phases A, B and C are built; Phase D is in progress:** the registry, the four commands, the
+- **Phases A–D are built.** The work includes the registry, the four commands, the
   change notices (`onChange` / `notify`), the native and custom-element binders (`bindControl`,
   `bindControls`, `parseControlContracts`, `stateContracts`), and the shared view-state binder
   (`bindViewState`) in `@lushly-dev/afd-view-state`, Specimen's `component-state@1` check and all
   33 declared + 17 stateless `violet-elements` guides with
   `@lushly-dev/violet-elements/state-contracts.json` enforced at `"error"` by default, plus Phase D's
   Todo Copilot tag-binding integration and application measure ([measure.md](measure.md)) in
-  progress on `t3/phase-d-tag-binding-measure`.
+  [#5079](https://github.com/lushly-dev/afd/pull/5079).
 
 ## Steps
 
@@ -62,14 +62,14 @@ is not, so an agent never has to scan the code to learn what is current.
   controlled inputs).
 
 - **Phase C, the state contract in Specimen and the library**
-  ([#2489](https://github.com/lushly-dev/afd/issues/2489)). In progress: deferral lifted
-  2026-12-04 now that phase B has merged. Specified in
+  ([#2489](https://github.com/lushly-dev/afd/issues/2489)). Completed 2026-12-12 in
+  [#5001](https://github.com/lushly-dev/afd/pull/5001). Phase B cleared the deferral on 2026-12-04. Specified in
   [state-contract.spec.md](state-contract.spec.md) from a survey of all 50 candidate tags (33
   declared, 17 stateless); the owner decided its five questions on 2026-12-04 (section 9):
   values set from script are quiet, overlays keep announcing every open and close with a
   `reason` on a person's change. The build is six steps, C1 to C6, filed under #3741 as
-  [#4222](https://github.com/lushly-dev/afd/issues/4222) (Specimen, planned) and #4223 to
-  #4227 (the components, deferred until C1 lands). **C1 (#4222) merged in #4288:** the
+  [#4222](https://github.com/lushly-dev/afd/issues/4222) (Specimen) and #4223 to
+  #4227 (the components, originally deferred until C1 landed). **C1 (#4222) merged in #4288:** the
   `state` and `stateless` guide fields and their load checks, `person()` and `script()` in
   `@lushly-dev/specimen/evidence`, the evidence's `state` channel, the nine `component-state@1`
   codes at `"warning"` with `contract.state`'s per-tag `"error"` list, and a passing and failing
@@ -104,8 +104,8 @@ is not, so an agent never has to scan the code to learn what is current.
   [Phase C6's build](#phase-c6s-build-2026-12-12-merged-in-5001).
 
 - **Phase D, in an application, with the measure**
-  ([#2490](https://github.com/lushly-dev/afd/issues/2490)). In progress on
-  `t3/phase-d-tag-binding-measure` (deferral lifted 2026-12-13 after B and C merged):
+  ([#2490](https://github.com/lushly-dev/afd/issues/2490)). Merged 2026-12-13 in
+  [#5079](https://github.com/lushly-dev/afd/pull/5079) after B and C shipped. The change includes
   `parseControlContracts` / `isStateContractsDocument` and `BindControlsOptions.stateContracts` in
   `@lushly-dev/afd-view-state/controls` (with companion `also` events, `multiple` choice mode on
   `selectedValues`, and custom-element password latching + format inference), verified in unit

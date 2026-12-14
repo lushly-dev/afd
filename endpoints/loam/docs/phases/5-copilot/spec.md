@@ -1,6 +1,6 @@
 # Phase 5 specification: bus, copilot and mounted servers
 
-Epic: [#1544](https://github.com/lushly-dev/afd/issues/1544). File new work for this area as its sub-issue.
+Epic: [#1544](https://github.com/lushly-dev/afd/issues/1544) (closed). File follow-ups outside an active phase under [#3396](https://github.com/lushly-dev/afd/issues/3396). See the [Loam status](../../STATUS.md) for current phase epics.
 
 | Field | Value |
 | --- | --- |
@@ -1976,9 +1976,9 @@ From the inventory on [#883](https://github.com/lushly-dev/afd/issues/883):
 
 | Change | Step | Tracked in |
 | --- | --- | --- |
-| Approval evidence from an approver client (7.2), Rust and TypeScript, spec first; Python and C++ parity as a tracked follow-up, the vectors showing the gap meanwhile | 0c | [Approval evidence from an approver client](../../../../../docs/features/active/approver-client/approver-client.proposal.md), written and implemented in step 0c ([#1475](https://github.com/lushly-dev/afd/pull/1475)) |
+| Approval evidence from an approver client (7.2), Rust and TypeScript, spec first; Python and C++ parity as a tracked follow-up, the vectors showing the gap meanwhile | 0c | [Approval evidence from an approver client](../../../../../docs/features/complete/approver-client/approver-client.proposal.md), written and implemented in step 0c ([#1475](https://github.com/lushly-dev/afd/pull/1475)) |
 | AFD's display rules for an approval (section 12) | 0c | The same proposal, done in step 0c |
-| The `apps` exposure flag (D30) | 0b | [The `apps` exposure flag](../../../../../docs/features/active/apps-exposure/apps-exposure.proposal.md), written and implemented in step 0b ([#1591](https://github.com/lushly-dev/afd/pull/1591)), from [#884](https://github.com/lushly-dev/afd/issues/884); Python and C++ parity [#1513](https://github.com/lushly-dev/afd/issues/1513) |
+| The `apps` exposure flag (D30) | 0b | [The `apps` exposure flag](../../../../../docs/features/complete/apps-exposure/apps-exposure.proposal.md), written and implemented in step 0b ([#1591](https://github.com/lushly-dev/afd/pull/1591)), from [#884](https://github.com/lushly-dev/afd/issues/884); Python and C++ parity [#1513](https://github.com/lushly-dev/afd/issues/1513) |
 | Agent, delegation, run and session record shapes proposed to the Agent Engine (architecture, AFD prerequisites) | Milestone B's amendment | STATUS's AFD prerequisites |
 | A per-step actor in AFD's scenario runner (phase 4's follow-up) | Not needed | Loam's runner reads the directives |
 

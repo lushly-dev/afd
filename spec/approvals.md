@@ -391,7 +391,7 @@ Rules:
 A server MAY name approvers: MCP clients it trusts to show a person a held action and to carry
 the person's decision back. Loam's shell is one, for a mounted server's command only a person may
 run (Loam's phase 5 specification, 7.2, D146). The
-[proposal](../docs/features/active/approver-client/approver-client.proposal.md) gives the jobs and
+[proposal](../docs/features/complete/approver-client/approver-client.proposal.md) gives the jobs and
 the reasons.
 
 1. **An approver is a caller the server marks,** by its own mapping of a verified credential

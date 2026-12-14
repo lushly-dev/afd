@@ -8,7 +8,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Active (approved 2026-12-12, decisions S1 to S5 accepted as recommended by the owner; Step 0 in progress — see [STATUS.md](./STATUS.md)). |
+| Status | Active (approved 2026-12-12, decisions S1 to S5 accepted as recommended by the owner). See the [implementation plan](./STATUS.md#implementation-plan). |
 | Author | The owner (drafted with Gemini 4 Neon) |
 | Requested by | [Loam #4861](https://github.com/lushly-dev/afd/issues/4861) (remaining external-change half of D239 after [#4949](https://github.com/lushly-dev/afd/pull/4949)); under [Loam D15](../../../../endpoints/loam/docs/decisions.md), AFD server protocol capabilities land in AFD first, spec first, before Loam implements against them. |
 | Packages | `spec/`, `packages/server`, `python/`, `packages/rust`, `packages/cpp`, `endpoints/loam` |

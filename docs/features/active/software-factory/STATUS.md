@@ -1261,6 +1261,13 @@ two `PATH` findings.
 
 Anything the areas above do not cover.
 
+#### Test Effectiveness follow-ups, 2026-12-13
+
+The [archived plan](../../complete/test-effectiveness/STATUS.md) handed its remaining work to
+[#1549](https://github.com/lushly-dev/afd/issues/1549). The blind re-read of the rebuilt record ([#4933](https://github.com/lushly-dev/afd/issues/4933))
+is still deferred. The complexity review ([#4953](https://github.com/lushly-dev/afd/issues/4953)) is due 2026-12-23.
+[#4961](https://github.com/lushly-dev/afd/issues/4961) tracks the decision on obsolete workflow paths after archival.
+
 ## Changes to 2026-11-18, every area
 
 Newest first, as they were written. No new section goes here.

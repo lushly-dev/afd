@@ -11,7 +11,7 @@
 | Author | The owner (drafted with Claude and Gemini) |
 | Epic | [#2497](https://github.com/lushly-dev/afd/issues/2497) |
 | Packages | `spec/`, `packages/server`, `python/`, `packages/rust`, `packages/examples/todo`, `endpoints/botcore`, `endpoints/umbel` |
-| Related | [MCP Resources and Skills](../../complete/mcp-resources-skills/STATUS.md); [MCP Tasks](../../complete/mcp-tasks/STATUS.md); [MCP Confirmations](../../complete/mcp-confirmations/STATUS.md); [Apps Exposure](../../active/apps-exposure/STATUS.md); [MCP Authorization](../../complete/mcp-authorization/STATUS.md) ([#1552](https://github.com/lushly-dev/afd/issues/1552)); elicitation phase 4 ([#552](https://github.com/lushly-dev/afd/issues/552)) |
+| Related | [MCP Resources and Skills](../../complete/mcp-resources-skills/STATUS.md); [MCP Tasks](../../complete/mcp-tasks/STATUS.md); [MCP Confirmations](../../complete/mcp-confirmations/STATUS.md); [Apps Exposure](../../complete/apps-exposure/STATUS.md); [MCP Authorization](../../complete/mcp-authorization/STATUS.md) ([#1552](https://github.com/lushly-dev/afd/issues/1552)); elicitation phase 4 ([#552](https://github.com/lushly-dev/afd/issues/552)) |
 
 ## Problem
 
@@ -55,7 +55,7 @@ Read from `main` at `3d48e8b83` on 2026-11-24 and checked against a hosted Umbel
 | Elicitation | Confirmations use stateless form input requests ([MCP Confirmations](../../complete/mcp-confirmations/STATUS.md)). Rust and TypeScript implement URL-mode `HumanRelay` ([MCP Authorization](../../complete/mcp-authorization/STATUS.md); Python open in [#2264](https://github.com/lushly-dev/afd/issues/2264), C++ N/A). Tasks forbid `input_required` | No: tool annotations (`readOnlyHint`, `destructiveHint`) only | Ready: confirmations and URL-mode human relay |
 | File Uploads (`io.modelcontextprotocol/files`) | Not started; extension is experimental | No | No |
 
-Tracked elsewhere: MCP Apps ([Apps Exposure](../../active/apps-exposure/STATUS.md)) and elicitation
+Tracked elsewhere: MCP Apps ([Apps Exposure](../../complete/apps-exposure/STATUS.md)) and elicitation
 phase 4 ([#552](https://github.com/lushly-dev/afd/issues/552)). Enterprise Managed Authorization is
 explicitly out of scope in
 [MCP Authorization](../../complete/mcp-authorization/mcp-authorization.proposal.md#out-of-scope) and

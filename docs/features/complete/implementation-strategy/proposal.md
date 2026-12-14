@@ -1,5 +1,8 @@
 # Implementation strategy: four hand-written implementations, a shared core, generated types or tiers
 
+Epic: [#1732](https://github.com/lushly-dev/afd/issues/1732). The decision and its three follow-ups are complete.
+The [vector harness findings](vector-harness-findings.md) record the outcome of S5.
+
 > **Goal**: Give the owner what is needed to decide how AFD's contract is implemented across
 > TypeScript, Rust, C++ and Python: the options, what each costs and risks, what the last three
 > cross-language features cost in git history, and a recommendation.
@@ -8,7 +11,7 @@
 | --- | --- |
 | Status | Decided 2026-11-28: the owner accepted S1, S2, S4 and S5 and rejected S3, because C++ users need the new profiles ([the owner's decisions](#the-owners-decisions)). S2 is [#3132](https://github.com/lushly-dev/afd/issues/3132), S4 [#3133](https://github.com/lushly-dev/afd/issues/3133) and S5 [#3134](https://github.com/lushly-dev/afd/issues/3134) |
 | Author | The owner (drafted with Claude) |
-| Issue | [#1742](https://github.com/lushly-dev/afd/issues/1742), found by the 2026-11-21 architecture review ([#1732](https://github.com/lushly-dev/afd/issues/1732); [status](../../complete/architecture-review/STATUS.md), line 46) |
+| Issue | [#1742](https://github.com/lushly-dev/afd/issues/1742), found by the 2026-11-21 architecture review ([#1732](https://github.com/lushly-dev/afd/issues/1732), [contract issues](../architecture-review/STATUS.md#the-contract)) |
 | Measured at | `main` at `44c2b141b`; GitHub figures read on 2026-11-28 |
 | Packages | None changed by this record. The options concern `spec/`, `packages/core`, `packages/server`, `packages/rust`, `packages/cpp` and `python/` |
 | Related | [Language parity](../../../language-parity.md); [contract registry](../../../../spec/registry.md); [architecture review decisions](../../complete/architecture-review/decisions.md) (AR1, AR4); [parity closure plan](../../complete/parity-closure/parity-closure.plan.md); [C++ support proposal](../../complete/cpp-support/proposal.md) |

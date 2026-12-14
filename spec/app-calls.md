@@ -6,7 +6,7 @@ implement it. A registry claims it when a host can give it a `callGrant` for the
 
 A host that runs several apps, such as Loam, lets one app call another's command only when both
 sides agree: the callee's command sets `expose.apps`, and the host has given the caller a grant
-naming it ([proposal](../docs/features/active/apps-exposure/apps-exposure.proposal.md)).
+naming it ([proposal](../docs/features/complete/apps-exposure/apps-exposure.proposal.md)).
 
 - **The flag.** `expose.apps` is the callee's declaration that another app may call the command.
   It defaults to `false`, no other flag implies it, and a host or manifest profile MUST NOT default

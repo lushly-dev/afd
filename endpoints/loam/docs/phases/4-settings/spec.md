@@ -1,6 +1,6 @@
 # Phase 4 specification: settings, experiments, notifications, overlays
 
-Epic: [#1543](https://github.com/lushly-dev/afd/issues/1543). File new work for this area as its sub-issue.
+Epic: [#1543](https://github.com/lushly-dev/afd/issues/1543) (closed). File follow-ups outside an active phase under [#3396](https://github.com/lushly-dev/afd/issues/3396). See the [Loam status](../../STATUS.md) for current phase epics.
 
 | Field | Value |
 | --- | --- |

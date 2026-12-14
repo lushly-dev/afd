@@ -26,7 +26,7 @@ the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   own issue, and Umbel asking a person in a task is [#3978](https://github.com/lushly-dev/afd/issues/3978).
 - **Baseline:** read on 2026-11-24 against `main` (`3d48e8b83`), a hosted Umbel `ideas` instance,
   Claude Code 2.1.331, the 2026-11-24 Claude MCP announcement and the linked MCP extension specs.
-- **Tracked elsewhere / out of scope:** MCP Apps ([Apps Exposure](../../active/apps-exposure/STATUS.md))
+- **Tracked elsewhere / out of scope:** MCP Apps ([Apps Exposure](../../complete/apps-exposure/STATUS.md))
   and elicitation phase 4 ([#552](https://github.com/lushly-dev/afd/issues/552)) are tracked in
   their own issues. Enterprise Managed Authorization is listed as out of scope in
   [MCP Authorization](../../complete/mcp-authorization/mcp-authorization.proposal.md#out-of-scope) and
