@@ -8,9 +8,10 @@
 
 use umbel_store::StoreError;
 use umbel_store::state::{
-    DecidedPage, Decision, DecisionStatus, Login, LoginStart, LoginStatus, MAX_LIVE_LIST_LOGINS,
-    MAX_LOGINS_PER_DECISION, NewDecision, NewListLogin, NewLogin, PageAction, PageChoice,
-    PersonStore, RenderPage, RenderedPage, SeenPage, StateResult, VerifiedLogin,
+    DecidedPage, Decision, DecisionStatus, DecisionTransition, Login, LoginStart, LoginStatus,
+    MAX_LIVE_LIST_LOGINS, MAX_LOGINS_PER_DECISION, NewDecision, NewListLogin, NewLogin, PageChoice,
+    PersonStore, RenderPage, RenderTransition, RenderedPage, StateResult, VerifiedLogin,
+    level_agrees, same_digest,
 };
 
 use crate::error::map_pg_error;
@@ -20,9 +21,9 @@ use crate::tx::{TxAccess, TxMode, begin_read_tx, begin_write_tx};
 pub use super::person_rows::StoredLoginRecord;
 pub(crate) use super::person_rows::pair_bytes;
 use super::person_rows::{
-    DECISIONS_TABLE, LOGINS_TABLE, decisions_equal, epoch_login_kind_lookups, excluded_after,
-    level_agrees, lock_person_op, open_decision_row, open_login_row, purge_tx, read_decision_tx,
-    read_login_tx, same_digest, usable_login_proof, write_decision_tx, write_login_tx,
+    DECISIONS_TABLE, LOGINS_TABLE, decisions_equal, epoch_login_kind_lookups, lock_person_op,
+    open_decision_row, open_login_row, purge_tx, read_decision_tx, read_login_tx,
+    usable_login_proof, write_decision_tx, write_login_tx,
 };
 use super::{
     PgStateContext, effective_now_tx, map_store_to_state, read_state_head, share_state_head,
@@ -30,7 +31,6 @@ use super::{
 };
 
 const STORE: &str = "person";
-const MAX_DECISION_LIFE_MS: i64 = 86_400_000;
 
 /// PostgreSQL-backed sealed person-decision and browser-login store.
 #[derive(Debug, Clone)]
@@ -261,98 +261,27 @@ impl PgPersonStore {
                 None => None,
             };
 
-            if row.status != DecisionStatus::Pending || !row.live(now_ms) {
-                return Ok(DecidedPage::Refused);
-            }
-            if row.is_local() != login_row.is_none() {
-                return Ok(DecidedPage::Refused);
-            }
-
-            let total = row.pages_total.unwrap_or(0);
-            let current = row
-                .seen(choice_owned.page)
-                .is_some_and(|seen| same_digest(&seen.hash, &choice_owned.hash));
-            if choice_owned.action != PageAction::Decline && !current {
-                return Ok(DecidedPage::Changed);
-            }
-
-            let (status, excluded, preview_hash) = match choice_owned.action {
-                PageAction::Next | PageAction::Previous => {
-                    let target = if choice_owned.action == PageAction::Next {
-                        choice_owned.page.checked_add(1)
-                    } else {
-                        choice_owned.page.checked_sub(1)
-                    };
-                    let Some(target) = target.filter(|t| (1..=total).contains(t)) else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    let Some(excluded) =
-                        excluded_after(&row, choice_owned.page, &choice_owned.checked)
-                    else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    row.excluded = excluded;
+            let proof = login_row.as_ref().map(|(_, _, proof)| proof);
+            match row.apply_choice(proof, &choice_owned, now_ms) {
+                DecisionTransition::Refused => return Ok(DecidedPage::Refused),
+                DecisionTransition::Changed => return Ok(DecidedPage::Changed),
+                DecisionTransition::Stale => return Ok(DecidedPage::Stale),
+                DecisionTransition::Moved(target) => {
                     write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &row, false).await?;
                     tx.commit().await.map_err(|e| map_pg_error(&e))?;
                     return Ok(DecidedPage::Moved(target));
                 }
-                PageAction::Approve => {
-                    if let Some((_, _, (auth_time_ms, _, _, _, _))) = &login_row
-                        && now_ms.saturating_sub(*auth_time_ms) > choice_owned.max_age_ms
-                    {
-                        return Ok(DecidedPage::Stale);
-                    }
-                    if !row.every_page_seen() {
-                        return Ok(DecidedPage::Changed);
-                    }
-                    let Some(excluded) =
-                        excluded_after(&row, choice_owned.page, &choice_owned.checked)
-                    else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    let Some(seen) = row.seen(choice_owned.page) else {
-                        return Ok(DecidedPage::Changed);
-                    };
-                    (DecisionStatus::Approved, excluded, seen.hash.clone())
-                }
-                PageAction::Decline => {
-                    let first = login_row.as_ref().map_or_else(
-                        || choice_owned.hash.clone(),
-                        |(_, _, (_, _, f, _, _))| f.clone(),
-                    );
-                    let hash = row
-                        .seen(choice_owned.page)
-                        .map_or(first, |seen| seen.hash.clone());
-                    (DecisionStatus::Declined, row.excluded.clone(), hash)
-                }
-            };
+                DecisionTransition::Recorded => {}
+            }
 
-            let (auth_time_ms, acr, level, evidence) = match login_row {
-                Some((l_pk, mut l_rec, (at, acr, _, level, evidence))) => {
-                    if l_rec.status_enum() != Some(LoginStatus::Verified) {
-                        return Ok(DecidedPage::Refused);
-                    }
-                    l_rec.status = LoginStatus::Used.as_str().to_owned();
-                    write_login_tx(&tx, &ctx_bg, head.current_epoch, &l_pk, &l_rec, false).await?;
-                    // A login from before step U3 records no level: it proved `verified`.
-                    (
-                        Some(at),
-                        Some(acr),
-                        Some(level.unwrap_or_else(|| "verified".to_owned())),
-                        evidence,
-                    )
+            if let Some((l_pk, mut l_rec, _)) = login_row {
+                if l_rec.status_enum() != Some(LoginStatus::Verified) {
+                    return Ok(DecidedPage::Refused);
                 }
-                None => (None, None, None, None),
-            };
+                l_rec.status = LoginStatus::Used.as_str().to_owned();
+                write_login_tx(&tx, &ctx_bg, head.current_epoch, &l_pk, &l_rec, false).await?;
+            }
 
-            row.status = status;
-            row.decided_ms = Some(now_ms);
-            row.auth_time_ms = auth_time_ms;
-            row.acr = acr;
-            row.level = level;
-            row.evidence = evidence;
-            row.preview_hash = Some(preview_hash);
-            row.excluded = excluded;
             write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &row, false).await?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
             Ok(DecidedPage::Recorded(Box::new(row)))
@@ -583,7 +512,7 @@ impl PersonStore for PgPersonStore {
         umbel_store::blocking::check().map_err(|e| map_store_to_state(STORE, e))?;
         let id_owned = id.to_owned();
         if let Some(v) = verified
-            && !level_agrees(Some(&v.level), v.evidence.as_ref())
+            && !v.is_valid()
         {
             return Err(umbel_store::state::StateError::Failed {
                 store: STORE,
@@ -794,53 +723,43 @@ impl PersonStore for PgPersonStore {
                 let locked_login = read_login_tx(&tx, &ctx_bg, &req.login, true).await?;
                 let now_ms = effective_now_tx(&tx, ctx_bg.clock_mode(), caller_now_ms).await?;
 
-                if decision.status != DecisionStatus::Pending || !decision.live(now_ms) {
-                    return Ok(RenderedPage::Gone);
-                }
-                let changed = decision.pages_total.is_some_and(|total| total != req.pages)
-                    || decision
-                        .seen(req.page)
-                        .is_some_and(|seen| !same_digest(&seen.hash, &req.hash));
-                if changed {
-                    decision.pages_total = None;
-                    decision.pages.clear();
-                    decision.excluded.clear();
-                    write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &decision, false)
+                match decision.apply_render(&req, now_ms) {
+                    RenderTransition::Gone => Ok(RenderedPage::Gone),
+                    RenderTransition::Duplicate => Ok(RenderedPage::Duplicate),
+                    RenderTransition::Changed => {
+                        write_decision_tx(
+                            &tx,
+                            &ctx_bg,
+                            head.current_epoch,
+                            &d_pk,
+                            &decision,
+                            false,
+                        )
                         .await?;
-                    tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                    return Ok(RenderedPage::Changed);
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        Ok(RenderedPage::Changed)
+                    }
+                    RenderTransition::Recorded => {
+                        write_decision_tx(
+                            &tx,
+                            &ctx_bg,
+                            head.current_epoch,
+                            &d_pk,
+                            &decision,
+                            false,
+                        )
+                        .await?;
+                        if let Some((l_pk, mut l_rec)) = locked_login
+                            && l_rec.decision == req.decision
+                        {
+                            l_rec.expires_ms = l_rec.expires_ms.max(decision.expires_ms);
+                            write_login_tx(&tx, &ctx_bg, head.current_epoch, &l_pk, &l_rec, false)
+                                .await?;
+                        }
+                        tx.commit().await.map_err(|e| map_pg_error(&e))?;
+                        Ok(RenderedPage::Recorded(Box::new(decision)))
+                    }
                 }
-                let elsewhere = decision
-                    .pages
-                    .iter()
-                    .filter(|seen| seen.page != req.page)
-                    .any(|seen| seen.items.iter().any(|id| req.items.contains(id)));
-                if elsewhere {
-                    return Ok(RenderedPage::Duplicate);
-                }
-                decision.pages.retain(|seen| seen.page != req.page);
-                decision.pages.push(SeenPage {
-                    page: req.page,
-                    hash: req.hash,
-                    items: req.items,
-                });
-                decision.pages.sort_by_key(|seen| seen.page);
-                decision.pages_total = Some(req.pages);
-                let cap = decision.created_ms.saturating_add(MAX_DECISION_LIFE_MS);
-                decision.expires_ms = decision
-                    .expires_ms
-                    .max(now_ms.saturating_add(req.ttl_ms).min(cap));
-                write_decision_tx(&tx, &ctx_bg, head.current_epoch, &d_pk, &decision, false)
-                    .await?;
-
-                if let Some((l_pk, mut l_rec)) = locked_login
-                    && l_rec.decision == req.decision
-                {
-                    l_rec.expires_ms = l_rec.expires_ms.max(decision.expires_ms);
-                    write_login_tx(&tx, &ctx_bg, head.current_epoch, &l_pk, &l_rec, false).await?;
-                }
-                tx.commit().await.map_err(|e| map_pg_error(&e))?;
-                Ok(RenderedPage::Recorded(Box::new(decision)))
             });
 
         res.map_err(|e| map_store_to_state(STORE, e))

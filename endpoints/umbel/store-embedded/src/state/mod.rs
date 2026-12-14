@@ -1472,13 +1472,3 @@ pub(crate) fn copy_before_migration_sql(path: &Path, from: i64) -> rusqlite::Res
         .map(drop)
         .map_err(|e| refused(std::io::Error::other(e.to_string())))
 }
-
-/// Constant-time comparison of two equal-length hex digests.
-#[cfg(feature = "sqlite")]
-pub(crate) fn same_digest(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
-            == 0
-}
