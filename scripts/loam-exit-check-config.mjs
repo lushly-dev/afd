@@ -24,6 +24,10 @@ export const WORKFLOWS = {
 			'Editor walk, shard 1 of 3',
 			'Editor walk, shard 2 of 3',
 			'Editor walk, shard 3 of 3',
+			// #875: the daily and manual long editor walk, beside the pull-request shards.
+			'Editor walk (long), shard 1 of 3',
+			'Editor walk (long), shard 2 of 3',
+			'Editor walk (long), shard 3 of 3',
 			// #706: the mount, the view and phase 4's I8 chord in Firefox and in WebKit.
 			'Firefox suites',
 			'WebKit suites',
@@ -31,6 +35,23 @@ export const WORKFLOWS = {
 			// Phase 6's step 2: the hosted criterion against the development profile.
 			'Hosted development profile',
 			// Phase 6's step 9: the hosted server OCI image (P6-I1).
+			'OCI image',
+		],
+		// The jobs after #902's shards and before #875's daily/manual long walk: the runs phase 7's exit was recorded on.
+		beforeLongWalkJobs: [
+			'Merge queue paths',
+			'Affected units',
+			'Build, unit and Chromium',
+			'Chromium suite, shard 2 of 4',
+			'Chromium suite, shard 3 of 4',
+			'Chromium suite, shard 4 of 4',
+			'Editor walk, shard 1 of 3',
+			'Editor walk, shard 2 of 3',
+			'Editor walk, shard 3 of 3',
+			'Firefox suites',
+			'WebKit suites',
+			'Mounted against Umbel',
+			'Hosted development profile',
 			'OCI image',
 		],
 		// The jobs before the Chromium suite and the walk were split, with the whole suite in "Build, unit and Chromium"

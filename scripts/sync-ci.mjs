@@ -161,6 +161,8 @@ const SUITE_CONFIG = [
 	{
 		workflow: 'loam.yml',
 		tools: ['chromium', 'cargo', 'openssl'],
+		remote:
+			'the daily/manual long editor walk (run locally with pnpm -F @lushly-dev/loam-web test:walk:long)',
 		extract(wf) {
 			requireGate(wf, 'run');
 			requireGate(wf, 'mounted');
@@ -219,6 +221,7 @@ const SUITE_CONFIG = [
 				run: 'pnpm -F @lushly-dev/loam-renderer test:browser --project chromium',
 			});
 			requireStepRun(wf, 'walk', 'test:walk');
+			requireStepRun(wf, 'walk-long', 'test:walk:long');
 			steps.push({ gate: 'run', run: 'pnpm -F @lushly-dev/loam-web test:walk' });
 			// Each engine's step runs the web host's suite, then the renderer frame's: a local step for each line.
 			const firefox = find('firefox', (s) => s.run.includes('test:firefox'));

@@ -770,9 +770,11 @@ export function checkExit({
 	const problems = [
 		...checkRun(loam, WORKFLOWS.loam, {
 			allowRerun,
-			// A run from before the shards (#902) is accepted unless the phase's exit postdates them (`shardsOnly`),
-			// phase 2's older list for its own.
+			// A run from before #875's long walk is accepted as historical (phase 7's exit postdates #902's shards
+			// and predates #875); a run from before #902's shards is accepted unless `shardsOnly`, and phase 2's
+			// older list for its own.
 			historicalJobs: [
+				WORKFLOWS.loam.beforeLongWalkJobs,
 				...(PHASES[phase].shardsOnly ? [] : [WORKFLOWS.loam.beforeShardsJobs]),
 				...(phase === 2 ? [WORKFLOWS.loam.phase2HistoricalJobs] : []),
 			],

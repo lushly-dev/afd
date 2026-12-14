@@ -910,6 +910,7 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 		['loam', 'run'],
 		['chromium', 'run'],
 		['walk', 'run'],
+		['walk-long', 'run'],
 		['firefox', 'run'],
 		['webkit', 'run'],
 		['mounted', 'mounted'],
@@ -922,7 +923,11 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 		).exec(loam)?.[0];
 		assert.ok(block, job);
 		assert.match(block, /^ {4}needs: scope$/m, job);
-		assert.match(block, new RegExp(`^ {4}if: needs\\.scope\\.outputs\\.${output} == 'true'$`, 'm'));
+		const expectedIf =
+			job === 'walk-long'
+				? `^ {4}if: needs\\.scope\\.outputs\\.${output} == 'true' && \\(github\\.event_name == 'schedule' \\|\\| github\\.event_name == 'workflow_dispatch'\\)$`
+				: `^ {4}if: needs\\.scope\\.outputs\\.${output} == 'true'$`;
+		assert.match(block, new RegExp(expectedIf, 'm'), job);
 		assert.match(
 			loam,
 			new RegExp(`^ {6}${output}: \\$\\{\\{ steps\\.[\\w-]+\\.outputs\\.run \\}\\}$`, 'm')
@@ -954,7 +959,7 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 		)
 	);
 	// test:browser chains two runs, so a flag would reach only the last: each config names the reporter.
-	for (const config of ['browser', 'conformance', 'mounted', 'walk', 'hosted'])
+	for (const config of ['browser', 'conformance', 'mounted', 'walk', 'walk-long', 'hosted'])
 		assert.match(
 			read(`endpoints/loam/packages/web/vitest.${config}.config.ts`),
 			/^\t\treporters: process\.env\.GITHUB_ACTIONS === 'true' \? \['verbose', 'github-actions'\] : \['verbose'\],$/m,
@@ -1029,6 +1034,12 @@ test("loam.yml runs every shard of the Chromium suite and of the walk once, and 
 		'2/3',
 		'3/3',
 	]);
+	assert.deepEqual(shards('walk-long', new RegExp(`^ {10}LOAM_WALK_SHARD: ${SHARD}$`, 'm')), [
+		'1/3',
+		'2/3',
+		'3/3',
+	]);
+	assert.match(block('walk-long'), /^ {8}run: pnpm -F @lushly-dev\/loam-web test:walk:long$/m);
 	const specimen = /^export const SPECIMEN_SHARD = (\d);$/m.exec(
 		read('endpoints/loam/packages/web/test/browser/shards.ts')
 	)?.[1];

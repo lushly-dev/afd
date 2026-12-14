@@ -2,7 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { WALKS, walksOf } from '../browser/documents/walks';
+import {
+	LONG_WALKS,
+	readWalkSuite,
+	WALK_TIMEOUT_MS,
+	WALKS,
+	walksOf,
+	walkTimeoutOf,
+} from '../browser/documents/walks';
 import {
 	FILE_SECONDS,
 	planShards,
@@ -66,19 +73,53 @@ describe("the Chromium suite's shards", () => {
 });
 
 describe("the editor walk's shards", () => {
-	it('walk every seed once between them', () => {
-		for (const count of [1, 2, 3, 4]) {
-			const walked = Array.from({ length: count }, (_, index) =>
-				walksOf({ index: index + 1, count })
-			);
-			for (const walks of walked) expect(walks.length).toBeGreaterThan(0);
-			expect(
-				walked
-					.flat()
-					.map(([seed]) => seed)
-					.sort()
-			).toEqual(WALKS.map(([seed]) => seed).sort());
+	it('walk every seed once between them, for both the pull-request and long suites', () => {
+		for (const [suite, expected] of [
+			['pr', WALKS],
+			['long', LONG_WALKS],
+		] as const) {
+			for (const count of [1, 2, 3, 4]) {
+				const walked = Array.from({ length: count }, (_, index) =>
+					walksOf({ index: index + 1, count }, suite)
+				);
+				for (const walks of walked) expect(walks.length).toBeGreaterThan(0);
+				expect(
+					walked
+						.flat()
+						.map(([seed]) => seed)
+						.sort(),
+					`${suite} count=${count}`
+				).toEqual(expected.map(([seed]) => seed).sort());
+			}
 		}
+	});
+
+	it('keeps the long walk disjoint from the pull-request seeds, longer per seed, and covering every mode', () => {
+		const prSeeds = new Set(WALKS.map(([seed]) => seed));
+		expect(LONG_WALKS.length).toBeGreaterThanOrEqual(10);
+		for (const [seed, length] of LONG_WALKS) {
+			expect(prSeeds.has(seed), `long seed ${seed} overlaps WALKS`).toBe(false);
+			expect(length, `long seed ${seed} length`).toBeGreaterThanOrEqual(400);
+		}
+		expect(LONG_WALKS.some(([, , views]) => views === 0)).toBe(true);
+		expect(
+			LONG_WALKS.some(
+				([, , views, moves, checklists, noMoveBefore]) =>
+					views > 0 && !moves && !checklists && !noMoveBefore
+			)
+		).toBe(true);
+		expect(
+			LONG_WALKS.some(([, , , moves, , noMoveBefore]) => moves === true && !noMoveBefore)
+		).toBe(true);
+		expect(
+			LONG_WALKS.some(([, , , moves, , noMoveBefore]) => !moves && noMoveBefore === true)
+		).toBe(true);
+		expect(
+			LONG_WALKS.some(([, , , moves, , noMoveBefore]) => moves === true && noMoveBefore === true)
+		).toBe(true);
+		expect(LONG_WALKS.some(([, , , , checklists]) => checklists === true)).toBe(true);
+		// Seed 77 keeps its browser-without-moveBefore behaviour through the explicit flag, not a special case.
+		expect(WALKS.find(([seed]) => seed === 77)?.[5]).toBe(true);
 	});
 
 	it('read a shard, or the whole walk when none is named, and refuse anything else', () => {
@@ -86,5 +127,29 @@ describe("the editor walk's shards", () => {
 		expect(readWalkShard('2/3')).toEqual({ index: 2, count: 3 });
 		for (const value of ['', '0/3', '4/3', '2', '2/', '/3', '1/0', '1/3 ', 'a/b', '-1/3'])
 			expect(() => readWalkShard(value), value).toThrow(/LOAM_WALK_SHARD/);
+	});
+
+	it('read a walk suite, defaulting to pr, and refuse anything else', () => {
+		expect(readWalkSuite(undefined)).toBe('pr');
+		expect(readWalkSuite('pr')).toBe('pr');
+		expect(readWalkSuite('long')).toBe('long');
+		for (const value of ['', 'PR', 'Long', 'daily', 'pr '])
+			expect(() => readWalkSuite(value), value).toThrow(/LOAM_WALK_SUITE/);
+	});
+
+	it('gives the long walk a wider per-seed timeout that neither walk.test.ts nor vitest.walk-long.config.ts shadows', () => {
+		expect(walkTimeoutOf('pr')).toBe(WALK_TIMEOUT_MS.pr);
+		expect(walkTimeoutOf('long')).toBeGreaterThan(walkTimeoutOf('pr'));
+		const testSource = readFileSync(join(BROWSER, 'documents/walk.test.ts'), 'utf8');
+		expect(testSource).toMatch(/walkTimeoutOf\(suite\)/);
+		expect(testSource).not.toMatch(/start === 77/);
+		const longConfig = readFileSync(
+			fileURLToPath(new URL('../../vitest.walk-long.config.ts', import.meta.url)),
+			'utf8'
+		);
+		const configuredTimeout = Number(
+			/testTimeout:\s*([\d_]+)/.exec(longConfig)?.[1]?.replaceAll('_', '')
+		);
+		expect(configuredTimeout).toBeGreaterThanOrEqual(walkTimeoutOf('long'));
 	});
 });

@@ -39,6 +39,7 @@ pnpm -F @lushly-dev/loam-theme theme:check   # the committed token contract and 
 pnpm -F @lushly-dev/loam-theme -F @lushly-dev/loam-chrome -F @lushly-dev/loam-console -F @lushly-dev/loam-app-hello -F @lushly-dev/loam-app-tally -F @lushly-dev/loam-app-tasks -F @lushly-dev/loam-app-notes -F @lushly-dev/loam-app-checklist lint:tokens   # token-only lint (needs the build)
 pnpm -F @lushly-dev/loam-web test:browser    # builds Specimen's native host (Rust), then Chromium against dist/ (needs the build)
 pnpm -F @lushly-dev/loam-web test:walk       # the editor area's seeded walk, in Chromium
+pnpm -F @lushly-dev/loam-web test:walk:long  # the longer daily/manual seeded walk (10 seeds, 400–500 steps), in Chromium
 pnpm -F @lushly-dev/loam-web budget          # the bundle budget of spec 8.1
 pnpm -F @lushly-dev/loam-web test:mounted    # builds a stock umbel (Rust), then hello mounted and umbel in the console through a test-only relay
 pnpm -F @lushly-dev/loam-chrome session:record   # regenerate E2's journal fixture after SESSION_50 changes

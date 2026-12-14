@@ -1560,7 +1560,9 @@ test('loam.yml gates test:webkit to darwin and reports it as remote only on win3
 		runsOn('darwin').some((run) => run.includes('test:webkit')),
 		'darwin runs test:webkit'
 	);
-	assert.equal(suiteRemoteOnly(suite, 'darwin', { hasTool: () => true }), '');
+	const darwinRemote = suiteRemoteOnly(suite, 'darwin', { hasTool: () => true });
+	assert.doesNotMatch(darwinRemote, /test:webkit/);
+	assert.match(darwinRemote, /test:walk:long/);
 
 	for (const platform of ['win32', 'linux']) {
 		assert.equal(

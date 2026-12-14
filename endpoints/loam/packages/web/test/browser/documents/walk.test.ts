@@ -26,7 +26,7 @@ import {
 import { readWalkShard } from '../shards';
 import { sheetPackage } from './sheet';
 import { createNote, editorIdle, frameViolations, marksOf, open, type Walk } from './support';
-import { walksOf } from './walks';
+import { readWalkSuite, walksOf, walkTimeoutOf } from './walks';
 
 let browser: Browser;
 let site: DeploymentSite;
@@ -63,15 +63,18 @@ afterAll(async () => {
 /** The fewest reopens a walk's seed may reach, so its coverage cannot drop unseen. */
 const REOPEN_FLOOR = 1;
 
+const suite = readWalkSuite(process.env.LOAM_WALK_SUITE);
+
 describe('P2-D5: the editor area, a seeded walk', () => {
-	it.each(walksOf(readWalkShard(process.env.LOAM_WALK_SHARD)))(
+	it.each(walksOf(readWalkShard(process.env.LOAM_WALK_SHARD), suite))(
 		'P2-D5: a seeded walk, seed %i, of %i steps with view steps at %d, keeps the fifteen invariants after each and reaches reopens',
-		async (start, length, views, moves = false, checklists = false) => {
+		async (start, length, views, moves = false, checklists = false, noMoveBefore = false) => {
 			const opened = await openShell(browser, (checklists ? typesSite : site).root);
 			const { page } = opened;
-			// Seed 77 walks a browser with no `moveBefore`, across its reloads too: a view editor with unsaved work
-			// then saves before an agent's move, which it refuses when that save rejects (5.6, step 12).
-			if (start === 77) {
+			// A seed with `noMoveBefore` (seed 77 on pull requests, and dedicated long-walk seeds) walks a browser
+			// with no `moveBefore`, across its reloads too: a view editor with unsaved work then saves before an
+			// agent's move, which it refuses when that save rejects (5.6, step 12; #875).
+			if (noMoveBefore) {
 				const strip = () => delete (Element.prototype as { moveBefore?: unknown }).moveBefore;
 				await opened.context.addInitScript(strip);
 				await page.evaluate(strip);
@@ -566,7 +569,8 @@ describe('P2-D5: the editor area, a seeded walk', () => {
 								.catch(() => undefined);
 					} else if (view === 'sheet-move') {
 						// An agent moves a view editor's tab: with `moveBefore` its frame keeps its window and draft;
-						// without, as seed 77 walks, it is moved back unsaved (5.6; the re-check's N-B1).
+						// without, as long-walk seed 772 walks (`noMoveBefore` with `moves`), it is moved back unsaved
+						// (5.6; the re-check's N-B1).
 						const held = tabs.filter((tab) => sheets.has(tab.document));
 						const tab = held[Math.floor(viewRandom() * held.length)];
 						if (tab)
@@ -684,6 +688,6 @@ describe('P2-D5: the editor area, a seeded walk', () => {
 			expect(reopens + reopenOpens).toBeGreaterThanOrEqual(REOPEN_FLOOR);
 			await opened.context.close();
 		},
-		600_000
+		walkTimeoutOf(suite)
 	);
 });

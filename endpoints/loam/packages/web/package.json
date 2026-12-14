@@ -20,6 +20,7 @@
 		"test:firefox": "vitest run --config vitest.engines.config.ts --project firefox",
 		"test:webkit": "vitest run --config vitest.engines.config.ts --project webkit",
 		"test:walk": "vitest run --config vitest.walk.config.ts",
+		"test:walk:long": "vitest run --config vitest.walk-long.config.ts",
 		"test:hosted": "vitest run --config vitest.hosted.config.ts --exclude 'test/hosted/production/**' --exclude 'test/hosted/mounted/**' --exclude 'test/hosted/image/**'",
 		"test:production": "vitest run --config vitest.hosted.config.ts test/hosted/production",
 		"test:image": "vitest run --config vitest.hosted.config.ts test/hosted/image",

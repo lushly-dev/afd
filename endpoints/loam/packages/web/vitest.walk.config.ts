@@ -11,6 +11,8 @@ export default defineConfig({
 		reporters: process.env.GITHUB_ACTIONS === 'true' ? ['verbose', 'github-actions'] : ['verbose'],
 		include: ['test/browser/documents/walk.test.ts'],
 		environment: 'node',
+		// Runs the pull-request walk whatever the shell exports; `vitest.walk-long.config.ts` selects the long set (#875).
+		env: { LOAM_WALK_SUITE: 'pr' },
 		testTimeout: 30_000,
 		hookTimeout: 60_000,
 		fileParallelism: false,
