@@ -12,6 +12,9 @@ use rmcp::ServiceExt;
 use crate::ContextStack;
 
 use super::card::{reject_disallowed_host, reject_oversized_body, PreparedServerCard};
+use super::subscriptions::{
+    handle_http_listen, is_http_listen_request, serve_io_with_subscriptions,
+};
 use super::{instance_state, new_connection_id, McpServer};
 
 /// Why constructing, validating or starting an [`McpServer`] failed.
@@ -28,6 +31,8 @@ pub enum ServerError {
     InvalidConfirmationKey(String),
     /// A configured MCP Server Card broke `spec/server-card.md` (SC2).
     InvalidServerCard(String),
+    /// Opt-in MCP resource subscription configuration broke `spec/resource-subscriptions.md` (RS1).
+    InvalidResourceSubscriptions(String),
     /// An authorization-only builder was called without [`McpServer::with_authorization`].
     AuthorizationNotConfigured(String),
     /// The transport (for example stdio) failed to start or stopped with an error.
@@ -44,6 +49,7 @@ impl fmt::Display for ServerError {
             | Self::InvalidInstances(message)
             | Self::InvalidConfirmationKey(message)
             | Self::InvalidServerCard(message)
+            | Self::InvalidResourceSubscriptions(message)
             | Self::AuthorizationNotConfigured(message)
             | Self::Transport(message) => f.write_str(message),
             Self::Registry(error) => fmt::Display::fmt(error, f),
@@ -74,8 +80,10 @@ impl From<crate::RegistryError> for ServerError {
 #[derive(Clone)]
 pub struct McpHttpService {
     inner: StreamableHttpService<McpServer, LocalSessionManager>,
+    server: McpServer,
     server_card: Option<Arc<PreparedServerCard>>,
     allowed_hosts: Arc<[String]>,
+    allowed_origins: Arc<[String]>,
     max_body_bytes: usize,
     nested_mount: bool,
 }
@@ -83,14 +91,18 @@ pub struct McpHttpService {
 impl McpHttpService {
     pub(super) fn new(
         inner: StreamableHttpService<McpServer, LocalSessionManager>,
+        server: McpServer,
         server_card: Option<Arc<PreparedServerCard>>,
         allowed_hosts: Vec<String>,
+        allowed_origins: Vec<String>,
         max_body_bytes: usize,
     ) -> Self {
         Self {
             inner,
+            server,
             server_card,
             allowed_hosts: Arc::from(allowed_hosts),
+            allowed_origins: Arc::from(allowed_origins),
             max_body_bytes,
             nested_mount: false,
         }
@@ -170,6 +182,25 @@ where
                 });
             }
         }
+        if let Some(hub) = self.server.inner.subscriptions.clone() {
+            if is_http_listen_request(req.method(), req.headers()) {
+                let server = self.server.clone();
+                let allowed_hosts = Arc::clone(&self.allowed_hosts);
+                let allowed_origins = Arc::clone(&self.allowed_origins);
+                let max_body_bytes = self.max_body_bytes;
+                return Box::pin(async move {
+                    Ok(handle_http_listen(
+                        server,
+                        hub,
+                        req,
+                        &allowed_hosts,
+                        &allowed_origins,
+                        max_body_bytes,
+                    )
+                    .await)
+                });
+            }
+        }
         self.inner.call(req)
     }
 }
@@ -237,6 +268,7 @@ impl McpServer {
             .with_json_response(true)
             .with_max_request_body_bytes(options.max_body_bytes);
         let allowed_hosts = options.allowed_hosts.clone();
+        let allowed_origins = options.allowed_origins.clone();
         let max_body_bytes = options.max_body_bytes;
         config.allowed_hosts = options.allowed_hosts;
         config.allowed_origins = options.allowed_origins;
@@ -249,6 +281,7 @@ impl McpServer {
         });
         server.session = None;
         let server_card = server.inner.server_card.clone();
+        let http_server = server.clone();
         Ok(McpHttpService::new(
             StreamableHttpService::new(
                 move || {
@@ -258,8 +291,10 @@ impl McpServer {
                 Arc::new(LocalSessionManager::default()),
                 config,
             ),
+            http_server,
             server_card,
             allowed_hosts,
+            allowed_origins,
             max_body_bytes,
         ))
     }
@@ -276,8 +311,44 @@ impl McpServer {
             session: Some(ContextStack::new()),
             connection: new_connection_id(),
             connection_guard: Arc::new(std::sync::Mutex::new(None)),
+            legacy_subscriptions: Arc::new(std::sync::Mutex::new(None)),
             ..self.clone()
         }
+    }
+
+    /// Serve MCP over an arbitrary newline-delimited JSON-RPC `(read, write)` pair (such as
+    /// in-memory duplex streams or custom pipes) until the client disconnects.
+    ///
+    /// Applies the same trusted-transport (M1), validation, serve-guard, and dual-era resource
+    /// subscription handling as [`Self::serve_stdio`].
+    ///
+    /// # Errors
+    /// Returns [`ServerError`] when [`Self::validate`] fails or when the transport cannot be
+    /// established or stops with an error.
+    pub async fn serve_io<R, W>(self, read: R, write: W) -> Result<(), ServerError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        self.validate()?;
+        let _serve_guard = self.acquire_serve_guard().map_err(ServerError::Transport)?;
+        // One connection, one context stack. The process/pipe boundary is stdio's trust boundary,
+        // so an authorized server serves it without credentials (`spec/authorization.md`, M1).
+        let server = self
+            .for_new_connection()
+            .with(|inner| inner.trusted_transport = true);
+        if let Some(hub) = server.inner.subscriptions.clone() {
+            let server = server.with(|inner| inner.serves_modern_stdio_subscriptions = true);
+            return serve_io_with_subscriptions(server, hub, read, write).await;
+        }
+        let service = server.serve((read, write)).await.map_err(|error| {
+            ServerError::Transport(format!("MCP stdio server failed to start: {error}"))
+        })?;
+        service
+            .waiting()
+            .await
+            .map(|_| ())
+            .map_err(|error| ServerError::Transport(format!("MCP stdio server stopped: {error}")))
     }
 
     /// Serve MCP over the process's stdin and stdout until the client disconnects.
@@ -286,24 +357,7 @@ impl McpServer {
     /// Returns [`ServerError`] when [`Self::validate`] fails or when the stdio transport cannot
     /// be established or stops with an error.
     pub async fn serve_stdio(self) -> Result<(), ServerError> {
-        self.validate()?;
-        let _serve_guard = self.acquire_serve_guard().map_err(ServerError::Transport)?;
-        // One connection, one context stack. The process boundary is stdio's trust boundary, so
-        // an authorized server serves it without credentials (`spec/authorization.md`, M1).
-        let server = self
-            .for_new_connection()
-            .with(|inner| inner.trusted_transport = true);
-        let service = server
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|error| {
-                ServerError::Transport(format!("MCP stdio server failed to start: {error}"))
-            })?;
-        service
-            .waiting()
-            .await
-            .map(|_| ())
-            .map_err(|error| ServerError::Transport(format!("MCP stdio server stopped: {error}")))
+        self.serve_io(tokio::io::stdin(), tokio::io::stdout()).await
     }
 }
 

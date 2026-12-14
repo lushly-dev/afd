@@ -139,6 +139,7 @@ mod service;
 mod skills;
 pub mod strategy;
 mod structured;
+pub mod subscriptions;
 pub mod tasks;
 pub use approver::{ApproverPredicate, AFD_APPROVAL_META_KEY};
 pub use card::{
@@ -161,6 +162,17 @@ pub use resources::{
 pub use service::{HttpOptions, McpHttpService, ServerError};
 pub use skills::{Skill, SkillCatalog, SkillError, MAX_SKILL_BYTES, MAX_SKILL_FILES};
 pub use strategy::{GroupBy, ToolStrategy, MAX_FIRST_CLASS_TOOLS};
+pub use subscriptions::{
+    effective_stream_lifetime_ms, is_skill_scheme_uri, principal_quota_key,
+    validate_notification_uri, BusUnsubscribe, ResourceAudiencePredicate,
+    ResourceAudiencePrincipal, ResourceAudienceSelector, ResourceAuthorizerDecision,
+    ResourceAuthorizerHook, ResourceSubscriptionBus, ResourceSubscriptionBusEvent,
+    ResourceSubscriptionCaller, ResourceSubscriptionError, ResourceSubscriptionOptions,
+    ResourceUpdateAudienceDescriptor, ResourceUpdateOptions, StreamLifetime, SubscriptionErrorHook,
+    DEFAULT_MAX_PENDING_EVENTS, DEFAULT_MAX_STREAM_LIFETIME_MS, DEFAULT_MAX_SUBSCRIPTIONS,
+    DEFAULT_MAX_SUBSCRIPTIONS_PER_PRINCIPAL, DEFAULT_MAX_URIS_PER_SUBSCRIPTION,
+    SUBSCRIPTION_ID_META_KEY,
+};
 pub use tasks::{
     failure_result, InMemoryTaskStore, TaskAnsweredInput, TaskCall, TaskChange, TaskInputRequest,
     TaskInputResponse, TaskOptions, TaskOwner, TaskPendingInput, TaskRecord, TaskState, TaskStore,
@@ -201,6 +213,9 @@ struct Inner {
     trusted_transport: bool,
     /// Served by [`McpServer::streamable_http_service`]: every request is an HTTP request.
     serves_http: bool,
+    /// Served through [`McpServer::serve_io`] / [`McpServer::serve_stdio`] with the AFD stdio
+    /// subscription bridge installed, enabling modern `2026-07-28` `subscriptions/listen`.
+    serves_modern_stdio_subscriptions: bool,
     /// The task store, options and running tasks (`spec/tasks.md`), shared
     /// by every clone.
     tasks: Arc<tasks::TaskRuntime>,
@@ -225,6 +240,8 @@ struct Inner {
     inline_tasks: Arc<HashSet<String>>,
     /// Optional MCP Server Card served at `<mcp-path>/server-card` (`spec/server-card.md`).
     server_card: Option<Arc<card::PreparedServerCard>>,
+    /// Opt-in MCP resource subscriptions hub (`spec/resource-subscriptions.md`, RS1–RS5).
+    subscriptions: Option<Arc<subscriptions::ResourceSubscriptionHub>>,
 }
 
 type TaskGuardFactory = Arc<dyn Fn() -> Option<Box<dyn std::any::Any + Send + Sync>> + Send + Sync>;
@@ -277,6 +294,9 @@ pub struct McpServer {
     /// (`rmcp::ServiceExt::serve`) so idle connected transports retain the host serving guard
     /// until disconnect. Fresh per [`Self::for_new_connection`].
     connection_guard: Arc<std::sync::Mutex<Option<Arc<dyn std::any::Any + Send + Sync>>>>,
+    /// Per-connection legacy `2025-11-25` stdio resource subscription handle when served directly
+    /// via `rmcp::ServiceExt::serve`. Fresh per [`Self::for_new_connection`].
+    legacy_subscriptions: Arc<std::sync::Mutex<Option<Arc<subscriptions::LegacyStdioConnection>>>>,
 }
 
 impl McpServer {
@@ -315,6 +335,7 @@ impl McpServer {
                 auth: Default::default(),
                 trusted_transport: false,
                 serves_http: false,
+                serves_modern_stdio_subscriptions: false,
                 tasks: Arc::new(tasks::TaskRuntime::default()),
                 task_clock: None,
                 task_guards: Vec::new(),
@@ -323,10 +344,12 @@ impl McpServer {
                 default_timeout_ms: Some(crate::DEFAULT_COMMAND_TIMEOUT_MS),
                 inline_tasks: Arc::default(),
                 server_card: None,
+                subscriptions: None,
             }),
             session: Some(ContextStack::new()),
             connection: new_connection_id(),
             connection_guard: Arc::new(std::sync::Mutex::new(None)),
+            legacy_subscriptions: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -356,6 +379,7 @@ impl McpServer {
             auth: shared.auth.clone(),
             trusted_transport: shared.trusted_transport,
             serves_http: shared.serves_http,
+            serves_modern_stdio_subscriptions: shared.serves_modern_stdio_subscriptions,
             tasks: Arc::clone(&shared.tasks),
             task_clock: shared.task_clock.clone(),
             task_guards: shared.task_guards.clone(),
@@ -364,6 +388,7 @@ impl McpServer {
             default_timeout_ms: shared.default_timeout_ms,
             inline_tasks: Arc::clone(&shared.inline_tasks),
             server_card: shared.server_card.clone(),
+            subscriptions: shared.subscriptions.clone(),
         });
         change(&mut inner);
         Self {
@@ -371,6 +396,7 @@ impl McpServer {
             session: self.session,
             connection: self.connection,
             connection_guard: self.connection_guard,
+            legacy_subscriptions: self.legacy_subscriptions,
         }
     }
 
@@ -608,6 +634,9 @@ impl McpServer {
     /// The clock on every tool call's context. Default: [`SYSTEM_CLOCK`](crate::SYSTEM_CLOCK).
     pub fn with_clock(self, clock: impl Clock + 'static) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(clock);
+        if let Some(hub) = &self.inner.subscriptions {
+            hub.set_clock(Some(Arc::clone(&clock)));
+        }
         self.with(|inner| inner.context_defaults.clock = Some(clock))
     }
 
@@ -988,11 +1017,12 @@ impl McpServer {
 
     /// Serve a [`ResourceProvider`]'s entries and templates through `resources/list`,
     /// `resources/templates/list` and `resources/read` (`spec/mcp-resources.md`, R1 to R6). The
-    /// server then declares the `resources` capability (never `subscribe` or `listChanged`),
-    /// freezes the provider's [`ResourceProvider::templates`] once here and adds `dev.afd/digest`
-    /// to every entry whose bytes the provider gives up front. The provider's entries and
-    /// templates are checked when the server starts serving ([`Self::validate`]), and entries are
-    /// checked again each time they are listed. It replaces any provider set before.
+    /// server then declares the `resources` capability (`subscribe` only when opted in via
+    /// [`Self::with_resource_subscriptions`]; never `listChanged`), freezes the provider's
+    /// [`ResourceProvider::templates`] once here and adds `dev.afd/digest` to every entry whose
+    /// bytes the provider gives up front. The provider's entries and templates are checked when
+    /// the server starts serving ([`Self::validate`]), and entries are checked again each time
+    /// they are listed. It replaces any provider set before.
     pub fn with_resources(self, provider: impl ResourceProvider + 'static) -> Self {
         let templates = resources::prepare_templates(&provider.templates());
         let provider: Arc<dyn ResourceProvider> = Arc::new(provider);
@@ -1129,6 +1159,9 @@ impl McpServer {
         }
         if self.inner.registry.has_journal() {
             add("journal");
+        }
+        if self.advertises_resource_subscriptions(context) {
+            add("resource-subscriptions");
         }
         if self.inner.resources.is_some() || self.inner.skills.is_some() {
             add("resources-and-skills");

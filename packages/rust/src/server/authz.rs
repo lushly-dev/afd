@@ -308,3 +308,113 @@ pub(crate) fn filters_listing(server: &McpServer) -> bool {
 pub(crate) fn filters_listing(_server: &McpServer) -> bool {
     false
 }
+
+/// Verified credentials on an HTTP `subscriptions/listen` request when `auth` is configured,
+/// along with whether the request came through [`super::auth::BearerLayer`].
+#[cfg(feature = "server-auth")]
+pub(crate) fn http_subscription_credentials(
+    server: &McpServer,
+    parts: &http::request::Parts,
+) -> Result<(Arc<Credentials>, bool), super::subscriptions::SubscriptionAdmissionRefusal> {
+    let Some(auth) = &server.inner.auth else {
+        unreachable!("only called when auth is configured");
+    };
+    let Some(creds) = super::auth::admitted(auth, &parts.extensions) else {
+        let err = super::auth::Refused::Unauthenticated.command_error(auth);
+        let mut data = Map::new();
+        data.insert("code".into(), serde_json::json!(err.code));
+        if let Some(suggestion) = err.suggestion {
+            data.insert("suggestion".into(), serde_json::json!(suggestion));
+        }
+        return Err(super::subscriptions::SubscriptionAdmissionRefusal::rpc(
+            -32600,
+            err.message,
+            Some(Value::Object(data)),
+        ));
+    };
+    let is_bearer = parts
+        .extensions
+        .get::<super::auth::BearerAdmitted>()
+        .is_some();
+    Ok((Arc::new(creds.clone()), is_bearer))
+}
+
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn http_subscription_credentials(
+    _server: &McpServer,
+    _parts: &http::request::Parts,
+) -> Result<(Arc<Credentials>, bool), super::subscriptions::SubscriptionAdmissionRefusal> {
+    unreachable!("auth is never configured without server-auth")
+}
+
+/// Required-scope check for an HTTP `subscriptions/listen` request when `auth` is configured.
+#[cfg(feature = "server-auth")]
+pub(crate) fn http_subscription_scope_refusal(
+    server: &McpServer,
+    credentials: &Credentials,
+    is_bearer_lane: bool,
+) -> Option<super::subscriptions::SubscriptionAdmissionRefusal> {
+    let auth = server.inner.auth.as_ref()?;
+    let super::auth::scopes::RequestDecision::Forbidden(missing) =
+        super::auth::scopes::request_missing(auth, credentials)
+    else {
+        return None;
+    };
+    if is_bearer_lane {
+        Some(
+            super::subscriptions::SubscriptionAdmissionRefusal::HttpAuth {
+                status: http::StatusCode::FORBIDDEN,
+                challenge: Some(auth.metadata.forbidden_challenge(&missing)),
+                body: auth.metadata.forbidden_body(&missing),
+            },
+        )
+    } else {
+        let err = super::auth::insufficient_scope(auth, &missing);
+        let mut data = Map::new();
+        data.insert("code".into(), serde_json::json!(err.code));
+        if let Some(suggestion) = err.suggestion {
+            data.insert("suggestion".into(), serde_json::json!(suggestion));
+        }
+        data.insert(
+            "scopes".into(),
+            serde_json::json!(auth.metadata.qualify_scopes(&missing)),
+        );
+        Some(super::subscriptions::SubscriptionAdmissionRefusal::rpc(
+            -32600,
+            err.message,
+            Some(Value::Object(data)),
+        ))
+    }
+}
+
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn http_subscription_scope_refusal(
+    _server: &McpServer,
+    _credentials: &Credentials,
+    _is_bearer_lane: bool,
+) -> Option<super::subscriptions::SubscriptionAdmissionRefusal> {
+    None
+}
+
+/// HTTP 401 `invalid_token` refusal for an expired bearer token at `subscriptions/listen`
+/// admission (RS5, M5).
+#[cfg(feature = "server-auth")]
+pub(crate) fn http_subscription_expired_bearer(
+    server: &McpServer,
+) -> Option<super::subscriptions::SubscriptionAdmissionRefusal> {
+    let auth = server.inner.auth.as_ref()?;
+    Some(
+        super::subscriptions::SubscriptionAdmissionRefusal::HttpAuth {
+            status: http::StatusCode::UNAUTHORIZED,
+            challenge: Some(auth.metadata.unauthorized_challenge(true)),
+            body: auth.metadata.unauthorized_body(),
+        },
+    )
+}
+
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn http_subscription_expired_bearer(
+    _server: &McpServer,
+) -> Option<super::subscriptions::SubscriptionAdmissionRefusal> {
+    None
+}

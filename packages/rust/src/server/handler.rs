@@ -8,8 +8,9 @@ use rmcp::model::{
     GetTaskResult, InitializeRequestParams, InitializeResult, ListResourceTemplatesResult,
     ListResourcesResult, ListSkillsResult, ListToolsResult, MetaObject, PaginatedRequestParams,
     ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
-    ReadResourceResponse, ResourcesCapability, ServerCapabilities, ServerConfig, Tool,
-    ToolsCapability, UpdateTaskParams,
+    ReadResourceResponse, ResourcesCapability, ServerCapabilities, ServerConfig,
+    SubscribeRequestParams, SubscriptionFilter, Tool, ToolsCapability, UnsubscribeRequestParams,
+    UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
@@ -48,8 +49,11 @@ impl ServerHandler for McpServer {
             tools
         });
         if self.serves_resources() {
-            // No subscriptions and no list-changed notifications: AFD servers push nothing.
-            capabilities.resources = Some(ResourcesCapability::default());
+            let mut resources = ResourcesCapability::default();
+            if self.has_resource_subscriptions() {
+                resources.subscribe = Some(true);
+            }
+            capabilities.resources = Some(resources);
         }
         let mut info = ServerConfig::new(capabilities);
         info.server_info.name = self.inner.name.clone();
@@ -122,6 +126,11 @@ impl ServerHandler for McpServer {
                 if !self.declares_tasks_to(&context) {
                     tasks::without_tasks(&mut result.capabilities);
                 }
+                if !self.advertises_resource_subscriptions(&context) {
+                    if let Some(resources) = result.capabilities.resources.as_mut() {
+                        resources.subscribe = None;
+                    }
+                }
                 let contract =
                     serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
                 result
@@ -148,6 +157,11 @@ impl ServerHandler for McpServer {
                 let mut info = self.get_info();
                 if !self.declares_tasks_to(&context) {
                     tasks::without_tasks(&mut info.capabilities);
+                }
+                if !self.advertises_resource_subscriptions(&context) {
+                    if let Some(resources) = info.capabilities.resources.as_mut() {
+                        resources.subscribe = None;
+                    }
                 }
                 let mut result = DiscoverResult::from_server_info(
                     self.supported_protocol_versions().into_owned(),
@@ -218,6 +232,46 @@ impl ServerHandler for McpServer {
             Box::pin(async {
                 let caller = ResourceCaller::new(authz::check_request(self, &context)?);
                 self.serve_read_resource(request, &context, &caller).await
+            }),
+        )
+        .await
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        _requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        // Modern `subscriptions/listen` is served by AFD's HTTP SSE and stdio subscription
+        // transports so all RS2–RS5 admission checks run before `notifications/subscriptions/acknowledged`.
+        // Non-opted-in servers return `None` so `rmcp` answers `-32601` Method not found (RS1).
+        None
+    }
+
+    async fn subscribe(
+        &self,
+        request: SubscribeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.serve_legacy_subscribe(request, &context).await
+            }),
+        )
+        .await
+    }
+
+    async fn unsubscribe(
+        &self,
+        request: UnsubscribeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        self.run_guarded(
+            &context,
+            Box::pin(async {
+                authz::check_request(self, &context)?;
+                self.serve_legacy_unsubscribe(request, &context).await
             }),
         )
         .await

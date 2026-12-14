@@ -434,7 +434,7 @@ impl ResourceProvider for Vec<ResourceEntry> {
 }
 
 /// The scheme of an absolute URI, when `uri` has one that RFC 3986 allows.
-fn scheme_of(uri: &str) -> Option<&str> {
+pub(super) fn scheme_of(uri: &str) -> Option<&str> {
     let (scheme, rest) = uri.split_once(':')?;
     let mut chars = scheme.chars();
     let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
